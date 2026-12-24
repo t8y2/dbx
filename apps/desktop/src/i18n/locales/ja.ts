@@ -6247,6 +6247,7 @@ export default withEnglishFallback({
     gridfs: "GridFS",
     doltSystemTables: "Dolt システムテーブル",
     xuguUserPermissions: "Xugu ユーザーと権限",
+    duckDbTemporaryTables: "一時テーブル",
   },
   consul,
   sqlServerTrace,

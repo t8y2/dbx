@@ -6008,6 +6008,7 @@ export default withEnglishFallback({
     loadMore: "Загрузить ещё...",
     extensions: "Расширения",
     eventTriggers: "Триггеры событий",
+    duckDbTemporaryTables: "Временные таблицы",
   },
   eventTrigger: {
     detailsTitle: "Сведения о триггере события",

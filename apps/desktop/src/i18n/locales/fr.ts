@@ -5995,6 +5995,7 @@ export default withEnglishFallback({
     aggregateFunctions: "Fonctions d'agrégation",
     nativeJobs: "Jobs natifs",
     packageBodies: "Corps de package",
+    duckDbTemporaryTables: "Tables temporaires",
   },
   eventTrigger: {
     detailsTitle: "Détails du déclencheur d'événement",

@@ -5,6 +5,7 @@ import { hexToRgba } from "@/lib/common/color";
 import { isLegacyWebView } from "@/lib/ui/legacyWebView";
 import type { CSSProperties } from "vue";
 import { findConnectionGroupPath } from "@/lib/sidebar/sidebarLayout";
+import { activeTabSidebarTarget, findNodePathForTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import { supportsConnectionDatabaseInfo } from "@/lib/connection/connectionDatabaseInfo";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
@@ -460,10 +461,23 @@ export function tabDisplayTitle(tab: QueryTab, t: Translate): string {
   return tab.title;
 }
 
+function loadedSidebarTableComment(tab: QueryTab, connectionStore: ReturnType<typeof useConnectionStore>): string | null | undefined {
+  const target = activeTabSidebarTarget(tab);
+  if (target?.type !== "table") return;
+  const schema = target.schema || target.database;
+  if (!schema) return;
+  const root = connectionStore.findConnectionNode(tab.connectionId);
+  if (!root?.children?.length) return;
+  // Keep missing schema information from selecting a same-named table in a different schema.
+  const path = findNodePathForTarget({ ...target, schema, catalog: tab.tableMeta?.catalog ?? target.catalog }, root.children);
+  return path ? path[path.length - 1]?.comment : undefined;
+}
+
 export function tabTooltipLines(tab: QueryTab, t: Translate): { label: string; value: string }[] {
   const connName = connectionDisplayName(tab.connectionId);
   const groupName = connectionGroupDisplayName(tab.connectionId, t);
-  const connection = useConnectionStore().getConfig(tab.connectionId);
+  const connectionStore = useConnectionStore();
+  const connection = connectionStore.getConfig(tab.connectionId);
   const isPluginTab = tab.mode === "plugin-workbench" || tab.mode === "plugin-filesystem";
   const database = isPluginTab ? tab.database || connection?.database || "" : tab.database;
   const showDatabase = (!connection || supportsConnectionDatabaseInfo(connection.db_type)) && (!isPluginTab || Boolean(database.trim()));
@@ -488,7 +502,7 @@ export function tabTooltipLines(tab: QueryTab, t: Translate): { label: string; v
   }
   if (tab.mode === "data" && tab.tableMeta?.tableName) {
     lines.push({ label: t("tabs.tooltipTable"), value: tab.tableMeta.tableName });
-    const comment = tableCommentTooltipValue(tab.tableComment);
+    const comment = tableCommentTooltipValue(tab.tableComment === undefined ? loadedSidebarTableComment(tab, connectionStore) : tab.tableComment);
     if (comment) {
       lines.push({ label: t("tabs.tooltipTableComment"), value: comment });
     }

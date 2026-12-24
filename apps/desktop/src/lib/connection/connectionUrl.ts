@@ -4,6 +4,7 @@ import { damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
 import { parseJdbcProperties } from "@/lib/connection/jdbcProperties";
 import { serializeGaussdbHosts } from "@/lib/connection/gaussdbHosts";
+import { mysqlTlsServerName } from "@/lib/connection/mysqlTlsCapabilities";
 
 export interface ParsedConnectionUrl {
   name?: string;
@@ -35,6 +36,8 @@ export type ConnectionProfile = {
 const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   mysql: { type: "mysql", profile: "mysql", label: "MySQL", defaultPort: 3306 },
   oceanbase: { type: "mysql", profile: "oceanbase", label: "OceanBase", defaultPort: 2883 },
+  polardb: { type: "mysql", profile: "polardb", label: "PolarDB", defaultPort: 3306 },
+  "polardb-postgres": { type: "postgres", profile: "polardb-postgres", label: "PolarDB (PostgreSQL)", defaultPort: 5432 },
   mariadb: { type: "mysql", profile: "mariadb", label: "MariaDB", defaultPort: 3306 },
   postgres: { type: "postgres", profile: "postgres", label: "PostgreSQL", defaultPort: 5432 },
   postgresql: { type: "postgres", profile: "postgres", label: "PostgreSQL", defaultPort: 5432 },
@@ -422,6 +425,7 @@ function urlParamsRequireTls(dbType: DatabaseType, params: string): boolean {
   }
 
   if (dbType === "mysql") {
+    if (mysqlTlsServerName(params)) return true;
     const requireSsl = queryParamLastValue(params, "require_ssl")?.toLowerCase();
     if (requireSsl === "true" || requireSsl === "1" || requireSsl === "yes") return true;
     const sslMode = (queryParamLastValue(params, "ssl-mode") || queryParamLastValue(params, "sslmode") || "").toLowerCase().replace("-", "_");
@@ -541,6 +545,10 @@ export function connectionProfileForScheme(scheme: string, preferredProfile?: st
   }
   if (normalizedScheme === "oceanbase" && normalizedPreferredProfile === "oceanbase-oracle") {
     return OCEANBASE_ORACLE_PROFILE;
+  }
+  if (normalizedPreferredProfile === "polardb" || normalizedPreferredProfile === "polardb-postgres") {
+    if (normalizedScheme === "mysql") return SCHEME_PROFILES.polardb;
+    if (normalizedScheme === "postgres" || normalizedScheme === "postgresql") return SCHEME_PROFILES["polardb-postgres"];
   }
   // PostgreSQL-compatible products use standard PostgreSQL URLs, so keep the
   // selected product profile when parsing a pasted URL.

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,11 +12,13 @@ const win7InfrastructureFiles = new Set([
   ".github/scripts/assert-webview2-win7-runtime.ps1",
   ".github/scripts/prepare-webview2-win7-loader.ps1",
   ".github/scripts/prepare-webview2-win7-runtime.ps1",
-  ".github/workflows/ci.yml",
-  ".github/workflows/release.yml",
   "src-tauri/tauri.webview2-win7-fixed.conf.json",
   "src-tauri/build.rs",
 ]);
+// ci.yml and release.yml are intentionally absent. ci.yml contains many
+// unrelated jobs and release.yml does not run during PR CI. The caller compares
+// the changed ci.yml job sections separately so a release-only or frontend-only
+// workflow edit does not queue the legacy Windows package.
 const win7InfrastructurePrefixes = [".cargo/", "rust-toolchain", ".github/fixtures/win7-", "src-tauri/windows/nsis/", "src-tauri/src/commands/update", "crates/dbx-core/src/host/update", "crates/dbx-platform/", "vendor/"];
 
 function expandAffectedPackages(packages, members, affected) {
@@ -44,6 +46,34 @@ export function changedPaths(base, root) {
     .filter(Boolean);
 }
 
+function workflowJobSection(source, job) {
+  const marker = `\n  ${job}:`;
+  const start = source.indexOf(marker);
+  if (start < 0) return "";
+  const nextMatch = /\n  \S/.exec(source.slice(start + marker.length));
+  const next = nextMatch ? start + marker.length + nextMatch.index : -1;
+  return source.slice(start, next < 0 ? source.length : next);
+}
+
+/**
+ * Returns CI jobs whose definitions changed between base and the checkout.
+ * The Win7 package is a long-lived job in ci.yml. Changes to unrelated jobs
+ * should not force a full legacy Windows build.
+ */
+export function changedWorkflowJobs(base, root, jobs = ["changes", "windows-win7-bundle"]) {
+  if (!base || /^0+$/.test(base)) return null;
+  const previous = execFileSync("git", ["show", `${base}:.github/workflows/ci.yml`], { cwd: root, encoding: "utf8" });
+  const current = readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
+  const changed = new Set();
+  for (const job of jobs) {
+    if (workflowJobSection(previous, job) !== workflowJobSection(current, job)) changed.add(job);
+  }
+  const previousPrefix = previous.slice(0, previous.indexOf("\njobs:"));
+  const currentPrefix = current.slice(0, current.indexOf("\njobs:"));
+  if (previousPrefix !== currentPrefix) changed.add("changes");
+  return changed;
+}
+
 export function knownJavaDrivers(root, nativeDrivers) {
   try {
     const driversRoot = path.join(root, "agents/drivers");
@@ -66,7 +96,7 @@ export function cargoMetadata(root, execute = execFileSync) {
   );
 }
 
-export function planCi({ files, metadata, root, eventName = "pull_request", rustChanged = false, agentsChanged = false, javaDrivers }) {
+export function planCi({ files, metadata, root, eventName = "pull_request", rustChanged = false, agentsChanged = false, javaDrivers, workflowChangedJobs }) {
   const unknownDiff = files === null;
   files ??= [];
   const packages = metadata.packages.filter((pkg) => metadata.workspace_members.includes(pkg.id));
@@ -91,7 +121,10 @@ export function planCi({ files, metadata, root, eventName = "pull_request", rust
   expandAffectedPackages(packages, members, win7Affected);
   if (full) for (const pkg of packages) affected.add(pkg.name);
   expandAffectedPackages(packages, members, affected);
-  const win7InfrastructureChanged = unknownDiff || files.some((file) => win7InfrastructureFiles.has(file) || win7InfrastructurePrefixes.some((prefix) => file.startsWith(prefix)) || /^src-tauri\/tauri.*\.json$/.test(file));
+  const win7WorkflowChanged = workflowChangedJobs === null || workflowChangedJobs === undefined
+    ? files.includes(".github/workflows/ci.yml")
+    : workflowChangedJobs.has("changes") || workflowChangedJobs.has("windows-win7-bundle");
+  const win7InfrastructureChanged = unknownDiff || win7WorkflowChanged || files.some((file) => win7InfrastructureFiles.has(file) || win7InfrastructurePrefixes.some((prefix) => file.startsWith(prefix)) || /^src-tauri\/tauri.*\.json$/.test(file));
   const win7DependencyChanged = files.includes("Cargo.toml") || files.includes("Cargo.lock") || files.some((file) => /^(?:crates\/[^/]+|src-tauri)\/Cargo\.toml$/.test(file));
   const windowsWin7Reasons = {
     infrastructure: win7InfrastructureChanged,
@@ -168,6 +201,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     eventName: process.env.GITHUB_EVENT_NAME,
     rustChanged: process.env.RUST_CHANGED === "true",
     agentsChanged: process.env.AGENTS_CHANGED === "true",
+    workflowChangedJobs: changedWorkflowJobs(process.env.BASE_SHA, root),
   });
   if (process.env.GITHUB_OUTPUT) {
     const outputs = { ...plan, plan };

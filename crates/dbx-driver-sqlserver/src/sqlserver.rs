@@ -4753,7 +4753,10 @@ const SQLSERVER_PERSISTENT_SET_OPTIONS: &[&str] = &[
     "DATEFIRST",
     "DATEFORMAT",
     "DEADLOCK_PRIORITY",
+    "FMTONLY",
+    "FORCEPLAN",
     "IDENTITY_INSERT",
+    "IMPLICIT_TRANSACTIONS",
     "LANGUAGE",
     "LOCK_TIMEOUT",
     "NOEXEC",
@@ -4761,6 +4764,8 @@ const SQLSERVER_PERSISTENT_SET_OPTIONS: &[&str] = &[
     "PARSEONLY",
     "QUOTED_IDENTIFIER",
     "ROWCOUNT",
+    "SHOWPLAN_ALL",
+    "SHOWPLAN_TEXT",
     "TEXTSIZE",
     "TRANSACTION",
     "XACT_ABORT",
@@ -4799,8 +4804,23 @@ fn is_use_keyword(sql: &str, token: &SqlServerToken) -> bool {
 }
 
 /// Whether a batch leaves `SET` options behind that the next user of a shared session must not inherit.
+///
+/// Plan capture is not included, see `batch_toggles_plan_capture`.
 pub fn batch_sets_session_options(sql: &str) -> bool {
     sets_persistent_option(sql, &top_level_sqlserver_tokens(sql))
+}
+
+/// Whether a batch switches `SHOWPLAN_XML` or `STATISTICS`. Callers that send the batches of an
+/// explain script one by one, such as MCP, need them to last, so only the end of a script resets them.
+pub fn batch_toggles_plan_capture(sql: &str) -> bool {
+    top_level_sqlserver_tokens(sql).windows(3).any(|words| {
+        words[0].text == "SET"
+            && match words[1].text.as_str() {
+                "SHOWPLAN_XML" => matches!(words[2].text.as_str(), "ON" | "OFF"),
+                "STATISTICS" => matches!(words[2].text.as_str(), "IO" | "PROFILE" | "TIME" | "XML"),
+                _ => false,
+            }
+    })
 }
 
 /// Whether a batch has a `USE` anywhere, such as after `SET NOCOUNT ON`.
@@ -6931,8 +6951,17 @@ mod tests {
             "SET ANSI_NULLS OFF",
             "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SELECT 1",
             "SET IDENTITY_INSERT dbo.t ON\nINSERT dbo.t (id) VALUES (1)",
+            "SET FMTONLY ON",
+            "SET IMPLICIT_TRANSACTIONS ON",
+            "SET SHOWPLAN_ALL ON",
         ] {
             assert!(super::batch_sets_session_options(sql), "{sql}");
+        }
+        for sql in ["SET SHOWPLAN_XML ON;", "SET STATISTICS XML ON", "SET NOCOUNT ON; SET STATISTICS IO, TIME ON"] {
+            assert!(super::batch_toggles_plan_capture(sql), "{sql}");
+        }
+        for sql in ["UPDATE STATISTICS dbo.t", "UPDATE dbo.t SET statistics = 1", "SELECT 'SET SHOWPLAN_XML ON'"] {
+            assert!(!super::batch_toggles_plan_capture(sql), "{sql}");
         }
         for sql in [
             "SET NOCOUNT ON; SELECT 1",

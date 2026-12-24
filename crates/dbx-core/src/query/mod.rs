@@ -6065,7 +6065,8 @@ async fn execute_multi_sqlserver(
             && max_rows.is_some()
             && options.client_session_id.is_none()
             && !options.use_transaction.unwrap_or(false);
-        shared_session_changed |= shared_session && db::sqlserver::batch_sets_session_options(batch);
+        shared_session_changed |= shared_session
+            && (db::sqlserver::batch_sets_session_options(batch) || db::sqlserver::batch_toggles_plan_capture(batch));
         let execution = async {
             if execution_mode != QueryExecutionMode::Simple {
                 if original_database.is_none() && db::sqlserver::batch_switches_database(batch) {

@@ -931,6 +931,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     targetId: "appearance",
     keywordKeys: ["settings.tabOverflowScopeGroup", "settings.tabOverflowScopeGroupAndSql", "settings.tabOverflowScopeGroupAndQuery", "settings.tabOverflowScopeAll"],
   },
+  {
+    id: "appearance-tab-close-jump-scope",
+    category: "appearance",
+    titleKey: "settings.tabCloseJumpScope",
+    descriptionKey: "settings.tabCloseJumpScopeDescription",
+    targetId: "appearance",
+    keywordKeys: ["settings.tabCloseJumpScopeGroup", "settings.tabCloseJumpScopeAll"],
+  },
   { id: "appearance-tab-sort", category: "appearance", titleKey: "settings.tabSort", targetId: "appearance", keywordKeys: ["settings.tabSortManual", "settings.tabSortCreated", "settings.tabSortRecent", "settings.tabSortTitle"] },
   { id: "appearance-background-image", category: "appearance", titleKey: "settings.backgroundImage", descriptionKey: "settings.backgroundImageDescription", targetId: "appearance", visible: desktopOnly },
   {

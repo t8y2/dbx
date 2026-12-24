@@ -199,6 +199,33 @@ test("closing an active data tab restores the previously focused query tab", () 
 
   assert.equal(store.activeTabId, firstQueryId);
 });
+test("closing an active tab jumps within its group in two-row layout when configured", () => {
+  setActivePinia(createPinia());
+  useSettingsStore().updateEditorSettings({ tabGroupRows: "two-row", tabGroupMode: "connection", tabCloseJumpScope: "group" });
+  const store = useQueryStore();
+  const a1 = store.createTab("conn-a", "db", "a1", "query");
+  store.createTab("conn-b", "db", "b1", "query");
+  store.createTab("conn-b", "db", "b2", "query");
+  const a2 = store.createTab("conn-a", "db", "a2", "query");
+
+  store.closeTab(a2);
+
+  assert.equal(store.activeTabId, a1);
+});
+
+test("close jump scope is ignored outside two-row layout", () => {
+  setActivePinia(createPinia());
+  useSettingsStore().updateEditorSettings({ tabGroupRows: "single", tabGroupMode: "connection", tabCloseJumpScope: "group" });
+  const store = useQueryStore();
+  store.createTab("conn-a", "db", "a1", "query");
+  store.createTab("conn-b", "db", "b1", "query");
+  const b2 = store.createTab("conn-b", "db", "b2", "query");
+  const a2 = store.createTab("conn-a", "db", "a2", "query");
+
+  store.closeTab(a2);
+
+  assert.equal(store.activeTabId, b2);
+});
 
 test("linkExternalSqlPath records the local path and detaches saved SQL", () => {
   setActivePinia(createPinia());

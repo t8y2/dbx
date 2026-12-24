@@ -230,6 +230,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabGroupRows",
     "tabGroupFollowsSidebar",
     "tabOverflowScope",
+    "tabCloseJumpScope",
     "sidebarActivation",
     "sidebarColumnDoubleClickAction",
     "sidebarObjectDisplay",

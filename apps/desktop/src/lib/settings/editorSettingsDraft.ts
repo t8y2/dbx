@@ -15,6 +15,7 @@ import { normalizeAiSqlApplyTargetMode } from "@/lib/ai/aiSqlTargetTab";
 import { normalizeConnectTimeoutSecs, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeQueryTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { normalizeDdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { normalizeTabOverflowScope } from "@/lib/tabs/tabListScope";
+import { normalizeTabCloseJumpScope } from "@/lib/tabs/tabCloseJump";
 
 export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "fontFamily",
@@ -86,6 +87,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabGroupRows",
   "tabGroupFollowsSidebar",
   "tabOverflowScope",
+  "tabCloseJumpScope",
   "showColumnCommentsInHeader",
   "dataGridColumnCommentsInInfoArea",
   "showColumnTypesInHeader",
@@ -290,6 +292,7 @@ function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unkn
   if (key === "tabDoubleClickAction") return normalizeTabDoubleClickAction(value);
   if (key === "duplicateTabTitleMode") return normalizeDuplicateTabTitleMode(value);
   if (key === "tabOverflowScope") return normalizeTabOverflowScope(value);
+  if (key === "tabCloseJumpScope") return normalizeTabCloseJumpScope(value);
   if (key === "connectionTabTitleFormat") return normalizeConnectionTabTitleFormat(value);
   if (key === "webLogoPosition") return value === "right" || value === "hidden" ? value : "left";
   if (key === "aiSqlApplyTargetMode") return normalizeAiSqlApplyTargetMode(value);

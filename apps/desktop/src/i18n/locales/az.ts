@@ -10046,6 +10046,10 @@ export default withEnglishFallback({
     tabOverflowScopeGroupAndSql: "Qrup & SQL",
     tabOverflowScopeGroupAndQuery: "Qrup & Sorğu",
     tabOverflowScopeAll: "Hamısı",
+    tabCloseJumpScope: "Tab bağlandıqdan sonra keçid",
+    tabCloseJumpScopeDescription: "Yalnız iki sətirli qrup düzülüşündə tətbiq olunur: aktiv tab bağlandıqdan sonra növbəti aktiv tab cari qrup daxilində və ya paneldəki bütün tablar arasından seçilir.",
+    tabCloseJumpScopeGroup: "Qrup daxilində",
+    tabCloseJumpScopeAll: "Hamısı",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

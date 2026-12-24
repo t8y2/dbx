@@ -92,6 +92,7 @@ import { QUERY_TAB_GROUP_SELECT_EVENT, QUERY_TAB_REVEAL_EVENT, useQueryStore } f
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
 import { filterTabsByOverflowScope, type TabOverflowScope } from "@/lib/tabs/tabListScope";
+import { databaseTabGroupKey as resolveDatabaseTabGroupKey, isConnectionlessPluginTab, tabGroupKeyFor } from "@/lib/tabs/tabGroupKey";
 import { useTabScroll } from "@/composables/useTabScroll";
 import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
 import { useTabTitleTruncation } from "@/composables/useTabTitleTruncation";
@@ -571,22 +572,11 @@ function updateTabOverflowScope(value: TabOverflowScope) {
 }
 
 function databaseTabGroupKey(tab: QueryTab) {
-  const database = tab.database || "";
-  if (connectionStore.getConfig(tab.connectionId)?.db_type === "redis") {
-    return JSON.stringify([tab.connectionId, tab.catalog || "", "redis"]);
-  }
-  // A connection-level tab has no database scope, so its catalog cannot split the group.
-  return JSON.stringify([tab.connectionId, database ? tab.catalog || "" : "", database]);
+  return resolveDatabaseTabGroupKey(tab, connectionStore.getConfig(tab.connectionId));
 }
 
 function tabGroupKey(tab: QueryTab) {
-  // Standalone plugin pages must not share the unbound SQL tabs' empty key.
-  if (isConnectionlessPluginTab(tab)) return "connectionless:plugin";
-  const connection = connectionStore.getConfig(tab.connectionId);
-  if (settingsStore.editorSettings.tabGroupMode === "sidebar") return tab.connectionId;
-  if (settingsStore.editorSettings.tabGroupMode === "connection") return tab.connectionId;
-  if (settingsStore.editorSettings.tabGroupMode === "database") return databaseTabGroupKey(tab);
-  return connection?.driver_profile || connection?.db_type || tab.connectionId || "unknown";
+  return tabGroupKeyFor(tab, connectionStore.getConfig(tab.connectionId), settingsStore.editorSettings.tabGroupMode);
 }
 
 const usesManualTabGroupOrder = computed(() => settingsStore.editorSettings.tabSortMode === "manual" && settingsStore.editorSettings.tabGroupMode !== "none");
@@ -1951,10 +1941,6 @@ function closeTabTooltip(tabId: string) {
   if (openTabTooltipId.value === tabId) {
     openTabTooltipId.value = null;
   }
-}
-
-function isConnectionlessPluginTab(tab: QueryTab): boolean {
-  return (tab.mode === "plugin-workbench" || tab.mode === "plugin-filesystem") && !tab.connectionId;
 }
 
 function isPluginTabGroup(tab: QueryTab): boolean {

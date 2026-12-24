@@ -9949,6 +9949,10 @@ export default withEnglishFallback({
     tabOverflowScopeGroupAndSql: "Grup & SQL",
     tabOverflowScopeGroupAndQuery: "Grup & Sorgu",
     tabOverflowScopeAll: "Tümü",
+    tabCloseJumpScope: "Sekme kapatıldıktan sonra hedef",
+    tabCloseJumpScopeDescription: "Yalnızca iki satırlı gruplu sekme çubuğunda geçerlidir: etkin sekmeyi kapattıktan sonra sonraki etkin sekme geçerli grup içinde veya paneldeki tüm sekmeler arasında seçilir.",
+    tabCloseJumpScopeGroup: "Grup içinde",
+    tabCloseJumpScopeAll: "Tümü",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

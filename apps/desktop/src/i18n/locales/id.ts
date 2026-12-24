@@ -10877,6 +10877,10 @@ export default withEnglishFallback({
     tabOverflowScopeGroupAndSql: "Grup & SQL",
     tabOverflowScopeGroupAndQuery: "Grup & Kueri",
     tabOverflowScopeAll: "Semua",
+    tabCloseJumpScope: "Tujuan setelah menutup tab",
+    tabCloseJumpScopeDescription: "Hanya berlaku pada tata letak pengelompokan dua baris: setelah menutup tab aktif, tab aktif berikutnya dipilih di dalam grup saat ini atau di antara semua tab di panel.",
+    tabCloseJumpScopeGroup: "Dalam grup",
+    tabCloseJumpScopeAll: "Semua",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

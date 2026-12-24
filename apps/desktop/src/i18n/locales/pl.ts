@@ -10940,6 +10940,10 @@ export default withEnglishFallback({
     tabOverflowScopeGroupAndSql: "Grupowanie i SQL",
     tabOverflowScopeGroupAndQuery: "Grupowanie i zapytania",
     tabOverflowScopeAll: "Wszystko",
+    tabCloseJumpScope: "Cel po zamknięciu karty",
+    tabCloseJumpScopeDescription: "Działa tylko w dwurzędowym układzie grupowym: po zamknięciu aktywnej karty następna aktywna karta jest wybierana w obrębie bieżącej grupy lub spośród wszystkich kart w okienku.",
+    tabCloseJumpScopeGroup: "W grupie",
+    tabCloseJumpScopeAll: "Wszystko",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

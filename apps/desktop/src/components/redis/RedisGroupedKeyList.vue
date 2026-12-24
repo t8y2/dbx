@@ -12,7 +12,19 @@ import { redisStickyHeaders, redisStickyHeight, REDIS_GROUP_ROW_HEIGHT } from "@
 import RedisGroupHeader from "./RedisGroupHeader.vue";
 import { createRedisKeyViewYield } from "@/lib/redis/redisKeyViewScheduler";
 
-const props = defineProps<{ keys: readonly RedisKeyInfo[]; config: RedisKeyGrouping; separator: string; scope: string; structureRevision: number; selected: string | null; checked: ReadonlySet<string>; busy: boolean; metadataEpoch: number; treeAllowed?: boolean; transferMenuItems?: (key: string) => ContextMenuItem[] }>();
+const props = defineProps<{
+  keys: readonly RedisKeyInfo[];
+  config: RedisKeyGrouping;
+  separator: string;
+  scope: string;
+  structureRevision: number;
+  selected: string | null;
+  checked: ReadonlySet<string>;
+  busy: boolean;
+  metadataEpoch: number;
+  treeAllowed?: boolean;
+  transferMenuItems?: (key: string) => ContextMenuItem[];
+}>();
 const emit = defineEmits<{ select: [RedisKeyInfo]; check: [RedisKeyInfo, MouseEvent]; pointerdown: [RedisKeyInfo, PointerEvent]; delete: [RedisKeyInfo, MouseEvent]; copy: [RedisKeyInfo]; scroll: [Event]; resize: []; requestList: [] }>();
 const { t } = useI18n();
 const expanded = shallowRef(new Set<string>());

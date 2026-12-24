@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { formatError } from "@/lib/backend/errorUtils";
 import { mqDeleteSubscription, mqGetKafkaConsumerGroupSnapshot } from "@/lib/backend/api";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import type { KafkaConsumerGroupSummary } from "@/types/mq";
+import type { KafkaConsumerGroupSummary, KafkaConsumerGroupPartitionLag } from "@/types/mq";
 import MqPanelToolbar from "./shared/MqPanelToolbar.vue";
 import MqSearchInput from "./shared/MqSearchInput.vue";
+import KafkaTableBody from "./shared/KafkaTableBody.vue";
 
 interface Props {
   connectionId: string;
@@ -20,7 +21,9 @@ const emit = defineEmits<{
 }>();
 const { t } = useI18n();
 
-const groups = ref<KafkaConsumerGroupSummary[]>([]);
+const groupViewport = ref<HTMLElement>();
+const partitionViewport = ref<HTMLElement>();
+const groups = shallowRef<KafkaConsumerGroupSummary[]>([]);
 const selectedGroupId = ref<string>();
 const searchKeyword = ref("");
 const loading = ref(false);
@@ -55,14 +58,16 @@ watch(filteredGroups, (nextGroups) => {
   selectedGroupId.value = nextGroups[0].groupId;
 });
 
-function syncSelection(nextGroups: KafkaConsumerGroupSummary[]) {
-  const currentId = selectedGroupId.value;
-  if (currentId && nextGroups.some((group) => group.groupId === currentId)) return;
-  selectedGroupId.value = [...nextGroups].sort((left, right) => {
-    if (left.lagAvailable !== right.lagAvailable) return left.lagAvailable ? -1 : 1;
-    return (right.totalLag ?? 0) - (left.totalLag ?? 0) || left.groupId.localeCompare(right.groupId);
-  })[0]?.groupId;
+function partitionKey(row: KafkaConsumerGroupPartitionLag) {
+  return `${row.topic}:${row.partition}`;
 }
+
+watch(searchKeyword, () => {
+  if (groupViewport.value) groupViewport.value.scrollTop = 0;
+});
+watch(selectedGroupId, () => {
+  if (partitionViewport.value) partitionViewport.value.scrollTop = 0;
+});
 
 async function loadGroups() {
   const sequence = ++loadSequence;
@@ -72,7 +77,7 @@ async function loadGroups() {
     const snapshot = await mqGetKafkaConsumerGroupSnapshot(props.connectionId);
     if (sequence !== loadSequence) return;
     groups.value = snapshot.groups;
-    syncSelection(snapshot.groups);
+    if (!selectedGroup.value) selectedGroupId.value = sortedGroups.value[0]?.groupId;
   } catch (e: unknown) {
     if (sequence === loadSequence) error.value = formatError(e);
   } finally {
@@ -147,8 +152,8 @@ onBeforeUnmount(() => {
     <div v-else-if="!filteredGroups.length" class="panel-placeholder">{{ t("mqKafkaConsumerGroups.noMatches") }}</div>
 
     <div v-else class="consumer-groups-content">
-      <div class="groups-table-wrap">
-        <table data-testid="kafka-consumer-groups-table">
+      <div ref="groupViewport" class="groups-table-wrap">
+        <table :aria-rowcount="filteredGroups.length + 1" data-testid="kafka-consumer-groups-table">
           <thead>
             <tr>
               <th>{{ t("mqKafkaConsumerGroups.groupId") }}</th>
@@ -158,8 +163,8 @@ onBeforeUnmount(() => {
               <th class="number-cell">{{ t("mqKafkaConsumerGroups.totalLag") }}</th>
             </tr>
           </thead>
-          <tbody>
-            <tr v-for="group in filteredGroups" :key="group.groupId" :class="{ selected: group.groupId === selectedGroupId }" :data-group-id="group.groupId" @click="selectedGroupId = group.groupId">
+          <KafkaTableBody :rows="filteredGroups" :viewport="groupViewport" key-field="groupId" :columns="5" :row-height="42" #default="{ row: group, rowIndex }">
+            <tr :aria-rowindex="rowIndex" :class="{ selected: group.groupId === selectedGroupId }" :data-group-id="group.groupId" @click="selectedGroupId = group.groupId">
               <td class="group-id-cell">
                 <span>{{ group.groupId }}</span>
                 <span v-if="group.error" class="partial-warning" :title="group.error" :aria-label="t('mqKafkaConsumerGroups.partialData')">!</span>
@@ -173,7 +178,7 @@ onBeforeUnmount(() => {
                 {{ group.lagAvailable ? formatNumber(group.totalLag) : "-" }}
               </td>
             </tr>
-          </tbody>
+          </KafkaTableBody>
         </table>
       </div>
 
@@ -201,8 +206,8 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="!selectedGroup.partitions.length" class="detail-empty">{{ t("mqKafkaConsumerGroups.noCommittedOffsets") }}</div>
-        <div v-else class="partition-table-wrap">
-          <table>
+        <div v-else ref="partitionViewport" class="partition-table-wrap">
+          <table :aria-rowcount="selectedGroup.partitions.length + 1">
             <thead>
               <tr>
                 <th>{{ t("mqKafkaConsumerGroups.topic") }}</th>
@@ -214,8 +219,8 @@ onBeforeUnmount(() => {
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.lag") }}</th>
               </tr>
             </thead>
-            <tbody>
-              <tr v-for="partition in selectedGroup.partitions" :key="`${partition.topic}:${partition.partition}`">
+            <KafkaTableBody :rows="selectedGroup.partitions" :viewport="partitionViewport" :key-field="partitionKey" :columns="7" :row-height="40" #default="{ row: partition, rowIndex }">
+              <tr :aria-rowindex="rowIndex">
                 <td>
                   <button
                     type="button"
@@ -235,7 +240,7 @@ onBeforeUnmount(() => {
                 <td class="number-cell">{{ formatNumber(partition.endOffset) }}</td>
                 <td class="number-cell" :class="{ 'lag-positive': (partition.lag ?? 0) > 0 }">{{ formatNumber(partition.lag) }}</td>
               </tr>
-            </tbody>
+            </KafkaTableBody>
           </table>
         </div>
       </section>
@@ -351,6 +356,7 @@ th {
 .state-badge {
   display: inline-block;
   padding: 2px 7px;
+  line-height: 15px;
   border-radius: var(--dbx-radius-fixed-4);
   background: var(--color-background-secondary);
   color: var(--color-text-secondary);
@@ -423,6 +429,11 @@ th {
 }
 
 .topic-link {
+  max-width: 100%;
+  overflow: hidden;
+  vertical-align: middle;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   padding: 0;
   border: 0;
   background: transparent;

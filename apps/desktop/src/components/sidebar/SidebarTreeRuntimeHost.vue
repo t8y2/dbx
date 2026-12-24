@@ -628,6 +628,7 @@ const emit = defineEmits<{
   "peek-structure": [node: TreeNode];
   "open-elasticsearch-index-metadata": [node: TreeNode, kind: ElasticsearchIndexMetadataKind];
   "open-object-source": [node: TreeNode, initialEditing: boolean, initialSection?: ObjectDetailsSection, createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding>];
+  "open-sundb-sequence": [node: TreeNode, ddl?: boolean];
   "open-postgres-sequence": [node: TreeNode, fallbackToSource?: () => void];
   "open-procedure": [node: TreeNode];
   "open-settings": [initialTab: string];
@@ -3607,8 +3608,16 @@ function canOpenPostgresSequenceProperties(node: TreeNode): boolean {
   return node.type === "sequence" && node.postgresSequenceExactIdentity === true && !!node.objectName && !!node.connectionId && !!node.database && !!node.schema && connectionStore.getConfig(node.connectionId)?.db_type === "postgres";
 }
 
+function canOpenSundbSequence(node: TreeNode) {
+  return node.type === "sequence" && hasNodeDatabaseContext(node) && !!node.schema && !!node.objectName && connectionStore.getConfig(node.connectionId)?.db_type === "sundb";
+}
+
 function openObjectFromRow(requestId: number) {
   const node = activeNode.value;
+  if (canOpenSundbSequence(node)) {
+    emit("open-sundb-sequence", createSidebarActionTarget(node));
+    return;
+  }
   if (canOpenPostgresSequenceProperties(node)) {
     emit("open-postgres-sequence", createSidebarActionTarget(node), () => {
       if (isCurrentNavigationRequest(requestId) && activeNode.value.id === node.id) openObjectSourceDialog(false);
@@ -9508,7 +9517,13 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
 
   if (node.type === "sequence" || (node.type === "synonym" && supportsOracleObjectExport(databaseTypeForNode(node), "SYNONYM"))) {
-    items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
+    if (canOpenSundbSequence(node)) {
+      const target = createSidebarActionTarget(node);
+      items.push({ label: t("postgresSequence.title"), action: () => emit("open-sundb-sequence", target), icon: Pencil });
+      items.push({ label: t("contextMenu.viewSource"), action: () => emit("open-sundb-sequence", target, true), icon: Code2 });
+    } else {
+      items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
+    }
     if (node.type === "sequence" && connectionStore.getConfig(node.connectionId || "")?.db_type === "postgres") {
       const sequenceTarget = createSidebarActionTarget(node);
       const canOpenProperties = canOpenPostgresSequenceProperties(sequenceTarget);

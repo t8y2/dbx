@@ -66,6 +66,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Proprietà",
+    value: "Valore sequenza",
+    ordered: "Ordinata",
+    undo: "Annulla modifiche",
+    cache: "1 disattiva la cache",
+    noValue: "Valore non disponibile. Verifica i permessi del dizionario.",
+    restart: "Valore memorizzato: {from}. Reimpostare il prossimo valore a {to} può duplicare le chiavi.",
+    conflict: "Definizione, permessi o valore cambiati. Aggiorna e riprova.",
+    invalidIncrement: "L’incremento deve essere diverso da zero e in valore assoluto minore della differenza tra i limiti.",
+    invalidCacheSize: "La cache deve essere positiva e inferiore alla lunghezza del ciclo se attivo.",
+    partial: "Le istruzioni sono applicate separatamente. In caso di errore possono restare modifiche parziali.",
+  },
   oracleTrigger: {
     errorPositionUnavailable: "Sorgente aperto. Impossibile verificare la posizione dell'errore; controllare la riga e la colonna indicate.",
     reconcileStructure: "Riconcilia le modifiche applicate",
@@ -1947,6 +1960,10 @@ export default withEnglishFallback({
     idleTimeout: "Timeout Inattività (secondi)",
     manualTransactionTimeout: "Timeout inattività transazione (secondi)",
     manualTransactionTimeoutHint: "Una transazione manuale senza istruzioni eseguite per questo periodo viene annullata automaticamente. Intervallo consentito: {min}–{max} secondi.",
+    mysqlConnectionLimitShort: "Riduce il numero di porte locali usate per accedere al database.",
+    mysqlConnectionLimit: "Connessioni massime",
+    mysqlConnectionLimitHint:
+      "0 mantiene il comportamento predefinito. Con 1–100, dopo la riconnessione, le schede e le query sui metadati condividono un pool. Imposta 1 per l’esecuzione in serie. Tabelle temporanee e variabili di sessione non persistono tra le esecuzioni. Ogni transazione manuale riserva una connessione.",
     idleTimeoutHint: "Si applica solo alla famiglia MySQL e a MongoDB: recupera le connessioni fisiche inattive nel pool senza cambiare lo stato della connessione (rimane connessa).",
     idleDisconnect: "Disconnessione automatica in caso di inattività (secondi)",
     idleDisconnectHint: "Il pool di connessioni viene chiuso automaticamente dopo questo numero di secondi senza attività di query; a differenza del «Timeout Inattività» sopra, che recupera solo le connessioni fisiche inattive all'interno del pool.",
@@ -2730,7 +2747,15 @@ export default withEnglishFallback({
     searchResults: "Cerca per numero, nome o SQL",
     exportSelectedResultsXlsx: "Esporta XLSX",
     batchLoadedRowsOnly: "Usa le righe caricate e i valori originali; le query non vengono rieseguite.",
-    batchIncompleteResult: "Incompleto",
+    batchResultSet: "Risultato",
+    batchLoadedRowCount: "Righe caricate",
+    batchExportScope: "Esportazione XLSX",
+    batchExportLoadedRows: "Solo righe caricate ({rows})",
+    batchExportAllRows: "Tutte le righe",
+    batchExportLoadedHint: "Esportazione di {rows} righe da {count} risultati senza ripetere le query.",
+    batchExportAllRowsHint: "Esportazione di tutte le righe dei {count} risultati selezionati. Query da ripetere: {queries}.",
+    batchExportEmpty: "Seleziona un risultato da esportare.",
+    batchExportUnavailable: "Impossibile esportare tutte le righe di “{name}”. Carica tutte le righe e riprova.",
     batchCopyUnsupportedResult: "{name}: nessuna mappatura INSERT sicura per una singola tabella oppure mancano i valori completi delle celle. Non è stato copiato nulla.",
     batchResultsChanged: "I risultati sono cambiati durante la generazione. Non è stato copiato nulla; seleziona nuovamente i risultati.",
     batchResultActions: "Azioni batch",

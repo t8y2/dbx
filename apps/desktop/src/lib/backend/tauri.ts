@@ -6672,6 +6672,7 @@ export interface TableImportPreviewRequest {
 
 export interface TableImportCreateTablePreviewRequest {
   connectionId: string;
+  database?: string | null;
   schema: string;
   table: string;
   sourceColumns: string[];
@@ -7125,6 +7126,7 @@ export interface TableExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   primaryKeys?: string[];
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
   primaryKeyMode?: "include" | "exclude-generated" | "exclude-all";
@@ -7214,6 +7216,7 @@ export interface QueryResultExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   autoFilter?: boolean;
   identifierQuote?: string;
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
@@ -7508,6 +7511,7 @@ export async function exportQueryResultXlsx(
   dateTimeFormat?: string,
   headerCommentRows?: boolean,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_result_xlsx", {
     request: {
@@ -7522,6 +7526,7 @@ export async function exportQueryResultXlsx(
       dateTimeFormat,
       headerCommentRows,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }
@@ -7541,6 +7546,7 @@ export async function exportQueryResultsXlsx(
   autoFilter?: boolean,
   dateTimeFormat?: string,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_results_xlsx", {
     request: {
@@ -7549,6 +7555,7 @@ export async function exportQueryResultsXlsx(
       autoFilter,
       dateTimeFormat,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }

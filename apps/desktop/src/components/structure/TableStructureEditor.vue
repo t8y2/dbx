@@ -136,7 +136,7 @@ import { queryTimeoutSecsForConcurrentIndex, queryTimeoutSecsForConnection } fro
 import { isMacOS } from "@/lib/backend/platform";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
-import { invalidateObjectDdl, invalidateObjectDdlCache, loadObjectDdl } from "@/lib/metadata/objectDdlCache";
+import { invalidateObjectDdlCache, loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { invalidateObjectMetadataCache, loadObjectMetadataFacet, type ObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
 import { formatObjectBrowserBytes, formatObjectBrowserCount } from "@/lib/table/objectBrowserRows";
@@ -644,6 +644,17 @@ function ddlRequest(): StructureDdlRequest {
     objectType: props.tableType === "view" ? "VIEW" : props.tableType === "materialized_view" ? "MATERIALIZED_VIEW" : undefined,
     ...(props.exactIdentity ? { exactIdentity: true } : {}),
   };
+}
+
+/** Table-scoped invalidation covers every DDL key variant (catalog, object type,
+ * Oracle separate indexes/owner, exact identity) and the table's metadata facets. */
+function invalidateStructureDdlCaches() {
+  return invalidateObjectDdlCache({
+    connectionId: props.connectionId,
+    database: props.database,
+    schema: metadataSchema.value,
+    tableName: props.tableName,
+  });
 }
 
 function getStructureColumns(request: StructureDdlRequest) {
@@ -4425,13 +4436,19 @@ async function reloadStructureFromDatabase() {
   const preserveOracleIndexDraft = oracleIndexRefreshGuard.value?.target === oracleIndexTargetIdentity(oracleConstraintTarget());
   const metadataMatch = { connectionId: props.connectionId, database: props.database, schema: metadataSchema.value, tableName: props.tableName };
   invalidateTableMetadataCache(metadataMatch);
-  await invalidateObjectDdl(ddlRequest());
+  await invalidateStructureDdlCaches();
   loadedMetadataFacets.clear();
   // Reloading from the database discards drafts (triggers/constraints above do
-  // the same), so an edited DDL script must not survive as a stale overlay.
+  // the same), so an edited DDL script must not survive as a stale overlay. The
+  // cached DDL baseline is stale on every tab, not just while the DDL tab is
+  // active; otherwise switching to DDL later reuses rawDdlContent.
+  ddlLoadRequestId++;
   ddlDraft.value = null;
+  ddlFetched.value = false;
+  ddlLoading.value = false;
+  ddlLoadError.value = "";
+  rawDdlContent.value = "";
   if (refreshDdl) {
-    ddlFetched.value = false;
     await Promise.all([fetchDdl(true), loadVisibleTableComment(true), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
     markDraftHydratedAndSync();
   } else if (refreshLayout) {
@@ -7158,8 +7175,7 @@ async function applyExistingPrimaryKey(): Promise<boolean> {
     if (connectionCurrent()) {
       try {
         invalidateTableMetadataCache(plan.target);
-        await invalidateObjectMetadataCache(plan.target);
-        await invalidateObjectDdl(plan.target);
+        await invalidateObjectDdlCache(plan.target);
       } catch (error) {
         result.readbackError = [result.readbackError, primaryKeyError(error)].filter(Boolean).join("\n");
       }
@@ -7279,9 +7295,8 @@ async function applyOracleForeignKeyPlan(): Promise<boolean> {
         }
         for (const object of affected.values()) {
           invalidateTableMetadataCache(object);
-          await invalidateObjectMetadataCache(object);
           if (!sameTarget() || !connectionCurrent()) return false;
-          await invalidateObjectDdl(object);
+          await invalidateObjectDdlCache(object);
           if (!sameTarget() || !connectionCurrent()) return false;
         }
       } catch (error) {
@@ -7384,9 +7399,8 @@ async function applyOracleConstraintPlan(): Promise<boolean> {
     if (!sameTarget() || !connectionCurrent()) return false;
     if (result.steps.some((step) => step.state !== "notExecuted")) {
       invalidateTableMetadataCache(plan.target);
-      await invalidateObjectMetadataCache(plan.target);
       if (!sameTarget() || !connectionCurrent()) return false;
-      await invalidateObjectDdl(plan.target);
+      await invalidateObjectDdlCache(plan.target);
       if (!sameTarget() || !connectionCurrent()) return false;
       loadedMetadataFacets.clear();
     }
@@ -7715,8 +7729,7 @@ async function applyOracleForeignKeyCreatePlan(): Promise<boolean> {
       const createdName = foldCreatedTableName(plan.target.tableName, plan.target.databaseType);
       for (const object of [{ ...plan.target, tableName: createdName }, ...plan.changes.map((change) => ({ ...plan.target, schema: change.target!.refSchema, tableName: change.target!.refTable }))]) {
         invalidateTableMetadataCache(object);
-        await invalidateObjectMetadataCache(object);
-        await invalidateObjectDdl(object);
+        await invalidateObjectDdlCache(object);
       }
       if (!sameTarget()) {
         toast(`${t("oracleForeignKey.executionFailed")}\n${details}`, 10000);
@@ -8001,8 +8014,7 @@ async function applyTriggerStructure(validation?: { preflight: () => Promise<voi
     } else {
       const metadataMatch = { connectionId: plan.target.connectionId, database: plan.target.database, catalog: plan.target.catalog, schema: plan.target.owner, tableName: plan.target.tableName };
       invalidateTableMetadataCache(metadataMatch);
-      await invalidateObjectMetadataCache(metadataMatch);
-      await invalidateObjectDdl(metadataMatch);
+      await invalidateObjectDdlCache(metadataMatch);
       saving.value = false;
       postSaveRefreshing.value = true;
       skipNextRefreshVersion = true;
@@ -8173,8 +8185,7 @@ async function applyChanges() {
     if (!isCreateMode.value && props.tableName) {
       const metadataMatch = { connectionId: props.connectionId, database: props.database, schema: metadataSchema.value, tableName: props.tableName };
       invalidateTableMetadataCache(metadataMatch);
-      await invalidateObjectMetadataCache(metadataMatch);
-      await invalidateObjectDdl(ddlRequest());
+      await invalidateStructureDdlCaches();
       loadedMetadataFacets.clear();
     }
     toast(t(isCreateMode.value ? "structureEditor.created" : databaseType.value === "starrocks" && refreshScope.columns ? "starrocksLayout.alterSubmitted" : "structureEditor.saved"), 4000);
@@ -8250,7 +8261,7 @@ async function onStarRocksAlterCompleted() {
   const metadataRequest = { connectionId: props.connectionId, database: props.database, schema: metadataSchema.value, tableName: props.tableName!, catalog: props.catalog };
   try {
     invalidateTableMetadataCache(metadataRequest);
-    await Promise.all([invalidateObjectMetadataCache(metadataRequest), invalidateObjectDdl(ddlRequest())]);
+    await invalidateStructureDdlCaches();
     const [nextColumns, ddlResult] = await Promise.all([api.getColumns(props.connectionId, props.database, metadataSchema.value, props.tableName!, props.catalog), loadObjectDdl(ddlRequest(), { force: true })]);
     const formatted = await formatStructureDdl(ddlResult.ddl);
     // Editing while the fetch is in flight must preserve the new draft.

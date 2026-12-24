@@ -67,6 +67,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Propiedades",
+    value: "Valor de secuencia",
+    ordered: "Ordenada",
+    undo: "Deshacer cambios",
+    cache: "1 desactiva la caché",
+    noValue: "Valor no disponible. Compruebe los permisos del diccionario.",
+    restart: "Valor almacenado: {from}. Reiniciar el siguiente valor en {to} puede duplicar claves.",
+    conflict: "Han cambiado la definición, los permisos o el valor. Actualice e inténtelo de nuevo.",
+    invalidIncrement: "El incremento debe ser distinto de cero y su magnitud menor que la diferencia entre los límites.",
+    invalidCacheSize: "Use un tamaño de caché positivo e inferior a la longitud del ciclo si está activado.",
+    partial: "Las sentencias se aplican por separado. Si una falla, pueden quedar cambios parciales.",
+  },
   oracleTrigger: {
     errorPositionUnavailable: "Código fuente abierto. No se pudo verificar la ubicación del error; consulte la línea y la columna indicadas.",
     reconcileStructure: "Reconciliar cambios aplicados",
@@ -2024,6 +2037,10 @@ export default withEnglishFallback({
     idleTimeout: "Tiempo de espera inactivo (segundos)",
     manualTransactionTimeout: "Tiempo de inactividad de la transacción (segundos)",
     manualTransactionTimeoutHint: "Una transacción manual sin ninguna sentencia ejecutada durante este tiempo se revierte automáticamente. Rango permitido: {min}–{max} segundos.",
+    mysqlConnectionLimitShort: "Reduce la cantidad de puertos locales usados para acceder a la base de datos.",
+    mysqlConnectionLimit: "Conexiones máximas",
+    mysqlConnectionLimitHint:
+      "0 mantiene el comportamiento predeterminado. Con 1–100, al reconectar, las pestañas y las consultas de metadatos comparten un grupo de conexiones. Use 1 para ejecutar en serie. Las tablas temporales y variables de sesión no se conservan entre ejecuciones. Las transacciones manuales reservan una conexión.",
     idleTimeoutHint: "Solo se aplica a la familia MySQL y MongoDB: recupera las conexiones físicas inactivas del grupo sin cambiar el estado de la conexión (sigue conectada).",
     idleDisconnect: "Desconexión automática por inactividad (segundos)",
     idleDisconnectHint: "El grupo de conexiones se cierra automáticamente tras este número de segundos sin actividad de consultas; a diferencia del «Tiempo de espera inactivo» anterior, que solo recupera las conexiones físicas inactivas dentro del grupo.",
@@ -2821,7 +2838,15 @@ export default withEnglishFallback({
     searchResults: "Buscar por número, nombre o SQL",
     exportSelectedResultsXlsx: "Exportar XLSX",
     batchLoadedRowsOnly: "Usa las filas cargadas y los valores originales; no se vuelven a ejecutar las consultas.",
-    batchIncompleteResult: "Incompleto",
+    batchResultSet: "Resultados",
+    batchLoadedRowCount: "Filas cargadas",
+    batchExportScope: "Alcance de XLSX",
+    batchExportLoadedRows: "Solo las cargadas ({rows})",
+    batchExportAllRows: "Todas las filas",
+    batchExportLoadedHint: "Se exportarán {rows} filas de {count} conjuntos sin repetir consultas.",
+    batchExportAllRowsHint: "Se exportarán todas las filas de {count} conjuntos. Consultas que se repetirán: {queries}.",
+    batchExportEmpty: "Selecciona un conjunto de resultados para exportar.",
+    batchExportUnavailable: "No se pudieron exportar todas las filas de «{name}». Cárgalas todas y vuelve a intentarlo.",
     batchCopyUnsupportedResult: "{name}: no hay una asignación segura de INSERT para una sola tabla o faltan valores completos de celdas. No se copió nada.",
     batchResultsChanged: "Los resultados cambiaron durante la generación. No se copió nada; vuelve a seleccionar los resultados.",
     batchResultActions: "Acciones por lotes",

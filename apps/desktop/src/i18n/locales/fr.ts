@@ -65,6 +65,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Propriétés",
+    value: "Valeur de séquence",
+    ordered: "Ordonnée",
+    undo: "Annuler les modifications",
+    cache: "1 désactive le cache",
+    noValue: "Valeur indisponible. Vérifiez les droits d’accès au dictionnaire.",
+    restart: "Valeur enregistrée : {from}. Définir la prochaine valeur à {to} risque de créer des clés en double.",
+    conflict: "La définition, les droits ou la valeur ont changé. Actualisez et réessayez.",
+    invalidIncrement: "L’incrément doit être non nul et sa valeur absolue inférieure à l’écart entre les bornes.",
+    invalidCacheSize: "La taille du cache doit être positive et inférieure à la longueur du cycle si activé.",
+    partial: "Chaque instruction est appliquée séparément. Certaines modifications peuvent persister en cas d’échec.",
+  },
   oracleSecurity: {
     directSqlNotice: "Uniquement les droits directs visibles, pas les permissions effectives de la session ni un script de rejeu complet. L'héritage et les accordants figurent dans les détails de la source.",
     searchOwner: "Rechercher un propriétaire/schéma",
@@ -2130,6 +2143,10 @@ export default withEnglishFallback({
     idleTimeout: "Délai d'inactivité (secondes)",
     manualTransactionTimeout: "Délai d'inactivité des transactions (secondes)",
     manualTransactionTimeoutHint: "Une transaction manuelle sans instruction exécutée pendant cette durée est annulée automatiquement. Plage autorisée : {min}–{max} secondes.",
+    mysqlConnectionLimitShort: "Réduit le nombre de ports locaux utilisés pour accéder à la base de données.",
+    mysqlConnectionLimit: "Connexions maximales",
+    mysqlConnectionLimitHint:
+      "0 conserve le comportement par défaut. De 1 à 100, après reconnexion, les onglets et les requêtes de métadonnées partagent un pool. Choisissez 1 pour une exécution en série. Les tables temporaires et les variables de session sont perdues entre les exécutions. Chaque transaction manuelle réserve une connexion.",
     idleTimeoutHint: "S'applique uniquement à la famille MySQL et à MongoDB : récupère les connexions physiques inactives du pool sans changer l'état de la connexion (elle reste connectée).",
     idleDisconnect: "Déconnexion automatique en cas d'inactivité (secondes)",
     idleDisconnectHint: "Le pool de la connexion est fermé automatiquement après ce nombre de secondes sans aucune activité de requête ; contrairement au « Délai d'inactivité » ci-dessus, qui ne récupère que les connexions physiques inactives du pool.",
@@ -2691,7 +2708,15 @@ export default withEnglishFallback({
     searchResults: "Rechercher par numéro, nom ou SQL",
     exportSelectedResultsXlsx: "Exporter en XLSX",
     batchLoadedRowsOnly: "Utilise les lignes chargées et les valeurs d'origine ; les requêtes ne sont pas réexécutées.",
-    batchIncompleteResult: "Incomplet",
+    batchResultSet: "Résultat",
+    batchLoadedRowCount: "Lignes chargées",
+    batchExportScope: "Export XLSX",
+    batchExportLoadedRows: "Lignes chargées ({rows})",
+    batchExportAllRows: "Toutes les lignes",
+    batchExportLoadedHint: "Export de {rows} lignes de {count} résultats sans relancer les requêtes.",
+    batchExportAllRowsHint: "Export de toutes les lignes des {count} résultats sélectionnés. Requêtes à relancer : {queries}.",
+    batchExportEmpty: "Sélectionnez un résultat à exporter.",
+    batchExportUnavailable: "Impossible d’exporter toutes les lignes de « {name} ». Chargez toutes les lignes et réessayez.",
     batchCopyUnsupportedResult: "{name} : aucune correspondance INSERT mono-table sûre, ou les valeurs complètes des cellules sont indisponibles. Rien n'a été copié.",
     batchResultsChanged: "Les résultats ont changé pendant la génération. Rien n'a été copié ; sélectionnez à nouveau les résultats.",
     batchResultActions: "Actions par lot",

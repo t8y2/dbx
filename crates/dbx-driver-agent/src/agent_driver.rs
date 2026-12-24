@@ -19,6 +19,18 @@ use crate::startup_cleanup::{StartupChildExit, StartupCleanupGuard};
 
 type PendingAgentResponse = tokio::sync::oneshot::Sender<Result<Value, String>>;
 
+// Borrow large parameter batches instead of rebuilding the entire JSON tree for the envelope.
+fn serialize_agent_request(id: u64, method: &str, params: &Value) -> serde_json::Result<String> {
+    #[derive(Serialize)]
+    struct Request<'a> {
+        jsonrpc: &'static str,
+        id: u64,
+        method: &'a str,
+        params: &'a Value,
+    }
+    serde_json::to_string(&Request { jsonrpc: "2.0", id, method, params })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RuntimeCallPolicy {
     CancelSession,
@@ -322,8 +334,7 @@ impl AgentRuntimeClient {
             None
         };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let request = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        let request_line = serde_json::to_string(&request)
+        let request_line = serialize_agent_request(id, method, &params)
             .map_err(|e| AgentCallError::Transport { message: format!("Failed to serialize JSON-RPC request: {e}") })?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.pending
@@ -2567,14 +2578,8 @@ impl AgentDriverClient {
         self.next_id += 1;
         let id = self.next_id;
 
-        let request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let request_line =
-            serde_json::to_string(&request).map_err(|e| format!("Failed to serialize JSON-RPC request: {e}"))?;
+        let request_line = serialize_agent_request(id, method, &params)
+            .map_err(|e| format!("Failed to serialize JSON-RPC request: {e}"))?;
 
         // A dedicated SQL Server query must remain cancellable even before
         // the Agent consumes its JSON request. Keep other clients unchanged.
@@ -7632,6 +7637,20 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn serializes_agent_request_with_bound_parameters() {
+        let params = serde_json::json!({
+            "agentSessionId": "session",
+            "boundStatements": [{"parameters": ["中文\n\"'", null, true, 1234]}],
+        });
+        let line = super::serialize_agent_request(42, "execute_batch", &params).unwrap();
+        assert!(!line.contains('\n'));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            serde_json::json!({"jsonrpc":"2.0", "id":42, "method":"execute_batch", "params":params})
+        );
+    }
+
+    #[test]
     fn builds_agent_handshake_request_params() {
         let params = agent_handshake_params("0.5.13");
 
@@ -7677,6 +7696,7 @@ for line in sys.stdin:
         let bound = vec![dbx_types::types::BlobBoundStatement {
             preview_sql: previews[0].clone(),
             sql: "UPDATE t SET b=?".into(),
+            parameters: Vec::new(),
             blob_parameters: vec!["00ff80".into()],
         }];
         let error = client

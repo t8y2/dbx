@@ -300,10 +300,11 @@ ${worksheetRels}
 </Relationships>`;
 }
 
-function stylesXml(): string {
+function stylesXml(fontFamily?: string): string {
+  const font = escapeXml(fontFamily || "Calibri") || "Calibri";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+  <fonts count="2"><font><sz val="11"/><name val="${font}"/></font><font><b/><sz val="11"/><name val="${font}"/></font></fonts>
   <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
   <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
@@ -366,15 +367,15 @@ function createZip(files: Array<{ path: string; content: string }>): Uint8Array 
   return concatBytes([...localParts, central, end]);
 }
 
-export function buildXlsxWorkbook(data: XlsxWorksheetData): Uint8Array {
-  return buildXlsxWorkbookMulti([data]);
+export function buildXlsxWorkbook(data: XlsxWorksheetData, fontFamily?: string): Uint8Array {
+  return buildXlsxWorkbookMulti([data], fontFamily);
 }
 
-export function buildXlsxWorkbookMulti(sheets: readonly XlsxWorksheetData[]): Uint8Array {
-  return buildXlsxWorkbookMultiWithMaxRows(sheets, XLSX_MAX_DATA_ROWS);
+export function buildXlsxWorkbookMulti(sheets: readonly XlsxWorksheetData[], fontFamily?: string): Uint8Array {
+  return buildXlsxWorkbookMultiWithMaxRows(sheets, XLSX_MAX_DATA_ROWS, fontFamily);
 }
 
-export function buildXlsxWorkbookMultiWithMaxRows(sheets: readonly XlsxWorksheetData[], maxDataRowsPerSheet: number): Uint8Array {
+export function buildXlsxWorkbookMultiWithMaxRows(sheets: readonly XlsxWorksheetData[], maxDataRowsPerSheet: number, fontFamily?: string): Uint8Array {
   if (sheets.length === 0) throw new Error("At least one worksheet is required");
   const segments = splitWorksheetsForMaxRows(sheets, maxDataRowsPerSheet);
   const sheetNames = normalizeUniqueSheetNames(segments);
@@ -383,7 +384,7 @@ export function buildXlsxWorkbookMultiWithMaxRows(sheets: readonly XlsxWorksheet
     { path: "_rels/.rels", content: rootRelsXml() },
     { path: "xl/workbook.xml", content: workbookXml(sheetNames) },
     { path: "xl/_rels/workbook.xml.rels", content: workbookRelsXml(segments.length) },
-    { path: "xl/styles.xml", content: stylesXml() },
+    { path: "xl/styles.xml", content: stylesXml(fontFamily) },
     ...segments.map((segment, index) => ({ path: `xl/worksheets/sheet${index + 1}.xml`, content: worksheetXml(segment) })),
   ]);
 }

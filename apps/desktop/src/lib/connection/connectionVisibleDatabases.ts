@@ -52,7 +52,12 @@ export function visibleObjectFiltersNeedReset(previous: VisibleObjectFilterConne
 function visibleDatabaseFingerprint(connection: VisibleDatabaseConnectionFields): string {
   return JSON.stringify({
     db_type: connection.db_type,
-    driver_profile: connection.driver_profile || "",
+    // Generic JDBC connections resolve their dialect from the selected driver
+    // profile, so switching profiles can change which visible filter applies
+    // (database vs. schema). Native families keep their namespace family across
+    // compatible profile switches (MySQL → PolarDB, Oracle thin → OCI, …), so
+    // the profile must not invalidate filters for the same server (#17400).
+    driver_profile: connection.db_type === "jdbc" ? connection.driver_profile || "" : "",
     host: connection.host || "",
     port: Number(connection.port) || 0,
     username: connection.username || "",

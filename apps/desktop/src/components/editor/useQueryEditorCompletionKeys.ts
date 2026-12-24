@@ -29,7 +29,7 @@ interface QueryEditorCompletionKeysOptions {
   props: Readonly<QueryEditorProps>;
   settingsStore: ReturnType<typeof useSettingsStore>;
   runtime: QueryEditorCodeMirrorRuntime;
-  completion: Pick<ReturnType<typeof useQueryEditorCompletion>, "suppressAutoStartUntil">;
+  completion: Pick<ReturnType<typeof useQueryEditorCompletion>, "suppressAutoStartUntil" | "exactSqlSnippet">;
   batchSelection: Pick<ReturnType<typeof useQueryEditorBatchSelection>, "applySelectedBatchColumnSelection">;
   isEditorComposing: (view: EditorViewType) => boolean;
   retryDelayMs: number;
@@ -162,31 +162,43 @@ export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysO
     return true;
   }
 
-  function acceptCompletionOrNextSnippetField(view: EditorViewType): boolean {
+  function acceptCompletionOrNextSnippetField(view: EditorViewType, visibleCompletionOnly = false): boolean {
     // A non-empty selection belongs to snippet navigation or block indentation,
     // not word completion. A popup opened by an indent edit must not hijack Tab.
     if (isEditorComposing(view)) return false;
     if (view.state.selection.ranges.every((range) => range.empty)) {
       const completionStatus = codeMirrorRuntime.codeMirrorCompletionStatus?.(view.state) ?? null;
+      if (visibleCompletionOnly && completionStatus !== "active") return false;
       if (isBatchColumnSelectionCompletionActive(completionStatus) && applySelectedBatchColumnSelection(view)) return true;
       if (completionStatus === "active" && canAcceptCurrentCompletionOnTab(view) && acceptSelectedOrFirstCompletion(view, codeMirrorRuntime.codeMirrorAcceptCompletion, codeMirrorRuntime.codeMirrorSelectedCompletionIndex, codeMirrorRuntime.codeMirrorSelectFirstCompletion)) return true;
-      if (completionStatus && canAcceptCurrentCompletionOnTab(view)) return waitForCompletionTab(view);
+      if (!visibleCompletionOnly && completionStatus && canAcceptCurrentCompletionOnTab(view)) return waitForCompletionTab(view);
     }
-    return codeMirrorRuntime.codeMirrorNextSnippetField?.(view) ?? false;
+    return !visibleCompletionOnly && (codeMirrorRuntime.codeMirrorNextSnippetField?.(view) ?? false);
   }
 
   function acceptSnippetCompletionOnSpace(view: EditorViewType): boolean {
     if (isEditorComposing(view)) return false;
     const triggerKey = settingsStore.editorSettings.snippetTriggerKey;
     if (triggerKey !== "space" && triggerKey !== "both") return false;
-    if (codeMirrorRuntime.codeMirrorCompletionStatus?.(view.state) !== "active") return false;
-    if (!view.state.selection.main.empty) return false;
+    const { state } = view;
+    const status = codeMirrorRuntime.codeMirrorCompletionStatus?.(state);
+    if (!status || state.readOnly || !state.selection.main.empty) return false;
+    const target = status === "active" ? getTargetCompletion(view) : null;
+    if (status === "active") {
+      if (target?.type !== "snippet" || target.dbxBatchColumnSelection || target.dbxBatchColumnSelectionAction) return false;
+      if (acceptSelectedOrFirstCompletion(view, codeMirrorRuntime.codeMirrorAcceptCompletion, codeMirrorRuntime.codeMirrorSelectedCompletionIndex, codeMirrorRuntime.codeMirrorSelectFirstCompletion)) return true;
+    }
 
-    const target = getTargetCompletion(view);
-    if (target?.type !== "snippet") return false;
-    if (target?.dbxBatchColumnSelection || target?.dbxBatchColumnSelectionAction) return false;
-
-    return acceptSelectedOrFirstCompletion(view, codeMirrorRuntime.codeMirrorAcceptCompletion, codeMirrorRuntime.codeMirrorSelectedCompletionIndex, codeMirrorRuntime.codeMirrorSelectFirstCompletion);
+    // Before the popup opens or its interaction delay expires, only expand a
+    // complete, standalone trigger. Never defer a literal space to a later edit.
+    if (state.selection.ranges.length !== 1) return false;
+    const cursor = state.selection.main.head;
+    const token = syntaxTree(state).resolveInner(cursor, -1);
+    if (token.name !== "Identifier" || token.to !== cursor || token.parent?.name !== "Statement" || token.parent.from !== token.from || token.parent.to !== cursor) return false;
+    const option = completion.exactSqlSnippet(state.sliceDoc(token.from, cursor), token.from);
+    if (!option || typeof option.apply !== "function" || (target && target.label !== option.label)) return false;
+    option.apply(view, option, token.from, cursor);
+    return true;
   }
 
   function acceptSqlServerCompletionOnSpace(view: EditorViewType): boolean {

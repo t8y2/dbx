@@ -203,12 +203,46 @@ class BlobBoundExecutorTest {
         assertEquals(1, jdbc.rollbacks); assertEquals(2, jdbc.closedStatements);
     }
 
+    @Test void repeatedSqlStillValidatesEachRowAndRescansChangedSql() {
+        String insert = "INSERT INTO t (b) VALUES (?)";
+        BlobBoundStatement single = new BlobBoundStatement(PREVIEW, insert, List.of("01"));
+        List<String> previews = List.of(PREVIEW, PREVIEW, PREVIEW);
+        BlobBoundStatement.validate(previews, List.of(bound(), bound(), single));
+        assertThrows(IllegalArgumentException.class, () -> BlobBoundStatement.validate(
+            previews, List.of(bound(), bound(), new BlobBoundStatement(PREVIEW, insert, List.of("01", "02")))));
+        assertThrows(IllegalArgumentException.class, () -> BlobBoundStatement.validate(
+            List.of(PREVIEW, "edited", PREVIEW), List.of(bound(), bound(), single)));
+    }
+
     @Test void invalidLaterParameterCountFailsBeforeAnyWriteAndIgnoresQuotedMarkers() {
         Fake jdbc=new Fake();
         assertThrows(IllegalArgumentException.class,()->run(jdbc,Arrays.asList(bound(),new BlobBoundStatement(PREVIEW,SQL,Arrays.asList("cafe"))),true));
         assertEquals(0,jdbc.executions); assertNull(jdbc.preparedSql);
         BlobBoundStatement.validate(Arrays.asList(PREVIEW),Arrays.asList(new BlobBoundStatement(PREVIEW,
             "BEGIN UPDATE t SET b=?; x:='?''?'; x:=q'[?]'; -- ?\n/* ? */ END;",Arrays.asList("cafe"))));
+    }
+
+    @Test void mixedScalarAndBlobStatementsKeepTheirParametersBound() {
+        Fake jdbc = new Fake();
+        String scalarSql = "UPDATE t SET note=? WHERE id=1";
+        BlobBoundStatement scalar = new com.google.gson.Gson().fromJson(
+            "{\"previewSql\":\"" + scalarSql + "\",\"sql\":\"" + scalarSql + "\",\"parameters\":[\"hello\"],\"blobParameters\":[]}",
+            BlobBoundStatement.class);
+        String blobSql = "UPDATE t SET b=? WHERE id=1";
+        BlobBoundStatement blob = new BlobBoundStatement(blobSql, blobSql, List.of("00"));
+        BlobBoundExecutor.execute(jdbc.connection(),
+            List.of(scalarSql, blobSql), List.of(scalar, blob), null, s -> s, () -> null, 7, false);
+        assertEquals(2, jdbc.executions);
+        assertEquals(2, jdbc.closedStatements);
+    }
+
+    @Test void rejectsUnboundPlaceholderInsteadOfExecutingItAsPlainSql() {
+        String sql = "UPDATE t SET note=? WHERE id=1";
+        BlobBoundStatement unbound = new com.google.gson.Gson().fromJson(
+            "{\"previewSql\":\"" + sql + "\",\"sql\":\"" + sql + "\"}",
+            BlobBoundStatement.class);
+        assertThrows(IllegalArgumentException.class, () -> BlobBoundStatement.validate(
+            List.of(sql), List.of(unbound)));
     }
 
     @Test void legacyAgentRejectsBindingBeforeCallingLegacyBatch() {

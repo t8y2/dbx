@@ -1,8 +1,13 @@
-import { analyzeSqlStatements, type SqlStatementAnalysisRequest } from "./sqlStatementAnalysis";
+import { SqlStatementAnalysisEngine, type SqlStatementAnalysisRequest } from "./sqlStatementAnalysis";
+import { SqlWorkerDocument, type SqlWorkerMessage } from "./sqlWorkerDocument";
 
-self.onmessage = (event: MessageEvent<{ id: number; input: SqlStatementAnalysisRequest }>) => {
+const engine = new SqlStatementAnalysisEngine();
+const document = new SqlWorkerDocument();
+
+self.onmessage = (event: MessageEvent<SqlWorkerMessage<SqlStatementAnalysisRequest>>) => {
   try {
-    self.postMessage({ id: event.data.id, result: analyzeSqlStatements(event.data.input) });
+    const { input, doc, changes } = document.receive(event.data);
+    self.postMessage({ id: event.data.id, result: engine.analyze(input, doc, changes) });
   } catch (error) {
     self.postMessage({ id: event.data.id, error: error instanceof Error ? error.message : String(error) });
   }

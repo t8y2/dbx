@@ -286,6 +286,10 @@ export function isReopenClosedTabShortcut(event: ShortcutLikeEvent, shortcuts?: 
   return matchesShortcut(event, actionShortcut("reopenClosedTab", shortcuts));
 }
 
+export function isOpenRecentTabsShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("openRecentTabs", shortcuts));
+}
+
 export function isOpenRecentTablesShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
   return matchesShortcut(event, actionShortcut("openRecentTables", shortcuts));
 }

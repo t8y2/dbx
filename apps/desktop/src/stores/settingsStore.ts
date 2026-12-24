@@ -908,7 +908,7 @@ const TAB_PLACEMENTS = ["top", "bottom", "left", "right"] as const;
 export type TabPlacement = (typeof TAB_PLACEMENTS)[number];
 const CONNECTION_TAB_COLOR_SCOPES = ["all", "active"] as const;
 export type ConnectionTabColorScope = (typeof CONNECTION_TAB_COLOR_SCOPES)[number];
-const TAB_GROUP_MODES = ["none", "database-type", "database", "connection", "sidebar"] as const;
+const TAB_GROUP_MODES = ["none", "tab-type", "database-type", "database", "connection", "sidebar"] as const;
 export type TabGroupMode = (typeof TAB_GROUP_MODES)[number];
 export interface TabGroupCustomization {
   name?: string;

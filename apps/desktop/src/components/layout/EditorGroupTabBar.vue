@@ -494,6 +494,7 @@ watch(
  */
 const tabGroupItems = computed(() => [
   { value: "none", label: t("settings.tabGroupNone") },
+  { value: "tab-type", label: t("settings.tabGroupTabType") },
   { value: "database-type", label: t("settings.tabGroupDatabaseType") },
   { value: "database", label: t("settings.tabGroupDatabase") },
   { value: "connection", label: t("settings.tabGroupConnection") },
@@ -534,7 +535,7 @@ async function persistTabPreferences(partial: TabPreferencePatch) {
 }
 
 function updateTabGroupMode(value: string) {
-  if (value === "none" || value === "database-type" || value === "database" || value === "connection" || value === "sidebar") void persistTabPreferences({ tabGroupMode: value });
+  if (value === "none" || value === "tab-type" || value === "database-type" || value === "database" || value === "connection" || value === "sidebar") void persistTabPreferences({ tabGroupMode: value });
 }
 
 function updateTabSortMode(value: string) {
@@ -571,7 +572,29 @@ function databaseTabGroupKey(tab: QueryTab) {
   return JSON.stringify([tab.connectionId, database ? tab.catalog || "" : "", database]);
 }
 
+const tabTypeGroupLabels = {
+  query: "tabs.tabTypeGroupQuery",
+  data: "tabs.tabTypeGroupData",
+  structure: "tabs.tabTypeGroupStructure",
+  routine: "tabs.tabTypeGroupRoutine",
+  source: "tabs.tabTypeGroupSource",
+  plugin: "tabs.pluginTabs",
+  other: "tabs.tabTypeGroupOther",
+} as const;
+
+function tabTypeGroup(tab: QueryTab): keyof typeof tabTypeGroupLabels {
+  const objectType = (tab.objectSource ?? tab.sourceLoad?.request ?? tab.objectDetails)?.objectType;
+  if (objectType === "FUNCTION" || objectType === "PROCEDURE" || objectType === "PACKAGE" || objectType === "PACKAGE_BODY" || tab.mode === "pl-debug") return "routine";
+  if (tab.mode === "data" || tab.mode === "mongo") return "data";
+  if (tab.mode === "structure") return "structure";
+  if (objectType || tab.sourceView) return "source";
+  if (tab.mode === "query") return "query";
+  if (tab.mode === "plugin-workbench" || tab.mode === "plugin-filesystem") return "plugin";
+  return "other";
+}
+
 function tabGroupKey(tab: QueryTab) {
+  if (settingsStore.editorSettings.tabGroupMode === "tab-type") return tabTypeGroup(tab);
   // Standalone plugin pages must not share the unbound SQL tabs' empty key.
   if (isConnectionlessPluginTab(tab)) return "connectionless:plugin";
   const connection = connectionStore.getConfig(tab.connectionId);
@@ -1037,6 +1060,7 @@ const editingTabGroupColor = ref("");
 const editingTabGroupFallbackColor = ref(tabGroupPalette[0]!);
 
 function tabGroupDefaultLabel(tab: QueryTab) {
+  if (settingsStore.editorSettings.tabGroupMode === "tab-type") return t(tabTypeGroupLabels[tabTypeGroup(tab)]);
   if (!tab.connectionId) return t(isConnectionlessPluginTab(tab) ? "tabs.pluginTabs" : "tabs.ungroupedTabs");
   const connection = connectionStore.getConfig(tab.connectionId);
   if (settingsStore.editorSettings.tabGroupMode === "sidebar") return tabConnectionLabel(tab);
@@ -1481,7 +1505,7 @@ const tabOrganizationItems = computed(() => [
   ...tabGroupItems.value.map((item, index) => ({
     ...item,
     value: `group:${item.value}`,
-    icon: { none: Ungroup, "database-type": Database, database: Database, connection: Server, sidebar: Server }[item.value],
+    icon: { none: Ungroup, "tab-type": Blocks, "database-type": Database, database: Database, connection: Server, sidebar: Server }[item.value],
     separatorBefore: index === 0,
     groupLabel: index === 0 ? t("settings.tabGroup") : undefined,
   })),

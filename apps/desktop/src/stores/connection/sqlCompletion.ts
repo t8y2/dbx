@@ -615,14 +615,6 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return columns;
   }
 
-  function completionNameSegments(name: string): string[] {
-    return name
-      .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-      .split(/[\s_.:-]+/)
-      .map((segment) => segment.trim().toLowerCase())
-      .filter(Boolean);
-  }
-
   function orderedSubsequenceScore(text: string, filter: string): number {
     let index = 0;
     let gaps = 0;
@@ -635,13 +627,28 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return 1_000 - gaps - text.length;
   }
 
-  function textMatchScore(text: string, normalized: string): number {
-    if (!normalized) return 0;
+  function textMatchScore(candidate: string, normalized: string): number {
+    const text = candidate.toLowerCase();
     if (text === normalized) return 9_000 - text.length;
     if (text.startsWith(normalized)) return 7_500 - text.length;
-    const segments = completionNameSegments(text);
-    if (segments.some((segment) => segment.startsWith(normalized))) return 7_200 - text.length;
-    const acronym = segments.map((segment) => segment[0]).join("");
+    // Scan the original spelling so camel-case initials survive the candidate cutoff.
+    // Consume one segment at a time without allocating a split array for every table.
+    const boundaries = /[\s_.:-]+|[a-z0-9]([A-Z])/g;
+    let start = 0;
+    let acronym = "";
+    while (start < candidate.length) {
+      const boundary = boundaries.exec(candidate);
+      if (!boundary && start === 0) break; // A single word already failed the prefix check.
+      // In "aB" the captured B starts the next segment. Skip other separators entirely.
+      const end = boundary?.[1] ? boundary.index + 1 : (boundary?.index ?? candidate.length);
+      if (start < end) {
+        const segment = candidate.slice(start, end).toLowerCase();
+        if (segment.startsWith(normalized)) return 7_200 - text.length;
+        acronym += segment[0];
+      }
+      if (!boundary) break;
+      start = boundary[1] ? end : boundaries.lastIndex;
+    }
     if (acronym === normalized) return 7_100 - text.length;
     if (acronym.startsWith(normalized)) return 6_900 - text.length;
     // DataGrip-style pinyin initials for Han names, e.g. "zzj" → 总租金,
@@ -653,22 +660,17 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const subsequence = orderedSubsequenceSpan(pinyinInitials, normalized);
       if (subsequence) return 5_000 - subsequence.first * 30 - subsequence.span * 10 - text.length;
     }
-    if (normalized.length <= segments.length && segments.every((segment, index) => segment.startsWith(normalized[index] ?? ""))) return 6_700 - text.length;
     if (text.includes(normalized)) return 4_000 - text.length;
-    const subsequenceScore = orderedSubsequenceScore(text, normalized);
-    return subsequenceScore;
+    return orderedSubsequenceScore(text, normalized);
   }
 
-  function tableMatchScore(table: SqlCompletionTable, filter: string, preferredSchema?: string): number {
-    const text = table.name.toLowerCase();
-    const schema = table.schema?.toLowerCase();
-    const normalized = filter.trim().toLowerCase();
-    const score = schema && preferredSchema && schema === preferredSchema.toLowerCase() ? 10_000 : 0;
+  function tableMatchScore(table: SqlCompletionTable, normalized: string, preferredSchema?: string): number {
+    const score = preferredSchema && table.schema?.toLowerCase() === preferredSchema ? 10_000 : 0;
     if (!normalized) return score;
 
-    const nameScore = textMatchScore(text, normalized);
+    const nameScore = textMatchScore(table.name, normalized);
     const comment = table.comment?.trim() || tableCommentFromDetail(table.detail);
-    const commentScore = comment ? textMatchScore(comment.toLowerCase(), normalized) : -1;
+    const commentScore = comment ? textMatchScore(comment, normalized) : -1;
 
     const bestScore = Math.max(nameScore, commentScore > 0 ? commentScore - 50 : -1);
     return bestScore < 0 ? -1 : score + bestScore;
@@ -774,16 +776,22 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     // This synchronous snapshot is consumed by an editor event. Tracking
     // every property in a large tree would retain a dependency per field.
     const treeTables = completionTablesFromTree(toRaw(treeNodes.value), connectionId, database, schema, catalog, { matchAnyDatabase });
-    return rankCompletionTables(indexedTables.length ? indexedTables.concat(treeTables) : treeTables, filter, limit ?? 200, schema);
+    // The tree snapshot already has distinct catalog/schema/name keys. Only merged
+    // sources need another pass to reconcile duplicates and navigation types.
+    if (!indexedTables.length) return rankCompletionTables(treeTables, filter, limit ?? 200, { schema, unique: true });
+    return rankCompletionTables(indexedTables.concat(treeTables), filter, limit ?? 200, { schema });
   }
 
-  function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, schema?: string): SqlCompletionTable[] {
+  function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, options: { schema?: string; unique?: boolean } = {}): SqlCompletionTable[] {
+    const normalized = filter.trim().toLowerCase();
+    const schema = options.schema?.toLowerCase();
     const ranked: Array<{ table: SqlCompletionTable; score: number }> = [];
     for (const table of tables) {
-      const score = tableMatchScore(table, filter, schema);
+      const score = tableMatchScore(table, normalized, schema);
       if (score >= 0) ranked.push({ table, score });
     }
     ranked.sort((a, b) => b.score - a.score || a.table.name.localeCompare(b.table.name));
+    if (options.unique) return ranked.slice(0, limit).map((entry) => entry.table);
     return dedupeCompletionTables(ranked.map((entry) => entry.table)).slice(0, limit);
   }
 
@@ -791,10 +799,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const allScopes = [...completionObjectIndex.entries()].filter(([key]) => key.startsWith(`${connectionId}:${database}:`)).map(([, entry]) => entry);
     const preferred = schema ? completionObjectIndex.get(completionScopeKey(connectionId, database, schema)) : undefined;
     const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
+    const normalized = filter.trim().toLowerCase();
+    const preferredSchema = schema?.toLowerCase();
     const ranked = scopes
       .flatMap((entry) => entry?.objects ?? [])
       .filter((object) => getConfig(connectionId)?.db_type !== "oceanbase-oracle" || !schema || object.schema === schema)
-      .map((object) => ({ object, score: objectMatchScore(object, filter, schema) }))
+      .map((object) => ({ object, score: objectMatchScore(object, normalized, preferredSchema) }))
       .filter((entry) => entry.score >= 0)
       .sort((a, b) => b.score - a.score || a.object.name.localeCompare(b.object.name));
     return dedupeCompletionObjects(ranked.map((entry) => entry.object)).slice(0, limit ?? 200);
@@ -1278,7 +1288,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     // Remote queries (Dameng/Oracle) are case-sensitive, so the cache key must
     // preserve original casing — otherwise "TEST" and "test" collide and the
     // second lookup returns the first's stale results. Local lookups below stay
-    // case-insensitive because tableMatchScore normalizes internally.
+    // case-insensitive because rankCompletionTables normalizes internally.
     const relaxedFilter = relaxedCompletionTableFilter(trimmedFilter);
     const cacheKey = `${connectionId}:${database}:${catalog ?? ""}:${trimmedFilter}:${limit ?? ""}:${schema ?? ""}:${globalSearch ? "global" : "scoped"}:${currentSchema ?? ""}:${options.verifySchemaMetadata ? "verified" : "indexed"}:${options.requireComplete ? "complete" : "best-effort"}`;
     const cachedTables = completionTablesCache.value[cacheKey];

@@ -792,7 +792,7 @@ function endsOracleTransaction(statement: string | undefined): boolean {
     .filter((token) => token.kind !== "comment")
     .map((token) => token.normalized)
     .join(" ");
-  return /^(?:commit(?: work)?(?: (?:comment|write) .+)?|rollback(?: work)?)(?: ;)?$/s.test(command);
+  return /^(?:commit(?: work)?(?: comment .+| write(?: .+)?)?|rollback(?: work)?)(?: ;)?$/s.test(command);
 }
 
 function isOracleCurrentSchemaStatement(statement: string | undefined): boolean {

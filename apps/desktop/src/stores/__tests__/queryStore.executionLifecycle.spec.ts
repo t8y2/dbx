@@ -284,6 +284,8 @@ describe("query execution ownership", () => {
   it.each([
     ["INSERT INTO t VALUES (1)", true],
     ["INSERT INTO t VALUES (1);\nCOMMIT;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT WRITE;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT WORK WRITE NOWAIT BATCH;", false],
     ["INSERT INTO t VALUES (1);\n-- done\ncommit work;", false],
     ["INSERT INTO t VALUES (1);\nCOMMIT COMMENT 'nightly; job';", false],
     ["INSERT INTO t VALUES (1);\nROLLBACK;", false],

@@ -10754,6 +10754,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web",
     supportInfoOperatingSystem: "Sistem Operasi",
     supportInfoArchitecture: "Arsitektur",
+    supportInfoDesktopEnvironment: "Lingkungan Desktop",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "Jenis Database",
     supportInfoLocalDriverVersions: "Versi Driver Lokal",

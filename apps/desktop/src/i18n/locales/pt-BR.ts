@@ -11808,6 +11808,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web",
     supportInfoOperatingSystem: "Sistema operacional",
     supportInfoArchitecture: "Arquitetura",
+    supportInfoDesktopEnvironment: "Ambiente de trabalho",
     supportInfoUnknown: "Desconhecido",
     settingsTransferTitle: "Importar e exportar configurações",
     settingsTransferDescription: "Exporte as configurações do aplicativo para um arquivo para fazer backup da sua configuração, ou restaure as configurações de um arquivo de backup.",

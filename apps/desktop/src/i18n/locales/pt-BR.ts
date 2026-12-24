@@ -2703,6 +2703,7 @@ export default withEnglishFallback({
       executeScriptFromHere: "Executar script SQL a partir daqui",
       compareWithClipboard: "Comparar com a área de transferência",
       executeAllWithoutTimeout: "Executar tudo (sem limite de tempo do cliente desta vez)",
+      createViewDraft: "Gerar rascunho de visualização",
     },
     bookmarks: {
       workspaceTitle: "Marcadores",

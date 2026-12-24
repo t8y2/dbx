@@ -2774,6 +2774,7 @@ export default withEnglishFallback({
       executeScriptFromHere: "เรียกใช้สคริปต์ SQL จากที่นี่",
       compareWithClipboard: "เปรียบเทียบกับคลิปบอร์ด",
       executeAllWithoutTimeout: "เรียกใช้ทั้งหมด (ครั้งนี้ไม่กำหนดเวลาจำกัดฝั่งไคลเอนต์)",
+      createViewDraft: "สร้างฉบับร่างมุมมอง",
     },
     delimitedList: {
       title: "แปลงเป็นรายการคั่น",

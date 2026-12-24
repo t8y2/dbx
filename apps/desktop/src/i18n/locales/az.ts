@@ -1815,6 +1815,7 @@ export default withEnglishFallback({
       deleteEmptyLines: "Boş sətirləri sil",
       selectAll: "Hamısını seç",
       executeAllWithoutTimeout: "Hamısını icra et (bu dəfə müştəri tərəfində vaxt məhdudiyyəti yoxdur)",
+      createViewDraft: "Görünüş qaralaması yarat",
     },
     delimitedList: {
       title: "Ayırıcı ilə ayrılmış siyahıya çevir",

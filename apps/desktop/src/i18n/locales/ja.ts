@@ -2875,6 +2875,7 @@ export default withEnglishFallback({
       executeScriptFromHere: "ここから SQL スクリプトを実行",
       compareWithClipboard: "クリップボードと比較",
       executeAllWithoutTimeout: "すべて実行（今回はクライアント側の時間制限なし）",
+      createViewDraft: "ビューの下書きを生成",
     },
     bookmarks: {
       workspaceTitle: "ブックマーク",

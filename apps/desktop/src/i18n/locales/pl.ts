@@ -2107,6 +2107,7 @@ export default withEnglishFallback({
       deleteEmptyLines: "Usuń puste wiersze",
       selectAll: "Zaznacz wszystko",
       executeAllWithoutTimeout: "Wykonaj wszystko (tym razem bez limitu czasu po stronie klienta)",
+      createViewDraft: "Utwórz szkic widoku",
     },
     delimitedList: {
       title: "Aktualizacja zabezpieczeń danych",

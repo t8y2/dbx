@@ -2544,6 +2544,7 @@ export default withEnglishFallback({
       executeScriptFromHere: "여기서 SQL 스크립트 실행",
       compareWithClipboard: "클립보드와 비교",
       executeAllWithoutTimeout: "모두 실행(이번에는 클라이언트 시간 제한 없음)",
+      createViewDraft: "뷰 초안 생성",
     },
     delimitedList: {
       title: "구분자 목록으로 변환",

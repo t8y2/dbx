@@ -788,7 +788,7 @@ fn write_text_export_rows<W: Write>(
     file.write_all(buffer.as_bytes()).map_err(|error| format!("Failed to write export rows: {error}"))
 }
 
-fn should_emit_stream_progress(
+pub(super) fn should_emit_stream_progress(
     rows_exported: u64,
     last_progress_rows: u64,
     row_interval: u64,
@@ -3959,7 +3959,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlserver_stream_progress_is_throttled() {
+    fn native_stream_progress_is_throttled() {
         assert!(!should_emit_stream_progress(19_999, 0, 20_000, Duration::from_millis(100)));
         assert!(should_emit_stream_progress(20_000, 0, 20_000, Duration::from_millis(100)));
         assert!(should_emit_stream_progress(10, 0, 20_000, STREAM_PROGRESS_TIME_INTERVAL));

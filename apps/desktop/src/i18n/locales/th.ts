@@ -13443,6 +13443,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "เว็บ",
     supportInfoOperatingSystem: "ระบบปฏิบัติการ",
     supportInfoArchitecture: "สถาปัตยกรรม",
+    supportInfoDesktopEnvironment: "สภาพแวดล้อมเดสก์ท็อป",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "ชนิดฐานข้อมูล",
     supportInfoLocalDriverVersions: "เวอร์ชัน Driver ในเครื่อง",

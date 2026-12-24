@@ -9859,6 +9859,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web 端",
     supportInfoOperatingSystem: "作業系統",
     supportInfoArchitecture: "系統架構",
+    supportInfoDesktopEnvironment: "桌面環境",
     supportInfoUnknown: "未知",
     settingsTransferTitle: "設定匯入與匯出",
     settingsTransferDescription: "將應用程式設定匯出至檔案進行設定備份，或從備份檔案還原設定。",

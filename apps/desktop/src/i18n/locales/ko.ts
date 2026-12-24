@@ -11581,6 +11581,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "웹",
     supportInfoOperatingSystem: "운영 체제",
     supportInfoArchitecture: "아키텍처",
+    supportInfoDesktopEnvironment: "데스크톱 환경",
     supportInfoUnknown: "알 수 없음",
     settingsTransferTitle: "설정 가져오기 및 내보내기",
     settingsTransferDescription: "앱 설정을 파일로 내보내 설정을 백업하거나, 백업 파일에서 설정을 복원합니다.",

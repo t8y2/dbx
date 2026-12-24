@@ -9928,6 +9928,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Veb",
     supportInfoOperatingSystem: "Əməliyyat sistemi",
     supportInfoArchitecture: "Arxitektura",
+    supportInfoDesktopEnvironment: "İş masası mühiti",
     supportInfoUnknown: "Naməlum",
     settingsTransferTitle: "Parametrlərin idxalı və ixracı",
     settingsTransferDescription: "Konfiqurasiyanızın ehtiyat nüsxəsini yaratmaq üçün tətbiq parametrlərini fayla ixrac edin və ya parametrləri ehtiyat nüsxə faylından bərpa edin.",

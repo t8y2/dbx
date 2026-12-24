@@ -14990,7 +14990,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "La última comprobación confirma que los datos y la clave están listos, por lo que puede entrar en DBX. No se recibió un resultado completo de restablecimiento satisfactorio. Conserve la copia de seguridad y revise las credenciales afectadas.",
     recoveryTitle: "No se pueden leer las credenciales guardadas",
-    recoveryIntro: "La migración de datos ha finalizado, pero la clave de cifrado original no está disponible. La configuración de las conexiones se conserva; las contraseñas y otras credenciales guardadas no se pueden leer en este momento.",
+    recoveryIntro: "No se pueden leer las credenciales guardadas. Se conserva la configuración de conexión. No se requiere migración.",
+    openTemporary: "Abrir espacio temporal",
+    temporaryHint: "Conéctate manualmente o abre archivos SQL en otra ventana. El perfil temporal se elimina al salir. Guarda los archivos que quieras conservar en otra carpeta.",
+    temporaryNotice: "Espacio temporal · Se borran los datos locales al salir",
+    temporaryFailed: "No se pudo iniciar o limpiar el espacio. Revisa la carpeta temporal del sistema.",
     encryptedRecordCountLabel: "Registros cifrados afectados:",
     encryptedRecordHint: "Un registro cifrado puede contener varias credenciales; esta cifra no es el número de contraseñas.",
     recoveryAccount: "¿Ha cambiado de cuenta del sistema o de dispositivo? Intente abrir DBX con la cuenta original en el dispositivo original.",

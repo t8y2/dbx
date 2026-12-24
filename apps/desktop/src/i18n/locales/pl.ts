@@ -13104,7 +13104,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "Ostatnia kontrola potwierdza, że dane i klucz są gotowe, więc można przejść do DBX. Nie otrzymano jednak pełnego potwierdzenia pomyślnego resetowania. Zachowaj kopię zapasową i sprawdź dane uwierzytelniające objęte operacją.",
     recoveryTitle: "Nie można odczytać zapisanych danych uwierzytelniających",
-    recoveryIntro: "Migracja danych została zakończona, ale oryginalny klucz szyfrowania jest niedostępny. Ustawienia połączeń zostały zachowane; zapisane hasła i inne dane uwierzytelniające są obecnie nieczytelne.",
+    recoveryIntro: "Nie można odczytać danych logowania. Ustawienia połączeń zachowano. Migracja nie jest wymagana.",
+    openTemporary: "Otwórz tymczasowy obszar roboczy",
+    temporaryHint: "Połącz się ręcznie lub otwórz pliki SQL w osobnym oknie. Profil tymczasowy zostanie usunięty przy wyjściu. Zapisz potrzebne pliki w innym folderze.",
+    temporaryNotice: "Obszar tymczasowy · Dane lokalne zostaną usunięte przy wyjściu",
+    temporaryFailed: "Nie udało się uruchomić lub usunąć profilu. Sprawdź folder tymczasowy systemu.",
     encryptedRecordCountLabel: "Liczba zaszyfrowanych rekordów objętych operacją:",
     encryptedRecordHint: "Jeden zaszyfrowany rekord może zawierać wiele danych uwierzytelniających; nie jest to liczba haseł.",
     recoveryAccount: "Zmieniono konto systemowe lub urządzenie? Spróbuj otworzyć DBX na oryginalnym urządzeniu, używając oryginalnego konta.",

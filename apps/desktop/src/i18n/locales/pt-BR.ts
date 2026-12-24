@@ -14744,7 +14744,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "A última verificação confirma que os dados e a chave estão prontos, então você pode entrar no DBX. Não foi recebido um resultado completo de redefinição bem-sucedida. Mantenha o backup e verifique as credenciais afetadas.",
     recoveryTitle: "Não é possível ler as credenciais salvas",
-    recoveryIntro: "A migração dos dados foi concluída, mas a chave de criptografia original está indisponível. As configurações de conexão foram mantidas; as senhas e outras credenciais salvas não podem ser lidas no momento.",
+    recoveryIntro: "Não foi possível ler as credenciais salvas. As configurações de conexão foram mantidas. Nenhuma migração é necessária.",
+    openTemporary: "Abrir espaço temporário",
+    temporaryHint: "Conecte-se manualmente ou abra arquivos SQL em outra janela. O perfil temporário será removido ao sair. Salve os arquivos que quiser manter em outra pasta.",
+    temporaryNotice: "Espaço temporário · Dados locais apagados ao sair",
+    temporaryFailed: "Falha ao iniciar ou limpar o espaço. Verifique a pasta temporária do sistema.",
     encryptedRecordCountLabel: "Registros criptografados afetados:",
     encryptedRecordHint: "Um registro criptografado pode conter várias credenciais; esse número não representa a quantidade de senhas.",
     recoveryAccount: "Mudou de conta do sistema ou de dispositivo? Tente abrir o DBX com a conta original no dispositivo original.",

@@ -1,12 +1,13 @@
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { startsQueryEditorSelectionDrag } from "@/lib/editor/queryEditorPointerSelection";
-import { keepNativeSelectionParkedDuringDrag, keepNativeSelectionParkedWhileScrolling, type EditorNativeSelectionPark } from "@/lib/editor/queryEditorNativeSelection";
+import { applyParkedEditorInput, keepNativeSelectionParkedDuringDrag, keepNativeSelectionParkedWhileScrolling, type EditorNativeSelectionPark } from "@/lib/editor/queryEditorNativeSelection";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isMacOS } from "@/lib/backend/platform";
 import type { QueryEditorProps } from "./queryEditorTypes";
 
 interface QueryEditorPointerOptions {
   props: Readonly<QueryEditorProps>;
+  getInputHandler: () => typeof EditorViewType.inputHandler | undefined;
   clearTableNavigationHover: () => void;
   emit: (event: "closeColumnPanel") => void;
 }
@@ -179,6 +180,7 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
     const pos = currentView.posAtCoords({ x: event.clientX, y: event.clientY }, false);
     if (pos == null || pos < range.from || pos > range.to) return null;
     return {
+      pos,
       from: range.from,
       to: range.to,
       text: currentView.state.sliceDoc(range.from, range.to),
@@ -256,7 +258,7 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
     cursor.style.height = `${Math.max(16, Math.round(coords.bottom - coords.top))}px`;
   }
 
-  function startEditorSelectionDrag(currentView: EditorViewType, event: MouseEvent): boolean {
+  function startEditorSelectionDrag(currentView: EditorViewType, event: MouseEvent, onClick?: (event: MouseEvent) => boolean): boolean {
     if (!startsQueryEditorSelectionDrag(event)) return false;
 
     const selection = selectedRangeAtPointer(currentView, event);
@@ -268,6 +270,7 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
       emit("closeColumnPanel");
     }
     editorSelectionDragCleanup?.();
+    const originalDoc = currentView.state.doc;
     const startX = event.clientX;
     const startY = event.clientY;
     let dragging = false;
@@ -277,6 +280,7 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
       currentView.contentDOM.ownerDocument.removeEventListener("mousemove", onMove, true);
       currentView.contentDOM.ownerDocument.removeEventListener("mouseup", onUp, true);
       currentView.contentDOM.ownerDocument.removeEventListener("keydown", onKeyDown, true);
+      currentView.contentDOM.ownerDocument.removeEventListener("beforeinput", onBeforeInput, true);
       win.removeEventListener("blur", onCancel);
       hideEditorSelectionDropCursor();
       editorSelectionDragCleanup = null;
@@ -322,6 +326,8 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
         moveOrCopySelectionToPointer(currentView, selection, upEvent);
         return;
       }
+      // A navigation click can target the identifier selected by the previous jump.
+      if (onClick?.(upEvent)) return;
       const pos = currentView.posAtCoords({
         x: upEvent.clientX,
         y: upEvent.clientY,
@@ -335,7 +341,28 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
       }
     };
 
+    // A press inside a selection normally resolves to a click on mouseup.
+    // Input may arrive first. Commit the pending click before editing and
+    // prevent the later mouseup from moving the caret back.
+    const commitPendingClick = (event: Event) => {
+      if (dragging || event.defaultPrevented || !currentView.contentDOM.contains(event.target as Node)) return false;
+      if (currentView.state.doc !== originalDoc || currentView.state.readOnly) return false;
+      onCancel();
+      stopNativeSelectionDrag?.();
+      currentView.dispatch({ selection: { anchor: selection.pos }, userEvent: "select.pointer" });
+      return true;
+    };
+    const onBeforeInput = (event: InputEvent) => {
+      if (event.inputType !== "insertText" && event.inputType !== "insertReplacementText") return;
+      if (!event.cancelable || event.isComposing || event.data == null) return;
+      const inputHandler = options.getInputHandler();
+      if (!inputHandler || !commitPendingClick(event)) return;
+      // WebKit already captured the parked target before this event.
+      event.preventDefault();
+      applyParkedEditorInput(currentView, inputHandler, event.data, event.inputType);
+    };
     const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (!keyEvent.ctrlKey && !keyEvent.metaKey && (keyEvent.key.length === 1 || keyEvent.key === "Process" || keyEvent.keyCode === 229)) commitPendingClick(keyEvent);
       if (keyEvent.key !== "Escape") return;
       cleanup();
       currentView.contentDOM.style.cursor = "";
@@ -346,6 +373,7 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
     currentView.contentDOM.ownerDocument.addEventListener("mousemove", onMove, true);
     currentView.contentDOM.ownerDocument.addEventListener("mouseup", onUp, true);
     currentView.contentDOM.ownerDocument.addEventListener("keydown", onKeyDown, true);
+    currentView.contentDOM.ownerDocument.addEventListener("beforeinput", onBeforeInput, true);
     win.addEventListener("blur", onCancel);
     editorSelectionDragCleanup = () => {
       cleanup();

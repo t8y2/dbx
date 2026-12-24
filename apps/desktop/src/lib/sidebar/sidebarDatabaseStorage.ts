@@ -37,23 +37,32 @@ export interface SidebarTableStorageScope {
   schema: string;
 }
 
+export function sidebarTableStorageScopeForNode(node: TreeNode): SidebarTableStorageScope | undefined {
+  // Doris / StarRocks multi-catalog: the statistics RPC carries no catalog, so
+  // a request can only address the connection's default (internal) catalog.
+  // External-catalog tables are skipped instead of being filled from a
+  // same-named database in another catalog (#14758).
+  if ((node.type !== "table" && node.type !== "materialized_view") || node.catalog || !node.connectionId || !node.database) return;
+  return { connectionId: node.connectionId, database: node.database, schema: node.schema || "" };
+}
+
 export function sidebarTableStorageScopes(nodes: readonly TreeNode[]): SidebarTableStorageScope[] {
   const scopes = new Map<string, SidebarTableStorageScope>();
   for (const node of nodes) {
-    // Doris / StarRocks multi-catalog: the statistics RPC carries no catalog, so
-    // a request can only address the connection's default (internal) catalog.
-    // External-catalog tables are skipped instead of being filled from a
-    // same-named database in another catalog (#14758).
-    if ((node.type !== "table" && node.type !== "materialized_view") || node.catalog || !node.connectionId || !node.database) continue;
-    const scope = { connectionId: node.connectionId, database: node.database, schema: node.schema || "" };
-    scopes.set(`${scope.connectionId}\0${scope.database}\0${scope.schema}`, scope);
+    const scope = sidebarTableStorageScopeForNode(node);
+    if (scope) scopes.set(`${scope.connectionId}\0${scope.database}\0${scope.schema}`, scope);
   }
   return [...scopes.values()];
 }
 
-export function applySidebarTableStorage(nodes: readonly TreeNode[] | undefined, scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[]): boolean {
-  if (!nodes?.length || !statistics.length) return false;
-  const sizeByName = new Map(statistics.filter((item) => !scope.schema || !item.schema || item.schema === scope.schema).map((item) => [item.name, item.total_bytes ?? null] as const));
+export function indexSidebarTableStorage(scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[]): Map<string, number | null> {
+  return new Map(statistics.filter((item) => !scope.schema || !item.schema || item.schema === scope.schema).map((item) => [item.name, item.total_bytes ?? null] as const));
+}
+
+export function applySidebarTableStorage(nodes: readonly TreeNode[] | undefined, scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[] | Map<string, number | null>): boolean {
+  if (!nodes?.length) return false;
+  const sizeByName = statistics instanceof Map ? statistics : indexSidebarTableStorage(scope, statistics);
+  if (!sizeByName.size) return false;
   let changed = false;
   const visit = (items: readonly TreeNode[]) => {
     for (const node of items) {

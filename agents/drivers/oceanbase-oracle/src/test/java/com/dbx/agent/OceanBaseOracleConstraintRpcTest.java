@@ -86,7 +86,7 @@ class OceanBaseOracleConstraintRpcTest {
     }
 
     @Test
-    void excludesOnlyConfirmedSystemNotNullChecks() {
+    void reportsOnlyConfirmedSystemNotNullChecksAsNotNull() {
         Map<String, String> notNull = row("SYS_C01", "C", "\"Required\"\"Id\" IS NOT NULL",
             "Required\"Id", "ENABLED", "VALIDATED");
         notNull.put("GENERATED", "GENERATED NAME");
@@ -101,8 +101,17 @@ class OceanBaseOracleConstraintRpcTest {
         var constraints = new Fixture(List.of(notNull, namedCheck, userCheck))
             .request("APP", "ORDERS").getAsJsonArray("result");
 
-        assertEquals(List.of("NAMED_NOT_NULL", "SYS_C02"), constraints.asList().stream()
+        assertEquals(3, constraints.size());
+        assertEquals(List.of("SYS_C01", "NAMED_NOT_NULL", "SYS_C02"), constraints.asList().stream()
             .map(value -> value.getAsJsonObject().get("name").getAsString()).toList());
+        assertEquals("NOT NULL", constraints.get(0).getAsJsonObject().get("constraint_type").getAsString());
+        assertEquals("\"Required\"\"Id\" IS NOT NULL", constraints.get(0).getAsJsonObject().get("definition").getAsString());
+        assertEquals(List.of("Required\"Id"), constraints.get(0).getAsJsonObject().getAsJsonArray("columns").asList()
+            .stream().map(value -> value.getAsString()).toList());
+        assertEquals("C", constraints.get(0).getAsJsonObject().getAsJsonObject("oracle_metadata")
+            .get("constraintType").getAsString());
+        assertEquals("CHECK", constraints.get(1).getAsJsonObject().get("constraint_type").getAsString());
+        assertEquals("CHECK", constraints.get(2).getAsJsonObject().get("constraint_type").getAsString());
     }
 
     private static Map<String, String> row(String name, String kind, String condition,

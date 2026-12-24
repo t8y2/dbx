@@ -112,19 +112,23 @@ test("Agent and Rust matrices are bounded and do not cancel sibling failures", (
     assert.match(content, /fail-fast: false/);
     assert.ok(content.includes(`max-parallel: ${parallel}`));
     assert.ok(content.includes(`fromJSON(needs.changes.outputs.${output})`));
-    assert.match(content, /if: needs\.changes\.outputs\.[\w_]+ == 'true'/);
+    assert.match(content, /if: \$\{\{ false \}\}/);
     if (name.startsWith("agent-")) assert.ok(content.includes("needs: [changes, fast-checks, agent-checks]"));
   }
 });
 
-test("stable Rust, Agent and overall gates always inspect selected upstream results", () => {
+test("CNB-owned aggregates stay disabled while the GitHub-native gate remains active", () => {
   for (const [name, mode, dependencies] of [
     ["rust", "rust", ["fast-checks", "rust-fmt-clippy", "rust-test"]],
     ["agents", "agents", ["fast-checks", "agent-checks", "agent-rust", "agent-go", "agent-integration", "agent-java"]],
     ["frontend", "frontend", ["frontend-checks", "frontend-typecheck", "frontend-test"]],
-    ["ci", "all", ["rust", "agents", "frontend", "packages", "windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver", "nix-packaging"]],
+    ["ci", "github-native", ["windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver"]],
   ]) {
     const content = job(name);
+    if (name !== "ci") {
+      assert.match(content, /if: \$\{\{ false \}\}/);
+      continue;
+    }
     // A superseded run must not leave a failing gate behind: when the workflow is
     // cancelled the selected upstream jobs are cancelled too, and `always()` alone
     // would still run the gate and report those cancellations as failures.
@@ -542,6 +546,41 @@ test("path filtering and the planner use the exact test merge first parent", () 
     assert.ok(changes.includes(`steps.plan.outputs.${flag}`));
   }
   assert.doesNotMatch(changes, /steps\.filter\.outputs\.windows_win7_bundle|github\.event\.pull_request\.base\.sha|WIN7_CURRENT/);
+});
+
+test("the Linux ARM64 browser release shares desktop swap and limits Cargo jobs without overriding LTO", () => {
+  const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const swap = job("build", release).match(/- &arm64-swap\n([\s\S]*?)\n      - /)?.[1];
+  assert.ok(swap?.includes("if: matrix.platform == 'ubuntu-22.04-arm'"));
+  assert.match(swap, /fallocate -l 14G [\s\S]*sudo swapon \/mnt\/swapfile/);
+
+  const browser = job("static-browser", release);
+  assert.match(browser, /- \*arm64-swap\s+- name: Build static web binary/);
+  assert.doesNotMatch(browser, /CARGO_PROFILE_RELEASE_LTO/);
+  const script = browser.match(/- name: Build static web binary[\s\S]*?run: \|\n([\s\S]*?)\n      - /)?.[1];
+  assert.ok(script);
+  const mocks = `
+    stdbuf() { exec sleep 30; }
+    cargo() { echo "\${CARGO_BUILD_JOBS:-default}"; return "$CARGO_STATUS"; }
+  `;
+  for (const arch of ["ARM64", "X64"]) {
+    for (const status of [0, 101]) {
+      const result = spawnSync("bash", ["-e", "-c", mocks + script.replace("${{ matrix.target }}", "test-target")], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, RUNNER_ARCH: arch, CARGO_STATUS: String(status) },
+        timeout: 5000,
+      });
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(result.stdout.trim(), arch === "ARM64" ? "1" : "default");
+    }
+  }
+});
+
+test("the Win7 browser release disables LLVM LTO and limits build concurrency", () => {
+  const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const browser = job("build-windows-7-static-browser", release);
+  assert.match(browser, /^      CARGO_PROFILE_RELEASE_LTO: "off"$/m);
+  assert.match(browser, /^      CARGO_BUILD_JOBS: "1"$/m);
 });
 
 test("legacy Windows builds keep the 8 MiB main-thread stack", () => {

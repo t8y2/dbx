@@ -21,6 +21,8 @@ export interface RedisKeyBrowserStateSnapshot {
     tabs: readonly Pick<RedisKeyInfo, "key_raw" | "key_display">[];
     activeKeyRaw: string | null;
   };
+  /** Filter of the tab's submitted key-name search results. */
+  resultKeyFilter?: string;
 }
 
 // ContentArea renders only the active tab, so RedisKeyBrowser is unmounted on

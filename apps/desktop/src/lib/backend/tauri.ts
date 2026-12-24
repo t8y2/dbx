@@ -640,6 +640,8 @@ export interface AppSupportInfo {
   osName: string;
   osVersion?: string | null;
   arch: string;
+  /** Linux only. A null value means no desktop session could be identified. */
+  desktopEnvironment?: string | null;
   userAgent?: string;
   kylin?: { glibc: string; gtk: string; webkit: string; packages?: string[] };
   databaseTypes?: string[];

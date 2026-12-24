@@ -338,14 +338,17 @@ it("returns to the overview after the job was deleted", async () => {
 });
 
 /** Mounts with real timers, then takes over the clock. */
-async function followed(states: Partial<SqlServerAgentJob>[]) {
+async function followed(states: (Partial<SqlServerAgentJob> & { runs?: SqlServerAgentJobDetail["runs"] })[]) {
   noteSqlServerAgentJobStarted("c", "A", "2026-12-21 23:00:00");
   vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
   const page = await mount({ jobId: "A" });
   let index = 0;
   vi.mocked(api.getSqlServerAgentJob)
     .mockClear()
-    .mockImplementation(async (_connection, id) => detail(id, { job: job(id, states[Math.min(index++, states.length - 1)]) }));
+    .mockImplementation(async (_connection, id) => {
+      const { runs = detail(id).runs, ...state } = states[Math.min(index++, states.length - 1)]!;
+      return detail(id, { job: job(id, state), runs });
+    });
   const tick = async (ms = 2_000) => {
     await vi.advanceTimersByTimeAsync(ms);
     await nextTick();
@@ -354,9 +357,12 @@ async function followed(states: Partial<SqlServerAgentJob>[]) {
   return { ...page, tick, polls };
 }
 
+/** The newest run in the history after the followed one has ended. */
+const ended = (status: SqlServerAgentJobDetail["runs"][number]["status"] = "failed") => ({ last_run_at: "2026-12-23 10:00:00", runs: [{ ...detail("A").runs[0]!, instance_id: 99, status }] });
+
 it("follows a started job until it ends", async () => {
   // The Agent needs a moment before it reports the job as running.
-  const { host, tick, polls } = await followed([{}, { running: true }, { running: true }, { last_run_status: "failed", last_run_at: "2026-12-23 10:00:00" }]);
+  const { host, tick, polls } = await followed([{}, { running: true }, { running: true }, { last_run_status: "failed", ...ended() }]);
   await tick();
   expect(polls()).toBe(1);
   await tick();
@@ -397,19 +403,70 @@ it("shows the finished steps of the current run while the history is open", asyn
   // The Agent reports the job as stopped before it writes the outcome.
   answer([{ ...current(step(10, "extract"), step(11, "transform")), status: "unknown" }, past], false);
   await tick();
+  expect(shown()[0]).toContain("未知");
+  expect(mocks.refresh).not.toHaveBeenCalled();
   answer([{ ...current(step(10, "extract"), step(11, "transform")), instance_id: 12, status: "succeeded" }, past], false);
-  sqlServerAgentJobsRevision.c = (sqlServerAgentJobsRevision.c ?? 0) + 1;
   await tick();
+  expect(mocks.refresh).toHaveBeenCalledOnce();
   expect(shown()).toHaveLength(2);
   expect(shown()[0]).toContain("transform");
   expect(shown()[0]).toContain("成功");
 });
 
 it("notices a run that was over before the first look", async () => {
-  const { tick, polls } = await followed([{ last_run_at: "2026-12-23 10:00:00" }]);
+  const { tick, polls } = await followed([ended()]);
   await tick();
   expect(mocks.refresh).toHaveBeenCalledOnce();
   expect(polls()).toBe(1);
+});
+
+it.each([
+  ["the run has only finished steps", ended("unknown")],
+  ["the history still ends with the previous run", { last_run_at: "2026-12-23 10:00:00" }],
+  ["the history is empty", { last_run_at: "2026-12-23 10:00:00", runs: [] }],
+])("waits for a late outcome while %s", async (_case, late) => {
+  const { tick, polls } = await followed([{ running: true }, late, late, ended()]);
+  await tick();
+  await tick();
+  await tick();
+  expect(mocks.refresh).not.toHaveBeenCalled();
+  await tick();
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+  await tick(60_000);
+  expect(polls()).toBe(4);
+});
+
+it("looks for the outcome soon after a long run, and gives up on an interrupted one", async () => {
+  const { tick, polls } = await followed([{ running: true }]);
+  await tick(660_000);
+  const before = polls();
+  vi.mocked(api.getSqlServerAgentJob).mockImplementation(async (_connection, id) => detail(id, { job: job(id), runs: ended("unknown").runs }));
+  await tick(15_000 + 10_000);
+  expect(polls()).toBe(before + 6);
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+  await tick(60_000);
+  expect(polls()).toBe(before + 6);
+});
+
+it("keeps following a job that starts again before the outcome was found", async () => {
+  const { tick, polls } = await followed([{ running: true }, ended("unknown"), { running: true, runs: ended("unknown").runs }, { running: true }, ended("unknown"), ended("succeeded")]);
+  await tick(8_000);
+  expect(mocks.refresh).not.toHaveBeenCalled();
+  await tick(60_000);
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+  expect(polls()).toBeGreaterThan(5);
+});
+
+it("stops looking for the outcome when the page is closed", async () => {
+  const { tick, polls } = await followed([{ running: true }, ended("unknown")]);
+  await tick();
+  await tick();
+  expect(polls()).toBe(2);
+  cleanup?.();
+  cleanup = undefined;
+  await tick(60_000);
+  expect(polls()).toBe(2);
+  expect(mocks.refresh).not.toHaveBeenCalled();
 });
 
 it("gives up on a job that never starts running", async () => {

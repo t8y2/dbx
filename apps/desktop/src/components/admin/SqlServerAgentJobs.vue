@@ -170,7 +170,7 @@ async function loadDetail(historyRows = SQLSERVER_AGENT_HISTORY_ROWS) {
     if (!detail.value && result.runs[0]) expandedRuns.value = new Set([result.runs[0].instance_id]);
     showDetail(result);
     const started = takeSqlServerAgentJobStarted(props.connection.id, jobId);
-    if (started || result.job.running) follow(jobId, started);
+    if (started || result.job.running) follow(result, started);
   } catch (error) {
     if (request === detailRequest) detailError.value = errorText(error);
   } finally {

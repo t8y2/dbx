@@ -52,4 +52,15 @@ class HighgoAgentTest extends JdbcFakeExecutionBehaviorTest {
             JdbcMetadataSqlFake.statements
         );
     }
+
+    @Test
+    void listIndexesSelectsPartialIndexPredicateWithPgCatalog() {
+        HighgoAgent agent = new HighgoAgent();
+        TestSupport.setPrivateConnection(agent, JdbcMetadataSqlFake.connection());
+
+        agent.listIndexes("public", "orders");
+
+        String sql = String.join("\n", JdbcMetadataSqlFake.statements);
+        Assertions.assertTrue(sql.contains("pg_catalog.pg_get_expr(ix.indpred, ix.indrelid) AS filter_expr"), sql);
+    }
 }

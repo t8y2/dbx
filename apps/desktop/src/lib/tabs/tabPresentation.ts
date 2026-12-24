@@ -5,6 +5,7 @@ import { hexToRgba } from "@/lib/common/color";
 import { isLegacyWebView } from "@/lib/ui/legacyWebView";
 import type { CSSProperties } from "vue";
 import { findConnectionGroupPath } from "@/lib/sidebar/sidebarLayout";
+import { activeTabSidebarTarget, findNodePathForTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import { supportsConnectionDatabaseInfo } from "@/lib/connection/connectionDatabaseInfo";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
@@ -15,7 +16,7 @@ import type { SqlErrorPosition } from "@/lib/backend/errorUtils";
 import { queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
 import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import type { BatchSqlExecution, ConnectionConfig, DatabaseType, QueryResult, QueryResultRun, QueryTab } from "@/types/database";
-import type { ResultTabNamingMode } from "@/stores/settingsStore";
+import type { ConnectionTabTitleFormat, DuplicateTabTitleMode, ResultTabNamingMode } from "@/stores/settingsStore";
 
 type Translate = (key: string, params?: Record<string, unknown>) => string;
 export type OutputView = "result" | "summary" | "explain" | "chart";
@@ -28,9 +29,33 @@ function tableCommentTooltipValue(comment: string | null | undefined): string | 
   return characters.length <= TABLE_COMMENT_TOOLTIP_MAX_LENGTH ? normalized : `${characters.slice(0, TABLE_COMMENT_TOOLTIP_MAX_LENGTH - 1).join("")}…`;
 }
 
+function connectionUsername(connection: ConnectionConfig | undefined): string {
+  const direct = connection?.username?.trim();
+  if (direct) return direct;
+  const externalAuth = (connection?.external_config as { auth?: { username?: unknown } } | undefined)?.auth;
+  if (typeof externalAuth?.username === "string") {
+    const externalUsername = externalAuth.username.trim();
+    if (externalUsername) return externalUsername;
+  }
+  return "";
+}
+
+/**
+ * Formats the connection label shown on database connection tabs according to
+ * `connectionTabTitleFormat`. Connections without a username (e.g. SQLite or
+ * password-only Redis) gracefully fall back to the connection name.
+ */
+export function formatConnectionDisplayName(connection: ConnectionConfig | undefined, fallbackName: string, format: ConnectionTabTitleFormat = useSettingsStore().editorSettings.connectionTabTitleFormat): string {
+  const name = connection?.name || fallbackName;
+  if (format !== "user-at-connection") return name;
+  const username = connectionUsername(connection);
+  if (!username || name.startsWith(`${username}@`)) return name;
+  return `${username}@${name}`;
+}
+
 export function connectionDisplayName(connectionId: string): string {
   const connectionStore = useConnectionStore();
-  return connectionStore.getConfig(connectionId)?.name || connectionId;
+  return formatConnectionDisplayName(connectionStore.getConfig(connectionId), connectionId);
 }
 
 export function connectionGroupDisplayName(connectionId: string, t: Translate): string | undefined {
@@ -150,7 +175,7 @@ export function joinTabTitleParts(parts: TabTitleParts): string {
  * 编号不在这里计算，而是由 `syncTabTitleNumbers` 一次性写进标签（见该函数）：渲染
  * 函数只看标签上已有的编号，这样关闭一个重名标签不会让后面的标签被重新编号
  * （#9938）。未分配编号的标签按原样显示。编号同时也是「该标签参与重名」的标记，
- * 具体显示成序号还是连接名由 `duplicateTabTitleMode` 决定。
+ * 具体显示成序号、连接名还是不显示由 `duplicateTabTitleMode` 决定。
  */
 export function tabDisplayTitles(tabs: QueryTab[], t: Translate): Map<string, string> {
   const titles = new Map<string, string>();
@@ -164,10 +189,11 @@ export function tabDisplayTitles(tabs: QueryTab[], t: Translate): Map<string, st
  */
 export function tabDisplayTitleParts(tabs: QueryTab[], t: Translate): Map<string, TabTitleParts> {
   const parts = new Map<string, TabTitleParts>();
-  const connectionNameIds = connectionNameSuffixTabIds(tabs, t);
+  const mode = useSettingsStore().editorSettings.duplicateTabTitleMode;
+  const connectionNameIds = mode === "connection" ? connectionNameSuffixTabIds(tabs, t) : new Set<string>();
   for (const tab of tabs) {
     const base = tabDisplayTitle(tab, t);
-    parts.set(tab.id, { base, suffix: tabTitleSuffix(tab, base, connectionNameIds.has(tab.id)) });
+    parts.set(tab.id, { base, suffix: tabTitleSuffix(tab, base, mode, connectionNameIds.has(tab.id)) });
   }
   return parts;
 }
@@ -185,7 +211,7 @@ function customTitleSuffix(tab: QueryTab): string | undefined {
  * 1. 组内每个标签必须属于不同连接，否则连接名本身也重复，仍然区分不了；
  * 2. 组内标题不能已经带连接名（query 页签的完整标题就是 `连接名@数据库`，再加
  *    一次会变成 `prod@app prod`），这种情况保持序号。
- * 任一条件不满足就整组退回序号；序号策略下直接返回空集合，历史行为完全不变。
+ * 任一条件不满足就整组退回序号；非连接名策略下直接返回空集合，历史行为完全不变。
  */
 function connectionNameSuffixTabIds(tabs: QueryTab[], t: Translate): Set<string> {
   const ids = new Set<string>();
@@ -212,9 +238,10 @@ function connectionNameSuffixTabIds(tabs: QueryTab[], t: Translate): Set<string>
 }
 
 /** The suffix a tab currently shows: its custom one, else the automatic disambiguator. */
-function tabTitleSuffix(tab: QueryTab, title: string, useConnectionName = false): string {
+function tabTitleSuffix(tab: QueryTab, title: string, mode: DuplicateTabTitleMode, useConnectionName = false): string {
   const custom = customTitleSuffix(tab);
   if (custom) return custom;
+  if (mode === "none") return "";
   const number = tabTitleNumber(tab, title);
   if (number === undefined) return "";
   return useConnectionName ? connectionDisplayName(tab.connectionId) : String(number);
@@ -230,8 +257,9 @@ export function findTabWithSameTitleSuffix(tabs: QueryTab[], target: QueryTab, s
   if (!wanted) return undefined;
   const base = tabDisplayTitle(target, t);
   const targetMode = target.mode || "query";
-  const connectionNameIds = connectionNameSuffixTabIds(tabs, t);
-  return tabs.find((tab) => tab.id !== target.id && (tab.mode || "query") === targetMode && tabDisplayTitle(tab, t) === base && tabTitleSuffix(tab, base, connectionNameIds.has(tab.id)) === wanted);
+  const duplicateMode = useSettingsStore().editorSettings.duplicateTabTitleMode;
+  const connectionNameIds = duplicateMode === "connection" ? connectionNameSuffixTabIds(tabs, t) : new Set<string>();
+  return tabs.find((tab) => tab.id !== target.id && (tab.mode || "query") === targetMode && tabDisplayTitle(tab, t) === base && tabTitleSuffix(tab, base, duplicateMode, connectionNameIds.has(tab.id)) === wanted);
 }
 
 function tabTitleNumber(tab: QueryTab, title: string): number | undefined {
@@ -433,10 +461,23 @@ export function tabDisplayTitle(tab: QueryTab, t: Translate): string {
   return tab.title;
 }
 
+function loadedSidebarTableComment(tab: QueryTab, connectionStore: ReturnType<typeof useConnectionStore>): string | null | undefined {
+  const target = activeTabSidebarTarget(tab);
+  if (target?.type !== "table") return;
+  const schema = target.schema || target.database;
+  if (!schema) return;
+  const root = connectionStore.findConnectionNode(tab.connectionId);
+  if (!root?.children?.length) return;
+  // Keep missing schema information from selecting a same-named table in a different schema.
+  const path = findNodePathForTarget({ ...target, schema, catalog: tab.tableMeta?.catalog ?? target.catalog }, root.children);
+  return path ? path[path.length - 1]?.comment : undefined;
+}
+
 export function tabTooltipLines(tab: QueryTab, t: Translate): { label: string; value: string }[] {
   const connName = connectionDisplayName(tab.connectionId);
   const groupName = connectionGroupDisplayName(tab.connectionId, t);
-  const connection = useConnectionStore().getConfig(tab.connectionId);
+  const connectionStore = useConnectionStore();
+  const connection = connectionStore.getConfig(tab.connectionId);
   const isPluginTab = tab.mode === "plugin-workbench" || tab.mode === "plugin-filesystem";
   const database = isPluginTab ? tab.database || connection?.database || "" : tab.database;
   const showDatabase = (!connection || supportsConnectionDatabaseInfo(connection.db_type)) && (!isPluginTab || Boolean(database.trim()));
@@ -461,7 +502,7 @@ export function tabTooltipLines(tab: QueryTab, t: Translate): { label: string; v
   }
   if (tab.mode === "data" && tab.tableMeta?.tableName) {
     lines.push({ label: t("tabs.tooltipTable"), value: tab.tableMeta.tableName });
-    const comment = tableCommentTooltipValue(tab.tableComment);
+    const comment = tableCommentTooltipValue(tab.tableComment === undefined ? loadedSidebarTableComment(tab, connectionStore) : tab.tableComment);
     if (comment) {
       lines.push({ label: t("tabs.tooltipTableComment"), value: comment });
     }
@@ -750,9 +791,38 @@ export function resultGridInstanceKey(tab: Pick<QueryTab, "id" | "activeResultRu
   return `${resultGridCacheKey(tab)}-${tab.resultGridRevision ?? "initial"}`;
 }
 
+export function resultGroupGridInstanceKeys(tab: Pick<QueryTab, "id" | "activeResultRunId" | "activeResultIndex" | "resultGridRevision" | "results">): string[] {
+  if (!tab.results?.length) return [resultGridInstanceKey(tab)];
+  return Array.from({ length: tab.results.length }, (_, activeResultIndex) => resultGridInstanceKey({ ...tab, activeResultIndex }));
+}
+
 export function nextExecutionSummaryView(currentView: OutputView, canShowResult: boolean): OutputView {
   if (currentView === "summary" && canShowResult) return "result";
   return "summary";
+}
+
+export type ExecutionSummaryStatus = "pending" | "running" | "success" | "error" | "skipped" | "cancelled";
+
+/** A statement whose duration is final: only these may report a backend time. */
+export function isSettledBatchStatement(status: ExecutionSummaryStatus): boolean {
+  return status === "success" || status === "error" || status === "cancelled";
+}
+
+/**
+ * Live elapsed time for the statement currently running inside a batch.
+ * It counts from the moment the statement itself started (`startedAt`, stamped
+ * when it switches to running). An item without one falls back to the batch
+ * start minus the durations of the settled statements before it.
+ */
+export function runningStatementElapsedMs(batch: Pick<BatchSqlExecution, "startedAt" | "items">, statementIndex: number, now: number): number {
+  const startedAt = batch.items[statementIndex]?.startedAt;
+  if (startedAt !== undefined) return Math.max(0, now - startedAt);
+  let settledMs = 0;
+  for (const item of batch.items) {
+    if (item.statementIndex >= statementIndex) break;
+    if (isSettledBatchStatement(item.status)) settledMs += item.executionTimeMs ?? 0;
+  }
+  return Math.max(0, now - batch.startedAt - settledMs);
 }
 
 export interface ExecutionSummaryItem {
@@ -762,7 +832,7 @@ export interface ExecutionSummaryItem {
   sql?: string;
   sourceFrom?: number;
   sourceTo?: number;
-  status: "pending" | "running" | "success" | "error" | "skipped" | "cancelled";
+  status: ExecutionSummaryStatus;
   error?: string;
   /** Backend-reported error row/column, when the driver provides one. */
   errorPosition?: SqlErrorPosition;
@@ -801,7 +871,10 @@ export function executionSummaryItems(tab: Pick<QueryTab, "result" | "results" |
         returnedRows,
         affectedRows,
         rowCount: hasTabularResult ? returnedRows : affectedRows,
-        executionTimeMs: item.executionTimeMs ?? result?.execution_time_ms ?? 0,
+        // Only a settled statement may inherit the backend time: the previous run's
+        // result stays mounted while the new one executes (#10008), so a running
+        // item would otherwise report the last run's duration (issue #16762).
+        executionTimeMs: item.executionTimeMs ?? (isSettledBatchStatement(item.status) ? (result?.execution_time_ms ?? 0) : 0),
         hasTabularResult,
         isError: item.status === "error",
       };

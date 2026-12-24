@@ -139,6 +139,15 @@ impl S3Client {
         let region = region.to_string();
         let endpoint = parse_endpoint(config.endpoint.as_deref(), &region)?;
         let builder = Client::builder();
+        #[cfg(target_os = "macos")]
+        let builder = if endpoint.scheme() == "https" {
+            builder.use_preconfigured_tls(crate::host::macos_tls::client_config(
+                "S3",
+                rustls_native_certs::load_native_certs().certs,
+            )?)
+        } else {
+            builder
+        };
         let builder =
             if webdav_endpoint_uses_direct_connection(endpoint.as_str()) { builder.no_proxy() } else { builder };
         let http = builder.build().map_err(|e| format!("Failed to build S3 HTTP client: {e}"))?;
@@ -243,7 +252,11 @@ impl S3Client {
 
     fn url(&self, object_key: Option<&str>) -> Result<Url, String> {
         let bucket = &self.config.bucket;
-        let path_style = self.config.force_path_style || !virtual_host_compatible_bucket(bucket);
+        // A bucket prefix cannot be prepended to an IP literal host: Url
+        // rejects `bucket.192.0.2.1` as an invalid IPv4 address. IP endpoints
+        // (RustFS, MinIO without virtual hosting) must be addressed path-style.
+        let endpoint_is_ip = matches!(self.endpoint.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)));
+        let path_style = self.config.force_path_style || endpoint_is_ip || !virtual_host_compatible_bucket(bucket);
         let mut url = self.endpoint.clone();
         if !path_style {
             let host = url.host_str().ok_or_else(|| "S3 endpoint must include a host".to_string())?;
@@ -550,6 +563,21 @@ mod tests {
         // Dotted buckets fall back to path style to keep TLS hostnames valid.
         let dotted = client(config(Some("https://s3.example.com/base"), "my.bucket", false));
         assert_eq!(dotted.url(None).unwrap().as_str(), "https://s3.example.com/base/my.bucket");
+    }
+
+    #[test]
+    fn ip_endpoints_use_path_style_without_force_path_style() {
+        // Prefixing an IP literal with a bucket name is not a valid host:
+        // `dbx-backup.192.168.1.10` fails to parse as an IPv4 address.
+        let ipv4 = client(config(Some("http://192.168.1.10:9000"), "dbx-backup", false));
+        assert_eq!(ipv4.url(None).unwrap().as_str(), "http://192.168.1.10:9000/dbx-backup");
+        assert_eq!(
+            ipv4.url(Some("DBX/sync/snapshot.json")).unwrap().as_str(),
+            "http://192.168.1.10:9000/dbx-backup/DBX/sync/snapshot.json"
+        );
+
+        let ipv6 = client(config(Some("http://[::1]:9000"), "dbx-backup", false));
+        assert_eq!(ipv6.url(None).unwrap().as_str(), "http://[::1]:9000/dbx-backup");
     }
 
     #[test]

@@ -44,6 +44,13 @@ const MYSQL_PARAMETERS = [
   param("localInfilePath", "file", "Explicitly allow a file for LOAD DATA LOCAL INFILE. Repeat for multiple files.", "明确授权 LOAD DATA LOCAL INFILE 可读取的文件；多个文件可重复添加。", { repeatable: true, descriptionKey: "connection.localInfilePathHint" }),
   param("connect_timeout", "integer", "Connection timeout in seconds.", "连接超时时间，单位为秒。", { min: 1, max: 300, aliases: ["connectTimeout"] }),
   param("ssl-mode", "enum", "TLS mode, shared with the TLS/SSL tab.", "TLS 连接模式，与 TLS/SSL 页共用配置。", { aliases: ["sslmode"], choices: ["disabled", "preferred", "required", "verify_ca", "verify_identity"], managedBy: "tls" }),
+  param(
+    "tlsServerName",
+    "string",
+    "For TCP forwarding, enter the database DNS name for SNI and certificate verification. This forces Verify Identity and keeps the configured host and port.",
+    "使用 TCP 转发时，填写数据库的真实域名，用于 SNI 和证书校验。填写后强制验证 CA 和域名，连接地址和端口保持不变。",
+    { managedBy: "tls" },
+  ),
   param("ssl-cert", "file", "Client certificate path on the machine running DBX.", "运行 DBX 的主机上的客户端证书路径。", { aliases: ["sslcert"], managedBy: "tls" }),
   param("ssl-key", "file", "Client private key path on the machine running DBX.", "运行 DBX 的主机上的客户端私钥路径。", { aliases: ["sslkey"], managedBy: "tls", secret: true }),
   param("enable_cleartext_plugin", "boolean", "Allow the cleartext authentication plugin.", "允许明文密码认证插件。", { aliases: ["allowCleartextPasswords"] }),
@@ -106,7 +113,16 @@ export function connectionParameterCatalog(context: ConnectionParameterContext):
     case "sqlserver":
       return context.driver_profile?.includes("legacy")
         ? []
-        : [param("sqlserverEncryption", "enum", "Encryption setting for DBX's native SQL Server transport. Omit to use automatic negotiation.", "DBX 原生 SQL Server 驱动的加密设置；不配置时自动协商。", { choices: ["disabled"], aliases: ["encrypt"], managedBy: "tls" })];
+        : [
+            param("sqlserverEncryption", "enum", "Encryption setting for DBX's native SQL Server transport. Omit to use automatic negotiation.", "DBX 原生 SQL Server 驱动的加密设置；不配置时自动协商。", { choices: ["disabled"], aliases: ["encrypt"], managedBy: "tls" }),
+            param(
+              "authentication",
+              "enum",
+              "Sign-in method. ActiveDirectoryInteractive signs in to Microsoft Entra in the browser: with a user name you must sign in as that account; without one, the browser asks which account to use on every connection. ActiveDirectoryDefault uses the account currently signed in to the Azure CLI (az login) or Azure Developer CLI (azd auth login). The password is ignored for both.",
+              "登录方式。ActiveDirectoryInteractive 在浏览器中登录 Microsoft Entra（填写的用户名会预填为账号）；ActiveDirectoryDefault 使用 Azure CLI（az login）或 Azure Developer CLI（azd auth login）中已登录的账号。两者都会忽略密码。",
+              { choices: ["SqlPassword", "ActiveDirectoryInteractive", "ActiveDirectoryDefault"], defaultValue: "SqlPassword" },
+            ),
+          ];
     case "redis":
       return [param("insecure", "boolean", "Disable verification of the TLS certificate.", "禁用 TLS 证书验证。", { aliases: ["tls_insecure", "accept_invalid_certs"], managedBy: "tls" })];
     case "sqlite":

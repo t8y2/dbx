@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyDdlDatabaseQualifier, ddlFormatDialectFor, formatGeneratedDdlIdentifierQuotes, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
+import { applyDdlDatabaseQualifier, applyDdlDisplayPreferences, ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatGeneratedDdlIdentifierQuotes, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 
 describe("applyDdlDatabaseQualifier", () => {
   it("drops the schema qualifier from Oracle table DDL without touching tablespace references", () => {
@@ -98,6 +98,11 @@ describe("omitDdlIdentifierQuotes", () => {
     expect(omitDdlIdentifierQuotes("CREATE TABLE `order` (`with space` int)", "mysql")).toBe("CREATE TABLE `order` (`with space` int)");
   });
 
+  it("unquotes safe TDengine backtick identifiers with the MySQL rules", () => {
+    expect(omitDdlIdentifierQuotes("CREATE TABLE `demo_table` (`id` int)", "tdengine")).toBe("CREATE TABLE demo_table (id int)");
+    expect(omitDdlIdentifierQuotes("CREATE TABLE `order` (`with space` int)", "tdengine")).toBe("CREATE TABLE `order` (`with space` int)");
+  });
+
   it("supports PostgreSQL and SQL Server identifier delimiters", () => {
     expect(omitDdlIdentifierQuotes('CREATE TABLE "demo_table" ("id" integer)', "postgres")).toBe("CREATE TABLE demo_table (id integer)");
     expect(omitDdlIdentifierQuotes("CREATE TABLE [demo_table] ([id] int)", "sqlserver")).toBe("CREATE TABLE demo_table (id int)");
@@ -131,6 +136,15 @@ describe("omitDdlIdentifierQuotes", () => {
   it("folds safe Oracle identifiers when generated SQL quoting is disabled", () => {
     const ddl = 'ALTER TABLE "SYSTEM"."TEST" RENAME COLUMN "ABCD" TO "AbCd";';
     expect(formatGeneratedDdlIdentifierQuotes(ddl, "oracle", false)).toBe("ALTER TABLE SYSTEM.TEST RENAME COLUMN ABCD TO ABCD;");
+  });
+
+  it("preserves Kingbase Oracle-mode names across schemas, new tables and foreign keys", () => {
+    const ddl = 'CREATE TABLE "TenantX"."NewTable" ("newCol" INT REFERENCES "OtherDb"."P"("pId"));';
+    const alter = 'ALTER TABLE "TenantX"."T" ADD "newCol" INT;';
+    const options = { databaseType: "kingbase" } as const;
+    expect(formatGeneratedDdlIdentifierQuotes(ddl, "oracle", false, options)).toBe('CREATE TABLE "TenantX"."NewTable" ("newCol" INT REFERENCES "OtherDb".P("pId"));');
+    expect(formatGeneratedDdlIdentifierQuotes(alter, "oracle", false, options)).toBe('ALTER TABLE "TenantX".T ADD "newCol" INT;');
+    expect(formatGeneratedDdlIdentifierQuotes(ddl, "oracle", true, options)).toBe(ddl);
   });
 
   it("keeps case-sensitive Dameng identifiers quoted when generated SQL quoting is disabled", () => {
@@ -186,5 +200,55 @@ describe("ddlFormatDialectFor", () => {
     const resolved = ddlFormatDialectFor({ databaseType: "oracle", highlightDialect });
     expect(omitDdlIdentifierQuotes(ddl, highlightDialect)).toBe("CREATE TABLE MYDB.TEST (id VARCHAR2(32), cName VARCHAR2(100))");
     expect(omitDdlIdentifierQuotes(ddl, resolved)).toBe('CREATE TABLE MYDB.TEST ("id" VARCHAR2(32), "cName" VARCHAR2(100))');
+  });
+});
+
+describe("ddlQuoteFoldingDialectFor (#17260)", () => {
+  const kingbaseOracle = { db_type: "kingbase" as const, database_info: { compatibilityMode: "oracle" } };
+  const kingbasePg = { db_type: "kingbase" as const, database_info: { compatibilityMode: "pg" } };
+
+  it("prefers the Kingbase compatibility-mode folding over a physical formatDialect", () => {
+    // Sidebar/object-source callers pass sqlFormatDialectForDbType("kingbase") = "postgres";
+    // the Oracle compatibility mode still folds bare names to uppercase.
+    expect(ddlQuoteFoldingDialectFor({ connection: kingbaseOracle, formatDialect: "postgres", databaseType: "kingbase", highlightDialect: "postgres" })).toBe("oracle");
+    expect(ddlQuoteFoldingDialectFor({ connection: kingbaseOracle, databaseType: "kingbase" })).toBe("oracle");
+    expect(ddlQuoteFoldingDialectFor({ connection: kingbasePg, formatDialect: "postgres", databaseType: "kingbase" })).toBe("postgres");
+  });
+
+  it("keeps an explicit formatDialect for non-Kingbase connections", () => {
+    expect(ddlQuoteFoldingDialectFor({ connection: { db_type: "oracle" }, formatDialect: "sqlserver", databaseType: "oracle" })).toBe("sqlserver");
+    expect(ddlQuoteFoldingDialectFor({ connection: { db_type: "postgres" }, databaseType: "postgres" })).toBe("postgres");
+    expect(ddlQuoteFoldingDialectFor({ databaseType: "oracle", highlightDialect: "mysql" })).toBe("oracle");
+  });
+
+  it("falls back to the formatter dialect for Kingbase connections without a known mode", () => {
+    expect(ddlQuoteFoldingDialectFor({ connection: { db_type: "kingbase" }, formatDialect: "postgres", databaseType: "kingbase" })).toBe("postgres");
+    expect(ddlQuoteFoldingDialectFor({ connection: { db_type: "kingbase" }, highlightDialect: "mysql" })).toBe("postgres");
+  });
+
+  it("removes optional quotes in Kingbase Oracle mode even when formatDialect is postgres", () => {
+    const ddl = 'CREATE TABLE "T_USER" ("ID" integer);';
+    for (const formatDialect of [undefined, "postgres" as const]) {
+      const resolved = ddlQuoteFoldingDialectFor({ connection: kingbaseOracle, formatDialect, databaseType: "kingbase", highlightDialect: "postgres" });
+      expect(
+        applyDdlDisplayPreferences(ddl, {
+          dialect: formatDialect ?? "postgres",
+          databaseType: "kingbase",
+          includeDatabaseName: true,
+          quoteIdentifiers: false,
+          quoteFoldingDialect: resolved,
+        }),
+      ).toContain("CREATE TABLE T_USER (ID integer);");
+    }
+    const pgResolved = ddlQuoteFoldingDialectFor({ connection: kingbasePg, formatDialect: "postgres", databaseType: "kingbase" });
+    expect(
+      applyDdlDisplayPreferences(ddl, {
+        dialect: "postgres",
+        databaseType: "kingbase",
+        includeDatabaseName: true,
+        quoteIdentifiers: false,
+        quoteFoldingDialect: pgResolved,
+      }),
+    ).toContain('CREATE TABLE "T_USER" ("ID" integer);');
   });
 });

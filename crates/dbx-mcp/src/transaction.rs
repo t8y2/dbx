@@ -260,7 +260,7 @@ impl Default for TransactionStatus {
 
 enum Operation {
     Begin,
-    Query { sql: String, max_rows: Option<usize> },
+    Query { sql: String, max_rows: Option<usize>, timeout: Option<Duration> },
     Commit,
     Rollback,
 }
@@ -422,7 +422,16 @@ impl TransactionLease {
         sql: impl Into<String>,
         max_rows: Option<usize>,
     ) -> Result<TransactionResult, TransactionFailure> {
-        self.run(Operation::Query { sql: sql.into(), max_rows }).await
+        self.query_with_timeout(sql, max_rows, None).await
+    }
+
+    pub async fn query_with_timeout(
+        self,
+        sql: impl Into<String>,
+        max_rows: Option<usize>,
+        timeout: Option<Duration>,
+    ) -> Result<TransactionResult, TransactionFailure> {
+        self.run(Operation::Query { sql: sql.into(), max_rows, timeout }).await
     }
 
     pub async fn commit(self) -> Result<TransactionResult, TransactionFailure> {
@@ -434,14 +443,24 @@ impl TransactionLease {
     }
 
     pub async fn batch(
-        mut self,
+        self,
         statements: Vec<String>,
         max_rows: Option<usize>,
         continue_on_error: bool,
     ) -> Vec<Result<TransactionResult, TransactionFailure>> {
+        self.batch_with_timeout(statements, max_rows, continue_on_error, None).await
+    }
+
+    pub async fn batch_with_timeout(
+        mut self,
+        statements: Vec<String>,
+        max_rows: Option<usize>,
+        continue_on_error: bool,
+        timeout: Option<Duration>,
+    ) -> Vec<Result<TransactionResult, TransactionFailure>> {
         let mut results = Vec::with_capacity(statements.len());
         for statement in statements {
-            let result = self.run_ref(Operation::Query { sql: statement, max_rows }).await;
+            let result = self.run_ref(Operation::Query { sql: statement, max_rows, timeout }).await;
             let stop = match &result {
                 Ok(_) => false,
                 Err(error) => error.state == TransactionState::Unknown || !continue_on_error,
@@ -553,11 +572,13 @@ async fn handle_command(
 
     let is_begin = matches!(&command.operation, Operation::Begin);
     let is_commit = matches!(&command.operation, Operation::Commit);
-    let (sql, max_rows, success_outcome) = match command.operation {
-        Operation::Begin => ("START TRANSACTION".to_string(), None, None),
-        Operation::Query { sql, max_rows } => (sql, max_rows, None),
-        Operation::Commit => ("COMMIT".to_string(), None, Some(TransactionOutcome::Committed)),
-        Operation::Rollback => ("ROLLBACK".to_string(), None, Some(TransactionOutcome::RolledBack)),
+    let (sql, max_rows, success_outcome, timeout) = match command.operation {
+        Operation::Begin => ("START TRANSACTION".to_string(), None, None, timeout),
+        Operation::Query { sql, max_rows, timeout: override_timeout } => {
+            (sql, max_rows, None, override_timeout.unwrap_or(timeout))
+        }
+        Operation::Commit => ("COMMIT".to_string(), None, Some(TransactionOutcome::Committed), timeout),
+        Operation::Rollback => ("ROLLBACK".to_string(), None, Some(TransactionOutcome::RolledBack), timeout),
     };
 
     let execution = tokio::select! {
@@ -1287,5 +1308,30 @@ mod tests {
         assert_eq!(results[0].as_ref().unwrap_err().state, TransactionState::Unknown);
         unknown.wait_closed().await;
         assert_eq!(unknown_probe.executed_sql.lock().unwrap().as_slice(), ["UPDATE first"]);
+    }
+
+    #[tokio::test]
+    async fn per_call_query_timeout_overrides_longer_owner_timeout() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (io, probe) = ScriptedIo::new([Step::Wait(gate)]);
+        let owner = TransactionOwner::spawn(
+            io,
+            TransactionOwnerConfig {
+                idle_ttl: Duration::from_secs(30),
+                operation_timeout: Duration::from_secs(30),
+                cleanup_timeout: Duration::from_millis(20),
+            },
+        );
+        let failure = owner
+            .acquire()
+            .await
+            .unwrap()
+            .query_with_timeout("SELECT SLEEP(10)", None, Some(Duration::from_millis(25)))
+            .await
+            .expect_err("per-call timeout must interrupt slow transaction query");
+        assert_eq!(failure.code, "TRANSACTION_TIMEOUT");
+        assert_eq!(failure.state, TransactionState::Unknown);
+        owner.wait_closed().await;
+        assert_eq!(probe.disconnects.load(Ordering::SeqCst), 1);
     }
 }

@@ -114,7 +114,7 @@ import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { decodeMeilisearchDocumentPage, decodeMeilisearchSearchResult, type MeilisearchDocumentPage, type MeilisearchDocumentPageWire, type MeilisearchSearchResult, type MeilisearchSearchWireResult } from "@/lib/backend/meilisearchTransport";
 import type { XuguTablespaceInfo } from "@/types/database";
 import type { CreatedKey, EnqueuedTaskSummary, KeyCreateInput, KeyListItem, KeyPage, KeyUpdateInput, MeilisearchCreateIndexInput, MeilisearchSystemOverview, MeilisearchTask, TaskListInput, TaskPage, TaskSelector } from "@/types/meilisearchManagement";
-import type { CsvQuoteMode } from "@/lib/export/csvQuoteMode";
+import type { CsvExportMode } from "@/lib/export/csvQuoteMode";
 import type { SqlExportColumnSelection, SqlInsertDialect, SqlInsertMode } from "@/lib/export/sqlInsertMode";
 
 /** Normalize Tauri rejections once at the public backend boundary. */
@@ -127,6 +127,7 @@ async function invokeBackend<T>(command: string, args?: Record<string, unknown>)
 }
 import type {
   ConnectionConfig,
+  ConnectionConnectResult,
   ConnectionTestResult,
   DatabaseConnectionInfo,
   DatabaseInfo,
@@ -169,6 +170,8 @@ import type {
   EventTriggerInfo,
   QueryResult,
   SqlReferenceAnalysis,
+  SqlSyntaxDiagnostic,
+  SqlEditorAnalysis,
   DatabaseType,
   InstalledPlugin,
   JdbcDriverInfo,
@@ -241,7 +244,7 @@ import type {
 import type { BuildTableSelectSqlOptions } from "@/lib/table/tableSelectSql";
 import type { DatabaseSearchSql, DatabaseSearchSqlOptions, SearchResultWhereOptions } from "@/lib/database/databaseSearch";
 import type { DatabaseStructureSearchSql, DatabaseStructureSearchSqlOptions } from "@/lib/database/databaseStructureSearch";
-import type { BuildEditableObjectSourceSqlInput, BuildRoutineRenameObjectSourceInput, FingerprintOracleRoutineObjectSourceInput, RewriteOracleRoutineReferencesInput, ValidateOracleExecutableObjectSourceInput } from "@/lib/table/objectSourceEditor";
+import type { BuildEditableObjectSourceSqlInput, BuildRoutineRenameObjectSourceInput, FingerprintOracleRoutineObjectSourceInput, NewObjectSourceStatements, RewriteOracleRoutineReferencesInput, ValidateOracleExecutableObjectSourceInput } from "@/lib/table/objectSourceEditor";
 import type { OracleTriggerSqlInput, PreparedOracleTriggerSql } from "@/lib/database/oracleTriggerSql";
 import type { OracleTableReferenceRewriteInput, OracleViewRenameSource, OracleViewRenameSourceInput, OracleViewRenameSourceReview } from "@/types/database";
 import type { BuildViewDdlInput } from "@/lib/table/viewDdl";
@@ -638,6 +641,7 @@ export interface AppSupportInfo {
   osVersion?: string | null;
   arch: string;
   userAgent?: string;
+  kylin?: { glibc: string; gtk: string; webkit: string; packages?: string[] };
   databaseTypes?: string[];
   localDriverVersions?: Array<{ dbType: string; version: string }>;
   aiProviders?: string[];
@@ -1188,6 +1192,11 @@ export async function saveEditorSettings(settings: unknown, patch?: unknown): Pr
 export interface GlobalSearchSettings {
   roots: string[];
   extensions: string[];
+  matchMode?: "precise" | "enhanced";
+  showQuickFilters?: boolean;
+  itemTypes?: Record<string, boolean>;
+  indexMaxItems?: number;
+  indexColumns?: boolean;
 }
 
 export function loadGlobalSearchSettings(): Promise<GlobalSearchSettings | null> {
@@ -1572,6 +1581,7 @@ export async function listSqlFilesInFolder(folderPath: string, fileFilter?: stri
 
 export type SqlFileContentMatch = import("@/lib/savedSql/savedSqlSearch").SavedSqlSearchMatchResult & {
   path: string;
+  contentHash?: string;
 };
 
 export interface SqlFileContentSearchResult {
@@ -1580,8 +1590,8 @@ export interface SqlFileContentSearchResult {
   truncated: boolean;
 }
 
-export async function searchSqlFileContents(roots: string[], query: string, fileFilter?: string): Promise<SqlFileContentSearchResult> {
-  return invoke("search_sql_file_contents", { roots, query, fileFilter });
+export async function searchSqlFileContents(roots: string[], query: string, fileFilter?: string, includeContentHash?: boolean): Promise<SqlFileContentSearchResult> {
+  return invoke("search_sql_file_contents", { roots, query, fileFilter, includeContentHash });
 }
 
 export async function createSqlFileInFolder(rootPath: string, directoryPath: string, fileName: string): Promise<string> {
@@ -1874,6 +1884,10 @@ export async function testConnectionWithInfo(config: ConnectionConfig): Promise<
   }
 }
 
+export async function changeExpiredPassword(config: ConnectionConfig, newPassword: string): Promise<void> {
+  return invokeBackend("change_expired_password", { config, newPassword });
+}
+
 // ---------------------------------------------------------------------------
 // Salesforce OAuth (browser redirect + device-code flows)
 // ---------------------------------------------------------------------------
@@ -1905,6 +1919,15 @@ export async function salesforceCurrentUser(connectionId: string): Promise<Sales
 
 export async function connectDb(config: ConnectionConfig, clientAttempt?: number): Promise<string> {
   return invokeBackend("connect_db", { config, clientAttempt });
+}
+
+export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number): Promise<ConnectionConnectResult> {
+  try {
+    return await invokeBackend("connect_db_with_info", { config, clientAttempt });
+  } catch (error) {
+    if (!isTauriCommandUnavailable(error, "connect_db_with_info")) throw error;
+    return { id: await connectDb(config, clientAttempt) };
+  }
 }
 
 export async function connectionDatabaseInfo(connectionId: string, database?: string): Promise<DatabaseConnectionInfo | undefined> {
@@ -2228,6 +2251,21 @@ export async function getColumns(connectionId: string, database: string, schema:
     currentSchema,
     ...(exactIdentity ? { exactIdentity: true } : {}),
   });
+}
+
+export interface TableMetadataBatchRequest {
+  connectionId: string;
+  database: string;
+  tables: { schema: string; name: string }[];
+}
+export interface TableMetadataBatchEntry {
+  table: { schema: string; name: string };
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  foreignKeys: ForeignKeyInfo[];
+}
+export async function getTableMetadataBatch(request: TableMetadataBatchRequest): Promise<TableMetadataBatchEntry[]> {
+  return invoke("get_table_metadata_batch", { request });
 }
 
 export async function getPluginTableMetadata(request: PluginTableMetadataRequest): Promise<PluginTableMetadata> {
@@ -2603,6 +2641,14 @@ export async function analyzeSqlReferences(sql: string, dialect?: string): Promi
   return invoke("analyze_sql_references", { sql, dialect });
 }
 
+export async function analyzeSqlSyntax(sql: string, dialect?: string): Promise<SqlSyntaxDiagnostic[]> {
+  return invoke("analyze_sql_syntax", { sql, dialect });
+}
+
+export async function analyzeSqlEditor(sql: string, dialect?: string): Promise<SqlEditorAnalysis> {
+  return invoke("analyze_sql_editor", { sql, dialect });
+}
+
 export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, syntaxDialect?: SqlStatementSyntaxDialect): Promise<string> {
   return invoke("find_statement_at_cursor", { sql, cursorPos, databaseType, syntaxDialect });
 }
@@ -2795,6 +2841,10 @@ export async function buildCopyTableDataSql(options: CopyTableDataSqlOptions): P
 
 export async function buildExecutableObjectSourceStatements(input: BuildEditableObjectSourceSqlInput): Promise<string[]> {
   return invoke("build_executable_object_source_statements", { input });
+}
+
+export async function buildNewObjectSourceStatements(input: BuildEditableObjectSourceSqlInput): Promise<NewObjectSourceStatements> {
+  return invoke("build_new_object_source_statements", { input });
 }
 
 export async function validateOracleExecutableObjectSource(input: ValidateOracleExecutableObjectSourceInput): Promise<void> {
@@ -3888,7 +3938,15 @@ export interface DownloadedUpdate {
   is_promoted?: boolean;
 }
 
+export interface UpdateDownloadRoute {
+  source: string;
+  fallback_from: string | null;
+  rate_limited: boolean;
+  retry: { attempt: number; limit: number; seconds: number } | null;
+}
+
 export interface UpdateDownloadProgress {
+  route?: UpdateDownloadRoute;
   attempt_id: string;
   version: string;
   downloaded: number;
@@ -6095,7 +6153,7 @@ export type TaskItemKind = "table" | "view" | "materialized_view" | "procedure" 
 export type TaskItemStatus = "pending" | "running" | "succeeded" | "skipped" | "failed" | "cancelled" | "not_started" | "incomplete";
 export type TaskRowCountState = "not_applicable" | "known" | "unknown" | "incomplete";
 export type TransferRunContent = "structure_and_data" | "structure_only" | "data_only";
-export type TransferRunMode = "append" | "overwrite" | "upsert";
+export type TransferRunMode = "append" | "overwrite" | "upsert" | "skip_duplicates";
 export type TransferRunObjectSelectionMode = "unspecified" | "explicit";
 
 export interface TaskEndpointSnapshot {
@@ -6245,7 +6303,7 @@ export async function deleteHistoryEntry(id: string): Promise<void> {
 // --- SQL File Execution ---
 export type SqlFileStatus = "started" | "running" | "statementDone" | "statementFailed" | "done" | "error" | "cancelled";
 
-export type SqlFileEncoding = "auto" | "utf8" | "gbk" | "utf16Le" | "utf16Be";
+export type SqlFileEncoding = "auto" | "utf8" | "gbk" | "windows1252" | "utf16Le" | "utf16Be";
 
 export interface SqlFileRequest {
   resolveIncludes?: boolean;
@@ -6257,6 +6315,7 @@ export interface SqlFileRequest {
   filePath: string;
   continueOnError: boolean;
   txnSessionId?: string;
+  mysqlDisableAutocommit?: boolean;
   selectedTables?: SqlFileTable[];
   partCooldownMs?: number;
   skipRelationalConstraints?: boolean;
@@ -6369,7 +6428,7 @@ export async function listenSqlFileProgress(handler: (progress: SqlFileProgress)
 }
 
 // --- Data Transfer ---
-export type TransferMode = "append" | "overwrite" | "upsert";
+export type TransferMode = "append" | "overwrite" | "upsert" | "skipDuplicates";
 export type TransferTableNameCase = "preserve" | "lower" | "upper";
 export type TransferColumnNameCase = "preserve" | "lower" | "upper";
 export type TransferOwnershipPolicy = "preserve" | "skip" | "reassignMissing";
@@ -6399,6 +6458,9 @@ export interface TransferRequest {
   targetTableNameCase: TransferTableNameCase;
   targetColumnNameCase?: TransferColumnNameCase;
   quoteTargetColumnNames: boolean;
+  /** When true, omit NOT NULL constraints on non-primary-key columns when creating target tables. */
+  stripNotNull?: boolean;
+  transactionPerTable?: boolean;
   ownershipPolicy?: TransferOwnershipPolicy;
   batchSize: number;
   /** Per-operation timeout for this transfer. Undefined inherits each connection; 0 disables the limit. */
@@ -6557,7 +6619,7 @@ export type TableImportStatus = "running" | "done" | "error" | "cancelled";
 export type TableImportPhase = "preparing" | "detectingEncoding" | "reading" | "writing" | "finalizing" | "done";
 export type TableImportSourceFormat = "csv" | "tsv" | "delimited" | "json" | "excel" | "sql" | "parquet";
 export type TableImportJsonShape = "auto" | "objects" | "arrays";
-export type TableImportTextEncoding = "auto" | "utf8" | "gbk" | "utf16Le" | "utf16Be";
+export type TableImportTextEncoding = "auto" | "utf8" | "gbk" | "windows1252" | "utf16Le" | "utf16Be";
 
 export interface TableImportColumnMapping {
   sourceColumn: string;
@@ -6592,6 +6654,15 @@ export interface TableImportPreviewRequest {
   sourceFormat?: TableImportSourceFormat | null;
   parseOptions?: TableImportParseOptions | null;
   previewLimit?: number | null;
+}
+
+export interface TableImportCreateTablePreviewRequest {
+  connectionId: string;
+  database?: string | null;
+  schema: string;
+  table: string;
+  sourceColumns: string[];
+  mappings: TableImportColumnMapping[];
 }
 
 export interface TableImportPreview {
@@ -6682,6 +6753,10 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
+  return invoke("preview_table_import_create_sql", { request });
 }
 
 export async function importTableFile(request: TableImportRequest, onProgress: (progress: TableImportProgress) => void): Promise<TableImportSummary> {
@@ -7025,7 +7100,7 @@ export interface TableExportRequest {
   insertMode?: SqlInsertMode;
   insertDialect?: SqlInsertDialect;
   csvWithoutBom?: boolean;
-  csvQuoteMode?: CsvQuoteMode;
+  csvQuoteMode?: CsvExportMode;
   /** CSV 里 NULL 写成什么。缺省表示用后端默认值 `\N`；空串表示关闭字面量。 */
   nullLiteral?: string;
   columns?: string[];
@@ -7037,6 +7112,7 @@ export interface TableExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   primaryKeys?: string[];
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
   primaryKeyMode?: "include" | "exclude-generated" | "exclude-all";
@@ -7066,7 +7142,7 @@ export interface TableCsvExportOptions {
   pageSize?: number;
   timeoutSecs?: number;
   csvWithoutBom?: boolean;
-  csvQuoteMode?: CsvQuoteMode;
+  csvQuoteMode?: CsvExportMode;
   /** CSV 里 NULL 写成什么。缺省表示用后端默认值 `\N`；空串表示关闭字面量。 */
   nullLiteral?: string;
 }
@@ -7095,7 +7171,7 @@ export interface QueryResultExportRequest {
   format: "csv" | "xlsx" | "json" | "txt" | "sql";
   insertMode?: SqlInsertMode;
   csvWithoutBom?: boolean;
-  csvQuoteMode?: CsvQuoteMode;
+  csvQuoteMode?: CsvExportMode;
   /** CSV 里 NULL 写成什么。缺省表示用后端默认值 `\N`；空串表示关闭字面量。 */
   nullLiteral?: string;
   includeSqlSheet?: boolean;
@@ -7126,6 +7202,7 @@ export interface QueryResultExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   autoFilter?: boolean;
   identifierQuote?: string;
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
@@ -7391,7 +7468,7 @@ export async function dropOracleDatapumpDirectory(connectionId: string, database
   await invoke("drop_oracle_datapump_directory", { connectionId, database, name });
 }
 
-export async function exportQueryResultCsv(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], csvQuoteMode: CsvQuoteMode = "all", nullLiteral?: string, csvWithoutBom = false): Promise<void> {
+export async function exportQueryResultCsv(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], csvQuoteMode: CsvExportMode = "all", nullLiteral?: string, csvWithoutBom = false): Promise<void> {
   return invoke("export_query_result_csv", {
     request: {
       filePath,
@@ -7420,6 +7497,7 @@ export async function exportQueryResultXlsx(
   dateTimeFormat?: string,
   headerCommentRows?: boolean,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_result_xlsx", {
     request: {
@@ -7434,6 +7512,7 @@ export async function exportQueryResultXlsx(
       dateTimeFormat,
       headerCommentRows,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }
@@ -7453,6 +7532,7 @@ export async function exportQueryResultsXlsx(
   autoFilter?: boolean,
   dateTimeFormat?: string,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_results_xlsx", {
     request: {
@@ -7461,6 +7541,7 @@ export async function exportQueryResultsXlsx(
       autoFilter,
       dateTimeFormat,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }

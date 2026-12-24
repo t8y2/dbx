@@ -46,6 +46,18 @@ fn postgres_foreign_table_create_quotes_server_options_and_comments() {
 }
 
 #[test]
+fn polardb_postgres_creates_the_same_foreign_table_as_postgres() {
+    let mut options =
+        structure_change_options(DatabaseType::Postgres, Some("public"), "foreign_table", vec![column("id")]);
+    let postgres = build_create_table_sql_with_dialect_options(options.clone(), None, foreign_create_options("server"));
+    options.driver_profile = Some("polardb-postgres".into());
+    let polar = build_create_table_sql_with_dialect_options(options, None, foreign_create_options("server"));
+    assert!(polar.warnings.is_empty(), "{:?}", polar.warnings);
+    assert!(polar.statements[0].starts_with("CREATE FOREIGN TABLE "));
+    assert_eq!(polar.statements, postgres.statements);
+}
+
+#[test]
 fn postgres_foreign_table_create_validates_required_server_and_options() {
     let options = structure_change_options(DatabaseType::Postgres, Some("public"), "foreign_table", vec![column("id")]);
     for server in ["", " ", "invalid\0server"] {
@@ -196,6 +208,7 @@ fn structure_change_options(
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -651,6 +664,7 @@ fn spark_renames_unreferenced_columns_only_with_table_context() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Spark),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("analytics".into()),
         table_name: "events".into(),
         column: source,
@@ -1043,6 +1057,7 @@ fn index_change_options(
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -1138,6 +1153,7 @@ fn builds_mysql_column_and_index_changes() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -1155,6 +1171,18 @@ fn builds_mysql_column_and_index_changes() {
             "CREATE UNIQUE INDEX `uniq_users_email` ON `users` (`email`);",
         ]
     );
+}
+
+#[test]
+fn mysql_rebuild_index_preserves_reordered_keys() {
+    let mut changed = existing_index("idx_region_email", &["region", "email"], false);
+    changed.columns = vec!["email".to_string(), "region".to_string()];
+    let options = index_change_options(DatabaseType::Mysql, Some("test"), changed);
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements.len(), 1);
+    assert!(result.statements[0]
+        .contains("DROP INDEX `idx_region_email`, ADD INDEX `idx_region_email` (`email`, `region`)"));
 }
 
 #[test]
@@ -1580,6 +1608,9 @@ fn non_dameng_index_rebuilds_do_not_use_or_replace() {
             original.visibility = Some("VISIBLE".to_string());
             original.key_metadata_complete = true;
         }
+        if database_type == DatabaseType::SqlServer {
+            changed.original.as_mut().unwrap().key_directions = vec!["ASC".to_string()];
+        }
         let result = build_table_structure_change_sql(index_change_options(database_type, None, changed));
 
         assert_eq!(result.warnings, Vec::<String>::new(), "database type: {database_type:?}");
@@ -1611,6 +1642,7 @@ fn builds_xugu_type_change_with_native_syntax() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Xugu),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("public".to_string()),
         table_name: "info_x".to_string(),
         column: code,
@@ -1649,6 +1681,7 @@ fn builds_xugu_type_change_with_native_syntax() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -1674,6 +1707,7 @@ fn builds_xugu_type_change_with_native_syntax() {
     let postgres_result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("public".to_string()),
         table_name: "info_x".to_string(),
         column: postgres_code,
@@ -1714,6 +1748,7 @@ fn builds_postgres_explicit_type_cast_for_renamed_column() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("public".to_string()),
         table_name: "items".to_string(),
         column: code,
@@ -1744,6 +1779,7 @@ fn builds_postgres_atomic_type_change_with_existing_default() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("public".to_string()),
         table_name: "items".to_string(),
         column: code,
@@ -1770,6 +1806,7 @@ fn builds_postgres_type_change_that_drops_default() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "items".to_string(),
         column: code,
@@ -1794,6 +1831,7 @@ fn builds_postgres_timestamp_precision_changes_without_losing_timezone_semantics
     let with_timezone_result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("public".to_string()),
         table_name: "events".to_string(),
         column: with_timezone,
@@ -1816,6 +1854,7 @@ fn builds_postgres_timestamp_precision_changes_without_losing_timezone_semantics
     let without_timezone_result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("public".to_string()),
         table_name: "events".to_string(),
         column: without_timezone,
@@ -1861,6 +1900,7 @@ fn builds_xugu_timezone_temporal_precision_in_final_ddl() {
     let altered = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Xugu),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("public".to_string()),
         table_name: "events".to_string(),
         column: altered_at,
@@ -1884,6 +1924,7 @@ fn builds_postgres_array_and_domain_type_casts_without_affecting_xugu() {
     let postgres = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("catalog".to_string()),
         table_name: "items".to_string(),
         column: tags,
@@ -1904,6 +1945,7 @@ fn builds_postgres_array_and_domain_type_casts_without_affecting_xugu() {
     let postgres = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("catalog".to_string()),
         table_name: "items".to_string(),
         column: status,
@@ -1937,6 +1979,7 @@ fn builds_mysql_unsigned_integer_column_with_length_before_attribute() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -1982,6 +2025,7 @@ fn doris_table_editor_renames_column_without_mysql_change_syntax() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2012,6 +2056,7 @@ fn doris_single_column_alter_renames_then_modifies_column_definition() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Doris),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("qybiprod".to_string()),
         table_name: "dim_prod_sp_vkorg".to_string(),
         column: renamed,
@@ -2137,6 +2182,7 @@ fn dameng_integer_column_omits_mysql_display_width() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2189,6 +2235,7 @@ fn builds_highgo_foreign_key_changes_with_postgres_syntax() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2275,6 +2322,7 @@ fn builds_informix_column_and_index_changes() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2341,6 +2389,7 @@ fn oracle_does_not_generate_drop_sql_for_all_columns() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2376,6 +2425,7 @@ fn oracle_timestamp_default_precedes_nullability_in_modify_sql() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Oracle),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("DBX_TEST".to_string()),
         table_name: "test".to_string(),
         column: col,
@@ -2423,6 +2473,7 @@ fn oracle_create_table_places_default_before_not_null() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2499,6 +2550,7 @@ fn oracle_create_table_preserves_character_length_units() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2544,6 +2596,7 @@ fn oracle_create_table_uses_unquoted_identifiers_for_new_objects() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2590,6 +2643,7 @@ fn oracle_create_table_leaves_uppercase_regular_identifier_unquoted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2635,6 +2689,7 @@ fn oracle_create_table_quotes_special_and_reserved_identifiers() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2683,6 +2738,7 @@ fn oracle_create_table_distinguishes_new_and_referenced_foreign_key_identifiers(
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2732,6 +2788,7 @@ fn oracle_create_table_extracts_single_line_trigger_source_into_the_body() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2773,6 +2830,7 @@ fn oracle_create_table_warns_instead_of_emitting_an_unparsed_trigger_declaration
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2818,6 +2876,7 @@ fn oracle_existing_quoted_identifiers_keep_exact_spelling() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -2860,6 +2919,7 @@ fn oracle_new_identifier_formatting_does_not_change_other_dialects() {
             foreign_table: false,
             table_type: None,
             is_gaussdb_m_mode: false,
+            identifier_quote: None,
             table_collation: None,
             primary_key_name: None,
             primary_key_change: None,
@@ -2890,6 +2950,7 @@ fn oracle_alter_column_preserves_character_length_unit() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Oracle),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("DBX_APP".to_string()),
         table_name: "DBX_ISSUE_4739".to_string(),
         column,
@@ -2919,6 +2980,7 @@ fn oracle_timestamp_precision_change_does_not_repeat_unchanged_nullability() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Oracle),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("DBX_TEST".to_string()),
         table_name: "test".to_string(),
         column: col,
@@ -2967,6 +3029,7 @@ fn iris_drop_index_includes_table_name() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3018,6 +3081,7 @@ fn iris_ignores_comment_changes_but_keeps_supported_column_alters() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3062,6 +3126,7 @@ fn iris_comment_only_change_returns_warning_without_sql() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Iris),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("SQLUSER".to_string()),
         table_name: "DBX_ISSUE_1678".to_string(),
         column: name,
@@ -3110,6 +3175,7 @@ fn oracle_compatible_databases_keep_comment_on_sql() {
             foreign_table: false,
             table_type: None,
             is_gaussdb_m_mode: false,
+            identifier_quote: None,
             table_collation: None,
             primary_key_name: None,
             primary_key_change: None,
@@ -3154,6 +3220,7 @@ fn mysql_create_index_with_comment() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3197,6 +3264,7 @@ fn manticoresearch_builds_create_table_sql_only() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3250,6 +3318,7 @@ fn manticoresearch_builds_add_and_drop_column_sql() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3331,6 +3400,7 @@ fn gbase8a_uses_limited_mysql_ddl() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3411,6 +3481,7 @@ fn gbase8a_allows_mysql_style_column_reorder() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3462,6 +3533,7 @@ fn gbase8s_uses_informix_ddl_not_mysql() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3505,6 +3577,7 @@ fn gbase_without_driver_profile_still_uses_mysql_ddl() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3550,6 +3623,7 @@ fn manticoresearch_does_not_drop_id_column() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3628,6 +3702,7 @@ fn manticoresearch_warns_when_existing_column_properties_change() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3673,6 +3748,7 @@ fn manticoresearch_ignores_mysql_column_options() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3721,6 +3797,7 @@ fn manticoresearch_builds_text_column_properties() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3761,6 +3838,7 @@ fn manticoresearch_builds_json_secondary_index_property() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3797,6 +3875,7 @@ fn mysql_create_unique_index_with_comment_and_btree() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3835,6 +3914,7 @@ fn mysql_create_functional_index_preserves_key_part_syntax() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3873,6 +3953,7 @@ fn mysql_add_timestamp_column_drops_invalid_precision() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3911,6 +3992,7 @@ fn mysql_add_timestamp_column_preserves_valid_precision() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3956,6 +4038,7 @@ fn builds_postgres_create_table_with_comments_and_index() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -3998,6 +4081,7 @@ fn quotes_expression_like_new_index_columns_without_provenance() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4080,6 +4164,7 @@ fn create_table_trims_table_name_whitespace_for_all_statements() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4127,6 +4212,7 @@ fn warns_for_sqlite_unsafe_column_changes() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4183,6 +4269,7 @@ fn qualifies_attached_sqlite_table_and_index_changes() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4262,6 +4349,7 @@ fn builds_rqlite_changes_with_sqlite_dialect() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4302,6 +4390,7 @@ fn builds_kingbase_add_column_without_column_keyword() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4377,6 +4466,7 @@ fn builds_mysql_column_reorder_statements() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4443,6 +4533,7 @@ fn mysql_add_column_before_existing_column_does_not_reorder_shifted_column() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4516,6 +4607,7 @@ fn mysql_existing_column_reorder_does_not_reorder_columns_shifted_by_prior_move(
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4601,6 +4693,7 @@ fn mysql_moving_first_column_to_end_uses_single_reorder_statement() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4636,6 +4729,7 @@ fn builds_sql_server_quoted_column_and_index_statements() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4650,6 +4744,85 @@ fn builds_sql_server_quoted_column_and_index_statements() {
             "ALTER TABLE [dbo].[users] ADD [email] nvarchar(255) NOT NULL;",
             "CREATE INDEX [idx_users_email] ON [dbo].[users] ([email]);",
         ]
+    );
+}
+
+#[test]
+fn sqlserver_index_rebuild_preserves_descending_key_direction() {
+    let mut changed = existing_index("idx_users_created", &["email", "created_at"], false);
+    changed.is_unique = true;
+    changed.original.as_mut().unwrap().key_directions = vec!["ASC".to_string(), "DESC".to_string()];
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::SqlServer, Some("dbo"), changed));
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(
+        result.statements,
+        vec![
+            "DROP INDEX [idx_users_created] ON [dbo].[USERS];",
+            "CREATE UNIQUE INDEX [idx_users_created] ON [dbo].[USERS] ([email], [created_at] DESC);",
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_index_rebuild_matches_directions_by_column_name() {
+    let mut changed = existing_index("idx_users_created", &["created_at", "email"], false);
+    changed.is_unique = true;
+    let original = changed.original.as_mut().unwrap();
+    original.columns = vec!["email".to_string(), "created_at".to_string()];
+    original.key_directions = vec!["ASC".to_string(), "DESC".to_string()];
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::SqlServer, Some("dbo"), changed));
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(
+        result.statements,
+        vec![
+            "DROP INDEX [idx_users_created] ON [dbo].[USERS];",
+            "CREATE UNIQUE INDEX [idx_users_created] ON [dbo].[USERS] ([created_at] DESC, [email]);",
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_index_rebuild_warns_when_direction_metadata_is_missing() {
+    let mut changed = existing_index("idx_users_created", &["created_at"], false);
+    changed.is_unique = true;
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::SqlServer, Some("dbo"), changed));
+
+    assert_eq!(
+        result.statements,
+        vec![
+            "DROP INDEX [idx_users_created] ON [dbo].[USERS];",
+            "CREATE UNIQUE INDEX [idx_users_created] ON [dbo].[USERS] ([created_at]);",
+        ]
+    );
+    assert_eq!(result.warnings.len(), 1, "warnings: {:?}", result.warnings);
+    assert!(
+        result.warnings[0].contains("sort direction metadata is unavailable"),
+        "warning should explain the missing metadata: {:?}",
+        result.warnings
+    );
+}
+
+#[test]
+fn sqlserver_index_rebuild_blocks_malformed_direction_metadata() {
+    let mut changed = existing_index("idx_users_created", &["created_at"], false);
+    changed.is_unique = true;
+    let original = changed.original.as_mut().unwrap();
+    original.columns = vec!["created_at".to_string(), "email".to_string()];
+    original.key_directions = vec!["DESC".to_string()];
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::SqlServer, Some("dbo"), changed));
+
+    assert!(result.statements.is_empty(), "malformed direction metadata must not emit a DROP-only plan");
+    assert_eq!(result.warnings.len(), 1, "warnings: {:?}", result.warnings);
+    assert!(
+        result.warnings[0].contains("direction metadata is incomplete"),
+        "warning should explain the malformed metadata: {:?}",
+        result.warnings
     );
 }
 
@@ -4677,6 +4850,7 @@ fn sqlserver_strips_mysql_display_width_from_fixed_integer_types() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4712,6 +4886,7 @@ fn sqlserver_strips_scale_from_float() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4747,6 +4922,7 @@ fn sqlserver_preserves_float_mantissa_bits() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4807,6 +4983,7 @@ fn sqlserver_default_changes_drop_old_constraints_with_isolated_batches() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -4862,6 +5039,7 @@ fn sqlserver_type_change_preserves_existing_default_constraint() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::SqlServer),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("dbo".to_string()),
         table_name: "issue_3714".to_string(),
         column: check_value,
@@ -4898,6 +5076,7 @@ fn sqlserver_type_and_default_change_drops_before_alter_and_adds_new_default() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::SqlServer),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("dbo".to_string()),
         table_name: "inventory".to_string(),
         column: quantity,
@@ -4929,6 +5108,7 @@ fn sqlserver_generated_default_constraint_escapes_identifiers_and_unicode_values
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::SqlServer),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("dbo".to_string()),
         table_name: "order]s".to_string(),
         column: owner,
@@ -4960,6 +5140,7 @@ fn sqlserver_rename_and_nullability_change_restores_default_on_new_column_name()
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::SqlServer),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("dbo".to_string()),
         table_name: "settings".to_string(),
         column: renamed,
@@ -4989,6 +5170,7 @@ fn sqlserver_type_change_without_default_keeps_direct_alter_behavior() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::SqlServer),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("dbo".to_string()),
         table_name: "metrics".to_string(),
         column: value,
@@ -5034,6 +5216,7 @@ fn sqlserver_unchanged_foreign_key_does_not_warn_when_saving_other_changes() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5074,6 +5257,7 @@ fn sqlserver_add_column_with_identity() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5115,6 +5299,7 @@ fn sqlserver_legacy_column_comment_change_uses_legacy_extended_properties() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5159,6 +5344,7 @@ fn dameng_add_column_with_identity() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5193,6 +5379,7 @@ fn dameng_uppercases_lowercase_column_type() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5234,6 +5421,7 @@ fn dameng_rejects_identity_on_incompatible_type() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5277,6 +5465,7 @@ fn sqlserver_rejects_identity_on_incompatible_type() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5325,6 +5514,7 @@ fn sqlserver_foreign_key_edits_generate_alter_statements() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5382,6 +5572,7 @@ fn sqlserver_unchanged_identity_extra_does_not_mark_existing_column_changed() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5433,6 +5624,7 @@ fn dameng_unchanged_identity_extra_does_not_mark_existing_column_changed() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5697,6 +5889,7 @@ fn dameng_rejects_adding_second_identity_column() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5760,6 +5953,7 @@ fn sqlserver_existing_column_identity_change_warns_without_unchanged_foreign_key
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5802,6 +5996,7 @@ fn builds_duckdb_create_table_statements() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5933,6 +6128,7 @@ fn builds_clickhouse_nullable_comment_and_reorder_statements() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -5990,6 +6186,7 @@ fn builds_h2_schema_qualified_existing_column_statements() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -6655,6 +6852,7 @@ fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
     let preview = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Sundb),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("APP".into()),
         table_name: "ORDERS".into(),
         column: changed,
@@ -6682,6 +6880,7 @@ fn sundb_drop_column_uses_set_unused_in_both_editors() {
         let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
             database_type: Some(DatabaseType::Sundb),
             driver_profile: None,
+            identifier_quote: None,
             schema: schema.map(str::to_string),
             table_name: "Sales Data".to_string(),
             column: dropped.clone(),
@@ -6735,6 +6934,7 @@ fn sqlserver_drop_column_removes_default_constraint_first() {
         let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
             database_type: Some(DatabaseType::SqlServer),
             driver_profile: None,
+            identifier_quote: None,
             schema: schema.map(str::to_string),
             table_name: "orders".to_string(),
             column: big,
@@ -7262,6 +7462,7 @@ fn mysql_create_table_with_auto_increment() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -7300,6 +7501,7 @@ fn mysql_create_table_keeps_column_charset_collation_and_comment() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -7342,6 +7544,7 @@ fn mysql_compatible_databases_do_not_emit_mysql_column_charset_clauses() {
             foreign_table: false,
             table_type: None,
             is_gaussdb_m_mode: false,
+            identifier_quote: None,
             table_collation: None,
             primary_key_name: None,
             primary_key_change: None,
@@ -7381,6 +7584,7 @@ fn mysql_create_table_with_on_update_current_timestamp() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -7447,6 +7651,7 @@ fn mysql_single_column_alter_carries_temporal_precision_into_current_timestamp_c
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Mysql),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "users".to_string(),
         column: col,
@@ -7574,6 +7779,7 @@ fn mysql_modify_column_preset_default_with_on_update_clause_is_not_quoted() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Mysql),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "sys_student".to_string(),
         column: col,
@@ -7625,6 +7831,7 @@ fn mysql_single_column_alter_resaving_precision_column_keeps_temporal_precision(
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Mysql),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "users".to_string(),
         column: col,
@@ -7696,6 +7903,7 @@ fn postgres_create_table_with_identity() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -7852,6 +8060,7 @@ fn postgres_enable_identity_on_existing_column() {
     let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("public".to_string()),
         table_name: "users".to_string(),
         column: id,
@@ -7935,6 +8144,7 @@ fn dameng_create_table_with_identity() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -7972,6 +8182,7 @@ fn dameng_create_table_preserves_character_length_units() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8017,6 +8228,7 @@ fn dameng_alter_column_preserves_character_length_unit() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8062,6 +8274,7 @@ fn dameng_rename_column_uses_alter_column_rename_to() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8111,6 +8324,7 @@ fn dameng_rejects_multiple_identity_columns() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8150,6 +8364,7 @@ fn dameng_rejects_zero_identity_increment() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8190,6 +8405,7 @@ fn sqlserver_create_table_with_identity() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8225,6 +8441,7 @@ fn mysql_quotes_datetime_literal_default() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8260,6 +8477,7 @@ fn mysql_does_not_quote_current_timestamp() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8296,6 +8514,7 @@ fn mysql_does_not_quote_temporal_function_with_parens() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8331,6 +8550,7 @@ fn mysql_date_literal_default_is_quoted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8366,6 +8586,7 @@ fn mysql_time_literal_default_is_quoted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8401,6 +8622,7 @@ fn non_temporal_types_are_not_quoted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8432,6 +8654,7 @@ fn postgres_timestamp_literal_is_quoted() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("public".to_string()),
         table_name: "events".to_string(),
         column: col,
@@ -8459,6 +8682,7 @@ fn mysql_single_column_alter_quotes_datetime_literal() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Mysql),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "events".to_string(),
         column: col,
@@ -8486,6 +8710,7 @@ fn mysql_single_generated_column_change_is_blocked_without_expression_metadata()
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Mysql),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "products".to_string(),
         column: generated,
@@ -8540,6 +8765,7 @@ fn builds_mysql_foreign_key_changes() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8580,6 +8806,7 @@ fn builds_mysql_composite_foreign_key() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8623,6 +8850,7 @@ fn builds_oracle_foreign_key_with_supported_actions() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8670,6 +8898,7 @@ fn builds_oracle_foreign_key_replacement() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8717,6 +8946,7 @@ fn builds_mysql_trigger_changes() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8754,6 +8984,7 @@ fn builds_sqlserver_trigger_with_multiple_events() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8808,6 +9039,7 @@ fn rebuilds_changed_sqlserver_trigger_from_complete_metadata_source() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8856,6 +9088,7 @@ fn sqlserver_trigger_edit_restores_disabled_state() {
         transwarp_create: None,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8910,6 +9143,7 @@ fn unchanged_postgres_trigger_does_not_block_column_rename() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8951,6 +9185,7 @@ fn changed_postgres_trigger_remains_unsupported() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -8986,6 +9221,7 @@ fn trigger_change_sql(
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9224,6 +9460,7 @@ fn allows_editing_existing_oracle_trigger() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9260,6 +9497,7 @@ fn builds_oracle_statement_trigger_without_row_clause() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9307,6 +9545,7 @@ fn drops_existing_oracle_trigger_without_reconstructing_it() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9338,6 +9577,7 @@ fn rejects_unsupported_oracle_compound_trigger_shape() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9373,6 +9613,7 @@ fn mysql_varchar_default_is_quoted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9409,6 +9650,7 @@ fn mysql_char_default_is_quoted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9446,6 +9688,7 @@ fn mysql_text_default_is_quoted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9481,6 +9724,7 @@ fn mysql_enum_default_is_quoted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9516,6 +9760,7 @@ fn mysql_int_default_is_not_quoted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9547,6 +9792,7 @@ fn postgres_varchar_default_is_quoted() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "items".to_string(),
         column: col,
@@ -9574,6 +9820,7 @@ fn postgres_empty_string_default_is_not_quoted_again() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("core".to_string()),
         table_name: "products".to_string(),
         column: col,
@@ -9601,6 +9848,7 @@ fn postgres_string_default_cast_matches_plain_literal() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("core".to_string()),
         table_name: "products".to_string(),
         column: col,
@@ -9628,6 +9876,7 @@ fn postgres_integer_default_is_not_quoted() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some("core".to_string()),
         table_name: "products".to_string(),
         column: col,
@@ -9661,6 +9910,7 @@ fn mysql_character_column_add_with_charset_collation() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9689,6 +9939,7 @@ fn single_column_alter_builder_generates_add_for_new_mysql_column() {
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Mysql),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "apis".to_string(),
         column: col,
@@ -9724,6 +9975,7 @@ fn single_column_alter_builder_preserves_mysql_generated_expression_for_add_prev
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Mysql),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "orders".to_string(),
         column: col,
@@ -9750,6 +10002,7 @@ fn single_column_alter_builder_keeps_existing_column_without_position_as_edit() 
     let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::DuckDb),
         driver_profile: None,
+        identifier_quote: None,
         schema: None,
         table_name: "issue_9980".to_string(),
         column: col,
@@ -9786,6 +10039,7 @@ fn mysql_numeric_column_omits_charset_collation_in_column_definition() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9839,6 +10093,7 @@ fn mysql_numeric_column_ignores_charset_collation_in_change_detection() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9887,6 +10142,7 @@ fn mysql_character_column_detects_charset_collation_change() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -9940,6 +10196,7 @@ fn mysql_character_column_preserves_charset_collation_on_other_change() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -10026,6 +10283,7 @@ fn mysql_inherited_column_charset_is_omitted_from_generated_ddl() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
         primary_key_change: None,
@@ -10080,6 +10338,7 @@ fn mysql_explicit_column_charset_survives_the_table_default_comparison() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
         primary_key_change: None,
@@ -10135,6 +10394,7 @@ fn mysql_inherited_column_charset_does_not_register_as_a_change() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
         primary_key_change: None,
@@ -10183,6 +10443,7 @@ fn mysql_collation_switched_away_from_the_table_default_is_emitted() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
         primary_key_change: None,
@@ -10236,6 +10497,7 @@ fn mysql_column_charset_switched_to_the_table_default_drops_the_clause() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
         primary_key_change: None,
@@ -10286,6 +10548,7 @@ fn mysql_column_charset_is_kept_when_the_table_default_is_unknown() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -10331,6 +10594,7 @@ fn mysql_create_table_omits_inherited_column_charset() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
         primary_key_change: None,
@@ -11045,6 +11309,7 @@ fn mysql_create_table_with_generated_column() {
         partitioned: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -11096,6 +11361,7 @@ fn oscar_create_table_with_primary_key_and_comments() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -11304,6 +11570,7 @@ fn oscar_drop_index_with_schema_qualifier() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -11335,6 +11602,7 @@ fn oscar_table_comment_uses_comment_on_table() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -11428,6 +11696,7 @@ fn postgres_partitioned_parent_concurrent_request_rejected() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -11469,6 +11738,7 @@ fn postgres_partitioned_parent_plain_index_unchanged() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -11522,6 +11792,7 @@ fn postgres_create_table_partitioned_concurrent_request_rejected() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -11659,6 +11930,7 @@ fn postgres_create_table_concurrent_index() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -11798,6 +12070,7 @@ fn gaussdb_m_options(columns: Vec<EditableStructureColumn>) -> TableStructureSql
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: true,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -12046,6 +12319,7 @@ fn gaussdb_m_rebuild_index_unchanged_type_does_not_rebuild() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: true,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -12103,6 +12377,7 @@ fn mysql_create_table_nullable_timestamp_without_default_gets_explicit_null() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -12142,6 +12417,7 @@ fn mysql_create_table_nullable_timestamp_with_default_still_gets_explicit_null()
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -12179,6 +12455,7 @@ fn mysql_create_table_nullable_datetime_does_not_gain_null_keyword() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -12216,6 +12493,7 @@ fn mysql_add_column_nullable_timestamp_without_default_gets_explicit_null() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -12497,6 +12775,7 @@ fn partition_options(
     TablePartitionSqlOptions {
         database_type: Some(database_type),
         driver_profile: None,
+        identifier_quote: None,
         schema: schema.map(str::to_string),
         table_name: table_name.to_string(),
         operations,
@@ -14074,6 +14353,7 @@ fn mysql_literal_default_on_blob_text_json_geometry_is_refused() {
         let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
             database_type: Some(DatabaseType::Mysql),
             driver_profile: driver_profile.map(str::to_string),
+            identifier_quote: None,
             schema: None,
             table_name: "t".to_string(),
             column: note,
@@ -14244,4 +14524,339 @@ fn mysql_create_auto_increment_checks_key_order_and_ignores_dropped_or_unsuitabl
     assert!(build_create_table_sql(options.clone()).statements.is_empty());
     options.indexes.push(index("support", &["id"]));
     assert!(build_create_table_sql(options).warnings.is_empty());
+}
+
+#[test]
+fn kingbase_mysql_mode_create_table_uses_backticks_for_all_identifiers() {
+    let mut id = column("id");
+    id.data_type = "bigint".to_string();
+    id.is_nullable = false;
+    id.is_primary_key = true;
+    id.comment = "primary id".to_string();
+
+    let mut code = column("code`val");
+    code.data_type = "varchar(64)".to_string();
+    code.is_nullable = false;
+    code.default_value = "init".to_string();
+    code.comment = "item code".to_string();
+
+    let mut parent_id = column("parent_id");
+    parent_id.data_type = "bigint".to_string();
+
+    let mut idx = index("idx_tbXXX_code", &["code`val"]);
+    idx.is_unique = true;
+    idx.included_columns = vec!["parent_id".to_string()];
+    idx.comment = "unique code".to_string();
+
+    let mut options =
+        structure_change_options(DatabaseType::Kingbase, Some("public"), "tbXXX", vec![id, code, parent_id]);
+    options.identifier_quote = Some("`".to_string());
+    options.primary_key_name = Some("pk_tbXXX".to_string());
+    options.table_comment = Some("orders table".to_string());
+    options.indexes = vec![idx];
+    options.foreign_keys = vec![EditableStructureForeignKey {
+        id: "fk-1".to_string(),
+        name: "fk_tbXXX_parent".to_string(),
+        column: "parent_id".to_string(),
+        ref_schema: "public".to_string(),
+        ref_table: "tbParent".to_string(),
+        ref_column: "id".to_string(),
+        on_update: "NO ACTION".to_string(),
+        on_delete: "CASCADE".to_string(),
+        original: None,
+        marked_for_drop: false,
+    }];
+
+    let result = build_create_table_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "CREATE TABLE `public`.`tbXXX` (\n  `id` bigint,\n  `code``val` varchar(64) NOT NULL DEFAULT 'init',\n  `parent_id` bigint,\n  CONSTRAINT `pk_tbXXX` PRIMARY KEY (`id`)\n);",
+            "COMMENT ON TABLE `public`.`tbXXX` IS 'orders table';",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`id` IS 'primary id';",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`code``val` IS 'item code';",
+            "CREATE UNIQUE INDEX `idx_tbXXX_code` ON `public`.`tbXXX` (`code``val`) INCLUDE (`parent_id`);",
+            "COMMENT ON INDEX `idx_tbXXX_code` IS 'unique code';",
+            "ALTER TABLE `public`.`tbXXX` ADD CONSTRAINT `fk_tbXXX_parent` FOREIGN KEY (`parent_id`) REFERENCES `public`.`tbParent` (`id`) ON DELETE CASCADE ON UPDATE NO ACTION;",
+        ]
+    );
+}
+
+#[test]
+fn kingbase_mysql_mode_alter_table_uses_backticks_for_all_structure_operations() {
+    let mut existing_id = column("id");
+    existing_id.data_type = "bigint".to_string();
+    existing_id.is_nullable = false;
+    existing_id.is_primary_key = false;
+    existing_id.original = Some(ColumnInfo {
+        name: "id".to_string(),
+        data_type: "bigint".to_string(),
+        is_nullable: false,
+        column_default: None,
+        is_primary_key: true,
+        extra: None,
+        comment: None,
+        character_set: None,
+        collation: None,
+    });
+
+    let mut renamed = column("title`new");
+    renamed.id = "col-title".to_string();
+    renamed.data_type = "varchar(200)".to_string();
+    renamed.is_nullable = false;
+    renamed.is_primary_key = true;
+    renamed.default_value = "untitled".to_string();
+    renamed.comment = "display title".to_string();
+    renamed.original = Some(ColumnInfo {
+        name: "title_old".to_string(),
+        data_type: "varchar(50)".to_string(),
+        is_nullable: true,
+        column_default: Some("'old'::character varying".to_string()),
+        is_primary_key: false,
+        extra: None,
+        comment: Some("old title".to_string()),
+        character_set: None,
+        collation: None,
+    });
+
+    let mut added = column("remark");
+    added.id = "col-remark".to_string();
+    added.data_type = "varchar(100)".to_string();
+    added.comment = "extra note".to_string();
+
+    let mut dropped = column("obsolete");
+    dropped.id = "col-drop".to_string();
+    dropped.marked_for_drop = true;
+    dropped.original = Some(ColumnInfo {
+        name: "obsolete".to_string(),
+        data_type: "text".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: None,
+        comment: None,
+        character_set: None,
+        collation: None,
+    });
+
+    let mut rebuilt_index = index("idx_title_v2", &["title`new"]);
+    rebuilt_index.id = "idx-1".to_string();
+    rebuilt_index.included_columns = vec!["remark".to_string()];
+    rebuilt_index.comment = "title lookup".to_string();
+    rebuilt_index.original = Some(IndexInfo {
+        name: "idx_title_v1".to_string(),
+        columns: vec!["title_old".to_string()],
+        is_unique: false,
+        is_primary: false,
+        filter: None,
+        index_type: None,
+        included_columns: None,
+        comment: None,
+        key_is_expression: Vec::new(),
+        key_directions: Vec::new(),
+        visibility: None,
+        key_metadata_complete: false,
+        column_opclasses: Vec::new(),
+        constraint_backed: false,
+    });
+
+    let fk = EditableStructureForeignKey {
+        id: "fk-1".to_string(),
+        name: "fk_parent_v2".to_string(),
+        column: "id".to_string(),
+        ref_schema: "public".to_string(),
+        ref_table: "tbParent".to_string(),
+        ref_column: "id".to_string(),
+        on_update: String::new(),
+        on_delete: "SET NULL".to_string(),
+        original: Some(ForeignKeyInfo {
+            name: "fk_parent_v1".to_string(),
+            column: "id".to_string(),
+            ref_schema: Some("public".to_string()),
+            ref_table: "tbParent".to_string(),
+            ref_column: "id".to_string(),
+            on_update: None,
+            on_delete: None,
+        }),
+        marked_for_drop: false,
+    };
+
+    let mut options = structure_change_options(
+        DatabaseType::Kingbase,
+        Some("public"),
+        "tbXXX",
+        vec![existing_id, renamed, added, dropped],
+    );
+    options.identifier_quote = Some("`".to_string());
+    options.indexes = vec![rebuilt_index];
+    options.foreign_keys = vec![fk];
+    options.table_comment = Some("updated table comment".to_string());
+    options.original_table_comment = Some("old table comment".to_string());
+
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "ALTER TABLE `public`.`tbXXX` RENAME COLUMN `title_old` TO `title``new`;",
+            "ALTER TABLE `public`.`tbXXX` ALTER COLUMN `title``new` DROP DEFAULT, ALTER COLUMN `title``new` TYPE varchar(200) USING `title``new`::varchar(200), ALTER COLUMN `title``new` SET DEFAULT 'untitled';",
+            "ALTER TABLE `public`.`tbXXX` ALTER COLUMN `title``new` SET NOT NULL;",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`title``new` IS 'display title';",
+            "ALTER TABLE `public`.`tbXXX` ADD `remark` varchar(100);",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`remark` IS 'extra note';",
+            "ALTER TABLE `public`.`tbXXX` DROP COLUMN `obsolete`;",
+            "ALTER TABLE `public`.`tbXXX` DROP CONSTRAINT `tbXXX_pkey`;",
+            "ALTER TABLE `public`.`tbXXX` ADD PRIMARY KEY (`title``new`);",
+            "DROP INDEX `public`.`idx_title_v1`;",
+            "CREATE INDEX `idx_title_v2` ON `public`.`tbXXX` (`title``new`) INCLUDE (`remark`);",
+            "COMMENT ON INDEX `idx_title_v2` IS 'title lookup';",
+            "ALTER TABLE `public`.`tbXXX` DROP CONSTRAINT `fk_parent_v1`;",
+            "ALTER TABLE `public`.`tbXXX` ADD CONSTRAINT `fk_parent_v2` FOREIGN KEY (`id`) REFERENCES `public`.`tbParent` (`id`) ON DELETE SET NULL;",
+            "COMMENT ON TABLE `public`.`tbXXX` IS 'updated table comment';",
+        ]
+    );
+}
+
+#[test]
+fn kingbase_mysql_mode_single_column_alter_and_partitions_use_backticks() {
+    let mut add_preview = column("flag");
+    add_preview.id = "ddl-preview:col-1".to_string();
+    add_preview.data_type = "varchar(50)".to_string();
+    add_preview.comment = "status flag".to_string();
+
+    let add_result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Kingbase),
+        driver_profile: None,
+        identifier_quote: Some("`".to_string()),
+        schema: Some("public".to_string()),
+        table_name: "tbXXX".to_string(),
+        column: add_preview,
+    });
+    assert!(add_result.warnings.is_empty(), "{:?}", add_result.warnings);
+    assert_eq!(
+        add_result.statements,
+        vec![
+            "ALTER TABLE `public`.`tbXXX` ADD `flag` varchar(50);",
+            "COMMENT ON COLUMN `public`.`tbXXX`.`flag` IS 'status flag';",
+        ]
+    );
+
+    let mut modify = column("amount");
+    modify.data_type = "numeric(12,2)".to_string();
+    modify.is_nullable = false;
+    modify.original = Some(ColumnInfo {
+        name: "amt".to_string(),
+        data_type: "integer".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: None,
+        comment: None,
+        character_set: None,
+        collation: None,
+    });
+    let modify_result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Kingbase),
+        driver_profile: None,
+        identifier_quote: Some("`".to_string()),
+        schema: Some("public".to_string()),
+        table_name: "tbXXX".to_string(),
+        column: modify,
+    });
+    assert!(modify_result.warnings.is_empty(), "{:?}", modify_result.warnings);
+    assert_eq!(
+        modify_result.statements,
+        vec![
+            "ALTER TABLE `public`.`tbXXX` RENAME COLUMN `amt` TO `amount`;",
+            "ALTER TABLE `public`.`tbXXX` ALTER COLUMN `amount` TYPE numeric(12,2) USING `amount`::numeric(12,2);",
+            "ALTER TABLE `public`.`tbXXX` ALTER COLUMN `amount` SET NOT NULL;",
+        ]
+    );
+
+    let mut create_part_opts =
+        structure_change_options(DatabaseType::Kingbase, Some("public"), "tbEvents", vec![column("created_at")]);
+    create_part_opts.identifier_quote = Some("`".to_string());
+    let create_part = build_create_partitioned_table_sql(
+        create_part_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Range,
+            columns: vec!["created_at".to_string()],
+            expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
+        },
+    );
+    assert!(create_part.warnings.is_empty(), "{:?}", create_part.warnings);
+    assert_eq!(
+        create_part.statements,
+        vec!["CREATE TABLE `public`.`tbEvents` (\n  `created_at` varchar(255)\n) PARTITION BY RANGE (`created_at`);"]
+    );
+
+    let part_ops = build_table_partition_operation_sql(TablePartitionSqlOptions {
+        database_type: Some(DatabaseType::Kingbase),
+        driver_profile: None,
+        identifier_quote: Some("`".to_string()),
+        schema: Some("public".to_string()),
+        table_name: "tbEvents".to_string(),
+        operations: vec![
+            TablePartitionOperation {
+                id: "op-1".to_string(),
+                kind: TablePartitionOperationKind::Create,
+                parent_schema: String::new(),
+                parent_table: String::new(),
+                schema: String::new(),
+                name: "tbEvents_2026".to_string(),
+                bound: Some(TablePartitionBoundDraft::Range {
+                    from: vec!["'2026-01-01'".to_string()],
+                    to: vec!["'2027-01-01'".to_string()],
+                }),
+                concurrently: false,
+                count: None,
+            },
+            TablePartitionOperation {
+                id: "op-2".to_string(),
+                kind: TablePartitionOperationKind::Detach,
+                parent_schema: String::new(),
+                parent_table: String::new(),
+                schema: String::new(),
+                name: "tbEvents_2025".to_string(),
+                bound: None,
+                concurrently: false,
+                count: None,
+            },
+        ],
+    });
+    assert!(part_ops.warnings.is_empty(), "{:?}", part_ops.warnings);
+    assert_eq!(
+        part_ops.statements,
+        vec![
+            "CREATE TABLE `public`.`tbEvents_2026` PARTITION OF `public`.`tbEvents` FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');",
+            "ALTER TABLE `public`.`tbEvents` DETACH PARTITION `public`.`tbEvents_2025`;",
+        ]
+    );
+}
+
+#[test]
+fn kingbase_default_and_double_quote_modes_preserve_double_quotes_and_opengauss_backtick_works() {
+    for quote in [None, Some("\"".to_string())] {
+        let mut flag = column("flag");
+        flag.data_type = "varchar(100)".to_string();
+        let mut options = structure_change_options(DatabaseType::Kingbase, Some("public"), "tbXXX", vec![flag]);
+        options.identifier_quote = quote;
+        let result = build_table_structure_change_sql(options);
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.statements, vec!["ALTER TABLE \"public\".\"tbXXX\" ADD \"flag\" varchar(100);"]);
+    }
+
+    for db_type in [DatabaseType::OpenGauss, DatabaseType::Gaussdb] {
+        let mut flag = column("flag");
+        flag.data_type = "varchar(100)".to_string();
+        let mut options = structure_change_options(db_type, Some("public"), "tbXXX", vec![flag]);
+        options.identifier_quote = Some("`".to_string());
+        let result = build_table_structure_change_sql(options);
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.statements, vec!["ALTER TABLE `public`.`tbXXX` ADD COLUMN `flag` varchar(100);"]);
+    }
 }

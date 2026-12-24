@@ -16,7 +16,7 @@ defaultPort: 2003
 traits:
   schemaAware: true
   treeSchema: true
-supportLevel: browse
+supportLevel: operate
 capabilities:
   queryExecution: true
   metadataBrowse: true
@@ -26,7 +26,7 @@ capabilities:
   diagram: false
   tableDataEdit: true
   tableStructureEdit: true
-  tableImport: false
+  tableImport: true
   dataTransfer: false
   sqlFileExecution: true
   databaseCreate: false

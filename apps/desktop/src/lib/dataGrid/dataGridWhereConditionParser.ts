@@ -1,5 +1,5 @@
 import { uuid } from "@/lib/common/utils";
-import { filterModeNeedsValue, formatFilterRawValue, isBooleanType, isNumericType, unwrapOuterParentheses } from "@/lib/dataGrid/dataGridColumnFilter";
+import { filterModeIsSupportedForDatabase, filterModeNeedsValue, formatFilterRawValue, isBooleanType, isNumericType, unwrapOuterParentheses } from "@/lib/dataGrid/dataGridColumnFilter";
 import type { DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import type { DatabaseType } from "@/types/database";
@@ -9,8 +9,8 @@ export interface ParseDataGridWhereConditionOptions {
   /** Dialect of the grid being filtered, used for type and pattern decisions. */
   databaseType?: DatabaseType;
   /** Declared types for `columns`, same order (drivers report them as
-   * `ResultSet.column_types`). LIKE templates require a text-family column
-   * or a known MySQL integer column with the original column reference. */
+   * `ResultSet.column_types`). LIKE templates require a text-family column,
+   * a known MySQL integer column, or a PostgreSQL grid-generated text cast. */
   columnTypes?: readonly (string | undefined)[];
 }
 
@@ -137,9 +137,16 @@ function isSingleQuotedLiteral(value: string): boolean {
 }
 
 /** The structured filter adds its own edge wildcards and escapes the body. */
-function parseLikeLiteral(value: string, tildeEscape: boolean): { mode: DataGridContextFilterMode; pattern: string } | null {
-  if (!isSingleQuotedLiteral(value)) return null;
-  const literal = value.slice(1, -1);
+function parseLikeLiteral(value: string, tildeEscape: boolean, dialect: "postgres" | "sqlite" | undefined): { mode: DataGridContextFilterMode; pattern: string } | null {
+  // PostgreSQL's grid builder uses E strings for backslashes and SUB. Decode
+  // only those spellings and doubled quotes, keeping other escapes manual.
+  const escapeString = dialect === "postgres" && /^E'(?:[^'\\\r\n]|''|\\(?:\\|x1a))*'$/i.test(value);
+  const standardString = dialect === "sqlite" ? /^'(?:[^'\r\n]|'')*'$/.test(value) : isSingleQuotedLiteral(value);
+  if (!escapeString && !standardString) return null;
+  let literal = value.slice(escapeString ? 2 : 1, -1);
+  if (escapeString) literal = literal.replace(/\\(\\|x1a)/gi, (_, escape: string) => (escape === "\\" ? "\\" : "\x1a"));
+  // With the explicit grid escape, %% is the contains template for empty text.
+  if (dialect && literal === "%%") return { mode: "like", pattern: "''" };
   const match = tildeEscape ? /^(%?)((?:[^%'_~]|''|~[%_~])+)(%?)$/.exec(literal) : /^(%?)((?:[^%'_]|'')+)(%?)$/.exec(literal);
   if (!match) return null;
   const [, leadingWildcard, body, trailingWildcard] = match;
@@ -147,11 +154,21 @@ function parseLikeLiteral(value: string, tildeEscape: boolean): { mode: DataGrid
 
   const pattern = (tildeEscape ? body!.replace(/~([%_~])/g, "$1") : body!).replaceAll("''", "'");
   // Rule values are trimmed and unquoted before the backend restores the wildcards.
-  if (pattern.trim() !== pattern || (pattern.startsWith('"') && pattern.endsWith('"'))) return null;
+  if (!dialect && (pattern.trim() !== pattern || (pattern.startsWith('"') && pattern.endsWith('"')))) return null;
 
   const mode = leadingWildcard && trailingWildcard ? "like" : leadingWildcard ? "ends-with" : "begins-with";
   return { mode, pattern: formatFilterRawValue(pattern) };
 }
+
+// Mirrors the text-column check in the SQL builder's column_like_filter_ref.
+// A cast on an already-textual column would be dropped on the next edit.
+function postgresGridUsesTextCast(columnType: string | undefined): boolean {
+  const type = columnType?.trim().toLowerCase() ?? "";
+  const base = type.split(/[(: ]/, 1)[0] ?? "";
+  return !POSTGRES_GRID_TEXT_TYPES.has(base) && !type.startsWith("national character varying");
+}
+
+const POSTGRES_GRID_TEXT_TYPES = new Set(["char", "character", "varchar", "varchar2", "nvarchar", "nvarchar2", "nchar", "string", "text", "tinytext", "mediumtext", "longtext", "ntext", "clob", "nclob", "enum", "set"]);
 
 function isMysqlIntegerType(columnType: string | undefined): boolean {
   return /^(?:tinyint|smallint|mediumint|int(?:eger)?|bigint)\b/i.test(columnType?.trim() ?? "");
@@ -175,9 +192,39 @@ const NEGATED_LIKE_MODES: Record<string, DataGridContextFilterMode> = {
   "ends-with": "not-ends-with",
 };
 
+const NUMERIC_COMPARISON_LITERAL = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 /** Only standalone string and numeric literals can become comparison values. */
 function isLosslessComparisonValue(value: string): boolean {
-  return isSingleQuotedLiteral(value) || /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value);
+  return isSingleQuotedLiteral(value) || NUMERIC_COMPARISON_LITERAL.test(value);
+}
+
+function unwrapClickhouseScalarType(dataType: string): string {
+  let current = dataType.trim();
+  while (current.endsWith(")")) {
+    const open = current.indexOf("(");
+    if (open <= 0) break;
+    const wrapper = current.slice(0, open).trim().toLowerCase();
+    const inner = current.slice(open + 1, -1).trim();
+    if (wrapper === "nullable" || wrapper === "lowcardinality") {
+      current = inner;
+    } else if (wrapper === "simpleaggregatefunction") {
+      const comma = inner.indexOf(",");
+      if (comma < 0) break;
+      current = inner.slice(comma + 1).trim();
+    } else {
+      break;
+    }
+  }
+  return current.toLowerCase();
+}
+
+function clickhouseFloatCastFunction(databaseType: DatabaseType | undefined, columnType: string | undefined): "tofloat32" | "tobfloat16" | null {
+  if (databaseType !== "clickhouse" || !columnType) return null;
+  const scalar = unwrapClickhouseScalarType(columnType);
+  if (scalar === "float32") return "tofloat32";
+  if (scalar === "bfloat16") return "tobfloat16";
+  return null;
 }
 
 /** Splits an IN list on top-level commas (commas inside quotes stay put). */
@@ -219,6 +266,18 @@ function canRebuildLiteral(value: string, column: string, columns: readonly stri
   return !isNumericType(type) && !isBooleanType(type, options.databaseType);
 }
 
+/** Accepts ClickHouse's builder-generated `toFloat32(n)` / `toBFloat16(n)` wrappers on matching columns. */
+function normalizeRebuildableLiteral(value: string, column: string, columns: readonly string[], options: ParseDataGridWhereConditionOptions): string | null {
+  const castFn = clickhouseFloatCastFunction(options.databaseType, options.columnTypes?.[columns.indexOf(column)]);
+  if (castFn) {
+    const castMatch = /^([a-zA-Z_][a-zA-Z0-9_]*)\s*\(\s*([^()]+?)\s*\)$/.exec(value);
+    if (castMatch && castMatch[1]!.toLowerCase() === castFn && NUMERIC_COMPARISON_LITERAL.test(castMatch[2]!)) {
+      return castMatch[2]!;
+    }
+  }
+  return canRebuildLiteral(value, column, columns, options) ? value : null;
+}
+
 // Separate the identifier before reading the operator. A quoted name can contain
 // spaces, operator keywords, or the same quote escaped by doubling it.
 const COLUMN_PREDICATE = /^(`(?:[^`]|``)+`|"(?:[^"]|"")+"|\[(?:[^\]]|\]\])+\]|[\p{L}_$][\p{L}\p{N}_$]*)([\s\S]+)$/u;
@@ -232,27 +291,38 @@ function parseFragment(fragment: string, columns: readonly string[], options: Pa
   const column = sameColumn(identifier, columns);
   if (!column) return null;
   const predicate = match[2]!.trimStart();
+  const postgresFamily = filterModeIsSupportedForDatabase("ilike", options.databaseType);
+  const columnType = options.columnTypes?.[columns.indexOf(column)];
+  const textCast = postgresFamily && /^::text\s+/i.test(predicate);
+  const likePredicate = textCast ? predicate.replace(/^::text\s+/i, "") : predicate;
 
-  const likeMatch = /^(NOT\s+)?LIKE\s+(.+)$/is.exec(predicate);
+  const likeMatch = /^(NOT\s+)?(I?LIKE)\s+(.+)$/is.exec(likePredicate);
   if (likeMatch) {
-    const operand = likeMatch[2]!.trim();
+    const caseInsensitive = likeMatch[2]!.toUpperCase() === "ILIKE";
+    if (caseInsensitive && !postgresFamily) return null;
+    const operand = likeMatch[3]!.trim();
     const mysql = options.databaseType === "mysql";
-    const columnType = options.columnTypes?.[columns.indexOf(column)];
-    // This is the escape clause emitted by the MySQL rule builder. Other
-    // explicit escape characters stay in the manual predicate.
-    const escape = mysql ? /^(.+)\s+ESCAPE\s+'~'$/is.exec(operand) : null;
+    const sqlite = options.databaseType === "sqlite";
+    const escape = mysql || postgresFamily || sqlite ? /^(.+)\s+ESCAPE\s+'~'$/is.exec(operand) : null;
     const literal = escape ? escape[1]!.trimEnd() : operand;
     const negative = Boolean(likeMatch[1]);
-    const supportsTemplate = columnUsesTextFamily(column, columns, options.columnTypes) || (mysql && isMysqlIntegerType(columnType));
-    const like = supportsTemplate && (mysql || !literal.slice(1, -1).includes("'")) ? parseLikeLiteral(literal, Boolean(escape)) : null;
+    const escapedDialect = escape ? (postgresFamily ? "postgres" : sqlite ? "sqlite" : undefined) : undefined;
+    let supportsTemplate = columnUsesTextFamily(column, columns, options.columnTypes) || (mysql && isMysqlIntegerType(columnType));
+    if (textCast) {
+      supportsTemplate = postgresGridUsesTextCast(columnType);
+    } else if (escapedDialect === "postgres" && columnType && postgresGridUsesTextCast(columnType)) {
+      supportsTemplate = false;
+    }
+    const like = supportsTemplate && (mysql || escape || !literal.slice(1, -1).includes("'")) ? parseLikeLiteral(literal, Boolean(escape), escapedDialect) : null;
     if (like) {
       // Negation keeps the pattern's shape, e.g. NOT LIKE 'abc%' only excludes prefixes.
-      const mode = negative ? NEGATED_LIKE_MODES[like.mode] : like.mode;
+      if (caseInsensitive && like.mode !== "like") return null;
+      const mode = caseInsensitive ? (negative ? "not-ilike" : "ilike") : negative ? NEGATED_LIKE_MODES[like.mode] : like.mode;
       return mode ? { column, mode, value: like.pattern, conjunction: "AND" } : null;
     }
     // Exact-pattern rules emit no ESCAPE clause. The canonical clause can
     // be omitted when the quoted pattern contains no tilde to interpret.
-    if (!mysql || (escape && (!isSingleQuotedLiteral(literal) || literal.includes("~")))) return null;
+    if (caseInsensitive || !mysql || (escape && (!isSingleQuotedLiteral(literal) || literal.includes("~")))) return null;
     const pattern = parseMysqlLikePattern(literal, columnType);
     return pattern === null ? null : { column, mode: negative ? "not-like-pattern" : "like-pattern", value: pattern, conjunction: "AND" };
   }
@@ -264,9 +334,11 @@ function parseFragment(fragment: string, columns: readonly string[], options: Pa
   if (inMatch) {
     const rawValue = inMatch[2]!.trim();
     const items = splitInListItems(rawValue);
-    if (!items?.length || !items.every((item) => canRebuildLiteral(item, column, columns, options))) return null;
+    if (!items?.length) return null;
+    const normalizedItems = items.map((item) => normalizeRebuildableLiteral(item, column, columns, options));
+    if (normalizedItems.some((item) => item === null)) return null;
     // The compact editor uses a single-line input. Normalize separators only.
-    return { column, mode: inMatch[1] ? "not-in" : "in", value: items.join(", "), conjunction: "AND" };
+    return { column, mode: inMatch[1] ? "not-in" : "in", value: normalizedItems.join(", "), conjunction: "AND" };
   }
 
   if (options.databaseType === "mysql") {
@@ -284,8 +356,9 @@ function parseFragment(fragment: string, columns: readonly string[], options: Pa
   if (!comparison) return null;
   const mode = COMPARISON_MODES[comparison[1]!];
   const value = comparison[2]!.trim();
-  if (!mode || !canRebuildLiteral(value, column, columns, options)) return null;
-  return { column, mode, value, conjunction: "AND" };
+  const normalizedValue = mode ? normalizeRebuildableLiteral(value, column, columns, options) : null;
+  if (!mode || normalizedValue === null) return null;
+  return { column, mode, value: normalizedValue, conjunction: "AND" };
 }
 
 type FilterFragment = ReturnType<typeof splitTopLevelConjunctions>[number];

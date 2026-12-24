@@ -1,3 +1,4 @@
+import "@/styles/globals.css";
 import { createApp, h, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
@@ -31,7 +32,7 @@ button.onclick = async () => {
       report.textContent = `Running ${name}`;
       const pinia = createPinia();
       setActivePinia(pinia);
-      Object.assign(useSettingsStore().editorSettings, { showStatementRunButtons: true, showCurrentStatementFrame: true, showInsertValueHints: true, sqlSemanticDiagnosticsEnabled: true, completionTriggerMode: "positional" });
+      Object.assign(useSettingsStore().editorSettings, { showStatementRunButtons: true, showCurrentStatementFrame: true, showInsertValueHints: true, sqlSemanticDiagnosticsMode: "enabled", sqlSemanticDiagnosticsEnabled: true, completionTriggerMode: "positional" });
       const source = ref(sql);
       const app = createApp({
         render: () =>

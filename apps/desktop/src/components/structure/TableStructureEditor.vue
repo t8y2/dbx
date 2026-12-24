@@ -694,7 +694,8 @@ async function fetchDdl(force = false, options?: { preserveDraft?: boolean }) {
     ddlLoadError.value = String(e?.message || e);
     ddlFetched.value = false;
   } finally {
-    if (current()) ddlLoading.value = false;
+    // A disconnect invalidates the result, but the latest request still owns the loading state.
+    if (requestId === ddlLoadRequestId) ddlLoading.value = false;
   }
 }
 const errorMessage = ref("");
@@ -6782,6 +6783,7 @@ const isEditioningTriggerView = computed(
   () => isOracleTriggerView.value && (triggers.value.some((trigger) => /^(?:BEFORE|AFTER)(?:\s+(?:EACH\s+ROW|STATEMENT))?$/i.test(trigger.original?.timing.trim() ?? "")) || /^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NO\s*)?FORCE\s+)?(?:EDITIONABLE\s+)?EDITIONING\s+VIEW\b/i.test(rawDdlContent.value)),
 );
 const insteadOfTriggerView = computed(() => props.tableType === "view" && !isEditioningTriggerView.value);
+const needsOracleTriggerViewDdl = computed(() => isOracleTriggerView.value && !isEditioningTriggerView.value && (!ddlFetched.value || !rawDdlContent.value.trim()) && !triggers.value.some((trigger) => /^INSTEAD OF\b/i.test(trigger.original?.timing.trim() ?? "")));
 const canAddTrigger = computed(() => canEditTriggers.value && !triggersLoading.value && !(isOracleTriggerView.value && ddlLoading.value));
 const supportsTriggerEnableToggle = computed(() => isOracleTriggerEditor.value || isSqlServerTriggerEditor.value);
 
@@ -6943,10 +6945,16 @@ async function addTrigger() {
   if (!canAddTrigger.value) return;
   // An existing BEFORE/AFTER trigger identifies an Oracle editioning view. Read the view DDL
   // when creating its first trigger so it also gets the table-style timing options.
-  if (isOracleTriggerView.value && !isEditioningTriggerView.value && !ddlFetched.value && !triggers.value.some((trigger) => /^INSTEAD OF\b/i.test(trigger.original?.timing.trim() ?? ""))) {
+  if (needsOracleTriggerViewDdl.value) {
     const target = triggerStructureKey();
-    await fetchDdl();
+    // Bypass a cached empty definition on retry.
+    await fetchDdl(ddlFetched.value);
     if (primaryKeyUnmounted || target !== triggerStructureKey() || activeTab.value !== "triggers" || !canAddTrigger.value) return;
+    if (!ddlFetched.value) return;
+    if (!rawDdlContent.value.trim()) {
+      ddlLoadError.value = t("diff.noDdlAvailable");
+      return;
+    }
   }
   activeTab.value = "triggers";
   const useInsteadOf = insteadOfTriggerView.value && (isSqlServerTriggerEditor.value || triggerDialect.value === "oracle" || triggerDialect.value === "dameng");
@@ -10676,6 +10684,9 @@ watch(
             </div>
             <div v-else-if="secondaryMetadataErrors.triggers" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {{ secondaryMetadataErrors.triggers }}
+            </div>
+            <div v-else-if="needsOracleTriggerViewDdl && ddlLoadError" role="alert" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {{ ddlLoadError }}
             </div>
             <div v-else-if="triggers.length === 0" class="py-10 text-center text-muted-foreground">
               {{ t("structureEditor.emptyReadonly") }}

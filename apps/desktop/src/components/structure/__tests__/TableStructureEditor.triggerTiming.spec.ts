@@ -13,8 +13,10 @@ const rpc = vi.hoisted(() => ({
   listPlugins: vi.fn(async () => []),
   listInstalledAgents: vi.fn(async () => []),
   checkConnectionHealth: vi.fn(async () => undefined),
+  disconnectDb: vi.fn(async () => undefined),
   loadSchemaCache: vi.fn(async () => null),
   saveSchemaCache: vi.fn(async () => undefined),
+  deleteSchemaCachePrefix: vi.fn(async () => undefined),
   listDataTypes: vi.fn(async () => ["NUMBER"]),
   getColumns: vi.fn(async () => [{ name: "ID", data_type: "NUMBER", is_nullable: true, is_primary_key: false, column_default: null }]),
   listTriggers: vi.fn(),
@@ -88,7 +90,7 @@ async function mountView(databaseType: DatabaseType) {
     },
     { timeout: 5000 },
   );
-  return { host, addButton, newTriggerTiming };
+  return { host, addButton, newTriggerTiming, connections, connectionId };
 }
 
 it.each([
@@ -118,12 +120,56 @@ it.each([
   );
 });
 
+it.each(["permission denied", "No DDL available"])("blocks the first Oracle view trigger on %s and retries the DDL read", async (message) => {
+  if (message === "permission denied") rpc.getTableDisplayDdl.mockRejectedValueOnce(new Error(message));
+  else rpc.getTableDisplayDdl.mockResolvedValueOnce(" ");
+  rpc.getTableDisplayDdl.mockResolvedValueOnce(editioningDdl);
+  const { host, addButton, newTriggerTiming } = await mountView("oracle");
+
+  addButton()!.click();
+  await vi.waitFor(() => {
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(message);
+    expect(addButton()?.disabled).toBe(false);
+    expect(newTriggerTiming()).toBeUndefined();
+  });
+
+  addButton()!.click();
+  await vi.waitFor(() => expect(newTriggerTiming()).toBe("BEFORE EACH ROW"));
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(rpc.getTableDisplayDdl).toHaveBeenCalledTimes(2);
+});
+
+it("releases the Oracle view DDL loading state when a retained editor reconnects", async () => {
+  const ddlRead = Promise.withResolvers<string>();
+  rpc.getTableDisplayDdl.mockReturnValueOnce(ddlRead.promise).mockResolvedValueOnce(editioningDdl);
+  const { host, addButton, newTriggerTiming, connections, connectionId } = await mountView("oracle");
+  const refreshButton = () => host.querySelector<HTMLButtonElement>("[data-refresh-structure-shortcut]");
+
+  addButton()!.click();
+  await vi.waitFor(() => {
+    expect(rpc.getTableDisplayDdl).toHaveBeenCalledTimes(1);
+    expect(addButton()?.disabled).toBe(true);
+    expect(refreshButton()?.disabled).toBe(true);
+  });
+  await connections.disconnect(connectionId, { skipTabHandling: true });
+  connections.connectedIds.add(connectionId);
+  ddlRead.resolve(ordinaryDdl);
+
+  await vi.waitFor(() => {
+    expect(addButton()?.disabled).toBe(false);
+    expect(refreshButton()?.disabled).toBe(false);
+    expect(newTriggerTiming()).toBeUndefined();
+  });
+  addButton()!.click();
+  await vi.waitFor(() => expect(newTriggerTiming()).toBe("BEFORE EACH ROW"));
+});
+
 it("discards a pending Oracle trigger addition after the editor switches tabs", async () => {
   const ddlRead = Promise.withResolvers<string>();
   rpc.getTableDisplayDdl.mockReturnValue(ddlRead.promise);
   const { host, addButton, newTriggerTiming } = await mountView("oracle");
   addButton()!.click();
-  await vi.waitFor(() => expect(rpc.getTableDisplayDdl).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(rpc.getTableDisplayDdl).toHaveBeenCalledTimes(1), { timeout: 5000 });
 
   const ddlTab = [...host.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent?.trim() === "DDL");
   ddlTab!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));

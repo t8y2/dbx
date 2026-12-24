@@ -8,6 +8,19 @@ import { sqlServerTraceMessages as sqlServerTrace } from "./sqlServerTraceMessag
 import { meilisearchManagementId } from "./meilisearchManagement";
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Properti",
+    value: "Nilai sekuens",
+    ordered: "Berurutan",
+    undo: "Urungkan perubahan",
+    cache: "1 menonaktifkan cache",
+    noValue: "Nilai tidak tersedia. Periksa izin akses tampilan kamus.",
+    restart: "Nilai tersimpan {from}. Mengatur ulang nilai berikutnya ke {to} dapat menyebabkan kunci duplikat.",
+    conflict: "Definisi, izin, atau nilai berubah. Segarkan dan coba lagi.",
+    invalidIncrement: "Langkah tidak boleh nol dan nilai absolutnya harus kurang dari selisih batas.",
+    invalidCacheSize: "Ukuran cache harus positif dan lebih kecil dari panjang siklus jika siklus aktif.",
+    partial: "Pernyataan diterapkan satu per satu. Sebagian perubahan mungkin tetap berlaku jika terjadi kesalahan.",
+  },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Dependensi",
@@ -778,8 +791,12 @@ export default withEnglishFallback({
     locateTargetNotFound: "Item tidak tersedia di bilah sisi. Item mungkin telah dihapus atau disembunyikan.",
     locateSqlFile: "Temukan dalam daftar file SQL",
     locateActiveTab: "Cari di bilah sisi",
+    searchSelectedDatabaseOnly: "Hanya cari database yang dipilih",
+    searchInSelectedDatabase: "Cari {name}",
   },
   savedSql: {
+    mysqlReplacementScript: "Skrip penggantian MySQL",
+    mysqlReplacementInvalidSource: "Gunakan satu definisi CREATE untuk rutin MySQL saat ini.",
     openDefaultQuery: "Buka kueri default",
     saveToLibrary: "Simpan ke SQL Library",
     saveToFile: "Simpan Secara Lokal",
@@ -883,6 +900,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqttPublishHistory: "Riwayat publikasi (50 terakhir)",
+    mqttDeletePublishHistory: "Hapus dari riwayat publikasi: {topic}",
     defaultSqlSaveDirectory: "Folder penyimpanan SQL bawaan",
     chooseSqlSaveDirectory: "Pilih folder penyimpanan SQL",
     clearSqlSaveDirectory: "Hapus folder penyimpanan SQL",
@@ -1756,6 +1775,10 @@ export default withEnglishFallback({
     idleTimeout: "Timeout Idle (detik)",
     manualTransactionTimeout: "Timeout Idle Transaksi (detik)",
     manualTransactionTimeoutHint: "Transaksi manual tanpa pernyataan yang dijalankan selama durasi ini akan di-rollback otomatis. Rentang yang diizinkan: {min}–{max} detik.",
+    mysqlConnectionLimitShort: "Mengurangi jumlah port lokal yang digunakan untuk mengakses database.",
+    mysqlConnectionLimit: "Koneksi maksimum",
+    mysqlConnectionLimitHint:
+      "0 mempertahankan perilaku bawaan. Dengan 1–100, setelah tersambung kembali, tab dan kueri metadata berbagi satu kumpulan koneksi. Pilih 1 untuk eksekusi berurutan. Tabel sementara dan variabel sesi tidak bertahan antar eksekusi. Transaksi manual menggunakan satu koneksi.",
     idleTimeoutHint: "Hanya berlaku untuk keluarga MySQL dan MongoDB: memulihkan koneksi fisik idle di dalam pool tanpa mengubah status koneksi (tetap terhubung).",
     idleDisconnect: "Putus otomatis saat idle (detik)",
     idleDisconnectHint: "Kumpulan koneksi ditutup secara otomatis setelah jumlah detik ini tanpa aktivitas kueri; berbeda dengan “Timeout Idle” di atas, yang hanya memulihkan koneksi fisik idle di dalam kumpulan.",
@@ -1864,6 +1887,8 @@ export default withEnglishFallback({
     expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
     expiredPasswordSubmitting: "Memperbarui kata sandi...",
     agentStartupTrustDirHint: "Agent gagal dimulai mungkin karena perangkat lunak keamanan sedang memindai atau memblokir file Agent DBX. Tambahkan direktori berikut ke daftar tepercaya (whitelist) perangkat lunak keamanan, lalu coba lagi: {dir}",
+    disconnectSelectedPartialFailures: "Berhasil memutus {succeeded} koneksi, {failed} gagal: {failures}",
+    disconnectAllFailed: "Gagal memutus: {failures}",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",
@@ -2148,6 +2173,15 @@ export default withEnglishFallback({
     resultRuns: "Hasil eksekusi",
     resultSets: "Result set",
     allResults: "Semua hasil ({count})",
+    batchResultSet: "Hasil",
+    batchLoadedRowCount: "Baris dimuat",
+    batchExportScope: "Cakupan XLSX",
+    batchExportLoadedRows: "Hanya yang dimuat ({rows})",
+    batchExportAllRows: "Semua baris",
+    batchExportLoadedHint: "Ekspor {rows} baris dari {count} hasil tanpa menjalankan ulang kueri.",
+    batchExportAllRowsHint: "Ekspor semua baris dari {count} hasil yang dipilih. Kueri yang dijalankan ulang: {queries}.",
+    batchExportEmpty: "Pilih hasil yang akan diekspor.",
+    batchExportUnavailable: "Tidak dapat mengekspor semua baris “{name}”. Muat semua baris lalu coba lagi.",
     searchResults: "Cari nomor, nama, atau SQL",
     noMatchingResults: "Tidak ada hasil yang cocok",
     removeRun: "Hapus eksekusi {n}",
@@ -2211,6 +2245,7 @@ export default withEnglishFallback({
     suffixDuplicateBack: "Ubah akhiran",
     suffixDuplicateUseAnyway: "Tetap gunakan",
     settingsSaveFailed: "Tidak dapat menyimpan pengaturan tab: {message}",
+    recentTabsTitle: "Tab Terbaru",
   },
   databaseBrowser: {
     search: "Cari database...",
@@ -3289,6 +3324,7 @@ export default withEnglishFallback({
     truncatedHint: "Hasil dipotong setelah memuat {count} baris. Gunakan paginasi footer untuk menelusuri data yang dimuat; mengekspor hasil penuh akan menjalankan ulang kueri database.",
     victoriaMetricsTruncatedHint: "Hasil melebihi batas pemuatan, sehingga hanya {count} baris pertama yang dimuat. Baris per halaman hanya memaginasi data yang dimuat; persempit rentang waktu atau tambahkan filter untuk mendapatkan hasil lengkap.",
     cut: "Potong",
+    appendNextPage: "Tambahkan halaman berikutnya",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",
@@ -3783,6 +3819,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "Hapus juga semua koneksi dalam grup terpilih dan subgrupnya",
     selectGroup: "Pilih grup",
     deselectGroup: "Batalkan pilihan grup",
+    connectionCount: "Terhubung {connected} / total {total}",
   },
   databaseSearch: {
     title: "Cari Database",
@@ -4578,6 +4615,9 @@ export default withEnglishFallback({
     mysqlAutoIncrementValue: "Nilai berikutnya yang diminta",
     duplicateStructure: "Klon sebagai Tabel Baru",
     renameObject: "Ganti Nama",
+    setSidebarAlias: "Atur alias di bilah sisi",
+    sidebarAliasHint: "Alias disimpan secara lokal untuk tampilan dan pencarian di bilah sisi. Kosongkan lalu simpan untuk menghapusnya.",
+    sidebarAliasSaveFailed: "Alias tidak dapat disimpan. Periksa ketersediaan penyimpanan lokal.",
     renameSchema: "Ubah nama skema",
     renameSchemaCloseTabs: "Tutup tab terbuka untuk skema ini sebelum mengubah namanya.",
     renameSchemaInvalidName: "Gunakan hingga 63 bita. Nama skema tidak boleh diawali pg_ atau berisi karakter nol.",
@@ -4840,6 +4880,8 @@ export default withEnglishFallback({
     elasticsearchViewByAlias: "Lihat Data Berdasarkan Alias",
     elasticsearchViewMapping: "Lihat Mapping",
     elasticsearchViewSettings: "Lihat Pengaturan Indeks",
+    elasticsearchNewFieldHint: "Awali dengan huruf atau angka. Setelah itu, _ dan - juga diperbolehkan. Periksa dan jalankan permintaan di editor.",
+    elasticsearchFieldExists: "Kolom ini sudah ada. Gunakan nama lain.",
     elasticsearchViewStats: "Lihat Statistik Indeks",
     elasticsearchClearIndex: "Hapus Data Indeks",
     elasticsearchClearIndexMessage: "Ini akan menghapus setiap dokumen di indeks {index}. Mapping, pengaturan, dan alias tetap dipertahankan. Lanjutkan?",
@@ -4886,6 +4928,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Hapus setelah memaksa menutup koneksi yang ada",
     dropDatabaseCloseConnectionsHint:
       "SQL Server tidak mengizinkan database dihapus jika masih digunakan oleh sesi lain. Sebelum dihapus, sesi tersebut akan diputus secara paksa (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); kueri yang sedang berjalan dan transaksi yang belum di-commit akan di-rollback.",
+    tableNameFilterCopyFrom: "Salin aturan filter yang ada",
   },
   visibleDatabases: {
     title: "Database yang Terlihat",
@@ -6786,6 +6829,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "Alias untuk db{db} dihapus",
     selectKey: "Pilih key untuk melihat nilainya",
     noKeys: "Tidak ada key ditemukan",
+    filterLoadedKeys: "Saring kunci yang dimuat",
+    noMatchingLoadedKeys: "Tidak ada kunci yang cocok dalam hasil yang dimuat",
     noKeysInScanHint: "Tidak ada key ditemukan dalam rentang scan saat ini",
     pattern: "pola (mis. user:*)",
     fuzzyPattern: "key mengandung...",
@@ -7872,6 +7917,8 @@ export default withEnglishFallback({
     editorTargetReadOnly: "Koneksi ini bersifat hanya-baca. Buka kunci akses tulis sebelum mengimpor data.",
     editorTargetUnsupported: "Impor data tidak didukung untuk koneksi ini.",
     editorTargetVerifyFailed: "Gagal memverifikasi tabel target: {message}",
+    previewCreateTableSql: "Pratinjau SQL Pembuatan Tabel",
+    copyCreateTableSql: "Salin SQL",
   },
   dataGenerate: {
     title: "Pembuatan Data",
@@ -8725,6 +8772,8 @@ export default withEnglishFallback({
     exportDiffKind: "Jenis Perbedaan",
     exportChangedFields: "Kolom yang Berubah",
     exportDiffSuccess: "Perbedaan diekspor: {path}",
+    sideBySideDiff: "Perbandingan Berdampingan",
+    noRowOnSide: "Tidak ada catatan",
   },
   settings: {
     historyRetentionLimit: "Retensi riwayat kueri",
@@ -9048,6 +9097,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "Pilih apakah warna koneksi diterapkan ke semua tab atau hanya tab yang aktif.",
     colorizeConnectionTabsScopeAll: "Semua tab",
     colorizeConnectionTabsScopeActive: "Hanya tab aktif",
+    tabGroupFollowsSidebar: "Beralih ke grup tab yang ada saat mengeklik koneksi di bilah sisi",
     tabPlacement: "Posisi bilah tab",
     tabPlacementTop: "Atas",
     tabPlacementBottom: "Bawah",
@@ -10771,6 +10821,9 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
     sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
+    searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
+    queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
+    queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",
@@ -11223,6 +11276,9 @@ export default withEnglishFallback({
     partitionMinHint: "Partisi hanya dapat ditambah, tidak dikurangi. Minimum: {min}",
     update: "Perbarui",
     readOnly: "Koneksi ini bersifat read-only dan tidak dapat melakukan operasi tulis.",
+    kafkaConfigs: "Konfigurasi topik (opsional)",
+    kafkaConfigsHint: "Masukkan satu pasangan key=value per baris. Kosongkan untuk memakai pengaturan default Kafka.",
+    invalidKafkaConfigs: "Masukkan setiap pengaturan dalam format key=value dan gunakan setiap kunci hanya sekali.",
     topicNameRequired: "Nama topik wajib diisi",
     currentPartitionsUnknown: "Jumlah partisi saat ini tidak diketahui, sehingga partisi tidak dapat disesuaikan dengan aman.",
     partitionMustIncrease: "Jumlah partisi baru harus lebih besar dari jumlah partisi saat ini.",

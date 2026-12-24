@@ -155,12 +155,14 @@ const overviewRows = computed(() => {
             {{ index + 1 }}
           </td>
           <td class="table-info-column-name cursor-text select-text px-3 py-2 font-medium">
-            <span class="inline-flex items-center gap-1.5">
-              <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
-              {{ column.name }}
-            </span>
-            <div v-if="column.comment" class="mt-0.5 text-[11px] text-muted-foreground truncate">
-              {{ column.comment }}
+            <div class="table-info-column-label">
+              <span class="inline-flex items-center gap-1.5">
+                <KeyRound v-if="column.is_primary_key" class="h-3 w-3 shrink-0 text-amber-500" />
+                <span class="min-w-0">{{ column.name }}</span>
+              </span>
+              <div v-if="column.comment" class="table-info-column-comment mt-0.5 truncate text-[11px] text-muted-foreground">
+                {{ column.comment }}
+              </div>
             </div>
           </td>
           <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">

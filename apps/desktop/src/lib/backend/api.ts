@@ -649,6 +649,7 @@ export const sortTablesByFkDependency = forward("sortTablesByFkDependency");
 
 // Table File Import
 export const previewTableImportFile = forward("previewTableImportFile");
+export const previewTableImportCreateSql = forward("previewTableImportCreateSql");
 export const importTableFile = forward("importTableFile");
 export const cancelTableImport = forward("cancelTableImport");
 export const releaseTableImportSource = forward("releaseTableImportSource");
@@ -735,6 +736,7 @@ export const redisJsonSet = forward("redisJsonSet");
 export const redisCheckJsonModule = forward("redisCheckJsonModule");
 export const redisSetTtl = forward("redisSetTtl");
 export const redisSetExpireAt = forward("redisSetExpireAt");
+export const redisTransferKeys = forward("redisTransferKeys", false);
 export const redisSetKeysTtl = forward("redisSetKeysTtl");
 export const redisSetKeysExpireAt = forward("redisSetKeysExpireAt");
 export const redisDeleteKeys = forward("redisDeleteKeys");
@@ -1179,6 +1181,8 @@ export type {
   RedisKeyInfo,
   RedisKeyMetadata,
   RedisKeysExpiryResult,
+  RedisTransfer,
+  RedisTransferResult,
   RedisListItem,
   RedisSetItem,
   RedisStreamConsumer,
@@ -1272,6 +1276,7 @@ export type {
   TableImportTextEncoding,
   TableImportColumnMapping,
   TableImportParseOptions,
+  TableImportCreateTablePreviewRequest,
   TableImportPreviewRequest,
   TableImportPreview,
   TableImportPreparedSource,

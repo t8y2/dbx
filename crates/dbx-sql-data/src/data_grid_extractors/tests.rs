@@ -211,6 +211,12 @@ fn sql_insert_quote_opt_out_keeps_required_delimiters_and_namespaces() {
         (DatabaseType::SqlServer, None, "a]b", "[a]]b]"),
         (DatabaseType::Dameng, None, "EVENTS", "EVENTS"),
         (DatabaseType::Dameng, None, "ABSOLUTE", "\"ABSOLUTE\""),
+        (DatabaseType::SapHana, None, "MANDT", "MANDT"),
+        (DatabaseType::SapHana, None, "MixedCase", "\"MixedCase\""),
+        (DatabaseType::SapHana, None, "users", "\"users\""),
+        (DatabaseType::SapHana, None, "ORDER", "\"ORDER\""),
+        (DatabaseType::SapHana, None, "/BIC/FZTEST", "\"/BIC/FZTEST\""),
+        (DatabaseType::SapHana, None, "A\"B", "\"A\"\"B\""),
         (DatabaseType::Kingbase, Some("`"), "events", "events"),
         (DatabaseType::Kingbase, Some("`"), "order", "`order`"),
         (DatabaseType::Jdbc, Some("\""), "events", "events"),
@@ -255,7 +261,7 @@ fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
                 request.table_meta = Some(DataGridTableMeta {
                     catalog: None,
                     database: None,
-                    schema: Some("APP".to_string()),
+                    schema: Some(" APP".to_string()),
                     table_name: "users".to_string(),
                     primary_keys: vec!["id".to_string()],
                     columns: None,
@@ -266,16 +272,16 @@ fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
 
                 let expected = match (extractor, row_count) {
                     (DataGridExtractorId::SqlInserts, 1) => {
-                        "INSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                        "INSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
                     }
                     (DataGridExtractorId::SqlInserts, _) => {
-                        "INSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                        "INSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
                     }
                     (_, 1) => {
-                        "DELETE FROM \"APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                        "DELETE FROM \" APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
                     }
                     _ => {
-                        "DELETE FROM \"APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nDELETE FROM \"APP\".\"users\" WHERE \"id\" = 2;\nINSERT INTO \"APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                        "DELETE FROM \" APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nDELETE FROM \" APP\".\"users\" WHERE \"id\" = 2;\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
                     }
                 };
                 let result = extract_data_grid_selection(request).expect("HANA SQL extraction");
@@ -284,6 +290,88 @@ fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
             }
         }
     }
+}
+
+#[test]
+fn saphana_sql_insert_extractor_respects_quote_preference_and_preserves_unsafe_identifiers() {
+    for quote_identifiers in [true, false] {
+        let mut request = request(DataGridExtractorId::SqlInserts);
+        request.database_type = Some(DatabaseType::SapHana);
+        request.columns = vec![
+            column("MANDT", 0),
+            column("MixedCase", 1),
+            column("ORDER", 2),
+            column("lower_col", 3),
+            column("/BIC/COL", 4),
+        ];
+        request.selected_column_indexes = vec![0, 1, 2, 3, 4];
+        request.rows = vec![vec![json!("100"), json!("Ada"), json!(1), json!("x"), json!("y")]];
+        request.table_meta = Some(DataGridTableMeta {
+            catalog: None,
+            database: None,
+            schema: Some("SAPABAP1".to_string()),
+            table_name: "USERS".to_string(),
+            primary_keys: vec!["MANDT".to_string()],
+            columns: None,
+        });
+        request.options.sql.quote_identifiers = quote_identifiers;
+
+        let result = extract_data_grid_selection(request).expect("HANA SQL insert extraction");
+        assert_eq!(
+            result.text,
+            if quote_identifiers {
+                "INSERT INTO \"SAPABAP1\".\"USERS\" (\"MANDT\", \"MixedCase\", \"ORDER\", \"lower_col\", \"/BIC/COL\") VALUES ('100', 'Ada', 1, 'x', 'y');"
+            } else {
+                "INSERT INTO SAPABAP1.USERS (MANDT, \"MixedCase\", \"ORDER\", \"lower_col\", \"/BIC/COL\") VALUES ('100', 'Ada', 1, 'x', 'y');"
+            },
+            "quote_identifiers={quote_identifiers}"
+        );
+    }
+}
+
+#[test]
+fn single_row_insert_dialects_account_for_repeated_identifiers_in_budget_estimate() {
+    let columns: Vec<_> = (0..10).map(|idx| column(&format!("COL_{idx:02}_{}", "A".repeat(42)), idx)).collect();
+    let selected_column_indexes: Vec<_> = (0..10).collect();
+    let rows = vec![vec![Value::Null; 10]; 10_000];
+    let table_meta = Some(DataGridTableMeta {
+        catalog: None,
+        database: None,
+        schema: Some("SAPABAP1".to_string()),
+        table_name: format!("TABLE_{}", "T".repeat(44)),
+        primary_keys: vec![],
+        columns: None,
+    });
+
+    for database_type in [DatabaseType::SapHana, DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+        let mut request = request(DataGridExtractorId::SqlInserts);
+        request.database_type = Some(database_type);
+        request.columns = columns.clone();
+        request.selected_column_indexes = selected_column_indexes.clone();
+        request.rows = rows.clone();
+        request.table_meta = table_meta.clone();
+        request.options.sql.insert_mode = crate::data_grid_sql::DataGridCopyInsertMode::Merged;
+
+        let error = extract_data_grid_selection(request)
+            .expect_err("single-row INSERT dialects must count repeated table/column identifiers per row");
+        assert_eq!(error.code, DataGridExtractErrorCode::OutputTooLarge, "{database_type:?}");
+        assert!(
+            error.message.contains("Estimated SQL clipboard output"),
+            "{database_type:?} should fail during pre-build budget estimation: {}",
+            error.message
+        );
+    }
+
+    // Multi-row INSERT dialects emit the table/column header once in merged mode,
+    // so the exact same payload stays well within the 32 MiB budget.
+    let mut merged = request(DataGridExtractorId::SqlInserts);
+    merged.database_type = Some(DatabaseType::Postgres);
+    merged.columns = columns;
+    merged.selected_column_indexes = selected_column_indexes;
+    merged.rows = rows;
+    merged.table_meta = table_meta;
+    merged.options.sql.insert_mode = crate::data_grid_sql::DataGridCopyInsertMode::Merged;
+    assert_eq!(extract_data_grid_selection(merged).expect("merged postgres INSERT fits budget").row_count, 10_000);
 }
 
 #[test]

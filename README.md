@@ -129,10 +129,7 @@
   <tr>
     <td align="center" valign="middle" width="200">
       <a href="https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=github&utm_adgroup=readme" target="_blank">
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/public/sponsors/modelgo-white.svg" />
-          <img src="docs/public/sponsors/modelgo.svg" alt="ModelGo" width="175" />
-        </picture>
+        <img src="docs/public/sponsors/modelgo.svg" alt="ModelGo" width="175" />
       </a>
     </td>
     <td>

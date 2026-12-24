@@ -4695,6 +4695,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "Uygulanmış ayarlar yalnızca özelliklerden değiştirilebilir",
       menu: "Yeni",
       objects: {
         login: "Oturum Açma",

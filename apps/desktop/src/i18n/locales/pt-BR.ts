@@ -6080,6 +6080,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "O que já foi aplicado só pode ser alterado nas propriedades",
       menu: "Novo",
       objects: {
         login: "Logon",

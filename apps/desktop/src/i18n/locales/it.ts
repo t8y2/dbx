@@ -5885,6 +5885,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "Ciò che ha già avuto effetto si può modificare solo nelle proprietà",
       menu: "Nuovo",
       objects: {
         login: "Account di accesso",

@@ -6248,6 +6248,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "反映済みの設定はプロパティでのみ変更できます",
       menu: "新規作成",
       objects: {
         login: "ログイン",

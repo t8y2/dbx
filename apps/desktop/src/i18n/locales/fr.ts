@@ -5996,6 +5996,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "Ce qui a déjà pris effet ne se modifie que dans les propriétés",
       menu: "Nouveau",
       objects: {
         login: "Connexion",

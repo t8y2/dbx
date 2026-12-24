@@ -5820,6 +5820,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "이미 적용된 설정은 속성에서만 변경할 수 있습니다",
       menu: "새로 만들기",
       objects: {
         login: "로그인",

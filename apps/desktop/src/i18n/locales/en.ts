@@ -6376,6 +6376,7 @@ export default {
       },
     },
     create: {
+      appliedLocked: "What already took effect can only be changed in its properties",
       menu: "New",
       objects: {
         login: "Login",

@@ -5069,6 +5069,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "Yang sudah berlaku hanya dapat diubah di properti",
       menu: "Baru",
       objects: {
         login: "Login",

@@ -4723,6 +4723,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "Artıq tətbiq olunanı yalnız xüsusiyyətlərdə dəyişmək olar",
       menu: "Yeni",
       objects: {
         login: "Giriş",

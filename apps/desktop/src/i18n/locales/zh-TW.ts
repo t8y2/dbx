@@ -5864,6 +5864,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "已生效的設定只能在屬性視窗中修改",
       menu: "新增",
       objects: {
         login: "登入",

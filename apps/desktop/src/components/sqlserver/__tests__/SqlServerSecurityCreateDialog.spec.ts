@@ -154,6 +154,37 @@ describe("SqlServerSecurityCreateDialog", () => {
       expect(element("form")).toBeNull();
     });
 
+    it("does not run while something that took effect is changed", async () => {
+      api.executeQuery.mockImplementation(async (_id: string, _database: string, sql: string) => ({ rows: sql.includes("EngineEdition") ? [[3, 10]] : [] }));
+      api.listSqlServerSecurityItems.mockImplementation(async (_id: string, kind: string) => ({ items: ["a", "b"].map((name) => ({ name: `${kind}_${name}`, type_desc: "SQL_LOGIN", disabled: false })), limited: false }));
+      await open("login");
+      await fillLogin();
+      await click('input[data-name="server_roles_a"]');
+      await click('input[data-name="server_roles_b"]');
+      execute.mockRejectedValueOnce(new Error("DBX_STEP=3 Not allowed"));
+      await click('[data-action="submit"]');
+      const submit = () => element<HTMLButtonElement>('[data-action="submit"]').disabled;
+      const locked = () => element("[data-hint]")?.textContent === "sqlServerSecurity.create.appliedLocked";
+      expect([submit(), locked()]).toEqual([false, false]);
+
+      // The password is part of CREATE LOGIN.
+      await type("#sqlserver-security-password", "other");
+      await type("#sqlserver-security-confirm", "other");
+      expect([submit(), locked()]).toEqual([true, true]);
+      await type("#sqlserver-security-password", PASSWORD);
+      await type("#sqlserver-security-confirm", PASSWORD);
+      expect([submit(), locked()]).toEqual([false, false]);
+
+      // A role that was already added is not silently kept.
+      await click('input[data-name="server_roles_a"]');
+      expect([submit(), locked()]).toEqual([true, true]);
+      await click('input[data-name="server_roles_a"]');
+      // What failed can still be taken out.
+      await click('input[data-name="server_roles_b"]');
+      expect([submit(), locked()]).toEqual([false, false]);
+      expect(execute).toHaveBeenCalledTimes(1);
+    });
+
     it("is done when the failed statement is taken out", async () => {
       await failAtRole();
       await click('input[data-name="server_roles_1"]');

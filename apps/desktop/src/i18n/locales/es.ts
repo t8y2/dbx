@@ -6082,6 +6082,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "Lo que ya se aplicó solo se puede cambiar en las propiedades",
       menu: "Nuevo",
       objects: {
         login: "Inicio de sesión",

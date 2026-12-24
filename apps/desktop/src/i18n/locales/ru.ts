@@ -6010,6 +6010,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "То, что уже применено, можно изменить только в свойствах",
       menu: "Создать",
       objects: {
         login: "Имя входа",

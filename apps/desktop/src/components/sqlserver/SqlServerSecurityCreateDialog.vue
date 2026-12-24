@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import SqlServerCreateDialog from "./SqlServerCreateDialog.vue";
 import SqlServerFormRow from "./SqlServerFormRow.vue";
@@ -42,7 +42,7 @@ const mappingCandidates = reactive<Record<string, SqlServerDatabaseCandidates>>(
 const mappedDatabase = ref("");
 let serial = 0;
 /** Statements that took effect before an old server stopped halfway. They can hold a password, so they go with it. */
-let applied: string[] = [];
+const applied = shallowRef<string[]>([]);
 
 const serverLevel = computed(() => isServerSecurityObject(props.object));
 // Server objects do not depend on a database; master is open to every login.
@@ -53,7 +53,13 @@ const usesPassword = computed(() => sqlServerSecurityUsesPassword(props.object, 
 const showsPassword = computed(() => usesPassword.value || props.object === "credential");
 const passwordMismatch = computed(() => sqlServerPasswordMismatch(props.object, form));
 const supported = computed(() => sqlServerPlatformSupports(props.object, candidates.value.platform));
-const canSubmit = computed(() => supported.value && canCreateSqlServerSecurityObject(props.object, form));
+// What took effect can neither run again nor be taken back here, so the form has to keep it.
+const appliedChanged = computed(() => {
+  if (!applied.value.length) return false;
+  const { statements } = createScript(false);
+  return applied.value.some((statement) => !statements.includes(statement));
+});
+const canSubmit = computed(() => supported.value && !appliedChanged.value && canCreateSqlServerSecurityObject(props.object, form));
 const userTypes = computed(() => sqlServerUserTypes(candidates.value.platform).map((value) => ({ value, label: t(`sqlServerSecurity.create.userTypes.${value}`) })));
 const activeMapping = computed(() => form.mappings.find((mapping) => mapping.database === mappedDatabase.value));
 const incomplete = computed(() => candidates.value.incomplete || (!!activeMapping.value && !!mappingCandidates[mappedDatabase.value]?.incomplete));
@@ -75,7 +81,7 @@ function pageLabel(id: string): string {
 function clearPasswords() {
   form.password = "";
   form.confirmPassword = "";
-  applied = [];
+  applied.value = [];
 }
 
 function updateOpen(value: boolean) {
@@ -89,7 +95,7 @@ function updateOpen(value: boolean) {
 async function show() {
   const request = ++serial;
   Object.assign(form, emptySqlServerSecurityForm());
-  applied = [];
+  applied.value = [];
   candidates.value = emptySqlServerSecurityCandidates();
   for (const key of Object.keys(mappingCandidates)) delete mappingCandidates[key];
   mappedDatabase.value = "";
@@ -115,13 +121,16 @@ async function selectDatabase(name: string) {
   if (request === serial) mappingCandidates[name] = loaded;
 }
 
+function createScript(maskSecrets: boolean) {
+  return buildSqlServerSecurityScript(props.object, form, candidates.value.platform, maskSecrets);
+}
+
 /** The statements that still have to run. */
 function pendingScript(maskSecrets: boolean) {
-  const build = (mask: boolean) => buildSqlServerSecurityScript(props.object, form, candidates.value.platform, mask);
-  const { statements, transactional } = build(maskSecrets);
-  if (!applied.length) return { statements, transactional };
-  const actual = build(false).statements;
-  return { statements: statements.filter((_, index) => !applied.includes(actual[index])), transactional };
+  const { statements, transactional } = createScript(maskSecrets);
+  if (!applied.value.length) return { statements, transactional };
+  const actual = createScript(false).statements;
+  return { statements: statements.filter((_, index) => !applied.value.includes(actual[index])), transactional };
 }
 
 function buildScript(maskSecrets: boolean) {
@@ -163,7 +172,7 @@ async function submit() {
     if (!failure.completed) return;
     // Without a transaction the first statements are in effect. They are listed and not run again.
     if (request === serial) {
-      applied.push(...pending.slice(0, failure.completed));
+      applied.value = [...applied.value, ...pending.slice(0, failure.completed)];
       error.value = `${failure.message}\n\n${t("sqlServerSecurity.edit.partial")}\n${masked.slice(0, failure.completed).join("\n")}`;
     }
     emit("created", "");
@@ -183,7 +192,19 @@ const selectText = computed(() => ({ searchPlaceholder: t("sqlServerSecurity.cre
 </script>
 
 <template>
-  <SqlServerCreateDialog :open="open" :title="title" :pages="pages" :can-submit="canSubmit" :submitting="submitting" :error="error" :has-secrets="usesPassword" @update:open="updateOpen" @submit="submit" @script="openScript">
+  <SqlServerCreateDialog
+    :open="open"
+    :title="title"
+    :pages="pages"
+    :can-submit="canSubmit"
+    :submitting="submitting"
+    :error="error"
+    :hint="appliedChanged ? t('sqlServerSecurity.create.appliedLocked') : undefined"
+    :has-secrets="usesPassword"
+    @update:open="updateOpen"
+    @submit="submit"
+    @script="openScript"
+  >
     <template #general>
       <p v-if="!supported" role="status" class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{{ t("sqlServerSecurity.notices.unsupported") }}</p>
       <p v-else-if="incomplete" role="status" class="text-xs text-muted-foreground">{{ t("sqlServerSecurity.create.incomplete") }}</p>

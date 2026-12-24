@@ -5117,6 +5117,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "To, co już zastosowano, można zmienić tylko we właściwościach",
       menu: "Nowy",
       objects: {
         login: "Identyfikator logowania",

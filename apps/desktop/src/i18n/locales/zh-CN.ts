@@ -6295,6 +6295,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "已生效的设置只能在属性窗口中修改",
       menu: "新建",
       objects: {
         login: "登录名",

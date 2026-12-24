@@ -6184,6 +6184,7 @@ export default withEnglishFallback({
       },
     },
     create: {
+      appliedLocked: "สิ่งที่มีผลแล้วเปลี่ยนได้เฉพาะในคุณสมบัติเท่านั้น",
       menu: "สร้างใหม่",
       objects: {
         login: "ล็อกอิน",

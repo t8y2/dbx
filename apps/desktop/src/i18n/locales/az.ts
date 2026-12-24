@@ -3008,6 +3008,7 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Nəticələr yükləmə limitini aşdığı üçün yalnız ilk {count} sətir yükləndi. Səhifə üzrə sətir sayı yalnız yüklənmiş məlumatları səhifələyir; tam nəticəni əldə etmək üçün vaxt aralığını qısaldın və ya süzgəclər əlavə edin.",
     cut: "Kəs",
     appendNextPage: "Növbəti səhifəni əlavə et",
+    exportDuckDbTableParquet: "Cədvəl məlumatlarını Parquet formatında ixrac edin",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",

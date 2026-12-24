@@ -4336,6 +4336,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "LIKE パターンに一致",
     filterBuilderNotLikePattern: "LIKE パターンに一致しない",
     appendNextPage: "次のページを追加",
+    exportDuckDbTableParquet: "テーブルデータを Parquet としてエクスポート",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",

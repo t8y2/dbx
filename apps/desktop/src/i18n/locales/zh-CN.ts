@@ -1,4 +1,5 @@
 import { sqlServerAgentZhCN as sqlServerAgent } from "./sqlServerAgentMessages";
+import { redisTransferZhCN as redisTransfer } from "./redisTransfer";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhCN as tableColumnPaste } from "./tableColumnPaste";
@@ -705,6 +706,7 @@ export default withEnglishFallback({
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "基础类型",

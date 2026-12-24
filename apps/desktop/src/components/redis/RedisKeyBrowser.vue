@@ -2,7 +2,7 @@
 import { computed, getCurrentInstance, markRaw, nextTick, ref, shallowRef, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
 import type { CalendarDateTime } from "@internationalized/date";
 import { useI18n } from "vue-i18n";
-import { Search, RefreshCw, Loader2, ChevronRight, ChevronDown, FolderClosed, FolderOpen, Trash2, Plus, KeyRound, TerminalSquare, Asterisk, Radio, Clock, Copy, X, Shield, Check, Minus } from "@lucide/vue";
+import { ArrowRightLeft, CopyPlus, Download, FolderInput, Upload, Search, RefreshCw, Loader2, ChevronRight, ChevronDown, FolderClosed, FolderOpen, Trash2, Plus, KeyRound, TerminalSquare, Asterisk, Radio, Clock, Copy, X, Shield, Check, Minus } from "@lucide/vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import { Splitpanes, Pane } from "splitpanes";
@@ -21,6 +21,9 @@ import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomC
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { quoteRedisKeyRaw, redisDeleteGroupPreview, redisDeleteKeysPreview } from "@/lib/redis/redisCommandPreview";
 import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import RedisTransferDialog from "./RedisTransferDialog.vue";
+import type { TransferMode } from "@/lib/redis/redisTransfer";
 import RedisValueViewer from "./RedisValueViewer.vue";
 import RedisPubSubPanel from "./RedisPubSubPanel.vue";
 import RedisSlowlogPanel from "./RedisSlowlogPanel.vue";
@@ -2604,6 +2607,39 @@ async function copyRedisKeyName(keyName: string) {
   }
 }
 
+const transfer = shallowRef<{ mode: TransferMode; keys: string[] }>();
+const transferActions = [
+  { mode: "copy", icon: CopyPlus },
+  { mode: "move", icon: FolderInput },
+  { mode: "export", icon: Download },
+  { mode: "restore", icon: Upload },
+] as const;
+
+function openTransfer(mode: TransferMode, key?: string) {
+  if (selectionBusy.value || (mode !== "export" && isReadOnlyConnection.value)) return;
+  const keys = mode === "restore" ? [] : key === undefined ? Array.from(checkedKeys.value) : [key];
+  if (mode !== "restore" && !keys.length) return;
+  transfer.value = { mode, keys };
+}
+
+function transferMenuItems(key: string): ContextMenuItem[] {
+  return transferActions.filter(({ mode }) => mode !== "restore").map(({ mode, icon }) => ({
+    label: t("redisTransfer." + mode),
+    icon,
+    disabled: () => selectionBusy.value || (mode !== "export" && isReadOnlyConnection.value),
+    action: () => openTransfer(mode, key),
+  }));
+}
+
+function afterTransfer(databases: number[]) {
+  for (const db of databases) connectionStore.invalidateCompletionCache(props.connectionId, String(db));
+  void connectionStore.refreshRedisDbKeyCounts(props.connectionId);
+  if (databases.includes(props.db)) {
+    if (redisBrowserIsActive) void loadKeys({ refillExpandedGroups: true });
+    else reloadKeysOnActivation = true;
+  }
+}
+
 function redisKeyContextMenuItems(node: RedisKeyTreeNode): ContextMenuItem[] {
   if (node.kind === "group") {
     const groupPath = node.pathSegments.join(redisKeySeparator.value);
@@ -2660,6 +2696,7 @@ function redisKeyContextMenuItems(node: RedisKeyTreeNode): ContextMenuItem[] {
       icon: Copy,
       action: () => copyRedisKeyName(copyText),
     },
+    ...transferMenuItems(node.keyRaw),
   ];
 }
 
@@ -4061,6 +4098,7 @@ watch(
     }
     // ContentArea remounts this browser for scope changes; keep embedded uses
     // in sync as well so an old scan cannot populate the new scope.
+    transfer.value = undefined;
     commandDb.value = db;
     resetCommandDocumentation();
     resetLoadedKeys();
@@ -4264,6 +4302,9 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                 <Button v-if="checkedKeys.size > 0" variant="ghost" size="sm" class="h-6 shrink-0 text-xs text-destructive" :disabled="selectionBusy || isReadOnlyConnection" :title="isReadOnlyConnection ? t('connection.readOnlyBadge') : undefined" data-redis-batch-delete @click="requestBatchDelete"
                   ><Trash2 class="w-3 h-3 mr-1" />{{ checkedKeys.size }}</Button
                 >
+                <Button v-if="!checkedKeys.size" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :disabled="selectionBusy || isReadOnlyConnection" :title="t('redisTransfer.restore')" :aria-label="t('redisTransfer.restore')" data-redis-restore @click="openTransfer('restore')">
+                  <Upload class="size-3.5" />
+                </Button>
                 <Button variant="ghost" size="icon" class="h-6 w-6 shrink-0" :disabled="mutatingKeys || loading || loadingMore || isFetchingAll" :aria-label="t('common.refresh')" @click="loadKeys({ refillExpandedGroups: true })">
                   <Loader2 v-if="loading" class="h-3 w-3 animate-spin" />
                   <RefreshCw v-else class="h-3 w-3" />
@@ -4440,6 +4481,24 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             </button>
             <div class="flex shrink-0 items-center gap-1">
               <span v-if="selectionSummary.hasUnloadedKeys && checkedKeys.size === 0" class="redis-unloaded-hint truncate text-[11px] text-muted-foreground" :title="selectionBarToggleTitle">{{ t("redis.unloadedKeysHint") }}</span>
+              <DropdownMenu v-if="checkedKeys.size">
+                <DropdownMenuTrigger as-child>
+                  <Button variant="ghost" size="sm" class="h-5 shrink-0 gap-1 px-1.5 text-xs" :disabled="selectionBusy" :title="t('redisTransfer.menu')" data-redis-transfer-menu>
+                    <ArrowRightLeft class="size-3.5" />{{ t("redisTransfer.menu") }}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" class="w-max min-w-44">
+                  <DropdownMenuItem
+                    v-for="item in transferActions"
+                    :key="item.mode"
+                    :data-transfer-action="item.mode"
+                    :disabled="item.mode !== 'export' && isReadOnlyConnection"
+                    @select="openTransfer(item.mode)"
+                  >
+                    <component :is="item.icon" class="size-4" />{{ t("redisTransfer." + item.mode) }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
               <Button
                 v-if="checkedKeys.size > 0"
                 variant="ghost"
@@ -4491,6 +4550,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             @select="(key) => onRowClick(redisKeyToFlatTreeRow(key, db).node)"
             @pointerdown="(key, event) => onKeyPointerDown(redisKeyToFlatTreeRow(key, db).node, event)"
             @check="(key, event) => toggleNodeCheck(redisKeyToFlatTreeRow(key, db).node, event)"
+            :transfer-menu-items="transferMenuItems"
             @copy="(key) => copyRedisKeyName(key.key_display)"
             @delete="(key, event) => requestKeyDelete(redisKeyToFlatTreeRow(key, db).node, event)"
           />
@@ -4817,6 +4877,18 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
       :loading="deletingKeys"
       :close-on-confirm="pendingDanger?.kind === 'delete-keys' || pendingDanger?.kind === 'delete-group'"
       @confirm="applyDangerAction"
+    />
+
+    <RedisTransferDialog
+      v-if="transfer"
+      :connection-id="connectionId"
+      :db="db"
+      :aliases="connectionStore.getConfig(connectionId)?.redis_database_aliases"
+      :mode="transfer.mode"
+      :key-raws="transfer.keys"
+      :read-only="isReadOnlyConnection"
+      @close="transfer = undefined"
+      @changed="afterTransfer"
     />
 
     <Dialog :open="showBatchExpiryDialog" @update:open="onBatchExpiryDialogOpenChange">

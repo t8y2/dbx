@@ -1,4 +1,5 @@
 import { sqlServerAgentEn as sqlServerAgent } from "./sqlServerAgentMessages";
+import { redisTransferEn as redisTransfer } from "./redisTransfer";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteEn as tableColumnPaste } from "./tableColumnPaste";
@@ -760,6 +761,7 @@ export default {
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "Base",

@@ -3405,13 +3405,25 @@ function isSqlServerGoLine(sql: string, pos: number): boolean {
   return isSqlServerGoLineText(sql.slice(pos, findLineEnd(sql, pos)));
 }
 
+/** Hides comment text, keeping line breaks, so a `GO` line inside a (nested) block comment is not read as a separator. */
+function maskSqlServerBlockComments(sql: string): string {
+  let depth = 0;
+  return sql.replace(/--[^\r\n]*|\/\*|\*\/|[^\r\n]/g, (part) => {
+    if (part === "/*") depth += 1;
+    else if (part === "*/" && depth > 0) depth -= 1;
+    else if (depth === 0) return part;
+    else if (part.startsWith("--")) for (const mark of part.match(/\/\*|\*\//g) ?? []) depth = Math.max(0, depth + (mark === "/*" ? 1 : -1));
+    return "x";
+  });
+}
+
 /** Statement indexes in the order SQL Server runs them: `GO n` repeats every statement of its batch. */
 export function sqlServerStatementRunOrder(sql: string, statements: readonly { from: number; to: number }[], limit: number): number[] {
   const order: number[] = [];
   let batchStart = 0;
   for (let index = 0; index < statements.length && order.length < limit; index += 1) {
     const gap = sql.slice(statements[index]!.to, statements[index + 1]?.from ?? sql.length);
-    const separator = gap
+    const separator = maskSqlServerBlockComments(gap)
       .split(/\r?\n/)
       .map((line) => SQLSERVER_GO_LINE.exec(line))
       .find((match) => match !== null);

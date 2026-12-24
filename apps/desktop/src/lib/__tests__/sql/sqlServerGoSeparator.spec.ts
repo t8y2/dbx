@@ -16,6 +16,11 @@ describe("SQL Server GO separators", () => {
     expect(runOrder("SELECT 1; SELECT 2\nGO 2\nSELECT 3\nGO 0\nSELECT 4")).toEqual(["SELECT 1", "SELECT 2", "SELECT 1", "SELECT 2", "SELECT 4"]);
   });
 
+  it("ignores GO lines inside block comments", () => {
+    expect(runOrder("SELECT 1;\n/*\nGO 0\n/* nested */\nGO 3\n*/\nSELECT 2\nGO 2\nSELECT 3")).toEqual(["SELECT 1", "SELECT 2", "SELECT 1", "SELECT 2", "SELECT 3"]);
+    expect(runOrder("SELECT 1; -- /*\nGO 2\nSELECT 2")).toEqual(["SELECT 1", "SELECT 1", "SELECT 2"]);
+  });
+
   it("stops once every result has a statement", () => {
     expect(runOrder("SELECT 1\nGO 1000000\n", 3)).toHaveLength(3);
   });

@@ -157,14 +157,34 @@ function isDangerousMeilisearchRequest(method: "GET" | "POST" | "PUT" | "PATCH" 
 
 const SQLSERVER_DANGER_WORDS = new Set(["drop", "delete", "truncate", "alter", "update", "merge"]);
 
-/** `GO` batches need no semicolons, and scripts guard changes with `IF OBJECT_ID(...) IS NOT NULL DROP TABLE ...`. */
+const SQLSERVER_MODULE_KINDS = new Set(["proc", "procedure", "function", "trigger", "view"]);
+const SQLSERVER_REFERENTIAL_ACTIONS = new Set(["cascade", "no", "set"]);
+
+/**
+ * T-SQL needs no semicolons, so a dangerous statement can follow any other one in the same range.
+ * These words are reserved, which leaves only a few places where they do not start a statement.
+ */
 function hasDangerousSqlServerStatement(sql: string): boolean {
   return splitSqlStatementRanges(sql, "sqlserver").some((range) => {
-    const words = tokenizeSqlSemantic(range.sql, "sqlserver")
-      .filter((token) => token.kind === "word")
-      .map((token) => token.normalized);
-    if (SQLSERVER_DANGER_WORDS.has(words[0] ?? "")) return true;
-    return ["if", "else", "begin", "while", "with", "set", "declare", "use"].includes(words[0] ?? "") && words.some((word) => SQLSERVER_DANGER_WORDS.has(word));
+    const tokens = tokenizeSqlSemantic(range.sql, "sqlserver").filter((token) => token.kind !== "comment");
+    const word = (index: number) => (tokens[index]?.kind === "word" ? tokens[index]!.normalized : "");
+    // Creating a module does not run its body.
+    if (word(0) === "create" && SQLSERVER_MODULE_KINDS.has(word(1) === "or" ? word(3) : word(1))) return false;
+    let inPermissionList = false;
+    return tokens.some((token, index) => {
+      if (token.kind !== "word" || token.depth > 0) return false;
+      const current = token.normalized;
+      // `WITH GRANT OPTION` ends a permission statement instead of starting one.
+      if (["grant", "deny", "revoke"].includes(current)) inPermissionList = word(index - 1) !== "with";
+      else if (["on", "to", "from"].includes(current)) inPermissionList = false;
+      if (!SQLSERVER_DANGER_WORDS.has(current) || inPermissionList) return false;
+      const previous = word(index - 1);
+      const next = word(index + 1);
+      if ([".", "@"].includes(tokens[index - 1]?.text ?? "")) return false;
+      if (previous === "on" && ["delete", "update"].includes(current) && SQLSERVER_REFERENTIAL_ACTIONS.has(next)) return false;
+      if (previous === "for" && current === "update") return false;
+      return !(current === "merge" && next === "join");
+    });
   });
 }
 

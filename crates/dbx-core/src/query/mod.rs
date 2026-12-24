@@ -47,7 +47,9 @@ use crate::db;
 use crate::db::agent_driver::{AgentCallError, AgentErrorStage, AgentOperationOutcome};
 use crate::models::connection::{ConnectionConfig, DatabaseType};
 use crate::query_execution_sql::{is_oracle_proven_read_only_statement, is_write_sql, strip_sql_comments_and_literals};
-use crate::sql::{split_sql_batches, split_sql_statements, starts_with_executable_sql_keyword_for_database};
+use crate::sql::{
+    split_sql_batch_runs, split_sql_batches, split_sql_statements, starts_with_executable_sql_keyword_for_database,
+};
 use crate::sql_dialect::{quote_iris_identifier, resolve_for_db, CAP_TRANSACTIONAL_DDL};
 use crate::sql_risk::{classify_sql_risk_for_database, SqlRisk};
 use dbx_types::models::observability::{cap_observation_text, KIND_QUERY_FINISHED, KIND_QUERY_STARTED};
@@ -1415,9 +1417,9 @@ pub fn statement_scope(sql: &str, db_type: Option<DatabaseType>) -> StatementSco
     if db_type == Some(DatabaseType::SqlServer) {
         // GO batches may contain transaction control followed by DML or DDL.
         // The risk classifier ranks transaction control above both.
-        let statements = split_sql_batches(sql)
+        let statements = split_sql_batch_runs(sql)
             .into_iter()
-            .flat_map(|batch| crate::sql::split_sql_statements_for_database(&batch, DatabaseType::SqlServer));
+            .flat_map(|(batch, _)| crate::sql::split_sql_statements_for_database(&batch, DatabaseType::SqlServer));
         return highest_statement_scope(statements, db_type);
     }
     single_statement_scope(sql, db_type)
@@ -2548,7 +2550,11 @@ async fn do_execute_typed(
                 });
             let abandoned = client.take_abandoned_after_row_limit();
             drop(client);
-            if abandoned {
+            // A session without an owner is shared, so later callers must not inherit its changes.
+            let shared_session_changed = options.client_session_id.is_none()
+                && execution_mode != QueryExecutionMode::Simple
+                && (db::sqlserver::batch_sets_session_options(&sql) || db::sqlserver::batch_switches_database(&sql));
+            if abandoned || shared_session_changed {
                 state.remove_pool_by_key(pool_key).await;
             }
             if matches!(result.as_ref(), Err(err) if should_discard_pool_after_error(pool_db_type, err)) {
@@ -5983,7 +5989,9 @@ async fn execute_multi_sqlserver(
     cancel_token: Option<CancellationToken>,
     options: QueryExecutionOptions,
 ) -> Result<Vec<ExecuteMultiResult>, String> {
-    let batches = split_sql_batches(sql);
+    // `GO n` repeats a batch without copying its text.
+    let (batches, run_counts): (Vec<String>, Vec<usize>) = split_sql_batch_runs(sql).into_iter().unzip();
+    let single_run = run_counts.iter().sum::<usize>() == 1;
 
     // Read-only check for SQL Server batch path
     check_read_only_for_connection_multi(state, pool_key, &batches).await?;
@@ -6000,8 +6008,11 @@ async fn execute_multi_sqlserver(
     let execution_mode = options.execution_mode;
     // Set once a `USE` has moved the session, so the pool gets back the database it is keyed by.
     let mut original_database: Option<String> = None;
+    // Other callers share a session without an owner. They must not inherit the script's `SET` options.
+    let shared_session = options.client_session_id.is_none() && execution_mode != QueryExecutionMode::Simple;
+    let mut shared_session_changed = false;
 
-    for batch in &batches {
+    for batch in batches.iter().zip(run_counts).flat_map(|(batch, count)| std::iter::repeat_n(batch, count)) {
         if is_canceled(&cancel_token) {
             let error = canceled_error();
             all_results.push(ExecuteMultiResult::execution_error_with_backend(
@@ -6050,16 +6061,17 @@ async fn execute_multi_sqlserver(
         // multi-statement script must keep draining so the later statements
         // still produce their own results. Session-pinned tabs keep draining
         // because the pooled connection carries their temporary objects.
-        let stop_at_row_limit = batches.len() == 1
+        let stop_at_row_limit = single_run
             && max_rows.is_some()
             && options.client_session_id.is_none()
             && !options.use_transaction.unwrap_or(false);
+        shared_session_changed |= shared_session && db::sqlserver::batch_sets_session_options(batch);
         let execution = async {
             if execution_mode != QueryExecutionMode::Simple {
+                if original_database.is_none() && db::sqlserver::batch_switches_database(batch) {
+                    original_database = db::sqlserver::current_database(&mut client_guard).await?;
+                }
                 if let Some(use_statement) = db::sqlserver::leading_use_statement(batch) {
-                    if original_database.is_none() {
-                        original_database = db::sqlserver::current_database(&mut client_guard).await?;
-                    }
                     // The batch repeats this `USE`, so it reports the message or the error itself.
                     let _ = db::sqlserver::execute_simple_batch_with_max_rows(&mut client_guard, &use_statement, None)
                         .await;
@@ -6108,7 +6120,9 @@ async fn execute_multi_sqlserver(
         }
     }
 
-    if let Some(database) = original_database {
+    if shared_session_changed {
+        state.remove_pool_by_key(pool_key).await;
+    } else if let Some(database) = original_database {
         restore_sqlserver_database(state, pool_key, &database).await;
     }
 

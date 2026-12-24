@@ -2566,6 +2566,7 @@ export default withEnglishFallback({
       executeScriptFromHere: "從此處執行 SQL 指令碼",
       export: "匯出",
       exportQueryResultTo: "匯出目前查詢結果集到 {format}",
+      createViewDraft: "產生檢視表草稿",
       copySelection: "複製選取內容",
       copySelectionAsRichText: "複製為豐富文字",
       screenshotSelection: "截圖選中程式碼",

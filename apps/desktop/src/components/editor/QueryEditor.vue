@@ -75,7 +75,10 @@ import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/
 
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
 import { resolveContextMenuExportSql, splitContextMenuExportStatements } from "@/lib/sql/contextMenuExportSql";
-import { supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { splitSqlStatementRanges, supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { classifySqlRisk } from "@/lib/sql/sqlRisk";
+import { extractSqlParameters } from "@/lib/sql/sqlParameters";
+import { qualifiedTableName } from "@/lib/table/tableSelectSql";
 import { executableScriptFromStatement, executableStatementRangeAtCursor, executableStatementRangeCacheForDoc, executableStatementRangeStartingAt as executableStatementRangeStartingAtLine, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 import { statementNavigationTarget, type StatementNavigationDirection } from "@/lib/sql/statementNavigation";
 
@@ -98,6 +101,7 @@ import { resolveSqlSingleQuoteKeyAction } from "@/lib/sql/sqlQuoteCaret";
 import { formatMongoShellText } from "@/lib/mongo/mongoFormatter";
 import { detectAndFormatElasticsearchRequests } from "@/lib/elasticsearch/elasticsearchFormatter";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useQueryStore } from "@/stores/queryStore";
 import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
 import { useTheme } from "@/composables/useTheme";
 import { useToast } from "@/composables/useToast";
@@ -1539,6 +1543,37 @@ function navigateStatementFromView(currentView: EditorViewType, direction: State
   return true;
 }
 
+function contextMenuViewDraftSql(): string | undefined {
+  const currentView = view.value;
+  if (!currentView || !props.tabId || !props.connectionId || !props.database || props.readOnly || props.hideExecutionControls) return;
+  const connection = connectionStore.getConfig(props.connectionId);
+  if (!connection || connectionIsEffectivelyReadOnly(connection)) return;
+  const dialect = connection.db_type;
+  if (dialect !== "sqlite" && dialect !== "mysql" && dialect !== "postgres") return;
+  const position = contextMenuPosition.value ?? currentView.state.selection.main.head;
+  const source = selectedSql.value.trim() || executableStatementRangeAtPosition(currentView, position)?.sql;
+  if (!source) return;
+  const parameters = sqlStatementParameterOptions();
+  const statements = splitSqlStatementRanges(source, dialect, parameters);
+  if (statements.length !== 1) return;
+  const sql = statements[0]!.sql.trim().replace(/;$/, "");
+  const [assessment] = classifySqlRisk(sql, { dialect }).statements;
+  if (assessment?.risk !== "read" || (assessment.firstKeyword !== "select" && assessment.firstKeyword !== "with") || extractSqlParameters(sql, parameters).length) return;
+  const name = props.schema
+    ? qualifiedTableName({
+        databaseType: dialect,
+        identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+        schema: props.schema,
+        tableName: "new_view",
+        includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+        quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      })
+    : "new_view";
+  return `CREATE VIEW ${name} AS
+${sql}
+;`;
+}
+
 const contextMenuActions: QueryEditorContextMenuActions = {
   debugPlSqlFromContextMenu: () => {
     const currentView = view.value;
@@ -1566,6 +1601,14 @@ const contextMenuActions: QueryEditorContextMenuActions = {
   explainFromContextMenu,
   requestPreviewChanges,
   exportQueryFromContextMenu,
+  createViewDraft: (sql) => {
+    if (!props.connectionId || !props.database) return;
+    const id = useQueryStore().createTab(props.connectionId, props.database, t("editor.contextMenu.createViewDraft"), "query", props.schema, sql, props.catalog, {
+      forceNew: true,
+      insertAfterActive: true,
+    });
+    console.debug("[DBX][query:view-draft]", { connectionId: props.connectionId, tabId: id });
+  },
   toggleCommentFromContextMenu,
   toggleBlockCommentFromContextMenu,
   formatCurrentSql,
@@ -1619,6 +1662,7 @@ function getContextMenuState(): QueryEditorContextMenuState {
     executableSql: executableSql.value,
     hasExecutionSelection: !!view.value && hasManualExecutionSelection(view.value),
     previewContextSql: previewContextSql.value,
+    viewDraftSql: contextMenuViewDraftSql(),
     contextObjectTarget: contextObjectTarget.value,
     canImportTableData: canImportTableDataForContextMenu(),
     shortcuts: settingsStore.editorSettings.shortcuts,

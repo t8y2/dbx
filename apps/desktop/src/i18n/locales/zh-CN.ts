@@ -2831,6 +2831,7 @@ export default withEnglishFallback({
       executeAllWithoutTimeout: "执行全部（本次不设客户端时限）",
       export: "导出",
       exportQueryResultTo: "导出当前查询结果集到 {format}",
+      createViewDraft: "生成视图草稿",
       copySelection: "复制选中内容",
       copySelectionAsRichText: "复制为富文本",
       screenshotSelection: "截图选中代码",

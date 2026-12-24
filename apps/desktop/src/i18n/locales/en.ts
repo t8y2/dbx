@@ -2904,6 +2904,7 @@ export default {
       executeAllWithoutTimeout: "Execute All (No Client Timeout This Run)",
       export: "Export",
       exportQueryResultTo: "Export current query result to {format}",
+      createViewDraft: "Create View Draft",
       copySelection: "Copy selection",
       copySelectionAsRichText: "Copy as Rich Text",
       screenshotSelection: "Screenshot Selected Code",

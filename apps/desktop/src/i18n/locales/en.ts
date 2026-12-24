@@ -12075,6 +12075,8 @@ export default {
     sqlVariableSyntax_sqlserverDescription: "Prompt for a value to substitute SQL Server-style placeholders (may collide with session variables).",
     sqlVariableSyntax_substitution: "Substitution variable",
     sqlVariableSyntax_substitutionDescription: "Prompt for a value to substitute Oracle-style substitution variables (&name and &&name).",
+    sqlVariableSyntax_dollar: "Dollar session variable",
+    sqlVariableSyntax_dollarDescription: "Expand $name references from inline variable declarations for DuckDB.",
     sqlVariableSyntax_atSet: "Inline variable expansion",
     sqlVariableSyntax_atSetDescription: "Expand inline variable declarations and substitute their values before running.",
     tableCompletionSchemaQualification: "Schema qualification for table completion",

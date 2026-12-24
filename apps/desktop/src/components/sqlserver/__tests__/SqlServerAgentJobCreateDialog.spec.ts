@@ -40,6 +40,7 @@ vi.mock("../SqlServerSelect.vue", async () => {
 });
 
 let sysadmin = 1;
+let collation = "";
 let cleanup: (() => void) | undefined;
 const flush = async () => {
   for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve));
@@ -80,13 +81,14 @@ async function mount(jobId?: string) {
 
 beforeEach(() => {
   sysadmin = 1;
+  collation = "Chinese_PRC_CI_AS";
   for (const mock of Object.values(mocks)) mock.mockReset();
   vi.mocked(executeSqlServerCreate).mockReset().mockResolvedValue(true);
   vi.mocked(api.getSqlServerAgentInfo).mockReset().mockResolvedValue({ supported: true, engine_edition: 3, service_status: "stopped", access: "tables" });
   vi.mocked(api.executeQuery)
     .mockReset()
     .mockImplementation(async (_connection, _database, sql) => {
-      if (sql.includes("SUSER_SNAME")) return { columns: ["login_name", "is_sysadmin", "today"], rows: [["me", sysadmin, "2026-12-23"]] } as never;
+      if (sql.includes("SUSER_SNAME")) return { columns: ["login_name", "is_sysadmin", "today", "msdb_collation"], rows: [["me", sysadmin, "2026-12-23", collation]] } as never;
       if (sql.includes("sys.databases")) return { columns: ["name"], rows: [["master"], ["sales"]] } as never;
       return {
         columns: ["category_id", "category_type", "name"],
@@ -113,6 +115,27 @@ it("fixes the owner for logins that are not sysadmin", async () => {
   const { find, host } = await mount();
   expect(find<HTMLInputElement>("#agent-job-owner").disabled).toBe(true);
   expect(host.textContent).toContain("只有 sysadmin 可以指定其他所有者");
+});
+
+it.each([
+  ["Chinese_PRC_CI_AS", true],
+  ["Chinese_PRC_CS_AS", false],
+])("checks step names with the collation of msdb: %s", async (name, rejected) => {
+  collation = name;
+  const { fill, addStep, find } = await mount();
+  await fill("#agent-job-name", "nightly");
+  await addStep("Load");
+  await addStep("load");
+  expect(find<HTMLButtonElement>("[data-action=submit]").disabled).toBe(rejected);
+});
+
+it("shows the original error number only", async () => {
+  vi.mocked(executeSqlServerCreate).mockRejectedValue(new Error("Not allowed. (14391) (50000)"));
+  const { fill, click, host } = await mount();
+  await fill("#agent-job-name", "nightly");
+  await click("submit");
+  expect(host.textContent).toContain("Not allowed. (14391)");
+  expect(host.textContent).not.toContain("50000");
 });
 
 it("still creates a job when the choices cannot be read", async () => {

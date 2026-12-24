@@ -8,6 +8,7 @@ import {
   createSqlServerAgentStepDraft,
   encodeSqlServerAgentSchedule,
   encodeSqlServerAgentStepAction,
+  isCaseSensitiveSqlServerCollation,
   moveSqlServerAgentStep,
   validateSqlServerAgentJob,
   validateSqlServerAgentSchedule,
@@ -37,6 +38,20 @@ describe("job script", () => {
     expect(formatSqlServerCreateScript(buildSqlServerAgentJobScript(draft, "sa"))).toBe(`${sql}\nGO\n`);
   });
 
+  it("uses nothing that SQL Server 2005 to 2008 R2 cannot parse", () => {
+    const sql = batch(job({ steps: [step("a", { subsystem: "CmdExec", command: "dir C:\\\nnext" })], schedules: [schedule()] }));
+    expect(sql).not.toMatch(/\bTHROW\b/);
+    expect(sql).not.toMatch(/DECLARE [^;]*=/);
+  });
+
+  it("reports the original error after undoing everything", () => {
+    const handler = batch(job()).split("BEGIN CATCH")[1]!;
+    const order = ["ERROR_MESSAGE()", "ROLLBACK TRANSACTION;", "RAISERROR(N'%s', 16, 1, @dbx_error);", "END CATCH;", "SET XACT_ABORT OFF;"].map((text) => handler.indexOf(text));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(handler).toContain("ERROR_NUMBER()");
+  });
+
   it("escapes every value", () => {
     const sql = batch(job({ name: "it's", description: "d'd", category: "c'c", owner: "o'o", steps: [step("s's", { command: "PRINT 'x'\nGO", database: "db'1" })], schedules: [schedule({ name: "p'p" })] }));
     for (const text of ["@job_name = N'it''s'", "@description = N'd''d'", "@category_name = N'c''c'", "@owner_login_name = N'o''o'", "@step_name = N's''s'", "@command = N'PRINT ''x''\nGO'", "@database_name = N'db''1'", "@name = N'p''p'"]) expect(sql).toContain(text);
@@ -44,7 +59,7 @@ describe("job script", () => {
 
   it("keeps a backslash at the end of a line, which T-SQL would drop inside a literal", () => {
     const sql = batch(job({ steps: [step("a", { subsystem: "CmdExec", command: "dir 'C:\\\nnext\\\r\nlast" })] }));
-    expect(sql).toContain("DECLARE @text1 nvarchar(max) = CAST(N'' AS nvarchar(max)) + N'dir ''C:\\' + N'\nnext\\' + N'\r\nlast';");
+    expect(sql).toContain("SET @text1 = CAST(N'' AS nvarchar(max)) + N'dir ''C:\\' + N'\nnext\\' + N'\r\nlast';");
     expect(sql).toContain("@command = @text1");
   });
 
@@ -113,7 +128,28 @@ describe("steps", () => {
     expect(codes(job({ name: "  " }))).toEqual(["nameRequired"]);
     expect(codes(job({ steps: [step("", { command: " " })] }))).toEqual(["nameRequired", "commandRequired"]);
     expect(codes(job({ steps: [step("a"), step(" a ")] }))).toEqual(["duplicateName"]);
+    expect(codes(job({ steps: [step("Load"), step("load")] }))).toEqual(["duplicateName"]);
     for (const patch of [{ retryAttempts: "" }, { retryAttempts: -1 }, { retryInterval: 1.5 }]) expect(codes(job({ steps: [step("a", patch)] }))).toEqual(["invalidNumber"]);
+  });
+});
+
+describe("step names on a case-sensitive server", () => {
+  it.each([
+    ["Chinese_PRC_CI_AS", false],
+    ["SQL_Latin1_General_CP1_CI_AS", false],
+    ["", false],
+    ["SQL_Latin1_General_CP1_CS_AS", true],
+    ["Latin1_General_100_CS_AS_SC_UTF8", true],
+    ["Latin1_General_BIN2", true],
+    ["Latin1_General_BIN", true],
+    ["Latin1_General_100_BIN2_UTF8", true],
+  ])("%s", (collation, caseSensitive) => {
+    expect(isCaseSensitiveSqlServerCollation(collation)).toBe(caseSensitive);
+  });
+
+  it("may differ in case only", () => {
+    expect(validateSqlServerAgentJob(job({ steps: [step("Load"), step("load")] }), true)).toEqual([]);
+    expect(validateSqlServerAgentJob(job({ steps: [step("load"), step("load")] }), true)).toHaveLength(1);
   });
 });
 

@@ -1,6 +1,6 @@
 import type { SqlServerAgentJobSchedule } from "./sqlServerAgentJobs";
-import { createSqlServerAgentBatch, sqlServerAgentScheduleTiming } from "./sqlServerAgentBatch";
-import { buildSqlServerCreateBatch, type SqlServerCreateScript } from "./sqlServerCreateScript";
+import { createSqlServerAgentBatch, sqlServerAgentScheduleTiming, wrapSqlServerAgentBatch } from "./sqlServerAgentBatch";
+import type { SqlServerCreateScript } from "./sqlServerCreateScript";
 
 export const SQLSERVER_AGENT_DEFAULT_CATEGORY = "[Uncategorized (Local)]";
 
@@ -234,14 +234,20 @@ export function validateSqlServerAgentSchedule(draft: SqlServerAgentScheduleDraf
   return codes;
 }
 
-export function validateSqlServerAgentJob(draft: SqlServerAgentJobDraft): SqlServerAgentJobIssue[] {
+/** Step names are compared with the collation of msdb. */
+export function isCaseSensitiveSqlServerCollation(collation: string): boolean {
+  return /_CS(_|$)|_BIN2?(_|$)/i.test(collation);
+}
+
+export function validateSqlServerAgentJob(draft: SqlServerAgentJobDraft, caseSensitiveNames = false): SqlServerAgentJobIssue[] {
+  const comparableName = (step: SqlServerAgentStepDraft) => (caseSensitiveNames ? step.name.trim() : step.name.trim().toLowerCase());
   const issues: SqlServerAgentJobIssue[] = [];
   if (!draft.name.trim()) issues.push({ page: "general", code: "nameRequired" });
   draft.steps.forEach((step, index) => {
     const add = (code: SqlServerAgentJobIssue["code"]) => issues.push({ page: "steps", code, position: index + 1 });
-    const name = step.name.trim();
+    const name = comparableName(step);
     if (!name) add("nameRequired");
-    else if (draft.steps.findIndex((other) => other.name.trim() === name) < index) add("duplicateName");
+    else if (draft.steps.findIndex((other) => comparableName(other) === name) < index) add("duplicateName");
     if (!step.command.trim()) add("commandRequired");
     // The target was deleted, or the step would jump to itself, which the server rejects.
     const targetMissing = [step.onSuccess, step.onFailure].some((action) => action.startsWith("goto:") && [-1, index].includes(gotoIndex(draft.steps, action)));
@@ -299,5 +305,5 @@ export function buildSqlServerAgentJobScript(draft: SqlServerAgentJobDraft, curr
     });
   }
   call("sp_add_jobserver", { job_id: "@job_id", server_name: "N'(local)'" });
-  return { statements: [buildSqlServerCreateBatch({ statements })] };
+  return wrapSqlServerAgentBatch(statements);
 }

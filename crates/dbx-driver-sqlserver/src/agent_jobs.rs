@@ -56,7 +56,8 @@ const JOB_SELECT_SQL: &str = "SELECT j.job_id, j.name, j.enabled, j.description,
      j.version_number, j.originating_server_id, CASE WHEN j.owner_sid = SUSER_SID() THEN 1 ELSE 0 END AS is_owner, \
      s.last_run_outcome, s.last_run_date, s.last_run_time, s.last_run_duration, \
      a.next_scheduled_run_date, \
-     CASE WHEN a.start_execution_date IS NOT NULL AND a.stop_execution_date IS NULL THEN 1 ELSE 0 END AS is_running \
+     CASE WHEN a.start_execution_date IS NOT NULL AND a.stop_execution_date IS NULL THEN 1 ELSE 0 END AS is_running, \
+     a.start_execution_date \
      FROM msdb.dbo.sysjobs j \
      LEFT JOIN msdb.dbo.syscategories c ON c.category_id = j.category_id \
      OUTER APPLY (SELECT TOP 1 js.last_run_outcome, js.last_run_date, js.last_run_time, js.last_run_duration \
@@ -65,6 +66,9 @@ const JOB_SELECT_SQL: &str = "SELECT j.job_id, j.name, j.enabled, j.description,
      FROM msdb.dbo.sysjobactivity ja WHERE ja.job_id = j.job_id \
      AND ja.session_id = (SELECT MAX(session_id) FROM msdb.dbo.sysjobactivity) \
      ORDER BY ja.start_execution_date DESC) a";
+
+/// sp_help_job does not tell when the current run began.
+const ACTIVITY_PROCEDURE_SQL: &str = "EXEC msdb.dbo.sp_help_jobactivity @job_id = @P1";
 
 const STEPS_SQL: &str = "SELECT step_id, step_name, subsystem, command, database_name, database_user_name, \
      on_success_action, on_success_step_id, on_fail_action, on_fail_step_id, retry_attempts, retry_interval, \
@@ -638,14 +642,22 @@ fn step_run_from_row(row: &AgentRow) -> Option<SqlServerAgentStepRun> {
 
 /// Groups flat history rows into runs. Agent writes the steps first and the job outcome (step 0)
 /// last, so going from the newest row back, an outcome is followed by its own steps.
-fn group_job_runs(mut rows: Vec<SqlServerAgentStepRun>, job_running: bool) -> Vec<SqlServerAgentJobRun> {
+///
+/// `running_since` is the start of the current run if it is known. Without it, steps left by an
+/// interrupted run cannot be told from those of the current one.
+fn group_job_runs(
+    mut rows: Vec<SqlServerAgentStepRun>,
+    job_running: bool,
+    running_since: Option<&str>,
+) -> Vec<SqlServerAgentJobRun> {
     rows.sort_by_key(|row| std::cmp::Reverse(row.instance_id));
     let mut runs: Vec<SqlServerAgentJobRun> = Vec::new();
-    // Start time of the current run's outcome; None while collecting steps without an outcome.
-    let mut outcome_start: Option<Option<String>> = None;
+    // Start of the run whose steps are being collected; None while it is not known.
+    let mut run_start: Option<String> = None;
+    let precedes = |step: &SqlServerAgentStepRun, start: Option<&str>| matches!((start, step.started_at.as_deref()), (Some(start), Some(step)) if step < start);
     for row in rows {
         if row.step_id == 0 {
-            outcome_start = Some(row.started_at.clone());
+            run_start = row.started_at.clone();
             runs.push(SqlServerAgentJobRun {
                 instance_id: row.instance_id,
                 status: row.status,
@@ -658,10 +670,10 @@ fn group_job_runs(mut rows: Vec<SqlServerAgentStepRun>, job_running: bool) -> Ve
         }
         // A step that began before the job did belongs to an older run whose outcome was never
         // written, for example because the service stopped.
-        let precedes_run = matches!((&outcome_start, &row.started_at), (Some(Some(start)), Some(step)) if step < start);
-        if runs.is_empty() || precedes_run {
-            outcome_start = None;
-            let in_progress = runs.is_empty() && job_running;
+        if runs.is_empty() || precedes(&row, run_start.as_deref()) {
+            // The current run may not have finished a step yet; then the newest steps are older too.
+            let in_progress = runs.is_empty() && job_running && !precedes(&row, running_since);
+            run_start = if in_progress { running_since.map(str::to_string) } else { None };
             runs.push(SqlServerAgentJobRun {
                 instance_id: row.instance_id,
                 status: if in_progress {
@@ -858,7 +870,7 @@ fn run_steps(
     let rows: Vec<_> = rows.into_iter().filter(|row| row.instance_id <= instance_id).collect();
     // The procedure reads forward, so once it reached the outcome it has passed all steps.
     let truncated = truncated && access != SqlServerAgentAccess::Procedures;
-    let run = group_job_runs(rows, false).into_iter().next()?;
+    let run = group_job_runs(rows, false, None).into_iter().next()?;
     Some(SqlServerAgentRunSteps { steps: run.steps, truncated })
 }
 
@@ -1011,10 +1023,12 @@ pub async fn get_sqlserver_agent_job(
     let job_id = parse_job_id(job_id)?;
     let info = accessible_agent_info(client).await?;
     let writer = agent_writer(client).await;
-    let job = agent_rows(client, &jobs_sql(info.access, true), &[&job_id])
+    let (job, mut running_since) = agent_rows(client, &jobs_sql(info.access, true), &[&job_id])
         .await?
         .iter()
-        .find_map(|row| writable_job_from_row(row, info.service_status, &writer))
+        .find_map(|row| {
+            Some((writable_job_from_row(row, info.service_status, &writer)?, row.date_time("start_execution_date")))
+        })
         .ok_or_else(|| "The SQL Server Agent job no longer exists or is not visible to this login".to_string())?;
     let mut steps: Vec<_> =
         agent_rows(client, &steps_sql(info.access), &[&job_id]).await?.iter().filter_map(step_from_row).collect();
@@ -1025,6 +1039,17 @@ pub async fn get_sqlserver_agent_job(
         .filter_map(schedule_from_row)
         .collect();
 
+    if job.running && info.access == SqlServerAgentAccess::Procedures {
+        running_since =
+            match agent_rows(client, &format!("{LOCK_TIMEOUT_SQL}{ACTIVITY_PROCEDURE_SQL}"), &[&job_id]).await {
+                Ok(rows) => rows.first().and_then(|row| row.date_time("start_execution_date")),
+                Err(error) => {
+                    log::debug!("The start of the SQL Server Agent run is not available: {error}");
+                    None
+                }
+            };
+    }
+
     let history_row_limit = history_row_limit(history_limit);
     let mut history: Vec<_> = agent_rows(client, &history_sql(info.access, history_row_limit + 1), &[&job_id])
         .await?
@@ -1034,7 +1059,7 @@ pub async fn get_sqlserver_agent_job(
     let history_truncated = history.len() > history_row_limit;
     history.sort_by_key(|row| std::cmp::Reverse(row.instance_id));
     history.truncate(history_row_limit);
-    let runs = group_job_runs(history, job.running);
+    let runs = group_job_runs(history, job.running, running_since.as_deref());
     Ok(SqlServerAgentJobDetail { info, job, steps, schedules, runs, history_row_limit, history_truncated })
 }
 
@@ -1269,6 +1294,7 @@ mod tests {
                 history(5, 0, "2026-12-21 01:00:00", Succeeded),
             ],
             false,
+            None,
         );
         assert_eq!(
             runs.iter().map(|run| (run.instance_id, run.status)).collect::<Vec<_>>(),
@@ -1286,13 +1312,37 @@ mod tests {
             history(3, 0, "2026-12-20 01:00:00", Succeeded),
             history(4, 1, "2026-12-21 01:00:00", Succeeded), // current run
         ];
-        let runs = group_job_runs(rows.clone(), true);
+        let runs = group_job_runs(rows.clone(), true, None);
         assert_eq!(
             runs.iter().map(|run| (run.status, run.steps.len())).collect::<Vec<_>>(),
             [(InProgress, 1), (Succeeded, 1), (Unknown, 1)]
         );
         assert_eq!(runs[0].started_at.as_deref(), Some("2026-12-21 01:00:00"));
-        assert_eq!(group_job_runs(rows, false)[0].status, Unknown);
+        assert_eq!(group_job_runs(rows, false, None)[0].status, Unknown);
+    }
+
+    #[test]
+    fn steps_of_an_interrupted_run_do_not_join_the_current_one() {
+        use SqlServerAgentRunStatus::{InProgress, Succeeded, Unknown};
+        let summary = |rows: &[SqlServerAgentStepRun], since: Option<&str>| {
+            group_job_runs(rows.to_vec(), true, since)
+                .iter()
+                .map(|run| (run.status, run.started_at.clone().unwrap(), run.steps.len()))
+                .collect::<Vec<_>>()
+        };
+        let interrupted =
+            [history(1, 1, "2026-12-20 01:00:00", Succeeded), history(2, 2, "2026-12-20 01:00:05", Succeeded)];
+        let mut rows = interrupted.to_vec();
+        rows.push(history(3, 1, "2026-12-21 01:00:00", Succeeded));
+        rows.push(history(4, 2, "2026-12-21 01:00:07", Succeeded));
+        let since = Some("2026-12-21 01:00:00");
+        let older = (Unknown, "2026-12-20 01:00:00".to_string(), 2);
+        assert_eq!(summary(&rows, since), [(InProgress, "2026-12-21 01:00:00".to_string(), 2), older.clone()]);
+
+        // The current run has not finished its first step.
+        assert_eq!(summary(&interrupted, since), [older]);
+        // Without the start time everything stays together as before.
+        assert_eq!(summary(&rows, None).len(), 1);
     }
 
     #[test]

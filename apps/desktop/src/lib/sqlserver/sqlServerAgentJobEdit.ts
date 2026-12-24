@@ -1,4 +1,4 @@
-import { createSqlServerAgentBatch, sqlServerAgentScheduleTiming, type SqlServerAgentCallParameters } from "./sqlServerAgentBatch";
+import { createSqlServerAgentBatch, sqlServerAgentScheduleTiming, wrapSqlServerAgentBatch, type SqlServerAgentCallParameters } from "./sqlServerAgentBatch";
 import {
   createSqlServerAgentJobDraft,
   createSqlServerAgentScheduleDraft,
@@ -15,7 +15,7 @@ import {
   type SqlServerAgentStepDraft,
 } from "./sqlServerAgentJobCreate";
 import type { SqlServerAgentJobDetail, SqlServerAgentJobSchedule, SqlServerAgentJobStep } from "./sqlServerAgentJobs";
-import { buildSqlServerCreateBatch, type SqlServerCreateScript } from "./sqlServerCreateScript";
+import type { SqlServerCreateScript } from "./sqlServerCreateScript";
 
 /** An existing job as it was read, and the same job as form input. */
 export interface SqlServerAgentJobSource {
@@ -148,8 +148,8 @@ export function hasMovedSqlServerAgentSteps(draft: SqlServerAgentJobDraft): bool
 }
 
 /** Problems that were already there and that the user did not touch must not prevent other changes. */
-export function validateSqlServerAgentJobEdit(source: SqlServerAgentJobSource, draft: SqlServerAgentJobDraft): SqlServerAgentJobIssue[] {
-  const existing = validateSqlServerAgentJob(source.draft);
+export function validateSqlServerAgentJobEdit(source: SqlServerAgentJobSource, draft: SqlServerAgentJobDraft, caseSensitiveNames = false): SqlServerAgentJobIssue[] {
+  const existing = validateSqlServerAgentJob(source.draft, caseSensitiveNames);
   const known = (issue: SqlServerAgentJobIssue) => {
     if (issue.position === undefined) return false;
     const list = issue.page === "steps" ? "steps" : "schedules";
@@ -158,7 +158,7 @@ export function validateSqlServerAgentJobEdit(source: SqlServerAgentJobSource, d
     if (index < 0 || !existing.some((other) => other.page === issue.page && other.code === issue.code && other.position === index + 1)) return false;
     return list === "steps" ? !isStepChanged(item as SqlServerAgentStepDraft, source.draft.steps[index]!) : !isScheduleChanged(item as SqlServerAgentScheduleDraft, source.draft.schedules[index]!);
   };
-  const issues = validateSqlServerAgentJob(draft).filter((issue) => !known(issue));
+  const issues = validateSqlServerAgentJob(draft, caseSensitiveNames).filter((issue) => !known(issue));
   if (source.draft.owner && !draft.owner.trim()) issues.unshift({ page: "general", code: "ownerRequired" });
   return issues;
 }
@@ -198,9 +198,13 @@ export function buildSqlServerAgentJobEditScript(source: SqlServerAgentJobSource
 
   writeSteps(source, draft, text, call);
 
-  for (const item of base.schedules) {
-    // The schedule itself is deleted only when no other job uses it.
-    if (!draft.schedules.some((other) => other.scheduleId === item.scheduleId)) call("sp_detach_schedule", { job_id: "@job_id", schedule_id: item.scheduleId, delete_unused_schedule: 1 });
+  const detached = base.schedules.filter((item) => !draft.schedules.some((other) => other.scheduleId === item.scheduleId));
+  if (detached.length) statements.push("DECLARE @delete_schedule bit;");
+  for (const { scheduleId } of detached) {
+    // The procedure deletes a schedule only when no other job uses it. The owner of a job may detach the
+    // schedule of another login, but asking to delete it as well would fail, so it is kept then.
+    statements.push(`SET @delete_schedule = CASE WHEN IS_SRVROLEMEMBER(N'sysadmin') = 1 OR EXISTS (SELECT 1 FROM msdb.dbo.sysschedules_localserver_view WHERE schedule_id = ${scheduleId} AND owner_sid = SUSER_SID()) THEN 1 ELSE 0 END;`);
+    call("sp_detach_schedule", { job_id: "@job_id", schedule_id: scheduleId, delete_unused_schedule: "@delete_schedule" });
   }
   for (const item of draft.schedules) {
     const original = base.schedules.find((other) => other.scheduleId === item.scheduleId);
@@ -216,7 +220,7 @@ export function buildSqlServerAgentJobEditScript(source: SqlServerAgentJobSource
       });
     }
   }
-  return statements.length === unchangedLength ? undefined : { statements: [buildSqlServerCreateBatch({ statements })] };
+  return statements.length === unchangedLength ? undefined : wrapSqlServerAgentBatch(statements);
 }
 
 function writeSteps({ detail, draft: base }: SqlServerAgentJobSource, draft: SqlServerAgentJobDraft, text: (value: string) => string, call: (procedure: string, parameters: SqlServerAgentCallParameters) => void) {

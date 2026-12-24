@@ -16,6 +16,7 @@ import {
   createSqlServerAgentStepDraft,
   encodeSqlServerAgentSchedule,
   encodeSqlServerAgentStepAction,
+  isCaseSensitiveSqlServerCollation,
   moveSqlServerAgentStep,
   SQLSERVER_AGENT_DEFAULT_CATEGORY,
   sqlServerAgentStartStepIndex,
@@ -76,6 +77,8 @@ const error = ref("");
 const info = ref<SqlServerAgentInfo>();
 const currentLogin = ref("");
 const isSysadmin = ref(false);
+/** Most servers ignore the case; the server checks the names again. */
+const caseSensitiveNames = ref(false);
 const databases = ref<string[]>([]);
 const categories = ref<string[]>([]);
 const today = ref(localDate());
@@ -87,7 +90,7 @@ const title = computed(() => (editing.value ? t("sqlServerAgent.manage.propertie
 const readOnly = computed(() => editing.value && !source.value?.detail.job.can_edit);
 const issues = computed(() => {
   if (readOnly.value) return [];
-  return source.value ? validateSqlServerAgentJobEdit(source.value, draft) : validateSqlServerAgentJob(draft);
+  return source.value ? validateSqlServerAgentJobEdit(source.value, draft, caseSensitiveNames.value) : validateSqlServerAgentJob(draft, caseSensitiveNames.value);
 });
 /** Undefined while an existing job is unchanged. */
 const script = computed(() => {
@@ -224,10 +227,11 @@ async function loadChoices() {
     info.value = await api.getSqlServerAgentInfo(props.connection.id);
   });
   await optional(async () => {
-    const [row] = await readRows("SELECT SUSER_SNAME() AS login_name, IS_SRVROLEMEMBER(N'sysadmin') AS is_sysadmin, CONVERT(char(10), GETDATE(), 120) AS today");
+    const [row] = await readRows("SELECT SUSER_SNAME() AS login_name, IS_SRVROLEMEMBER(N'sysadmin') AS is_sysadmin, CONVERT(char(10), GETDATE(), 120) AS today, CONVERT(nvarchar(128), DATABASEPROPERTYEX(N'msdb', 'Collation')) AS msdb_collation");
     if (!row) return;
     currentLogin.value = String(row.login_name ?? "");
     isSysadmin.value = Number(row.is_sysadmin) === 1;
+    caseSensitiveNames.value = isCaseSensitiveSqlServerCollation(String(row.msdb_collation ?? ""));
     today.value = String(row.today ?? today.value);
     if (!editing.value) draft.owner ||= currentLogin.value;
   });
@@ -244,7 +248,8 @@ async function loadChoices() {
 }
 
 function errorText(cause: unknown): string {
-  const message = translateBackendError(t, cause);
+  // The number that RAISERROR adds says nothing when the original one is there.
+  const message = translateBackendError(t, cause).replace(/( \(\d+\)) \(50000\)/, "$1");
   if (isSqlServerAgentJobChangedError(message)) return t("sqlServerAgent.edit.changedElsewhere");
   return message.includes("no longer exists or is not visible") ? t("sqlServerAgent.jobMissing") : message;
 }

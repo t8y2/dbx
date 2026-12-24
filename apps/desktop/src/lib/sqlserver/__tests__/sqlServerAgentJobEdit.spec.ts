@@ -86,10 +86,10 @@ interface Call {
 function parse(sql: string): Call[] {
   const literal = /N'((?:[^']|'')*)'/g;
   const unquote = (text: string) => [...text.replace(/\\\r?\n/g, "").matchAll(literal)].map((match) => match[1]!.replaceAll("''", "'")).join("");
-  const variables = new Map([...sql.matchAll(/DECLARE (@text\d+) nvarchar\(max\) = CAST\(N'' AS nvarchar\(max\)\) \+ ((?:N'(?:[^']|'')*'(?: \+ )?)+);/g)].map((match) => [match[1]!, unquote(match[2]!)]));
+  const variables = new Map([...sql.matchAll(/SET (@text\d+) = CAST\(N'' AS nvarchar\(max\)\) \+ ((?:N'(?:[^']|'')*'(?: \+ )?)+);/g)].map((match) => [match[1]!, unquote(match[2]!)]));
   return [...sql.matchAll(/EXEC @result = msdb\.dbo\.(\w+)\n {4}((?:@\w+ = (?:N'(?:[^']|'')*'|[^,;']+)(?:,\n {4})?)+);/g)].map((match) => ({
     procedure: match[1]!,
-    parameters: Object.fromEntries([...match[2]!.matchAll(/@(\w+) = (N'(?:[^']|'')*'|[^,;']+)/g)].map(([, name, value]) => [name!, value!.startsWith("N'") ? unquote(value!) : (variables.get(value!) ?? (value === "@job_id" ? ID : Number(value)))])),
+    parameters: Object.fromEntries([...match[2]!.matchAll(/@(\w+) = (N'(?:[^']|'')*'|[^,;']+)/g)].map(([, name, value]) => [name!, value!.startsWith("N'") ? unquote(value!) : (variables.get(value!) ?? (value === "@job_id" ? ID : value!.startsWith("@") ? value! : Number(value)))])),
   }));
 }
 
@@ -330,9 +330,19 @@ describe("schedules", () => {
       draft.schedules.splice(1, 1, createSqlServerAgentScheduleDraft(TODAY, { name: "new", type: "agentStart" }));
     });
     expect(calls).toEqual([
-      { procedure: "sp_detach_schedule", parameters: { job_id: ID, schedule_id: 12, delete_unused_schedule: 1 } },
+      { procedure: "sp_detach_schedule", parameters: { job_id: ID, schedule_id: 12, delete_unused_schedule: "@delete_schedule" } },
       { procedure: "sp_update_schedule", parameters: { schedule_id: 11, enabled: 0 } },
       expect.objectContaining({ procedure: "sp_add_jobschedule", parameters: expect.objectContaining({ name: "new", freq_type: 64 }) }),
+    ]);
+  });
+
+  it("asks to delete a detached schedule only when the login may do that", () => {
+    const { sql } = edit((draft) => (draft.schedules = []));
+    expect(sql.match(/DECLARE @delete_schedule/g)).toHaveLength(1);
+    const checks = [...sql.matchAll(/SET @delete_schedule = CASE WHEN IS_SRVROLEMEMBER\(N'sysadmin'\) = 1 OR EXISTS \([^;]*schedule_id = (\d+) AND owner_sid = SUSER_SID\(\)\) THEN 1 ELSE 0 END;\nEXEC @result = msdb\.dbo\.sp_detach_schedule\n[^;]*@schedule_id = (\d+)/g)];
+    expect(checks.map((match) => [match[1], match[2]])).toEqual([
+      ["11", "11"],
+      ["12", "12"],
     ]);
   });
 
@@ -372,6 +382,13 @@ describe("validation", () => {
     const { source, draft } = open();
     draft.steps.pop();
     expect(validateSqlServerAgentJobEdit(source, draft)).toEqual([{ page: "steps", code: "targetMissing", position: 1 }]);
+  });
+
+  it("compares renamed steps the way the server does", () => {
+    const { source, draft } = open();
+    draft.steps[1]!.name = "A";
+    expect(validateSqlServerAgentJobEdit(source, draft)).toEqual([{ page: "steps", code: "duplicateName", position: 2 }]);
+    expect(validateSqlServerAgentJobEdit(source, draft, true)).toEqual([]);
   });
 
   it("requires an owner only when the job has one", () => {

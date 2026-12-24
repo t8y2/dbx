@@ -136,20 +136,20 @@ export default async function SponsorsPage({ params }: { params: Promise<{ lang:
       action: t.hualongSponsorAction,
     },
     {
-      name: "AstraFlow",
-      href: "https://www.ucloud.cn/site/active/kuaijiesale.html?ytag=geo_waituo_github_dbx",
-      logo: "/sponsors/astraflow-tight.png",
-      logoClass: "w-full object-contain",
-      description: t.astraflowSponsorDesc,
-      action: t.astraflowSponsorAction,
-    },
-    {
       name: "ModelGo",
       href: "https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=website&utm_adgroup=homepage",
       logo: "/sponsors/modelgo.svg",
       logoClass: "w-full object-contain",
       description: t.modelgoSponsorDesc,
       action: t.modelgoSponsorAction,
+    },
+    {
+      name: "AstraFlow",
+      href: "https://www.ucloud.cn/site/active/kuaijiesale.html?ytag=geo_waituo_github_dbx",
+      logo: "/sponsors/astraflow-tight.png",
+      logoClass: "w-full object-contain",
+      description: t.astraflowSponsorDesc,
+      action: t.astraflowSponsorAction,
     },
     {
       name: "x6.ai",

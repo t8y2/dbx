@@ -14,6 +14,8 @@ const SELECT_LIMIT_STYLE_BY_DATABASE: Partial<Record<DatabaseType, SelectLimitSt
   oscar: "rownum",
   dameng: "rownum",
   db2: "fetch-first",
+  // H2 rejects LIMIT in its Oracle, MSSQLServer, Derby and STRICT modes.
+  h2: "fetch-first",
   sqlserver: "top",
   access: "top",
   iris: "top",

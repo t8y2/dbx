@@ -276,7 +276,7 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     if (!config || !connectionStore.connectedIds.has(connectionId) || connectionStore.connectingIds.has(connectionId)) return;
     if (!window.confirm(t("contextMenu.reconnectConnectionConfirm", { name: config.name }))) return;
     try {
-      await connectionStore.ensureConnected(connectionId, { activate: false, forceReconnect: true });
+      await connectionStore.reconnectConnection(connectionId);
       toast(t("connection.connected"), 2000);
     } catch (error) {
       if (isCancelledConnectionAttempt(error)) return;

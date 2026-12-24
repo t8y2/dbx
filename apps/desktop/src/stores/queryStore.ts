@@ -5895,6 +5895,16 @@ export const useQueryStore = defineStore("query", () => {
     rollbackTabsWhere((tab) => tab.connectionId === connectionId, { resetAutoCommit: true });
   }
 
+  function clearReplacedConnectionTransactions(connectionId: string) {
+    for (const tab of tabs.value) {
+      if (tab.connectionId !== connectionId) continue;
+      invalidateManualTransactionTarget(tab);
+      clearManualTransactionSession(tab);
+      clearAutoCommitOpenTransaction(tab);
+      tab.txnNotice = undefined;
+    }
+  }
+
   function rollbackDatabaseTransactions(connectionId: string, database: string) {
     rollbackTabsWhere((tab) => tab.connectionId === connectionId && tab.database === database, { resetAutoCommit: true });
   }
@@ -11091,6 +11101,7 @@ export const useQueryStore = defineStore("query", () => {
     isDatabaseOpen,
     openDatabaseKeys,
     rollbackConnectionTransactions,
+    clearReplacedConnectionTransactions,
     rollbackDatabaseTransactions,
     updateSql,
     updateEditorBookmarks,

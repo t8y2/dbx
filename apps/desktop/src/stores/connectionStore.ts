@@ -744,6 +744,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   const {
     ensureConnected,
+    reconnectConnection,
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,
@@ -9457,6 +9458,7 @@ export const useConnectionStore = defineStore("connection", () => {
     hasSessionCredential,
     closeDatabaseConnection,
     ensureConnected,
+    reconnectConnection,
     warmConnection,
     loadConnectedConnectionRootForSidebarSearch,
     isTreeNodeChildrenLoaded,

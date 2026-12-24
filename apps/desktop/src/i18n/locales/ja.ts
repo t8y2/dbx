@@ -4434,6 +4434,7 @@ export default withEnglishFallback({
       generating: "結果を生成中",
       complete: "完了",
     },
+    downloadResult: "ダウンロード結果",
   },
   welcome: {
     introEyebrow: "データベースワークスペース",

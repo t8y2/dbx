@@ -3076,6 +3076,7 @@ export default withEnglishFallback({
     copyFailureDetail: "Hata ayrıntılarını kopyala",
     failureDetailCopied: "Hata ayrıntıları kopyalandı",
     failureDetailCopyFailed: "Hata ayrıntıları kopyalanamadı: {message}",
+    downloadResult: "İndirme sonucu",
   },
   welcome: {
     introEyebrow: "Veritabanı çalışma alanı",

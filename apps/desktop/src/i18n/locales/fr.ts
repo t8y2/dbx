@@ -4177,6 +4177,7 @@ export default withEnglishFallback({
     transactionUnavailable: "La transaction d'export n'est plus disponible. Lancez un nouvel export.",
     transactionUnsupported: "Une transaction manuelle ne peut pas utiliser un curseur de résultat, et cette requête ne peut pas être paginée. Validez ou annulez la transaction, puis exportez à nouveau.",
     unknown: "Statut d'export inconnu ; la file d'attente est bloquée",
+    downloadResult: "Résultat du téléchargement",
   },
   welcome: {
     introEyebrow: "Espace de travail de bases de données",

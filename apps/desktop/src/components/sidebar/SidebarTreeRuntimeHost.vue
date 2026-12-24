@@ -5513,6 +5513,12 @@ async function confirmDropTableChildObject() {
     await executeTreeNodeSqlWithProductionGuard(node, sql, { database: node.database, schema: node.schema });
     toast(t("contextMenu.dropTableChildObjectSuccess", { name: options.name }), 3000);
     connectionStore.removeTreeNode(node.id);
+    try {
+      await refreshTableList(node);
+    } catch (error: any) {
+      // DROP already succeeded; the row stays removed when metadata refresh fails.
+      toast(t("contextMenu.objectDropRefreshFailed", { message: error?.message || String(error) }), { persistent: true });
+    }
     releaseActiveNodeReference([node.id]);
   } catch (e: any) {
     toast(t("contextMenu.tableOperationFailed", { message: e?.message || String(e) }), { persistent: true });
@@ -5645,14 +5651,21 @@ async function confirmBatchDrop() {
         target: targets.map((t) => t.label).join(", "),
       }).catch((err) => console.warn("[DBX] failed to record batch drop history", err));
 
+      const refreshScopes = new Map<string, TreeNode>();
       for (const target of result.succeeded) {
         closeDroppedTableObjectTabsForNode(target);
         connectionStore.removeTreeNode(target.id);
         releaseActiveNodeReference([target.id]);
+        if (target.connectionId && target.database) refreshScopes.set(`${target.connectionId}:${target.database}:${target.schema ?? ""}`, target);
       }
       if (result.failed) throw result.failed;
       toast(t("contextMenu.batchDropSuccess", { count: result.succeeded.length }), 3000);
       showBatchDropConfirm.value = false;
+      const refreshResults = await Promise.allSettled([...refreshScopes.values()].map((target) => refreshTableList(target)));
+      const refreshFailure = refreshResults.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (refreshFailure) {
+        toast(t("contextMenu.objectDropRefreshFailed", { message: refreshFailure.reason?.message || String(refreshFailure.reason) }), { persistent: true });
+      }
       return;
     }
     const refreshScopes = new Map<string, TreeNode>();

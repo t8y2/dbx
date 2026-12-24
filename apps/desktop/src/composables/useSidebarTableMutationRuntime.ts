@@ -670,7 +670,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     await runDangerOperation({
       node,
       buildSql: () => dropTablePreviewSql.value || buildDropTableSql(tableAdminSqlOptionsForNode(node, { cascade: dropTableCascade.value && supportsDropTableCascade(databaseTypeForNode(node)) })),
-      onSuccess: (node, { dismissed }) => {
+      onSuccess: async (node, { dismissed }) => {
         toast(t("contextMenu.dropTableSuccess", { name: node.label }), 3000);
         if (dismissed) {
           options.closeDroppedTableObjectTabsForNode(node, { skipPendingChanges: true });
@@ -678,6 +678,12 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
           options.closeDroppedTableObjectTabsForNode(node);
         }
         connectionStore.removeTreeNode(node.id);
+        try {
+          await refreshTableList(node);
+        } catch (error: any) {
+          // DROP already succeeded; the row stays removed when metadata refresh fails.
+          toast(t("contextMenu.objectDropRefreshFailed", { message: error?.message || String(error) }), { persistent: true });
+        }
         options.releaseActiveNodeReference([node.id]);
       },
     });

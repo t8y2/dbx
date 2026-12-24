@@ -3008,6 +3008,9 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Nəticələr yükləmə limitini aşdığı üçün yalnız ilk {count} sətir yükləndi. Səhifə üzrə sətir sayı yalnız yüklənmiş məlumatları səhifələyir; tam nəticəni əldə etmək üçün vaxt aralığını qısaldın və ya süzgəclər əlavə edin.",
     cut: "Kəs",
     appendNextPage: "Növbəti səhifəni əlavə et",
+    collectionQueryDefaults: "Kolleksiya üçün defolt sorğu",
+    collectionQueryDefaultsSave: "Cari filtri, çeşidləməni və səhifə ölçüsünü yadda saxla",
+    collectionQueryDefaultsSaveFailed: "Bu kolleksiya üçün defolt sorğunu yadda saxlamaq mümkün deyil.",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",

@@ -4164,6 +4164,9 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Coincide con el patrón LIKE",
     filterBuilderNotLikePattern: "No coincide con el patrón LIKE",
     appendNextPage: "Añadir página siguiente",
+    collectionQueryDefaults: "Consulta predeterminada de la colección",
+    collectionQueryDefaultsSave: "Guardar los filtros, el orden y el tamaño de página actuales",
+    collectionQueryDefaultsSaveFailed: "No se pudo guardar la consulta predeterminada de esta colección.",
   },
   exportProgress: {
     recoveryTitle: "¿Eliminar la exportación cuyo final no se ha confirmado?",

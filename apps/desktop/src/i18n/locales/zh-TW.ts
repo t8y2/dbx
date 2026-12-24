@@ -4011,6 +4011,9 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "清除已儲存的預設條件",
     tableQueryDefaultsSaveFailed: "無法儲存此表預設條件。",
     copyExtractorReplaceInto: "使用 REPLACE INTO（鍵衝突時取代原記錄）",
+    collectionQueryDefaults: "集合預設查詢",
+    collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
+    collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
   },
   exportProgress: {
     recoveryTitle: "刪除尚未確認結束的匯出？",

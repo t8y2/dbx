@@ -4081,6 +4081,9 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Correspond au motif LIKE",
     filterBuilderNotLikePattern: "Ne correspond pas au motif LIKE",
     appendNextPage: "Ajouter la page suivante",
+    collectionQueryDefaults: "Requête par défaut de la collection",
+    collectionQueryDefaultsSave: "Enregistrer le filtre, le tri et la taille de page actuels",
+    collectionQueryDefaultsSaveFailed: "Impossible d’enregistrer la requête par défaut de cette collection.",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",

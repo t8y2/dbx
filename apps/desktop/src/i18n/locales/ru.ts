@@ -4115,6 +4115,9 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Соответствует шаблону LIKE",
     filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
     appendNextPage: "Добавить следующую страницу",
+    collectionQueryDefaults: "Запросы по умолчанию для коллекции",
+    collectionQueryDefaultsSave: "Сохранить текущие фильтры, сортировку и размер страницы",
+    collectionQueryDefaultsSaveFailed: "Не удалось сохранить запросы по умолчанию для этой коллекции.",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

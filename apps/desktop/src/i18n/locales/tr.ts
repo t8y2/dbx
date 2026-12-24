@@ -3001,6 +3001,9 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Sonuçlar yükleme sınırını aştı, bu yüzden yalnızca ilk {count} satır yüklendi. Sayfa başına satır yalnızca yüklenen veriyi sayfalar; eksiksiz bir sonuç için zaman aralığını daraltın veya filtre ekleyin.",
     cut: "Kes",
     appendNextPage: "Sonraki sayfayı ekle",
+    collectionQueryDefaults: "Koleksiyon varsayılan sorgusu",
+    collectionQueryDefaultsSave: "Geçerli filtreyi, sıralamayı ve sayfa boyutunu kaydet",
+    collectionQueryDefaultsSaveFailed: "Bu koleksiyon için varsayılan sorgu kaydedilemedi.",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

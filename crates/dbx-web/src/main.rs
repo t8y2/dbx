@@ -895,6 +895,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/columns", get(routes::schema::list_columns))
         .route("/plugin/table-metadata", post(routes::schema::get_plugin_table_metadata))
         .route("/schema/all-columns", get(routes::schema::get_all_columns))
+        .route("/schema/schema-diff-metadata", post(routes::schema::get_schema_diff_metadata_batch))
         .route("/schema/data-types", get(routes::schema::list_data_types))
         .route("/schema/indexes", get(routes::schema::list_indexes))
         .route("/schema/reference-key-columns", get(routes::schema::list_reference_key_columns))

@@ -11117,9 +11117,8 @@ mod tests {
                 .unwrap();
             let mut streamed_rows = Vec::new();
             while let Some(message) = receiver.blocking_recv() {
-                match message.unwrap() {
-                    XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
-                    _ => {}
+                if let XlsxStreamMessage::Rows(rows) = message.unwrap() {
+                    streamed_rows.extend(rows);
                 }
             }
             assert_eq!(parsed.rows, vec![expected.clone()], "parse, {options:?}");

@@ -160,7 +160,7 @@ async fn live_mysql_query_result_export_reads_through_open_manual_transaction() 
     let token = source_result[0].mysql_source_session_token.expect("source query must identify its physical session");
     let export_source = MySqlExportSource { client_session_id: &source, token: Some(token) };
     let pinned_result =
-        export_query_result_with_cleanup(&state, &pinned_request, None, |_| {}, false, Some(export_source))
+        export_query_result_with_cleanup(&state, &pinned_request, None, |_| {}, false, Some(export_source), None)
             .await
             .result;
     let pinned_rows = csv_rows_with_value(&pinned_path, "42");
@@ -180,7 +180,7 @@ async fn live_mysql_query_result_export_reads_through_open_manual_transaction() 
     let lost_path = dir.join("lost.csv");
     pinned_request.file_path = lost_path.to_string_lossy().into_owned();
     let lost_result =
-        export_query_result_with_cleanup(&state, &pinned_request, None, |_| {}, false, Some(export_source))
+        export_query_result_with_cleanup(&state, &pinned_request, None, |_| {}, false, Some(export_source), None)
             .await
             .result;
     let lost_file_exists = lost_path.exists();

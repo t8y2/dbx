@@ -8,6 +8,19 @@ import { sqlServerTraceMessages as sqlServerTrace } from "./sqlServerTraceMessag
 import { meilisearchManagementId } from "./meilisearchManagement";
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Properti",
+    value: "Nilai sekuens",
+    ordered: "Berurutan",
+    undo: "Urungkan perubahan",
+    cache: "1 menonaktifkan cache",
+    noValue: "Nilai tidak tersedia. Periksa izin akses tampilan kamus.",
+    restart: "Nilai tersimpan {from}. Mengatur ulang nilai berikutnya ke {to} dapat menyebabkan kunci duplikat.",
+    conflict: "Definisi, izin, atau nilai berubah. Segarkan dan coba lagi.",
+    invalidIncrement: "Langkah tidak boleh nol dan nilai absolutnya harus kurang dari selisih batas.",
+    invalidCacheSize: "Ukuran cache harus positif dan lebih kecil dari panjang siklus jika siklus aktif.",
+    partial: "Pernyataan diterapkan satu per satu. Sebagian perubahan mungkin tetap berlaku jika terjadi kesalahan.",
+  },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Dependensi",
@@ -1762,6 +1775,10 @@ export default withEnglishFallback({
     idleTimeout: "Timeout Idle (detik)",
     manualTransactionTimeout: "Timeout Idle Transaksi (detik)",
     manualTransactionTimeoutHint: "Transaksi manual tanpa pernyataan yang dijalankan selama durasi ini akan di-rollback otomatis. Rentang yang diizinkan: {min}–{max} detik.",
+    mysqlConnectionLimitShort: "Mengurangi jumlah port lokal yang digunakan untuk mengakses database.",
+    mysqlConnectionLimit: "Koneksi maksimum",
+    mysqlConnectionLimitHint:
+      "0 mempertahankan perilaku bawaan. Dengan 1–100, setelah tersambung kembali, tab dan kueri metadata berbagi satu kumpulan koneksi. Pilih 1 untuk eksekusi berurutan. Tabel sementara dan variabel sesi tidak bertahan antar eksekusi. Transaksi manual menggunakan satu koneksi.",
     idleTimeoutHint: "Hanya berlaku untuk keluarga MySQL dan MongoDB: memulihkan koneksi fisik idle di dalam pool tanpa mengubah status koneksi (tetap terhubung).",
     idleDisconnect: "Putus otomatis saat idle (detik)",
     idleDisconnectHint: "Kumpulan koneksi ditutup secara otomatis setelah jumlah detik ini tanpa aktivitas kueri; berbeda dengan “Timeout Idle” di atas, yang hanya memulihkan koneksi fisik idle di dalam kumpulan.",
@@ -2156,6 +2173,15 @@ export default withEnglishFallback({
     resultRuns: "Hasil eksekusi",
     resultSets: "Result set",
     allResults: "Semua hasil ({count})",
+    batchResultSet: "Hasil",
+    batchLoadedRowCount: "Baris dimuat",
+    batchExportScope: "Cakupan XLSX",
+    batchExportLoadedRows: "Hanya yang dimuat ({rows})",
+    batchExportAllRows: "Semua baris",
+    batchExportLoadedHint: "Ekspor {rows} baris dari {count} hasil tanpa menjalankan ulang kueri.",
+    batchExportAllRowsHint: "Ekspor semua baris dari {count} hasil yang dipilih. Kueri yang dijalankan ulang: {queries}.",
+    batchExportEmpty: "Pilih hasil yang akan diekspor.",
+    batchExportUnavailable: "Tidak dapat mengekspor semua baris “{name}”. Muat semua baris lalu coba lagi.",
     searchResults: "Cari nomor, nama, atau SQL",
     noMatchingResults: "Tidak ada hasil yang cocok",
     removeRun: "Hapus eksekusi {n}",

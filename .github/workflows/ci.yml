@@ -17,7 +17,8 @@ env:
 jobs:
   frontend-checks:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    # Linux frontend checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # The workspace intentionally contains platform-specific CLI/MCP packages for every release target.
@@ -76,7 +77,8 @@ jobs:
 
   frontend-typecheck:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    # Linux frontend checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       NPM_CONFIG_LOGLEVEL: error
@@ -104,7 +106,8 @@ jobs:
 
   frontend-test:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    # Linux frontend tests are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       NPM_CONFIG_LOGLEVEL: error
@@ -148,7 +151,8 @@ jobs:
       - frontend-checks
       - frontend-typecheck
       - frontend-test
-    if: always() && !cancelled()
+    # The frontend aggregate is covered by the CNB frontend route.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -159,7 +163,8 @@ jobs:
 
   github-scripts:
     needs: changes
-    if: needs.changes.outputs.github_scripts == 'true'
+    # GitHub script checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -208,7 +213,8 @@ jobs:
 
   packages:
     needs: changes
-    if: needs.changes.outputs.packages == 'true'
+    # Linux package checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # Unsupported-platform package warnings are expected while validating cross-platform package metadata.
@@ -944,7 +950,8 @@ jobs:
     needs:
       - changes
       - fast-checks
-    if: needs.changes.outputs.rust == 'true'
+    # Linux Rust checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
@@ -1032,7 +1039,8 @@ jobs:
     needs:
       - changes
       - fast-checks
-    if: needs.changes.outputs.rust == 'true'
+    # Linux Rust tests are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
@@ -1185,7 +1193,8 @@ jobs:
       - fast-checks
       - rust-fmt-clippy
       - rust-test
-    if: always() && !cancelled()
+    # The Rust aggregate is covered by the CNB Rust route.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1196,7 +1205,8 @@ jobs:
 
   jdbc:
     needs: changes
-    if: needs.changes.outputs.jdbc == 'true'
+    # JDBC checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1227,7 +1237,8 @@ jobs:
 
   offline-jdbc-release:
     needs: changes
-    if: needs.changes.outputs.offline_jdbc == 'true'
+    # Offline JDBC checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1267,7 +1278,8 @@ jobs:
 
   nix-packaging:
     needs: changes
-    if: needs.changes.outputs.nix == 'true'
+    # Nix packaging checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
@@ -1453,7 +1465,8 @@ jobs:
       - agent-rust
       - agent-go
       - agent-integration
-    if: always() && !cancelled()
+    # Linux Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1463,7 +1476,8 @@ jobs:
         run: node .github/scripts/ci-gate.mjs agents
   fast-checks:
     needs: changes
-    if: needs.changes.outputs.fast == 'true'
+    # Fast checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1504,7 +1518,8 @@ jobs:
         run: node .github/scripts/ci-rust-coverage.mjs
   agent-checks:
     needs: changes
-    if: needs.changes.outputs.agents == 'true'
+    # Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -1525,7 +1540,8 @@ jobs:
         run: python3 scripts/validate_agents.py
   agent-java:
     needs: [changes, fast-checks, agent-checks]
-    if: needs.changes.outputs.agent_java == 'true'
+    # Linux Java Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -1553,7 +1569,8 @@ jobs:
         run: python3 scripts/validate_agent_jars.py
   agent-rust:
     needs: [changes, fast-checks, agent-checks]
-    if: needs.changes.outputs.agent_rust_changed == 'true'
+    # Linux Rust Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
@@ -1656,7 +1673,8 @@ jobs:
       matrix: ${{ fromJSON(needs.changes.outputs.agent_rust) }}
   agent-go:
     needs: [changes, fast-checks, agent-checks]
-    if: needs.changes.outputs.agent_go_changed == 'true'
+    # Linux Go Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -1721,7 +1739,8 @@ jobs:
       matrix: ${{ fromJSON(needs.changes.outputs.agent_go) }}
   agent-integration:
     needs: [changes, fast-checks, agent-checks]
-    if: needs.changes.outputs.agent_integration_changed == 'true'
+    # Linux Agent integration checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -1789,23 +1808,14 @@ jobs:
   ci:
     needs:
       - changes
-      - fast-checks
-      - rust
-      - agents
-      - frontend
-      - github-scripts
-      - packages
       - windows-standard-check
       - windows-win7-bundle
       - duckdb-windows-driver
-      - jdbc
-      - offline-jdbc-release
-      - nix-packaging
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Check selected all jobs
+      - name: Check selected GitHub-native jobs
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: node .github/scripts/ci-gate.mjs all
+        run: node .github/scripts/ci-gate.mjs github-native

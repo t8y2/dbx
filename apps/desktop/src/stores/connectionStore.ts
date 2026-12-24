@@ -1456,6 +1456,7 @@ export const useConnectionStore = defineStore("connection", () => {
       query_timeout_inherit: queryTimeoutInherit,
       write_timeout_secs: writeTimeoutInherit ? settingsStore.editorSettings.globalWriteTimeoutSecs : normalizeWriteTimeoutSecs(config.write_timeout_secs),
       write_timeout_inherit: writeTimeoutInherit,
+      mysql_connection_limit: config.mysql_connection_limit ?? 0,
       idle_timeout_secs: config.idle_timeout_secs ?? 60,
       manual_transaction_timeout_secs: normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs),
       // 空闲自动断开默认不启用（0），落盘时同样补默认值。
@@ -2127,8 +2128,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function ownerAwareMetadataCacheVersion(config: ConnectionConfig | undefined, version: string, schema?: string): string {
-    // Older SunDB schema snapshots omit both the sequence group and flat sequence rows.
-    if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9")) return `${version}-sundb-sequences-v1`;
+    // Older SunDB snapshots omit sequences or trim their identifiers. Reload exact edit targets.
+    if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9" || version === "objects-v9")) return `${version}-sundb-sequences-v2`;
     if (schema && config?.db_type === "jdbc" && connectionShouldDiscoverJdbcSchemas(config)) {
       // Older caches contain unrestricted objects and children without schemas.
       // Keep catalog-only JDBC caches and recognized dialects on their old keys.

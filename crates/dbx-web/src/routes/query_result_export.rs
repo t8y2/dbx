@@ -25,8 +25,12 @@ pub async fn start_query_result_export(
     Json(body): Json<StartQueryResultExportRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     body.request.validate_source_identity().map_err(AppError::from)?;
-    let QueryResultExportInvocation { request: mut req, source_client_session_id, source_client_session_token } =
-        body.request;
+    let QueryResultExportInvocation {
+        request: mut req,
+        source_client_session_id,
+        source_client_session_token,
+        xlsx_font_family,
+    } = body.request;
     dbx_core::query::mysql_data_charset_policy::check_export(&state.app, &req.connection_id, &req.format)
         .await
         .map_err(AppError::from)?;
@@ -87,6 +91,7 @@ pub async fn start_query_result_export(
                     client_session_id,
                     token: source_client_session_token,
                 }),
+                xlsx_font_family.as_deref(),
             )
             .await;
             if let Some(interrupt) = interrupt {

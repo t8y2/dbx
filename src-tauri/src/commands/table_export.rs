@@ -7,8 +7,8 @@ use tauri::{AppHandle, Emitter, EventTarget, State, WebviewWindow};
 use crate::commands::connection::AppState;
 
 use dbx_core::query_result_export::StagedExportTarget;
-use dbx_core::table_export::{ExportCompletion, TableExportCancellation};
-pub use dbx_core::table_export::{ExportStatus, TableExportProgress, TableExportRequest};
+use dbx_core::table_export::{ExportCompletion, TableExportCancellation, TableExportInvocation};
+pub use dbx_core::table_export::{ExportStatus, TableExportProgress};
 
 #[derive(Clone, Default)]
 pub struct TableExportTasks(Arc<Mutex<HashMap<String, Arc<TableExportTask>>>>);
@@ -268,8 +268,9 @@ pub async fn start_table_export(
     window: WebviewWindow,
     state: State<'_, Arc<AppState>>,
     tasks: State<'_, TableExportTasks>,
-    request: TableExportRequest,
+    request: TableExportInvocation,
 ) -> Result<(), String> {
+    let TableExportInvocation { request, xlsx_font_family } = request;
     let owner_window = window.label().to_owned();
     let StagedTableOutput { lease, target } = tasks
         .stage_after_preflight(
@@ -295,6 +296,7 @@ pub async fn start_table_export(
                     emit_progress(&app, &owner_window, &state, progress)
                 })
             },
+            xlsx_font_family.as_deref(),
         )
         .await;
 

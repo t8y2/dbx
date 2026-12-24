@@ -110,7 +110,7 @@ impl<'a> QueryResultExportWriter<'a> {
         }
     }
 
-    pub(super) fn finish(mut self) -> Result<(), String> {
+    pub(super) fn finish(mut self, xlsx_font_family: Option<&str>) -> Result<(), String> {
         if !self.initialized {
             self.set_columns(&[], &[], &[])?;
         }
@@ -119,7 +119,7 @@ impl<'a> QueryResultExportWriter<'a> {
             Output::Json(writer) => writer.finish(),
             Output::Sql(writer) => (*writer).finish(),
             Output::Xlsx(Some(writer)) => {
-                let mut file = finish_streaming_xlsx_workbook(*writer)
+                let mut file = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
                     .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
                 file.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))
             }

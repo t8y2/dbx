@@ -573,7 +573,19 @@ func TestGetTableDDLFallbackPreservesQuotedColumnNames(t *testing.T) {
 				"COLUMN_NAME", "DATA_TYPE", "NULLABLE", "DATA_DEFAULT", "IS_PRIMARY_KEY",
 				"COMMENTS", "DATA_PRECISION", "DATA_SCALE", "DATA_LENGTH", "CHAR_LENGTH", "CHAR_USED",
 			},
-			rows: [][]driver.Value{{"FlowId", "VARCHAR2", "N", nil, int64(1), nil, nil, nil, nil, int64(50), "C"}},
+			rows: [][]driver.Value{
+				{"FlowId", "VARCHAR2", "N", nil, int64(1), nil, nil, nil, nil, int64(50), "C"},
+				{"Code", "VARCHAR2", "Y", nil, int64(0), nil, nil, nil, nil, int64(20), "C"},
+			},
+		},
+		{
+			queryContains: "FROM ALL_CONSTRAINTS ac",
+			args:          []driver.Value{schema, table},
+			columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "STATUS", "COLUMN_NAME"},
+			rows: [][]driver.Value{
+				{"SYS_C0012345", "P", "ENABLED", "FlowId"},
+				{"UK_FLOW_CODE", "U", "DISABLED", "Code"},
+			},
 		},
 	})
 	s := newServer()
@@ -585,13 +597,93 @@ func TestGetTableDDLFallbackPreservesQuotedColumnNames(t *testing.T) {
 	}
 	want := `CREATE TABLE "ZTZS_ERP2"."ZGJ_FlowSealTemplate" (
   "FlowId" VARCHAR2(50 CHAR) NOT NULL,
-  PRIMARY KEY ("FlowId")
+  "Code" VARCHAR2(20 CHAR),
+  CONSTRAINT "SYS_C0012345" PRIMARY KEY ("FlowId"),
+  CONSTRAINT "UK_FLOW_CODE" UNIQUE ("Code") DISABLE
 )`
 	if got != want {
 		t.Fatalf("getTableDDL() = %q, want %q", got, want)
 	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetTableDDLFallbackUsesResolvedTableName(t *testing.T) {
+	const schema = "HR"
+	for _, tc := range []struct {
+		name, request, resolved string
+		portable                bool
+		constraintErr           error
+	}{
+		{"upper after miss", "orders", "ORDERS", false, nil},
+		{"portable upper after miss", "orders", "ORDERS", true, nil},
+		{"quoted name wins", "Orders", "Orders", false, nil},
+		{"constraint lookup unavailable", "orders", "ORDERS", false, errors.New("ORA-01031")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var steps []oracleViewSourceQueryStep
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', FALSE", exec: true})
+			}
+			steps = append(steps, oracleViewSourceQueryStep{
+				queryContains: "DBMS_METADATA.GET_DDL",
+				args:          []driver.Value{"TABLE", tc.request, schema},
+				err:           errors.New("ORA-31603"),
+			})
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', TRUE", exec: true})
+			}
+			if tc.request != tc.resolved {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "FROM ALL_TAB_COLUMNS", args: []driver.Value{schema, tc.request}})
+			}
+			identity := []driver.Value{schema, tc.resolved}
+			steps = append(steps, oracleViewSourceQueryStep{
+				queryContains: "FROM ALL_TAB_COLUMNS", args: identity,
+				columns: []string{"COLUMN_NAME", "DATA_TYPE", "NULLABLE", "DATA_DEFAULT", "IS_PRIMARY_KEY",
+					"COMMENTS", "DATA_PRECISION", "DATA_SCALE", "DATA_LENGTH", "CHAR_LENGTH", "CHAR_USED"},
+				rows: [][]driver.Value{{"ID", "NUMBER", "N", nil, int64(1), nil, nil, nil, nil, nil, nil}},
+			}, oracleViewSourceQueryStep{
+				queryContains: "FROM ALL_CONSTRAINTS ac", args: identity, err: tc.constraintErr,
+				columns: []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "STATUS", "COLUMN_NAME"},
+				rows:    [][]driver.Value{{"SYS_C100", "P", "ENABLED", "ID"}},
+			})
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', FALSE", exec: true})
+			}
+			steps = append(steps, oracleViewSourceQueryStep{
+				queryContains: "FROM ALL_INDEXES", args: []driver.Value{schema, tc.resolved, schema, tc.resolved},
+				rows: [][]driver.Value{{"CREATE INDEX IX_ID ON " + quoteIdentifier(tc.resolved) + " (ID)"}},
+			})
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', TRUE", exec: true})
+			}
+			steps = append(steps, oracleViewSourceQueryStep{queryContains: "FROM ALL_TRIGGERS", args: identity},
+				oracleViewSourceQueryStep{queryContains: "FROM ALL_TAB_COMMENTS", args: identity, rows: [][]driver.Value{{"orders"}}},
+				oracleViewSourceQueryStep{queryContains: "FROM ALL_COL_COMMENTS", args: identity})
+			db, scripted := openOracleViewSourceTestDB(t, steps)
+			s := newServer()
+			s.db = db
+			got, err := s.getTableDDLWithOptions(schema, tc.request, "TABLE", tc.portable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			qualified := quoteIdentifier(schema) + "." + quoteIdentifier(tc.resolved)
+			key := `PRIMARY KEY ("ID")`
+			if tc.constraintErr == nil {
+				key = `CONSTRAINT "SYS_C100" ` + key
+			} else if strings.Contains(got, "CONSTRAINT ") {
+				t.Fatalf("expected unnamed primary key, got %s", got)
+			}
+			for _, fragment := range []string{"CREATE TABLE " + qualified, key, "CREATE INDEX IX_ID", "COMMENT ON TABLE " + qualified} {
+				if !strings.Contains(got, fragment) {
+					t.Fatalf("missing %q in %s", fragment, got)
+				}
+			}
+			if scripted.next != len(steps) {
+				t.Fatalf("expected %d queries, got %d", len(steps), scripted.next)
+			}
+		})
 	}
 }
 

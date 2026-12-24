@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::response::{Response, Sse};
 use axum::Json;
-use dbx_core::table_export::{self, TableExportRequest};
+use dbx_core::table_export::{self, TableExportInvocation};
 use futures::stream::Stream;
 use serde::Deserialize;
 
@@ -16,14 +16,14 @@ use crate::state::WebState;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartExportRequest {
-    pub request: TableExportRequest,
+    pub request: TableExportInvocation,
 }
 
 pub async fn start_table_export(
     State(state): State<Arc<WebState>>,
     Json(body): Json<StartExportRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let mut req = body.request;
+    let TableExportInvocation { request: mut req, xlsx_font_family } = body.request;
     dbx_core::query::mysql_data_charset_policy::check_export(&state.app, &req.connection_id, &req.format)
         .await
         .map_err(AppError::from)?;
@@ -57,6 +57,7 @@ pub async fn start_table_export(
                 download.path(),
                 job.cancellation(),
                 |progress| job.progress(progress),
+                xlsx_font_family.as_deref(),
             )
             .await;
             job.finish(download, completion, false, &req.table_name);

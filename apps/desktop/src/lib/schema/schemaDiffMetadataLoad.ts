@@ -324,16 +324,14 @@ export async function loadSchemaDetails(tables: TableInfo[], context: SchemaDeta
 
   try {
     const loadBatch = api.loadSchemaDiffMetadata?.bind(api);
+    // Views are compared by DDL alone. Count only objects that need catalog rows.
+    const batchTables =
+      loadBatch && context.options.refreshMetadata && context.options.tables && context.dbType?.toLowerCase() === "sqlserver" && context.driverProfile?.trim().toLowerCase() !== SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY
+        ? tables.filter((table) => !isSchemaDiffView(table)).map((table) => table.name)
+        : [];
     const batch =
-      context.options.refreshMetadata && context.dbType?.toLowerCase() === "sqlserver" && context.driverProfile?.trim().toLowerCase() !== SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY && tables.length >= SQLSERVER_BATCH_METADATA_MIN_TABLES && loadBatch
-        ? await runMetadataQuery(() =>
-            loadBatch(
-              context.connectionId,
-              context.database,
-              context.schema,
-              tables.map((table) => table.name),
-            ),
-          ).catch((error: unknown) => {
+      loadBatch && batchTables.length >= SQLSERVER_BATCH_METADATA_MIN_TABLES
+        ? await runMetadataQuery(() => loadBatch(context.connectionId, context.database, context.schema, batchTables)).catch((error: unknown) => {
             // A failed catalog batch can still be read through the per-table API.
             if (context.signal?.aborted) throw error;
             return undefined;

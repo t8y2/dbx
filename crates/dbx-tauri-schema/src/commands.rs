@@ -780,9 +780,10 @@ pub async fn load_schema_diff_metadata(
     execution_id: Option<String>,
 ) -> Result<dbx_core::schema::SchemaDiffTableMetadataBatch, String> {
     let app = Arc::clone(state.inner());
+    let operation_app = Arc::clone(&app);
     run_cancellable(&app, execution_id, async move {
         dbx_core::schema::get_schema_diff_metadata_batch_core(
-            &app,
+            &operation_app,
             &connection_id,
             &database,
             &schema,

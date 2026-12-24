@@ -79,6 +79,25 @@ describe("batched SQL Server schema-diff metadata", () => {
     expect(details[1].indexes).toEqual(batch.indexes.t1);
   });
 
+  it("loads only DDL for views and keeps them out of the catalog batch", async () => {
+    const views = twelveTables.map((table) => tableInfo("v_" + table.name, "VIEW"));
+    const context = { ...batchContext, options: { ...batchContext.options, views: true } };
+    const load = vi.fn(async () => batch);
+    const api = batchApi(load);
+    await loadSchemaDetails(views, { ...context, options: { ...context.options, tables: false } }, api);
+    expect(load).not.toHaveBeenCalled();
+    expect(api.getTableDdl).toHaveBeenCalledTimes(views.length);
+    const details = await loadSchemaDetails([...views, ...twelveTables], context, api);
+    expect(load).toHaveBeenCalledWith(
+      "c",
+      "d",
+      "dbo",
+      twelveTables.map((table) => table.name),
+    );
+    expect(details[0].columns).toEqual([]);
+    expect(details[views.length].columns).toEqual(batch.columns.t0);
+  });
+
   it("falls back to the per-table readers when the batch fails", async () => {
     const load = vi.fn(async () => {
       throw new Error("batch unavailable");

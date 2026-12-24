@@ -239,8 +239,7 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
             unknown_qualifiers: vec![],
         });
     }
-    // `mysql_grouping_sets` is set for Doris and StarRocks only.
-    if normalized_dialect.mysql_grouping_sets && is_doris_alter_table_replace(sql) {
+    if normalized_dialect.alter_table_replace.is_some_and(|support| is_alter_table_replace(sql, support)) {
         return Ok(SqlReferenceAnalysis {
             tables: vec![],
             columns: vec![],
@@ -1281,8 +1280,14 @@ fn starts_with_duckdb_parser_gap_sql(sql: &str) -> bool {
         && starts_with_executable_sql_keyword(sql, &["FROM", "SUMMARIZE", "SUMMARISE", "PIVOT", "UNPIVOT"])
 }
 
-/// Doris swaps tables and partitions with `ALTER TABLE ... REPLACE`, which sqlparser rejects.
-fn is_doris_alter_table_replace(sql: &str) -> bool {
+#[derive(Clone, Copy)]
+enum AlterTableReplace {
+    PartitionOnly,
+    TableAndPartition,
+}
+
+/// Recognize the complete Doris or StarRocks clause that sqlparser does not support.
+fn is_alter_table_replace(sql: &str, support: AlterTableReplace) -> bool {
     let dialect = MySqlDialect {};
     let Ok(mut parser) = Parser::new(&dialect).try_with_sql(sql) else { return false };
     if !parser.parse_keywords(&[Keyword::ALTER, Keyword::TABLE])
@@ -1293,7 +1298,7 @@ fn is_doris_alter_table_replace(sql: &str) -> bool {
     }
     // Require the whole clause, so a malformed statement still reports its error.
     let clause = if parser.parse_keywords(&[Keyword::WITH, Keyword::TABLE]) {
-        parser.parse_object_name(false).is_ok()
+        matches!(support, AlterTableReplace::TableAndPartition) && parser.parse_object_name(false).is_ok()
     } else {
         parser.parse_keyword(Keyword::PARTITION)
             && parser.parse_parenthesized_column_list(IsOptional::Mandatory, false).is_ok()
@@ -1579,19 +1584,20 @@ pub(crate) struct NormalizedDialect {
     pub(crate) id: &'static str,
     scopes_qualifiers: bool,
     mysql_grouping_sets: bool,
+    alter_table_replace: Option<AlterTableReplace>,
 }
 
 impl NormalizedDialect {
     /// The FROM scope owns the qualifier: `alias.column` has to resolve to a
     /// table or an alias of the statement's scope.
     const fn scoped(id: &'static str) -> Self {
-        Self { id, scopes_qualifiers: true, mysql_grouping_sets: false }
+        Self { id, scopes_qualifiers: true, mysql_grouping_sets: false, alter_table_replace: None }
     }
 
     /// The qualifier may name something outside the scope (a schema), so the
     /// unknown-alias check does not apply.
     const fn opaque(id: &'static str) -> Self {
-        Self { id, scopes_qualifiers: false, mysql_grouping_sets: false }
+        Self { id, scopes_qualifiers: false, mysql_grouping_sets: false, alter_table_replace: None }
     }
 }
 
@@ -1602,7 +1608,16 @@ pub(crate) fn normalize_dialect(dialect: Option<&str>) -> NormalizedDialect {
         "postgres" | "postgresql" | "redshift" | "opengauss" | "gaussdb" | "highgo" | "uxdb" | "questdb" => {
             NormalizedDialect::scoped("postgres")
         }
-        "doris" | "starrocks" => NormalizedDialect { mysql_grouping_sets: true, ..NormalizedDialect::scoped("mysql") },
+        "doris" => NormalizedDialect {
+            mysql_grouping_sets: true,
+            alter_table_replace: Some(AlterTableReplace::TableAndPartition),
+            ..NormalizedDialect::scoped("mysql")
+        },
+        "starrocks" => NormalizedDialect {
+            mysql_grouping_sets: true,
+            alter_table_replace: Some(AlterTableReplace::PartitionOnly),
+            ..NormalizedDialect::scoped("mysql")
+        },
         "mysql" | "mariadb" | "manticoresearch" | "oceanbase" => NormalizedDialect::scoped("mysql"),
         "sqlite" => NormalizedDialect::scoped("sqlite"),
         "sqlserver" | "mssql" => NormalizedDialect::scoped("sqlserver"),
@@ -3077,18 +3092,29 @@ mod postgres_parser_gap_tests {
 }
 
 #[cfg(test)]
-mod doris_alter_table_replace_tests {
+mod alter_table_replace_tests {
     use super::*;
 
     #[test]
-    fn accepts_replace_clauses_for_doris_only() {
-        for sql in [
-            "ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table\nPROPERTIES (\"swap\" = \"true\");",
-            "ALTER TABLE t REPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);",
-        ] {
-            assert!(analyze_sql_references(sql, Some("doris")).is_ok(), "{sql}");
-            assert!(analyze_sql_references(sql, Some("mysql")).is_err(), "{sql}");
+    fn accepts_whole_table_replacement_only_for_doris() {
+        let sql = "ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table\nPROPERTIES (\"swap\" = \"true\");";
+        assert!(analyze_sql_references(sql, Some("doris")).is_ok(), "{sql}");
+        for dialect in ["mysql", "starrocks"] {
+            assert!(analyze_sql_references(sql, Some(dialect)).is_err(), "{dialect}: {sql}");
         }
+    }
+
+    #[test]
+    fn accepts_partition_replacement_for_doris_and_starrocks() {
+        let sql = "ALTER TABLE t REPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);";
+        for dialect in ["doris", "starrocks"] {
+            assert!(analyze_sql_references(sql, Some(dialect)).is_ok(), "{dialect}: {sql}");
+        }
+        assert!(analyze_sql_references(sql, Some("mysql")).is_err(), "{sql}");
+    }
+
+    #[test]
+    fn rejects_malformed_replacement() {
         for sql in [
             "ALTER TABLE t REPLACE nonsense",
             "ALTER TABLE t REPLACE WITH staging",

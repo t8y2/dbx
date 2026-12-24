@@ -12,7 +12,10 @@
 //! ancestor so symlinks inside the grant cannot escape it.
 
 use std::collections::HashMap;
-use std::fs::{create_dir_all, read_dir, File, OpenOptions};
+use std::fs::{create_dir_all, read_dir, File};
+// Unix writes use `openat` from an anchored directory descriptor instead.
+#[cfg(not(unix))]
+use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -526,6 +529,7 @@ fn assert_no_symlink_components(root: &Path, candidate: &Path) -> Result<(), Str
 /// Creates missing parent directories one level at a time. `create_dir` never
 /// follows a link, and an already-existing component is re-checked with
 /// `symlink_metadata` before it is accepted as a safe parent.
+#[cfg(not(unix))]
 fn create_dirs_verified(root: &Path, parent: &Path) -> Result<(), String> {
     let relative = parent.strip_prefix(root).map_err(|_| "relative path resolves outside grant".to_string())?;
     let mut current = root.to_path_buf();
@@ -549,21 +553,14 @@ fn create_dirs_verified(root: &Path, parent: &Path) -> Result<(), String> {
 }
 
 /// Opens a writable file without following a symlink at the final component.
-/// `O_NOFOLLOW` closes the Unix race between the metadata walk and the open;
-/// non-Unix platforms rely on the preceding no-follow walk.
+/// Unix writes use `openat` from the anchored parent instead; this path is the
+/// fallback for platforms without directory descriptors.
+#[cfg(not(unix))]
 fn open_no_follow(path: &Path, truncate: bool) -> Result<File, String> {
     let mut options = OpenOptions::new();
     options.create(true).write(true).truncate(truncate);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(::libc::O_NOFOLLOW);
-    }
-    #[cfg(not(unix))]
-    {
-        if std::fs::symlink_metadata(path).map(|meta| meta.file_type().is_symlink()).unwrap_or(false) {
-            return Err("target is a symbolic link".to_string());
-        }
+    if std::fs::symlink_metadata(path).map(|meta| meta.file_type().is_symlink()).unwrap_or(false) {
+        return Err("target is a symbolic link".to_string());
     }
     options.open(path).map_err(|error| format!("cannot open target file: {error}"))
 }
@@ -934,15 +931,30 @@ pub(super) fn folder_resolve_entry(
     Ok(absolute)
 }
 
-/// Shared write path: validates the target, creates parents, and returns the
-/// canonical absolute path the caller should atomically replace.
-fn prepare_write_target(
+/// Parent directory anchored for the whole write operation.
+///
+/// On Unix `handle` is a descriptor reached with `openat`/`mkdirat` from the
+/// grant root, so the temp file, the replace and the directory fsync all stay
+/// inside the directory that was actually validated: a parent swapped for a
+/// link afterwards can no longer redirect the write. Other platforms keep the
+/// resolved `parent` path and hold a descriptor whose identity is re-checked
+/// right before the replace, which is the equivalent revalidation available
+/// without `openat`.
+struct WriteDir {
+    handle: File,
+    parent: PathBuf,
+    name: String,
+}
+
+/// Shared write path: validates the grant, then opens the parent directory
+/// without following links at any component.
+fn prepare_write_dir(
     state: &PluginFileState,
     plugin_id: &str,
     folder_handle_id: &str,
     relative_path: &str,
     create: bool,
-) -> Result<PathBuf, String> {
+) -> Result<WriteDir, String> {
     let (canonical_root, read_only) = {
         let folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
         let open = lookup(&folders, plugin_id, folder_handle_id)?;
@@ -952,43 +964,208 @@ fn prepare_write_target(
     if read_only {
         return Err("folder handle is read-only".to_string());
     }
-    let target = resolve_relative(&canonical_root, relative_path)?;
+    open_write_parent(&canonical_root, relative_path, create)
+}
+
+/// Opens the parent of `relative` for writing. The returned descriptor, not the
+/// path string, is what the write uses from here on.
+fn open_write_parent(root: &Path, relative: &str, create: bool) -> Result<WriteDir, String> {
+    #[cfg(unix)]
+    {
+        let target = join_under_root(root, relative)?;
+        open_write_parent_at(root, &target, relative, create)
+    }
+    #[cfg(not(unix))]
+    {
+        open_write_parent_portable(root, relative, create)
+    }
+}
+
+/// Unix: walks the components with `openat(O_NOFOLLOW)` from a descriptor on the
+/// grant root and creates missing parents with `mkdirat`, so no validated
+/// component can be swapped for a link before it is used.
+#[cfg(unix)]
+fn open_write_parent_at(root: &Path, target: &Path, relative: &str, create: bool) -> Result<WriteDir, String> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let parts: Vec<&str> = relative.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+    let name = parts.last().copied().ok_or_else(|| "path is not a file".to_string())?;
+    let mut current = File::open(root).map_err(|_| "granted folder is no longer accessible".to_string())?;
+    for part in &parts[..parts.len() - 1] {
+        let component = std::ffi::CString::new(*part).map_err(|_| "invalid path component".to_string())?;
+        let flags = ::libc::O_RDONLY | ::libc::O_DIRECTORY | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
+        // SAFETY: `current` owns a live descriptor and `component` is
+        // NUL-terminated, so openat only reads them and returns a new one.
+        let mut fd = unsafe { ::libc::openat(current.as_raw_fd(), component.as_ptr(), flags) };
+        if fd < 0 && create && std::io::Error::last_os_error().kind() == std::io::ErrorKind::NotFound {
+            // SAFETY: same live descriptor and NUL-terminated name; mkdirat only
+            // creates the directory entry, it never follows a link.
+            let created = unsafe { ::libc::mkdirat(current.as_raw_fd(), component.as_ptr(), 0o777) };
+            if created == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::AlreadyExists {
+                // SAFETY: as above; reopen the component we just created.
+                fd = unsafe { ::libc::openat(current.as_raw_fd(), component.as_ptr(), flags) };
+            }
+        }
+        if fd < 0 {
+            log::warn!("plugin folder: refusing to cross a link while preparing a write");
+            return Err("path crosses a symbolic link inside the grant".to_string());
+        }
+        // SAFETY: `fd` was just returned by openat and is owned by this scope.
+        current = unsafe { File::from_raw_fd(fd) };
+    }
+    // Inspect the leaf without following it: a link in the final position could
+    // redirect the replace outside the grant.
+    let leaf = std::ffi::CString::new(name).map_err(|_| "invalid path component".to_string())?;
+    // SAFETY: `status` is a plain out-parameter and the other two are live.
+    let mut status: ::libc::stat = unsafe { std::mem::zeroed() };
+    let inspected =
+        unsafe { ::libc::fstatat(current.as_raw_fd(), leaf.as_ptr(), &mut status, ::libc::AT_SYMLINK_NOFOLLOW) };
+    if inspected == 0 {
+        let kind = status.st_mode & ::libc::S_IFMT;
+        if kind == ::libc::S_IFLNK {
+            log::warn!("plugin folder: refusing to write through a leaf link");
+            return Err("path crosses a symbolic link inside the grant".to_string());
+        }
+        if kind == ::libc::S_IFDIR {
+            return Err("path points to a directory".to_string());
+        }
+    } else if !create {
+        return Err("target file does not exist".to_string());
+    }
+    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+    Ok(WriteDir { handle: current, parent, name: name.to_string() })
+}
+
+/// Other platforms: the target is resolved with the no-follow walk, and the
+/// parent descriptor identity is compared against the resolved path so a swap
+/// during preparation is refused.
+#[cfg(not(unix))]
+fn open_write_parent_portable(root: &Path, relative: &str, create: bool) -> Result<WriteDir, String> {
+    let target = resolve_relative(root, relative)?;
     if target.is_dir() {
         return Err("path points to a directory".to_string());
     }
     if !create && !target.exists() {
         return Err("target file does not exist".to_string());
     }
-    // Parents were only inspected, not created. Create them one level at a
-    // time so a link cannot appear between the walk and the directory creation.
-    if let Some(parent) = target.parent() {
-        create_dirs_verified(&canonical_root, parent)?;
+    let parent = target.parent().ok_or_else(|| "relative path resolves outside grant".to_string())?.to_path_buf();
+    // Parents were only inspected, not created. Create them one level at a time
+    // so a link cannot appear between the walk and the directory creation.
+    create_dirs_verified(root, &parent)?;
+    let handle = open_for_identity(&parent).map_err(|_| "cannot open parent directory".to_string())?;
+    let opened = identity_of(&handle)?;
+    if dir_identity(&parent).map_err(|_| "cannot inspect parent directory".to_string())? != opened {
+        log::warn!("plugin folder: parent directory changed while preparing a write");
+        return Err("parent directory was replaced".to_string());
     }
-    Ok(target)
+    let name = target
+        .file_name()
+        .and_then(|value| value.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| "invalid file name".to_string())?;
+    Ok(WriteDir { handle, parent, name })
 }
 
-/// Atomically writes `bytes` to `target` via a temp file on the same volume,
-/// fsync, and rename. A crash or write failure at any point leaves the
-/// previous contents intact — no mid-write truncation, no partial file.
-fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    // Temp file in the same directory so rename stays within one filesystem
-    // (the only thing that makes rename truly atomic). `create_new` refuses a
-    // pre-planted link at the temp path instead of following it; `rename`
-    // replaces the target entry itself, so it never follows a target link.
-    let suffix = Uuid::new_v4();
-    let temp =
-        target.with_extension(format!("{}.tmp.{suffix}", target.extension().and_then(|s| s.to_str()).unwrap_or("")));
+/// Unix: creates the temp entry with `openat(O_EXCL)`, fsyncs it, replaces the
+/// target with `renameat` inside the anchored directory, then fsyncs the
+/// directory so the replace survives a crash. A failure at any point leaves the
+/// previous contents intact and removes the temp entry.
+#[cfg(unix)]
+fn write_atomic_in_dir(directory: &WriteDir, bytes: &[u8]) -> Result<(), String> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let dir_fd = directory.handle.as_raw_fd();
+    let temp = format!(".dbx-tmp-{}", Uuid::new_v4());
+    let temp_name = std::ffi::CString::new(temp).map_err(|_| "invalid temp name".to_string())?;
+    let flags = ::libc::O_WRONLY | ::libc::O_CREAT | ::libc::O_EXCL | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
+    // SAFETY: `dir_fd` is a live descriptor owned by `directory` and
+    // `temp_name` is NUL-terminated.
+    let fd = unsafe { ::libc::openat(dir_fd, temp_name.as_ptr(), flags, 0o600) };
+    if fd < 0 {
+        return Err("cannot create temp file".to_string());
+    }
+    // SAFETY: `fd` was just returned by openat and is owned by this scope.
+    let mut file = unsafe { File::from_raw_fd(fd) };
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        // SAFETY: removing the temp entry we just created under the same fd.
+        unsafe { ::libc::unlinkat(dir_fd, temp_name.as_ptr(), 0) };
+        return Err(format!("cannot write temp file: {error}"));
+    }
+    drop(file);
+    let target_name = std::ffi::CString::new(directory.name.clone()).map_err(|_| "invalid file name".to_string())?;
+    // SAFETY: both names are NUL-terminated and `dir_fd` is live; renameat
+    // replaces the target entry itself and never follows a link.
+    let replaced = unsafe { ::libc::renameat(dir_fd, temp_name.as_ptr(), dir_fd, target_name.as_ptr()) };
+    if replaced != 0 {
+        log::warn!("plugin folder: cannot replace an entry under {}", directory.parent.display());
+        // SAFETY: as above.
+        unsafe { ::libc::unlinkat(dir_fd, temp_name.as_ptr(), 0) };
+        return Err("cannot replace file".to_string());
+    }
+    // SAFETY: `dir_fd` is live; the directory fsync makes the rename durable.
+    unsafe { ::libc::fsync(dir_fd) };
+    Ok(())
+}
+
+/// Other platforms: the temp file and the replace use the resolved parent path,
+/// and the parent identity is re-checked right before the replace so a
+/// directory swapped during the write is caught while the previous contents are
+/// still intact.
+#[cfg(not(unix))]
+fn write_atomic_in_dir(directory: &WriteDir, bytes: &[u8]) -> Result<(), String> {
+    let target = directory.parent.join(&directory.name);
+    let temp = directory.parent.join(format!(".dbx-tmp-{}", Uuid::new_v4()));
     {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temp)
             .map_err(|_| "cannot create temp file".to_string())?;
-        file.write_all(bytes).map_err(|_| "cannot write temp file".to_string())?;
-        file.sync_all().map_err(|_| "cannot flush temp file".to_string())?;
+        if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&temp);
+            return Err(format!("cannot write temp file: {error}"));
+        }
     }
-    std::fs::rename(&temp, target).map_err(|_| "cannot replace file".to_string())?;
-    Ok(())
+    if dir_identity(&directory.parent).map_err(|_| "cannot inspect parent directory".to_string())?
+        != identity_of(&directory.handle)?
+    {
+        log::warn!("plugin folder: parent directory was replaced before the write landed");
+        let _ = std::fs::remove_file(&temp);
+        return Err("parent directory was replaced".to_string());
+    }
+    std::fs::rename(&temp, &target).map_err(|_| "cannot replace file".to_string())
+}
+
+/// Unix: opens (creating if needed) the target inside the anchored directory,
+/// so a swapped parent cannot redirect the chunked upload either.
+#[cfg(unix)]
+fn open_chunk_target(directory: &WriteDir) -> Result<File, String> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let name = std::ffi::CString::new(directory.name.clone()).map_err(|_| "invalid file name".to_string())?;
+    let flags = ::libc::O_WRONLY | ::libc::O_CREAT | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
+    // SAFETY: `dir_fd` is live and `name` is NUL-terminated.
+    let fd = unsafe { ::libc::openat(directory.handle.as_raw_fd(), name.as_ptr(), flags, 0o666) };
+    if fd < 0 {
+        return Err("cannot open target file".to_string());
+    }
+    // SAFETY: `fd` was just returned by openat and is owned by this scope.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Other platforms: re-check the parent identity, then open the leaf with the
+/// no-follow flag.
+#[cfg(not(unix))]
+fn open_chunk_target(directory: &WriteDir) -> Result<File, String> {
+    if dir_identity(&directory.parent).map_err(|_| "cannot inspect parent directory".to_string())?
+        != identity_of(&directory.handle)?
+    {
+        log::warn!("plugin folder: parent directory was replaced before the chunk landed");
+        return Err("parent directory was replaced".to_string());
+    }
+    open_no_follow(&directory.parent.join(&directory.name), false)
 }
 
 /// Writes UTF-8 text inside a granted folder via atomic replace.
@@ -1000,8 +1177,8 @@ pub(super) fn folder_write_text(
     content: &str,
     create: bool,
 ) -> Result<(), String> {
-    let target = prepare_write_target(state, plugin_id, folder_handle_id, relative_path, create)?;
-    write_file_atomic(&target, content.as_bytes())
+    let directory = prepare_write_dir(state, plugin_id, folder_handle_id, relative_path, create)?;
+    write_atomic_in_dir(&directory, content.as_bytes())
 }
 
 /// Writes raw bytes inside a granted folder via atomic replace (PNG / XLSX
@@ -1014,8 +1191,8 @@ pub(super) fn folder_write_bytes(
     bytes: &[u8],
     create: bool,
 ) -> Result<(), String> {
-    let target = prepare_write_target(state, plugin_id, folder_handle_id, relative_path, create)?;
-    write_file_atomic(&target, bytes)
+    let directory = prepare_write_dir(state, plugin_id, folder_handle_id, relative_path, create)?;
+    write_atomic_in_dir(&directory, bytes)
 }
 
 /// Appends one chunk of a large binary export at `offset`.
@@ -1034,9 +1211,9 @@ pub(super) fn folder_write_bytes_chunk(
     create: bool,
     offset: u64,
 ) -> Result<(), String> {
-    let target = prepare_write_target(state, plugin_id, folder_handle_id, relative_path, create)?;
+    let directory = prepare_write_dir(state, plugin_id, folder_handle_id, relative_path, create)?;
     // Truncation is explicit: only the first chunk (offset 0) clears the file, later chunks keep existing bytes.
-    let mut file = open_no_follow(&target, false)?;
+    let mut file = open_chunk_target(&directory)?;
     if offset == 0 {
         // Truncate the previous contents on the first chunk so a shorter export cannot leave a stale tail.
         file.set_len(0).map_err(|error| format!("cannot truncate target file: {error}"))?;
@@ -1344,6 +1521,154 @@ mod tests {
         }
         stop.store(true, Ordering::Relaxed);
         worker.join().unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn text_write_rejects_replaced_parent() {
+        let dir = temp_dir("write-text-replaced");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/keep.erm"), "INSIDE").unwrap();
+        let outside = temp_dir("write-text-replaced-outside");
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        // Replace the parent of the write target with a link to an outside
+        // directory; the write must be refused instead of following it.
+        std::fs::rename(dir.join("sub"), dir.join("sub-real")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
+
+        let outcome = folder_write_text(&state, OWNER, &meta.folder_handle_id, "sub/keep.erm", "OUTSIDE", false);
+        assert_eq!(outcome.unwrap_err(), "path crosses a symbolic link inside the grant");
+        assert!(!outside.join("keep.erm").exists(), "no write may land outside the grant");
+        assert_eq!(std::fs::read_to_string(dir.join("sub-real/keep.erm")).unwrap(), "INSIDE");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn binary_write_rejects_replaced_parent() {
+        let dir = temp_dir("write-binary-replaced");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/export.bin"), b"INSIDE").unwrap();
+        let outside = temp_dir("write-binary-replaced-outside");
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        std::fs::rename(dir.join("sub"), dir.join("sub-real")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
+
+        let outcome = folder_write_bytes(&state, OWNER, &meta.folder_handle_id, "sub/export.bin", b"OUTSIDE", false);
+        assert_eq!(outcome.unwrap_err(), "path crosses a symbolic link inside the grant");
+        assert!(!outside.join("export.bin").exists(), "no write may land outside the grant");
+        assert_eq!(std::fs::read(dir.join("sub-real/export.bin")).unwrap(), b"INSIDE");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn chunked_write_rejects_replaced_parent() {
+        let dir = temp_dir("write-chunk-replaced");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/export.bin"), b"INSIDE").unwrap();
+        let outside = temp_dir("write-chunk-replaced-outside");
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        std::fs::rename(dir.join("sub"), dir.join("sub-real")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
+
+        let first =
+            folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "sub/export.bin", b"OUTSIDE", false, 0);
+        assert_eq!(first.unwrap_err(), "path crosses a symbolic link inside the grant");
+        let later =
+            folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "sub/export.bin", b"-more", true, 7);
+        assert_eq!(later.unwrap_err(), "path crosses a symbolic link inside the grant");
+        assert!(!outside.join("export.bin").exists(), "no chunk may land outside the grant");
+        assert_eq!(std::fs::read(dir.join("sub-real/export.bin")).unwrap(), b"INSIDE");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// The directory descriptor opened before the swap decides where the write
+    /// lands: the replace stays in the directory that was validated even when
+    /// its path now points at an outside link.
+    #[test]
+    #[cfg(unix)]
+    fn anchored_write_lands_in_the_opened_parent() {
+        let dir = temp_dir("write-anchor");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let outside = temp_dir("write-anchor-outside");
+
+        let directory = open_write_parent(&dir, "sub/anchor.erm", true).unwrap();
+        std::fs::rename(dir.join("sub"), dir.join("sub-real")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
+
+        write_atomic_in_dir(&directory, b"ANCHORED").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("sub-real/anchor.erm")).unwrap(), "ANCHORED");
+        assert!(!outside.join("anchor.erm").exists(), "the written file must stay inside the grant");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// All three write shapes race against a parent swap; nothing may ever be
+    /// created outside the grant, and a partial temp entry must not survive.
+    #[test]
+    #[cfg(unix)]
+    fn concurrent_parent_replacement_never_writes_outside() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let dir = temp_dir("write-race");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let outside = temp_dir("write-race-outside");
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let stop = Arc::clone(&stop);
+            let dir = dir.clone();
+            let outside = outside.clone();
+            std::thread::spawn(move || {
+                let real = dir.join("sub");
+                let moved = dir.join("sub-real");
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::fs::rename(&real, &moved);
+                    let _ = std::os::unix::fs::symlink(&outside, &real);
+                    let _ = std::fs::remove_file(&real);
+                    let _ = std::fs::rename(&moved, &real);
+                }
+            })
+        };
+        for _ in 0..200 {
+            let _ = folder_write_text(&state, OWNER, &meta.folder_handle_id, "sub/text.erm", "TEXT", true);
+            let _ = folder_write_bytes(&state, OWNER, &meta.folder_handle_id, "sub/whole.bin", b"WHOLE", true);
+            let _ = folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "sub/chunk.bin", b"CHUNK", true, 0);
+            for name in ["text.erm", "whole.bin", "chunk.bin"] {
+                assert!(!outside.join(name).exists(), "a write must never land outside the grant: {name}");
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+
+        // Whatever the race did, outside content is untouched.
+        let leaked: Vec<_> =
+            std::fs::read_dir(&outside).unwrap().filter_map(|entry| entry.ok()).map(|e| e.file_name()).collect();
+        assert!(leaked.is_empty(), "outside directory must stay empty, found {leaked:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);

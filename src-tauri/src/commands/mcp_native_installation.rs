@@ -13,6 +13,8 @@ const INSTALLER_SCRIPT: &str = include_str!("../../../docs/public/install-mcp.ps
 enum NativeInstallationKind {
     Installer,
     Homebrew,
+    Scoop,
+    ScoopUnknown,
 }
 
 pub(super) struct NativeInstallation {
@@ -22,6 +24,9 @@ pub(super) struct NativeInstallation {
 }
 
 pub(super) fn resolve() -> Option<NativeInstallation> {
+    if let Some(installation) = discover_scoop() {
+        return Some(installation);
+    }
     if let Some(installation) = discover_standalone() {
         return Some(installation);
     }
@@ -51,6 +56,73 @@ fn standalone_bin_directory(home: &Path) -> PathBuf {
 
 fn discover_standalone() -> Option<NativeInstallation> {
     discover(&standalone_bin_directory(&home_directory()?))
+}
+
+fn scoop_roots() -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let mut roots = Vec::new();
+    for variable in ["SCOOP", "SCOOP_GLOBAL"] {
+        if let Some(root) = std::env::var_os(variable).map(PathBuf::from).filter(|root| root.is_absolute()) {
+            roots.push(root);
+        }
+    }
+    if let Some(home) = home_directory() {
+        roots.push(home.join("scoop"));
+        roots.push(home.join(".scoop"));
+    }
+    roots
+}
+
+fn discover_scoop() -> Option<NativeInstallation> {
+    discover_scoop_in(scoop_roots())
+}
+
+fn version_sort_key(directory: &Path) -> (bool, [u64; 3], String) {
+    let name = directory.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let version = parse_version(&name)
+        .and_then(|value| value.split('.').map(|part| part.parse::<u64>().ok()).collect::<Option<Vec<_>>>())
+        .and_then(|parts| <[u64; 3]>::try_from(parts).ok());
+    (version.is_some(), version.unwrap_or([0; 3]), name)
+}
+
+/// Prefer Scoop's `current` junction, then the newest version directory. Only
+/// one candidate is returned so version, commands and the generated launch
+/// configuration all point at the same binary.
+fn discover_scoop_in(roots: impl IntoIterator<Item = PathBuf>) -> Option<NativeInstallation> {
+    let mut seen = Vec::new();
+    for root in roots {
+        if seen.iter().any(|existing| existing == &root) {
+            continue;
+        }
+        seen.push(root.clone());
+        let apps = root.join("apps").join("dbx-mcp");
+        let current = apps.join("current");
+        let current_version = current
+            .canonicalize()
+            .ok()
+            .and_then(|target| target.file_name().and_then(|name| parse_version(&name.to_string_lossy())));
+        if let Some(installation) = discover_versioned(&current, current_version) {
+            return Some(installation);
+        }
+        let Ok(entries) = std::fs::read_dir(&apps) else { continue };
+        let mut versions: Vec<_> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|directory| {
+                directory.is_dir() && directory.file_name().and_then(|name| name.to_str()) != Some("current")
+            })
+            .collect();
+        versions.sort_by(|left, right| version_sort_key(right).cmp(&version_sort_key(left)));
+        if let Some(installation) = versions.into_iter().find_map(|directory| {
+            let version = directory.file_name().and_then(|name| parse_version(&name.to_string_lossy()));
+            discover_versioned(&directory, version)
+        }) {
+            return Some(installation);
+        }
+    }
+    None
 }
 
 fn parse_version(value: &str) -> Option<String> {
@@ -89,12 +161,17 @@ fn binary_version(binary: &Path) -> Option<String> {
 }
 
 fn discover(directory: &Path) -> Option<NativeInstallation> {
+    discover_versioned(directory, None)
+}
+
+fn discover_versioned(directory: &Path, fallback_version: Option<String>) -> Option<NativeInstallation> {
     let binary = directory.join(if cfg!(windows) { "dbx-mcp.exe" } else { "dbx-mcp" });
-    let version = None;
-    let mut installation = discover_binary(binary, version, NativeInstallationKind::Installer)?;
+    let mut installation = discover_binary(binary, fallback_version.clone(), NativeInstallationKind::Installer)?;
     if installation.version.is_none() {
-        installation.version =
-            std::fs::read_to_string(directory.join(".dbx-mcp-version")).ok().and_then(|value| parse_version(&value));
+        installation.version = std::fs::read_to_string(directory.join(".dbx-mcp-version"))
+            .ok()
+            .and_then(|value| parse_version(&value))
+            .or(fallback_version);
     }
     Some(installation)
 }
@@ -119,18 +196,54 @@ fn discover_binary(
     fallback_version: Option<String>,
     kind: NativeInstallationKind,
 ) -> Option<NativeInstallation> {
-    if !binary.is_absolute() || !binary.is_file() {
+    let kind = classify_installation_kind(&binary).unwrap_or(kind);
+    let unresolved_scoop_launcher = kind == NativeInstallationKind::ScoopUnknown;
+    if !binary.is_absolute() || (!binary.is_file() && !unresolved_scoop_launcher) {
         return None;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if binary.metadata().ok()?.permissions().mode() & 0o111 == 0 {
+        if !unresolved_scoop_launcher && binary.metadata().ok()?.permissions().mode() & 0o111 == 0 {
             return None;
         }
     }
     let version = binary_version(&binary).or(fallback_version);
     Some(NativeInstallation { binary, version, kind })
+}
+
+fn path_in_scoop_app(path: &Path) -> bool {
+    let components: Vec<_> = path.components().collect();
+    components.windows(2).any(|pair| {
+        pair[0].as_os_str().to_string_lossy().eq_ignore_ascii_case("apps")
+            && pair[1].as_os_str().to_string_lossy().eq_ignore_ascii_case("dbx-mcp")
+    })
+}
+
+fn is_standalone_launcher_path(binary: &Path) -> bool {
+    let Some(bin_directory) = binary.parent() else { return false };
+    let Some(dbx_directory) = bin_directory.parent() else { return false };
+    bin_directory.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("bin"))
+        && dbx_directory.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(".dbx"))
+}
+
+fn classify_installation_kind(binary: &Path) -> Option<NativeInstallationKind> {
+    if path_in_scoop_app(binary) {
+        return Some(NativeInstallationKind::Scoop);
+    }
+    match binary.canonicalize() {
+        Ok(normalized) if path_in_scoop_app(&normalized) => Some(NativeInstallationKind::Scoop),
+        Ok(_) => None,
+        // `~/.dbx/bin/dbx-mcp` is the Scoop junction location. Preserve a dangling
+        // link as Scoop-managed, but do not mistake an absent launcher for an install.
+        Err(_)
+            if is_standalone_launcher_path(binary)
+                && std::fs::symlink_metadata(binary).is_ok_and(|metadata| metadata.file_type().is_symlink()) =>
+        {
+            Some(NativeInstallationKind::ScoopUnknown)
+        }
+        Err(_) => None,
+    }
 }
 
 /// Result of probing whether a background `dbx-mcp` launch can read the DBX
@@ -202,10 +315,15 @@ pub(super) fn install_command() -> &'static str {
 }
 
 impl NativeInstallation {
+    pub(super) fn is_scoop_managed(&self) -> bool {
+        matches!(self.kind, NativeInstallationKind::Scoop | NativeInstallationKind::ScoopUnknown)
+    }
+
     pub fn source(&self) -> &'static str {
         match self.kind {
             NativeInstallationKind::Installer => "native",
             NativeInstallationKind::Homebrew => "homebrew",
+            NativeInstallationKind::Scoop | NativeInstallationKind::ScoopUnknown => "scoop",
         }
     }
 
@@ -238,6 +356,7 @@ impl NativeInstallation {
         match self.kind {
             NativeInstallationKind::Installer => install_command(),
             NativeInstallationKind::Homebrew => "brew install t8y2/tap/dbx-mcp",
+            NativeInstallationKind::Scoop | NativeInstallationKind::ScoopUnknown => "scoop install dbx-mcp",
         }
     }
 
@@ -245,10 +364,14 @@ impl NativeInstallation {
         match self.kind {
             NativeInstallationKind::Installer => install_command(),
             NativeInstallationKind::Homebrew => "brew upgrade t8y2/tap/dbx-mcp",
+            NativeInstallationKind::Scoop | NativeInstallationKind::ScoopUnknown => "scoop update dbx-mcp",
         }
     }
 
     pub fn uninstall_command(&self) -> String {
+        if self.is_scoop_managed() {
+            return "scoop uninstall dbx-mcp".to_string();
+        }
         if self.kind == NativeInstallationKind::Homebrew {
             return "brew uninstall t8y2/tap/dbx-mcp".to_string();
         }
@@ -272,9 +395,15 @@ impl NativeInstallation {
     }
 
     pub fn uninstall(&self) -> Result<String, String> {
+        if self.is_scoop_managed() {
+            return Err("Scoop manages this installation; run: scoop uninstall dbx-mcp".to_string());
+        }
         match self.kind {
             NativeInstallationKind::Installer => self.uninstall_standalone(),
             NativeInstallationKind::Homebrew => self.run_homebrew("uninstall"),
+            NativeInstallationKind::Scoop | NativeInstallationKind::ScoopUnknown => {
+                Err("Scoop manages this installation; run: scoop uninstall dbx-mcp".to_string())
+            }
         }
     }
 
@@ -332,6 +461,9 @@ impl NativeInstallation {
 }
 
 pub(super) fn install_or_update(existing: Option<&NativeInstallation>, npm_installed: bool) -> Result<String, String> {
+    if let Some(existing) = existing.filter(|installation| installation.is_scoop_managed()) {
+        return Err(format!("Scoop manages dbx-mcp at {}; run: scoop update dbx-mcp", existing.binary.display()));
+    }
     if let Some(existing) = existing.filter(|installation| installation.kind == NativeInstallationKind::Homebrew) {
         return existing.run_homebrew("upgrade");
     }
@@ -456,6 +588,113 @@ mod tests {
         let started = Instant::now();
         assert!(run_with_timeout(&stalled, VERIFY_KEYCHAIN_ARGUMENT, Duration::from_millis(300)).is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn scoop_paths_are_detected_from_original_and_normalized_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let versioned = root.path().join("apps/dbx-mcp/1.2.3");
+        std::fs::create_dir_all(&versioned).unwrap();
+        let binary = versioned.join(if cfg!(windows) { "dbx-mcp.exe" } else { "dbx-mcp" });
+        std::fs::write(&binary, b"fixture").unwrap();
+        assert_eq!(classify_installation_kind(&binary), Some(NativeInstallationKind::Scoop));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = root.path().join(".dbx/bin/dbx-mcp");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink(&binary, &link).unwrap();
+            assert_eq!(classify_installation_kind(&link), Some(NativeInstallationKind::Scoop));
+        }
+    }
+
+    fn write_scoop_candidate(directory: &Path, version: &str) -> PathBuf {
+        std::fs::create_dir_all(directory).unwrap();
+        let binary = directory.join(if cfg!(windows) { "dbx-mcp.exe" } else { "dbx-mcp" });
+        std::fs::write(&binary, b"fixture").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(directory.join(".dbx-mcp-version"), format!("{version}\n")).unwrap();
+        binary
+    }
+
+    #[test]
+    fn scoop_discovery_prefers_current_and_binds_one_candidate() {
+        let root = tempfile::tempdir().unwrap();
+        let current = write_scoop_candidate(&root.path().join("apps/dbx-mcp/current"), "1.2.3");
+        write_scoop_candidate(&root.path().join("apps/dbx-mcp/1.3.0"), "1.3.0");
+        let installation = discover_scoop_in([root.path().to_path_buf()]).unwrap();
+        assert_eq!(installation.binary, current);
+        assert_eq!(installation.version.as_deref(), Some("1.2.3"));
+        assert_eq!(installation.source(), "scoop");
+        assert_eq!(installation.update_command(), "scoop update dbx-mcp");
+    }
+
+    #[test]
+    fn scoop_discovery_uses_the_newest_version_directory_without_current() {
+        let root = tempfile::tempdir().unwrap();
+        let newest = write_scoop_candidate(&root.path().join("apps/dbx-mcp/1.10.0"), "1.10.0");
+        write_scoop_candidate(&root.path().join("apps/dbx-mcp/1.9.0"), "1.9.0");
+        let installation = discover_scoop_in([root.path().to_path_buf()]).unwrap();
+        assert_eq!(installation.binary, newest);
+        assert_eq!(installation.version.as_deref(), Some("1.10.0"));
+    }
+
+    #[test]
+    fn non_scoop_paths_remain_native() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("dbx-mcp");
+        std::fs::write(&binary, b"fixture").unwrap();
+        assert_eq!(classify_installation_kind(&binary), None);
+        assert!(!is_standalone_launcher_path(&binary));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_standalone_launcher_symlink_is_fail_closed() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let launcher_dir = root.path().join(".dbx/bin");
+        std::fs::create_dir_all(&launcher_dir).unwrap();
+        let launcher = launcher_dir.join("dbx-mcp");
+        symlink(root.path().join("missing-scoop-target"), &launcher).unwrap();
+
+        let installation = discover(&launcher_dir).unwrap();
+        assert_eq!(installation.binary, launcher);
+        assert_eq!(installation.source(), "scoop");
+        assert!(install_or_update(Some(&installation), false).unwrap_err().contains("scoop update dbx-mcp"));
+        assert!(installation.uninstall().unwrap_err().contains("scoop uninstall dbx-mcp"));
+    }
+
+    #[test]
+    fn absent_standalone_launcher_is_not_misclassified_as_scoop() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(discover(&root.path().join(".dbx/bin")).is_none());
+    }
+
+    #[test]
+    fn scoop_commands_are_fail_closed_without_mutating_candidate() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("apps/dbx-mcp/current/dbx-mcp");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, b"fixture").unwrap();
+        let installation = NativeInstallation {
+            binary: binary.clone(),
+            version: Some("1.2.3".to_string()),
+            kind: NativeInstallationKind::Scoop,
+        };
+
+        assert_eq!(installation.source(), "scoop");
+        assert_eq!(installation.update_command(), "scoop update dbx-mcp");
+        assert_eq!(installation.uninstall_command(), "scoop uninstall dbx-mcp");
+        assert!(install_or_update(Some(&installation), false).unwrap_err().contains("scoop update dbx-mcp"));
+        assert!(installation.uninstall().unwrap_err().contains("scoop uninstall dbx-mcp"));
+        assert_eq!(std::fs::read(&binary).unwrap(), b"fixture");
     }
 
     #[test]

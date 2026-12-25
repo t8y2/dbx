@@ -26,6 +26,7 @@ import { connectionDatabaseMetadataSchema, connectionUsesConnectionRootSchemaMod
 import { sortSidebarNames } from "@/lib/database/databaseTree";
 import { filterDatabaseNamesForConnection } from "@/lib/database/visibleDatabases";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
+import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
 import { mergeRedisCommandDocumentation, parseRedisCommandCatalog, parseRedisCommandDocumentation, type RedisCommandDocumentation } from "@/lib/redis/redisCommandDocs";
 import { formatMongoIndexKeyPattern, inferMongoCompletionFields, type MongoCompletionField, type MongoCompletionIndex } from "@/lib/mongo/mongoCompletion";
 import type { SoqlCompletionField, SoqlCompletionObject } from "@/lib/soql/soqlCompletion";
@@ -2094,6 +2095,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const contextCacheScope = currentSchema ? `:current=${JSON.stringify(currentSchema)}` : "";
     const cacheKey = `${completionColumnsKey(connectionId, database, completionTable, completionSchema, catalog, context)}${sessionCacheScope}${contextCacheScope}${options.requireComplete ? ":complete" : ""}`;
     let loadedFromRemote = false;
+    // The SQL Server assistant returns the type name alone for columns.
+    // Read the full declaration for regular tables; keep the assistant's
+    // special lookup for temporary table names.
+    const useSqlServerColumnMetadata = effectiveDbType === "sqlserver" && !completionTable.startsWith("#");
     if (options.forceRefresh || !completionColumnsCache.value[cacheKey]) {
       if (!options.forceRefresh && !options.requireComplete && !usesCurrentSchema) {
         // A persisted list is enough to render the popup. Do not touch the
@@ -2115,7 +2120,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
           if (options.activateConnection !== false) await ensureConnected(connectionId);
           // The completion assistant limits wide tables to 500 candidates, so a
           // forced/revalidating fetch uses the canonical column query instead.
-          if (!options.requireComplete && !options.forceRefresh && !usesCurrentSchema && !catalog) {
+          if (!options.requireComplete && !options.forceRefresh && !usesCurrentSchema && !catalog && !useSqlServerColumnMetadata) {
             try {
               const assistantColumns = await listCompletionAssistantColumns(connectionId, database, completionTable, completionSchema, context, requestRevision, options);
               if (assistantColumns.length > 0) {
@@ -2168,14 +2173,27 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const columns =
       projection && projection.table === completionTable && projection.schema === completionSchema
         ? projection.columns
-        : raw.map((column) => ({
-            name: column.name,
-            table: completionTable,
-            schema: completionSchema,
-            dataType: column.data_type,
-            isNullable: column.is_nullable,
-            comment: column.comment,
-          }));
+        : raw.map((column) => {
+            const displayDataType = column.data_type
+              ? formatMetadataColumnTypeLabel({
+                  dataType: column.data_type,
+                  characterMaximumLength: column.character_maximum_length,
+                  numericPrecision: column.numeric_precision,
+                  numericScale: column.numeric_scale,
+                  databaseType: effectiveDbType,
+                })
+              : undefined;
+            return {
+              name: column.name,
+              table: completionTable,
+              schema: completionSchema,
+              dataType: column.data_type,
+              ...(displayDataType && displayDataType !== column.data_type ? { displayDataType } : {}),
+              ...(column.is_primary_key ? { isPrimaryKey: true } : {}),
+              isNullable: column.is_nullable,
+              comment: column.comment,
+            };
+          });
     projectedColumns.set(raw, { table: completionTable, schema: completionSchema, columns });
     if (!usesCurrentSchema) {
       indexCompletionColumns(connectionId, database, completionTable, completionSchema, columns, catalog, context);

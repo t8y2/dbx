@@ -1887,6 +1887,8 @@ export interface SqlCompletionColumn {
   sourceQualifierSql?: string;
   schema?: string;
   dataType?: string;
+  displayDataType?: string;
+  isPrimaryKey?: boolean;
   isNullable?: boolean;
   comment?: string | null;
 }
@@ -2385,7 +2387,7 @@ class SqlCompletionProvider {
     }
 
     if (!context.exclusiveTableSuggestions && context.suggestColumns) {
-      this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables));
+      this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables, this.input.foreignKeysByTable));
       this.items.push(...buildSelectAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode));
       this.items.push(...buildInsertAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.input.keywordCase, this.matchMode));
       if ((this.input.sequenceCompletionEnabled ?? true) && (isOracleLikeDatabase(this.databaseType) || isSequenceCompletionDatabase(this.databaseType)) && context.qualifier && !completionQualifierIsReferencedTable(context)) {
@@ -7857,6 +7859,7 @@ function buildColumnItems(
   matchMode: SqlCompletionMatchMode = "fuzzy",
   qualifyColumns = true,
   autoAliasTables = false,
+  foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>,
 ): SqlCompletionItem[] {
   // Build a bounded candidate pool before doing duplicate detection, ranking,
   // and completion object materialization. Canonical column arrays remain the
@@ -7891,7 +7894,7 @@ function buildColumnItems(
   // Keep ambiguous names qualified even when optional table prefixes are disabled.
   const qualifyAllColumns = !unqualifiedUpdateSetTarget && shouldQualifyAllCompletionColumns(context, qualifyColumns, autoAliasTables);
   const seen = new Set<string>();
-  const uniqueColumns: Array<SqlCompletionColumn & { key: string; displayLabel: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> = [];
+  const uniqueColumns: Array<SqlCompletionColumn & { key: string; displayLabel: string; sourceColumnName?: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> = [];
   for (const c of relevantCols) {
     const count = nameCount.get(normalizeIdentifierPart(c.name)) || 0;
     if (!unqualifiedUpdateSetTarget && (count > 1 || qualifyAllColumns)) {
@@ -7934,12 +7937,13 @@ function buildColumnItems(
   return rankedColumns.flatMap(({ column, boost }): SqlCompletionItem[] => {
     const nameMatches = matchesIdentifierSearch(column.name, context.prefix, matchMode) || matchesIdentifierSearch(column.displayLabel, context.prefix, matchMode);
     const filterText = column.displayLabel !== column.name ? column.name : nameMatches ? undefined : column.comment?.trim() || context.prefix;
+    const isForeignKey = foreignKeysByTable?.get(column.key)?.some((key) => key.column === (column.sourceColumnName ?? column.name)) ?? false;
     const item: SqlCompletionItem = {
       label: column.displayLabel,
       filterText,
       type: "column" as const,
-      detail: buildColumnDetail(column),
-      info: buildColumnInfo(column),
+      detail: buildColumnDetail(column, isForeignKey),
+      info: buildColumnInfo(column, isForeignKey),
       apply: buildColumnApply(column, context, dialect),
       boost,
       batchSelectionMode,
@@ -7955,12 +7959,16 @@ function buildColumnItems(
   });
 }
 
-function completionColumnsForReferencedTable<T extends SqlCompletionColumn & { key: string }>(table: SqlCompletionReferencedTable, columns: readonly T[]): Array<T & { sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> {
+function completionColumnsForReferencedTable<T extends SqlCompletionColumn & { key: string }>(table: SqlCompletionReferencedTable, columns: readonly T[]): Array<T & { sourceColumnName?: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> {
   const matched = columns.filter((column) => columnMatchesReferencedTable(column, table));
   const aliasedColumns = applyReferencedColumnAliases(table, matched);
   const sourceTableRef = { name: table.name, nameQuoted: table.nameQuoted, alias: table.alias, aliasSql: table.aliasSql };
-  if (!table.alias) return aliasedColumns.map((column) => ({ ...column, sourceTableRef }));
-  return aliasedColumns.map((column) => ({ ...column, sourceAlias: table.alias, sourceQualifierSql: table.aliasSql, sourceTableRef }));
+  return aliasedColumns.map((column, index) => ({
+    ...column,
+    ...(table.alias ? { sourceAlias: table.alias, sourceQualifierSql: table.aliasSql } : {}),
+    sourceColumnName: matched[index]?.name,
+    sourceTableRef,
+  }));
 }
 
 function applyReferencedColumnAliases<T extends SqlCompletionColumn>(table: SqlCompletionReferencedTable, columns: readonly T[]): T[] {
@@ -8040,9 +8048,12 @@ function isKeyColumn(name: string): boolean {
   return lower === "id" || lower.endsWith("_id");
 }
 
-function buildColumnDetail(column: SqlCompletionColumn): string {
+function buildColumnDetail(column: SqlCompletionColumn, isForeignKey: boolean): string {
   const tableInfo = column.schema ? `${column.schema}.${column.table}` : column.table;
-  let detail = column.dataType ? `${tableInfo}  [${column.dataType}]` : tableInfo;
+  const dataType = column.displayDataType ?? column.dataType;
+  let detail = dataType ? `${tableInfo}  [${dataType}]` : tableInfo;
+  if (column.isPrimaryKey) detail += "  PK";
+  if (isForeignKey) detail += "  FK";
   if (column.isNullable === false) {
     detail += "  NOT NULL";
   }
@@ -8056,11 +8067,18 @@ function buildColumnDetail(column: SqlCompletionColumn): string {
   return detail;
 }
 
-function buildColumnInfo(column: SqlCompletionColumn): string | undefined {
-  const hasDetails = !!column.dataType || column.isNullable !== undefined || !!column.comment?.trim();
+function buildColumnInfo(column: SqlCompletionColumn, isForeignKey = false): string | undefined {
+  const dataType = column.displayDataType ?? column.dataType;
+  const hasDetails = !!dataType || column.isPrimaryKey || isForeignKey || column.isNullable !== undefined || !!column.comment?.trim();
   if (!hasDetails) return undefined;
   const title = column.schema ? `${column.schema}.${column.table}.${column.name}` : `${column.table}.${column.name}`;
-  const details = [column.dataType ? `Type: ${column.dataType}` : undefined, column.isNullable === false ? "Nullable: no" : column.isNullable === true ? "Nullable: yes" : undefined, column.comment?.trim() ? `Comment: ${column.comment.trim()}` : undefined].filter((part): part is string => !!part);
+  const details = [
+    dataType ? `Type: ${dataType}` : undefined,
+    column.isPrimaryKey ? "PK" : undefined,
+    isForeignKey ? "FK" : undefined,
+    column.isNullable === false ? "Nullable: no" : column.isNullable === true ? "Nullable: yes" : undefined,
+    column.comment?.trim() ? `Comment: ${column.comment.trim()}` : undefined,
+  ].filter((part): part is string => !!part);
   return [title, ...details].join("\n");
 }
 

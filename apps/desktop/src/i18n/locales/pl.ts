@@ -9270,6 +9270,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "Po elemencie (na końcu)",
     sqlFormatterCommaPositionBefore: "Przed elementem (na początku)",
     sqlFormatterFromClauseLayout: "Układ klauzuli FROM",
+    sqlFormatterAlignJoinsWithFrom: "Wyrównaj JOIN do FROM",
     sqlFormatterFromNewLine: "Tabela w nowej linii",
     sqlFormatterFromSameLine: "FROM z pierwszą tabelą",
     sqlFormatterExpressionWidth: "Szerokość wyrażenia",

@@ -8850,6 +8850,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "Setelah item",
     sqlFormatterCommaPositionBefore: "Sebelum item",
     sqlFormatterFromClauseLayout: "Tata letak klausa FROM",
+    sqlFormatterAlignJoinsWithFrom: "Sejajarkan JOIN dengan FROM",
     sqlFormatterFromNewLine: "Tabel pada baris berikutnya",
     sqlFormatterFromSameLine: "FROM dengan tabel pertama",
     sqlFormatterExpressionWidth: "Lebar ekspresi",

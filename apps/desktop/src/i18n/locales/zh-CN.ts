@@ -10972,6 +10972,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "字段后置（行尾）",
     sqlFormatterCommaPositionBefore: "字段前置（行首）",
     sqlFormatterFromClauseLayout: "FROM 子句布局",
+    sqlFormatterAlignJoinsWithFrom: "JOIN 与 FROM 对齐",
     sqlFormatterFromNewLine: "FROM 与表名分行",
     sqlFormatterFromSameLine: "FROM 与首个表同行",
     sqlFormatterExpressionWidth: "表达式宽度",

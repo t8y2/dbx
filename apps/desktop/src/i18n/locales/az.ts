@@ -8100,6 +8100,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "Elementdən sonra",
     sqlFormatterCommaPositionBefore: "Elementdən əvvəl",
     sqlFormatterFromClauseLayout: "FROM bəndinin düzülüşü",
+    sqlFormatterAlignJoinsWithFrom: "JOIN açar sözlərini FROM ilə hizala",
     sqlFormatterFromNewLine: "Cədvəl növbəti sətirdə",
     sqlFormatterFromSameLine: "FROM ilk cədvəllə birlikdə",
     sqlFormatterExpressionWidth: "İfadə eni",

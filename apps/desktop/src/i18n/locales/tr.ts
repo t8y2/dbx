@@ -7984,6 +7984,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "Öğeden sonra",
     sqlFormatterCommaPositionBefore: "Öğeden önce",
     sqlFormatterFromClauseLayout: "FROM yan tümcesi düzeni",
+    sqlFormatterAlignJoinsWithFrom: "JOIN anahtar sözcüğünü FROM ile hizala",
     sqlFormatterFromNewLine: "Tablo bir sonraki satırda",
     sqlFormatterFromSameLine: "FROM ilk tabloyla birlikte",
     sqlFormatterExpressionWidth: "İfade genişliği",

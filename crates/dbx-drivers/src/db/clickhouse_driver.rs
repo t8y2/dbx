@@ -394,6 +394,27 @@ async fn ch_query_with_client_limit(
     Ok(ChJsonResult { rows: data.len(), meta, data })
 }
 
+// ClickHouse can send HTTP 200 before a command finishes when progress headers are enabled.
+async fn check_clickhouse_response(resp: reqwest::Response) -> Result<reqwest::Response, String> {
+    let status = resp.status();
+    let exception_code = resp
+        .headers()
+        .get("X-ClickHouse-Exception-Code")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|code| *code != 0);
+    if status.is_success() && exception_code.is_none() {
+        return Ok(resp);
+    }
+    let body = resp.text().await.unwrap_or_default();
+    let detail = if body.trim().is_empty() {
+        exception_code.map_or_else(|| status.to_string(), |code| format!("Code: {code}"))
+    } else {
+        body.trim().to_string()
+    };
+    Err(format!("ClickHouse error: {detail}"))
+}
+
 async fn stream_query_once(
     client: &ChClient,
     database: Option<&str>,
@@ -419,11 +440,7 @@ async fn stream_query_once(
     let req = build_request(client, client.http.post(&url).body(sql.to_string()));
     let resp = req.send().await.map_err(|e| format!("ClickHouse request failed: {e}"))?;
     log::info!("[clickhouse] stream response status={}", resp.status());
-    if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        log::error!("[clickhouse] stream error body: {body}");
-        return Err(format!("ClickHouse error: {body}"));
-    }
+    let resp = check_clickhouse_response(resp).await?;
 
     let mut stream = resp.bytes_stream();
     let mut buffer = Vec::new();
@@ -660,15 +677,12 @@ fn request_error_detail(error: &reqwest::Error) -> String {
 pub async fn test_connection(client: &ChClient, timeout: Duration) -> Result<(), String> {
     let url = build_connection_test_url(&client.base_url, client.extra_params.as_deref());
     let req = build_request(client, client.http.post(&url).body(CONNECTION_TEST_SQL));
-    let resp = with_connection_timeout("ClickHouse", timeout, async {
-        req.send().await.map_err(|e| format!("ClickHouse connection failed: {}", request_error_detail(&e)))
+    with_connection_timeout("ClickHouse", timeout, async {
+        let resp =
+            req.send().await.map_err(|e| format!("ClickHouse connection failed: {}", request_error_detail(&e)))?;
+        check_clickhouse_response(resp).await.map(|_| ())
     })
-    .await?;
-    if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("ClickHouse error: {body}"));
-    }
-    Ok(())
+    .await
 }
 
 pub async fn list_databases(client: &ChClient) -> Result<Vec<DatabaseInfo>, String> {
@@ -908,27 +922,14 @@ pub async fn execute_query_with_max_rows(
         );
         let req = build_request(client, client.http.post(&url).body(sql.to_string()));
         let resp = req.send().await.map_err(|e| format!("ClickHouse request failed: {e}"))?;
-        let status = resp.status();
-        let exception_code = resp
-            .headers()
-            .get("X-ClickHouse-Exception-Code")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<u32>().ok())
-            .filter(|code| *code != 0);
-        // Progress headers can commit HTTP 200 before ClickHouse finishes executing.
+        let resp = check_clickhouse_response(resp).await?;
+        // A late exception can also arrive in the body alone.
         let body = resp.text().await.map_err(|e| format!("ClickHouse response failed: {e}"))?;
         let body = body.trim();
-        if !status.is_success()
-            || exception_code.is_some()
-            || (body.starts_with("Code: ") && body.contains(". DB::Exception:"))
+        if (body.starts_with("Code: ") && body.contains(". DB::Exception:"))
             || body.starts_with("Poco::Exception. Code: ")
         {
-            let detail = if body.is_empty() {
-                exception_code.map_or_else(|| status.to_string(), |code| format!("Code: {code}"))
-            } else {
-                body.to_string()
-            };
-            return Err(format!("ClickHouse error: {detail}"));
+            return Err(format!("ClickHouse error: {body}"));
         }
         Ok(QueryResult {
             columns: vec![],
@@ -1281,6 +1282,35 @@ mod tests {
                 assert!(result.unwrap().rows.is_empty());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn streamed_queries_and_connection_test_reject_http_success_with_exception_header() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_http_request(&mut socket).await;
+                socket.write_all(b"HTTP/1.1 200 OK\r\nX-ClickHouse-Exception-Code: 1000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        });
+        let timeout = Duration::from_secs(5);
+        let client = ChClient::new(&format!("http://{address}"), None, None, timeout);
+
+        let insert = execute_query(&client, "default", "WITH 1 AS id INSERT INTO dst SELECT id").await;
+        assert_eq!(insert.unwrap_err(), "ClickHouse error: Code: 1000");
+
+        let export = stream_query_with_max_rows(&client, "default", "SELECT id FROM dst", None, None, |_| {
+            panic!("an exception response must not emit result items")
+        })
+        .await;
+        assert_eq!(export.unwrap_err(), "ClickHouse error: Code: 1000");
+
+        assert_eq!(test_connection(&client, timeout).await.unwrap_err(), "ClickHouse error: Code: 1000");
+        server.await.unwrap();
     }
 
     #[tokio::test]

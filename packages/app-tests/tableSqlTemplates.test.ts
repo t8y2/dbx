@@ -119,8 +119,8 @@ test("builds DELETE template with TODO WHERE clause when no primary key exists",
 
 test("builds INSERT/UPDATE/DELETE templates honoring lower keywordCase (#17301)", () => {
   const options = { databaseType: "postgres" as const, schema: "public", tableName: "users", columns, keywordCase: "lower" as const };
-  assert.equal(buildTableInsertTemplate(options), 'insert into "public"."users" ("name", "created_at")\nvalues (\'name_value\', CURRENT_TIMESTAMP);');
-  assert.equal(buildTableUpdateTemplate(options), 'update "public"."users"\nset "name" = \'name_value\',\n    "created_at" = CURRENT_TIMESTAMP\nwhere "id" = 0;');
+  assert.equal(buildTableInsertTemplate(options), 'insert into "public"."users" ("name", "created_at")\nvalues (\'name_value\', current_timestamp);');
+  assert.equal(buildTableUpdateTemplate(options), 'update "public"."users"\nset "name" = \'name_value\',\n    "created_at" = current_timestamp\nwhere "id" = 0;');
   assert.equal(buildTableDeleteTemplate(options), 'delete from "public"."users"\nwhere "id" = 0;');
   assert.equal(
     buildTableDeleteTemplate({

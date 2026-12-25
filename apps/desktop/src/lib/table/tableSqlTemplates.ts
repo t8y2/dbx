@@ -226,7 +226,7 @@ function columnPlaceholderValue(column: ColumnInfo, options: TableSqlTemplateOpt
   if (typeLooksBoolean(dataType)) return databaseType === "mysql" || databaseType === "sqlite" || databaseType === "rqlite" || databaseType === "cloudflare-d1" ? "1" : templateKeyword(options, "TRUE");
   if (typeLooksDateOnly(dataType)) return "'2024-01-01'";
   if (typeLooksTimeOnly(dataType)) return "'12:00:00'";
-  if (typeLooksTimestamp(dataType)) return databaseType === "tdengine" ? "NOW" : "CURRENT_TIMESTAMP";
+  if (typeLooksTimestamp(dataType)) return databaseType === "tdengine" ? "NOW" : templateKeyword(options, "CURRENT_TIMESTAMP");
   if (typeLooksJson(dataType)) return databaseType === "postgres" || databaseType === "redshift" ? "'{}'::jsonb" : "'{}'";
   if (typeLooksBinary(dataType)) return "''";
   if (typeLooksUuid(dataType)) {

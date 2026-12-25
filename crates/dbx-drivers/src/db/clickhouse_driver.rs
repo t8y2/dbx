@@ -415,6 +415,24 @@ async fn check_clickhouse_response(resp: reqwest::Response) -> Result<reqwest::R
     Err(format!("ClickHouse error: {detail}"))
 }
 
+fn clickhouse_exception_frame<'a>(body: &'a [u8], tag: &str) -> Option<&'a [u8]> {
+    if tag.len() != 16 || !tag.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    let frame = body.strip_suffix(b"\r\n__exception__\r\n")?;
+    let footer_start = frame.iter().rposition(|&byte| byte == b'\n')? + 1;
+    let footer = std::str::from_utf8(&frame[footer_start..]).ok()?;
+    let (length, closing_tag) = footer.split_once(' ')?;
+    if closing_tag != tag || !length.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    // The length includes the line feed ClickHouse appends to the message.
+    let message_start = footer_start.checked_sub(length.parse::<usize>().ok()?)?;
+    let opening = format!("\r\n__exception__\r\n{tag}\r\n");
+    frame[..message_start].strip_suffix(opening.as_bytes())?;
+    Some(&frame[message_start..footer_start])
+}
+
 async fn stream_query_once(
     client: &ChClient,
     database: Option<&str>,
@@ -922,9 +940,24 @@ pub async fn execute_query_with_max_rows(
         );
         let req = build_request(client, client.http.post(&url).body(sql.to_string()));
         let resp = req.send().await.map_err(|e| format!("ClickHouse request failed: {e}"))?;
-        let resp = check_clickhouse_response(resp).await?;
-        // A late exception can also arrive in the body alone.
-        let body = resp.text().await.map_err(|e| format!("ClickHouse response failed: {e}"))?;
+        let mut resp = check_clickhouse_response(resp).await?;
+        let exception_tag =
+            resp.headers().get("X-ClickHouse-Exception-Tag").and_then(|value| value.to_str().ok()).map(str::to_owned);
+        let mut body = Vec::new();
+        let read_result = loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(error),
+            }
+        };
+        // ClickHouse may close a chunked response immediately after the exception frame.
+        if let Some(message) = exception_tag.as_deref().and_then(|tag| clickhouse_exception_frame(&body, tag)) {
+            return Err(format!("ClickHouse error: {}", String::from_utf8_lossy(message)));
+        }
+        read_result.map_err(|e| format!("ClickHouse response failed: {e}"))?;
+        // Older ClickHouse versions can send a bare exception body.
+        let body = String::from_utf8_lossy(&body);
         let body = body.trim();
         if (body.starts_with("Code: ") && body.contains(". DB::Exception:"))
             || body.starts_with("Poco::Exception. Code: ")
@@ -1253,22 +1286,34 @@ mod tests {
 
     #[tokio::test]
     async fn insert_detects_clickhouse_errors_with_http_success_status() {
-        for (body, exception_code, expected_error) in [
-            ("", Some("1000"), Some("Code: 1000")),
-            ("Poco::Exception. Code: 1000, e.code() = 1062, Duplicate entry", None, Some("Duplicate entry")),
-            ("Code: 62. DB::Exception: Syntax error", None, Some("Syntax error")),
-            ("", None, None),
+        let tag = "abcdefghijklmnop";
+        let message = "Code: 1000. DB::Exception: 插入失败\nDetail: duplicate entry\n";
+        let frame = format!("\r\n__exception__\r\n{tag}\r\n{message}{} {tag}\r\n__exception__\r\n", message.len());
+        let invalid_length = frame.replace(&format!("{} {tag}", message.len()), &format!("1 {tag}"));
+        let invalid_footer = frame.strip_suffix("__exception__\r\n").unwrap();
+        for (body, exception_code, exception_tag, expected_error) in [
+            ("", Some("1000"), None, Some("Code: 1000")),
+            ("Poco::Exception. Code: 1000, e.code() = 1062, Duplicate entry", None, None, Some("Duplicate entry")),
+            ("Code: 62. DB::Exception: Syntax error", None, None, Some("Syntax error")),
+            (&frame, None, Some(tag), Some(message)),
+            (&frame, None, Some("ponmlkjihgfedcba"), None),
+            (&invalid_length, None, Some(tag), None),
+            (invalid_footer, None, Some(tag), None),
+            ("", None, Some(tag), None),
         ] {
             use tokio::io::AsyncWriteExt;
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
+            let body = body.to_owned();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 read_http_request(&mut socket).await;
                 let header =
                     exception_code.map_or_else(String::new, |code| format!("X-ClickHouse-Exception-Code: {code}\r\n"));
+                let tag_header =
+                    exception_tag.map_or_else(String::new, |tag| format!("X-ClickHouse-Exception-Tag: {tag}\r\n"));
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 200 OK\r\n{header}{tag_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 socket.write_all(response.as_bytes()).await.unwrap();

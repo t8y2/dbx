@@ -2031,6 +2031,8 @@ export interface BatchSqlExecution {
   mysqlDelimiterCommands?: readonly MysqlDelimiterCommand[];
   editorFingerprint: string;
   sourceOffset: number;
+  /** The submitted SQL was an explicit editor selection, so its retry must not inherit a document comment (#17237). */
+  manualSelection?: boolean;
   completed: number;
   total: number;
   startedAt: number;

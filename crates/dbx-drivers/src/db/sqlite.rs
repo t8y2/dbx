@@ -246,8 +246,8 @@ fn open_network_sqlite_connection(path: &str, flags: OpenFlags) -> Result<Connec
     let uri = sqlite_network_path_uri_with_journal(path, is_wal);
     let conn = match Connection::open_with_flags(&uri, flags) {
         Ok(conn) => conn,
-        Err(err) if should_retry_network_wal_immutable(path, is_wal, is_sqlite_lock_error(&err)) => {
-            return open_network_sqlite_immutable(path, flags);
+        Err(err) if should_probe_network_wal(path, is_wal) && is_sqlite_lock_error(&err) => {
+            return Err(wsl_wal_locked_message(&err));
         }
         Err(err) => return Err(format!("SQLite connection failed: {err}")),
     };
@@ -258,23 +258,9 @@ fn open_network_sqlite_connection(path: &str, flags: OpenFlags) -> Result<Connec
     // so a lazy open alone does not distinguish a usable connection.
     match probe_sqlite_schema(&conn) {
         Ok(()) => Ok(conn),
-        Err(err) if should_retry_network_wal_immutable(path, is_wal, is_sqlite_lock_error(&err)) => {
-            drop(conn);
-            open_network_sqlite_immutable(path, flags)
-        }
+        Err(err) if is_sqlite_lock_error(&err) => Err(wsl_wal_locked_message(&err)),
         Err(_) => Ok(conn),
     }
-}
-
-fn open_network_sqlite_immutable(path: &str, flags: OpenFlags) -> Result<Connection, String> {
-    if sqlite_wal_sidecar_has_pending_frames(path) {
-        return Err(
-            "SQLite connection failed: WAL database has uncheckpointed changes in its -wal file that cannot be read safely over a WSL network share; checkpoint or close the WAL writer and retry."
-                .to_string(),
-        );
-    }
-    let immutable_uri = sqlite_network_path_immutable_uri(path);
-    Connection::open_with_flags(&immutable_uri, flags).map_err(|e| format!("SQLite connection failed: {e}"))
 }
 
 fn probe_sqlite_schema(conn: &Connection) -> rusqlite::Result<()> {
@@ -282,29 +268,17 @@ fn probe_sqlite_schema(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// SQLite WAL needs shared-memory locking that WSL's 9p share does not provide,
-/// so schema reads report `database is locked`. Fall back to a read-only
-/// immutable handle so the schema and data stay queryable; explicit query
-/// parameters are never overridden, and other UNC shares keep reporting locks.
+/// so schema reads report `database is locked`. Refuse the connection with
+/// actionable guidance; an automatic `immutable=1` fallback is unsafe because
+/// WSL writers can change the file after open.
 fn should_probe_network_wal(path: &str, is_wal: bool) -> bool {
-    is_wal && network_wal_fallback_allowed(path)
+    is_wal && is_wsl_network_path(path)
 }
 
-fn should_retry_network_wal_immutable(path: &str, is_wal: bool, is_lock_error: bool) -> bool {
-    is_wal && is_lock_error && network_wal_fallback_allowed(path)
-}
-
-fn network_wal_fallback_allowed(path: &str) -> bool {
-    if !is_wsl_network_path(path) {
-        return false;
-    }
-    let query = sqlite_input_query(path).unwrap_or_default();
-    if sqlite_uri_query_has_param(&query, "immutable") || sqlite_uri_query_has_param(&query, "nolock") {
-        return false;
-    }
-    match sqlite_uri_query_param(&query, "mode") {
-        Some(mode) => mode.eq_ignore_ascii_case("ro"),
-        None => true,
-    }
+fn wsl_wal_locked_message(err: &rusqlite::Error) -> String {
+    format!(
+        "SQLite connection failed: {err}. WAL databases on WSL UNC shares cannot use SQLite's shared-memory locking; move the database to a local path, switch it to journal_mode=DELETE, or append ?immutable=1 only if the file is guaranteed to stay unchanged while connected."
+    )
 }
 
 fn is_sqlite_lock_error(err: &rusqlite::Error) -> bool {
@@ -659,8 +633,12 @@ fn ensure_parent_dir(path: &str) -> Result<(), String> {
 }
 
 fn is_wsl_network_path(path: &str) -> bool {
-    let normalized = path.replace('/', "\\").to_ascii_lowercase();
-    normalized.contains("wsl.localhost") || normalized.contains("wsl$")
+    let normalized = sqlite_input_path(path).replace('/', "\\");
+    let Some(rest) = normalized.strip_prefix("\\\\") else {
+        return false;
+    };
+    let host = rest.split('\\').next().unwrap_or("");
+    host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$")
 }
 
 fn is_network_path(path: &str) -> bool {
@@ -692,23 +670,6 @@ fn sqlite_input_path(path: &str) -> String {
     path_and_query.split('?').next().unwrap_or(path_and_query).to_string()
 }
 
-fn sqlite_input_query(path: &str) -> Option<String> {
-    let restored = restore_plain_unc_path(path);
-    let path_and_query = restored.split('#').next()?;
-    path_and_query.split_once('?').map(|(_, query)| query.to_string())
-}
-
-/// `immutable=1` ignores the `-wal` sidecar, so the automatic fallback is only
-/// safe when no uncheckpointed WAL frames could be hidden from the connection.
-fn sqlite_wal_sidecar_has_pending_frames(path: &str) -> bool {
-    let wal_path = format!("{}-wal", sqlite_input_path(path));
-    match std::fs::metadata(&wal_path) {
-        Ok(metadata) => metadata.len() > 0,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
-    }
-}
-
 /// SQLite marks the database header with file format version 2 in both bytes
 /// 18 and 19 while the database is in WAL mode.
 fn sqlite_file_uses_wal_journal(path: &str) -> bool {
@@ -737,10 +698,6 @@ fn sqlite_network_path_uri_with_journal(path: &str, is_wal: bool) -> String {
         // the cross-platform URI flag; unix-nolock is unavailable on Windows.
         sqlite_network_path_uri_with_defaults(path, &[("nolock", "1")])
     }
-}
-
-fn sqlite_network_path_immutable_uri(path: &str) -> String {
-    sqlite_network_path_uri_with_defaults(path, &[("immutable", "1")])
 }
 
 fn sqlite_network_path_uri_with_defaults(path: &str, defaults: &[(&str, &str)]) -> String {
@@ -1212,43 +1169,34 @@ mod tests {
     }
 
     #[test]
-    fn network_wal_fallback_targets_only_unqualified_wsl_lock_failures() {
-        let wsl = r"\\wsl.localhost\Ubuntu\home\app\wal.db";
-        assert!(is_wsl_network_path(wsl));
+    fn wsl_network_path_matches_only_unc_host() {
+        assert!(is_wsl_network_path(r"\\wsl.localhost\Ubuntu\home\app\wal.db"));
         assert!(is_wsl_network_path(r"\\WSL$\Ubuntu\home\app\wal.db"));
-        assert!(should_retry_network_wal_immutable(wsl, true, true));
-        assert!(!should_retry_network_wal_immutable(wsl, false, true));
-        assert!(!should_retry_network_wal_immutable(wsl, true, false));
-        assert!(!should_retry_network_wal_immutable(r"\\server\share\wal.db", true, true));
-        assert!(!should_retry_network_wal_immutable(&format!("{wsl}?nolock=1"), true, true));
-        assert!(!should_retry_network_wal_immutable(&format!("{wsl}?immutable=1"), true, true));
-        assert!(should_retry_network_wal_immutable(&format!("{wsl}?mode=ro"), true, true));
-        assert!(should_retry_network_wal_immutable(&format!("{wsl}?mode=RO"), true, true));
-        assert!(!should_retry_network_wal_immutable(&format!("{wsl}?mode=rw"), true, true));
-        assert!(!should_retry_network_wal_immutable(&format!("{wsl}?mode=rwc"), true, true));
-        assert!(!should_retry_network_wal_immutable(&format!("{wsl}?mode=memory"), true, true));
-        assert!(should_retry_network_wal_immutable(
-            r"\\?\UNC\wsl.localhost\Ubuntu\home\app\wal.db?mode=ro",
-            true,
-            true
-        ));
-        assert!(!should_retry_network_wal_immutable(
-            r"\\?\UNC\wsl.localhost\Ubuntu\home\app\wal.db?mode=rw",
-            true,
-            true
-        ));
-        assert!(should_probe_network_wal(wsl, true));
-        assert!(!should_probe_network_wal(wsl, false));
-        assert!(!should_probe_network_wal(r"\\server\share\wal.db", true));
-        assert!(!should_probe_network_wal(&format!("{wsl}?nolock=1"), true));
-        assert_eq!(
-            sqlite_network_path_immutable_uri(&format!("{wsl}?mode=ro")),
-            r"file:\\wsl.localhost\Ubuntu\home\app\wal.db?mode=ro&immutable=1"
-        );
+        assert!(is_wsl_network_path(r"\\?\UNC\wsl.localhost\Ubuntu\home\app\wal.db"));
+        assert!(is_wsl_network_path(r"//wsl.localhost/Ubuntu/home/app/wal.db"));
+        assert!(is_wsl_network_path(r"\\wsl.localhost\Ubuntu\home\app\wal.db?mode=ro"));
+        assert!(is_wsl_network_path(r"\\wsl.localhost\Ubuntu\home\app\wal.db#frag"));
+
+        assert!(!is_wsl_network_path(r"\\server\share\wsl.localhost\wal.db"));
+        assert!(!is_wsl_network_path(r"\\server\share\dir\wsl$\wal.db"));
+        assert!(!is_wsl_network_path(r"C:\data\wsl.localhost\wal.db"));
+        assert!(!is_wsl_network_path(r"\\localhost\C$\wsl.localhost\wal.db"));
+        assert!(!is_wsl_network_path(r"\\server\share\wal.db?dir=wsl.localhost"));
+        assert!(!is_wsl_network_path("/home/app/wsl.localhost/wal.db"));
     }
 
     #[test]
-    fn wal_database_opens_without_nolock_and_can_fall_back_to_read_only_immutable() {
+    fn wal_network_probe_is_limited_to_wsl_wal_paths() {
+        let wsl = r"\\wsl.localhost\Ubuntu\home\app\wal.db";
+        assert!(should_probe_network_wal(wsl, true));
+        assert!(!should_probe_network_wal(wsl, false));
+        assert!(!should_probe_network_wal(r"\\server\share\wal.db", true));
+        assert!(!should_probe_network_wal(r"\\server\share\wsl.localhost\wal.db", true));
+        assert!(!should_probe_network_wal(r"C:\wsl.localhost\wal.db", true));
+    }
+
+    #[test]
+    fn wal_database_opens_without_nolock_and_preserves_explicit_immutable() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("wal.db").to_string_lossy().into_owned();
         {
@@ -1270,9 +1218,9 @@ mod tests {
         assert_eq!(count, 2);
         drop(conn);
 
-        let immutable_uri = sqlite_network_path_immutable_uri(&path);
-        let conn = open_network_sqlite_immutable(&path, flags).unwrap();
+        let immutable_uri = sqlite_network_path_uri_with_journal(&format!("{path}?immutable=1"), true);
         assert_eq!(immutable_uri, format!("file:{path}?immutable=1"));
+        let conn = Connection::open_with_flags(&immutable_uri, flags).unwrap();
         let names: Vec<String> = conn
             .prepare("SELECT name FROM items ORDER BY id")
             .unwrap()
@@ -1282,38 +1230,6 @@ mod tests {
             .unwrap();
         assert_eq!(names, vec!["alpha", "beta"]);
         assert!(conn.execute("INSERT INTO items VALUES (3, 'gamma')", []).is_err());
-    }
-
-    #[test]
-    fn immutable_fallback_refuses_uncheckpointed_wal_sidecar() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("pending.db").to_string_lossy().into_owned();
-        let writer = Connection::open(&path).unwrap();
-        let mode: String = writer.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)).unwrap();
-        assert_eq!(mode.to_ascii_lowercase(), "wal");
-        writer
-            .execute_batch(
-                "PRAGMA wal_autocheckpoint=0; CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'alpha');",
-            )
-            .unwrap();
-        assert!(sqlite_wal_sidecar_has_pending_frames(&path));
-        assert!(sqlite_wal_sidecar_has_pending_frames(&format!("{path}?mode=ro")));
-
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI;
-        let err = open_network_sqlite_immutable(&path, flags).unwrap_err();
-        assert!(err.contains("uncheckpointed changes"), "{err}");
-
-        drop(writer);
-        assert!(!sqlite_wal_sidecar_has_pending_frames(&path));
-        let conn = open_network_sqlite_immutable(&path, flags).unwrap();
-        let names: Vec<String> = conn
-            .prepare("SELECT name FROM items ORDER BY id")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(names, vec!["alpha"]);
     }
 
     #[cfg(target_os = "windows")]

@@ -345,6 +345,7 @@ import {
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
   mcpWebBackendUrl,
+  mcpProfileEnv,
   type McpHttpClientTab,
   type McpLaunchConfig,
   preferMcpNativeLaunch,
@@ -5857,7 +5858,7 @@ const mcpLaunchConfig = computed<McpLaunchConfig | undefined>(() => {
       },
     };
   }
-  const env = mcpStatus.value?.data_dir ? { DBX_DATA_DIR: mcpStatus.value.data_dir } : undefined;
+  const env = mcpProfileEnv(mcpStatus.value);
   if (mcpStatus.value?.native_bin_path) {
     return preferMcpNativeLaunch({ command: "dbx-mcp-server", env }, mcpStatus.value.native_bin_path);
   }

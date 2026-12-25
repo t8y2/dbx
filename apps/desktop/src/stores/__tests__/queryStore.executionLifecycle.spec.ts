@@ -67,6 +67,21 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  it.each(["jdbc:odps:https://example.test/api?project=reporting", "jdbc:h2:mem:reporting"])("captures MaxCompute setup for result export on %s", async (connectionString) => {
+    const connections = useConnectionStore();
+    connections.connections.push({ id: "original", name: "JDBC", db_type: "jdbc", host: "", port: 0, username: "", password: "", connection_string: connectionString });
+    vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+    const { store, id, tab } = setup();
+    const setupStatement = "SET odps.sql.allow.fullscan = true";
+    const query = "SELECT * FROM orders";
+    tab.resultBaseSql = `${setupStatement}; ${query};`;
+    tab.result = { ...emptyResult(), columns: ["id"], rows: [[1]], statement_index: 1, sourceStatement: query };
+
+    const request = await store.buildQueryResultExportRequest(id, { exportId: "export", filePath: "orders.csv", format: "csv" });
+    expect(request?.sql).toBe(query);
+    expect(request?.setupSql).toEqual(connectionString.startsWith("jdbc:odps:") ? [setupStatement] : undefined);
+  });
+
   it.each(["ack", "timeout", "failure"])("settles only the cancelled multi-database worker on %s", async (mode) => {
     const { store, id, tab } = setup();
     const workerId = store.createMultiDbExecutionWorker(id, { connectionId: "worker", database: "other" }, "scope")!;

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 pub(super) const EXE: &str = "dbx-mcp.exe";
 pub(super) const MARKER: &str = ".dbx-mcp-version";
 const PENDING: &str = ".dbx-mcp-pending";
+const VERIFYING: &str = "verifying.json";
 const LOCK: &str = ".dbx-mcp-install.lock";
 
 pub(crate) struct Lock {
@@ -116,7 +117,9 @@ fn recover(bin: &Path, recovery: Recovery<'_>) -> Result<(), String> {
     if !check_path(&pending, true)? {
         return Ok(());
     }
-    let journal = pending.join("journal.json");
+    let verifying = pending.join(VERIFYING);
+    let needs_rollback = check_path(&verifying, false)?;
+    let journal = if needs_rollback { verifying } else { pending.join("journal.json") };
     if !check_path(&journal, false)? {
         return Err("Missing journal".into());
     }
@@ -126,8 +129,12 @@ fn recover(bin: &Path, recovery: Recovery<'_>) -> Result<(), String> {
     // A manual install may publish the exact staged release (PowerShell LF,
     // CMD CRLF). Both hashes were recorded after a successful staged probe.
     // Never use this shortcut for a failed final probe in the active transaction.
+    let exact_pair = current.iter().zip(&saved).all(|(now, (_, staged))| now.as_ref() == Some(staged));
     if let Recovery::Interrupted(probe) = recovery {
-        if current.iter().zip(&saved).all(|(now, (before, _))| now.is_some() && now != before) {
+        // A failed final probe leaves the staged pair in place if rollback
+        // also fails. Only a subsequent replacement can supersede that state.
+        let may_be_manual = !needs_rollback || !exact_pair;
+        if may_be_manual && current.iter().zip(&saved).all(|(now, (before, _))| now.is_some() && now != before) {
             let marker = fs::read_to_string(bin.join(MARKER)).map_err(|e| e.to_string())?;
             let version = marker.trim_end_matches(['\r', '\n']);
             let matches_staged = current[0].as_ref() == Some(&saved[0].1)
@@ -173,6 +180,22 @@ fn sync_file(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Sync MCP installation files: {e}"))
 }
 
+pub(super) fn reconcile_marker(bin: &Path, version: &str) -> Result<(), String> {
+    let marker = bin.join(MARKER);
+    if fs::read_to_string(&marker).is_ok_and(|s| s.trim_end_matches(['\r', '\n']) == version) {
+        return Ok(());
+    }
+    let repair = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut temp = tempfile::NamedTempFile::new_in(bin)?;
+        writeln!(temp, "{version}")?;
+        temp.as_file().sync_all()?;
+        temp.persist(marker)?;
+        Ok(())
+    };
+    repair().map_err(|e| format!("Repair MCP version marker for {version}: {e}"))
+}
+
 fn prepare(bin: &Path, stage: &Path) -> Result<(), String> {
     let backup = stage.join("backup");
     fs::create_dir(&backup).map_err(|e| e.to_string())?;
@@ -202,6 +225,9 @@ pub(super) fn publish(bin: &Path, stage: &Path, verify: impl Fn(&Path) -> Result
             fs::rename(stage.join(name), bin.join(name))
                 .map_err(|e| format!("Replace {name}: {e}. Close MCP clients and check write permissions."))?;
         }
+        let pending = bin.join(PENDING);
+        fs::rename(pending.join("journal.json"), pending.join(VERIFYING))
+            .map_err(|e| format!("Record final verification: {e}"))?;
         verify(&bin.join(EXE))?;
         retire(bin).map_err(|e| format!("Finalize installation: {e}"))
     };

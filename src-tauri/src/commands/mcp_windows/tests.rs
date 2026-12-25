@@ -54,8 +54,8 @@ fn legacy_marker_prevents_downgrades_and_invalid_targets_never_reach_transport()
     for bad in ["latest", "0.4.155-rc.1", "0.4.155+build", "0.4.155/../x", "0.4.155 & echo x"] {
         assert!(install_in(bin, "win32-x64", Some(bad), &get, probe).is_err());
     }
-    let message = install_in(bin, "win32-x64", Some("0.4.155"), &get, probe).unwrap();
-    assert!(message.contains("Keeping newer"));
+    let error = install_in(bin, "win32-x64", Some("0.4.155"), &get, probe).unwrap_err();
+    assert!(error.contains("refusing to downgrade"));
     assert_eq!(fs::read(bin.join(MARKER)).unwrap(), b"0.4.156\r\n");
     fs::remove_file(bin.join(MARKER)).unwrap();
     assert!(install_in(bin, "win32-x64", Some("0.4.155"), &get, probe).is_err());

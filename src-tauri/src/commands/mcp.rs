@@ -325,8 +325,7 @@ pub async fn check_mcp_server_status(app: AppHandle) -> Result<McpServerStatus, 
     if let Some(native) = native {
         let latest_version = latest_version.ok();
         let update_available = native
-            .version
-            .as_deref()
+            .status_version()
             .zip(latest_version.as_deref())
             .is_some_and(|(current, latest)| dbx_core::update::is_newer_version(latest, current));
         return Ok(McpServerStatus {
@@ -338,7 +337,7 @@ pub async fn check_mcp_server_status(app: AppHandle) -> Result<McpServerStatus, 
             npm_installed,
             node_path,
             node_version,
-            current_version: native.version.clone(),
+            current_version: native.status_version().map(str::to_owned),
             latest_version,
             update_available,
             bin_path: Some(path_string(&native.binary)),

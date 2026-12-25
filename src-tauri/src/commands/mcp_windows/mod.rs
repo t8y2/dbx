@@ -150,9 +150,15 @@ fn install_in(
             .or_else(|| fs::read_to_string(bin.join(MARKER)).ok().and_then(|s| release::version(s.trim()).ok()))
             .ok_or("Cannot verify existing MCP version. Check the executable and version marker before retrying.")?;
         if current > target {
+            if reported.is_none() {
+                return Err(format!(
+                    "Cannot verify MCP --version. The marker indicates {current}; refusing to downgrade to {target}."
+                ));
+            }
             return Ok(format!("Keeping newer DBX MCP {current} (requested {target})."));
         }
         if current == target && reported.is_some() {
+            transaction::reconcile_marker(bin, &target.to_string())?;
             return Ok(format!("DBX MCP {target} is already installed."));
         }
     }

@@ -20,6 +20,8 @@ enum NativeInstallationKind {
 pub(super) struct NativeInstallation {
     pub binary: PathBuf,
     pub version: Option<String>,
+    #[cfg(windows)]
+    version_from_marker: bool,
     kind: NativeInstallationKind,
 }
 
@@ -95,6 +97,10 @@ fn discover(directory: &Path) -> Option<NativeInstallation> {
     let version = None;
     let mut installation = discover_binary(binary, version, NativeInstallationKind::Installer)?;
     if installation.version.is_none() {
+        #[cfg(windows)]
+        {
+            installation.version_from_marker = true;
+        }
         installation.version =
             std::fs::read_to_string(directory.join(".dbx-mcp-version")).ok().and_then(|value| parse_version(&value));
     }
@@ -132,7 +138,13 @@ fn discover_binary(
         }
     }
     let version = binary_version(&binary).or(fallback_version);
-    Some(NativeInstallation { binary, version, kind })
+    Some(NativeInstallation {
+        binary,
+        version,
+        kind,
+        #[cfg(windows)]
+        version_from_marker: false,
+    })
 }
 
 /// Result of probing whether a background `dbx-mcp` launch can read the DBX
@@ -204,6 +216,15 @@ pub(super) fn install_command() -> &'static str {
 }
 
 impl NativeInstallation {
+    // A legacy marker can prevent a downgrade but cannot prove a binary runs.
+    pub(super) fn status_version(&self) -> Option<&str> {
+        #[cfg(windows)]
+        if self.version_from_marker {
+            return None;
+        }
+        self.version.as_deref()
+    }
+
     pub fn source(&self) -> &'static str {
         match self.kind {
             NativeInstallationKind::Installer => "native",

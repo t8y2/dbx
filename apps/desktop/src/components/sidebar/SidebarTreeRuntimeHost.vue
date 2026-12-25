@@ -346,7 +346,7 @@ import { createSidebarActionRequest, createSidebarActionTarget, findSidebarActio
 import { collapseSubtreeDescendants } from "@/lib/sidebar/sidebarTreeCollapse";
 import { createSidebarMenuContext, normalizeSidebarMenuDescriptors } from "@/lib/sidebar/sidebarTreeMenuDescriptors";
 import { driverProfileDatabaseWorkspace } from "@/lib/database/driverProfileExtensions";
-import type { SidebarDangerDialogRequest } from "@/lib/sidebar/sidebarDangerDialog";
+import { canPrepareSidebarTableMutation, type SidebarDangerDialogRequest } from "@/lib/sidebar/sidebarDangerDialog";
 import {
   fallbackCreateDatabaseCharset,
   sidebarTreeDialogOwner,
@@ -4130,19 +4130,22 @@ function droppedTableObjectTypeForNode(node: TreeNode): "TABLE" | "VIEW" | "MATE
   return null;
 }
 
-function closeDroppedTableObjectTabsForNode(node: TreeNode) {
+function closeDroppedTableObjectTabsForNode(node: TreeNode, options?: { skipPendingChanges?: boolean }) {
   const objectType = droppedTableObjectTypeForNode(node);
   if (!objectType || !node.connectionId || !node.database) return;
   const config = connectionStore.getConfig(node.connectionId);
   const dataTabSchema = connectionObjectTreeNodeSchema(config, node.database, node.schema);
-  queryStore.closeDroppedTableObjectTabs({
-    connectionId: node.connectionId,
-    database: node.database,
-    schema: dataTabSchema,
-    schemaCandidates: [node.schema, dataTabSchema],
-    name: node.label,
-    objectType,
-  });
+  queryStore.closeDroppedTableObjectTabs(
+    {
+      connectionId: node.connectionId,
+      database: node.database,
+      schema: dataTabSchema,
+      schemaCandidates: [node.schema, dataTabSchema],
+      name: node.label,
+      objectType,
+    },
+    options,
+  );
 }
 
 function tableDataRefreshTargetForNode(node: TreeNode) {
@@ -4159,11 +4162,11 @@ function tableDataRefreshTargetForNode(node: TreeNode) {
   };
 }
 
-async function refreshMutatedTableDataTabsForNode(node: TreeNode) {
+async function refreshMutatedTableDataTabsForNode(node: TreeNode, options?: { skipPendingChanges?: boolean }) {
   const target = tableDataRefreshTargetForNode(node);
   if (!target) return;
   try {
-    await queryStore.refreshDataTabsForTable(target);
+    await queryStore.refreshDataTabsForTable(target, options);
   } catch (error) {
     console.warn("[DBX][table-data-refresh-after-mutation:error]", { target, error });
   }
@@ -4388,6 +4391,7 @@ function requestBatchDrop() {
   const selected = selectedBatchDropTargets();
   if (!selected.length) return;
   const targets = selected.some((target) => !!exactOracleTriggerNodeMetadata(target)) ? selected.map(createSidebarActionTarget) : selected.slice();
+  if (!canPrepareSidebarTableMutation(activeNode.value, targets)) return;
   const managed = targets.filter(isManagedTypeNode);
   if (managed.length) {
     void (async () => {
@@ -4396,7 +4400,7 @@ function requestBatchDrop() {
       );
       for (const node of unique) if (!(await manageTypeDropNode(node))) return;
       const remaining = targets.filter((node) => !managed.includes(node));
-      if (!remaining.length) return;
+      if (!remaining.length || !canPrepareSidebarTableMutation(activeNode.value, remaining)) return;
       batchDropTargets.value = remaining;
       batchDropCascade.value = false;
       batchForeignKeyChecks.value = "default";
@@ -4416,7 +4420,7 @@ function requestBatchDrop() {
 
 function requestBatchTruncate() {
   const targets = selectedBatchTruncateTargets();
-  if (!targets.length) return;
+  if (!targets.length || !canPrepareSidebarTableMutation(activeNode.value, targets)) return;
   batchTruncateTargets.value = targets.slice();
   batchTruncateCascade.value = false;
   batchForeignKeyChecks.value = "default";
@@ -4426,7 +4430,7 @@ function requestBatchTruncate() {
 
 function requestBatchEmpty() {
   const targets = selectedBatchEmptyTargets();
-  if (!targets.length) return;
+  if (!targets.length || !canPrepareSidebarTableMutation(activeNode.value, targets)) return;
   batchEmptyTargets.value = targets.slice();
   batchEmptyPreviewSql.value = "";
   batchForeignKeyChecks.value = "default";
@@ -4476,7 +4480,7 @@ async function refreshBatchMysqlAutoIncrementPreviewSql() {
 
 function requestBatchMysqlAutoIncrement() {
   const targets = selectedBatchMysqlAutoIncrementTargets();
-  if (!targets.length) return;
+  if (!targets.length || !canPrepareSidebarTableMutation(activeNode.value, targets)) return;
   batchMysqlAutoIncrementTargets.value = targets.slice();
   mysqlAutoIncrementValue.value = "1";
   batchMysqlAutoIncrementPreviewSql.value = "";
@@ -7475,6 +7479,7 @@ routeDangerDialog(showEmptyTableConfirm, () =>
 
 routeDangerDialog(showBatchEmptyConfirm, () =>
   dangerRequest({
+    targets: batchEmptyTargets.value.map(createSidebarActionTarget),
     title: batchEmptyConfirmTitle(),
     message: batchEmptyConfirmMessage(),
     get sql() {
@@ -7580,6 +7585,7 @@ routeDangerDialog(showMysqlAutoIncrementConfirm, () =>
 
 routeDangerDialog(showBatchMysqlAutoIncrementConfirm, () =>
   dangerRequest({
+    targets: batchMysqlAutoIncrementTargets.value.map(createSidebarActionTarget),
     title: t("contextMenu.batchMysqlAutoIncrementTitle", { count: batchMysqlAutoIncrementTargets.value.length }),
     message: t("contextMenu.batchMysqlAutoIncrementMessage", { count: batchMysqlAutoIncrementTargets.value.length }),
     detailsText: t("contextMenu.mysqlAutoIncrementNonemptyHint"),
@@ -7629,6 +7635,7 @@ routeDangerDialog(showDropTableChildObjectConfirm, () =>
 
 routeDangerDialog(showBatchDropConfirm, () =>
   dangerRequest({
+    targets: batchDropTargets.value.map(createSidebarActionTarget),
     title: batchDropConfirmTitle(),
     message: batchDropConfirmMessage(),
     get sql() {
@@ -7671,6 +7678,7 @@ routeDangerDialog(showBatchDropConfirm, () =>
 
 routeDangerDialog(showBatchTruncateConfirm, () =>
   dangerRequest({
+    targets: batchTruncateTargets.value.map(createSidebarActionTarget),
     title: batchTruncateConfirmTitle(),
     message: batchTruncateConfirmMessage(),
     get sql() {

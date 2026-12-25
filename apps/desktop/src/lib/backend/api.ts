@@ -204,6 +204,7 @@ export const loadSavedSqlFile = forward("loadSavedSqlFile");
 export const saveSavedSqlFolder = forward("saveSavedSqlFolder");
 export const deleteSavedSqlFolder = forward("deleteSavedSqlFolder");
 export const saveSavedSqlFile = forward("saveSavedSqlFile");
+export const updateSavedSqlTargets = forward("updateSavedSqlTargets");
 export const saveDefaultQueryContent = forward("saveDefaultQueryContent");
 export const deleteSavedSqlFile = forward("deleteSavedSqlFile");
 export const savedSqlStorageDir = forward("savedSqlStorageDir");
@@ -285,6 +286,7 @@ export const listDorisPartitions = forward("listDorisPartitions");
 export const listInvalidIndexes = forward("listInvalidIndexes");
 export const listSubpartitions = forward("listSubpartitions");
 export const getTableDdl = forward("getTableDdl");
+export const loadSchemaDiffMetadata = forward("loadSchemaDiffMetadata");
 export const getTableDisplayDdl = forward("getTableDisplayDdl");
 export const listFunctions = forward("listFunctions");
 export const loadSchemaDiffRoutines = forward("loadSchemaDiffRoutines");
@@ -500,6 +502,7 @@ export const saveSavedSqlEditorPositions = forward("saveSavedSqlEditorPositions"
 export const loadTransferTaskLibrary = forward("loadTransferTaskLibrary");
 export const saveTransferTaskLibrary = forward("saveTransferTaskLibrary");
 export const webdavSyncTest = forward("webdavSyncTest");
+export const openTemporaryWorkspace = forward("openTemporaryWorkspace");
 export const migrationStatus = forward("migrationStatus");
 export const migrationStart = forward("migrationStart");
 export const migrationRetry = forward("migrationRetry");
@@ -741,6 +744,7 @@ export const redisJsonSet = forward("redisJsonSet");
 export const redisCheckJsonModule = forward("redisCheckJsonModule");
 export const redisSetTtl = forward("redisSetTtl");
 export const redisSetExpireAt = forward("redisSetExpireAt");
+export const redisTransferKeys = forward("redisTransferKeys", false);
 export const redisSetKeysTtl = forward("redisSetKeysTtl");
 export const redisSetKeysExpireAt = forward("redisSetKeysExpireAt");
 export const redisDeleteKeys = forward("redisDeleteKeys");
@@ -1185,6 +1189,8 @@ export type {
   RedisKeyInfo,
   RedisKeyMetadata,
   RedisKeysExpiryResult,
+  RedisTransfer,
+  RedisTransferResult,
   RedisListItem,
   RedisSetItem,
   RedisStreamConsumer,

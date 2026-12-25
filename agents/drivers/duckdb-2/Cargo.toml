@@ -8,7 +8,7 @@ license = "Apache-2.0"
 publish = false
 
 # DuckDB 2.0 ships as a second driver package so users can opt in while the
-# default keeps 1.5.5. Both packages compile the same source; only the engine
+# default keeps 1.5.6. Both packages compile the same source; only the engine
 # dependency differs.
 [lib]
 name = "dbx_duckdb_driver"

@@ -539,7 +539,7 @@ function annotateQueryResultSources(results: QueryResult[], sql: string, databas
   let useDatabase: string | undefined;
   for (const result of results) {
     const explicitIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
-    if (explicitIndex === undefined && databaseType === "sqlserver" && result.manual_transaction_rolled_back === true) {
+    if (explicitIndex === undefined && databaseType === "sqlserver" && result.manual_transaction_session_ended === true) {
       // A multi-statement GO batch yields several result sets (or an error) that
       // cannot be attributed to one source statement; without a backend
       // statement index they must not be mapped to another statement by
@@ -9240,18 +9240,17 @@ export const useQueryStore = defineStore("query", () => {
             try {
               if (effectiveDbType === "sqlserver") tab.txnStatus = "executing";
               const results = await executeInTransaction(txnSessionId);
-              const lateRolledBack = results.find((result) => result.execution_error === true && result.manual_transaction_rolled_back === true);
-              if (effectiveDbType === "sqlserver" && writeWaitExpired && lateRolledBack) {
+              const lateSessionFailure = results.find((result) => result.execution_error === true && result.manual_transaction_session_ended === true);
+              if (effectiveDbType === "sqlserver" && writeWaitExpired && lateSessionFailure) {
                 // The local write deadline already returned to the caller, but
-                // the backend has now rolled back and removed the session. Never
-                // restore "active" on an abandoned rolled-back response; report
-                // the typed outcome with the same ownership checks as the late
-                // rejection path. Abandoned results are released by the caller.
+                // the backend has now removed the session. Keep the typed outcome
+                // with the same ownership checks as the late rejection path.
+                // Abandoned results are released by the caller.
                 for (const result of results) {
-                  if (result.manual_transaction_rolled_back === true && result.large_value_context?.txnSessionId) result.large_value_context = undefined;
+                  if (result.manual_transaction_session_ended === true && result.large_value_context?.txnSessionId) result.large_value_context = undefined;
                 }
                 if (findExecutionTab(id) === tab && tab.txnSessionId === txnSessionId) {
-                  reportSqlServerTransactionError(tab, lateRolledBack.error ?? queryResultErrorText(lateRolledBack));
+                  reportSqlServerTransactionError(tab, lateSessionFailure.error ?? queryResultErrorText(lateSessionFailure));
                 }
                 return results;
               }
@@ -9262,7 +9261,7 @@ export const useQueryStore = defineStore("query", () => {
                 // The manual transaction endpoint returns only the failing statement
                 // number. Earlier COMMITs survive the rollback of the final transaction.
                 const message = normalizeBackendError(error)?.detail ?? (error instanceof Error ? error.message : String(error));
-                const failure = /^Statement ([1-9]\d*) failed:[\s\S]* The manual transaction was rolled back\.$/.exec(message.trim());
+                const failure = /^Statement ([1-9]\d*) failed:[\s\S]* The manual transaction (?:was rolled back\.$|session was discarded; rollback could not be confirmed\.)/.exec(message.trim());
                 if (failure) {
                   const statements = splitSqlStatementRanges(sqlToExecute, effectiveDbType, sqlStatementParameterOptions);
                   const failedStatement = Number(failure[1]);
@@ -9337,27 +9336,21 @@ export const useQueryStore = defineStore("query", () => {
         void releaseResultLargeValues(...responseResults);
         return false;
       }
-      // A manual-transaction statement failure now comes back as a successful
-      // response carrying the results collected before the failing statement
-      // plus a synthesized error result and a rolled-back marker (core keeps
-      // the rollback safety semantics). Clear the dead session before the
-      // sticky-dirty aggregation and result publishing run, so the view shows
-      // the rollback instead of a live transaction and every collected result
-      // stays viewable (#16290). Mirrors the `rolled back` error-path cleanup.
-      const rolledBackManualBatch = tab.autoCommit === false && responseResults.some((result) => result.manual_transaction_rolled_back === true);
-      if (rolledBackManualBatch) {
+      // Clear the ended manual session before updating transaction state and
+      // publishing the preserved results. The failure carries the rollback outcome.
+      const endedManualBatch = tab.autoCommit === false && responseResults.some((result) => result.manual_transaction_session_ended === true);
+      if (endedManualBatch) {
         for (const result of responseResults) {
-          if (result.manual_transaction_rolled_back !== true || !result.large_value_context?.txnSessionId) continue;
-          // The rollback removed the transaction session and invalidated its
-          // server-side large values. Drop the dead context so reads fail with
+          if (result.manual_transaction_session_ended !== true || !result.large_value_context?.txnSessionId) continue;
+          // Ending the transaction invalidated its server-side large values. Drop the dead context so reads fail with
           // the local missing-context guidance instead of asking the backend
           // for a removed transaction session; truncated previews stay in the
           // rows with their large-value markers.
           result.large_value_context = undefined;
         }
       }
-      if (rolledBackManualBatch && tab.txnSessionId) {
-        const failedResult = responseResults.find((result) => result.execution_error === true && result.manual_transaction_rolled_back === true);
+      if (endedManualBatch && tab.txnSessionId) {
+        const failedResult = responseResults.find((result) => result.execution_error === true && result.manual_transaction_session_ended === true);
         if (failedResult) {
           // The rejection path ran connection-loss detection on every thrown
           // statement error. The synthesized error result carries the same
@@ -9541,7 +9534,7 @@ export const useQueryStore = defineStore("query", () => {
         // A rolled-back manual batch already ran the rollback-aware index
         // refresh before its session state was cleared; the ordinary refresh
         // would misread rolled-back DDL as committed.
-        if (current.mode === "query" && !options?.pagination?.sessionId && !rolledBackManualBatch) {
+        if (current.mode === "query" && !options?.pagination?.sessionId && !endedManualBatch) {
           const executedStatements = results.flatMap((result) => (result.sourceStatement && !isQueryExecutionErrorResult(result) ? [result.executedStatement ?? result.sourceStatement] : []));
           const autoCommitRolledBack = current.autoCommit !== false && results.some((result) => result.auto_commit_explicit_transaction_rolled_back === true || result.auto_commit_session_autocommit_rolled_back === true);
           refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType, autoCommitRolledBack, hadAutoCommitOpenTransaction);
@@ -9840,9 +9833,8 @@ export const useQueryStore = defineStore("query", () => {
         const idleTimeout = isManualTransactionSessionExpired(e) || errMsg.includes("已自动回滚");
         if (idleTimeout) {
           markManualTransactionIdleExpired(tab);
-        } else if (/rolled.?back/i.test(errMsg) || /transaction session not found/i.test(errMsg) || /agent runtime terminated/i.test(errMsg)) {
-          // Statement failure that disposed the manual session: the `rolled back`
-          // message fragment is a frontend cleanup compatibility contract.
+        } else if (/rolled.?back/i.test(errMsg) || /transaction session not found/i.test(errMsg) || errMsg.includes("The manual transaction session was discarded; rollback could not be confirmed.") || /agent runtime terminated/i.test(errMsg)) {
+          // Rejected result requests use the backend's session-ending diagnostic.
           clearTxnPossiblyDirty(tab);
           tab.txnSessionId = undefined;
           tab.txnAutoRolledBack = false;

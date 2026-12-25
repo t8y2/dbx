@@ -62,7 +62,7 @@ describe("cursor offset original-value ownership", () => {
       affected_rows: 0,
       execution_time_ms: 0,
       execution_error: true,
-      manual_transaction_rolled_back: true,
+      manual_transaction_session_ended: true,
     };
     const closeSession = vi.fn();
     const releaseResults = vi.fn(async () => {});

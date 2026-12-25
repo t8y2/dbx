@@ -666,12 +666,9 @@ pub async fn execute(
             )
             .await;
             guard.armed = false;
-            // UI callers keep the rollback safety semantics above, but the
-            // results already fetched stay viewable: return them plus a
-            // synthesized error result marked rolled back so the frontend
-            // clears the dead session and shows every tab (#16290). Statements
-            // after the failing GO batch are not executed. Bound BLOB saves
-            // and cursor page fetches keep the rejection contract.
+            // UI callers keep the completed results and the failing GO batch's
+            // error (#16290). The session ended even when rollback could not be
+            // confirmed. Bound saves and cursor page fetches still reject.
             if options.preserve_partial_results
                 && options.bound_statements.is_none()
                 && options.result_session_id.is_none()
@@ -699,9 +696,9 @@ pub async fn execute(
                     statement_index,
                     backend_error,
                 )
-                .with_manual_transaction_rolled_back();
+                .with_manual_transaction_session_ended();
                 for result in &mut collected {
-                    result.manual_transaction_rolled_back = true;
+                    result.manual_transaction_session_ended = true;
                 }
                 collected.push(error_result);
                 return Ok(collected);
@@ -1177,8 +1174,8 @@ for line in sys.stdin:
         assert_eq!(results.len(), 3);
         assert_eq!(results[0].statement_index, Some(0));
         assert_eq!(results[1].statement_index, Some(0));
-        assert!(results[0].manual_transaction_rolled_back);
-        assert!(results[1].manual_transaction_rolled_back);
+        assert!(results[0].manual_transaction_session_ended);
+        assert!(results[1].manual_transaction_session_ended);
         let failed = &results[2];
         assert!(failed.execution_error);
         assert_eq!(failed.statement_index, Some(1));
@@ -1200,10 +1197,10 @@ for line in sys.stdin:
         assert_eq!(results.len(), 2);
         assert!(!results[0].execution_error);
         assert_eq!(results[0].statement_index, None);
-        assert!(results[0].manual_transaction_rolled_back);
+        assert!(results[0].manual_transaction_session_ended);
         assert!(results[1].execution_error);
         assert_eq!(results[1].statement_index, Some(2));
-        assert!(results[1].manual_transaction_rolled_back);
+        assert!(results[1].manual_transaction_session_ended);
     }
 
     #[tokio::test]
@@ -1241,12 +1238,12 @@ for line in sys.stdin:
         .unwrap();
         assert_eq!(results.len(), 2);
         assert!(!results[0].execution_error);
-        assert!(results[0].manual_transaction_rolled_back);
+        assert!(results[0].manual_transaction_session_ended);
         assert_eq!(results[0].statement_index, Some(0));
         assert!(results[0].result.rows[0][0].as_str().unwrap().contains("SELECT 1"));
         let failed = &results[1];
         assert!(failed.execution_error);
-        assert!(failed.manual_transaction_rolled_back);
+        assert!(failed.manual_transaction_session_ended);
         assert_eq!(failed.statement_index, Some(1));
         let message = failed.result.rows[0][0].as_str().unwrap();
         assert!(message.starts_with("Batch 2 failed: "), "{message}");
@@ -1278,9 +1275,9 @@ for line in sys.stdin:
         .await
         .unwrap();
         assert_eq!(results.len(), 2);
-        assert!(results[0].manual_transaction_rolled_back);
+        assert!(results[0].manual_transaction_session_ended);
         let failed = &results[1];
-        assert!(failed.manual_transaction_rolled_back);
+        assert!(failed.manual_transaction_session_ended);
         assert_eq!(failed.statement_index, Some(1));
         let error = failed.error.as_ref().unwrap();
         assert_eq!(error.code(), "DBX-TXN-1005");
@@ -1307,9 +1304,9 @@ for line in sys.stdin:
         .await
         .unwrap();
         assert_eq!(results.len(), 2);
-        assert!(results[0].manual_transaction_rolled_back);
+        assert!(results[0].manual_transaction_session_ended);
         let failed = &results[1];
-        assert!(failed.manual_transaction_rolled_back);
+        assert!(failed.manual_transaction_session_ended);
         let error = failed.error.as_ref().unwrap();
         assert_eq!(error.code(), "DBX-TXN-1006");
         assert_eq!(serde_json::to_value(error).unwrap()["transactionOutcome"], "unknown");

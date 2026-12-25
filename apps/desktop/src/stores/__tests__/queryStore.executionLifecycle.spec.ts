@@ -347,7 +347,7 @@ describe("query execution ownership", () => {
         rows: [[1]],
         statement_index: 0,
         manual_transaction_proven_read_only: true,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
         large_value_cells: [{ row_index: 0, column_index: 0, original_bytes: 1000, value_ref: "lob-ref" }],
         large_value_context: { connectionId: "original", database: "db", clientSessionId: "client", txnSessionId: "txn" },
       },
@@ -357,7 +357,7 @@ describe("query execution ownership", () => {
         rows: [["Statement 2 failed: invalid column [AB]. The manual transaction was rolled back."]],
         execution_error: true,
         statement_index: 1,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
       },
     ]);
     await store.executeTabSql(id, "select 1 from dual;\nselect AB from dual");
@@ -378,7 +378,10 @@ describe("query execution ownership", () => {
     expect(lost.mock.results[0]?.value).toBe(false);
   });
 
-  it("keeps partial SQL Server results and reports the typed rollback state", async () => {
+  it.each([
+    ["DBX-TXN-1010", "backendErrors.transaction.executionFailed", "rolled_back", "Batch 2 failed: server rejected SQL. The manual transaction was rolled back."],
+    ["DBX-TXN-1006", "backendErrors.transaction.rollbackFailed", "unknown", "Batch 2 failed: server rejected SQL."],
+  ] as const)("keeps partial SQL Server results with %s and reports the typed rollback state", async (code, messageKey, transactionOutcome, message) => {
     const { store, id, tab } = setupSql("sqlserver");
     tab.autoCommit = false;
     tab.txnPossiblyDirty = true;
@@ -387,30 +390,31 @@ describe("query execution ownership", () => {
     vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-1");
     const backendError: BackendError = {
       version: 1,
-      code: "DBX-TXN-1010",
-      messageKey: "backendErrors.transaction.executionFailed",
+      code,
+      messageKey,
       messageParams: {},
       source: "legacy_backend",
       operationOutcome: "unknown",
       detail: "server rejected SQL",
-      transactionOutcome: "rolled_back",
+      transactionOutcome,
     };
     vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
-      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_rolled_back: true },
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
       {
         ...emptyResult(),
         columns: ["Error"],
-        rows: [["Batch 2 failed: server rejected SQL. The manual transaction was rolled back."]],
+        rows: [[message]],
         execution_error: true,
         statement_index: 1,
         error: backendError,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
       },
     ]);
     await store.executeTabSql(id, "SELECT 1\nGO\nSELECT bad");
     expect(tab.txnSessionId).toBeUndefined();
     expect(tab.txnStatus).toBe("lost");
-    expect(tab.txnNotice).toBeTruthy();
+    expect(tab.txnNotice).toContain(i18n.global.t(messageKey));
+    expect(tab.txnNotice?.endsWith(i18n.global.t("toolbar.txnRollbackConfirmed"))).toBe(transactionOutcome === "rolled_back");
     expect(!!tab.txnPossiblyDirty).toBe(false);
     expect(tab.results?.length).toBe(2);
     expect(tab.results?.[0]?.execution_error).not.toBe(true);
@@ -426,13 +430,13 @@ describe("query execution ownership", () => {
     tab.autoCommit = false;
     vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-unattributed");
     vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
-      { ...emptyResult(), columns: ["id"], rows: [[1]], manual_transaction_rolled_back: true },
+      { ...emptyResult(), columns: ["id"], rows: [[1]], manual_transaction_session_ended: true },
       {
         ...emptyResult(),
         columns: ["Error"],
         rows: [["Batch 2 failed: server rejected SQL. The manual transaction was rolled back."]],
         execution_error: true,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
       },
     ]);
     await store.executeTabSql(id, "SELECT 1; SELECT 2\nGO\nSELECT bad");
@@ -443,7 +447,7 @@ describe("query execution ownership", () => {
     // The ambiguity marker survives result snapshots even though the transient
     // rollback marker is excluded.
     const snapshot = buildTabResultSnapshot(tab)!;
-    expect(snapshot.result?.manual_transaction_rolled_back).toBeUndefined();
+    expect(snapshot.result?.manual_transaction_session_ended).toBeUndefined();
     expect(snapshot.result?.sourceStatementAmbiguous).toBe(true);
   });
 
@@ -453,13 +457,13 @@ describe("query execution ownership", () => {
     const begin = vi.mocked(api.beginManualTransaction);
     begin.mockResolvedValue("sqlserver-txn-export");
     vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
-      { ...emptyResult(), columns: ["id"], rows: [[1]], truncated: true, has_more: false, page_has_more: false, manual_transaction_rolled_back: true },
+      { ...emptyResult(), columns: ["id"], rows: [[1]], truncated: true, has_more: false, page_has_more: false, manual_transaction_session_ended: true },
       {
         ...emptyResult(),
         columns: ["Error"],
         rows: [["Batch 2 failed: server rejected SQL. The manual transaction was rolled back."]],
         execution_error: true,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
       },
     ]);
     await store.executeTabSql(id, "SELECT id FROM dbo.many_rows; SELECT 1\nGO\nSELECT bad");
@@ -497,7 +501,7 @@ describe("query execution ownership", () => {
   it.each([
     ["confirmed rollback", "DBX-TXN-1010", "backendErrors.transaction.executionFailed", "rolled_back"],
     ["unknown rollback", "DBX-TXN-1006", "backendErrors.transaction.rollbackFailed", "unknown"],
-  ] as const)("reports a late SQL Server rolled-back write response after the write deadline (%s)", async (_label, code, messageKey, transactionOutcome) => {
+  ] as const)("reports a late SQL Server response that ended the write session after the write deadline (%s)", async (_label, code, messageKey, transactionOutcome) => {
     const { store, id, tab } = setupSql("sqlserver");
     tab.autoCommit = false;
     vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-late");
@@ -521,14 +525,14 @@ describe("query execution ownership", () => {
     };
     const failureMessage = transactionOutcome === "rolled_back" ? "Batch 2 failed: server rejected SQL. The manual transaction was rolled back." : "Batch 2 failed: server rejected SQL.";
     pending.resolve([
-      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_rolled_back: true },
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
       {
         ...emptyResult(),
         columns: ["Error"],
         rows: [[failureMessage]],
         execution_error: true,
         statement_index: 1,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
         error: backendError,
       },
     ]);
@@ -546,13 +550,13 @@ describe("query execution ownership", () => {
     tab.autoCommit = false;
     vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-ambiguous");
     vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
-      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_rolled_back: true },
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
       {
         ...emptyResult(),
         columns: ["Error"],
         rows: [["Batch 2 failed: server rejected SQL. The manual transaction was rolled back."]],
         execution_error: true,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
       },
     ]);
     await store.executeTabSql(id, "SELECT 1;\nGO\nSELECT 2; SELECT bad");
@@ -577,8 +581,8 @@ describe("query execution ownership", () => {
       transactionOutcome: "rolled_back",
     };
     vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
-      { ...emptyResult(), columns: ["first"], rows: [["one"]], statement_index: 0, manual_transaction_rolled_back: true },
-      { ...emptyResult(), columns: ["second"], rows: [["two"]], statement_index: 0, manual_transaction_rolled_back: true },
+      { ...emptyResult(), columns: ["first"], rows: [["one"]], statement_index: 0, manual_transaction_session_ended: true },
+      { ...emptyResult(), columns: ["second"], rows: [["two"]], statement_index: 0, manual_transaction_session_ended: true },
       {
         ...emptyResult(),
         columns: ["Error"],
@@ -586,7 +590,7 @@ describe("query execution ownership", () => {
         execution_error: true,
         statement_index: 1,
         error: backendError,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
       },
     ]);
     await store.executeTabSql(id, "EXEC dbo.ReturnTwoResultSets;\nGO\nSELECT RAISE_ERROR;\nGO\nSELECT 3");
@@ -598,13 +602,25 @@ describe("query execution ownership", () => {
     expect(tab.txnStatus).toBe("lost");
   });
 
+  it("clears the manual session on a rejected execution with unconfirmed rollback", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const message = "Statement 1 failed: invalid column [AB]. The manual transaction session was discarded; rollback could not be confirmed.";
+    vi.mocked(api.executeInManualTransaction).mockRejectedValueOnce(new Error(message));
+    await store.executeTabSql(id, "select AB from dual");
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(tab.result?.execution_error).toBe(true);
+    expect(tab.result?.rows?.[0]?.[0]).toContain("rollback could not be confirmed");
+  });
+
   it("leaves an ordinary SQL error's connection marked connected on a rolled-back batch", async () => {
     const { store, id, tab } = setupSql("dameng");
     tab.autoCommit = false;
     vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
     const connections = useConnectionStore();
     const lost = vi.spyOn(connections, "recordConnectionLostError");
-    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), columns: ["Error"], rows: [["Statement 1 failed: invalid column [AB]. The manual transaction was rolled back."]], execution_error: true, statement_index: 0, manual_transaction_rolled_back: true }]);
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), columns: ["Error"], rows: [["Statement 1 failed: invalid column [AB]. The manual transaction was rolled back."]], execution_error: true, statement_index: 0, manual_transaction_session_ended: true }]);
     await store.executeTabSql(id, "select AB from dual");
     expect(lost).toHaveBeenCalledOnce();
     expect(lost.mock.results[0]?.value).toBe(false);
@@ -617,14 +633,14 @@ describe("query execution ownership", () => {
     const connections = useConnectionStore();
     const lost = vi.spyOn(connections, "recordConnectionLostError").mockReturnValue(true);
     vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
-      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_rolled_back: true },
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
       {
         ...emptyResult(),
         columns: ["Error"],
         rows: [["Statement 2 failed: Agent RPC error (-1): connection reset by peer. The manual transaction was rolled back."]],
         execution_error: true,
         statement_index: 1,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
       },
     ]);
     await store.executeTabSql(id, "select 1 from dual;\nselect 2 from dual");
@@ -648,14 +664,14 @@ describe("query execution ownership", () => {
     store.updateConnection(id, "replacement", "db2");
     store.updateConnection(id, "original", "db");
     pending.resolve([
-      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_rolled_back: true },
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
       {
         ...emptyResult(),
         columns: ["Error"],
         rows: [["Statement 2 failed: connection reset by peer. The manual transaction was rolled back."]],
         execution_error: true,
         statement_index: 1,
-        manual_transaction_rolled_back: true,
+        manual_transaction_session_ended: true,
       },
     ]);
     expect(await running).toBe(false);

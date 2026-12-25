@@ -33,7 +33,7 @@ export async function executeCursorOffsetPage(options: {
       // A statement failure (including a rolled-back manual-transaction batch
       // returned as a successful response) is not a cursor page: surface the
       // results unchanged instead of paging the error diagnostic away.
-      if (results.some((result) => result.execution_error === true || result.manual_transaction_rolled_back === true)) return results;
+      if (results.some((result) => result.execution_error === true || result.manual_transaction_session_ended === true)) return results;
       const page = results[0];
       if (!page) {
         if (sessionId) throw new Error("Result session ended before the requested page offset");

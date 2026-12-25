@@ -81,6 +81,33 @@ function unquoteIdentifier(identifier: string): string {
   return trimmed;
 }
 
+function tableNameFromDdlStatement(statement: string): string | undefined {
+  const tokens = tokenizeSqlSemantic(statement, "generic").filter((token) => token.kind !== "comment");
+  let index = 0;
+  while (index < tokens.length && !(tokens[index]?.kind === "word" && ["create", "alter", "drop", "rename"].includes(tokens[index]!.normalized))) index++;
+  if (index >= tokens.length) return undefined;
+  index++;
+  while (tokens[index]?.kind === "word" && ["or", "replace", "global", "local", "temp", "temporary"].includes(tokens[index]!.normalized)) index++;
+  if (tokens[index]?.normalized !== "table") return undefined;
+  index++;
+  if (tokens[index]?.normalized === "if") {
+    index++;
+    if (tokens[index]?.normalized === "not") index++;
+    if (tokens[index]?.normalized !== "exists") return undefined;
+    index++;
+  }
+  if (tokens[index]?.normalized === "only") index++;
+
+  const parts: string[] = [];
+  while (tokenIsIdentifier(tokens[index])) {
+    parts.push(unquoteSqlSemanticIdentifier(tokens[index]!));
+    index++;
+    if (tokens[index]?.text !== ".") return parts.at(-1);
+    index++;
+  }
+  return undefined;
+}
+
 function schemaFromQualifiedName(qualifiedName: string): string | undefined {
   const schema = qualifiedName.split(".")[0]?.trim();
   return schema ? unquoteIdentifier(schema) : undefined;
@@ -99,18 +126,12 @@ function isTemporaryObjectDdl(statement: string): boolean {
   return EXPLICIT_TEMP_OBJECT_DDL_RE.test(statement) || SQLSERVER_TEMP_TABLE_DDL_RE.test(statement);
 }
 
-const TABLE_DDL_NAME_RE =
-  /\b(?:CREATE|ALTER|DROP|RENAME)\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?((?:"[^"]+"|`[^`]+`|\[[^\]]+\]|##?[A-Za-z_][\w$#]*|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|##?[A-Za-z_][\w$#]*|[A-Za-z_][\w$]*))*)/i;
-
 export function sqlTableDdlInvalidationNames(sql: string): string[] {
   const names: string[] = [];
   const seen = new Set<string>();
   for (const statement of splitSqlMetadataStatements(sql)) {
     if (!OBJECT_DDL_RE.test(statement) && !isTemporaryObjectDdl(statement) && !/\b(?:CREATE|ALTER|DROP|RENAME)\s+TABLE\b/i.test(statement)) continue;
-    const match = statement.match(TABLE_DDL_NAME_RE);
-    const qualified = match?.[1];
-    if (!qualified) continue;
-    const table = unquoteIdentifier(qualified.split(".").pop()?.trim() ?? "");
+    const table = tableNameFromDdlStatement(statement);
     if (!table) continue;
     const key = table.toLowerCase();
     if (seen.has(key)) continue;

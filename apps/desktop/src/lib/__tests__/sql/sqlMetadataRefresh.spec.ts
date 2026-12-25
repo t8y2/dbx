@@ -45,6 +45,19 @@ describe("sqlTableDdlInvalidationNames", () => {
     expect(sqlTableDdlInvalidationNames("DROP TABLE #stage; ALTER TABLE ##global_stage ADD note int;")).toEqual(["#stage", "##global_stage"]);
     expect(sqlTableDdlInvalidationNames("CREATE TEMP TABLE tmp_pg (id int); DROP TABLE tmp_pg;")).toEqual(["tmp_pg"]);
   });
+
+  it("keeps dots inside quoted table names when invalidating completion caches", () => {
+    expect(sqlTableDdlInvalidationNames('DROP TABLE "tmp.stage";')).toEqual(["tmp.stage"]);
+    expect(sqlTableDdlInvalidationNames("DROP TABLE `tmp.stage`;")).toEqual(["tmp.stage"]);
+    expect(sqlTableDdlInvalidationNames("DROP TABLE [tmp.stage];")).toEqual(["tmp.stage"]);
+    expect(sqlTableDdlInvalidationNames('DROP TABLE "sales"."tmp.stage";')).toEqual(["tmp.stage"]);
+  });
+
+  it("does not treat an incomplete schema qualifier as a table name", () => {
+    expect(sqlTableDdlInvalidationNames("DROP TABLE schema.")).toEqual([]);
+    expect(sqlTableDdlInvalidationNames('DROP TABLE "schema".')).toEqual([]);
+    expect(sqlTableDdlInvalidationNames('DROP TABLE "schema."')).toEqual(["schema."]);
+  });
 });
 
 describe("createIndexTable", () => {

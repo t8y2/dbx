@@ -124,6 +124,21 @@ describe("session temp table completion columns", () => {
     expect(api.getColumns.mock.calls.some((call) => call[8] === true)).toBe(false);
   });
 
+  it("prefers session temp columns over a same-named persistent table for unqualified lookups", async () => {
+    const store = useConnectionStore();
+    store.connections = [postgresConfig()];
+    store.connectedIds.add("pg-1");
+    api.getColumns.mockImplementation(async (_connectionId, _database, schema, table, _catalog, session, _current, _exact, sessionObjects) => {
+      if (sessionObjects && session === "tab-pg" && table === "events") return [{ name: "temp_id", data_type: "integer" }];
+      if (!sessionObjects && schema === "public" && table === "events") return [{ name: "perm_id", data_type: "integer" }];
+      return [];
+    });
+
+    await expect(store.listCompletionColumns("pg-1", "app", "events", "public", { clientSessionId: "tab-pg", unqualified: true }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "temp_id" })]);
+    await expect(store.listCompletionColumns("pg-1", "app", "events", "public", { clientSessionId: "tab-pg", unqualified: false }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "perm_id" })]);
+    await expect(store.listCompletionColumns("pg-1", "app", "events", "public", { clientSessionId: "tab-other", unqualified: true }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "perm_id" })]);
+  });
+
   it("rethrows a missing MySQL table after the session lookup also misses", async () => {
     const store = useConnectionStore();
     store.connections = [mysqlConfig()];

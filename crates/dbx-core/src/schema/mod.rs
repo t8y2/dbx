@@ -187,7 +187,6 @@ pub async fn list_sqlserver_sidebar_databases_core(
         let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) else {
             return Ok(None);
         };
-        let _permit = state.acquire_metadata_permit(connection_id, None, DatabaseType::SqlServer, None).await?;
         let mut client = lock_sqlserver_metadata_client(&client).await?;
         db::sqlserver::list_sidebar_databases(&mut client).await.map(Some)
     })

@@ -3918,6 +3918,7 @@ export default withEnglishFallback({
       "metadata-unavailable": "DBX no pudo cargar los metadatos de la tabla, por lo que la edición de resultados está deshabilitada.",
     },
     sortUnsupported: "Este SQL no admite ordenamiento del resultado completo. Intenta con una consulta SELECT simple.",
+    resultSourceAmbiguous: "Este resultado proviene de un lote con varias instrucciones, por lo que DBX no puede volver a ejecutarlo de forma segura por sí solo. Seleccione y ejecute explícitamente el SELECT deseado.",
     truncatedHint: "Los resultados se truncaron después de cargar {count} filas. Usa la paginación inferior para explorar los datos cargados; al exportar el resultado completo se vuelve a consultar la base de datos.",
     victoriaMetricsTruncatedHint: "Los resultados superaron el límite de carga, por lo que solo se cargaron las primeras {count} filas. Las filas por página solo paginan los datos cargados; reduce el intervalo de tiempo o añade filtros para obtener el resultado completo.",
     filterBuilderSearchColumns: "Buscar columnas...",

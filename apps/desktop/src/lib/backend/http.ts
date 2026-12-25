@@ -2087,6 +2087,7 @@ export async function executeInManualTransaction(
   boundStatements?: BlobBoundStatement[],
   deferLobs?: boolean,
   reportCompilationErrors?: boolean,
+  preservePartialResults?: boolean,
 ): Promise<QueryResult[]> {
   requireDesktopTransactions();
   return post("/api/query/manual/execute", {
@@ -2104,6 +2105,7 @@ export async function executeInManualTransaction(
     boundStatements,
     deferLobs,
     reportCompilationErrors,
+    preservePartialResults,
   });
 }
 

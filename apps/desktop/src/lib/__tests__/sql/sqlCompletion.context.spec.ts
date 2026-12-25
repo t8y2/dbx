@@ -97,6 +97,18 @@ describe.each(["oracle", "oceanbase-oracle"] as const)("%s related JOIN tables",
     expect(items.some((item) => item.detail?.startsWith("related by"))).toBe(databaseType === "oracle");
   });
 
+  it("only uses a cached JOIN predicate when its owner is known or explicitly qualified", () => {
+    const suggest = (qualified: boolean, currentSchema?: string) => {
+      const sql = `SELECT * FROM ${qualified ? "APP." : ""}ORDERS o JOIN APP.CUSTOMERS c ON `;
+      const key = cacheKey({ name: "ORDERS", schema: qualified ? "APP" : undefined }, "APP");
+      const items = buildSqlCompletionItems(sql, sql.length, { databaseType, currentSchema, tables: [], columnsByTable: new Map(), foreignKeysByTable: new Map([[key, [foreignKey]]]) });
+      return items.some((item) => item.detail === "JOIN condition from foreign key");
+    };
+    expect(suggest(false, "APP")).toBe(true);
+    expect(suggest(false)).toBe(false);
+    expect(suggest(true)).toBe(databaseType === "oracle");
+  });
+
   it("ignores unqualified keys cached for a different session owner", () => {
     const sql = "SELECT * FROM CUSTOMERS c JOIN ORD";
     const items = buildSqlCompletionItems(sql, sql.length, {

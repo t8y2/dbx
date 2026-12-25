@@ -112,6 +112,8 @@ fn mysql_pool_setup_queries(config: &ConnectionConfig, url: &str) -> Vec<String>
         // A server with global autocommit=0 otherwise makes ordinary writes
         // disappear when the auto-commit execution path cleans up the session.
         // Pool setup also runs after COM_RESET_CONNECTION, before any user SQL.
+        // The statement is `SET autocommit = 1` so ClickHouse/CNCH MySQL
+        // protocol can accept it; `SET SESSION autocommit` is rejected there.
         if let Some(query) = db::mysql::default_autocommit_setup_query(url) {
             queries.push(query.to_string());
         }
@@ -11433,7 +11435,7 @@ mod tests {
             config.driver_profile = profile.map(str::to_string);
             assert_eq!(
                 mysql_pool_setup_queries(&config, "mysql://root:secret@localhost/dbx"),
-                vec!["SET SESSION autocommit = 1"]
+                vec!["SET autocommit = 1"]
             );
             assert!(mysql_pool_setup_queries(
                 &config,

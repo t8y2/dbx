@@ -8131,6 +8131,7 @@ function buildColumnInfo(column: SqlCompletionColumn): string | undefined {
   return [title, ...details].join("\n");
 }
 
+const JOIN_SHARED_COLUMN_BOOST = 1700;
 // Key-based predicates outrank unfiltered ID columns (2501 + type priority),
 // while catalog foreign keys (3200+) remain ahead of inferred relationships.
 const JOIN_SHARED_KEY_BOOST = 2700;
@@ -8156,8 +8157,9 @@ function buildJoinConditionItems(context: SqlCompletionContext, columnsByTable: 
   for (const previous of previousRefs) {
     const previousColumns = columnsForReferencedTable(previous, columnsByTable, currentSchema);
     const foreignKeys = buildForeignKeyJoinConditionItemsForPair(previous, latest, input, prefix, dialect);
-    const inferred = buildJoinConditionItemsForPair(previous, previousColumns, latest, latestColumns, prefix, dialect, keywordCase, matchMode);
-    items.push(...foreignKeys, ...(foreignKeys.length ? inferred.filter((item) => item.boost >= JOIN_SHARED_KEY_BOOST) : inferred));
+    const catalogPredicates = foreignKeys.length ? new Set(foreignKeys.map((item) => item.apply)) : undefined;
+    const inferred = buildJoinConditionItemsForPair(previous, previousColumns, latest, latestColumns, prefix, dialect, keywordCase, matchMode, catalogPredicates);
+    items.push(...foreignKeys, ...(catalogPredicates ? inferred.filter((item) => item.boost >= JOIN_SHARED_KEY_BOOST || item.boost === JOIN_SHARED_COLUMN_BOOST) : inferred));
   }
 
   if (!context.joinContinuation || context.joinContinuation === "condition") return items;
@@ -8209,10 +8211,13 @@ function columnsForReferencedTable(table: SqlCompletionReferencedTable, columnsB
   return columns ? applyReferencedColumnAliases(table, columns) : [];
 }
 
-function foreignKeysForReferencedTable(table: SqlCompletionReferencedTable, foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>, currentSchema?: string): SqlCompletionForeignKey[] {
+function foreignKeysForReferencedTable(table: SqlCompletionReferencedTable, input: SqlCompletionProviderInput): SqlCompletionForeignKey[] {
+  const { foreignKeysByTable, currentSchema, databaseType } = input;
   if (!foreignKeysByTable) return [];
-  const scopedKeys = [...foreignKeysByTable].filter(([key]) => matchesOracleFamilyCompletionCacheKey(key, table, currentSchema));
-  if (scopedKeys.length > 0) return scopedKeys.length === 1 ? scopedKeys[0]![1] : [];
+  if (isOracleCompletionDatabase(databaseType)) {
+    const scopedKeys = foreignKeysByTable.get(oracleFamilyCompletionCacheKey(databaseType, table, currentSchema));
+    if (scopedKeys) return scopedKeys;
+  }
   for (const key of referencedTableMetadataKeys(table, currentSchema)) {
     const foreignKeys = foreignKeysByTable.get(key);
     if (foreignKeys) return foreignKeys;
@@ -8253,12 +8258,9 @@ function lookupUnambiguousTableMetadata<T>(table: SqlCompletionReferencedTable, 
 }
 
 function buildForeignKeyJoinConditionItemsForPair(left: SqlCompletionReferencedTable, right: SqlCompletionReferencedTable, input: SqlCompletionProviderInput, prefix: string, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
-  const { foreignKeysByTable, currentSchema } = input;
-  if (!foreignKeysByTable) return [];
-  return [
-    ...buildDirectionalForeignKeyJoinConditionItems(left, right, foreignKeysForReferencedTable(left, foreignKeysByTable, currentSchema), input, prefix, dialect),
-    ...buildDirectionalForeignKeyJoinConditionItems(right, left, foreignKeysForReferencedTable(right, foreignKeysByTable, currentSchema), input, prefix, dialect),
-  ];
+  const fromLeft = buildDirectionalForeignKeyJoinConditionItems(left, right, foreignKeysForReferencedTable(left, input), input, prefix, dialect);
+  const fromRight = buildDirectionalForeignKeyJoinConditionItems(right, left, foreignKeysForReferencedTable(right, input), input, prefix, dialect);
+  return [...fromLeft, ...fromRight];
 }
 
 function buildDirectionalForeignKeyJoinConditionItems(owner: SqlCompletionReferencedTable, referenced: SqlCompletionReferencedTable, foreignKeys: SqlCompletionForeignKey[], input: SqlCompletionProviderInput, prefix: string, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
@@ -8339,6 +8341,7 @@ function buildJoinConditionItemsForPair(
   dialect?: SqlCompletionApplyDialect,
   keywordCase?: SqlKeywordCase,
   matchMode: SqlCompletionMatchMode = "fuzzy",
+  catalogPredicates?: ReadonlySet<string | undefined>,
 ): SqlCompletionItem[] {
   const items: SqlCompletionItem[] = [];
   const leftRef = left.alias || left.name;
@@ -8359,7 +8362,10 @@ function buildJoinConditionItemsForPair(
     emittedPairs.add(key);
     const label = `${leftRef}.${leftColumn.name} = ${rightRef}.${rightColumn.name}`;
     if (prefix && !matchesPrefix(label, prefix, matchMode)) return;
-    const apply = `${leftApplyRef}.${quoteCompletionApplyIdentifier(leftColumn.name, dialect)} = ${rightApplyRef}.${quoteCompletionApplyIdentifier(rightColumn.name, dialect)}`;
+    const leftOperand = `${leftApplyRef}.${quoteCompletionApplyIdentifier(leftColumn.name, dialect)}`;
+    const rightOperand = `${rightApplyRef}.${quoteCompletionApplyIdentifier(rightColumn.name, dialect)}`;
+    const apply = `${leftOperand} = ${rightOperand}`;
+    if (boost === JOIN_SHARED_COLUMN_BOOST && (catalogPredicates?.has(apply) || catalogPredicates?.has(`${rightOperand} = ${leftOperand}`))) return;
     items.push({
       label,
       type: "snippet",
@@ -8382,7 +8388,7 @@ function buildJoinConditionItemsForPair(
     if (name === "id") continue;
     const rightMatches = rightByName.get(name);
     if (!rightMatches?.length) continue;
-    addPair(leftMatches[0], rightMatches[0], name.endsWith("_id") ? JOIN_SHARED_KEY_BOOST : 1700);
+    addPair(leftMatches[0], rightMatches[0], name.endsWith("_id") ? JOIN_SHARED_KEY_BOOST : JOIN_SHARED_COLUMN_BOOST);
   }
 
   // Pattern 5: parent_id -> id (self-referencing / hierarchical)

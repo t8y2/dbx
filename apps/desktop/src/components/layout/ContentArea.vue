@@ -888,6 +888,7 @@ async function exportSelectedResultSheets(items: ResultSetItem[], allRows: boole
         throw new Error(t("grid.exportDatabaseRowLimit", { limit: settings.exportRowLimit }));
       }
       if (allRows && item.incomplete) {
+        if (item.result.sourceStatementAmbiguous) throw new Error(t("grid.resultSourceAmbiguous"));
         sheet.readFullResult = queryStore.captureTabResultForExport(tabId, item.result);
         if (!sheet.readFullResult) throw new Error(t("tabs.batchExportUnavailable", { name: sheetName }));
       }

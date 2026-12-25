@@ -3299,6 +3299,7 @@ export default withEnglishFallback({
       "metadata-unavailable": "DBX cədvəlin metaməlumatlarını yükləyə bilmədi, buna görə nəticənin redaktəsi deaktivdir.",
     },
     sortUnsupported: "Bu SQL bütün nəticənin sıralanmasını dəstəkləmir. Tək SELECT sorğusu ilə yenidən cəhd edin.",
+    resultSourceAmbiguous: "Bu nəticə bir neçə ifadəni ehtiva edən partiyadan gəldiyi üçün DBX onu təkbaşına təhlükəsiz şəkildə yenidən işlədə bilməz. İstədiyiniz SELECT-i açıq şəkildə seçib icra edin.",
     truncatedHint: "{count} sətir yükləndikdən sonra nəticələr kəsildi. Yüklənmiş məlumatlara baxmaq üçün aşağıdakı səhifələmədən istifadə edin; tam nəticənin ixracı verilənlər bazası sorğusunu yenidən işlədir.",
     victoriaMetricsTruncatedHint: "Nəticələr yükləmə limitini aşdığı üçün yalnız ilk {count} sətir yükləndi. Səhifə üzrə sətir sayı yalnız yüklənmiş məlumatları səhifələyir; tam nəticəni əldə etmək üçün vaxt aralığını qısaldın və ya süzgəclər əlavə edin.",
     cut: "Kəs",

@@ -566,7 +566,27 @@ export function sourceStatementTooltip(statement: string | undefined, maxLength 
   return singleLine.length > maxLength ? `${singleLine.slice(0, maxLength)}…` : singleLine;
 }
 
+function queryResultHasAmbiguousSourceResult(result: Pick<QueryResult, "sourceStatement" | "sourceStatementAmbiguous"> | undefined): boolean {
+  return !!result && !result.sourceStatement && result.sourceStatementAmbiguous === true;
+}
+
+/** A result with no safe individual replay target (multi-statement SQL Server batch). */
+export function queryResultHasAmbiguousSource(tab: Pick<QueryTab, "result">): boolean {
+  return queryResultHasAmbiguousSourceResult(tab.result);
+}
+
+/**
+ * An ambiguous result may only be written by a full export when its cached
+ * rows are provably complete; otherwise the export must ask the user to run
+ * the intended SELECT explicitly instead of writing a partial snapshot.
+ */
+export function queryResultAmbiguousIncompleteForFullExport(result: QueryResult | undefined): boolean {
+  if (!queryResultHasAmbiguousSourceResult(result)) return false;
+  return result!.truncated === true || result!.has_more === true || result!.page_has_more === true || !!result!.large_value_cells?.length || !!result!.large_value_refs?.length || !!result!.sqlPage;
+}
+
 export function resultSqlForGrid(tab: Pick<QueryTab, "result" | "resultBaseSql" | "lastExecutedSql" | "sql">): string {
+  if (queryResultHasAmbiguousSource(tab)) return "";
   return tab.result?.sourceStatement || tab.resultBaseSql || tab.lastExecutedSql || tab.sql;
 }
 
@@ -700,6 +720,7 @@ export function queryResultBaseSql(tab: Pick<QueryTab, "result" | "resultBaseSql
 }
 
 export function queryResultExecutionSql(tab: Pick<QueryTab, "result" | "resultBaseSql" | "resultSortedSql" | "lastExecutedSql" | "sql">): string {
+  if (queryResultHasAmbiguousSource(tab)) return "";
   return tab.resultSortedSql || resultSqlForGrid(tab);
 }
 

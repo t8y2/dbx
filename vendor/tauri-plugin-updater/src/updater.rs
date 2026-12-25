@@ -1133,7 +1133,33 @@ impl Update {
     }
 }
 
-/// MacOS
+/// Replace a macOS bundle on the same volume, keeping the old bundle on failure.
+#[cfg(target_os = "macos")]
+fn try_replace_macos_app(app_path: &Path, update_path: &Path, backup_dir: tempfile::TempDir) -> std::io::Result<bool> {
+    use std::{fs, io};
+
+    let backup_path = backup_dir.path().join("current_app");
+    match fs::rename(app_path, &backup_path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    if let Err(install_error) = fs::rename(update_path, app_path) {
+        if let Err(restore_error) = fs::rename(&backup_path, app_path) {
+            let retained_backup = backup_dir.keep().join("current_app");
+            return Err(io::Error::new(
+                install_error.kind(),
+                format!(
+                    "Failed to install the update: {install_error}. Failed to restore the previous app: {restore_error}. The previous app is available at {}",
+                    retained_backup.display()
+                ),
+            ));
+        }
+        return Err(install_error);
+    }
+    Ok(true)
+}
+
 #[cfg(target_os = "macos")]
 impl Update {
     /// ### Expected structure:
@@ -1148,10 +1174,20 @@ impl Update {
         let cursor = Cursor::new(bytes);
         let mut extracted_files: Vec<PathBuf> = Vec::new();
 
-        // Create temp directories for backup and extraction
-        let tmp_backup_dir = tempfile::Builder::new().prefix("tauri_current_app").tempdir()?;
-
-        let tmp_extract_dir = tempfile::Builder::new().prefix("tauri_updated_app").tempdir()?;
+        let app_parent = self.extract_path.parent().ok_or(Error::FailedToDetermineExtractPath)?;
+        // Both renames need to stay on the installed app's volume.
+        let tmp_backup_dir = match tempfile::Builder::new().prefix(".tauri_current_app").tempdir_in(app_parent) {
+            Ok(dir) => Some(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => None,
+            Err(error) => return Err(error.into()),
+        };
+        let mut extract_builder = tempfile::Builder::new();
+        extract_builder.prefix(".tauri_updated_app");
+        let tmp_extract_dir = if tmp_backup_dir.is_some() {
+            extract_builder.tempdir_in(app_parent)?
+        } else {
+            extract_builder.tempdir()?
+        };
 
         let decoder = GzDecoder::new(cursor);
         let mut archive = tar::Archive::new(decoder);
@@ -1175,51 +1211,43 @@ impl Update {
             extracted_files.push(extraction_path);
         }
 
-        // Try to move the current app to backup
-        let move_result = std::fs::rename(&self.extract_path, tmp_backup_dir.path().join("current_app"));
-        let need_authorization = if let Err(err) = move_result {
-            if err.kind() == std::io::ErrorKind::PermissionDenied {
-                true
-            } else {
-                std::fs::remove_dir_all(tmp_extract_dir.path()).ok();
-                return Err(err.into());
-            }
-        } else {
-            false
+        let installed = match tmp_backup_dir {
+            Some(backup_dir) => try_replace_macos_app(&self.extract_path, tmp_extract_dir.path(), backup_dir)?,
+            None => false,
         };
 
-        if need_authorization {
+        if !installed {
             log::debug!("app installation needs admin privileges");
-            // Use AppleScript to perform moves with admin privileges
-            let apple_script = format!(
-                "do shell script \"rm -rf '{src}' && mv -f '{new}' '{src}'\" with administrator privileges",
-                src = self.extract_path.display(),
-                new = tmp_extract_dir.path().display()
-            );
+            // Pass both paths as data, including when staging beside an app on a custom volume.
+            const REPLACE_BUNDLE: &str = r#"
+                on replaceBundle(oldApp, newApp)
+                    set targetPath to quoted form of oldApp
+                    set stagedPath to quoted form of newApp
+                    do shell script "/bin/rm -rf " & targetPath & " && /bin/mv -f " & stagedPath & " " & targetPath with administrator privileges
+                end replaceBundle
+            "#;
+            let args = [
+                osakit::Value::String(self.extract_path.to_string_lossy().into_owned()),
+                osakit::Value::String(tmp_extract_dir.path().to_string_lossy().into_owned()),
+            ];
 
             let (tx, rx) = std::sync::mpsc::channel();
             let res = (self.run_on_main_thread)(Box::new(move || {
-                let mut script = osakit::Script::new_from_source(osakit::Language::AppleScript, &apple_script);
-                script.compile().expect("invalid AppleScript");
-                let r = script.execute();
-                tx.send(r).unwrap();
+                let mut script = osakit::Script::new_from_source(osakit::Language::AppleScript, REPLACE_BUNDLE);
+                let result = script
+                    .compile()
+                    .map_err(|error| error.to_string())
+                    .and_then(|()| script.execute_function("replaceBundle", args).map_err(|error| error.to_string()));
+                let _ = tx.send(result);
             }));
-            let result = rx.recv().unwrap();
 
-            if res.is_err() || result.is_err() {
+            if res.is_err() || !matches!(rx.recv(), Ok(Ok(_))) {
                 std::fs::remove_dir_all(tmp_extract_dir.path()).ok();
                 return Err(Error::Io(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "Failed to move the new app into place",
                 )));
             }
-        } else {
-            // Remove existing directory if it exists
-            if self.extract_path.exists() {
-                std::fs::remove_dir_all(&self.extract_path)?;
-            }
-            // Move the new app to the target path
-            std::fs::rename(tmp_extract_dir.path(), &self.extract_path)?;
         }
 
         let _ = std::process::Command::new("touch").arg(&self.extract_path).status();

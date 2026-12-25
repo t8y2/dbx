@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::Client as HttpClient;
 use serde::Deserialize;
 use std::time::{Duration, Instant};
@@ -5,8 +6,8 @@ use std::time::{Duration, Instant};
 use super::{http_client_builder, with_connection_timeout};
 use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
-    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, TableInfo,
-    TriggerInfo,
+    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, RawBlobCell,
+    TableInfo, TriggerInfo,
 };
 
 #[derive(Clone)]
@@ -313,8 +314,10 @@ pub async fn execute_query_with_max_rows(
 ) -> Result<QueryResult, String> {
     let start = Instant::now();
     if starts_with_executable_sql_keyword(sql, &["SELECT", "PRAGMA", "EXPLAIN", "WITH"]) {
-        let result = query_one(client, sql).await?;
-        Ok(query_result_from_rqlite_result(result, start.elapsed().as_millis(), max_rows))
+        let display_blob_arrays =
+            client.query_params.split('&').any(|param| param.split('=').next() == Some("blob_array"));
+        let result = request_one(client, RqliteEndpoint::Query, sql, !display_blob_arrays).await?;
+        Ok(query_result_from_rqlite_result(result, start.elapsed().as_millis(), max_rows, display_blob_arrays))
     } else {
         let result = execute_one(client, sql).await?;
         let affected_rows = result.rows_affected.unwrap_or(0);
@@ -325,6 +328,7 @@ pub async fn execute_query_with_max_rows(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows,
@@ -341,16 +345,22 @@ pub async fn execute_query_with_max_rows(
 }
 
 async fn query_one(client: &RqliteClient, sql: &str) -> Result<RqliteResult, String> {
-    request_one(client, RqliteEndpoint::Query, sql).await
+    request_one(client, RqliteEndpoint::Query, sql, false).await
 }
 
 async fn execute_one(client: &RqliteClient, sql: &str) -> Result<RqliteResult, String> {
-    request_one(client, RqliteEndpoint::Execute, sql).await
+    request_one(client, RqliteEndpoint::Execute, sql, false).await
 }
 
-async fn request_one(client: &RqliteClient, endpoint: RqliteEndpoint, sql: &str) -> Result<RqliteResult, String> {
-    let resp =
-        client.post_json(endpoint.path(), sql).send().await.map_err(|e| format!("rqlite request failed: {e}"))?;
+async fn request_one(
+    client: &RqliteClient,
+    endpoint: RqliteEndpoint,
+    sql: &str,
+    blob_array: bool,
+) -> Result<RqliteResult, String> {
+    let request = client.post_json(endpoint.path(), sql);
+    let request = if blob_array { request.query(&[("blob_array", "")]) } else { request };
+    let resp = request.send().await.map_err(|e| format!("rqlite request failed: {e}"))?;
     let status = resp.status();
     let body = resp.text().await.map_err(|e| format!("rqlite response read failed: {e}"))?;
     if !status.is_success() {
@@ -369,11 +379,27 @@ fn query_result_from_rqlite_result(
     mut result: RqliteResult,
     execution_time_ms: u128,
     max_rows: Option<usize>,
+    display_blob_arrays: bool,
 ) -> QueryResult {
     let row_limit = max_rows.unwrap_or(crate::execution::MAX_ROWS).max(1);
     let truncated = result.values.len() > row_limit;
     if truncated {
         result.values.truncate(row_limit);
+    }
+    let mut raw_blob_cells = Vec::new();
+    for (row_index, row) in result.values.iter_mut().enumerate() {
+        for (column_index, value) in row.iter_mut().enumerate() {
+            if let Some(bytes) = super::sqlite_blob_bytes_from_json(value) {
+                raw_blob_cells.push(RawBlobCell {
+                    row_index,
+                    column_index,
+                    hex: super::sqlite_blob_locator_hex(&bytes),
+                });
+                if !display_blob_arrays {
+                    *value = serde_json::Value::String(STANDARD.encode(bytes));
+                }
+            }
+        }
     }
     QueryResult {
         columns: result.columns,
@@ -382,6 +408,7 @@ fn query_result_from_rqlite_result(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: Some(raw_blob_cells),
         spatial_values: vec![],
         rows: result.values,
         affected_rows: 0,
@@ -472,12 +499,27 @@ mod tests {
             error: None,
         };
 
-        let result = query_result_from_rqlite_result(result, 8, Some(1));
+        let result = query_result_from_rqlite_result(result, 8, Some(1), false);
 
         assert_eq!(result.columns, vec!["id", "name"]);
         assert_eq!(result.rows, vec![vec![serde_json::json!(1), serde_json::json!("Ada")]]);
         assert_eq!(result.execution_time_ms, 8);
         assert!(result.truncated);
+    }
+
+    #[test]
+    fn retains_blob_locators_without_changing_base64_display() {
+        let result = serde_json::from_value(serde_json::json!({
+            "columns": ["id"],
+            "values": [[[0, 171, 255]], ["AKv/"]]
+        }))
+        .unwrap();
+        let result = query_result_from_rqlite_result(result, 0, None, false);
+        assert_eq!(result.rows, vec![vec![serde_json::json!("AKv/")]; 2]);
+        assert_eq!(
+            result.raw_blob_cells,
+            Some(vec![RawBlobCell { row_index: 0, column_index: 0, hex: Some("00abff".into()) }])
+        );
     }
 
     #[test]

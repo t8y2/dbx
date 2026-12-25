@@ -25,6 +25,62 @@ pub struct WorkerResponse {
     pub body: WorkerBody,
 }
 
+/// Largest BLOB whose bytes one cell may retain as hex.
+pub const MAX_SQLITE_BLOB_LOCATOR_BYTES: usize = 512 * 1024;
+/// Encoded locator data one result may carry in total, JSON keys and indices included.
+pub const MAX_SQLITE_BLOB_LOCATOR_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SqliteBlobCell {
+    pub row_index: usize,
+    pub column_index: usize,
+    /// Absent when the bytes exceeded the per-cell limit or the result's budget.
+    pub hex: Option<String>,
+}
+
+/// Result-wide budget for BLOB locators. Hex is kept while the budget lasts, then
+/// cells become null markers that still say "this is a BLOB"; once even markers do
+/// not fit every cell is dropped so a partial list is never mistaken for a complete one.
+pub struct SqliteBlobLocatorBudget {
+    remaining: usize,
+    exhausted: bool,
+}
+
+impl Default for SqliteBlobLocatorBudget {
+    fn default() -> Self {
+        Self { remaining: MAX_SQLITE_BLOB_LOCATOR_TOTAL_BYTES - 2, exhausted: false }
+    }
+}
+
+impl SqliteBlobLocatorBudget {
+    /// Reserve space before encoding. An entry with two 20-digit indices,
+    /// a null marker and a trailing comma takes at most 82 bytes.
+    pub fn admit(
+        &mut self,
+        row_index: usize,
+        column_index: usize,
+        bytes: &[u8],
+        encode: impl FnOnce(&[u8]) -> String,
+    ) -> Option<SqliteBlobCell> {
+        const ENTRY_BYTES: usize = 84;
+        if self.remaining < ENTRY_BYTES {
+            self.exhausted = true;
+            return None;
+        }
+        self.remaining -= ENTRY_BYTES;
+        let hex = (bytes.len() <= MAX_SQLITE_BLOB_LOCATOR_BYTES && bytes.len() <= self.remaining / 2).then(|| {
+            self.remaining -= 2 * bytes.len();
+            encode(bytes)
+        });
+        Some(SqliteBlobCell { row_index, column_index, hex })
+    }
+
+    /// True once locators were abandoned; the result must then carry no list at all.
+    pub fn exhausted(&self) -> bool {
+        self.exhausted
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum WorkerBody {
@@ -40,6 +96,10 @@ pub enum WorkerBody {
         column_types: Option<Vec<String>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<Vec<Vec<serde_json::Value>>>,
+        /// Missing from workers that predate BLOB locators or when the result's
+        /// locator budget ran out; an empty list confirms the result held no BLOBs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blob_cells: Option<Vec<SqliteBlobCell>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         affected_rows: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,7 +111,15 @@ pub enum WorkerBody {
 
 impl WorkerBody {
     pub fn ok() -> Self {
-        Self::Ok { columns: None, column_types: None, rows: None, affected_rows: None, truncated: None, pong: None }
+        Self::Ok {
+            columns: None,
+            column_types: None,
+            rows: None,
+            blob_cells: None,
+            affected_rows: None,
+            truncated: None,
+            pong: None,
+        }
     }
 
     pub fn pong() -> Self {
@@ -59,6 +127,7 @@ impl WorkerBody {
             columns: None,
             column_types: None,
             rows: None,
+            blob_cells: None,
             affected_rows: None,
             truncated: None,
             pong: Some(true),
@@ -69,6 +138,7 @@ impl WorkerBody {
         columns: Vec<String>,
         column_types: Vec<String>,
         rows: Vec<Vec<serde_json::Value>>,
+        blob_cells: Option<Vec<SqliteBlobCell>>,
         affected_rows: u64,
         truncated: bool,
     ) -> Self {
@@ -76,6 +146,7 @@ impl WorkerBody {
             columns: Some(columns),
             column_types: if column_types.iter().any(|ty| !ty.is_empty()) { Some(column_types) } else { None },
             rows: Some(rows),
+            blob_cells,
             affected_rows: Some(affected_rows),
             truncated: Some(truncated),
             pong: None,
@@ -105,11 +176,54 @@ mod tests {
         for body in [
             WorkerBody::err("no such table: t"),
             WorkerBody::ok(),
-            WorkerBody::query(vec!["id".into()], Vec::new(), vec![vec![serde_json::json!(1)]], 0, false),
+            WorkerBody::query(
+                vec!["id".into()],
+                Vec::new(),
+                vec![vec![serde_json::json!(1)]],
+                Some(Vec::new()),
+                0,
+                false,
+            ),
+            WorkerBody::query(
+                vec!["bin".into()],
+                Vec::new(),
+                vec![vec![serde_json::json!("0x00")]],
+                Some(vec![SqliteBlobCell { row_index: 0, column_index: 0, hex: Some("00".into()) }]),
+                0,
+                false,
+            ),
         ] {
             let encoded = serde_json::to_string(&WorkerResponse { id: 7, body: body.clone() }).unwrap();
             let decoded: WorkerResponse = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded.body, body, "{encoded}");
         }
+    }
+
+    #[test]
+    fn blob_cells_separate_old_payloads_from_blob_free_results() {
+        let decode = |body: &str| {
+            let response: WorkerResponse = serde_json::from_str(&format!(r#"{{"id":7,{body}}}"#)).unwrap();
+            match response.body {
+                WorkerBody::Ok { blob_cells, .. } => blob_cells,
+                other => panic!("{other:?}"),
+            }
+        };
+        let rows = r#""columns":["id"],"rows":[[1]],"#;
+        let tail = r#""affected_rows":0,"truncated":false"#;
+        assert_eq!(decode(&format!(r#"{rows}{tail}"#)), None);
+        assert_eq!(decode(&format!(r#"{rows}"blob_cells":[],{tail}"#)), Some(Vec::new()));
+        let marker = r#""blob_cells":[{"row_index":0,"column_index":0,"hex":null}]"#;
+        let cell = SqliteBlobCell { row_index: 0, column_index: 0, hex: None };
+        assert_eq!(decode(&format!(r#"{rows}{marker},{tail}"#)), Some(vec![cell]));
+    }
+
+    #[test]
+    fn new_workers_always_send_blob_cells_for_query_results() {
+        let body = WorkerBody::query(vec!["id".into()], Vec::new(), Vec::new(), Some(Vec::new()), 0, false);
+        let encoded = serde_json::to_string(&WorkerResponse { id: 7, body }).unwrap();
+        assert!(encoded.contains(r#""blob_cells":[]"#), "{encoded}");
+
+        let encoded = serde_json::to_string(&WorkerResponse { id: 7, body: WorkerBody::ok() }).unwrap();
+        assert!(!encoded.contains("blob_cells"), "{encoded}");
     }
 }

@@ -1,3 +1,4 @@
+use dbx_sqlite_worker::protocol::{SqliteBlobCell, SqliteBlobLocatorBudget};
 use percent_encoding::percent_decode_str;
 use rusqlite::functions::{Context, FunctionFlags};
 use rusqlite::types::{Value, ValueRef};
@@ -20,7 +21,8 @@ use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
     ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate, CompletionAssistantCandidateKind,
     CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest,
-    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, QueryResult, TableInfo, TriggerInfo,
+    CompletionAssistantResponse, DatabaseInfo, ForeignKeyInfo, IndexInfo, QueryResult, RawBlobCell, TableInfo,
+    TriggerInfo,
 };
 
 const SQLITE_DATABASE_HEADER: &[u8; 16] = b"SQLite format 3\0";
@@ -791,6 +793,47 @@ mod tests {
         let result = execute_query(&pool, "SELECT data FROM goods").await.expect("select data");
 
         assert_eq!(result.rows[0][0], serde_json::json!("0x7b227469746c65223a22e4b8ade69687227d"));
+    }
+
+    #[tokio::test]
+    async fn blob_locators_distinguish_identical_grid_values() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(
+            &pool,
+            "CREATE TABLE threads (id BLOB PRIMARY KEY) WITHOUT ROWID;
+             INSERT INTO threads VALUES ('0x00abff'), (X'00ABFF');",
+        )
+        .await
+        .unwrap();
+        let result = execute_query(&pool, "SELECT id FROM threads ORDER BY id").await.unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!("0x00abff")]; 2]);
+        assert_eq!(
+            serde_json::to_value(&result).unwrap()["raw_blob_cells"],
+            serde_json::json!([{"row_index": 1, "column_index": 0, "hex": "00abff"}]),
+        );
+        assert!(result.raw_key_cells.is_empty());
+        assert_eq!(execute_query(&pool, "SELECT 1").await.unwrap().raw_blob_cells, Some(Vec::new()));
+
+        let result = execute_query(&pool, "SELECT zeroblob(524288), zeroblob(524289)").await.unwrap();
+        let cells = result.raw_blob_cells.unwrap();
+        assert_eq!(cells[0].hex.as_ref().unwrap().len(), 2 * 524288);
+        assert_eq!(cells[1].hex, None);
+    }
+
+    #[tokio::test]
+    async fn blob_locators_respect_the_result_wide_budget() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        let sql = "SELECT zeroblob(524288) UNION ALL SELECT zeroblob(524288) UNION ALL SELECT zeroblob(524288) \
+                   UNION ALL SELECT zeroblob(524288) UNION ALL SELECT x'ff'";
+        let cells = execute_query(&pool, sql).await.unwrap().raw_blob_cells.unwrap();
+        let hex_lens: Vec<_> = cells.iter().map(|cell| cell.hex.as_ref().map(String::len)).collect();
+        assert_eq!(hex_lens, vec![Some(1_048_576), Some(1_048_576), Some(1_048_576), None, Some(2)]);
+
+        let overflowing = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) \
+                           SELECT randomblob(4096) FROM c";
+        let result = execute_query(&pool, overflowing).await.unwrap();
+        assert_eq!(result.rows.len(), 1000);
+        assert_eq!(result.raw_blob_cells, None);
     }
 
     #[tokio::test]
@@ -3171,27 +3214,32 @@ fn execute_query_blocking_with_foreign_key_policy(
                 stmt.columns().iter().map(|column| column.decl_type().map(str::to_string)).collect::<Vec<_>>();
             let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
             let mut result_rows = Vec::new();
+            let mut raw_blob_cells = Vec::new();
+            let mut locator_budget = SqliteBlobLocatorBudget::default();
+            let mut truncated = false;
 
             while let Some(row) = rows.next().map_err(|e| e.to_string())? {
                 if let Some(progress_clock) = progress_clock {
                     progress_clock.mark();
                 }
-                let mut values = Vec::with_capacity(columns.len());
-                for i in 0..columns.len() {
-                    values.push(value_ref_to_json(
-                        row.get_ref(i).map_err(|e| e.to_string())?,
-                        column_decl_types.get(i).and_then(Option::as_deref),
-                    ));
-                }
-                result_rows.push(values);
-                if result_rows.len() > row_limit {
+                if result_rows.len() >= row_limit {
+                    truncated = true;
                     break;
                 }
-            }
-
-            let truncated = result_rows.len() > row_limit;
-            if truncated {
-                result_rows.truncate(row_limit);
+                let mut values = Vec::with_capacity(columns.len());
+                for i in 0..columns.len() {
+                    let value = row.get_ref(i).map_err(|e| e.to_string())?;
+                    let display = value_ref_to_json(value, column_decl_types.get(i).and_then(Option::as_deref));
+                    if let ValueRef::Blob(bytes) = value {
+                        if let Some(SqliteBlobCell { row_index, column_index, hex }) =
+                            locator_budget.admit(result_rows.len(), i, bytes, super::hex_encode)
+                        {
+                            raw_blob_cells.push(RawBlobCell { row_index, column_index, hex });
+                        }
+                    }
+                    values.push(display);
+                }
+                result_rows.push(values);
             }
 
             QueryResult {
@@ -3201,6 +3249,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: (!locator_budget.exhausted()).then_some(raw_blob_cells),
                 spatial_values: vec![],
                 rows: result_rows,
                 affected_rows: 0,
@@ -3222,6 +3271,7 @@ fn execute_query_blocking_with_foreign_key_policy(
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: Some(Vec::new()),
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: fk_guard.conn.changes(),

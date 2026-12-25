@@ -2029,6 +2029,7 @@ mod tests {
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![vec![serde_json::json!("relation customer_orders does not exist")]],
                 affected_rows: 0,

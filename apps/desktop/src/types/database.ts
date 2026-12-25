@@ -1943,6 +1943,8 @@ export interface QueryResult {
     value_ref?: string;
     pending_decode?: boolean;
   }>;
+  /** Missing means unknown storage types. An empty list confirms no BLOBs. */
+  raw_blob_cells?: Array<{ row_index: number; column_index: number; hex: string | null }>;
   /** Authoritative original keys for internal reads; never derive these from interpreted display text. */
   raw_key_cells?: Array<{ row_index: number; column_index: number; value: string | number | boolean | null }>;
   /** Frontend-only original result connection, independent of the currently active tab. */

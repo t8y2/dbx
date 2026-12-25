@@ -202,7 +202,7 @@ function createQuickEntryEditor(options: {
 function createPeopleGridEditor(
   result = computed(() => ({ columns: ["id", "name"], rows: [[1, "Ada"] as CellValue[]] })),
   connectionId?: string,
-  hooks: Pick<UseDataGridEditorOptions, "prepareSaveBaseline" | "refreshSavedRows"> & Partial<Pick<UseDataGridEditorOptions, "onExecuteSql" | "emit">> = {},
+  hooks: Pick<UseDataGridEditorOptions, "prepareSaveBaseline" | "refreshSavedRows"> & Partial<Pick<UseDataGridEditorOptions, "onExecuteSql" | "emit" | "databaseType">> = {},
 ) {
   const rowStatusFilter = ref<RowStatusFilter>("all");
   let editor: ReturnType<typeof useDataGridEditor>;
@@ -262,6 +262,37 @@ function createPeopleGridEditor(
 
   return editor;
 }
+
+test("SQLite refuses old worker updates and deletes before sending the ambiguous display key", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const rows = [["0x00abff", "blob"], ["0x00abff", "text"]];
+  const requests: DataGridSaveStatementOptions[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === "/api/query/prepare-data-grid-save") requests.push(JSON.parse(String(init?.body)).options);
+    return Response.json({ statements: [], rollbackStatements: [] });
+  };
+  const hooks = { databaseType: computed(() => "sqlite" as const) };
+  const legacy = computed(() => ({ columns: ["id", "name"], rows }));
+  for (const operation of ["update", "delete"]) {
+    const editor = createPeopleGridEditor(legacy, "sqlite-1", hooks);
+    if (operation === "update") editor.applyCellValue(0, 1, "changed");
+    else editor.deletedRows.value.add(0);
+    await editor.saveChanges();
+    assert.match(editor.saveError.value ?? "", /SQLite row identity/);
+    assert.equal(requests.length, 0);
+  }
+  for (const raw_blob_cells of [[], [{ row_index: 0, column_index: 0, hex: "00abff" }]]) {
+    const editor = createPeopleGridEditor(computed(() => ({ ...legacy.value, raw_blob_cells })), "sqlite-1", hooks);
+    editor.applyCellValue(0, 1, "changed");
+    editor.deletedRows.value.add(1);
+    await editor.previewChanges();
+    const request = requests.pop()!;
+    assert.deepEqual(request.rows[0][0], raw_blob_cells.length ? { $dbxSqliteBlob: "00abff" } : "0x00abff");
+    assert.equal(request.rows[1][0], "0x00abff");
+    assert.equal(rows[0][0], "0x00abff");
+  }
+});
 
 test("data grid save forwards the GBase 8s driver profile", async () => {
   setActivePinia(createPinia());

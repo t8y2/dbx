@@ -10236,6 +10236,7 @@ test("indexed local sorting preserves row metadata, edits, ties and original ord
       [4, null],
       [3, null],
     ],
+    raw_blob_cells: [{ row_index: 1, column_index: 1, hex: "ab" }],
     raw_key_cells: [2, 1, 4, 3].map((value, row_index) => ({ row_index, column_index: 0, value })),
     large_value_cells: [{ row_index: 1, column_index: 1, original_bytes: 80 }],
     neo4j_node_cells: [{ row_index: 1, column_index: 0, properties: [] }],
@@ -10252,6 +10253,7 @@ test("indexed local sorting preserves row metadata, edits, ties and original ord
   assert.equal(tab.result?.neo4j_node_cells?.[0].row_index, 3);
   assert.equal(tab.result?.graph_data?.cells[0].row, 3);
   assert.equal(tab.result?.large_value_cells?.[0].row_index, 3);
+  assert.equal(tab.result?.raw_blob_cells?.[0].row_index, 3);
   assert.equal(tab.result?.raw_key_cells?.find((c) => c.value === 1)?.row_index, 3);
   assert.equal(tab.resultLocalSortOriginalRows, undefined);
   assert.equal(tab.resultLocalSortOriginalMongoDocuments, undefined);
@@ -10425,4 +10427,14 @@ test("DDL viewer tab strips optional Kingbase Oracle-mode quotes even with a phy
     globalThis.fetch = originalFetch;
     restoreStorage();
   }
+});
+
+test("appending SQLite pages retains empty metadata and never upgrades an unknown page", () => {
+  const old = { columns: ["id"], rows: [["0xab"]], affected_rows: 0, execution_time_ms: 0 };
+  const text = { ...old, raw_blob_cells: [] };
+  const blob = { ...old, raw_blob_cells: [{ row_index: 0, column_index: 0, hex: "ab" }] };
+  assert.deepEqual(appendQueryResultSegment(text, text, 2).raw_blob_cells, []);
+  assert.deepEqual(appendQueryResultSegment(text, blob, 2).raw_blob_cells, [{ row_index: 1, column_index: 0, hex: "ab" }]);
+  assert.equal(appendQueryResultSegment(old, blob, 2).raw_blob_cells, undefined);
+  assert.equal(appendQueryResultSegment(blob, old, 2).raw_blob_cells, undefined);
 });

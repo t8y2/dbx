@@ -927,17 +927,26 @@ impl Update {
 
     fn install_appimage(&self, bytes: &[u8]) -> Result<()> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let extract_path_metadata = self.extract_path.metadata()?;
+        let app_path = self.extract_path.canonicalize()?;
+        let app_parent = app_path.parent().ok_or(Error::FailedToDetermineExtractPath)?;
+        let extract_path_metadata = app_path.metadata()?;
 
         let tmp_dir_locations = vec![
-            Box::new(|| Some(std::env::temp_dir())) as Box<dyn FnOnce() -> Option<PathBuf>>,
+            Box::new(|| Some(app_parent.to_path_buf())) as Box<dyn FnOnce() -> Option<PathBuf>>,
+            Box::new(|| Some(std::env::temp_dir())),
             Box::new(dirs::cache_dir),
-            Box::new(|| Some(self.extract_path.parent().unwrap().to_path_buf())),
         ];
+        let mut first_temp_error = None;
 
         for tmp_dir_location in tmp_dir_locations {
             if let Some(tmp_dir_location) = tmp_dir_location() {
-                let tmp_dir = tempfile::Builder::new().prefix("tauri_current_app").tempdir_in(tmp_dir_location)?;
+                let tmp_dir = match tempfile::Builder::new().prefix("tauri_current_app").tempdir_in(tmp_dir_location) {
+                    Ok(dir) => dir,
+                    Err(error) => {
+                        first_temp_error.get_or_insert(error);
+                        continue;
+                    }
+                };
                 let tmp_dir_metadata = tmp_dir.path().metadata()?;
 
                 if extract_path_metadata.dev() == tmp_dir_metadata.dev() {
@@ -947,10 +956,17 @@ impl Update {
 
                     let tmp_app_image = &tmp_dir.path().join("current_app.AppImage");
 
-                    let permissions = std::fs::metadata(&self.extract_path)?.permissions();
+                    let permissions = extract_path_metadata.permissions();
 
-                    // create a backup of our current app image
-                    std::fs::rename(&self.extract_path, tmp_app_image)?;
+                    // Device numbers can match across distinct bind mounts. Linux EXDEV is 18.
+                    match std::fs::rename(&app_path, tmp_app_image) {
+                        Ok(()) => {}
+                        Err(error) if error.raw_os_error() == Some(18) => {
+                            log::debug!("AppImage backup crossed a mount boundary; trying the next directory");
+                            continue;
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
 
                     #[cfg(feature = "zip")]
                     if infer::archive::is_gz(bytes) {
@@ -964,8 +980,8 @@ impl Update {
                             if let Ok(path) = entry.path() {
                                 if path.extension() == Some(OsStr::new("AppImage")) {
                                     // if something went wrong during the extraction, we should restore previous app
-                                    if let Err(err) = entry.unpack(&self.extract_path) {
-                                        std::fs::rename(tmp_app_image, &self.extract_path)?;
+                                    if let Err(err) = entry.unpack(&app_path) {
+                                        std::fs::rename(tmp_app_image, &app_path)?;
                                         return Err(err.into());
                                     }
                                     // early finish we have everything we need here
@@ -974,17 +990,17 @@ impl Update {
                             }
                         }
                         // if we have not returned early we should restore the backup
-                        std::fs::rename(tmp_app_image, &self.extract_path)?;
+                        std::fs::rename(tmp_app_image, &app_path)?;
                         return Err(Error::BinaryNotFoundInArchive);
                     }
 
                     log::debug!("rewriting AppImage");
-                    return match std::fs::write(&self.extract_path, bytes)
-                        .and_then(|_| std::fs::set_permissions(&self.extract_path, permissions))
+                    return match std::fs::write(&app_path, bytes)
+                        .and_then(|_| std::fs::set_permissions(&app_path, permissions))
                     {
                         Err(err) => {
                             // if something went wrong during the extraction, we should restore previous app
-                            std::fs::rename(tmp_app_image, &self.extract_path)?;
+                            std::fs::rename(tmp_app_image, &app_path)?;
                             Err(err.into())
                         }
                         Ok(_) => Ok(()),
@@ -993,7 +1009,7 @@ impl Update {
             }
         }
 
-        Err(Error::TempDirNotOnSameMountPoint)
+        Err(first_temp_error.map_or(Error::TempDirNotOnSameMountPoint, Error::Io))
     }
 
     fn install_deb(&self, bytes: &[u8]) -> Result<()> {

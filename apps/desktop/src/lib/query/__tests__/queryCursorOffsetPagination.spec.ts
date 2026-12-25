@@ -55,6 +55,30 @@ describe("cursor offset original-value ownership", () => {
     expect(operations).toEqual(["release", "close"]);
   });
 
+  it("surfaces a statement failure on the initial page instead of paging its rows away", async () => {
+    const failure: QueryResult = {
+      columns: ["Error"],
+      rows: [["Statement 2 failed: invalid column. The manual transaction was rolled back."]],
+      affected_rows: 0,
+      execution_time_ms: 0,
+      execution_error: true,
+      manual_transaction_session_ended: true,
+    };
+    const closeSession = vi.fn();
+    const releaseResults = vi.fn(async () => {});
+    const result = await executeCursorOffsetPage({
+      offset: 2,
+      limit: 1,
+      fetchPage: async () => [failure],
+      closeSession,
+      isCancelled: () => false,
+      releaseResults,
+    });
+    expect(result).toEqual([failure]);
+    expect(closeSession).not.toHaveBeenCalled();
+    expect(releaseResults).not.toHaveBeenCalled();
+  });
+
   it("does not attach discarded references to an exhausted empty result", async () => {
     const exhausted = page("discarded", false);
     const releaseResults = vi.fn(async () => {});

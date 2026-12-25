@@ -77,6 +77,27 @@ describe("WITH CTE columns in SELECT completion (#17428)", () => {
     expect(completeColumns(prefix + "c.user_k| FROM c").labels).toEqual(["user_key"]);
   });
 
+  it("binds quoted CTE references to the matching PostgreSQL definition across chained stars", () => {
+    const prefix = 'WITH "C" AS (SELECT * FROM orders), "c" AS (SELECT * FROM users)';
+    const options = { databaseType: "postgres" as const };
+    expect(completeColumns(prefix + ' SELECT | FROM "C"', options).labels).toEqual(["id", "user_id", "total_amount"]);
+    expect(completeColumns(prefix + ' SELECT | FROM "c"', options).labels).toEqual(["id", "username"]);
+    expect(completeColumns(prefix + " SELECT | FROM C", options).labels).toEqual(["id", "username"]);
+    const joined = prefix + ', next_cte AS (SELECT "C".* FROM "C" JOIN "c" ON "C".user_id = "c".id) SELECT | FROM next_cte';
+    expect(completeColumns(joined, options).labels).toEqual(["id", "user_id", "total_amount"]);
+  });
+
+  it("keeps MySQL CTE references case-insensitive", () => {
+    expect(completeColumns("WITH Recent AS (SELECT * FROM orders) SELECT | FROM recent").labels).toEqual(["id", "user_id", "total_amount"]);
+  });
+
+  it.each(["*", "l.*, r.*"])("preserves column metadata on both sides of a CTE self-join projecting %s", (projection) => {
+    const { items } = completeColumns(`WITH a AS (SELECT * FROM orders), b(first_id, first_user, first_total, second_id) AS (SELECT ${projection} FROM a l JOIN a r ON l.id = r.id) SELECT b.| FROM b`);
+    for (const name of ["first_id", "second_id"]) {
+      expect(items.find((item) => item.label === name)?.comment).toBe("Order ID");
+    }
+  });
+
   it.each(["postgres", "dameng", "oracle"] as const)("preserves quoted schema and table identity in %s star lookups", (databaseType) => {
     const key = databaseType === "oracle" ? '"Sales"."Orders"' : "Sales.Orders:quoted:s=1:t=1";
     const columnsByTable = new Map([

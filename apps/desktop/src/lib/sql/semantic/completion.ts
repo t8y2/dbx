@@ -1,5 +1,5 @@
 import { normalizeUpdateReferencedTables, removeActiveTableCompletionReference, type SqlCompletionColumn, type SqlCompletionContext, type SqlCompletionCteProjection, type SqlCompletionReferencedTable, type SqlCompletionStarSource } from "@/lib/sql/sqlCompletion";
-import { SQL_SEMANTIC_DIALECTS } from "@/lib/sql/semantic/dialect";
+import { SQL_SEMANTIC_DIALECTS, sqlSemanticSourceNamesEqual } from "@/lib/sql/semantic/dialect";
 import type { SqlSemanticModel, SqlSemanticRowSource, SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
 
 export type SqlSemanticCompletionScopeKind = "keyword" | "table" | "schema" | "catalog" | "routine" | "columns" | "local";
@@ -98,21 +98,14 @@ export function sqlSemanticSelectStarIsOnlyProjection(model: SqlSemanticModel): 
 
 const MAX_CTE_STAR_EXPANSION_DEPTH = 8;
 
-function cteDefinitionForName(model: SqlSemanticModel, name: string): SqlSemanticRowSource | undefined {
-  const lower = name.toLowerCase();
-  for (let index = model.rowSources.length - 1; index >= 0; index -= 1) {
-    const candidate = model.rowSources[index];
-    if (candidate?.kind === "cte" && candidate.id.startsWith("cte:") && candidate.name.toLowerCase() === lower) {
-      return candidate;
-    }
-  }
-  return undefined;
+function boundCteDefinition(model: SqlSemanticModel, source: SqlSemanticRowSource): SqlSemanticRowSource | undefined {
+  return isCteDefinition(source) ? source : model.rowSources.find((candidate) => candidate.id === source.cteDefinitionId);
 }
 
-function starMatchesBodySource(source: SqlSemanticRowSource, qualifierParts: readonly string[]): boolean {
-  const qualifier = qualifierParts[qualifierParts.length - 1]?.toLowerCase();
+function starMatchesBodySource(dialectId: string, source: SqlSemanticRowSource, qualifierParts: readonly string[]): boolean {
+  const qualifier = qualifierParts[qualifierParts.length - 1];
   if (!qualifier) return true;
-  return source.alias?.toLowerCase() === qualifier || source.name.toLowerCase() === qualifier;
+  return sqlSemanticSourceNamesEqual(dialectId, source.alias ?? source.name, qualifier);
 }
 
 function completionSource(source: SqlSemanticRowSource): SqlCompletionStarSource {
@@ -130,34 +123,36 @@ function completionSource(source: SqlSemanticRowSource): SqlCompletionStarSource
 
 // Keep projection order through each CTE boundary. A star's width (and therefore the
 // positions renamed by WITH c(x, y)) is only known once the editor loads the columns.
-function collectCteStarExpansion(model: SqlSemanticModel, definition: SqlSemanticRowSource, starSources: SqlCompletionStarSource[], visited: Set<SqlSemanticRowSource>, depth: number): SqlCompletionCteProjection {
+function collectCteStarExpansion(model: SqlSemanticModel, definition: SqlSemanticRowSource, starSources: SqlCompletionStarSource[], path: Set<SqlSemanticRowSource>): SqlCompletionCteProjection {
   const parts: SqlCompletionCteProjection["parts"] = [];
-  if (depth > MAX_CTE_STAR_EXPANSION_DEPTH || visited.has(definition)) return { parts };
-  visited.add(definition);
+  if (path.size > MAX_CTE_STAR_EXPANSION_DEPTH || path.has(definition)) return { parts };
   if (!definition.cteProjection) return { parts: definition.columns ?? [] };
 
+  // Only ancestors form a cycle. Each side of a self-join needs its own projection.
+  path.add(definition);
   for (const part of definition.cteProjection.parts) {
     if (typeof part !== "object") {
       parts.push(part);
       continue;
     }
     for (const source of definition.bodySources ?? []) {
-      if (!starMatchesBodySource(source, part.qualifierParts)) continue;
+      if (!starMatchesBodySource(model.dialectId, source, part.qualifierParts)) continue;
       if (source.kind === "cte" || source.kind === "subquery") {
-        const upstream = source.kind === "cte" ? cteDefinitionForName(model, source.name) : source;
+        const upstream = source.kind === "cte" ? boundCteDefinition(model, source) : source;
         if (!upstream) continue;
-        const projection = collectCteStarExpansion(model, upstream, starSources, visited, depth + 1);
+        const projection = collectCteStarExpansion(model, upstream, starSources, path);
         parts.push(source.columnAliases?.length ? { parts: [projection], aliases: source.columnAliases } : projection);
       } else if (source.kind === "table" || source.kind === "table_function" || source.kind === "mutation_target") {
         // A recursive reference may be parsed as a table while its CTE is being
         // defined. A schema-qualified name always denotes a physical relation.
-        if (source.kind === "table" && !source.qualifierParts.length && source.name.toLowerCase() === definition.name.toLowerCase()) continue;
+        if (source.kind === "table" && !source.qualifierParts.length && sqlSemanticSourceNamesEqual(model.dialectId, source.name, definition.name)) continue;
         const ref = completionSource(source);
         starSources.push(ref);
         parts.push(ref);
       }
     }
   }
+  path.delete(definition);
   return { parts, aliases: definition.cteProjection.aliases };
 }
 
@@ -176,10 +171,10 @@ export function sqlSemanticReferencedTables(model: SqlSemanticModel): SqlComplet
       aliasSql: source.aliasSpan ? model.sql.slice(source.aliasSpan.start, source.aliasSpan.end) : source.alias,
     };
     if (source.kind === "cte") {
-      const definition = isCteDefinition(source) ? source : cteDefinitionForName(model, source.name);
+      const definition = boundCteDefinition(model, source);
       if (definition?.cteProjection) {
         const starSources: SqlCompletionStarSource[] = [];
-        ref.cteProjection = collectCteStarExpansion(model, definition, starSources, new Set(), 0);
+        ref.cteProjection = collectCteStarExpansion(model, definition, starSources, new Set());
         if (starSources.length) ref.starSources = starSources;
       }
     }
@@ -411,6 +406,9 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
     return base;
   }
   const replacementRange = model.cursorIntent.replacementRange;
+  // T-SQL EXEC only accepts stored procedures here, while the semantic routine
+  // intent also covers functions and other dialects' routine-call syntax.
+  if (model.dialectId === "sqlserver" && base.contextKind === "exec") return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
   if (model.cursorIntent.confidence === "low") {
     const useCteScope = !base.referencedTablesScoped && !base.exclusiveTableSuggestions && model.rowSources.some(isCteDefinition);
     return {

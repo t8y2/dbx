@@ -5,6 +5,7 @@ import { hexToRgba } from "@/lib/common/color";
 import { isLegacyWebView } from "@/lib/ui/legacyWebView";
 import type { CSSProperties } from "vue";
 import { findConnectionGroupPath } from "@/lib/sidebar/sidebarLayout";
+import { activeTabSidebarTarget, findNodePathForTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import { supportsConnectionDatabaseInfo } from "@/lib/connection/connectionDatabaseInfo";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
@@ -460,10 +461,23 @@ export function tabDisplayTitle(tab: QueryTab, t: Translate): string {
   return tab.title;
 }
 
+function loadedSidebarTableComment(tab: QueryTab, connectionStore: ReturnType<typeof useConnectionStore>): string | null | undefined {
+  const target = activeTabSidebarTarget(tab);
+  if (target?.type !== "table") return;
+  const schema = target.schema || target.database;
+  if (!schema) return;
+  const root = connectionStore.findConnectionNode(tab.connectionId);
+  if (!root?.children?.length) return;
+  // Keep missing schema information from selecting a same-named table in a different schema.
+  const path = findNodePathForTarget({ ...target, schema, catalog: tab.tableMeta?.catalog ?? target.catalog }, root.children);
+  return path ? path[path.length - 1]?.comment : undefined;
+}
+
 export function tabTooltipLines(tab: QueryTab, t: Translate): { label: string; value: string }[] {
   const connName = connectionDisplayName(tab.connectionId);
   const groupName = connectionGroupDisplayName(tab.connectionId, t);
-  const connection = useConnectionStore().getConfig(tab.connectionId);
+  const connectionStore = useConnectionStore();
+  const connection = connectionStore.getConfig(tab.connectionId);
   const isPluginTab = tab.mode === "plugin-workbench" || tab.mode === "plugin-filesystem";
   const database = isPluginTab ? tab.database || connection?.database || "" : tab.database;
   const showDatabase = (!connection || supportsConnectionDatabaseInfo(connection.db_type)) && (!isPluginTab || Boolean(database.trim()));
@@ -488,7 +502,7 @@ export function tabTooltipLines(tab: QueryTab, t: Translate): { label: string; v
   }
   if (tab.mode === "data" && tab.tableMeta?.tableName) {
     lines.push({ label: t("tabs.tooltipTable"), value: tab.tableMeta.tableName });
-    const comment = tableCommentTooltipValue(tab.tableComment);
+    const comment = tableCommentTooltipValue(tab.tableComment === undefined ? loadedSidebarTableComment(tab, connectionStore) : tab.tableComment);
     if (comment) {
       lines.push({ label: t("tabs.tooltipTableComment"), value: comment });
     }
@@ -548,7 +562,27 @@ export function sourceStatementTooltip(statement: string | undefined, maxLength 
   return singleLine.length > maxLength ? `${singleLine.slice(0, maxLength)}…` : singleLine;
 }
 
+function queryResultHasAmbiguousSourceResult(result: Pick<QueryResult, "sourceStatement" | "sourceStatementAmbiguous"> | undefined): boolean {
+  return !!result && !result.sourceStatement && result.sourceStatementAmbiguous === true;
+}
+
+/** A result with no safe individual replay target (multi-statement SQL Server batch). */
+export function queryResultHasAmbiguousSource(tab: Pick<QueryTab, "result">): boolean {
+  return queryResultHasAmbiguousSourceResult(tab.result);
+}
+
+/**
+ * An ambiguous result may only be written by a full export when its cached
+ * rows are provably complete; otherwise the export must ask the user to run
+ * the intended SELECT explicitly instead of writing a partial snapshot.
+ */
+export function queryResultAmbiguousIncompleteForFullExport(result: QueryResult | undefined): boolean {
+  if (!queryResultHasAmbiguousSourceResult(result)) return false;
+  return result!.truncated === true || result!.has_more === true || result!.page_has_more === true || !!result!.large_value_cells?.length || !!result!.large_value_refs?.length || !!result!.sqlPage;
+}
+
 export function resultSqlForGrid(tab: Pick<QueryTab, "result" | "resultBaseSql" | "lastExecutedSql" | "sql">): string {
+  if (queryResultHasAmbiguousSource(tab)) return "";
   return tab.result?.sourceStatement || tab.resultBaseSql || tab.lastExecutedSql || tab.sql;
 }
 
@@ -682,6 +716,7 @@ export function queryResultBaseSql(tab: Pick<QueryTab, "result" | "resultBaseSql
 }
 
 export function queryResultExecutionSql(tab: Pick<QueryTab, "result" | "resultBaseSql" | "resultSortedSql" | "lastExecutedSql" | "sql">): string {
+  if (queryResultHasAmbiguousSource(tab)) return "";
   return tab.resultSortedSql || resultSqlForGrid(tab);
 }
 

@@ -100,6 +100,8 @@ export interface SqlSemanticRowSource {
   columnAliases?: string[];
   metadataTarget?: SqlSemanticMetadataTarget;
   unresolved?: boolean;
+  /** Definition selected when parsing a FROM/JOIN reference in its original scope. */
+  cteDefinitionId?: string;
   /** CTE name token span — only populated on `cte:` definition row sources. */
   nameSpan?: SqlSemanticSpan;
   /** CTE body parentheses span — only populated on `cte:` definition row sources. */

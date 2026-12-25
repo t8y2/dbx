@@ -3845,6 +3845,7 @@ export default withEnglishFallback({
     booleanValueZeroOne: "0 / 1",
     moreValues: "还有 {count} 个值，输入关键词继续缩小范围",
     filterByValue: "筛选此值",
+    filterValueOnServer: "在数据库中筛选此值",
     filterExcludeValue: "排除此值",
     filterLike: "包含此值",
     filterNotLike: "不包含此值",

@@ -3427,6 +3427,7 @@ export default withEnglishFallback({
     hideNullColumnsHint: "Alterna colunas cujos valores são todos NULL no resultado atual.",
     moreValues: "Mais {count} valores, continue digitando para refinar os resultados",
     filterByValue: "Filtrar Por Este Valor",
+    filterValueOnServer: "Filtrar por este valor no banco de dados",
     filterExcludeValue: "Excluir Este Valor",
     filterLike: "Contém o Valor",
     filterNotLike: "Não Contém",

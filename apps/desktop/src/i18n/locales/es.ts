@@ -3435,6 +3435,7 @@ export default withEnglishFallback({
     searchModeHighlight: "Resaltar",
     moreValues: "{count} valores más, sigue escribiendo para acotar los resultados",
     filterByValue: "Filtrar por este valor",
+    filterValueOnServer: "Filtrar por este valor en la base de datos",
     filterExcludeValue: "Excluir este valor",
     filterLike: "Contiene este valor",
     filterNotLike: "No contiene este valor",

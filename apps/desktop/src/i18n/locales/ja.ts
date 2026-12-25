@@ -3586,6 +3586,7 @@ export default withEnglishFallback({
     hideNullColumnsHint: "現在の結果ですべてNULLの列の表示を切り替えます。",
     moreValues: "さらに{count}件の値があります。絞り込むには入力を続けてください",
     filterByValue: "この値でフィルター",
+    filterValueOnServer: "データベースでこの値を絞り込む",
     filterExcludeValue: "この値を除外",
     filterLike: "値を含む",
     filterNotLike: "値を含まない",

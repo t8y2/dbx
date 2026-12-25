@@ -2838,6 +2838,7 @@ export default withEnglishFallback({
     booleanValueZeroOne: "0 / 1",
     moreValues: "{count} nilai lagi, terus ketik untuk mempersempit hasil",
     filterByValue: "Filter berdasarkan Nilai Ini",
+    filterValueOnServer: "Filter nilai ini di basis data",
     filterExcludeValue: "Kecualikan Nilai Ini",
     filterLike: "Mengandung Nilai",
     filterNotLike: "Tidak Mengandung",

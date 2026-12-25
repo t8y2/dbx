@@ -3400,6 +3400,7 @@ export default withEnglishFallback({
     booleanValueZeroOne: "0 / 1",
     moreValues: "{count} valeurs de plus, continuez à saisir pour affiner les résultats",
     filterByValue: "Filtrer par cette valeur",
+    filterValueOnServer: "Filtrer cette valeur dans la base de données",
     filterExcludeValue: "Exclure cette valeur",
     filterLike: "Contient la valeur",
     filterNotLike: "Ne contient pas",

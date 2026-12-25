@@ -2539,6 +2539,7 @@ export default withEnglishFallback({
     booleanValueZeroOne: "0 / 1",
     moreValues: "{count} değer daha var, sonuçları daraltmak için yazmaya devam edin",
     filterByValue: "Bu Değere Göre Filtrele",
+    filterValueOnServer: "Veritabanında bu değere göre filtrele",
     filterExcludeValue: "Bu Değeri Hariç Tut",
     filterLike: "Değeri İçerir",
     filterNotLike: "İçermez",

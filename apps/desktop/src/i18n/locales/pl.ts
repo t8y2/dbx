@@ -2899,6 +2899,7 @@ export default withEnglishFallback({
     booleanDisplayDropdown: "Lista rozwijana",
     moreValues: "Jeszcze {count} wartości; wpisuj dalej, aby zawęzić wyniki",
     filterByValue: "Filtruj według tej wartości",
+    filterValueOnServer: "Filtruj tę wartość w bazie danych",
     filterExcludeValue: "Wyklucz tę wartość",
     filterLike: "Zawiera wartość",
     filterNotLike: "Nie zawiera wartości",

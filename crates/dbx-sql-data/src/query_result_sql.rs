@@ -49,7 +49,7 @@ pub struct QueryPaginationExecutionPlanOptions {
     pub first_page_uses_actual_sql: bool,
     /// Force the first page onto an Agent result session for callers that must
     /// keep every page on one stable result set. This is intentionally separate
-    /// from the interactive grid's normal Oracle ROWNUM pagination policy.
+    /// from the interactive grid's normal server-side pagination policy.
     #[serde(skip)]
     pub force_agent_cursor: bool,
     /// Optional optimizer hint injected into the generated count (`dbx_count`)
@@ -307,7 +307,10 @@ pub fn build_query_pagination_execution_plan(
         _ => false,
     };
     let force_first_page_cursor = options.force_agent_cursor
-        && matches!(options.database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle));
+        && matches!(
+            options.database_type,
+            Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Xugu)
+        );
     if can_use_first_page_cursor && (!prefer_server_pagination || force_first_page_cursor) {
         if !options.first_page_uses_actual_sql && options.sql == options.query_base_sql {
             plan.sql_to_execute = options.query_base_sql;

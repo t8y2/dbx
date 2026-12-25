@@ -1,8 +1,8 @@
 //! The install lock covers preparation, publication and recovery. Before the
 //! first replacement, journal.json records [executable, marker] as pairs of
 //! (optional previous digest, staged digest). Older journals use the same shape.
-//! After both replacements, renaming it to verifying.json arms rollback
-//! before the final probe. Only retiring the pending directory commits it.
+//! Renaming it to verifying.json arms rollback before publishing either
+//! file. Only retiring the pending directory commits the pair.
 //! On restart, restore an uncommitted verifying pair even if the staged
 //! probe passed. A different manual replacement must never be overwritten.
 //! Startup checks hashes only. A user action may also probe a replacement.
@@ -242,17 +242,23 @@ fn prepare(bin: &Path, stage: &Path) -> Result<(), String> {
     fs::rename(backup, bin.join(PENDING)).map_err(|e| e.to_string())
 }
 
+fn publish_pair(bin: &Path, stage: &Path) -> Result<(), String> {
+    // Arm recovery before either rename can make the staged files visible.
+    let pending = bin.join(PENDING);
+    fs::rename(pending.join("journal.json"), pending.join(VERIFYING))
+        .map_err(|e| format!("Record final verification: {e}"))?;
+    for name in [EXE, MARKER] {
+        fs::rename(stage.join(name), bin.join(name))
+            .map_err(|e| format!("Replace {name}: {e}. Close MCP clients and check write permissions."))?;
+    }
+    Ok(())
+}
+
 pub(super) fn publish(bin: &Path, stage: &Path, verify: impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
     verify(&stage.join(EXE))?;
     prepare(bin, stage)?;
     let commit = || {
-        for name in [EXE, MARKER] {
-            fs::rename(stage.join(name), bin.join(name))
-                .map_err(|e| format!("Replace {name}: {e}. Close MCP clients and check write permissions."))?;
-        }
-        let pending = bin.join(PENDING);
-        fs::rename(pending.join("journal.json"), pending.join(VERIFYING))
-            .map_err(|e| format!("Record final verification: {e}"))?;
+        publish_pair(bin, stage)?;
         verify(&bin.join(EXE))?;
         retire(bin).map_err(|e| format!("Finalize installation: {e}"))
     };
@@ -305,6 +311,34 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_after_publication_before_final_probe_restores_previous_state() {
+        for previous_version in [None, Some("1.0.0")] {
+            let directory = tempfile::tempdir().unwrap();
+            let bin = directory.path();
+            let stage = tempfile::tempdir_in(bin).unwrap();
+            if let Some(version) = previous_version {
+                fs::write(bin.join(EXE), version).unwrap();
+                fs::write(bin.join(MARKER), format!("{version}\n")).unwrap();
+            }
+            fs::write(stage.path().join(EXE), "1.0.1").unwrap();
+            fs::write(stage.path().join(MARKER), "1.0.1\n").unwrap();
+
+            prepare(bin, stage.path()).unwrap();
+            publish_pair(bin, stage.path()).unwrap();
+            super::super::recover_if_needed(bin).unwrap();
+
+            if let Some(version) = previous_version {
+                assert_eq!(fs::read_to_string(bin.join(EXE)).unwrap(), version);
+                assert_eq!(fs::read_to_string(bin.join(MARKER)).unwrap(), format!("{version}\n"));
+            } else {
+                assert!(!bin.join(EXE).exists());
+                assert!(!bin.join(MARKER).exists());
+            }
+            assert!(!bin.join(PENDING).exists());
+        }
+    }
+
+    #[test]
     fn same_release_manual_replacement_supersedes_failed_verification() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path();
@@ -312,11 +346,8 @@ mod tests {
         fs::write(stage.path().join(EXE), "1.0.1").unwrap();
         fs::write(stage.path().join(MARKER), "1.0.1\n").unwrap();
         prepare(bin, stage.path()).unwrap();
+        publish_pair(bin, stage.path()).unwrap();
         let pending = bin.join(PENDING);
-        for name in [EXE, MARKER] {
-            fs::rename(stage.path().join(name), bin.join(name)).unwrap();
-        }
-        fs::rename(pending.join("journal.json"), pending.join(VERIFYING)).unwrap();
         assert!(!both_files_replaced(bin, &pending).unwrap());
         for name in [EXE, MARKER] {
             fs::copy(bin.join(name), stage.path().join(name)).unwrap();

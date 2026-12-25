@@ -297,6 +297,7 @@ pub async fn execute_multi(
     preserve_explicit_transaction: Option<bool>,
     defer_lobs: Option<bool>,
     report_compilation_errors: Option<bool>,
+    console_mode: Option<bool>,
 ) -> Result<Vec<dbx_core::query::ExecuteMultiResult>, BackendError> {
     let execution_id = execution_id.filter(|id| !id.trim().is_empty());
     let registered_query = execution_id.as_ref().map(|id| {
@@ -367,6 +368,7 @@ pub async fn execute_multi(
                     preserve_explicit_transaction: preserve_explicit_transaction.unwrap_or(false),
                     defer_lobs: defer_lobs.unwrap_or(false),
                     report_compilation_errors: report_compilation_errors.unwrap_or(false),
+                    console_commands: console_mode.unwrap_or(false),
                     // User statements always capture DBMS_OUTPUT and switch schema.
                     skip_server_output: false,
                 },

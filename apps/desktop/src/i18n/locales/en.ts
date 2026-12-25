@@ -1136,6 +1136,18 @@ export default {
     logoutDescription: "End the current session and return to the login page",
     logoutConfirm: "Are you sure you want to log out?",
   },
+  console: {
+    title: "Command Console",
+    welcome: "Connected to {name}. Type SQL or client commands and press Enter; unfinished statements continue with ->; EXIT quits. Up/Down browses history, Ctrl+C cancels or clears.",
+    noPreviousStatement: "No previous statement to re-execute.",
+    exitAcknowledged: "EXIT acknowledged; closing the command console.",
+    paste: "Paste",
+    copy: "Copy",
+    clipboardFailed: "Clipboard operation failed: {message}",
+    executionNotSent: "Execution cancelled or blocked by policy; no statement was sent to the database.",
+    running: "running…",
+    unsupportedType: "This connection type does not support the SQL command console",
+  },
   toolbar: {
     independentWindow: "Separate Window",
     fileEncoding: "File encoding",

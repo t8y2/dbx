@@ -31,6 +31,7 @@ import {
   CalendarClock,
   Waypoints,
   RefreshCw,
+  SquareTerminal,
   AppWindow,
   PanelsTopLeft,
   Pencil,
@@ -97,6 +98,7 @@ const props = defineProps<{
   hasConnections: boolean;
   hasClosedTabs?: boolean;
   canNewQuery: boolean;
+  canOpenConsole: boolean;
   hasSqlFileConnections: boolean;
   immediateSyncing: boolean;
   showLogout?: boolean;
@@ -106,6 +108,7 @@ const emit = defineEmits<{
   "expand-sidebar": [];
   "new-connection": [];
   "new-query": [];
+  "open-console": [];
   "open-sql-editor-file": [];
   "set-theme-mode": [mode: AppThemeMode];
   "toggle-ai": [];
@@ -804,6 +807,14 @@ function toolbarMenuItemKey(item: ToolbarMenuItem): string {
 function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenuItem[] {
   const items: ToolbarMenuItem[] = [];
   items.push({ value: "bookmarks", label: t("editor.bookmarks.workspaceTitle"), icon: BookMarked, action: () => emit("open-bookmarks"), disabled: false });
+
+  items.push({
+    value: "console",
+    label: t("console.title"),
+    icon: SquareTerminal,
+    action: () => emit("open-console"),
+    disabled: !props.canOpenConsole,
+  });
 
   if (props.hasClosedTabs && toolbarItems.value.recentClosedTabs) {
     items.push({

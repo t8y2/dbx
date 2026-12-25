@@ -46,6 +46,8 @@ pub struct ExecuteQueryRequest {
     pub preserve_explicit_transaction: bool,
     #[serde(default)]
     pub report_compilation_errors: bool,
+    #[serde(default)]
+    pub console_mode: bool,
 }
 
 #[derive(Deserialize)]
@@ -747,6 +749,7 @@ pub async fn execute_multi(
                 execution_mode: req.execution_mode.unwrap_or_default(),
                 preserve_explicit_transaction: req.preserve_explicit_transaction,
                 report_compilation_errors: req.report_compilation_errors,
+                console_commands: req.console_mode,
                 // User statements always capture DBMS_OUTPUT and switch schema.
                 skip_server_output: false,
             },

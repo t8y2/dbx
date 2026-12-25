@@ -345,6 +345,7 @@ import {
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
   mcpWebBackendUrl,
+  mcpProfileEnv,
   type McpHttpClientTab,
   type McpLaunchConfig,
   preferMcpNativeLaunch,
@@ -472,7 +473,7 @@ import {
 import { apiUrl, webPath } from "@/lib/common/webPath";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, normalizeCustomFontFamilyInput, readableFontFamily, SYSTEM_UI_FONT_FAMILY } from "@/lib/app/appFonts";
 import { buildFontFamilyOptions, displayFontFamily, isPresetFontFamily, loadSystemFontNames } from "@/lib/app/fontFamilyOptions";
-import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
+import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, formatSupportInfoDesktopEnvironment, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
 import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import { useMeasuredWidth } from "@/composables/useMeasuredWidth";
 import { createDelayedPreview } from "@/lib/common/delayedPreview";
@@ -4405,6 +4406,7 @@ const appSupportInfoLabels = computed<AppSupportInfoLabels>(() => ({
   runtimeWeb: t("settings.supportInfoRuntimeWeb"),
   operatingSystem: t("settings.supportInfoOperatingSystem"),
   architecture: t("settings.supportInfoArchitecture"),
+  desktopEnvironment: t("settings.supportInfoDesktopEnvironment"),
   userAgent: t("settings.supportInfoUserAgent"),
   databaseTypes: t("settings.supportInfoDatabaseTypes"),
   localDriverVersions: t("settings.supportInfoLocalDriverVersions"),
@@ -4423,6 +4425,8 @@ const appSupportInfoRows = computed(() => {
       }
     }
     if (row.key === "operatingSystem") {
+      const desktop = formatSupportInfoDesktopEnvironment(info, appSupportInfoLabels.value);
+      if (desktop) details.push(desktop);
       if (info.userAgent?.trim()) details.push(`${appSupportInfoLabels.value.userAgent}: ${info.userAgent.trim()}`);
       if (info.aiProviders?.length) details.push(`${appSupportInfoLabels.value.aiProviders}: ${info.aiProviders.join(", ")}`);
     }
@@ -5864,7 +5868,7 @@ const mcpLaunchConfig = computed<McpLaunchConfig | undefined>(() => {
       },
     };
   }
-  const env = mcpStatus.value?.data_dir ? { DBX_DATA_DIR: mcpStatus.value.data_dir } : undefined;
+  const env = mcpProfileEnv(mcpStatus.value);
   if (mcpStatus.value?.native_bin_path) {
     return preferMcpNativeLaunch({ command: "dbx-mcp-server", env }, mcpStatus.value.native_bin_path);
   }

@@ -56,6 +56,7 @@ fn legacy_marker_prevents_downgrades_and_invalid_targets_never_reach_transport()
     }
     let error = install_in(bin, "win32-x64", Some("0.4.155"), &get, probe).unwrap_err();
     assert!(error.contains("refusing to downgrade"));
+    assert_eq!(fs::read(bin.join(EXE)).unwrap(), b"legacy");
     assert_eq!(fs::read(bin.join(MARKER)).unwrap(), b"0.4.156\r\n");
     fs::remove_file(bin.join(MARKER)).unwrap();
     assert!(install_in(bin, "win32-x64", Some("0.4.155"), &get, probe).is_err());
@@ -223,4 +224,20 @@ fn portal_responses_allow_mirrors_but_package_identity_mismatches_do_not() {
         Ok(br#"{"name":"wrong","version":"0.4.155"}"#.to_vec())
     };
     assert!(release::binary("win32-x64", &target, &get).unwrap_err().contains("unexpected package"));
+}
+
+#[test]
+fn same_version_repairs_missing_or_stale_markers_without_downloading() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path();
+    fs::write(bin.join(EXE), "1.0.1").unwrap();
+    for marker in [None, Some("1.0.0"), Some("1.0.1\r\n")] {
+        if let Some(value) = marker {
+            fs::write(bin.join(MARKER), value).unwrap();
+        }
+        install_in(bin, "win32-x64", Some("1.0.1"), &|_, _| panic!("unexpected download"), probe).unwrap();
+        let expected = if marker == Some("1.0.1\r\n") { "1.0.1\r\n" } else { "1.0.1\n" };
+        assert_eq!(fs::read_to_string(bin.join(MARKER)).unwrap(), expected);
+        assert_eq!(probe(&bin.join(EXE)).as_deref(), Some("1.0.1"));
+    }
 }

@@ -529,6 +529,8 @@ mod tests {
             assert_eq!(installation.source(), "native");
             assert_eq!(installation.binary, binary);
             assert_eq!(installation.version.as_deref(), version);
+            #[cfg(windows)]
+            assert_eq!(installation.status_version(), None);
             assert!(installation.uninstall().is_err());
             assert_eq!(std::fs::read_to_string(&binary).unwrap(), "legacy");
             assert_eq!(std::fs::read_to_string(&marker).unwrap(), contents);

@@ -2204,6 +2204,7 @@ dependencies = [
  "russh",
  "rust_decimal",
  "rustls 0.23.43",
+ "same-file",
  "semver",
  "serde",
  "serde_json",

@@ -87,6 +87,7 @@ sysinfo = { version = "0.32", features = ["system"] }
 
 [target.'cfg(not(windows))'.dev-dependencies]
 fs2 = "0.4"
+same-file = "1"
 
 [dev-dependencies]
 flate2 = "1"
@@ -110,6 +111,7 @@ wl-clipboard-rs = "0.9.5"
 x11rb = "0.13"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+same-file = "1"
 flate2 = "1"
 tar = "0.4"
 # 与 vendored wry / tauri-runtime-wry 同版本（Cargo.lock 只有一份 0.38.x），用于在

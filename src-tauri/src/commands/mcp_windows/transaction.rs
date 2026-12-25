@@ -142,7 +142,7 @@ fn recover(bin: &Path, recovery: Recovery<'_>) -> Result<(), String> {
     if let Recovery::Interrupted(probe) = recovery {
         // A failed final probe leaves the staged pair in place if rollback
         // also fails. Only a subsequent replacement can supersede that state.
-        let may_be_manual = !needs_rollback || !exact_pair;
+        let may_be_manual = !needs_rollback || !exact_pair || both_files_replaced(bin, &pending)?;
         if may_be_manual && current.iter().zip(&saved).all(|(now, (before, _))| now.is_some() && now != before) {
             let marker = fs::read_to_string(bin.join(MARKER)).map_err(|e| e.to_string())?;
             let version = marker.trim_end_matches(['\r', '\n']);
@@ -181,6 +181,21 @@ fn recover(bin: &Path, recovery: Recovery<'_>) -> Result<(), String> {
     retire(bin).map_err(|e| e.to_string())
 }
 
+// PowerShell may publish byte-identical files. The links keep the staged
+// file identities alive until retirement, without copying the executable.
+// On volumes without hard links, an exact pair still requires rollback.
+fn both_files_replaced(bin: &Path, pending: &Path) -> Result<bool, String> {
+    for name in [EXE, MARKER] {
+        let original = pending.join(format!("staged-{name}"));
+        if !check_path(&original, false)?
+            || same_file::is_same_file(original, bin.join(name)).map_err(|e| e.to_string())?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn sync_file(path: &Path) -> Result<(), String> {
     OpenOptions::new()
         .write(true)
@@ -217,6 +232,7 @@ fn prepare(bin: &Path, stage: &Path) -> Result<(), String> {
             sync_file(&backup.join(name))?;
         }
         sync_file(&stage.join(name))?;
+        let _ = fs::hard_link(stage.join(name), backup.join(format!("staged-{name}")));
         saved.push((old, fingerprint(&stage.join(name))?.ok_or("Missing staged file")?));
     }
     let file = File::create(backup.join("journal.json")).map_err(|e| e.to_string())?;
@@ -286,6 +302,30 @@ mod tests {
             assert_eq!(fs::read_to_string(bin.join(MARKER)).unwrap().trim(), expected);
             assert!(!bin.join(PENDING).exists());
         }
+    }
+
+    #[test]
+    fn same_release_manual_replacement_supersedes_failed_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path();
+        let stage = tempfile::tempdir_in(bin).unwrap();
+        fs::write(stage.path().join(EXE), "1.0.1").unwrap();
+        fs::write(stage.path().join(MARKER), "1.0.1\n").unwrap();
+        prepare(bin, stage.path()).unwrap();
+        let pending = bin.join(PENDING);
+        for name in [EXE, MARKER] {
+            fs::rename(stage.path().join(name), bin.join(name)).unwrap();
+        }
+        fs::rename(pending.join("journal.json"), pending.join(VERIFYING)).unwrap();
+        assert!(!both_files_replaced(bin, &pending).unwrap());
+        for name in [EXE, MARKER] {
+            fs::copy(bin.join(name), stage.path().join(name)).unwrap();
+            fs::rename(stage.path().join(name), bin.join(name)).unwrap();
+        }
+        super::super::recover_if_needed(bin).unwrap();
+        assert_eq!(fs::read(bin.join(EXE)).unwrap(), b"1.0.1");
+        assert_eq!(fs::read(bin.join(MARKER)).unwrap(), b"1.0.1\n");
+        assert!(!pending.exists());
     }
 
     #[cfg(windows)]

@@ -44,9 +44,7 @@ use crate::history::{
 use crate::models::connection::{
     ConnectionConfig, DatabaseConnectionInfo, DatabaseType, OracleConnectVariant, TransportLayerConfig,
 };
-use crate::persistence::secret_codec::{
-    key_file_candidates, SecretCodec, SecretKeyPolicy, SecretKeyResolution, SecretKeySource,
-};
+use crate::persistence::secret_codec::{SecretCodec, SecretKeyPolicy, SecretKeyResolution, SecretKeySource};
 use crate::persistence::task_history::{
     RowCountState, TaskEndpointSnapshot, TaskHistoryStorageError, TaskItemKind, TaskItemStatus, TaskLifecycleOwner,
     TaskRun, TaskRunCursor, TaskRunDetail, TaskRunItem, TaskRunItemsPage, TaskRunItemsQuery, TaskRunListQuery,
@@ -1573,6 +1571,10 @@ fn migration_error_code(error: &str) -> &'static str {
         "MISSING_MANAGED_KEY"
     } else if error.contains("ENCRYPTED_DATA_KEY_MISSING") {
         "ENCRYPTED_DATA_KEY_MISSING"
+    } else if error.contains("SECRET_RECORD_UNREADABLE") {
+        "SECRET_RECORD_UNREADABLE"
+    } else if error.contains("SECRET_STORE_READ_FAILED") {
+        "SECRET_STORE_READ_FAILED"
     } else if error.contains("SECRET_KEY_MISMATCH") {
         "SECRET_KEY_MISMATCH"
     } else if error.contains("SECRET_KEY_INVALID") {
@@ -1616,7 +1618,17 @@ fn migration_safe_message(code: &str, _error: &str) -> String {
         "MIGRATION_INTERRUPTED" => "The previous migration was interrupted; keep the backup and retry".to_string(),
         "MISSING_MANAGED_KEY" => "A managed data-directory secret key is required".to_string(),
         "ENCRYPTED_DATA_KEY_MISSING" => "The key for existing encrypted data is missing".to_string(),
-        "SECRET_KEY_MISMATCH" => "The configured secret key cannot decrypt existing data".to_string(),
+        "SECRET_RECORD_UNREADABLE" => {
+            "Some credential records are invalid or cannot be decrypted. Keep the original key and database."
+                .to_string()
+        }
+        "SECRET_STORE_READ_FAILED" => {
+            "The credential database could not be read. Check the data directory and retry.".to_string()
+        }
+        "SECRET_KEY_MISMATCH" => {
+            "The configured key could not authenticate any saved credentials. Check the original key and database."
+                .to_string()
+        }
         "SECRET_KEY_INVALID" => "The configured secret key is invalid".to_string(),
         "KEY_FILE_UNAVAILABLE" => "The configured secret key file is unavailable".to_string(),
         "KEYRING_ACCESS_FAILED" => {
@@ -1657,7 +1669,10 @@ impl Storage {
     pub async fn open_with_secret_key_policy(db_path: &Path, policy: SecretKeyPolicy) -> Result<Self, String> {
         let storage = Self::open_unmigrated(db_path).await?.with_secret_key_policy(policy);
         let preflight = storage.inspect_data_migration().await?;
-        if preflight.needs_migration && !preflight.key_provider_available && !preflight.key_creation_allowed {
+        if (preflight.needs_migration || preflight.key_recovery_required)
+            && !preflight.key_provider_available
+            && !preflight.key_creation_allowed
+        {
             return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
         }
         if preflight.database_plaintext_count > 0 || preflight.sync_credential_count > 0 {
@@ -1702,7 +1717,13 @@ impl Storage {
     }
 
     pub fn with_secret_key_policy(mut self, policy: SecretKeyPolicy) -> Self {
-        self.secret_key_policy = policy;
+        if self.secret_key_policy != policy {
+            // A clone can switch profiles without affecting its siblings. Their
+            // successful and failed resolutions belong to the old policy.
+            self.secret_codec_cache = Arc::new(Mutex::new(None));
+            self.secret_key_error_cache = Arc::new(Mutex::new(None));
+            self.secret_key_policy = policy;
+        }
         self
     }
 
@@ -1743,7 +1764,7 @@ impl Storage {
         let Some(codec) = platform_key()? else {
             return Ok(false);
         };
-        self.validate_existing_encrypted_data(codec).await.map_err(|_| "SECRET_KEY_MISMATCH".to_string())?;
+        self.validate_existing_encrypted_data(codec).await?;
         codec.persist_managed_data_dir_key(self.data_dir())?;
         self.invalidate_secret_codec();
         Ok(true)
@@ -1786,8 +1807,9 @@ impl Storage {
     }
 
     fn cache_secret_key_error(&self, error: &str, key_files: Vec<(PathBuf, Option<[u8; 32]>)>) {
+        let missing = matches!(error, "KEY_PROVIDER_UNAVAILABLE" | "MISSING_MANAGED_KEY");
         *self.secret_key_error_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some(CachedSecretKeyError { error: error.to_string(), key_files });
+            (!missing).then(|| CachedSecretKeyError { error: error.to_string(), key_files });
     }
 
     /// Resolution cost is dominated by the platform credential store, so the
@@ -1845,7 +1867,8 @@ impl Storage {
     /// round trip, and still catches a key file replaced outside DBX.
     fn key_file_digests(&self) -> Vec<(PathBuf, Option<[u8; 32]>)> {
         use sha2::Digest;
-        key_file_candidates(self.data_dir())
+        self.secret_key_policy
+            .key_files(self.data_dir())
             .into_iter()
             .map(|path| {
                 let digest = std::fs::read(&path).ok().map(|contents| sha2::Sha256::digest(contents).into());
@@ -2128,26 +2151,35 @@ impl Storage {
         let key_files_before = self.key_file_digests();
         let key_probe = self.resolve_secret_key_with_error_cache(false, use_cached_key_error);
         if let Err(error) = key_probe.as_ref() {
-            // Keep one startup probe from being repeated by each subsequent
-            // storage read while the desktop keyring is locked or unavailable.
+            *self.secret_codec_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            // A different process can provision a missing platform credential
+            // without changing any local key file. Only cache actual failures,
+            // which may otherwise trigger repeated permission prompts.
             self.cache_secret_key_error(error, key_files_before.clone());
         }
         let mut key_provider_available = key_probe.is_ok();
         let database_plaintext_count = (plaintext + ai + tunnels).max(0) as usize;
         let has_legacy_data =
             database_plaintext_count > 0 || sync_credentials > 0 || files.iter().any(|file| file.exists);
-        let key_creation_allowed = key_probe
-            .as_ref()
-            .err()
-            .is_some_and(|error| matches!(error.as_str(), "MISSING_MANAGED_KEY" | "KEY_PROVIDER_UNAVAILABLE"))
+        let key_creation_allowed = self.secret_key_creation_allowed
+            && key_probe
+                .as_ref()
+                .err()
+                .is_some_and(|error| matches!(error.as_str(), "MISSING_MANAGED_KEY" | "KEY_PROVIDER_UNAVAILABLE"))
             && !matches!(self.secret_key_policy, SecretKeyPolicy::ExternalOnly)
             && encrypted == 0
             && (database_plaintext_count > 0 || sync_credentials > 0 || files.iter().any(|file| file.exists));
         let mut key_error_code = key_probe.as_ref().err().map(|error| migration_error_code(error).to_string());
         if let Ok(resolved) = key_probe.as_ref() {
-            if encrypted > 0 && self.validate_existing_encrypted_data(resolved.codec).await.is_err() {
-                key_provider_available = false;
-                key_error_code = Some("SECRET_KEY_MISMATCH".to_string());
+            if encrypted > 0 {
+                if let Err(code) = self.validate_existing_encrypted_data(resolved.codec).await {
+                    // A failed verification must also retire an earlier successful
+                    // codec. Business writes cannot reuse the rejected key.
+                    self.invalidate_secret_codec();
+                    self.cache_secret_key_error(&code, key_files_before.clone());
+                    key_provider_available = false;
+                    key_error_code = Some(code);
+                }
             }
         } else if encrypted > 0
             && matches!(
@@ -2168,6 +2200,8 @@ impl Storage {
                 code,
                 "SECRET_KEY_INVALID"
                     | "SECRET_KEY_MISMATCH"
+                    | "SECRET_RECORD_UNREADABLE"
+                    | "SECRET_STORE_READ_FAILED"
                     | "KEY_FILE_UNAVAILABLE"
                     | "KEYRING_ACCESS_FAILED"
                     | "KEYRING_WRITE_FAILED"
@@ -2214,20 +2248,12 @@ impl Storage {
         let key_recovery_required =
             !needs_migration && (fatal_key_error || missing_required_key || missing_existing_key);
         let (error_code, error_message) = if let Some(code) = key_error_code.clone() {
-            let message = match code.as_str() {
-                "MISSING_MANAGED_KEY" => {
-                    "A managed data-directory secret key will be created when migration or first secret write starts"
-                }
-                "ENCRYPTED_DATA_KEY_MISSING" => "The key for existing encrypted data is missing",
-                "SECRET_KEY_INVALID" => "The configured secret key is invalid",
-                "SECRET_KEY_MISMATCH" => "The configured secret key cannot decrypt existing data",
-                "KEY_FILE_UNAVAILABLE" => "The configured secret key file is unavailable",
-                "KEYRING_ACCESS_FAILED" => "The platform credential store refused access to the DBX secret-store key",
-                "KEYRING_WRITE_FAILED" => "DBX could not save the secret-store key in the platform credential store",
-                "MISSING_EXTERNAL_KEY" => "An external secret key is required",
-                _ => "The local secret provider is unavailable",
+            let message = if code == "MISSING_MANAGED_KEY" && key_creation_allowed {
+                "A managed data-directory secret key will be created when migration starts".to_string()
+            } else {
+                migration_safe_message(&code, "")
             };
-            (Some(code), Some(message.to_string()))
+            (Some(code), Some(message))
         } else if stored.state == MigrationState::Failed && stored.error_code.is_some() {
             let code = migration_error_code(stored.error_code.as_deref().unwrap()).to_string();
             let message = migration_safe_message(&code, "");
@@ -2294,23 +2320,37 @@ impl Storage {
     }
 
     async fn validate_existing_encrypted_data(&self, codec: SecretCodec) -> Result<(), String> {
+        use crate::persistence::secret_codec::SecretReadError;
+        // Keep database failures separate from authentication failures. One
+        // successful authentication rules out a wholly mismatched key.
         self.with_conn(move |conn| {
             let mut statement = conn
                 .prepare(
                     "SELECT connection_id, key, secret_enc FROM connection_secrets
                      WHERE secret_enc IS NOT NULL AND secret_enc <> ''",
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|e| e.to_string())?;
             let rows = statement
                 .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
-                .map_err(|error| error.to_string())?;
+                .map_err(|e| e.to_string())?;
+            let mut authenticated = false;
+            let mut rejected = false;
             for row in rows {
-                let (connection_id, key, envelope) = row.map_err(|error| error.to_string())?;
-                codec.decrypt(&connection_id, &key, &envelope).map_err(|_| "SECRET_KEY_MISMATCH".to_string())?;
+                let (connection_id, key, envelope) = row.map_err(|e| e.to_string())?;
+                match codec.decrypt_classified(&connection_id, &key, &envelope) {
+                    Ok(_) => authenticated = true,
+                    Err(SecretReadError::Authentication) => rejected = true,
+                    Err(SecretReadError::Invalid(_)) => return Ok(Some("SECRET_RECORD_UNREADABLE")),
+                }
+                if authenticated && rejected {
+                    return Ok(Some("SECRET_RECORD_UNREADABLE"));
+                }
             }
-            Ok(())
+            Ok(rejected.then_some("SECRET_KEY_MISMATCH"))
         })
         .await
+        .map_err(|_| "SECRET_STORE_READ_FAILED".to_string())?
+        .map_or(Ok(()), |code| Err(code.to_string()))
     }
 
     fn migration_is_active(&self) -> Result<bool, String> {
@@ -2355,25 +2395,26 @@ impl Storage {
         self.invalidate_secret_codec();
         let mut backup_path: Option<String> = None;
         let mut data_started = false;
-        let mut stage = "preflight";
+        // A rejected preflight is not a migration attempt. Preserve the last
+        // durable state, failure stage and backup manifest until work begins.
+        let preflight = self.inspect_data_migration().await?;
+        if !preflight.is_ready() && !preflight.key_provider_available && !preflight.key_creation_allowed {
+            return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
+        }
+        if preflight.is_ready() {
+            return Ok(MigrationReport {
+                migration_id: SECRET_STORE_MIGRATION_ID.to_string(),
+                state: preflight.state,
+                backup_path: preflight.backup_path,
+                database_plaintext_count: 0,
+                legacy_json_files: Vec::new(),
+                verified_secret_count: 0,
+                error_code: None,
+                error_message: None,
+            });
+        }
+        let mut stage = "mark-running";
         let result = async {
-            let preflight = self.inspect_data_migration().await?;
-            if preflight.is_ready() {
-                return Ok(MigrationReport {
-                    migration_id: SECRET_STORE_MIGRATION_ID.to_string(),
-                    state: preflight.state,
-                    backup_path: preflight.backup_path,
-                    database_plaintext_count: 0,
-                    legacy_json_files: Vec::new(),
-                    verified_secret_count: 0,
-                    error_code: None,
-                    error_message: None,
-                });
-            }
-            if !preflight.key_provider_available && !preflight.key_creation_allowed {
-                return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
-            }
-            stage = "mark-running";
             self.set_migration_state(
                 MigrationState::Running,
                 None,
@@ -8977,22 +9018,6 @@ impl Storage {
         .await
     }
 
-    /// A backup worker may have probed an empty OS credential store before
-    /// the desktop saved its first password. OS key creation changes no key
-    /// file digest. Retry absence once per job without retrying access denials.
-    pub(crate) async fn load_backup_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
-        {
-            let mut cache = self.secret_key_error_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if cache
-                .as_ref()
-                .is_some_and(|entry| matches!(entry.error.as_str(), "KEY_PROVIDER_UNAVAILABLE" | "MISSING_MANAGED_KEY"))
-            {
-                *cache = None;
-            }
-        }
-        self.load_connections().await
-    }
-
     pub async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
         let rows: Vec<(String, String)> = self
             .with_conn(|conn| {
@@ -9990,6 +10015,9 @@ fn schema_cache_owner(cache_key: &str) -> &str {
     let mut parts = cache_key.split(':');
     match (parts.next(), parts.next(), parts.next()) {
         (Some("object-ddl" | "object-meta"), Some("v1"), Some(owner)) => owner,
+        // Persistent completion metadata is scoped per connection so one
+        // large connection cannot evict every other connection's cache.
+        (Some("dbx"), Some("completion-v1"), Some(owner)) => owner,
         _ => "",
     }
 }
@@ -12262,12 +12290,11 @@ mod tests {
         let worker = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
         // A platform credential created by the desktop leaves disk digests unchanged.
         worker.cache_secret_key_error("KEY_PROVIDER_UNAVAILABLE", worker.key_file_digests());
-        assert_eq!(worker.load_connections().await.unwrap_err(), "KEY_PROVIDER_UNAVAILABLE");
-        assert_eq!(worker.load_backup_connections().await.unwrap()[0].password, "fixture");
+        assert_eq!(worker.load_connections().await.unwrap()[0].password, "fixture");
 
         let locked = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
         cache_locked_keyring_error(&locked);
-        assert_eq!(locked.load_backup_connections().await.unwrap_err(), "CACHED_KEYRING_LOCKED");
+        assert_eq!(locked.load_connections().await.unwrap_err(), "CACHED_KEYRING_LOCKED");
     }
 
     #[tokio::test]
@@ -12343,6 +12370,75 @@ mod tests {
         cache_locked_keyring_error(&storage);
         assert_eq!(storage.resolve_secret_key(false).err().unwrap(), "CACHED_KEYRING_LOCKED");
         storage.start_data_migration().await.unwrap();
+        assert!(storage.secret_codec(false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn credential_preflight_never_changes_completed_state_or_backup_on_key_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        storage.set_secret("a", "password", "secret").await.unwrap();
+        storage
+            .set_migration_state(super::MigrationState::Succeeded, Some("original"), None, None, None)
+            .await
+            .unwrap();
+        let path = managed_key_path(dir.path());
+        let key = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(storage.retry_data_migration().await.unwrap_err(), "ENCRYPTED_DATA_KEY_MISSING");
+        let locked = storage.inspect_data_migration().await.unwrap();
+        assert_eq!(locked.state, super::MigrationState::Succeeded);
+        assert_eq!(locked.backup_path.as_deref(), Some("original"));
+        assert!(locked.key_recovery_required && !locked.needs_migration);
+        std::fs::write(path, key).unwrap();
+        assert!(storage.retry_data_migration_inspection().await.unwrap().is_ready());
+    }
+
+    #[tokio::test]
+    async fn credential_preflight_distinguishes_mixed_and_malformed_rows_from_wrong_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        storage.set_secret("a", "password", "secret").await.unwrap();
+        storage.set_secret("b", "password", "other").await.unwrap();
+        storage.with_conn(|conn| {
+            conn.execute("UPDATE connection_secrets SET secret_enc = (SELECT secret_enc FROM connection_secrets WHERE connection_id='a') WHERE connection_id='b'", [])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }).await.unwrap();
+        let mixed = storage.inspect_data_migration().await.unwrap();
+        assert_eq!(mixed.error_code.as_deref(), Some("SECRET_RECORD_UNREADABLE"));
+        assert!(mixed.key_recovery_required && !mixed.needs_migration && !mixed.credential_reset_allowed);
+        assert!(!mixed.is_ready() && !mixed.key_creation_allowed);
+        assert_eq!(storage.set_secret("a", "password", "replacement").await.unwrap_err(), "SECRET_RECORD_UNREADABLE");
+        storage
+            .with_conn(|conn| {
+                conn.execute("UPDATE connection_secrets SET secret_enc = 'invalid'", []).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let corrupt = storage.retry_data_migration_inspection().await.unwrap();
+        assert_eq!(corrupt.error_code.as_deref(), Some("SECRET_RECORD_UNREADABLE"));
+        assert!(!corrupt.is_ready());
+        storage
+            .with_conn(|conn| {
+                conn.execute("UPDATE connection_secrets SET secret_enc = x'ff'", []).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let unreadable = storage.retry_data_migration_inspection().await.unwrap();
+        assert_eq!(unreadable.error_code.as_deref(), Some("SECRET_STORE_READ_FAILED"));
+        assert!(!unreadable.is_ready() && !unreadable.credential_reset_allowed);
+    }
+
+    #[tokio::test]
+    async fn credential_preflight_policy_switch_does_not_reuse_a_cached_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        storage.set_secret("a", "password", "secret").await.unwrap();
+        let external = storage.clone().with_secret_key_policy(SecretKeyPolicy::ExternalOnly);
+        assert_eq!(external.secret_codec(false).err().as_deref(), Some("MISSING_EXTERNAL_KEY"));
         assert!(storage.secret_codec(false).is_ok());
     }
 
@@ -15946,6 +16042,14 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings { show_tray_icon: false, ..DesktopSettings::default() }
         );
+    }
+
+    #[test]
+    fn schema_cache_owner_recognizes_completion_keys() {
+        assert_eq!(super::schema_cache_owner("object-ddl:v1:conn-a:db:public:users::TABLE:"), "conn-a");
+        assert_eq!(super::schema_cache_owner("dbx:completion-v1:conn-b:db:tables::"), "conn-b");
+        assert_eq!(super::schema_cache_owner("dbx:completion-v1:conn-c:db:columns:::users:q00"), "conn-c");
+        assert_eq!(super::schema_cache_owner("dbx:quick-open-metadata-v1:conn-d:"), "");
     }
 
     #[test]

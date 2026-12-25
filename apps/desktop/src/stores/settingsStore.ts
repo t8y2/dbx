@@ -375,7 +375,7 @@ export const AI_PROVIDER_PRESETS: Record<AiProvider, AiProviderPreset> = {
     iconSlug: "googlegemini",
     provider: "gemini",
     endpoint: "https://generativelanguage.googleapis.com",
-    model: "gemini-1.5-pro",
+    model: "gemini-3.8-flash",
     apiStyle: "completions",
     authMethod: "api-key",
     requiresApiKey: true,

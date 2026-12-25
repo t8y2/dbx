@@ -1034,7 +1034,7 @@ test("rejects stale formatter drafts but allows deliberate same-id recreation", 
 
 test("AI provider presets include common hosted and local providers", () => {
   assert.equal(AI_PROVIDER_PRESETS.gemini.endpoint, "https://generativelanguage.googleapis.com");
-  assert.equal(AI_PROVIDER_PRESETS.gemini.model, "gemini-1.5-pro");
+  assert.equal(AI_PROVIDER_PRESETS.gemini.model, "gemini-3.8-flash");
   assert.equal(AI_PROVIDER_PRESETS.deepseek.endpoint, "https://api.deepseek.com/v1");
   assert.equal(AI_PROVIDER_PRESETS.deepseek.model, "deepseek-v4-flash");
   assert.equal(AI_PROVIDER_PRESETS.minimax.endpoint, "https://api.minimax.io/v1");

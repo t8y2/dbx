@@ -40,6 +40,14 @@ it("keeps a manual Redshift JDBC batch from silently switching to auto-commit wh
     document.querySelectorAll<HTMLButtonElement>('button[title="multiDbExecute.removeTarget"]')[1]!.click();
     await vi.waitFor(() => expect(execute.disabled).toBe(false));
     expect(document.body.textContent).toContain("multiDbExecute.manualWarning");
+
+    const clear = Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.trim() === "multiDbExecute.clearTargets")!;
+    clear.click();
+    await nextTick();
+    expect(document.body.textContent).not.toContain("multiDbExecute.manualUnsupported");
+    const manual = Array.from(document.querySelectorAll("label")).find((label) => label.textContent?.trim() === "multiDbExecute.manualTransaction");
+    expect(manual?.querySelector("input")?.checked).toBe(true);
+    expect(execute.disabled).toBe(true);
   } finally {
     app.unmount();
     host.remove();

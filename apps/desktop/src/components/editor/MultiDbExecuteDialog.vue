@@ -76,7 +76,7 @@ const manualTransaction = ref(false);
 const discardTransactionsOpen = ref(false);
 const closingTransactions = ref(false);
 const supportsManualTransaction = computed(() => isTauriRuntime() && selectedTargets.value.length > 0 && selectedTargets.value.every((target) => supportsTransaction(props.databaseType, targetSelection.connection(target.connectionId)?.db_type)));
-const manualTransactionBlocked = computed(() => manualTransaction.value && !supportsManualTransaction.value);
+const manualTransactionBlocked = computed(() => manualTransaction.value && selectedTargets.value.length > 0 && !supportsManualTransaction.value);
 const currentTime = ref(Date.now());
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 let validationRun = 0;

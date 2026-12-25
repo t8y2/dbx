@@ -9432,6 +9432,61 @@ test("query results keep readable table source labels with active database conte
   }
 });
 
+test("manual selection execution ignores comments outside the selected SQL (#17237)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  let currentSql = "";
+
+  connectionStore.addEphemeralConnection(conn("conn-1"));
+  const tabId = store.createTab("conn-1", "db", "Query");
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  // The line above the selected statement is a commented-out SQL statement.
+  tab.sql = "-- SELECT * FROM commented_out_table\nSELECT * FROM orders;";
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/query/prepare-pagination-plan") {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      currentSql = body.options.sql;
+      return new Response(JSON.stringify({ sqlToExecute: currentSql, useAgentResultSession: false }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url === "/api/query/execute-multi") {
+      return new Response(JSON.stringify([{ columns: ["id"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 }]), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url === "/api/query/analyze-editability") {
+      return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    const selectedSql = "SELECT * FROM orders";
+    // Cursor/target execution still takes the comment above the statement in the draft.
+    await store.executeTabSql(tabId, selectedSql, { sourceOffset: tab.sql.indexOf(selectedSql) });
+    assert.equal(currentSql, selectedSql);
+    assert.equal(tab.result?.sourceLabel, "SELECT * FROM commented_out_table");
+
+    // An explicit editor selection must not inherit that line: the result is named from the selected SQL.
+    await store.executeTabSql(tabId, selectedSql, { sourceOffset: tab.sql.indexOf(selectedSql), manualSelection: true });
+    assert.equal(currentSql, selectedSql);
+    assert.equal(tab.result?.sourceLabel, "db.orders");
+    assert.equal(tab.result?.sourceLabelKind, "source");
+
+    // A comment inside the selection still names the result.
+    const selectedWithComment = "-- Order totals\nSELECT * FROM orders";
+    tab.sql = `-- SELECT * FROM commented_out_table\n${selectedWithComment};`;
+    await store.executeTabSql(tabId, selectedWithComment, { sourceOffset: tab.sql.indexOf(selectedWithComment), manualSelection: true });
+    assert.equal(tab.result?.sourceLabel, "Order totals");
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("cursor execution uses only the immediately preceding comment from the full query draft", async () => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());

@@ -3849,7 +3849,10 @@ function onHeaderClickCapture(event: MouseEvent) {
 }
 
 function onHeaderClick(visibleColIdx: number, event: MouseEvent) {
-  if (!suppressHeaderClickIfNeeded(event)) selectColumn(visibleColIdx, event);
+  if (suppressHeaderClickIfNeeded(event)) return;
+  // A bulk edit writes to the current selection, so it has to end before the selection moves.
+  commitInlineBulkEdit(currentIoTDBTimestampEditValue());
+  selectColumn(visibleColIdx, event);
 }
 
 function updateGridHorizontalViewport(element: HTMLElement) {

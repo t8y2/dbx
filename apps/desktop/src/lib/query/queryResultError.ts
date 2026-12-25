@@ -1,6 +1,6 @@
 import { shallowReactive } from "vue";
 import type { DatabaseType, QueryResult } from "@/types/database";
-import { BackendErrorException, isManualTransactionSessionExpired, manualTransactionRolledBackCause, normalizeBackendError, sanitizeBackendErrorMessage } from "@/lib/backend/errorUtils";
+import { BackendErrorException, isManualTransactionSessionDiscarded, isManualTransactionSessionExpired, manualTransactionRolledBackCause, normalizeBackendError, sanitizeBackendErrorMessage } from "@/lib/backend/errorUtils";
 import { shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
 
 interface ResultPaginationFailure {
@@ -18,7 +18,7 @@ export function isQueryResultSessionLost(error: unknown, fetching: boolean): boo
   if (fetching && (isManualTransactionSessionExpired(error) || isManualTransactionSessionExpired(detail))) return true;
   const stage = backendError?.diagnostics?.stage ?? backendError?.messageParams.stage;
   if (stage ? stage !== "fetch" : !fetching) return false;
-  if (manualTransactionRolledBackCause(detail)) return true;
+  if (manualTransactionRolledBackCause(detail) || isManualTransactionSessionDiscarded(detail)) return true;
   return /^(?:Agent RPC error \(-?\d+\):\s*)?(?:(?:TDengine )?query session not found|table read session not found|DuckDB result session expired(?:; rerun the query)?)(?:\s*:\s*[^\r\n]+)?$/i.test(detail.trim());
 }
 

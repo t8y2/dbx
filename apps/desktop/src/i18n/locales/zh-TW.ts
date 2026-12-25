@@ -3791,6 +3791,7 @@ export default withEnglishFallback({
       "metadata-unavailable": "DBX 無法載入資料表 metadata，因此已停用結果編輯。",
     },
     sortUnsupported: "目前 SQL 不支援完整排序，請改為單條 SELECT 查詢後再嘗試。",
+    resultSourceAmbiguous: "此結果來自包含多條語句的批次處理，DBX 無法安全地單獨重新執行。請手動選取並執行所需的 SELECT 語句。",
     truncatedHint: "結果已截斷，已載入前 {count} 筆。可透過底部分頁瀏覽已載入資料；匯出完整結果時會重新查詢資料庫。",
     victoriaMetricsTruncatedHint: "結果超過載入上限，僅載入前 {count} 筆。右下角每頁筆數只調整已載入資料的分頁顯示；請縮短查詢時間範圍或增加篩選條件以取得完整結果。",
     filterBuilderSearchColumns: "搜尋欄位...",

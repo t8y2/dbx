@@ -254,6 +254,8 @@ describe("queryStore table data refresh", () => {
   });
 
   it.each([
+    { message: "Statement 1 failed: driver error. The manual transaction session was discarded; rollback could not be confirmed.", connectionLost: false },
+    { message: "Statement 1 failed: driver error. The manual transaction session was discarded; rollback could not be confirmed. Rollback failed: session unavailable", connectionLost: false },
     { message: "Statement 1 failed: Agent RPC error (-32000): Query session not found: q. The manual transaction was rolled back.", connectionLost: false },
     { message: "Transaction session not found or expired; it may have been auto-rolled back due to inactivity", connectionLost: false },
     { message: "Statement 1 failed: Agent RPC error (-32000): ORA-03113. The manual transaction was rolled back.", connectionLost: true },

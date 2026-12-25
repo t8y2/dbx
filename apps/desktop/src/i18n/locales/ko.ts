@@ -3909,6 +3909,7 @@ export default withEnglishFallback({
       "metadata-unavailable": "DBX가 테이블 메타데이터를 불러올 수 없어 결과 편집이 비활성화되었습니다.",
     },
     sortUnsupported: "이 SQL은 전체 결과 정렬을 지원하지 않습니다. 단일 SELECT 쿼리로 다시 시도하세요.",
+    resultSourceAmbiguous: "이 결과는 여러 문이 포함된 배치에서 생성되어 DBX가 단독으로 안전하게 다시 실행할 수 없습니다. 원하는 SELECT를 직접 선택해 실행하세요.",
     truncatedHint: "{count}행 로드 후 결과가 잘렸습니다. 로드된 데이터를 탐색하려면 푸터 페이지 매김을 사용하세요. 전체 결과를 내보내면 데이터베이스 쿼리를 다시 실행합니다.",
     victoriaMetricsTruncatedHint: "결과가 로드 한도를 초과하여 처음 {count}행만 로드했습니다. 페이지당 행 수는 로드된 데이터만 나눠 표시합니다. 전체 결과를 가져오려면 시간 범위를 줄이거나 필터를 추가하세요.",
     xlsxExportTitle: "내보내기 옵션",

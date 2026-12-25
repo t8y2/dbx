@@ -39,6 +39,7 @@ import { buildMongoCopyDocumentFromOriginal, buildMongoCopyInsertDocument, build
 import { formatMongoShellText } from "@/lib/mongo/mongoFormatter";
 import { isTemporalColumnType } from "@/lib/dataGrid/columnFormatter";
 import type { DatabaseType, QueryResult } from "@/types/database";
+import { queryResultAmbiguousIncompleteForFullExport } from "@/lib/tabs/tabPresentation";
 import type { QueryResultExportRequest } from "@/lib/backend/api";
 import { usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { buildXlsxSqlWorksheet } from "@/lib/export/xlsxSqlSheet";
@@ -2181,6 +2182,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return result;
   }
 
+  function assertAmbiguousFullExportSheets(sheets: DataGridExportSheet[]) {
+    if (sheets.some((sheet) => queryResultAmbiguousIncompleteForFullExport(sheet.result))) throw new Error(t("grid.resultSourceAmbiguous"));
+  }
+
   async function exportMemoryResultSheetsXlsx(sheetsToExport: DataGridExportSheet[] | undefined, includeSqlSheet: boolean): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     let sheets = (sheetsToExport ?? allExportResults?.value ?? []).filter((sheet) => sheet.result.columns.length > 0);
@@ -2203,6 +2208,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         }
       }
     }
+    // All-results export is a full export even for inactive sheets; an
+    // ambiguous sheet without a proven-complete snapshot must not be written.
+    if (sheetsToExport === undefined) assertAmbiguousFullExportSheets(sheets);
     // 补全后的激活 sheet 是重建对象（result 替换为全量结果），不再与
     // allExportResults 中任一原对象共享引用，但其"仍是当前激活结果集"已由
     // sourceCurrent() 通过 snapshotResult 引用一致性保证，故在此豁免，避免
@@ -2451,6 +2459,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             }
           }
         }
+        if (sheetsToExport === undefined) assertAmbiguousFullExportSheets(sheets);
         // 补全后的激活 sheet 是重建对象，不再与 allExportResults 共享引用，但
         // snapshotResult 引用一致性已保证其仍为当前激活结果集，故豁免成员检查。
         const isSheetInAllExportResults = (sheet: DataGridExportSheet) => completedResultResults.has(sheet.result) || !!allExportResults?.value?.some((origin) => origin === sheet || origin.result === sheet.result);
@@ -2521,6 +2530,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       try {
         const sheets = (allExportResults?.value ?? []).filter((sheet) => sheet.result.columns.length > 0);
         if (sheets.length === 0) return;
+        assertAmbiguousFullExportSheets(sheets);
 
         let outputPath = exportFileName("query-results", "xlsx", { allResults: true });
         if (isTauriRuntime()) {

@@ -3884,6 +3884,7 @@ export default withEnglishFallback({
       "metadata-unavailable": "DBX n'a pas pu charger les métadonnées de la table ; la modification du résultat est donc désactivée.",
     },
     sortUnsupported: "Ce SQL ne prend pas en charge le tri du résultat complet. Réessayez avec une seule requête SELECT.",
+    resultSourceAmbiguous: "Ce résultat provient d’un lot contenant plusieurs instructions ; DBX ne peut pas le réexécuter seul en toute sécurité. Sélectionnez et exécutez explicitement le SELECT souhaité.",
     truncatedHint: "Les résultats ont été tronqués après le chargement de {count} lignes. Utilisez la pagination du pied de page pour parcourir les données chargées ; l'export du résultat complet réexécute la requête sur la base de données.",
     victoriaMetricsTruncatedHint: "Les résultats ont dépassé la limite de chargement ; seules les {count} premières lignes ont donc été chargées. Lignes par page ne pagine que les données chargées ; réduisez la plage de temps ou ajoutez des filtres pour obtenir un résultat complet.",
     cut: "Couper",

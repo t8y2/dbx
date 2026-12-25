@@ -122,6 +122,10 @@ struct Execute {
     bound_statements: Option<Vec<db::BlobBoundStatement>>,
     defer_lobs: Option<bool>,
     report_compilation_errors: Option<bool>,
+    /// Opt in to returning collected results plus a synthesized error result
+    /// when a statement failure rolls the manual transaction back (#16290).
+    /// Defaults off so callers relying on the rejection contract keep it.
+    preserve_partial_results: Option<bool>,
 }
 
 async fn execute(
@@ -142,6 +146,7 @@ async fn execute(
         bound_statements: req.bound_statements,
         defer_lobs: req.defer_lobs.unwrap_or(false),
         report_compilation_errors: req.report_compilation_errors.unwrap_or(false),
+        preserve_partial_results: req.preserve_partial_results.unwrap_or(false),
     };
     query::execute_in_manual_transaction_with_options(
         &state.app,

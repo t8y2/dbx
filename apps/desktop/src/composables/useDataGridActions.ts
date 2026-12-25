@@ -28,7 +28,7 @@ import { primaryKeyTieBreakerIndexes, simpleDataGridOrderByReferencesMissingColu
 import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuilder";
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
-import { queryResultBaseSql, queryResultExecutionSql } from "@/lib/tabs/tabPresentation";
+import { queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource } from "@/lib/tabs/tabPresentation";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
 import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 
@@ -610,6 +610,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     if (tab.mode === "query" && intent === "auto-refresh" && !(await allowResultGroupReload(tab, intent))) {
       return;
     }
+    // An unattributed result has no safe SQL to replay alone; never fall back
+    // to re-running the whole editor script for a per-result action.
+    if (tab.mode === "query" && queryResultHasAmbiguousSource(tab)) {
+      toast(t("grid.resultSourceAmbiguous"), 5000);
+      return;
+    }
     if (tab.resultSortedSql) {
       const sortColumns = visibleQuerySortColumns(tab.result?.columns ?? [], tab.result?.hidden_column_indexes, tab.resultSortColumnIndex ?? -1);
       const rebuildHiddenKeySort = !!tab.result?.hidden_column_indexes?.length && tab.resultSortMode === "database" && !!tab.resultSortDirection && !!tab.resultSortColumn && !!sortColumns;
@@ -684,7 +690,10 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       const sortColumns = visibleQuerySortColumns(tab.result?.columns ?? [], tab.result?.hidden_column_indexes, tab.resultSortColumnIndex ?? -1);
       const hasDatabaseSort = !!tab.result?.hidden_column_indexes?.length && tab.resultSortMode === "database" && !!tab.resultSortDirection && !!tab.resultSortColumn && !!sortColumns;
       const baseSql = hasDatabaseSort ? queryResultBaseSql(tab) : queryResultExecutionSql(tab);
-      if (!baseSql.trim()) return;
+      if (!baseSql.trim()) {
+        if (queryResultHasAmbiguousSource(tab)) toast(t("grid.resultSourceAmbiguous"), 5000);
+        return;
+      }
       const expectedNextOffset = appendResult ? tab.result?.rows.length : (tab.resultPageOffset ?? 0) + (tab.resultPageLimit ?? limit);
       const continuesResultSession = appendResult ? offset === expectedNextOffset : offset === expectedNextOffset && limit === tab.resultPageLimit;
       const sessionId = tab.result?.has_more && tab.result?.session_id && continuesResultSession ? tab.result.session_id : undefined;
@@ -845,6 +854,10 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
   async function onSort(tabId: string | undefined, column: string, columnIndex: number, direction: "asc" | "desc" | null, whereInput?: string, mode: DataGridSortMode = "database", effectiveOrderBy?: string) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
+    if (mode !== "local" && tab.mode !== "data" && queryResultHasAmbiguousSource(tab)) {
+      toast(t("grid.resultSourceAmbiguous"), 5000);
+      return;
+    }
     tab.resultSortColumn = direction ? column : undefined;
     tab.resultSortColumnIndex = direction ? columnIndex : undefined;
     tab.resultSortDirection = direction ?? undefined;

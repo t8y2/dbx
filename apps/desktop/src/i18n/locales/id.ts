@@ -3324,6 +3324,7 @@ export default withEnglishFallback({
       "metadata-unavailable": "DBX tidak dapat memuat metadata tabel, sehingga pengeditan hasil dinonaktifkan.",
     },
     sortUnsupported: "SQL ini tidak mendukung pengurutan hasil penuh. Coba lagi dengan satu kueri SELECT.",
+    resultSourceAmbiguous: "Hasil ini berasal dari batch dengan beberapa pernyataan, sehingga DBX tidak dapat menjalankannya ulang dengan aman secara terpisah. Pilih dan jalankan SELECT yang diinginkan secara eksplisit.",
     truncatedHint: "Hasil dipotong setelah memuat {count} baris. Gunakan paginasi footer untuk menelusuri data yang dimuat; mengekspor hasil penuh akan menjalankan ulang kueri database.",
     victoriaMetricsTruncatedHint: "Hasil melebihi batas pemuatan, sehingga hanya {count} baris pertama yang dimuat. Baris per halaman hanya memaginasi data yang dimuat; persempit rentang waktu atau tambahkan filter untuk mendapatkan hasil lengkap.",
     cut: "Potong",

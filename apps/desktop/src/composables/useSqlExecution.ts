@@ -357,12 +357,14 @@ export function useSqlExecution(deps: {
     const resolved = deps.resolveExecutableSql ? await deps.resolveExecutableSql(source, resolveExecutionTab(context.tabId)) : isSqlExecutionSnapshot(source) ? resolveExecutableSql(source.fullSql, source.selectedSql, { cursorPos: source.cursorPos }) : deps.executableSql.value;
     const declarationSql = isSqlExecutionSnapshot(source) ? (source.disjointSelection ? `${source.fullSql.slice(0, source.selectionFrom)}\n${resolved}` : source.fullSql.slice(0, source.selectionTo)) : resolved;
     const sql = expand(resolved, declarationSql);
-    const editorViewportRequestId = isSqlExecutionSnapshot(source) ? source.editorViewportRequestId : undefined;
-    const manualSelection = isSqlExecutionSnapshot(source) && source.manualSelection === true ? true : undefined;
-    if (!isSqlExecutionSnapshot(source) || source.disjointSelection || !source.selectedSql.trim() || sql !== resolved) return { sql, editorViewportRequestId };
+    const executionOrigin = {
+      editorViewportRequestId: isSqlExecutionSnapshot(source) ? source.editorViewportRequestId : undefined,
+      ...(isSqlExecutionSnapshot(source) && source.manualSelection ? { manualSelection: true as const } : {}),
+    };
+    if (!isSqlExecutionSnapshot(source) || source.disjointSelection || !source.selectedSql.trim() || sql !== resolved) return { sql, ...executionOrigin };
 
     const leadingWhitespace = source.selectedSql.length - source.selectedSql.trimStart().length;
-    return { sql, sourceOffset: source.selectionFrom + leadingWhitespace, editorViewportRequestId, ...(manualSelection ? { manualSelection } : {}) };
+    return { sql, sourceOffset: source.selectionFrom + leadingWhitespace, ...executionOrigin };
   }
 
   /**

@@ -190,7 +190,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     return supportsMultiRangeExecution() ? selection.ranges.some((range) => !range.empty) : !selection.main.empty;
   }
 
-  function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
+  function sqlExecutionSnapshotForSelection(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
     const { selection } = currentView.state;
     const ranges = includeSecondarySelections && supportsMultiRangeExecution() ? selection.ranges.filter((range) => !range.empty) : [];
     if (ranges.length === 0) ranges.push(selection.main);
@@ -203,10 +203,6 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
         to: ranges[ranges.length - 1]!.to,
       }),
       ...(ranges.length > 1 ? { disjointSelection: true } : {}),
-      // Only an explicit user selection owns its comment preamble: cursor
-      // targets and picker candidates still read the comment above the
-      // statement from the full document (#17237).
-      ...(hasManualExecutionSelection(currentView) ? { manualSelection: true } : {}),
     };
   }
 
@@ -219,6 +215,12 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
       selectionTo: range.to,
       ...(props.databaseType === "jdbc" ? { syntaxDialect: sqlStatementParameterOptions()?.syntaxDialect } : {}),
     };
+  }
+
+  function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
+    const snapshot = sqlExecutionSnapshotForSelection(currentView, includeSecondarySelections);
+    // An explicit selection owns its comment preamble (#17237).
+    return hasManualExecutionSelection(currentView) && snapshot.selectedSql.trim() ? { ...snapshot, manualSelection: true } : snapshot;
   }
 
   return {

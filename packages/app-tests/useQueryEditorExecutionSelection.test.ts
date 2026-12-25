@@ -20,19 +20,20 @@ function editorView(doc: string, selection: EditorSelection) {
 
 function setup(view: ReturnType<typeof editorView>) {
   const emitted: unknown[] = [];
-  const execution = useQueryEditorExecution({
+  const options = {
     props: { modelValue: view.state.doc.toString(), databaseType: "mysql", isExecuting: false } as any,
     view: ref(view as any),
     editorRef: ref(undefined),
     settingsStore: { editorSettings: { executeMode: "current", executeAllOnBlankLine: false, showExecutionTargetPicker: false } } as any,
     executionViewportOwnership: { cancelPendingRequest: vi.fn(), beginRequest: vi.fn() } as any,
     sqlStatementParameterOptions: () => undefined,
+    statementCache: () => null,
     supportsMultiRangeExecution: () => true,
     setPreviewRange: () => undefined,
     emitExecutionRequest: (source) => emitted.push(source),
     onExecute: (source) => emitted.push(source),
-  });
-  return { execution, emitted };
+  } satisfies Parameters<typeof useQueryEditorExecution>[0] & { statementCache: () => null };
+  return { execution: useQueryEditorExecution(options), emitted };
 }
 
 test("a manual selection snapshot is marked manualSelection", () => {

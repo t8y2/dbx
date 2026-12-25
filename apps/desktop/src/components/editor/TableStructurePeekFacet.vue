@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/composables/useToast";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { listConstraints, listTriggers } from "@/lib/backend/api";
+import { oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { loadObjectMetadataFacet, type ObjectMetadataRequest } from "@/lib/metadata/objectMetadataCache";
@@ -45,7 +46,9 @@ const metadataReaders = {
   },
   triggers: async (request: ObjectMetadataRequest) => {
     const args = metadataArgs(request);
-    const { value } = await loadObjectMetadataFacet(request, "triggers", () => listTriggers(...args, true));
+    const readOptions = oracleTriggerReadOptions(props.databaseType as DatabaseType | undefined, request.catalog);
+    const cacheRequest = readOptions ? { ...request, oracleTriggerContract: 1 as const } : request;
+    const { value } = await loadObjectMetadataFacet(cacheRequest, "triggers", () => listTriggers(...args, readOptions ?? (request.exactIdentity || undefined)));
     return value.map((trigger) => ({ name: trigger.name, detail: [trigger.timing, trigger.event, trigger.level].filter(Boolean).join(" ") }));
   },
 };

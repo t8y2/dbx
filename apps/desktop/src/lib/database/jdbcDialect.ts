@@ -102,6 +102,10 @@ export function jdbcConnectionUsesDriverRowOffset(connection: JdbcDialectConnect
   return !JDBC_STATEMENT_MAX_ROWS_URL_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
+export function isMaxComputeJdbcConnection(connection?: JdbcDialectConnection): boolean {
+  return connection?.db_type === "jdbc" && (connection.connection_string?.trim().toLowerCase().startsWith("jdbc:odps:") ?? false);
+}
+
 export function effectiveDatabaseTypeForConnection(connection?: JdbcDialectConnection): DatabaseType | undefined {
   if (!connection) return undefined;
   if (connection.db_type === "gbase8s") return "informix";
@@ -261,6 +265,17 @@ export function sqlSnippetDatabaseTypeForConnection(connection?: JdbcDialectConn
   const kingbaseType = kingbaseSqlDatabaseType(connection);
   if (kingbaseType) return kingbaseType;
   return effectiveDatabaseTypeForConnection(connection);
+}
+
+/**
+ * Identifier-folding dialect used when deciding whether "Quote identifiers in
+ * generated SQL" off can leave a name bare (#17260). Kingbase compatibility
+ * modes fold identifiers like their dialect (Oracle mode folds to uppercase;
+ * a bare `T_USER` resolves, so quoting it is unnecessary), while the physical
+ * connection type stays `kingbase` for metadata, transport and capabilities.
+ */
+export function quoteFoldingDatabaseTypeForConnection(connection?: JdbcDialectConnection): DatabaseType | undefined {
+  return kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection);
 }
 
 /** SQL syntax only: never use this mapping for transport, catalogs or capabilities. */

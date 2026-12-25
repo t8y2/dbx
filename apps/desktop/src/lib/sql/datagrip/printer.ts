@@ -50,7 +50,10 @@ function printStatement(writer: DataGripWriter, statement: StatementNode, settin
     return;
   }
 
-  for (let index = 0; index < statement.children.length; index++) {
+  const triggerHeaderEnd = nested ? 0 : findTriggerHeaderEnd(statement);
+  if (triggerHeaderEnd > 0) writeNodes(writer, statement.children.slice(0, triggerHeaderEnd), settings, baseIndent);
+
+  for (let index = triggerHeaderEnd; index < statement.children.length; index++) {
     const node = statement.children[index];
     if (index > 0) {
       if (node.type === "limit_clause") writer.space();
@@ -62,6 +65,63 @@ function printStatement(writer: DataGripWriter, statement: StatementNode, settin
     if (settings.newlineBeforeSemicolon || writer.currentLine.includes("--")) writer.newline(baseIndent);
     writer.write(";");
   }
+}
+
+/**
+ * sql-formatter does not have a dedicated trigger AST node. Depending on the
+ * dialect, it therefore exposes the trigger declaration as a sequence of
+ * keywords and small clauses. Printing every top-level node on its own line
+ * makes a trigger header unreadable. Return the first node belonging to the
+ * trigger body, keeping the declaration itself inline.
+ */
+function findTriggerHeaderEnd(statement: StatementNode): number {
+  const triggerIndex = findCreateTriggerIndex(statement.children);
+  if (triggerIndex < 0) return 0;
+
+  for (let index = triggerIndex + 1; index < statement.children.length; index++) {
+    const node = statement.children[index];
+    const text = triggerNodeText(node);
+    if (text === "BEGIN") return index + 1;
+    if (node.type === "clause" && isTriggerBodyClause(node)) return index;
+    if ((node.type === "keyword" || node.type === "identifier") && ["SET", "CALL", "SIGNAL", "DO"].includes(text)) return index;
+  }
+  return statement.children.length;
+}
+
+function triggerNodeText(node: AstNode): string {
+  if (node.type === "clause") return node.nameKw.text.toUpperCase();
+  if (node.type === "keyword" || (node.type === "identifier" && !node.quoted)) return node.text.toUpperCase();
+  return "";
+}
+
+function findCreateTriggerIndex(children: AstNode[]): number {
+  const startIndex = children.findIndex((node) => !isComment(node));
+  const first = children[startIndex];
+  if (!first) return -1;
+
+  const firstText = triggerNodeText(first);
+  if (/^CREATE\b.*\bTRIGGER\b/.test(firstText)) return startIndex;
+  if (firstText !== "CREATE") return -1;
+
+  for (let index = startIndex + 1; index < children.length; index++) {
+    const node = children[index];
+    if (isComment(node)) continue;
+    const text = triggerNodeText(node);
+    if (text === "TRIGGER") return index;
+    if (["TABLE", "VIRTUAL", "INDEX", "UNIQUE", "VIEW", "PROCEDURE", "FUNCTION", "DATABASE", "SCHEMA"].includes(text)) return -1;
+  }
+  return -1;
+}
+
+function isComment(node: AstNode): boolean {
+  return node.type === "line_comment" || node.type === "block_comment" || node.type === "disable_comment";
+}
+
+function isTriggerBodyClause(node: ClauseNode): boolean {
+  const name = node.nameKw.text.toUpperCase();
+  if (/^(?:AFTER|BEFORE|INSTEAD OF)\b/.test(name)) return false;
+  if (["INSERT", "UPDATE", "DELETE"].includes(name)) return !node.children.some((child) => child.type === "keyword" && child.text.toUpperCase() === "ON");
+  return /^(?:SELECT|WITH|INSERT INTO|REPLACE(?: INTO)?|DELETE FROM|SET|CALL|SIGNAL|DO|EXECUTE(?: FUNCTION| PROCEDURE)?|RETURN)\b/.test(name);
 }
 
 function printStatementNode(writer: DataGripWriter, node: AstNode, settings: DataGripLayoutSettings, baseIndent: number): void {

@@ -99,6 +99,160 @@ describe("sqlMetadataRefreshTarget", () => {
   it("does not refresh metadata for MySQL temporary table DDL", () => {
     expect(sqlMetadataRefreshTarget("CREATE TEMPORARY TABLE scratch (id int)", { databaseType: "mysql", database: "app" })).toEqual({ scope: "none" });
   });
+
+  it("tracks USE for later statements on database.schema dialects", () => {
+    const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+    expect(sqlMetadataRefreshTarget("USE inventory; ALTER TABLE dbo.products ADD qty int;", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE [inventory]; ALTER TABLE [dbo].[products] ADD qty int;", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory; ALTER TABLE products ADD qty int;", context)).toEqual({ scope: "database", database: "inventory" });
+    expect(sqlMetadataRefreshTarget("USE inventory; ALTER TABLE other.dbo.products ADD qty int;", context)).toEqual({ scope: "database", database: "other", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory;", context)).toEqual({ scope: "none" });
+    expect(sqlMetadataRefreshTarget("USE inventory; ALTER TABLE dbo.products ADD qty int; ALTER TABLE sales.orders ADD total int;", context)).toEqual({ scope: "database", database: "inventory" });
+  });
+
+  it("tracks semicolon-less USE batches on SQL Server", () => {
+    const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+    expect(sqlMetadataRefreshTarget("USE inventory\nALTER TABLE dbo.products ADD qty int", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory ALTER TABLE dbo.products ADD qty int", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory\nALTER TABLE products ADD qty int", context)).toEqual({ scope: "database", database: "inventory" });
+    expect(sqlMetadataRefreshTarget("USE inventory\nCREATE TABLE dbo.t (id int)", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory; CREATE TABLE dbo.t (id int); ALTER TABLE sales.orders ADD total int;", context)).toEqual({ scope: "database", database: "inventory" });
+  });
+
+  it("supports USE DATABASE for database-qualified dialects", () => {
+    expect(sqlMetadataRefreshTarget("USE DATABASE analytics; CREATE TABLE analytics.public.events (id int)", { databaseType: "snowflake", database: "app", schema: "public" })).toEqual({
+      scope: "database",
+      database: "analytics",
+      schema: "public",
+    });
+  });
+
+  it.each([
+    ["SELECT 'DROP DATABASE legacy'", "postgres"],
+    ["SELECT 'CREATE DATABASE legacy'", "mysql"],
+    ["SELECT 'ALTER TABLE users ADD COLUMN email varchar(255)'", "mysql"],
+    ["SELECT 'USE db2; ALTER TABLE users ADD COLUMN email varchar(255)'", "mysql"],
+    ["SELECT $$DROP DATABASE legacy$$", "postgres"],
+    ["SELECT 1 /* DROP DATABASE legacy */", "postgres"],
+    ["SELECT 'DROP DATABASE legacy' AS note", "sqlserver"],
+    ["EXEC('DROP DATABASE legacy')", "sqlserver"],
+  ])("ignores DDL text in strings and comments: %s (%s)", (sql, databaseType) => {
+    expect(sqlMetadataRefreshTarget(sql, { databaseType: databaseType as never, database: "app", schema: "public" })).toEqual({ scope: "none" });
+  });
+
+  it("keeps object-scoped refreshes when a DDL statement has DDL text in a string", () => {
+    expect(sqlMetadataRefreshTarget("ALTER TABLE users ADD COLUMN note varchar(50) DEFAULT 'DROP DATABASE legacy'", { databaseType: "mysql", database: "app" })).toEqual({
+      scope: "database",
+      database: "app",
+    });
+    expect(sqlMetadataRefreshTarget("CREATE TABLE dbo.t (note nvarchar(50) DEFAULT 'DROP DATABASE legacy')", { databaseType: "sqlserver", database: "app", schema: "dbo" })).toEqual({
+      scope: "database",
+      database: "app",
+      schema: "dbo",
+    });
+  });
+
+  it("tracks USE across semicolon-less batches and multiple statements", () => {
+    const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+    expect(sqlMetadataRefreshTarget("SELECT 1\nUSE inventory\nALTER TABLE dbo.products ADD qty int;", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory\nUSE sales\nALTER TABLE dbo.products ADD qty int;", context)).toEqual({ scope: "database", database: "sales", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory\nALTER TABLE dbo.products ADD qty int\nALTER TABLE sales.orders ADD total int", context)).toEqual({ scope: "database", database: "inventory" });
+    expect(sqlMetadataRefreshTarget("USE inventory; ALTER TABLE products ADD qty int; ALTER TABLE sales.orders ADD total int;", context)).toEqual({ scope: "database", database: "inventory" });
+  });
+
+  it("does not treat USE words in ordinary statements as database switches", () => {
+    const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+    expect(sqlMetadataRefreshTarget("SELECT use FROM t; ALTER TABLE dbo.products ADD qty int;", context)).toEqual({ scope: "database", database: "app", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("SELECT 1\nuse inventory\nFROM t", context)).toEqual({ scope: "none" });
+  });
+
+  it("ignores PostgreSQL escape strings and nested block comments containing DDL text", () => {
+    const context = { databaseType: "postgres" as const, database: "app", schema: "public" };
+    expect(sqlMetadataRefreshTarget("SELECT E'it\\'s DROP DATABASE legacy'", context)).toEqual({ scope: "none" });
+    expect(sqlMetadataRefreshTarget("SELECT 1 /* outer /* inner */ DROP DATABASE legacy */", context)).toEqual({ scope: "none" });
+  });
+
+  it("treats MySQL RENAME AS/TO to another database as a connection-wide refresh", () => {
+    expect(sqlMetadataRefreshTarget("ALTER TABLE app.users RENAME AS db2.users", { databaseType: "mysql", database: "app" })).toEqual({ scope: "connection" });
+    expect(sqlMetadataRefreshTarget("ALTER TABLE app.users RENAME TO db2.users", { databaseType: "mysql", database: "app" })).toEqual({ scope: "connection" });
+    expect(sqlMetadataRefreshTarget("ALTER TABLE app.users RENAME COLUMN old_name TO new_name", { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "app" });
+  });
+
+  it("uses the ON table as the target of DROP INDEX on MySQL", () => {
+    expect(sqlMetadataRefreshTarget("DROP INDEX idx ON db2.users", { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "db2" });
+    expect(sqlMetadataRefreshTarget('ALTER TABLE app.users COMMENT = "rename to db3.foo"', { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "app" });
+  });
+
+  it("recognizes USE after leading block comments and accepts dialect-valid database names", () => {
+    const sqlserver = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+    expect(sqlMetadataRefreshTarget("SELECT 1\n/* switch */ USE inventory\nALTER TABLE dbo.products ADD qty int", sqlserver)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE warehouse;\nALTER TABLE products ADD qty int;", { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "warehouse" });
+    expect(sqlMetadataRefreshTarget("USE catalog; ALTER TABLE products ADD qty int", { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "catalog" });
+    expect(sqlMetadataRefreshTarget("USE WAREHOUSE wh; ALTER TABLE analytics.public.events ADD id int", { databaseType: "snowflake", database: "app", schema: "public" })).toEqual({
+      scope: "database",
+      database: "analytics",
+      schema: "public",
+    });
+  });
+
+  it("records the database active at each schema DDL statement", () => {
+    const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+    expect(sqlMetadataRefreshTarget("USE inventory;\nDROP SCHEMA sales;\nUSE app;", context)).toEqual({ scope: "database", database: "inventory" });
+    expect(sqlMetadataRefreshTarget("DROP SCHEMA sales;\nUSE inventory;\nALTER TABLE dbo.products ADD qty int;", context)).toEqual({ scope: "connection" });
+    expect(sqlMetadataRefreshTarget("USE inventory;\nDROP SCHEMA sales;\nALTER TABLE dbo.products ADD qty int;", context)).toEqual({ scope: "database", database: "inventory" });
+  });
+
+  it("filters temporary targets individually in SQL Server DROP TABLE lists", () => {
+    const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+    expect(sqlMetadataRefreshTarget("DROP TABLE #scratch, sales.orders;", context)).toEqual({ scope: "database", database: "app", schema: "sales" });
+    expect(sqlMetadataRefreshTarget("DROP TABLE [#scratch], sales.orders;", context)).toEqual({ scope: "database", database: "app", schema: "sales" });
+    expect(sqlMetadataRefreshTarget("DROP TABLE sales.orders, #scratch;", context)).toEqual({ scope: "database", database: "app", schema: "sales" });
+    expect(sqlMetadataRefreshTarget("DROP TABLE #scratch, #scratch2;", context)).toEqual({ scope: "none" });
+  });
+
+  it("does not treat MySQL hash comments as SQL Server temporary targets", () => {
+    expect(sqlMetadataRefreshTarget("ALTER TABLE #note\n db2.users ADD qty int;", { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "db2" });
+    expect(sqlMetadataRefreshTarget("ALTER TABLE # note\n db2.users ADD qty int;", { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "db2" });
+  });
+
+  it("skips ALTER TABLE subclauses when scanning for additional DDL statements", () => {
+    expect(sqlMetadataRefreshTarget("ALTER TABLE db2.users DROP INDEX ix", { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "db2" });
+    expect(sqlMetadataRefreshTarget("ALTER TABLE db2.users RENAME INDEX ix TO ix2", { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "db2" });
+    expect(sqlMetadataRefreshTarget("ALTER TABLE app.t ADD col INT, DROP INDEX ix, RENAME AS db3.t;", { databaseType: "mysql", database: "app" })).toEqual({ scope: "connection" });
+  });
+
+  it("follows MySQL dash-comment arithmetic and PostgreSQL ALTER TABLE ONLY", () => {
+    expect(sqlMetadataRefreshTarget("SELECT 1--2; ALTER TABLE db2.users ADD x int;", { databaseType: "mysql", database: "app" })).toEqual({ scope: "database", database: "db2" });
+    expect(sqlMetadataRefreshTarget("ALTER TABLE ONLY sales.orders ADD qty int;", { databaseType: "postgres", database: "app", schema: "dbo" })).toEqual({
+      scope: "database",
+      database: "app",
+      schema: "sales",
+    });
+  });
+
+  it("recognizes semicolon-less SQL Server USE batches and DBCC", () => {
+    const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+    expect(sqlMetadataRefreshTarget("SELECT 1 USE inventory ALTER TABLE dbo.products ADD qty int", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory USE sales ALTER TABLE dbo.products ADD qty int", context)).toEqual({ scope: "database", database: "sales", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory\nDBCC CHECKIDENT ('dbo.products', NORESEED)\nALTER TABLE dbo.products ADD qty int", context)).toEqual({
+      scope: "database",
+      database: "inventory",
+      schema: "dbo",
+    });
+  });
+
+  it("accepts non-reserved MySQL database names in USE", () => {
+    for (const name of ["merge", "offset", "full", "warehouse", "catalog"]) {
+      expect(sqlMetadataRefreshTarget(`USE ${name};\nALTER TABLE t ADD x int;`, { databaseType: "mysql", database: "app" }), name).toEqual({ scope: "database", database: name });
+    }
+  });
+
+  it("keeps standalone SQL Server index DDL after ALTER TABLE", () => {
+    const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+    expect(sqlMetadataRefreshTarget("ALTER TABLE #stage ADD qty int\nALTER INDEX ix ON sales.orders DISABLE", context)).toEqual({ scope: "database", database: "app", schema: "sales" });
+    expect(sqlMetadataRefreshTarget("ALTER TABLE dbo.t ADD qty int\nALTER INDEX ix ON sales.orders REBUILD", context)).toEqual({ scope: "database", database: "app" });
+    expect(sqlMetadataRefreshTarget("ALTER TABLE #stage ADD qty int CREATE INDEX ix ON sales.orders(id)", context)).toEqual({ scope: "database", database: "app", schema: "sales" });
+  });
 });
 
 describe("createIndexTable", () => {

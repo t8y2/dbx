@@ -1,6 +1,8 @@
 import type { DatabaseType } from "@/types/database";
 import { isSchemaAware, isSingleDatabase, supportsDatabaseSchemaQualifier } from "@/lib/database/databaseFeatureSupport";
-import { tokenizeSqlSemantic, tokenIsIdentifier, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
+import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
+import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
+import { tokenIsIdentifier, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "@/lib/sql/sqlStatementRanges";
 
 export type SqlMetadataRefreshScope = "none" | "connection" | "database";
@@ -15,26 +17,7 @@ export interface SqlMetadataRefreshContext {
   schema?: string;
 }
 
-const DATABASE_DDL_RE = /\b(CREATE|DROP)\s+DATABASE\b/i;
-const SCHEMA_DDL_RE = /\b(CREATE|DROP)\s+SCHEMA\b/i;
-const OBJECT_DDL_RE = /\b(CREATE|ALTER|DROP|RENAME)\s+(OR\s+REPLACE\s+)?(((GLOBAL|LOCAL)\s+)?TEMP(ORARY)?\s+)?(MATERIALIZED\s+)?(TABLE|VIEW|INDEX|SEQUENCE|PROCEDURE|FUNCTION|TRIGGER|TYPE)\b/i;
-const MYSQL_DEFINER_ACCOUNT = "(?:`(?:``|[^`])*`|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[^\\s@]+)";
-const ROUTINE_DDL_HEADER_RE = new RegExp(`\\b(?:CREATE|ALTER|RECREATE)\\s+(?:(?:OR\\s+(?:REPLACE|ALTER)|EDITIONABLE|NONEDITIONABLE|FORCE)\\s+)*(?:DEFINER\\s*=\\s*(?:CURRENT_USER(?:\\(\\))?|${MYSQL_DEFINER_ACCOUNT}(?:\\s*@\\s*${MYSQL_DEFINER_ACCOUNT})?)\\s+)?(?:PROCEDURE|PROC|FUNCTION)\\b`, "i");
-const EXPLICIT_TEMP_OBJECT_DDL_RE = /\b(?:CREATE|ALTER|DROP|RENAME)\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\s+(?:TABLE|VIEW|INDEX)\b/i;
-const SQLSERVER_TEMP_TABLE_DDL_RE = /\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:\[##?[^\]]+\]|##?[A-Za-z_][\w$#]*)/i;
-// Identifier atoms accept doubled quote escapes so MySQL names like
-// `` `a``b` `` or `db-2` parse without truncating at the first closing quote.
-const IDENTIFIER_PATTERN = '(?:"(?:""|[^"])*"|`(?:``|[^`])*`|\\[[^\\]]+\\]|[A-Za-z_][\\w$]*)';
-const QUALIFIED_IDENTIFIER_PATTERN = `${IDENTIFIER_PATTERN}(?:\\s*\\.\\s*${IDENTIFIER_PATTERN})*`;
-const OBJECT_NAME_DDL_RE = new RegExp(`\\b(?:CREATE|ALTER|DROP|RENAME)\\s+(?:OR\\s+REPLACE\\s+)?(?:(?:(?:GLOBAL|LOCAL)\\s+)?TEMP(?:ORARY)?\\s+)?(?:MATERIALIZED\\s+)?(?:TABLE|VIEW|SEQUENCE|PROCEDURE|FUNCTION|TRIGGER|TYPE)\\s+(?:IF\\s+(?:NOT\\s+)?EXISTS\\s+)?(${QUALIFIED_IDENTIFIER_PATTERN})`, "i");
 const CREATE_INDEX_HEADER = /^(?:CREATE)(?:\s+OR\s+REPLACE)?(?:\s+UNIQUE)?(?:\s+(?:FULLTEXT|SPATIAL|BITMAP|CLUSTERED|NONCLUSTERED|XML|(?:CLUSTERED\s+|NONCLUSTERED\s+)?COLUMNSTORE|PRIMARY\s+XML))?\s+INDEX\b/i;
-const USE_DATABASE_RE = /^\s*USE\s+((?:"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]+\]|[A-Za-z_][\w$-]*))\s*$/i;
-const LEADING_OBJECT_NAME_RE = new RegExp(`^\\s*(${QUALIFIED_IDENTIFIER_PATTERN})`);
-const RENAME_TABLE_HEADER_RE = /^\s*RENAME\s+TABLE\s+(.*)$/is;
-const RENAME_TABLE_PAIR_RE = new RegExp(`(${QUALIFIED_IDENTIFIER_PATTERN})\\s+TO\\s+(${QUALIFIED_IDENTIFIER_PATTERN})`, "i");
-const RENAME_TO_OBJECT_RE = new RegExp(`\\bRENAME\\s+(?:TO\\s+)?(?!COLUMN\\b|INDEX\\b|KEY\\b|CONSTRAINT\\b|PARTITION\\b)(${QUALIFIED_IDENTIFIER_PATTERN})`, "i");
-const DROP_TABLE_LIST_HEADER_RE = /^\s*DROP\s+(?:(?:TEMPORARY|TEMP)\s+)?(?:TABLE|VIEW)\s+(?:IF\s+EXISTS\s+)?(.*)$/is;
-const IDENTIFIER_TOKEN_RE = new RegExp(IDENTIFIER_PATTERN, "g");
 
 export function createIndexTable(sql: string, dialect = "generic") {
   if (!/^\s*(?:CREATE\b|--|\/\*|#)/i.test(sql)) return undefined;
@@ -70,85 +53,60 @@ export function createIndexTable(sql: string, dialect = "generic") {
   return parts;
 }
 
-const SQLSERVER_TEMP_TABLE_TOKEN_RE = /(\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?)(\[?)(##?)([A-Za-z_][\w$#]*)(\]?)/gi;
-const TEMP_HASH_PLACEHOLDER = "\u0000dbx-temp-hash\u0000";
-
-function stripSqlMetadataComments(sql: string, backslashEscape = false): string {
-  const protectedSql = sql.replace(SQLSERVER_TEMP_TABLE_TOKEN_RE, (_match, prefix: string, openBracket: string, hashes: string, name: string, closeBracket: string) => {
-    return `${prefix}${openBracket}${hashes.replaceAll("#", TEMP_HASH_PLACEHOLDER)}${name}${closeBracket}`;
-  });
-  let result = "";
-  let quoteClose = "";
-  let index = 0;
-  while (index < protectedSql.length) {
-    const ch = protectedSql[index]!;
-    const next = protectedSql[index + 1];
-    if (quoteClose) {
-      result += ch;
-      if (backslashEscape && ch === "\\" && (quoteClose === "'" || quoteClose === '"') && next !== undefined) {
-        result += next;
-        index += 2;
-        continue;
-      }
-      if (ch === quoteClose) {
-        if (quoteClose !== "]" && next === quoteClose) {
-          result += next;
-          index += 2;
-          continue;
-        }
-        quoteClose = "";
-      }
-      index += 1;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      quoteClose = ch;
-      result += ch;
-      index += 1;
-      continue;
-    }
-    if (ch === "[") {
-      quoteClose = "]";
-      result += ch;
-      index += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      const close = protectedSql.indexOf("*/", index + 2);
-      result += " ";
-      index = close < 0 ? protectedSql.length : close + 2;
-      continue;
-    }
-    if ((ch === "-" && next === "-") || ch === "#") {
-      const newline = protectedSql.indexOf("\n", index);
-      result += " ";
-      index = newline < 0 ? protectedSql.length : newline;
-      continue;
-    }
-    result += ch;
-    index += 1;
-  }
-  return result.replaceAll(TEMP_HASH_PLACEHOLDER, "#");
-}
-
 export function sqlMetadataRefreshScope(sql: string, context?: string | SqlMetadataRefreshContext): SqlMetadataRefreshScope {
   return sqlMetadataRefreshTarget(sql, context).scope;
 }
 
-function splitSqlMetadataStatements(sql: string, backslashEscape = false): string[] {
-  const cleaned = stripSqlMetadataComments(sql, backslashEscape);
-  const statements: string[] = [];
-  let start = 0;
+const SQLSERVER_TEMP_TARGET_RE = /\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(##?[A-Za-z_][\w$#]*)/iy;
+
+interface ProtectedSqlServerTempTargets {
+  sql: string;
+  starts: Set<number>;
+}
+
+/**
+ * Rewrite SQL Server `#temp` / `##global` target names to identifier-safe
+ * characters (same length so token spans stay aligned) before tokenization.
+ * MySQL-family tokenization would otherwise read the `#` as a line comment
+ * and swallow the rest of the batch.
+ */
+function protectSqlServerTempTargets(sql: string, backslashEscape: boolean, hashComments: boolean, dashCommentRequiresWhitespace: boolean): ProtectedSqlServerTempTargets {
+  const starts = new Set<number>();
+  let protectedSql = "";
+  let index = 0;
   let quoteClose = "";
-  for (let index = 0; index < cleaned.length; index++) {
-    const ch = cleaned[index]!;
+  let inLineComment = false;
+  let inBlockComment = false;
+  while (index < sql.length) {
+    const ch = sql[index]!;
+    const next = sql[index + 1];
+    if (inLineComment) {
+      protectedSql += ch;
+      index += 1;
+      if (ch === "\n" || ch === "\r") inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      protectedSql += ch;
+      index += 1;
+      if (ch === "*" && next === "/") {
+        protectedSql += "/";
+        index += 1;
+        inBlockComment = false;
+      }
+      continue;
+    }
     if (quoteClose) {
-      if (backslashEscape && ch === "\\" && (quoteClose === "'" || quoteClose === '"') && index + 1 < cleaned.length) {
+      protectedSql += ch;
+      index += 1;
+      if (backslashEscape && ch === "\\" && (quoteClose === "'" || quoteClose === '"') && next !== undefined) {
+        protectedSql += next;
         index += 1;
         continue;
       }
       if (ch === quoteClose) {
-        if (quoteClose !== "]" && cleaned[index + 1] === quoteClose) {
+        if (quoteClose !== "]" && next === quoteClose) {
+          protectedSql += next;
           index += 1;
           continue;
         }
@@ -156,90 +114,52 @@ function splitSqlMetadataStatements(sql: string, backslashEscape = false): strin
       }
       continue;
     }
-    if (ch === '"' || ch === "'" || ch === "`") {
+    if (ch === "'" || ch === '"' || ch === "`") {
       quoteClose = ch;
+      protectedSql += ch;
+      index += 1;
       continue;
     }
     if (ch === "[") {
       quoteClose = "]";
+      protectedSql += ch;
+      index += 1;
       continue;
     }
-    if (ch === ";") {
-      const statement = cleaned.slice(start, index).trim();
-      if (statement) statements.push(statement);
-      start = index + 1;
+    if (ch === "/" && next === "*") {
+      protectedSql += "/*";
+      index += 2;
+      inBlockComment = true;
+      continue;
     }
-  }
-  const last = cleaned.slice(start).trim();
-  if (last) statements.push(last);
-  return statements;
-}
-
-function splitSqlTopLevelList(input: string): string[] {
-  const entries: string[] = [];
-  let start = 0;
-  let quoteClose = "";
-  let depth = 0;
-  for (let index = 0; index < input.length; index++) {
-    const ch = input[index]!;
-    if (quoteClose) {
-      if (ch === quoteClose) {
-        if (quoteClose !== "]" && input[index + 1] === quoteClose) {
-          index += 1;
-          continue;
-        }
-        quoteClose = "";
+    const isDashComment = ch === "-" && next === "-" && (!dashCommentRequiresWhitespace || index + 2 >= sql.length || /\s/.test(sql[index + 2] ?? ""));
+    if (isDashComment || (hashComments && ch === "#")) {
+      protectedSql += ch;
+      index += 1;
+      inLineComment = true;
+      continue;
+    }
+    if (ch === "c" || ch === "C" || ch === "a" || ch === "A" || ch === "d" || ch === "D") {
+      SQLSERVER_TEMP_TARGET_RE.lastIndex = index;
+      const tempTarget = SQLSERVER_TEMP_TARGET_RE.exec(sql);
+      if (tempTarget?.[1]) {
+        const hashes = tempTarget[1];
+        const targetStart = tempTarget.index + tempTarget[0].length - hashes.length;
+        starts.add(targetStart);
+        const matchEnd = tempTarget.index + tempTarget[0].length;
+        protectedSql += sql.slice(index, targetStart);
+        protectedSql += hashes.replaceAll("#", "_");
+        index = matchEnd;
+        continue;
       }
-      continue;
     }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      quoteClose = ch;
-      continue;
-    }
-    if (ch === "[") {
-      quoteClose = "]";
-      continue;
-    }
-    if (ch === "(") {
-      depth += 1;
-      continue;
-    }
-    if (ch === ")") {
-      depth = Math.max(0, depth - 1);
-      continue;
-    }
-    if (ch === "," && depth === 0) {
-      const entry = input.slice(start, index).trim();
-      if (entry) entries.push(entry);
-      start = index + 1;
-    }
+    protectedSql += ch;
+    index += 1;
   }
-  const last = input.slice(start).trim();
-  if (last) entries.push(last);
-  return entries;
+  return { sql: protectedSql, starts };
 }
 
-function unquoteIdentifier(identifier: string): string {
-  const trimmed = identifier.trim();
-  if (trimmed.length >= 2) {
-    const first = trimmed[0];
-    const last = trimmed[trimmed.length - 1];
-    if (first === '"' && last === '"') return trimmed.slice(1, -1).replaceAll('""', '"');
-    if (first === "`" && last === "`") return trimmed.slice(1, -1).replaceAll("``", "`");
-    if (first === "[" && last === "]") return trimmed.slice(1, -1).replaceAll("]]", "]");
-  }
-  return trimmed;
-}
-
-function qualifiedNameParts(qualifiedName: string): string[] {
-  const parts: string[] = [];
-  IDENTIFIER_TOKEN_RE.lastIndex = 0;
-  for (const match of qualifiedName.matchAll(IDENTIFIER_TOKEN_RE)) {
-    const part = match[0].trim();
-    if (part) parts.push(unquoteIdentifier(part));
-  }
-  return parts;
-}
+type QualifierRole = "schema" | "database" | "database-schema";
 
 /**
  * Which SQL namespace a qualified object name addresses for this engine.
@@ -247,8 +167,6 @@ function qualifiedNameParts(qualifiedName: string): string[] {
  * (MySQL family, Doris, SQLite, ...) use `database.table`; PostgreSQL/Oracle
  * use `schema.table`; SQL Server/Snowflake use `database.schema.table`.
  */
-type QualifierRole = "schema" | "database" | "database-schema";
-
 function qualifierRole(databaseType?: DatabaseType): QualifierRole {
   if (!databaseType) return "schema";
   if (supportsDatabaseSchemaQualifier(databaseType)) return "database-schema";
@@ -256,125 +174,564 @@ function qualifierRole(databaseType?: DatabaseType): QualifierRole {
   return "schema";
 }
 
-function indexTableDialect(databaseType?: DatabaseType): string {
-  // Legacy callers (no dialect) always parsed bracket identifiers as SQL Server did.
-  if (!databaseType || databaseType === "sqlserver") return "sqlserver";
-  if (databaseType === "sqlite") return "sqlite";
-  return databaseType;
+type ObjectKind = "table" | "view" | "sequence" | "procedure" | "function" | "trigger" | "type" | "index";
+
+const OBJECT_KINDS: Record<string, ObjectKind> = {
+  table: "table",
+  view: "view",
+  sequence: "sequence",
+  procedure: "procedure",
+  proc: "procedure",
+  function: "function",
+  trigger: "trigger",
+  type: "type",
+  index: "index",
+};
+
+const INDEX_LEADING_WORDS = new Set(["unique", "fulltext", "spatial", "bitmap", "clustered", "nonclustered", "xml", "columnstore"]);
+const TEMPORARY_OBJECT_KINDS = new Set<ObjectKind>(["table", "view", "index"]);
+const DDL_VERBS = new Set(["create", "alter", "drop", "rename", "recreate"]);
+const STATEMENT_START_KEYWORDS = new Set([
+  "select",
+  "insert",
+  "replace",
+  "update",
+  "delete",
+  "merge",
+  "create",
+  "alter",
+  "drop",
+  "rename",
+  "recreate",
+  "truncate",
+  "use",
+  "go",
+  "set",
+  "declare",
+  "if",
+  "begin",
+  "end",
+  "print",
+  "exec",
+  "execute",
+  "call",
+  "grant",
+  "revoke",
+  "deny",
+  "with",
+  "values",
+  "return",
+  "commit",
+  "rollback",
+  "save",
+  "waitfor",
+  "raiserror",
+  "throw",
+  "open",
+  "close",
+  "fetch",
+  "deallocate",
+  "prepare",
+  "show",
+  "desc",
+  "describe",
+  "explain",
+  "analyze",
+  "optimize",
+  "lock",
+  "unlock",
+  "start",
+  "stop",
+  "reset",
+  "purge",
+  "flush",
+  "do",
+  "handler",
+  "kill",
+  "load",
+  "copy",
+  "vacuum",
+  "cluster",
+  "comment",
+  "pragma",
+  "dbcc",
+  "backup",
+  "restore",
+  "checkpoint",
+  "reconfigure",
+  "shutdown",
+  "setuser",
+  "while",
+  "break",
+  "continue",
+  "goto",
+  "enable",
+  "disable",
+  "bulk",
+]);
+const NON_DATABASE_USE_KEYWORDS = new Set([
+  "from",
+  "where",
+  "group",
+  "order",
+  "having",
+  "limit",
+  "join",
+  "inner",
+  "left",
+  "right",
+  "cross",
+  "outer",
+  "on",
+  "using",
+  "as",
+  "and",
+  "or",
+  "not",
+  "in",
+  "is",
+  "null",
+  "like",
+  "between",
+  "case",
+  "when",
+  "then",
+  "else",
+  "end",
+  "union",
+  "intersect",
+  "except",
+  "all",
+  "distinct",
+  "values",
+  "set",
+  "into",
+  "by",
+  "asc",
+  "desc",
+  "select",
+  "insert",
+  "update",
+  "delete",
+]);
+// Dialects that accept `USE DATABASE x` / `USE SCHEMA x` prefixes. Elsewhere
+// (MySQL, SQL Server, ...) `USE` takes a bare database identifier.
+const USE_PREFIX_DIALECTS = new Set(["snowflake", "generic", "hive", "spark"]);
+// Snowflake's other USE targets switch session context, not the database.
+const SNOWFLAKE_NON_DATABASE_USE_TARGETS = new Set(["warehouse", "role", "secondary", "catalog", "integration"]);
+// Tokens that start a new statement after a semicolon-less ALTER TABLE.
+const ALTER_TABLE_NEXT_STATEMENT_KEYWORDS = new Set(["select", "insert", "update", "delete", "merge", "truncate", "exec", "execute", "call", "grant", "revoke", "deny", "begin", "commit", "rollback", "print", "show", "explain", "describe", "analyze", "create"]);
+const INDEX_ON_SEARCH_BOUNDARY_KEYWORDS = new Set([
+  "select",
+  "insert",
+  "update",
+  "delete",
+  "merge",
+  "alter",
+  "create",
+  "drop",
+  "rename",
+  "recreate",
+  "truncate",
+  "use",
+  "go",
+  "set",
+  "declare",
+  "begin",
+  "print",
+  "exec",
+  "execute",
+  "call",
+  "grant",
+  "revoke",
+  "deny",
+  "with",
+  "values",
+  "return",
+  "commit",
+  "rollback",
+  "show",
+  "explain",
+  "analyze",
+]);
+
+function isKeyword(token: SqlSemanticToken | undefined, keyword: string): boolean {
+  return token?.kind === "word" && token.normalized === keyword;
 }
 
-function maskSqlStringLiterals(sql: string, backslashEscape: boolean): string {
-  let result = "";
-  let inString = false;
-  let quoteClose = "";
-  for (let index = 0; index < sql.length; index++) {
-    const ch = sql[index]!;
-    if (inString) {
-      if (backslashEscape && ch === "\\" && index + 1 < sql.length) {
-        result += "  ";
-        index += 1;
-        continue;
-      }
-      if (ch === "'") {
-        if (sql[index + 1] === "'") {
-          result += "  ";
-          index += 1;
-          continue;
-        }
-        inString = false;
-        result += ch;
-        continue;
-      }
-      result += " ";
+/** Locate a CREATE [UNIQUE|FULLTEXT|...] INDEX header so `XML SCHEMA` etc. stay unclassified. */
+function createIndexTokenPosition(tokens: SqlSemanticToken[], start: number): number | undefined {
+  let position = start;
+  while (position < tokens.length) {
+    const token = tokens[position];
+    if (token?.kind !== "word") return undefined;
+    if (token.normalized === "index") return position;
+    if (token.normalized === "primary" && isKeyword(tokens[position + 1], "xml")) {
+      position += 2;
       continue;
     }
-    if (quoteClose) {
-      result += ch;
-      if (ch === quoteClose) {
-        if (quoteClose !== "]" && sql[index + 1] === quoteClose) {
-          result += sql[index + 1];
-          index += 1;
-          continue;
-        }
-        quoteClose = "";
-      }
+    if (INDEX_LEADING_WORDS.has(token.normalized)) {
+      position += 1;
       continue;
     }
-    if (ch === "'") {
-      inString = true;
-      result += ch;
-      continue;
-    }
-    if (ch === '"' || ch === "`") {
-      quoteClose = ch;
-      result += ch;
-      continue;
-    }
-    if (ch === "[") {
-      quoteClose = "]";
-      result += ch;
-      continue;
-    }
-    result += ch;
+    return undefined;
   }
-  return result;
+  return undefined;
 }
 
-function additionalObjectTargetNames(statement: string, backslashEscape: boolean): string[] {
-  const names: string[] = [];
-  const renameTable = statement.match(RENAME_TABLE_HEADER_RE);
-  if (renameTable?.[1]) {
-    for (const entry of splitSqlTopLevelList(renameTable[1])) {
-      const pair = entry.match(RENAME_TABLE_PAIR_RE);
-      if (pair?.[1] && pair[2]) {
-        names.push(pair[1], pair[2]);
+interface DdlHeader {
+  classification: "database" | "schema" | "object";
+  verb: string;
+  objectKind?: ObjectKind;
+  temporary: boolean;
+  afterHeaderIndex: number;
+}
+
+function skipDefinerAccount(tokens: SqlSemanticToken[], index: number): number {
+  let position = index;
+  if (tokens[position]?.text === "=") position += 1;
+  if (position >= tokens.length) return position;
+  position += 1;
+  if (tokens[position]?.text === "(") {
+    position += 1;
+    while (position < tokens.length && tokens[position]?.text !== ")") position += 1;
+    if (tokens[position]?.text === ")") position += 1;
+  }
+  if (tokens[position]?.text === "@") {
+    position += 1;
+    if (position < tokens.length) position += 1;
+  }
+  return position;
+}
+
+function parseDdlHeader(tokens: SqlSemanticToken[], start: number): DdlHeader | undefined {
+  const verbToken = tokens[start];
+  if (verbToken?.kind !== "word" || !DDL_VERBS.has(verbToken.normalized)) return undefined;
+  const verb = verbToken.normalized;
+  let position = start + 1;
+  let tempModifier = false;
+  while (position < tokens.length) {
+    const token = tokens[position]!;
+    if (token.kind !== "word") break;
+    const word = token.normalized;
+    if (word === "or" && (isKeyword(tokens[position + 1], "replace") || isKeyword(tokens[position + 1], "alter"))) {
+      position += 2;
+      continue;
+    }
+    if (word === "editionable" || word === "noneditionable" || word === "force" || word === "transient" || word === "volatile") {
+      position += 1;
+      continue;
+    }
+    if (word === "definer" && verb === "create") {
+      position = skipDefinerAccount(tokens, position + 1);
+      continue;
+    }
+    if ((word === "global" || word === "local") && (isKeyword(tokens[position + 1], "temp") || isKeyword(tokens[position + 1], "temporary"))) {
+      position += 1;
+      continue;
+    }
+    if (word === "temp" || word === "temporary") {
+      tempModifier = true;
+      position += 1;
+      continue;
+    }
+    if (word === "materialized" && isKeyword(tokens[position + 1], "view")) {
+      position += 1;
+      continue;
+    }
+    break;
+  }
+  const indexPosition = createIndexTokenPosition(tokens, position);
+  if (indexPosition !== undefined) {
+    return {
+      classification: "object",
+      verb,
+      objectKind: "index",
+      temporary: tempModifier,
+      afterHeaderIndex: indexPosition + 1,
+    };
+  }
+  const kindToken = tokens[position];
+  if (kindToken?.kind !== "word") return undefined;
+  const kindWord = kindToken.normalized;
+  if (kindWord === "database" || kindWord === "schema") {
+    return { classification: kindWord, verb, temporary: false, afterHeaderIndex: position + 1 };
+  }
+  const objectKind = OBJECT_KINDS[kindWord];
+  if (!objectKind) return undefined;
+  if (verb === "recreate" && objectKind !== "procedure" && objectKind !== "function") return undefined;
+  return {
+    classification: "object",
+    verb,
+    objectKind,
+    temporary: tempModifier && TEMPORARY_OBJECT_KINDS.has(objectKind),
+    afterHeaderIndex: position + 1,
+  };
+}
+
+function skipIfExistsClause(tokens: SqlSemanticToken[], index: number): number {
+  let position = index;
+  if (!isKeyword(tokens[position], "if")) return position;
+  position += 1;
+  if (isKeyword(tokens[position], "not")) position += 1;
+  if (isKeyword(tokens[position], "exists")) position += 1;
+  return position;
+}
+
+interface QualifiedNameRead {
+  parts: string[];
+  nextIndex: number;
+  firstToken: SqlSemanticToken;
+}
+
+function readQualifiedNameAt(tokens: SqlSemanticToken[], start: number): QualifiedNameRead | undefined {
+  const first = tokens[start];
+  if (!tokenIsIdentifier(first)) return undefined;
+  const parts = [unquoteSqlSemanticIdentifier(first)];
+  let position = start + 1;
+  while (tokens[position]?.text === ".") {
+    const next = tokens[position + 1];
+    if (!tokenIsIdentifier(next)) break;
+    parts.push(unquoteSqlSemanticIdentifier(next));
+    position += 2;
+  }
+  return { parts, nextIndex: position, firstToken: first };
+}
+
+function isSqlServerTemporaryTargetToken(token: SqlSemanticToken | undefined, temporaryStarts: ReadonlySet<number>): boolean {
+  if (!token) return false;
+  if (token.kind === "word" && token.text.startsWith("#")) return true;
+  if (token.kind === "quoted_identifier" && token.quote === "[" && unquoteSqlSemanticIdentifier(token).startsWith("#")) return true;
+  return temporaryStarts.has(token.span.start);
+}
+
+interface ExtractedTarget {
+  parts: string[];
+  firstToken: SqlSemanticToken;
+}
+
+interface DdlHeaderTargets {
+  targets: ExtractedTarget[];
+  nextIndex: number;
+}
+
+function lineBreakBetween(sql: string, from: number, to: number): boolean {
+  for (let index = from; index < to; index++) {
+    const ch = sql[index];
+    if (ch === "\n" || ch === "\r") return true;
+  }
+  return false;
+}
+
+/** True when the token begins a new line/batch statement after `;` or a line break, ignoring filtered comments. */
+function isStatementBoundaryBefore(tokens: SqlSemanticToken[], index: number, sql: string): boolean {
+  if (index === 0) return true;
+  const previous = tokens[index - 1]!;
+  if (previous.text === ";") return true;
+  return lineBreakBetween(sql, previous.span.end, tokens[index]!.span.start);
+}
+
+function extractObjectListTargets(tokens: SqlSemanticToken[], start: number): DdlHeaderTargets {
+  const targets: ExtractedTarget[] = [];
+  let position = start;
+  while (position < tokens.length) {
+    const name = readQualifiedNameAt(tokens, position);
+    if (!name) break;
+    targets.push({ parts: name.parts, firstToken: name.firstToken });
+    position = name.nextIndex;
+    if (tokens[position]?.text !== ",") break;
+    position += 1;
+  }
+  return { targets, nextIndex: Math.max(start, position) };
+}
+
+function extractRenameTableTargets(tokens: SqlSemanticToken[], start: number): DdlHeaderTargets {
+  const targets: ExtractedTarget[] = [];
+  let position = start;
+  while (position < tokens.length) {
+    const source = readQualifiedNameAt(tokens, position);
+    if (!source) break;
+    targets.push({ parts: source.parts, firstToken: source.firstToken });
+    position = source.nextIndex;
+    if (isKeyword(tokens[position], "to") || isKeyword(tokens[position], "as")) {
+      const destination = readQualifiedNameAt(tokens, position + 1);
+      if (destination) {
+        targets.push({ parts: destination.parts, firstToken: destination.firstToken });
+        position = destination.nextIndex;
       } else {
-        const single = entry.match(LEADING_OBJECT_NAME_RE);
-        if (single?.[1]) names.push(single[1]);
+        position += 1;
       }
     }
-    return names;
+    if (tokens[position]?.text !== ",") break;
+    position += 1;
   }
-  const dropTable = statement.match(DROP_TABLE_LIST_HEADER_RE);
-  if (dropTable?.[1]) {
-    for (const entry of splitSqlTopLevelList(dropTable[1])) {
-      const single = entry.match(LEADING_OBJECT_NAME_RE);
-      if (single?.[1]) names.push(single[1]);
+  return { targets, nextIndex: Math.max(start, position) };
+}
+
+function findAlterTableRenameTarget(tokens: SqlSemanticToken[], start: number, end: number): QualifiedNameRead | undefined {
+  for (let position = start; position < end; position++) {
+    const token = tokens[position]!;
+    if (!isKeyword(token, "rename")) continue;
+    // Require RENAME to be an alter_option leader, not an identifier/column name.
+    if (position !== start && tokens[position - 1]?.text !== ",") continue;
+    const next = tokens[position + 1];
+    if (next?.kind === "word" && (next.normalized === "column" || next.normalized === "index" || next.normalized === "key" || next.normalized === "constraint" || next.normalized === "partition")) continue;
+    let targetStart = position + 1;
+    if (isKeyword(tokens[targetStart], "to") || isKeyword(tokens[targetStart], "as")) targetStart += 1;
+    const target = readQualifiedNameAt(tokens, targetStart);
+    if (target) return target;
+  }
+  return undefined;
+}
+
+function findIndexOnToken(tokens: SqlSemanticToken[], start: number): number {
+  for (let position = start; position < tokens.length; position++) {
+    const token = tokens[position]!;
+    if (token.text === ";" || token.text === ",") return -1;
+    if (token.kind !== "word") continue;
+    if (token.normalized === "on") return position;
+    if (INDEX_ON_SEARCH_BOUNDARY_KEYWORDS.has(token.normalized)) return -1;
+  }
+  return -1;
+}
+
+/** End (exclusive) of an ALTER TABLE statement, including comma-separated alter_options. */
+function findAlterTableStatementEnd(tokens: SqlSemanticToken[], start: number, sql: string, dialectId: string): number {
+  for (let position = start; position < tokens.length; position++) {
+    const token = tokens[position]!;
+    if (token.text === ";") return position;
+    const header = parseDdlHeader(tokens, position);
+    if (header) {
+      if (header.objectKind !== "index") return position;
+      // CREATE INDEX can never be an ALTER TABLE alter_option; DROP/ALTER INDEX
+      // with an ON <table> clause are standalone statements (SQL Server), while
+      // MySQL's DROP INDEX / ALTER INDEX alter-options have no ON.
+      if (header.verb === "create") return position;
+      if ((header.verb === "drop" || header.verb === "alter") && findIndexOnToken(tokens, header.afterHeaderIndex) >= 0) return position;
+      continue;
     }
-    return names;
+    if (!isStatementBoundaryBefore(tokens, position, sql)) continue;
+    if (isKeyword(token, "use") && parseUseStatementAt(tokens, position, sql, dialectId)) return position;
+    if (token.kind === "word" && ALTER_TABLE_NEXT_STATEMENT_KEYWORDS.has(token.normalized)) return position;
   }
-  // ALTER TABLE ... RENAME [TO] new_name can target a second database in MySQL.
-  // Mask string literals so COMMENT = 'rename to x.y' is not read as a target.
-  const normalized = maskSqlStringLiterals(statement, backslashEscape).replace(ROUTINE_DDL_HEADER_RE, "CREATE PROCEDURE");
-  const renameTo = normalized.match(RENAME_TO_OBJECT_RE);
-  if (renameTo?.[1]) names.push(renameTo[1]);
-  return names;
+  return tokens.length;
 }
 
-function objectTargetNames(statement: string, databaseType?: DatabaseType, backslashEscape = false): string[][] {
-  // Normalize only the metadata classifier's header; executable SQL stays unchanged.
-  const normalized = statement.replace(ROUTINE_DDL_HEADER_RE, "CREATE PROCEDURE");
-  const indexTable = createIndexTable(statement, indexTableDialect(databaseType));
-  if (indexTable && indexTable.length > 1) return [indexTable.map((part) => part.name)];
-  const match = normalized.match(OBJECT_NAME_DDL_RE);
-  const names: string[] = [];
-  if (match?.[1]) names.push(match[1]);
-  names.push(...additionalObjectTargetNames(statement, backslashEscape));
-  const targets = new Map<string, string[]>();
-  for (const name of names) {
-    const parts = qualifiedNameParts(name);
-    if (parts.length > 0) targets.set(JSON.stringify(parts), parts);
+function extractIndexTargets(tokens: SqlSemanticToken[], header: DdlHeader, role: QualifierRole, dialectId: string): DdlHeaderTargets {
+  const on = findIndexOnToken(tokens, header.afterHeaderIndex);
+  if (on >= 0) {
+    let position = on + 1;
+    if (isKeyword(tokens[position], "only")) position += 1;
+    const target = readQualifiedNameAt(tokens, position);
+    if (target) {
+      const parts = [target.parts];
+      if (header.verb === "create" && dialectId === "sqlite" && target.parts.length === 1) {
+        // SQLite puts the optional schema on the index name, never on its table.
+        const nameStart = skipIfExistsClause(tokens, header.afterHeaderIndex);
+        if (tokens[nameStart + 1]?.text === "." && tokenIsIdentifier(tokens[nameStart])) parts[0] = [unquoteSqlSemanticIdentifier(tokens[nameStart]), ...target.parts];
+      }
+      return { targets: [{ parts: parts[0]!, firstToken: target.firstToken }], nextIndex: target.nextIndex };
+    }
   }
-  return [...targets.values()];
+  if (header.verb === "create") return { targets: [], nextIndex: header.afterHeaderIndex };
+  // Schema-qualified engines name the index's namespace directly (DROP INDEX schema.idx).
+  if (role === "schema" || header.verb === "alter" || header.verb === "rename") {
+    let nameStart = header.afterHeaderIndex;
+    if (isKeyword(tokens[nameStart], "concurrently")) nameStart += 1;
+    nameStart = skipIfExistsClause(tokens, nameStart);
+    if (isKeyword(tokens[nameStart], "concurrently")) nameStart += 1;
+    const name = readQualifiedNameAt(tokens, nameStart);
+    if (name) return { targets: [{ parts: name.parts, firstToken: name.firstToken }], nextIndex: name.nextIndex };
+  }
+  return { targets: [], nextIndex: header.afterHeaderIndex };
 }
 
-function isTemporaryObjectDdl(statement: string): boolean {
-  return EXPLICIT_TEMP_OBJECT_DDL_RE.test(statement) || SQLSERVER_TEMP_TABLE_DDL_RE.test(statement);
+function extractDdlHeaderTargets(tokens: SqlSemanticToken[], header: DdlHeader, role: QualifierRole, dialectId: string, sql: string): DdlHeaderTargets {
+  if (header.objectKind === "index") return extractIndexTargets(tokens, header, role, dialectId);
+  const start = skipIfExistsClause(tokens, header.afterHeaderIndex);
+  if (header.verb === "rename" && header.objectKind === "table") return extractRenameTableTargets(tokens, start);
+  if (header.verb === "drop" && (header.objectKind === "table" || header.objectKind === "view")) return extractObjectListTargets(tokens, start);
+  if (header.verb === "alter" && header.objectKind === "table") {
+    const statementEnd = findAlterTableStatementEnd(tokens, header.afterHeaderIndex, sql, dialectId);
+    let targetStart = start;
+    if (isKeyword(tokens[targetStart], "only")) targetStart += 1;
+    const primary = readQualifiedNameAt(tokens, targetStart);
+    const targets: ExtractedTarget[] = [];
+    let nextIndex = targetStart;
+    if (primary) {
+      targets.push({ parts: primary.parts, firstToken: primary.firstToken });
+      nextIndex = primary.nextIndex;
+    }
+    const rename = findAlterTableRenameTarget(tokens, primary ? nextIndex : targetStart, statementEnd);
+    if (rename) {
+      targets.push({ parts: rename.parts, firstToken: rename.firstToken });
+      nextIndex = Math.max(nextIndex, rename.nextIndex);
+    }
+    return { targets, nextIndex: Math.max(header.afterHeaderIndex, statementEnd, nextIndex) };
+  }
+  const targets: ExtractedTarget[] = [];
+  const primary = readQualifiedNameAt(tokens, start);
+  if (primary) targets.push({ parts: primary.parts, firstToken: primary.firstToken });
+  return { targets, nextIndex: Math.max(header.afterHeaderIndex, primary ? primary.nextIndex : start) };
 }
 
-function useDatabaseFromStatement(statement: string): string | undefined {
-  const match = statement.match(USE_DATABASE_RE);
-  return match?.[1] ? unquoteIdentifier(match[1]) : undefined;
+interface ParsedUse {
+  database?: string;
+  schema?: string;
+  nextIndex: number;
+}
+
+/**
+ * Parse `USE db` / `USE DATABASE db` / `USE SCHEMA [db.]schema`. T-SQL batches do
+ * not require semicolons, so a USE is only accepted when it is a statement
+ * boundary (after `;`, at the start, or at the start of a line after comments)
+ * and the token that follows the target starts another statement (or ends the
+ * batch).
+ */
+function parseUseStatementAt(tokens: SqlSemanticToken[], index: number, sql: string, dialectId: string): ParsedUse | undefined {
+  if (!isKeyword(tokens[index], "use")) return undefined;
+  const next = tokens[index + 1];
+  if (!next) return undefined;
+  let database: string | undefined;
+  let schema: string | undefined;
+  let nextIndex = index + 1;
+  if (USE_PREFIX_DIALECTS.has(dialectId) && isKeyword(next, "database")) {
+    const parsed = readQualifiedNameAt(tokens, index + 2);
+    if (!parsed || parsed.parts.length !== 1) return undefined;
+    database = parsed.parts[0];
+    nextIndex = parsed.nextIndex;
+  } else if (USE_PREFIX_DIALECTS.has(dialectId) && isKeyword(next, "schema")) {
+    const parsed = readQualifiedNameAt(tokens, index + 2);
+    if (!parsed) return undefined;
+    if (parsed.parts.length === 1) schema = parsed.parts[0];
+    else {
+      database = parsed.parts[parsed.parts.length - 2];
+      schema = parsed.parts[parsed.parts.length - 1];
+    }
+    nextIndex = parsed.nextIndex;
+  } else if (tokenIsIdentifier(next)) {
+    if (dialectId === "snowflake" && next.kind === "word" && SNOWFLAKE_NON_DATABASE_USE_TARGETS.has(next.normalized)) return undefined;
+    if (next.kind === "word" && NON_DATABASE_USE_KEYWORDS.has(next.normalized)) return undefined;
+    database = unquoteSqlSemanticIdentifier(next);
+    nextIndex += 1;
+  } else {
+    return undefined;
+  }
+  const atStatementBoundary = isStatementBoundaryBefore(tokens, index, sql);
+  const after = tokens[nextIndex];
+  const afterContinuesClause = after?.kind === "word" && NON_DATABASE_USE_KEYWORDS.has(after.normalized);
+  if (atStatementBoundary) {
+    // At a clear statement boundary a USE terminates after its database name;
+    // any following non-clause word starts the next statement (T-SQL allows
+    // semicolon-less batches and has many statement leaders beyond our list).
+    if (after && after.text !== ";" && !(after.kind === "word" && !afterContinuesClause)) return undefined;
+  } else {
+    // Same-line semicolon-less T-SQL: only trust a USE whose target is followed
+    // by a clear statement leader (ALTER, USE, DBCC, ...).
+    const afterStartsStatement = after?.kind === "word" && !afterContinuesClause && STATEMENT_START_KEYWORDS.has(after.normalized);
+    if (!afterStartsStatement) return undefined;
+  }
+  return { ...(database !== undefined ? { database } : {}), ...(schema !== undefined ? { schema } : {}), nextIndex };
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -448,44 +805,86 @@ export function sqlMetadataRefreshTarget(sql: string, context?: string | SqlMeta
   const options: SqlMetadataRefreshContext = typeof context === "string" ? { schema: context } : (context ?? {});
   const role = qualifierRole(options.databaseType);
   const backslashEscape = !!options.databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(options.databaseType);
-  const statements = splitSqlMetadataStatements(sql, backslashEscape);
-  if (statements.some((stmt) => DATABASE_DDL_RE.test(stmt))) return { scope: "connection" };
+  const dialectId = resolveSqlDialectId({ databaseType: options.databaseType });
+  // Legacy callers (no dialect) parsed `[name]` as SQL Server did while still
+  // honoring MySQL `#` comments.
+  const squareBracketsAsDelimiters = !!options.databaseType && dialectId !== "sqlserver" && dialectId !== "sqlite";
+  const hashComments = dialectId === "mysql" || dialectId === "doris";
+  // Legacy callers without a dialect still expect SQL Server `#temp` targets
+  // to be ignored while MySQL `#` comments stay comments. Typed callers let
+  // the dialect tokenizer handle `#` identifiers; only legacy needs the
+  // pre-tokenization rewrite because the default tokenizer reads `#` as a
+  // MySQL comment.
+  const protectedSql = options.databaseType === undefined ? protectSqlServerTempTargets(sql, backslashEscape, hashComments, hashComments) : { sql, starts: new Set<number>() };
+  const tokens = tokenizeSqlSemantic(protectedSql.sql, dialectId, {
+    mysqlBackslashEscape: backslashEscape,
+    mysqlDashCommentRequiresWhitespace: hashComments,
+    squareBracketsAsDelimiters,
+  }).filter((token) => token.depth === 0 && token.kind !== "comment");
 
-  const contextSchema = nonEmpty(options.schema);
   let activeDatabase = nonEmpty(options.database);
+  let activeSchema = nonEmpty(options.schema);
   const targets = new Map<string, RefreshNamespace>();
   let hasDatabaseRefresh = false;
   let refreshWholeDatabase = false;
+  const active = () => activeNamespace(role, activeDatabase, activeSchema);
+  const addNamespace = (parts?: string[]) => {
+    const namespace = parts ? resolveQualifiedNamespace(parts, role, active()) : active();
+    targets.set(namespaceKey(namespace), namespace);
+  };
 
-  const active = () => activeNamespace(role, activeDatabase, contextSchema);
-
-  for (const statement of statements) {
-    if (role === "database") {
-      const useDatabase = useDatabaseFromStatement(statement);
-      if (useDatabase !== undefined) {
-        activeDatabase = useDatabase;
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]!;
+    if (isKeyword(token, "use")) {
+      const useTarget = parseUseStatementAt(tokens, index, sql, dialectId);
+      if (useTarget) {
+        if (useTarget.database !== undefined) {
+          // A new database invalidates the tab's schema selection: schemas
+          // belong to the previous database and must not leak into the target.
+          if (useTarget.database !== activeDatabase) activeSchema = undefined;
+          activeDatabase = useTarget.database;
+        }
+        if (useTarget.schema !== undefined) activeSchema = useTarget.schema;
+        index = useTarget.nextIndex - 1;
         continue;
       }
     }
-    if (SCHEMA_DDL_RE.test(statement)) {
+    const header = parseDdlHeader(tokens, index);
+    if (!header) continue;
+    if (header.classification === "database") return { scope: "connection" };
+    if (header.classification === "schema") {
       if (role === "database") return { scope: "connection" };
       hasDatabaseRefresh = true;
       refreshWholeDatabase = true;
+      // Capture the database active at this point; later USE statements must
+      // not retarget a schema change that already happened.
+      addNamespace();
+      index = header.afterHeaderIndex - 1;
       continue;
     }
-    if (!OBJECT_DDL_RE.test(statement) && !ROUTINE_DDL_HEADER_RE.test(statement) && !CREATE_INDEX_HEADER.test(statement)) continue;
-    if (isTemporaryObjectDdl(statement)) continue;
+    if (header.temporary) {
+      index = header.afterHeaderIndex - 1;
+      continue;
+    }
+    const extraction = extractDdlHeaderTargets(tokens, header, role, dialectId, sql);
+    if (extraction.targets.length === 0) {
+      // Conservative fallback for DDL whose syntax we could not parse.
+      hasDatabaseRefresh = true;
+      addNamespace();
+      index = Math.max(index, extraction.nextIndex - 1);
+      continue;
+    }
+    const persistentTargets = extraction.targets.filter((target) => {
+      if (header.objectKind !== "table" || !["create", "alter", "drop"].includes(header.verb)) return true;
+      return !isSqlServerTemporaryTargetToken(target.firstToken, protectedSql.starts);
+    });
+    if (persistentTargets.length === 0) {
+      index = Math.max(index, extraction.nextIndex - 1);
+      continue;
+    }
     hasDatabaseRefresh = true;
-    const targetNames = objectTargetNames(statement, options.databaseType, backslashEscape);
-    if (targetNames.length === 0) {
-      const namespace = active();
-      targets.set(namespaceKey(namespace), namespace);
-      continue;
-    }
-    for (const parts of targetNames) {
-      const namespace = resolveQualifiedNamespace(parts, role, active());
-      targets.set(namespaceKey(namespace), namespace);
-    }
+    for (const target of persistentTargets) addNamespace(target.parts);
+    index = Math.max(index, extraction.nextIndex - 1);
   }
 
   if (!hasDatabaseRefresh) return { scope: "none" };
@@ -504,6 +903,9 @@ export function sqlMetadataRefreshTarget(sql: string, context?: string | SqlMeta
   if (databases.length > 1 || (databases.length > 0 && hasDatabaseLessTarget)) return { scope: "connection" };
 
   const schemas = distinctNonEmpty(namespaces.map((namespace) => namespace.schema));
-  if (schemas.length === 1) return namespaceTarget(databases[0], schemas[0]);
+  // An unqualified target in the same database covers every schema; never
+  // narrow the refresh to the schemas that happened to be explicit.
+  const hasSchemaLessTarget = namespaces.some((namespace) => namespace.schema === undefined);
+  if (schemas.length === 1 && !hasSchemaLessTarget) return namespaceTarget(databases[0], schemas[0]);
   return namespaceTarget(databases[0], undefined);
 }

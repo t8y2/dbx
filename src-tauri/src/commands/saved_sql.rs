@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tauri::State;
 
 use dbx_core::connection::AppState;
-use dbx_core::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
+use dbx_core::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate};
 
 #[derive(Clone)]
 pub struct SavedSqlStorageState {
@@ -95,6 +95,14 @@ pub async fn save_saved_sql_file(state: State<'_, Arc<AppState>>, file: SavedSql
 }
 
 #[tauri::command]
+pub async fn update_saved_sql_targets(
+    state: State<'_, Arc<AppState>>,
+    updates: Vec<SavedSqlTargetUpdate>,
+) -> Result<Vec<Option<String>>, String> {
+    state.storage.update_saved_sql_targets(updates).await
+}
+
+#[tauri::command]
 pub async fn save_default_query_content(
     state: State<'_, Arc<AppState>>,
     id: String,
@@ -126,6 +134,10 @@ pub async fn open_saved_sql_storage_dir(
         .map(PathBuf::from)
         .unwrap_or_else(|| state.data_dir.clone());
     std::fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    return open_sql_directory(&target_dir, &state.data_dir).await;
+
+    #[cfg(not(target_os = "macos"))]
     open_path(&target_dir)
 }
 
@@ -452,14 +464,30 @@ fn unique_sync_relative_path(
     }
 }
 
-fn open_path(path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = dbx_core::process::new_std_command("open");
+#[cfg(target_os = "macos")]
+fn finder_command(path: &Path, data_dir: &Path) -> tokio::process::Command {
+    let mut command = dbx_core::process::new_tokio_command("/usr/bin/open");
+    // macOS treats com.dbx.app as an application bundle. Reveal the database
+    // inside it so Finder displays the contents without launching the bundle.
+    if path == data_dir {
+        command.arg("-R").arg(path.join("dbx.db"));
+    } else {
         command.arg(path);
-        command
-    };
+    }
+    command
+}
 
+#[cfg(target_os = "macos")]
+async fn open_sql_directory(path: &Path, data_dir: &Path) -> Result<(), String> {
+    let output = finder_command(path, data_dir).output().await.map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!("open ({}): {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_path(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut command = {
         let mut command = dbx_core::process::new_std_command("explorer");
@@ -480,6 +508,17 @@ fn open_path(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finder_reveals_database_only_for_app_data() {
+        let data = Path::new("/Library/Application Support/com.dbx.app");
+        let sync = Path::new("/Users/test/SQL Library");
+        let reveal = finder_command(data, data);
+        assert!(reveal.as_std().get_args().eq([std::ffi::OsStr::new("-R"), data.join("dbx.db").as_os_str()]));
+        let open = finder_command(sync, data);
+        assert!(open.as_std().get_args().eq([sync.as_os_str()]));
+    }
 
     struct TestDirectory(PathBuf);
 

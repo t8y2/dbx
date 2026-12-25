@@ -68,7 +68,7 @@ export interface DataGridColumnFormatterOptions {
   tableColumnForGridColumn: (columnIndex: number) => ColumnInfo | undefined;
   foreignKeyForColumn: (columnIndex: number) => ForeignKeyInfo | undefined;
   fetchForeignKeys: () => Promise<void>;
-  displayRowRefs: ComputedRef<readonly unknown[]>;
+  displayRowCount: ComputedRef<number>;
   displayItemAt: (rowIndex: number) => { data: CellValue[] } | undefined;
   shouldIgnoreHeaderPanelClose: (columnIndex: number, openColumn: number | null) => boolean;
   formatForeignKeyCellDisplay: (value: CellValue, columnIndex: number) => string;
@@ -89,6 +89,14 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
   const formatterMaskSuffix = ref(4);
   const formatterNumberGrouping = ref(false);
   const formatterNumberDecimalPlaces = ref<number | string>("");
+  const formatterEnumMappingJson = ref("");
+  const formatterEnumMappingDraft = computed(() => {
+    try {
+      return normalizeColumnFormatter({ kind: "enum-mapping", labels: JSON.parse(formatterEnumMappingJson.value) });
+    } catch {
+      return undefined;
+    }
+  });
   const formatterCustomId = ref(CUSTOM_FORMATTER_NEW);
   const formatterCustomCapturedDeleteVersion = ref<number>();
   const formatterCustomName = ref("");
@@ -200,7 +208,8 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     return !!columnFormatter(columnIndex);
   }
 
-  function currentFormatterDraft(): ColumnFormatterConfig {
+  function currentFormatterDraft(): ColumnFormatterConfig | undefined {
+    if (formatterKind.value === "enum-mapping") return formatterEnumMappingDraft.value;
     if (formatterKind.value === "number") {
       return { kind: "number", useGrouping: formatterNumberGrouping.value, decimalPlaces: formatterNumberDecimalPlaces.value === "" ? undefined : Number(formatterNumberDecimalPlaces.value) };
     }
@@ -254,6 +263,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     formatterKind.value = draft.kind === "custom-ref" ? "custom-template" : draft.kind === "iotdb-timestamp" ? "datetime" : draft.kind;
     formatterNumberGrouping.value = draft.kind === "number" ? draft.useGrouping : false;
     formatterNumberDecimalPlaces.value = draft.kind === "number" ? (draft.decimalPlaces ?? "") : "";
+    formatterEnumMappingJson.value = draft.kind === "enum-mapping" ? JSON.stringify(draft.labels, null, 2) : "";
     if (draft.kind === "datetime") {
       formatterDateUnit.value = draft.unit;
       formatterDatetimePattern.value = draft.pattern;
@@ -448,6 +458,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     if (!key) return;
     try {
       let formatter = currentFormatterDraft();
+      if (!formatter) return;
       if (formatterKind.value === "custom-template" && formatterCustomName.value.trim()) {
         const id = formatterCustomId.value === CUSTOM_FORMATTER_NEW ? `fmt_${uuid()}` : formatterCustomId.value;
         const saved = await settingsStore.upsertCustomColumnFormatter({ id, name: formatterCustomName.value, template: formatterCustomTemplate.value }, formatterCustomCapturedDeleteVersion.value);
@@ -547,7 +558,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
 
   function formatterPreviewRows(columnIndex: number) {
     const formatter = resolveColumnFormatter(currentFormatterDraft(), settingsStore.editorSettings.customColumnFormatters);
-    return options.displayRowRefs.value.slice(0, 5).map((_, index) => {
+    return Array.from({ length: Math.min(5, options.displayRowCount.value) }, (_, index) => {
       const item = options.displayItemAt(index);
       const value = item?.data[columnIndex] ?? null;
       return {
@@ -571,6 +582,8 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     formatterMaskSuffix,
     formatterNumberGrouping,
     formatterNumberDecimalPlaces,
+    formatterEnumMappingJson,
+    formatterEnumMappingDraft,
     formatterCustomId,
     formatterCustomName,
     formatterCustomTemplate,

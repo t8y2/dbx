@@ -203,7 +203,7 @@ const showSpecialPageTabs = computed(() => {
   // focused group. Render the special-page tab in the sole (main) group so
   // opening Plugin Center or Driver Manager by itself still creates a tab.
   const isFocusedGroup = queryStore.focusedGroupId === props.groupId;
-  const isEmptyWorkspaceMainGroup = queryStore.tabs.length === 0 && props.groupId === queryStore.groups[0]?.id;
+  const isEmptyWorkspaceMainGroup = queryStore.tabs.length === 0 && props.groupId === queryStore.mainGroupId;
   return isFocusedGroup || isEmptyWorkspaceMainGroup;
 });
 const specialPageActive = computed(() => !!(props.specialPageTabs?.settingsActive || props.specialPageTabs?.driverStoreActive || props.specialPageTabs?.pluginCenterActive));
@@ -274,7 +274,7 @@ const verticalTabToolbarButtonClass = "inline-flex h-7 w-7 shrink-0 items-center
 const groupCapacityReached = computed(() => queryStore.groups.length >= 4);
 const splitUnavailable = computed(() => groupCapacityReached.value || queryStore.tabs.length <= 1);
 const canChangeOrientation = computed(() => queryStore.groups.length >= 2);
-const isSecondaryGroup = computed(() => queryStore.groups[0]?.id !== props.groupId);
+const isSecondaryGroup = computed(() => queryStore.mainGroupId !== props.groupId);
 const compactTabTitle = computed({
   get: () => settingsStore.editorSettings.compactTabTitle,
   set: (checked: boolean | "indeterminate") => {

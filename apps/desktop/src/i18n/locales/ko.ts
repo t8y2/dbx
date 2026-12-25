@@ -1341,6 +1341,8 @@ export default withEnglishFallback({
     createFolderFailed: "폴더 만들기에 실패했습니다: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "마지막 파일 작업 실행 취소",
+    undoFileOperationFailed: "파일 작업을 실행 취소하지 못했습니다. {message}",
     title: "SQL 라이브러리",
     storageAppData: "앱 데이터",
     storageHelp: "SQL 라이브러리 내용은 디스크의 독립된 .sql 파일이 아니라 DBX {appData}에 저장됩니다.\n파일 시스템에서 사용하려면 SQL 라이브러리를 내보내세요.",

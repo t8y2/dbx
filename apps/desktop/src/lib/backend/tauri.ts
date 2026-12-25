@@ -3851,8 +3851,8 @@ export async function deleteSavedSqlFolder(id: string): Promise<void> {
   await notifySavedSqlLibraryChanged();
 }
 
-export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile> {
-  const saved = await invoke<SavedSqlFile>("save_saved_sql_file", { file });
+export async function saveSavedSqlFile(file: SavedSqlFile, restore = false): Promise<SavedSqlFile> {
+  const saved = await invoke<SavedSqlFile>("save_saved_sql_file", restore ? { file, restore } : { file });
   await notifySavedSqlLibraryChanged();
   return saved;
 }
@@ -3868,8 +3868,14 @@ export async function saveDefaultQueryContent(id: string, sql: string, updatedAt
   await notifySavedSqlLibraryChanged();
 }
 
-export async function deleteSavedSqlFile(id: string): Promise<void> {
-  await invoke("delete_saved_sql_file", { id });
+export async function deleteSavedSqlFile(id: string, undoSnapshot = false): Promise<SavedSqlFile | null> {
+  const file = await invoke<SavedSqlFile | null>("delete_saved_sql_file", undoSnapshot ? { id, undoSnapshot } : { id });
+  await notifySavedSqlLibraryChanged();
+  return file;
+}
+
+export async function restoreSavedSqlFileLocation(id: string, fromFolderId: string | undefined, toFolderId: string | undefined, orderIndex: number): Promise<void> {
+  await invoke("restore_saved_sql_file_location", { id, fromFolderId, toFolderId, orderIndex });
   await notifySavedSqlLibraryChanged();
 }
 

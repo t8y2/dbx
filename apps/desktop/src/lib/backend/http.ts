@@ -1269,8 +1269,8 @@ export async function deleteSavedSqlFolder(id: string): Promise<void> {
   return del(`/api/saved-sql/folders/${encodeURIComponent(id)}`);
 }
 
-export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile> {
-  return post("/api/saved-sql", file);
+export async function saveSavedSqlFile(file: SavedSqlFile, restore = false): Promise<SavedSqlFile> {
+  return post(restore ? "/api/saved-sql?restore=true" : "/api/saved-sql", file);
 }
 
 export async function updateSavedSqlTargets(updates: SavedSqlTargetUpdate[]): Promise<(string | null)[]> {
@@ -1281,8 +1281,13 @@ export async function saveDefaultQueryContent(id: string, sql: string, updatedAt
   return post(`/api/saved-sql/${encodeURIComponent(id)}/default-content`, { sql, updatedAt });
 }
 
-export async function deleteSavedSqlFile(id: string): Promise<void> {
-  return del(`/api/saved-sql/${encodeURIComponent(id)}`);
+export async function deleteSavedSqlFile(id: string, undoSnapshot = false): Promise<SavedSqlFile | null> {
+  const url = `/api/saved-sql/${encodeURIComponent(id)}`;
+  return del(undoSnapshot ? `${url}?undoSnapshot=true` : url);
+}
+
+export async function restoreSavedSqlFileLocation(id: string, fromFolderId: string | undefined, toFolderId: string | undefined, orderIndex: number): Promise<void> {
+  return post(`/api/saved-sql/${encodeURIComponent(id)}/restore-location`, { fromFolderId, toFolderId, orderIndex });
 }
 
 export async function savedSqlStorageDir(): Promise<string> {

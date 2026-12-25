@@ -207,6 +207,7 @@ export const saveSavedSqlFile = forward("saveSavedSqlFile");
 export const updateSavedSqlTargets = forward("updateSavedSqlTargets");
 export const saveDefaultQueryContent = forward("saveDefaultQueryContent");
 export const deleteSavedSqlFile = forward("deleteSavedSqlFile");
+export const restoreSavedSqlFileLocation = forward("restoreSavedSqlFileLocation");
 export const savedSqlStorageDir = forward("savedSqlStorageDir");
 export const openSavedSqlStorageDir = forward("openSavedSqlStorageDir");
 export const revealPathInFileManager = forward("revealPathInFileManager");

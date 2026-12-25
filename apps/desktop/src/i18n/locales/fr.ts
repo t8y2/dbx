@@ -1215,6 +1215,8 @@ export default withEnglishFallback({
     createFolderFailed: "Échec de la création du dossier : {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "Annuler la dernière opération sur les fichiers",
+    undoFileOperationFailed: "Impossible d’annuler l’opération sur les fichiers. {message}",
     title: "Bibliothèque SQL",
     storageAppData: "données de l'application",
     storageHelp: "Le contenu de la bibliothèque SQL est stocké dans les {appData} DBX, et non sous forme de fichiers .sql autonomes sur le disque.\nPour utiliser des fichiers dans le système de fichiers, exportez la bibliothèque SQL.",

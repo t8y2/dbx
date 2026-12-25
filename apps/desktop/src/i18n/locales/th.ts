@@ -1417,6 +1417,8 @@ export default withEnglishFallback({
     createFolderFailed: "สร้างโฟลเดอร์ไม่สำเร็จ: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "เลิกทำการจัดการไฟล์ล่าสุด",
+    undoFileOperationFailed: "ไม่สามารถเลิกทำการจัดการไฟล์ได้ {message}",
     title: "ไลบรารี SQL",
     storageAppData: "ข้อมูลแอป",
     storageHelp: "เนื้อหาไลบรารี SQL จัดเก็บใน{appData} DBX ไม่ใช่ไฟล์ .sql แยกบนดิสก์\nหากต้องการใช้ไฟล์ในระบบไฟล์ ให้ส่งออกไลบรารี SQL",

@@ -894,6 +894,8 @@ export default withEnglishFallback({
     createFolderFailed: "Nie udało się utworzyć folderu: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "Cofnij ostatnią operację na pliku",
+    undoFileOperationFailed: "Nie można cofnąć operacji na pliku. {message}",
     title: "Biblioteka SQL",
     storageAppData: "danych aplikacji",
     storageHelp: "Zawartość biblioteki SQL jest przechowywana w {appData} DBX, a nie jako osobne pliki .sql na dysku.\nAby korzystać z plików w systemie, wyeksportuj bibliotekę SQL.",

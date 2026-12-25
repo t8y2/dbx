@@ -1486,6 +1486,8 @@ export default withEnglishFallback({
     createFolderFailed: "创建文件夹失败：{message}",
   },
   sqlLibrary: {
+    undoFileOperation: "撤销上一次文件操作",
+    undoFileOperationFailed: "无法撤销文件操作。{message}",
     title: "SQL 库",
     displayMode: "展示方式",
     displayModeFolder: "按文件夹结构",

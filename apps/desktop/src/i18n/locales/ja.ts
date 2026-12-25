@@ -1516,6 +1516,8 @@ export default withEnglishFallback({
     createFolderFailed: "フォルダーの作成に失敗しました: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "直前のファイル操作を元に戻す",
+    undoFileOperationFailed: "ファイル操作を元に戻せませんでした。{message}",
     title: "SQLライブラリ",
     storageAppData: "アプリデータ",
     storageHelp: "SQLライブラリの内容はDBXの{appData}に保存され、ディスク上の独立した.sqlファイルではありません。\nファイルシステムで使用するには、SQLライブラリをエクスポートしてください。",

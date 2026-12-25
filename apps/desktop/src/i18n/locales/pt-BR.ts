@@ -1343,6 +1343,8 @@ export default withEnglishFallback({
     createFolderFailed: "Falha ao criar pasta: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "Desfazer última operação de arquivo",
+    undoFileOperationFailed: "Não foi possível desfazer a operação de arquivo. {message}",
     title: "Biblioteca SQL",
     storageAppData: "dados do aplicativo",
     storageHelp: "O conteúdo da Biblioteca SQL é salvo nos {appData} DBX, não como arquivos .sql independentes no disco.\nPara usá-lo no sistema de arquivos, exporte a Biblioteca SQL.",

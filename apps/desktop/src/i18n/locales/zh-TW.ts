@@ -1322,6 +1322,8 @@ export default withEnglishFallback({
     createFolderFailed: "建立資料夾失敗：{message}",
   },
   sqlLibrary: {
+    undoFileOperation: "復原上一次檔案操作",
+    undoFileOperationFailed: "無法復原檔案操作。{message}",
     title: "SQL 庫",
     storageAppData: "應用程式資料",
     storageHelp: "SQL 庫內容儲存在 DBX {appData}中，並非磁碟上的獨立 .sql 檔案。\n如需在檔案系統中使用，請匯出 SQL 庫。",

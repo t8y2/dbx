@@ -1552,6 +1552,8 @@ export default {
     createFolderFailed: "Failed to create folder: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "Undo last file operation",
+    undoFileOperationFailed: "Could not undo the file operation. {message}",
     title: "SQL Library",
     displayMode: "Display mode",
     displayModeFolder: "Folder structure",

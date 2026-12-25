@@ -36,6 +36,8 @@ export type ConnectionProfile = {
 const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   mysql: { type: "mysql", profile: "mysql", label: "MySQL", defaultPort: 3306 },
   oceanbase: { type: "mysql", profile: "oceanbase", label: "OceanBase", defaultPort: 2883 },
+  polardb: { type: "mysql", profile: "polardb", label: "PolarDB", defaultPort: 3306 },
+  "polardb-postgres": { type: "postgres", profile: "polardb-postgres", label: "PolarDB (PostgreSQL)", defaultPort: 5432 },
   mariadb: { type: "mysql", profile: "mariadb", label: "MariaDB", defaultPort: 3306 },
   postgres: { type: "postgres", profile: "postgres", label: "PostgreSQL", defaultPort: 5432 },
   postgresql: { type: "postgres", profile: "postgres", label: "PostgreSQL", defaultPort: 5432 },
@@ -543,6 +545,10 @@ export function connectionProfileForScheme(scheme: string, preferredProfile?: st
   }
   if (normalizedScheme === "oceanbase" && normalizedPreferredProfile === "oceanbase-oracle") {
     return OCEANBASE_ORACLE_PROFILE;
+  }
+  if (normalizedPreferredProfile === "polardb" || normalizedPreferredProfile === "polardb-postgres") {
+    if (normalizedScheme === "mysql") return SCHEME_PROFILES.polardb;
+    if (normalizedScheme === "postgres" || normalizedScheme === "postgresql") return SCHEME_PROFILES["polardb-postgres"];
   }
   // PostgreSQL-compatible products use standard PostgreSQL URLs, so keep the
   // selected product profile when parsing a pasted URL.

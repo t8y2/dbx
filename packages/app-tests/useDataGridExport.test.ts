@@ -227,6 +227,8 @@ function buildExportHarness(
 
 function buildTableDataExportHarness(
   options: {
+    databaseType?: "mysql" | "postgres";
+    tableType?: string;
     displayValue?: (value: any, columnIndex: number) => string;
     hasColumnFormatter?: (columnIndex: number) => boolean;
     applyColumnFormattersOnExport?: any;
@@ -256,13 +258,14 @@ function buildTableDataExportHarness(
     tableMeta: computed(() => ({
       schema: "public",
       tableName: "users",
+      tableType: options.tableType,
       columns: [
         { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
         { name: "name", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
       ],
       primaryKeys: ["id"],
     })),
-    databaseType: computed(() => "postgres"),
+    databaseType: computed(() => options.databaseType ?? "postgres"),
     connectionId: computed(() => "conn-1"),
     database: computed(() => "db"),
     context: computed(() => "table-data"),
@@ -1212,6 +1215,66 @@ test("exportCurrentPageXlsxWithSql falls back to exportSql when pageSql is unset
   assert.equal(worksheets[1].autoFilter, false);
 });
 
+for (const desktop of [false, true]) {
+  test(`batch XLSX fills only requested sheets in order and preserves loaded rows (desktop=${desktop})`, async () => {
+    runtimeMock.isTauri = desktop;
+    dialogMock.save.mockResolvedValue("/tmp/batch.xlsx");
+    const { composable } = buildExportHarness();
+    const page = { columns: ["id"], rows: [[2]], affected_rows: 0, execution_time_ms: 1, page_has_more: true };
+    const complete = { ...page, rows: [[7]], page_has_more: false };
+    const readFirst = vi.fn(async () => ({ ...complete, rows: [[1], [2], [3]] }));
+    const readLast = vi.fn(async () => ({ ...complete, rows: [[8], [9]] }));
+    await composable.exportResultSheetsXlsx([
+      { sheetName: "first", result: page, readFullResult: readFirst },
+      { sheetName: "loaded", result: complete },
+      { sheetName: "last", result: page, readFullResult: readLast },
+    ]);
+    assert.equal(readFirst.mock.calls.length, 1, JSON.stringify(toastMock.mock.calls));
+    assert.equal(readLast.mock.calls.length, 1);
+    assert.equal(apiMock.exportQueryResultsXlsx.mock.calls.length, 1);
+    const sheets = apiMock.exportQueryResultsXlsx.mock.calls[0][1];
+    assert.deepEqual(
+      sheets.map((sheet: { sheetName: string }) => sheet.sheetName),
+      ["first", "loaded", "last"],
+    );
+    assert.deepEqual(
+      sheets.map((sheet: QueryResult) => sheet.rows),
+      [[[1], [2], [3]], [[7]], [[8], [9]]],
+    );
+    assert.deepEqual(page.rows, [[2]]);
+
+    await composable.exportResultSheetsXlsx([{ sheetName: "page", result: page }]);
+    assert.deepEqual(apiMock.exportQueryResultsXlsx.mock.calls[1][1][0].rows, [[2]]);
+    assert.equal(readFirst.mock.calls.length, 1);
+  });
+
+  test(`batch XLSX never writes a partial workbook if a later query fails or changes columns (desktop=${desktop})`, async () => {
+    runtimeMock.isTauri = desktop;
+    dialogMock.save.mockResolvedValue("/tmp/batch.xlsx");
+    const { composable } = buildExportHarness();
+    const result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    for (const failed of [undefined, { ...result, truncated: true }, { ...result, columns: ["changed"] }]) {
+      const readFullResult = vi.fn(async () => failed);
+      await composable.exportResultSheetsXlsx([
+        { sheetName: "loaded", result },
+        { sheetName: "partial", result, readFullResult },
+      ]);
+      assert.equal(readFullResult.mock.calls.length, 1);
+      assert.equal(apiMock.exportQueryResultsXlsx.mock.calls.length, 0);
+    }
+  });
+}
+
+test("cancelling batch XLSX before choosing a path never reruns queries", async () => {
+  runtimeMock.isTauri = true;
+  const { composable } = buildExportHarness();
+  const readFullResult = vi.fn();
+  await composable.exportResultSheetsXlsx([{ sheetName: "first", result: { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }, readFullResult }]);
+  assert.equal(dialogMock.save.mock.calls.length, 1);
+  assert.equal(readFullResult.mock.calls.length, 0);
+  assert.equal(apiMock.exportQueryResultsXlsx.mock.calls.length, 0);
+});
+
 test("all-results XLSX with SQL maps each result set to its source statement", async () => {
   const allExportResults = [
     { sheetName: "Result 1", result: { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceStatement: "SELECT 1" }, sql: "SELECT 1" },
@@ -1351,6 +1414,29 @@ test("table data export requests row count for determinate progress", async () =
     restoreStorage();
   }
 });
+
+for (const format of ["csv", "xlsx"] as const) {
+  for (const [databaseType, tableType, skipCount] of [
+    ["mysql", "VIEW", true],
+    ["mysql", "view", true],
+    ["mysql", "BASE TABLE", false],
+    ["mysql", undefined, false],
+    ["postgres", "VIEW", false],
+  ] as const) {
+    test(`table data ${format} export sets skipCount=${skipCount} for ${databaseType} ${tableType ?? "unknown"}`, async () => {
+      const restoreStorage = installMemoryStorage();
+      try {
+        const { composable } = buildTableDataExportHarness({ databaseType, tableType });
+        if (format === "xlsx") await composable.exportXlsx();
+        else await composable.exportCsv();
+        assert.equal(apiMock.startTableExport.mock.calls.length, 1);
+        assert.equal(apiMock.startTableExport.mock.calls[0][0].skipCount, skipCount);
+      } finally {
+        restoreStorage();
+      }
+    });
+  }
+}
 
 test("table data export passes row limit when enabled", async () => {
   const restoreStorage = installMemoryStorage();

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::Json;
-use dbx_core::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
+use dbx_core::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate};
 
 use crate::error::AppError;
 use crate::state::WebState;
@@ -42,6 +42,14 @@ pub async fn save_saved_sql_file(
 ) -> Result<Json<SavedSqlFile>, AppError> {
     state.app.storage.save_saved_sql_file(&file).await.map_err(AppError::from)?;
     Ok(Json(file))
+}
+
+pub async fn update_saved_sql_targets(
+    State(state): State<Arc<WebState>>,
+    Json(updates): Json<Vec<SavedSqlTargetUpdate>>,
+) -> Result<Json<Vec<Option<String>>>, AppError> {
+    let errors = state.app.storage.update_saved_sql_targets(updates).await.map_err(AppError::from)?;
+    Ok(Json(errors))
 }
 
 pub async fn delete_saved_sql_file(

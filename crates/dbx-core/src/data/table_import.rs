@@ -42,6 +42,8 @@ use delimited_reader::DelimitedReader;
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 50;
 pub const DEFAULT_BATCH_SIZE: usize = 500;
+// Soft limit on decoded CSV/TSV batches. SQL packet limits still apply after escaping.
+const DELIMITED_BATCH_TARGET_BYTES: usize = 8 * 1024 * 1024;
 pub const CREATE_TABLE_INFERENCE_ROWS: usize = 100;
 /// 分隔文本、`.sql` 脚本与 JSON 都已改为流式解析，不再受体积上限约束；
 /// `.xlsx`/`.xlsm` 的预览与导入同样按增量方式读取工作表；
@@ -380,6 +382,8 @@ pub enum TableImportConflictPolicy {
 #[serde(rename_all = "camelCase")]
 pub struct TableImportCreateTablePreviewRequest {
     pub connection_id: String,
+    #[serde(default)]
+    pub database: Option<String>,
     pub schema: String,
     pub table: String,
     pub source_columns: Vec<String>,
@@ -405,6 +409,7 @@ pub struct TableImportRequest {
     pub mode: TableImportMode,
     #[serde(default)]
     pub create_table: bool,
+    #[serde(default)]
     pub batch_size: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_time_format: Option<String>,
@@ -3004,8 +3009,12 @@ fn read_xlsx_rich_text<R: BufRead>(
     }
 }
 
+/// A cell that only holds whitespace is the Excel user's idea of an empty cell: the spacebar
+/// "clears" it, and the grid renders it indistinguishable from blank. With the option on it
+/// therefore follows the empty-string rule and imports as NULL (covers spaces, tabs, and the
+/// no-break spaces web exports leave behind); with the option off the value is preserved as-is.
 fn xlsx_string_value(value: Cow<'_, str>, empty_string_as_null: bool) -> serde_json::Value {
-    if empty_string_as_null && value.is_empty() {
+    if empty_string_as_null && value.trim().is_empty() {
         serde_json::Value::Null
     } else {
         serde_json::Value::String(value.into_owned())
@@ -5300,6 +5309,7 @@ fn build_import_insert_batches_with_plan_and_identifier_quote(
                 None,
                 limits,
                 primary_key_columns,
+                identifier_quote,
             )?
         }
     };
@@ -5489,6 +5499,22 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
     requested.max(1).min(max_rows)
 }
 
+fn default_import_batch_size(db_type: &DatabaseType, profile: Option<&str>) -> usize {
+    // Other products (e.g. TiDB and Doris) also use the native MySQL driver.
+    let profile = profile.unwrap_or_default().trim();
+    match db_type {
+        DatabaseType::Mysql
+            if ["", "mysql", "mariadb", "oceanbase"].iter().any(|name| profile.eq_ignore_ascii_case(name)) =>
+        {
+            10_000
+        }
+        DatabaseType::SapHana => 10_000,
+        // COPY accumulates across source batches using its own byte and row limits.
+        DatabaseType::Postgres => 5_000,
+        _ => DEFAULT_BATCH_SIZE,
+    }
+}
+
 fn normalize_import_temporal_value_cow<'a>(
     value: &'a serde_json::Value,
     data_type: Option<&str>,
@@ -5578,7 +5604,9 @@ fn textual_source_columns_for_import(
 /// On strongly typed targets numeric and temporal columns have no empty-string value: PostgreSQL and strict MySQL
 /// reject `''`, and SQL Server silently stores `0` for numeric columns. Delimited imports keep
 /// empty fields as `""` by default (only `\N` means NULL), so an empty cell bound for one
-/// of these columns is written as NULL instead (#17222). Text columns keep the empty string.
+/// of these columns is written as NULL instead (#17222). Whitespace-only strings count as empty
+/// here as well: Excel cells "cleared" with a space arrive as `" "`, which strict MySQL/MariaDB
+/// rejects with `ERROR 1366: Incorrect integer value: ' '`. Text columns keep the string.
 fn is_empty_string_for_non_text_target(
     value: &serde_json::Value,
     data_type: Option<&str>,
@@ -5586,7 +5614,7 @@ fn is_empty_string_for_non_text_target(
 ) -> bool {
     // SQLite affinity permits empty text even in INTEGER/DATE columns. Preserve
     // the source's distinction between empty text and an explicit NULL.
-    value.as_str().is_some_and(str::is_empty)
+    value.as_str().is_some_and(|value| value.trim().is_empty())
         && sql_import_dialect_family(*db_type) != SqlImportDialectFamily::Sqlite
         && data_type.is_some_and(is_numeric_or_temporal_import_target_type)
 }
@@ -5755,7 +5783,18 @@ fn build_import_insert_batches_with_format(
 }
 
 pub fn truncate_sql(table: &str, schema: &str, db_type: &DatabaseType) -> String {
-    let full_table = qualified_table(table, schema, db_type, None);
+    import_truncate_sql(table, schema, db_type, None)
+}
+
+fn import_truncate_sql(table: &str, schema: &str, db_type: &DatabaseType, identifier_quote: Option<&str>) -> String {
+    // Only native openGauss (or Postgres profiled as openGauss) uses a database-specific
+    // quote here. Keep the JDBC standalone truncate guard documented in jdbc_import_identifier_quote.
+    let full_table =
+        if matches!(db_type, DatabaseType::OpenGauss | DatabaseType::Postgres) && identifier_quote.is_some() {
+            crate::transfer::qualified_table_with_explicit_quote(table, schema, db_type, None, identifier_quote)
+        } else {
+            qualified_table(table, schema, db_type, None)
+        };
     match db_type {
         DatabaseType::Sqlite | DatabaseType::CloudflareD1 => format!("DELETE FROM {full_table}"),
         // Db2 requires IMMEDIATE for row-organized tables (the default); the bare form is a
@@ -6170,8 +6209,15 @@ fn jdbc_import_identifier_quote(config: &ConnectionConfig) -> Option<&'static st
     (haystack.contains("mysql") || haystack.contains("mariadb")).then_some("`")
 }
 
-async fn import_target_identifier_quote(state: &AppState, connection_id: &str) -> Option<&'static str> {
-    state.configs.read().await.get(connection_id).and_then(jdbc_import_identifier_quote)
+async fn opengauss_import_identifier_quote(
+    state: &AppState,
+    connection_id: &str,
+    pool_key: &str,
+    db_type: &DatabaseType,
+) -> Result<String, String> {
+    crate::transfer::opengauss_pool_identifier_quote(state, connection_id, pool_key, db_type)
+        .await?
+        .ok_or_else(|| "Cannot resolve openGauss import target pool".to_string())
 }
 
 pub async fn preview_table_import_create_sql(
@@ -6179,8 +6225,6 @@ pub async fn preview_table_import_create_sql(
     request: TableImportCreateTablePreviewRequest,
 ) -> Result<String, String> {
     let db_type = crate::transfer::get_db_type(state, &request.connection_id).await?;
-    let identifier_quote = import_target_identifier_quote(state, &request.connection_id).await;
-
     // The wizard requires explicit target types before review. No source rows
     // are needed to generate the same DDL the import will execute.
     for mapping in &request.mappings {
@@ -6188,6 +6232,15 @@ pub async fn preview_table_import_create_sql(
             return Err(format!("Target data type cannot be empty: {}", mapping.target_column));
         }
     }
+    let identifier_quote = if crate::transfer::is_opengauss_quote_target(state, &request.connection_id, &db_type).await
+    {
+        // The wizard may target a database with a different compatibility mode.
+        let database = request.database.as_deref().filter(|name| !name.trim().is_empty());
+        let pool_key = state.get_or_create_pool(&request.connection_id, database).await?;
+        Some(opengauss_import_identifier_quote(state, &request.connection_id, &pool_key, &db_type).await?)
+    } else {
+        state.configs.read().await.get(&request.connection_id).and_then(jdbc_import_identifier_quote).map(str::to_owned)
+    };
     let sample =
         ParsedImportFile { columns: request.source_columns, rows: Vec::new(), total_rows: 0, effective_encoding: None };
     build_import_create_table_plan_with_identifier_quote(
@@ -6196,7 +6249,7 @@ pub async fn preview_table_import_create_sql(
         &request.table,
         &request.schema,
         &db_type,
-        identifier_quote,
+        identifier_quote.as_deref(),
     )
     .map(|plan| plan.sql)
 }
@@ -6306,30 +6359,72 @@ async fn execute_import_statement(
     result
 }
 
+enum HanaImportParameter {
+    Text,
+    Temporal(&'static str),
+    Number,
+    Boolean,
+}
+
+impl HanaImportParameter {
+    fn for_column(data_type: &str) -> Option<Self> {
+        let base = data_type.trim().split(['(', ' ', '\t', '\n']).next()?.to_ascii_uppercase();
+        match base.as_str() {
+            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "ALPHANUM" | "SHORTTEXT" | "TEXT" | "CLOB" | "NCLOB" => {
+                Some(Self::Text)
+            }
+            // With bare placeholders ngdbc silently rolls invalid dates forward
+            // (e.g. February 30). Let HANA parse the text as it does for SQL literals.
+            "DATE" => Some(Self::Temporal("TO_DATE(?)")),
+            "TIME" => Some(Self::Temporal("TO_TIME(?)")),
+            "SECONDDATE" => Some(Self::Temporal("TO_SECONDDATE(?)")),
+            "TIMESTAMP" => Some(Self::Temporal("TO_TIMESTAMP(?)")),
+            "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "DECIMAL" | "NUMERIC" | "REAL" | "DOUBLE" | "FLOAT" => {
+                Some(Self::Number)
+            }
+            "BOOLEAN" => Some(Self::Boolean),
+            _ => None,
+        }
+    }
+
+    fn placeholder(&self) -> &'static str {
+        match self {
+            Self::Temporal(expression) => expression,
+            _ => "?",
+        }
+    }
+
+    fn accepts(&self, value: &serde_json::Value) -> bool {
+        value.is_null()
+            || match self {
+                Self::Text | Self::Temporal(_) => value.is_string(),
+                Self::Number => value.is_number() || value.is_string(),
+                Self::Boolean => value.is_boolean(),
+            }
+    }
+}
+
 fn hana_parameterized_import_statements(
     rows: &[Vec<serde_json::Value>],
     plan: &CompiledImportPlan,
     table: &str,
     schema: &str,
-    db_type: &DatabaseType,
     date_time_format: Option<&str>,
-    start_row_offset: usize,
-) -> Result<Vec<dbx_types::types::BlobBoundStatement>, String> {
-    if rows.is_empty() || plan.target_columns.is_empty() {
-        return Ok(Vec::new());
-    }
-    if plan.column_sources.iter().any(|source| {
-        matches!(
-            source,
-            ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp | TableImportGenerator::CurrentDate)
-        )
-    }) || rows.iter().flatten().any(sql_import_is_current_timestamp_value)
+) -> Option<Vec<dbx_types::types::BlobBoundStatement>> {
+    if rows.is_empty()
+        || plan.target_columns.is_empty()
+        || plan.column_types.len() != plan.target_columns.len()
+        || plan.column_sources.len() != plan.target_columns.len()
     {
-        return Ok(Vec::new());
+        return None;
     }
-    if !hana_prepared_import_supported(rows, plan, db_type, date_time_format) {
-        return Ok(Vec::new());
+    let mut bindings = Vec::with_capacity(plan.target_columns.len());
+    for (source, data_type) in plan.column_sources.iter().zip(&plan.column_types) {
+        let ImportColumnSource::SourceIndex(index) = source else { return None };
+        let data_type = data_type.as_deref()?;
+        bindings.push((*index, data_type, HanaImportParameter::for_column(data_type)?));
     }
+    let db_type = &DatabaseType::SapHana;
     let table_sql = qualified_table(table, schema, db_type, None);
     let columns = plan
         .target_columns
@@ -6337,99 +6432,32 @@ fn hana_parameterized_import_statements(
         .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(", ");
-    let placeholders = std::iter::repeat_n("?", plan.target_columns.len()).collect::<Vec<_>>().join(", ");
+    let placeholders = bindings.iter().map(|(_, _, binding)| binding.placeholder()).collect::<Vec<_>>().join(", ");
     let sql = format!("INSERT INTO {table_sql} ({columns}) VALUES ({placeholders})");
     let mut result = Vec::with_capacity(rows.len());
-    for (row_index, row) in rows.iter().enumerate() {
+    for row in rows {
+        let mut parameters = Vec::with_capacity(bindings.len());
+        for (index, data_type, binding) in &bindings {
+            let raw = row.get(*index).unwrap_or(&serde_json::Value::Null);
+            let value = match binding {
+                // Text is already in its final form, including empty strings and leading zeros.
+                HanaImportParameter::Text => Cow::Borrowed(raw),
+                _ => normalize_import_value_cow(raw, Some(data_type), db_type, false, date_time_format),
+            };
+            // SQL expressions are represented by objects and must stay on the SQL path.
+            if !binding.accepts(&value) {
+                return None;
+            }
+            parameters.push(value.into_owned());
+        }
         result.push(dbx_types::types::BlobBoundStatement {
             preview_sql: sql.clone(),
             sql: sql.clone(),
-            parameters: map_import_row_with_plan(
-                row,
-                plan,
-                db_type,
-                false,
-                date_time_format,
-                (start_row_offset + row_index + 1) as u64,
-            ),
+            parameters,
             blob_parameters: Vec::new(),
         });
     }
-    Ok(result)
-}
-
-fn hana_prepared_import_supported(
-    rows: &[Vec<serde_json::Value>],
-    plan: &CompiledImportPlan,
-    db_type: &DatabaseType,
-    date_time_format: Option<&str>,
-) -> bool {
-    if *db_type != DatabaseType::SapHana || date_time_format.is_some() {
-        return false;
-    }
-    if plan.column_types.len() != plan.column_sources.len()
-        || plan.column_types.iter().any(|data_type| !hana_prepared_column_type_supported(data_type.as_deref()))
-    {
-        return false;
-    }
-    plan.column_sources.iter().enumerate().all(|(target_index, source)| {
-        rows.iter().all(|row| {
-            let value = match source {
-                ImportColumnSource::SourceIndex(source_index) => {
-                    row.get(*source_index).unwrap_or(&serde_json::Value::Null)
-                }
-                ImportColumnSource::Generator(_) => return false,
-            };
-            let data_type = plan.column_types[target_index].as_deref();
-            let normalized = normalize_import_value(value, data_type, db_type, false, date_time_format);
-            hana_prepared_value_supported(&normalized, data_type)
-        })
-    })
-}
-
-fn hana_prepared_column_type_supported(data_type: Option<&str>) -> bool {
-    let Some(data_type) = data_type else {
-        return false;
-    };
-    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
-    matches!(
-        base.as_str(),
-        "TINYINT"
-            | "SMALLINT"
-            | "INTEGER"
-            | "BIGINT"
-            | "DECIMAL"
-            | "NUMERIC"
-            | "REAL"
-            | "DOUBLE"
-            | "DOUBLE PRECISION"
-            | "FLOAT"
-            | "BOOLEAN"
-            | "CHAR"
-            | "NCHAR"
-            | "VARCHAR"
-            | "NVARCHAR"
-            | "ALPHANUM"
-            | "SHORTTEXT"
-    )
-}
-
-fn hana_prepared_value_supported(value: &serde_json::Value, data_type: Option<&str>) -> bool {
-    let Some(data_type) = data_type else {
-        return false;
-    };
-    if value.is_null() {
-        return true;
-    }
-    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
-    match base.as_str() {
-        "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "ALPHANUM" | "SHORTTEXT" => value.is_string(),
-        "BOOLEAN" => value.is_boolean(),
-        "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "DECIMAL" | "NUMERIC" | "REAL" | "DOUBLE" | "FLOAT" => {
-            value.is_number() || value.is_string()
-        }
-        _ => false,
-    }
+    Some(result)
 }
 
 async fn execute_hana_prepared_import_batch(
@@ -6619,7 +6647,7 @@ fn build_postgres_copy_text_batch(
         let row_sequence = (row_idx + 1) as u64;
         data.extend_from_slice(&build_postgres_copy_text_row(row, plan, date_time_format, row_sequence)?);
     }
-    Ok((postgres_copy_sql(plan, table, schema), data))
+    Ok((postgres_copy_sql(plan, table, schema, None), data))
 }
 
 fn build_postgres_copy_text_row(
@@ -6641,12 +6669,20 @@ fn build_postgres_copy_text_row(
     Ok(data)
 }
 
-fn postgres_copy_sql(plan: &CompiledImportPlan, table: &str, schema: &str) -> String {
-    let table = qualified_table(table, schema, &DatabaseType::Postgres, None);
+fn postgres_copy_sql(plan: &CompiledImportPlan, table: &str, schema: &str, identifier_quote: Option<&str>) -> String {
+    let table = crate::transfer::qualified_table_with_explicit_quote(
+        table,
+        schema,
+        &DatabaseType::Postgres,
+        None,
+        identifier_quote,
+    );
     let columns = plan
         .target_columns
         .iter()
-        .map(|column| quote_identifier(column, &DatabaseType::Postgres))
+        .map(|column| {
+            crate::transfer::quote_identifier_with_explicit_quote(column, &DatabaseType::Postgres, identifier_quote)
+        })
         .collect::<Vec<_>>()
         .join(", ");
     format!("COPY {table} ({columns}) FROM STDIN WITH (FORMAT text)")
@@ -6679,11 +6715,12 @@ fn postgres_copy_accumulator_for_plan(
     plan: Option<&CompiledImportPlan>,
     table: &str,
     schema: &str,
+    identifier_quote: Option<&str>,
 ) -> Option<PostgresCopyAccumulator> {
     let plan = plan.filter(|plan| {
         allowed && plan.column_types.iter().all(|data_type| postgres_copy_compatible_column_type(data_type.as_deref()))
     })?;
-    Some(PostgresCopyAccumulator::new(postgres_copy_sql(plan, table, schema)))
+    Some(PostgresCopyAccumulator::new(postgres_copy_sql(plan, table, schema, identifier_quote)))
 }
 
 async fn flush_postgres_copy_accumulator(
@@ -7170,17 +7207,7 @@ async fn execute_import_rows_batch(
             && !pending_truncate
     }) {
         ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
-        let prepared = hana_parameterized_import_statements(
-            rows,
-            plan,
-            table,
-            schema,
-            db_type,
-            date_time_format,
-            start_row_offset,
-        )
-        .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
-        if !prepared.is_empty() {
+        if let Some(prepared) = hana_parameterized_import_statements(rows, plan, table, schema, date_time_format) {
             let result = execute_hana_prepared_import_batch(
                 state,
                 pool_key,
@@ -7261,7 +7288,7 @@ async fn execute_import_rows_batch(
             ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
             let mut statements = Vec::with_capacity(batches.len() + usize::from(execution_policy.include_truncate));
             if execution_policy.include_truncate {
-                statements.push(truncate_sql(table, schema, db_type));
+                statements.push(import_truncate_sql(table, schema, db_type, identifier_quote));
             }
             statements.extend(batches.into_iter().map(|batch| batch.sql));
             let result = execute_import_transaction(
@@ -7679,6 +7706,7 @@ fn stream_delimited_rows_to_channel(
     source_format: TableImportSourceFormat,
     options: &TableImportParseOptions,
     batch_size: usize,
+    target_batch_bytes: usize,
     sender: tokio::sync::mpsc::Sender<Result<DelimitedStreamMessage, String>>,
 ) -> Result<(), String> {
     // Keep CSV parsing off the async executor while the bounded channel prevents unbounded
@@ -7691,6 +7719,9 @@ fn stream_delimited_rows_to_channel(
 
     let batch_size = batch_size.max(1);
     let mut pending_rows = Vec::with_capacity(batch_size);
+    let mut pending_bytes = 0usize;
+    let row_overhead = std::mem::size_of::<Vec<serde_json::Value>>()
+        .saturating_add(columns.len().saturating_mul(std::mem::size_of::<serde_json::Value>()));
     let mut next_record = first_record;
     let mut source_row_number = config.row_range.data_start_row.saturating_sub(1);
     loop {
@@ -7707,8 +7738,10 @@ fn stream_delimited_rows_to_channel(
         if config.row_range.last_data_row.is_some_and(|last| source_row_number > last) {
             break;
         }
+        // Include empty cells and decoded text. A single large row must still make progress.
+        pending_bytes = pending_bytes.saturating_add(row_overhead).saturating_add(record.as_slice().len());
         pending_rows.push(delimited_record_to_row(&record, columns.len(), &config));
-        if pending_rows.len() >= batch_size {
+        if pending_rows.len() >= batch_size || pending_bytes >= target_batch_bytes {
             sender
                 .blocking_send(Ok(DelimitedStreamMessage::Rows {
                     rows: std::mem::take(&mut pending_rows),
@@ -7716,6 +7749,7 @@ fn stream_delimited_rows_to_channel(
                 }))
                 .map_err(|_| "Delimited import consumer closed before the stream finished".to_string())?;
             pending_rows = Vec::with_capacity(batch_size);
+            pending_bytes = 0;
         }
     }
     if !pending_rows.is_empty() {
@@ -8415,7 +8449,17 @@ where
     let started_at = Instant::now();
     let mut db_write_ms = 0u128;
     let mut statement_count = 0usize;
-    let batch_size = if request.batch_size == 0 { DEFAULT_BATCH_SIZE } else { request.batch_size };
+    let (default_batch_size, jdbc_quote, target_is_opengauss) = {
+        let configs = state.configs.read().await;
+        let config = configs.get(&request.connection_id);
+        let profile = config.and_then(|config| config.driver_profile.as_deref());
+        (
+            default_import_batch_size(db_type, profile),
+            config.and_then(jdbc_import_identifier_quote),
+            crate::transfer::is_opengauss_quote_config(db_type, profile),
+        )
+    };
+    let batch_size = if request.batch_size == 0 { default_batch_size } else { request.batch_size };
     // Mark the import's pool busy for the whole run. A session-scoped pool keeps a single
     // connection, and the transactional batch path holds it for an entire chunk, so the
     // keepalive probe cannot check out a connection on time. Without this registration the
@@ -8427,7 +8471,15 @@ where
     state.touch_pool_activity(pool_key).await;
     let _activity_touch = state.pool_activity_touch(pool_key);
     let kingbase_oracle_mode = kingbase_oracle_compatibility_mode(state, pool_key, db_type).await;
-    let identifier_quote = import_target_identifier_quote(state, &request.connection_id).await;
+    let opengauss_quote = if target_is_opengauss {
+        match opengauss_import_identifier_quote(state, &request.connection_id, pool_key, db_type).await {
+            Ok(quote) => Some(quote),
+            Err(error) => return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error)),
+        }
+    } else {
+        None
+    };
+    let identifier_quote = opengauss_quote.as_deref().or(jdbc_quote);
     let conflict_policy = request.effective_conflict_policy();
     if let Err(error) = validate_update_existing_target(conflict_policy, db_type, request.create_table) {
         return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
@@ -8668,8 +8720,18 @@ where
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<Result<DelimitedStreamMessage, String>>(2);
         let path = request.file_path.clone();
         let producer_options = streaming_options.clone();
+        // Limit buffered data for the larger defaults without changing other targets' batch boundaries.
+        let target_batch_bytes =
+            if default_batch_size > DEFAULT_BATCH_SIZE { DELIMITED_BATCH_TARGET_BYTES } else { usize::MAX };
         let producer = tokio::task::spawn_blocking(move || {
-            stream_delimited_rows_to_channel(&path, source_format, &producer_options, effective_batch_size, sender)
+            stream_delimited_rows_to_channel(
+                &path,
+                source_format,
+                &producer_options,
+                effective_batch_size,
+                target_batch_bytes,
+                sender,
+            )
         });
         let columns = match receiver.recv().await {
             Some(Ok(DelimitedStreamMessage::Header(columns))) => columns,
@@ -8737,12 +8799,14 @@ where
         )
         .await;
         let allow_postgres_copy = *db_type == DatabaseType::Postgres
+            && !target_is_opengauss
             && postgres_copy_fast_path_eligible(state, pool_key, &request.table, &request.schema).await;
         let mut postgres_copy_accumulator = postgres_copy_accumulator_for_plan(
             allow_postgres_copy,
             compiled_plan.as_ref(),
             &request.table,
             &request.schema,
+            identifier_quote,
         );
         let mut sqlite_append_transaction =
             sqlite_append_transaction_for_import(&request.mode, db_type, request.continue_on_error);
@@ -8753,7 +8817,7 @@ where
             && !request.continue_on_error;
         let mut table_truncated = false;
         if matches!(request.mode, TableImportMode::Truncate) && !pending_truncate {
-            let sql = truncate_sql(&request.table, &request.schema, db_type);
+            let sql = import_truncate_sql(&request.table, &request.schema, db_type, identifier_quote);
             if let Err(error) =
                 execute_import_statement(state, pool_key, &sql, &mut db_write_ms, &mut statement_count).await
             {
@@ -9236,12 +9300,14 @@ where
         )
         .await;
         let allow_postgres_copy = *db_type == DatabaseType::Postgres
+            && !target_is_opengauss
             && postgres_copy_fast_path_eligible(state, pool_key, &request.table, &request.schema).await;
         let mut postgres_copy_accumulator = postgres_copy_accumulator_for_plan(
             allow_postgres_copy,
             compiled_plan.as_ref(),
             &request.table,
             &request.schema,
+            identifier_quote,
         );
         let mut sqlite_append_transaction =
             sqlite_append_transaction_for_import(&request.mode, db_type, request.continue_on_error);
@@ -9252,7 +9318,7 @@ where
             && !request.continue_on_error;
         let mut table_truncated = false;
         if matches!(request.mode, TableImportMode::Truncate) && !pending_truncate {
-            let sql = truncate_sql(&request.table, &request.schema, db_type);
+            let sql = import_truncate_sql(&request.table, &request.schema, db_type, identifier_quote);
             if let Err(error) =
                 execute_import_statement(state, pool_key, &sql, &mut db_write_ms, &mut statement_count).await
             {
@@ -9643,12 +9709,14 @@ where
     )
     .await;
     let allow_postgres_copy = *db_type == DatabaseType::Postgres
+        && !target_is_opengauss
         && postgres_copy_fast_path_eligible(state, pool_key, &request.table, &request.schema).await;
     let mut postgres_copy_accumulator = postgres_copy_accumulator_for_plan(
         allow_postgres_copy,
         compiled_plan.as_ref(),
         &request.table,
         &request.schema,
+        identifier_quote,
     );
     let mut sqlite_append_transaction =
         sqlite_append_transaction_for_import(&request.mode, db_type, request.continue_on_error);
@@ -9660,7 +9728,7 @@ where
         && !request.continue_on_error;
     let mut table_truncated = false;
     if matches!(request.mode, TableImportMode::Truncate) && !pending_truncate {
-        let sql = truncate_sql(&request.table, &request.schema, db_type);
+        let sql = import_truncate_sql(&request.table, &request.schema, db_type, identifier_quote);
         if let Err(error) =
             execute_import_statement(state, pool_key, &sql, &mut db_write_ms, &mut statement_count).await
         {
@@ -11009,6 +11077,58 @@ mod tests {
     }
 
     #[test]
+    fn xlsx_whitespace_only_cells_follow_the_empty_string_option() {
+        // Excel cells "cleared" with the spacebar hold " " (and web exports leave no-break
+        // spaces behind): with the option on they import as NULL, otherwise byte-for-byte.
+        let sheet_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:C2"/>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>inline_space</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>shared_nbsp</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>formula_space</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t> </t></is></c>
+      <c r="B2" t="s"><v>0</v></c>
+      <c r="C2" t="str"><f>" "</f><v> </v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+        let shared_strings_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1">
+  <si><t>&#160;</t></si>
+</sst>"#;
+        let path =
+            std::env::temp_dir().join(format!("dbx-table-import-whitespace-cells-{}.xlsx", uuid::Uuid::new_v4()));
+        std::fs::write(&path, build_preview_test_xlsx(sheet_xml, Some(shared_strings_xml))).unwrap();
+
+        let on = TableImportParseOptions { empty_string_as_null: Some(true), ..TableImportParseOptions::default() };
+        let off = TableImportParseOptions { empty_string_as_null: Some(false), ..TableImportParseOptions::default() };
+        for (options, expected) in [
+            (&on, vec![serde_json::Value::Null, serde_json::Value::Null, serde_json::Value::Null]),
+            (&off, vec![serde_json::json!(" "), serde_json::json!("\u{00a0}"), serde_json::json!(" ")]),
+        ] {
+            let parsed = parse_xlsx_file_with_options(&path.to_string_lossy(), options, 10).unwrap();
+            let (preview, _) = parse_xlsx_preview_file_with_options(&path.to_string_lossy(), options, 10).unwrap();
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+            stream_xlsx_rows_to_channel(&path.to_string_lossy(), options, 500, None, HashSet::new(), false, sender)
+                .unwrap();
+            let mut streamed_rows = Vec::new();
+            while let Some(message) = receiver.blocking_recv() {
+                if let XlsxStreamMessage::Rows(rows) = message.unwrap() {
+                    streamed_rows.extend(rows);
+                }
+            }
+            assert_eq!(parsed.rows, vec![expected.clone()], "parse, {options:?}");
+            assert_eq!(preview.rows, vec![expected.clone()], "preview, {options:?}");
+            assert_eq!(streamed_rows, vec![expected], "stream, {options:?}");
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn xlsx_text_escape_decoder_preserves_invalid_and_protected_sequences() {
         for (encoded, expected) in [
             ("a_x000D_\nb", "a\r\nb"),
@@ -11872,8 +11992,15 @@ second</t></si>
         };
         let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
 
-        stream_delimited_rows_to_channel(&path.to_string_lossy(), TableImportSourceFormat::Csv, &options, 2, sender)
-            .unwrap();
+        stream_delimited_rows_to_channel(
+            &path.to_string_lossy(),
+            TableImportSourceFormat::Csv,
+            &options,
+            2,
+            DELIMITED_BATCH_TARGET_BYTES,
+            sender,
+        )
+        .unwrap();
 
         let messages =
             std::iter::from_fn(|| receiver.blocking_recv()).map(|message| message.unwrap()).collect::<Vec<_>>();
@@ -11910,6 +12037,39 @@ second</t></si>
     }
 
     #[test]
+    fn wide_csv_batches_flush_early_and_keep_row_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.csv");
+        let wide = "宽".repeat(1024);
+        std::fs::write(&path, format!("id,name\n1,{wide}\n2,Ada\n3,Grace\n")).unwrap();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+        stream_delimited_rows_to_channel(
+            path.to_str().unwrap(),
+            TableImportSourceFormat::Csv,
+            &TableImportParseOptions::default(),
+            10_000,
+            2048,
+            sender,
+        )
+        .unwrap();
+        let batches = std::iter::from_fn(|| receiver.blocking_recv())
+            .filter_map(|message| match message.unwrap() {
+                DelimitedStreamMessage::Rows { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0], vec![vec![serde_json::json!("1"), serde_json::json!(wide)]]);
+        assert_eq!(
+            batches[1],
+            vec![
+                vec![serde_json::json!("2"), serde_json::json!("Ada")],
+                vec![serde_json::json!("3"), serde_json::json!("Grace")]
+            ]
+        );
+    }
+
+    #[test]
     fn streaming_csv_uses_the_same_unique_duplicate_headers_as_preview() {
         let path = std::env::temp_dir().join(format!("dbx-table-import-duplicate-stream-{}.csv", uuid::Uuid::new_v4()));
         std::fs::write(&path, b"name,name\nAda,Lovelace\n").unwrap();
@@ -11917,8 +12077,15 @@ second</t></si>
         let preview = parse_csv_bytes(b"name,name\nAda,Lovelace\n", 10).unwrap();
         let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
 
-        stream_delimited_rows_to_channel(&path.to_string_lossy(), TableImportSourceFormat::Csv, &options, 500, sender)
-            .unwrap();
+        stream_delimited_rows_to_channel(
+            &path.to_string_lossy(),
+            TableImportSourceFormat::Csv,
+            &options,
+            500,
+            DELIMITED_BATCH_TARGET_BYTES,
+            sender,
+        )
+        .unwrap();
 
         let messages =
             std::iter::from_fn(|| receiver.blocking_recv()).map(|message| message.unwrap()).collect::<Vec<_>>();
@@ -11990,6 +12157,7 @@ second</t></si>
             TableImportSourceFormat::Delimited,
             &options,
             2,
+            DELIMITED_BATCH_TARGET_BYTES,
             sender,
         )
         .unwrap();
@@ -13876,6 +14044,36 @@ second</t></si>
     }
 
     #[test]
+    fn whitespace_only_fields_import_as_null_for_numeric_and_temporal_targets() {
+        // Excel cells "cleared" with a space arrive as `" "` and the create-table inference
+        // sample (first 100 rows) may never see one, so the column stays numeric; strict
+        // MySQL/MariaDB then rejects the row with `ERROR 1366: Incorrect integer value: ' '`.
+        // Whitespace-only text therefore follows the same NULL rule as `""` (#17222).
+        for value in [" ", "\u{00a0}", " \t\r\n"] {
+            let batches = import_batches_for(
+                vec![vec![serde_json::json!(value), serde_json::json!(value)]],
+                &[("n", "int"), ("d", "date")],
+                &DatabaseType::Mysql,
+            );
+            assert_eq!(batches[0].sql, "INSERT INTO `issue_6491` (`n`, `d`) VALUES\n(NULL, NULL)");
+
+            let batches =
+                import_batches_for(vec![vec![serde_json::json!(value)]], &[("n", "bigint")], &DatabaseType::Postgres);
+            assert_eq!(batches[0].sql, "INSERT INTO \"issue_6491\" (\"n\") VALUES\n(NULL)");
+        }
+
+        // Text targets keep the whitespace byte-for-byte...
+        let batches = import_batches_for(vec![vec![serde_json::json!(" ")]], &[("note", "text")], &DatabaseType::Mysql);
+        assert_eq!(batches[0].sql, "INSERT INTO `issue_6491` (`note`) VALUES\n(' ')");
+
+        // ...and SQLite affinity keeps the source's whitespace even in typed columns.
+        for db in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            let batches = import_batches_for(vec![vec![serde_json::json!(" ")]], &[("n", "INTEGER")], &db);
+            assert!(batches[0].sql.ends_with("(' ')"), "{db:?}: {}", batches[0].sql);
+        }
+    }
+
+    #[test]
     fn mysql_import_preserves_thousands_separators_for_text_targets() {
         // A text column must keep the literal characters the user wrote.
         for data_type in ["varchar(64)", "text"] {
@@ -14912,9 +15110,7 @@ second</t></si>
             &plan,
             "USERS",
             "",
-            &DatabaseType::SapHana,
             None,
-            0,
         )
         .unwrap();
         assert_eq!(statements.len(), 2);
@@ -14924,40 +15120,55 @@ second</t></si>
     }
 
     #[test]
+    fn hana_prepared_import_binds_temporal_and_long_text_columns() {
+        let types = ["DATE", "TIMESTAMP(7)", "NCLOB", "text", "CLOB", "TIME", "SECONDDATE"];
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![1, 0, 2, 2, 2, 3, 4],
+            (0..types.len()).map(|i| format!("C{i}")).collect(),
+            types.iter().map(|t| Some(t.to_string())).collect(),
+        );
+        let long_text = "中文,\n\"单引号'".repeat(2000);
+        let rows = vec![
+            vec![
+                serde_json::json!("2026-12-22T12:34:56.1234567"),
+                serde_json::json!("22/12/2026"),
+                serde_json::json!(long_text),
+                serde_json::json!("12:34:56"),
+                serde_json::json!("2026-12-22 12:34:56"),
+            ],
+            vec![serde_json::json!(""), serde_json::Value::Null, serde_json::json!("")],
+        ];
+        let batch = hana_parameterized_import_statements(&rows, &plan, "T", "APP", Some("DD/MM/YYYY")).unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].sql, batch[1].sql);
+        assert!(batch[0].sql.ends_with("VALUES (TO_DATE(?), TO_TIMESTAMP(?), ?, ?, ?, TO_TIME(?), TO_SECONDDATE(?))"));
+        assert_eq!(batch[0].parameters[0], "2026-12-22");
+        assert_eq!(batch[0].parameters[1], "2026-12-22 12:34:56.123456700");
+        for value in &batch[0].parameters[2..5] {
+            assert_eq!(value, &long_text);
+        }
+        assert_eq!(batch[0].parameters[5], "12:34:56");
+        assert_eq!(batch[0].parameters[6], "2026-12-22 12:34:56");
+        assert_eq!(serde_json::json!(batch[1].parameters), serde_json::json!([null, null, "", "", "", null, null]));
+    }
+
+    #[test]
     fn hana_prepared_import_falls_back_for_unsupported_values_and_types() {
-        let scalar_plan = CompiledImportPlan::from_source_indexes(
+        let mut plan = CompiledImportPlan::from_source_indexes(
             vec![0],
             vec!["PAYLOAD".to_string()],
-            vec![Some("NVARCHAR(100)".to_string())],
+            vec![Some("NCLOB".to_string())],
         );
-        assert!(hana_parameterized_import_statements(
-            &[vec![serde_json::json!({"nested": true})]],
-            &scalar_plan,
-            "USERS",
-            "APP",
-            &DatabaseType::SapHana,
-            None,
-            0,
-        )
-        .unwrap()
-        .is_empty());
-
-        let temporal_plan = CompiledImportPlan::from_source_indexes(
-            vec![0],
-            vec!["CREATED_AT".to_string()],
-            vec![Some("TIMESTAMP".to_string())],
-        );
-        assert!(hana_parameterized_import_statements(
-            &[vec![serde_json::json!("2026-12-22 12:00:00")]],
-            &temporal_plan,
-            "USERS",
-            "APP",
-            &DatabaseType::SapHana,
-            None,
-            0,
-        )
-        .unwrap()
-        .is_empty());
+        let rows = vec![vec![serde_json::json!("ok")], vec![serde_json::json!({"nested": true})]];
+        assert!(hana_parameterized_import_statements(&rows, &plan, "T", "APP", None).is_none());
+        for data_type in [Some("BLOB".to_string()), None] {
+            plan.column_types[0] = data_type;
+            assert!(hana_parameterized_import_statements(&[vec![serde_json::Value::Null]], &plan, "T", "APP", None)
+                .is_none());
+        }
+        plan.column_types[0] = Some("TIMESTAMP".to_string());
+        plan.column_sources[0] = ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp);
+        assert!(hana_parameterized_import_statements(&rows[..1], &plan, "T", "APP", None).is_none());
     }
 
     #[test]
@@ -15120,6 +15331,320 @@ second</t></si>
             import_value_rows_sql(&rows, &plan, &DatabaseType::StarRocks, false, None, 0),
             vec![r#"(CAST(PARSE_JSON('[{"lvl1_org_code":"50001963","nested":{"enabled":true}}]') AS ARRAY<JSON>))"#]
         );
+    }
+
+    #[test]
+    fn opengauss_b_import_uses_target_quote_for_insert_and_upsert() {
+        assert_eq!(
+            import_truncate_sql("order.items", "My Schema", &DatabaseType::OpenGauss, Some("`")),
+            "TRUNCATE TABLE `My Schema`.`order.items`"
+        );
+        assert_eq!(
+            import_truncate_sql("order.items", "My Schema", &DatabaseType::Jdbc, Some("`")),
+            truncate_sql("order.items", "My Schema", &DatabaseType::Jdbc)
+        );
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1],
+            vec!["Key".into(), "a`b".into()],
+            vec![Some("integer".into()), Some("text".into())],
+        );
+        let rows = vec![vec![serde_json::json!(1), serde_json::json!(r#""public""#)]];
+        let build = |policy| {
+            build_import_insert_batches_with_plan_and_identifier_quote(
+                &rows,
+                &plan,
+                "order.items",
+                "My Schema",
+                &DatabaseType::OpenGauss,
+                false,
+                Some("`"),
+                policy,
+                &["Key".into()],
+                None,
+                None,
+                0,
+            )
+            .unwrap()
+            .remove(0)
+            .sql
+        };
+        let insert = "INSERT INTO `My Schema`.`order.items` (`Key`, `a``b`) VALUES\n(1, '\"public\"')";
+        assert_eq!(build(TableImportConflictPolicy::Error), insert);
+        assert_eq!(
+            build(TableImportConflictPolicy::UpdateExisting),
+            format!("{insert}\nON DUPLICATE KEY UPDATE `a``b` = VALUES(`a``b`)")
+        );
+        assert_eq!(build(TableImportConflictPolicy::Skip), format!("{insert}\nON DUPLICATE KEY UPDATE `Key` = `Key`"));
+        // Even if called directly with DatabaseType::Postgres + backtick quote (openGauss B profile),
+        // conflict clauses must route to ON DUPLICATE KEY UPDATE rather than ON CONFLICT.
+        for (policy, expected_suffix) in [
+            (TableImportConflictPolicy::UpdateExisting, "ON DUPLICATE KEY UPDATE `a``b` = VALUES(`a``b`)"),
+            (TableImportConflictPolicy::Skip, "ON DUPLICATE KEY UPDATE `Key` = `Key`"),
+        ] {
+            let sql = build_import_insert_batches_with_plan_and_identifier_quote(
+                &rows,
+                &plan,
+                "order.items",
+                "My Schema",
+                &DatabaseType::Postgres,
+                false,
+                Some("`"),
+                policy,
+                &["Key".into()],
+                None,
+                None,
+                0,
+            )
+            .unwrap()
+            .remove(0)
+            .sql;
+            assert_eq!(sql, format!("{insert}\n{expected_suffix}"));
+            assert!(!sql.contains("ON CONFLICT"), "{sql}");
+        }
+    }
+
+    #[tokio::test]
+    async fn postgres_opengauss_profile_b_mode_truncate_two_batch_import_avoids_copy_and_uses_backticks() {
+        let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server(|sql| {
+            let trimmed = sql.trim();
+            if trimmed.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else if trimmed.starts_with("COPY ") {
+                Err(("42601", "COPY fast path must not run on openGauss B profile"))
+            } else if trimmed.contains("information_schema.columns") || trimmed.contains("pg_catalog.pg_attribute") {
+                Ok(vec![])
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+
+        let dir = std::env::temp_dir().join(format!("dbx-import-og-profile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv_path = dir.join("orders.csv");
+        std::fs::write(&csv_path, "Id,Name\n1,Alice\n2,Bob\n").unwrap();
+
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-og-import",
+            "name": "PG openGauss profile",
+            "db_type": "postgres",
+            "driver_profile": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "a_db"
+        }))
+        .unwrap();
+        let pool = crate::db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let pool_key = "pg-og-import:b_db";
+        state.configs.write().await.insert(config.id.clone(), config);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let preview = preview_table_import_create_sql(
+            &state,
+            serde_json::from_value(serde_json::json!({
+                "connectionId": "pg-og-import",
+                "database": "b_db",
+                "schema": "public",
+                "table": "Order.Items",
+                "sourceColumns": ["Id"],
+                "mappings": [{ "sourceColumn": "Id", "targetColumn": "Id", "targetDataType": "integer" }]
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(preview.starts_with("CREATE TABLE `public`.`Order.Items` ("), "{preview}");
+        assert!(preview.contains("`Id`"), "{preview}");
+
+        let request: TableImportRequest = serde_json::from_value(serde_json::json!({
+            "importId": "import-og-two-batch",
+            "connectionId": "pg-og-import",
+            "database": "b_db",
+            "schema": "public",
+            "table": "Order.Items",
+            "filePath": csv_path.to_string_lossy(),
+            "sourceFormat": "csv",
+            "delimiter": ",",
+            "hasHeader": true,
+            "encoding": "UTF-8",
+            "mode": "truncate",
+            "batchSize": 1,
+            "mappings": [
+                { "sourceColumn": "Id", "targetColumn": "Id", "targetType": "integer" },
+                { "sourceColumn": "Name", "targetColumn": "Name", "targetType": "text" }
+            ]
+        }))
+        .unwrap();
+
+        let summary = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Postgres,
+            pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.rows_imported, 2);
+
+        drop(state);
+        let queries = server.await.unwrap();
+        assert!(!queries.iter().any(|sql| sql.trim_start().starts_with("COPY ")), "{queries:?}");
+        assert!(queries.iter().any(|sql| sql.contains("TRUNCATE TABLE `public`.`Order.Items`")), "{queries:?}");
+        let inserts: Vec<&String> =
+            queries.iter().filter(|sql| sql.contains("INSERT INTO `public`.`Order.Items` (`Id`, `Name`)")).collect();
+        assert_eq!(inserts.len(), 2, "expected two backtick-quoted INSERT batches: {queries:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn postgres_opengauss_profile_b_mode_truncate_rolls_back_on_first_batch_failure() {
+        let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server(|sql| {
+            let trimmed = sql.trim();
+            if trimmed.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else if trimmed.starts_with("COPY ") {
+                Err(("42601", "COPY fast path must not run on openGauss B profile"))
+            } else if trimmed.contains("INSERT INTO `public`.`Order.Items`") {
+                Err(("22P02", "invalid input syntax for type integer"))
+            } else {
+                Ok(vec![])
+            }
+        })
+        .await;
+
+        let dir = std::env::temp_dir().join(format!("dbx-import-og-rollback-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv_path = dir.join("bad_first_row.csv");
+        std::fs::write(&csv_path, "Id,Name\nnot-a-number,Alice\n2,Bob\n").unwrap();
+
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-og-rollback",
+            "name": "PG openGauss rollback",
+            "db_type": "postgres",
+            "driver_profile": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = crate::db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let pool_key = "pg-og-rollback:b_db";
+        state.configs.write().await.insert(config.id.clone(), config);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let request: TableImportRequest = serde_json::from_value(serde_json::json!({
+            "importId": "import-og-rollback",
+            "connectionId": "pg-og-rollback",
+            "database": "b_db",
+            "schema": "public",
+            "table": "Order.Items",
+            "filePath": csv_path.to_string_lossy(),
+            "sourceFormat": "csv",
+            "delimiter": ",",
+            "hasHeader": true,
+            "encoding": "UTF-8",
+            "mode": "truncate",
+            "batchSize": 1,
+            "mappings": [
+                { "sourceColumn": "Id", "targetColumn": "Id", "targetType": "text" },
+                { "sourceColumn": "Name", "targetColumn": "Name", "targetType": "text" }
+            ]
+        }))
+        .unwrap();
+
+        let err = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Postgres,
+            pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .expect_err("first batch failure should abort truncate import");
+        assert!(err.contains("failed after 0 imported rows"), "{err}");
+
+        drop(state);
+        let queries = server.await.unwrap();
+        let begin_pos = queries.iter().position(|sql| {
+            let trimmed = sql.trim();
+            trimmed.eq_ignore_ascii_case("BEGIN") || trimmed.eq_ignore_ascii_case("START TRANSACTION")
+        });
+        let truncate_pos = queries.iter().position(|sql| sql.contains("TRUNCATE TABLE `public`.`Order.Items`"));
+        let insert_pos = queries.iter().position(|sql| sql.contains("INSERT INTO `public`.`Order.Items`"));
+        let rollback_pos = queries.iter().position(|sql| sql.trim().eq_ignore_ascii_case("ROLLBACK"));
+        assert!(
+            matches!((begin_pos, truncate_pos, insert_pos, rollback_pos), (Some(b), Some(t), Some(i), Some(r)) if b < t && t < i && i < r),
+            "expected BEGIN -> TRUNCATE -> failing INSERT -> ROLLBACK transactional truncation: {queries:?}"
+        );
+        assert!(
+            !queries.iter().any(|sql| sql.trim().eq_ignore_ascii_case("COMMIT")),
+            "failed first batch must never commit truncation: {queries:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opengauss_and_profiled_postgres_import_encodes_bytea_hex_with_decode() {
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1],
+            vec!["Id".into(), "Payload".into()],
+            vec![Some("integer".into()), Some("bytea".into())],
+        );
+        let rows = vec![vec![serde_json::json!(1), serde_json::json!("0x0102")]];
+        for (db_type, quote, expected_table, expected_cols) in [
+            (DatabaseType::Postgres, Some("`"), "`public`.`BinTable`", "`Id`, `Payload`"),
+            (DatabaseType::Postgres, Some("\""), "\"public\".\"BinTable\"", "\"Id\", \"Payload\""),
+            (DatabaseType::OpenGauss, Some("`"), "`public`.`BinTable`", "`Id`, `Payload`"),
+        ] {
+            let batches = build_import_insert_batches_with_plan_and_identifier_quote(
+                &rows,
+                &plan,
+                "BinTable",
+                "public",
+                &db_type,
+                false,
+                quote,
+                TableImportConflictPolicy::Error,
+                &[],
+                None,
+                None,
+                0,
+            )
+            .unwrap();
+            assert_eq!(
+                batches[0].sql,
+                format!("INSERT INTO {expected_table} ({expected_cols}) VALUES\n(1, decode('0102', 'hex'))")
+            );
+        }
     }
 
     #[test]
@@ -15293,6 +15818,22 @@ second</t></si>
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].sql, "INSERT INTO \"SQLUSER\".\"items\" (\"id\") VALUES\n(1)");
         assert_eq!(batches[0].row_count, 1);
+    }
+
+    #[test]
+    fn import_defaults_follow_target_database_and_native_mysql_profile() {
+        for profile in [None, Some(""), Some("mysql"), Some(" MariaDB "), Some("oceanbase")] {
+            assert_eq!(default_import_batch_size(&DatabaseType::Mysql, profile), 10_000);
+        }
+        for profile in ["tidb", "doris", "starrocks", "custom_mysql"] {
+            assert_eq!(default_import_batch_size(&DatabaseType::Mysql, Some(profile)), 500);
+        }
+        assert_eq!(default_import_batch_size(&DatabaseType::Postgres, None), 5_000);
+        assert_eq!(default_import_batch_size(&DatabaseType::SapHana, None), 10_000);
+        assert_eq!(default_import_batch_size(&DatabaseType::Sqlite, None), 500);
+        assert_eq!(default_import_batch_size(&DatabaseType::OceanbaseOracle, Some("oceanbase")), 500);
+        assert_eq!(default_import_batch_size(&DatabaseType::Jdbc, Some("mysql")), 500);
+        assert_eq!(effective_import_batch_size(&DatabaseType::Mysql, 500), 500);
     }
 
     #[test]

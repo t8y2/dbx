@@ -72,6 +72,24 @@ pub fn backend_error(error: &str) -> Option<BackendError> {
     Some(BackendError::from_manual_transaction_failure(failure.kind, failure.outcome, &failure.detail))
 }
 
+/// Source statement index for each SQL Server GO batch when the batch splits
+/// into exactly one statement; multi-statement batches are `None` because the
+/// driver cannot map their result sets or errors to one source statement. The
+/// frontend splitter treats a whole control-flow/module batch as one statement,
+/// matching `split_sql_statements_for_database`.
+fn sqlserver_batch_statement_indexes(batches: &[String]) -> Vec<Option<usize>> {
+    let mut offset = 0;
+    batches
+        .iter()
+        .map(|batch| {
+            let statements = crate::sql::split_sql_statements_for_database(batch, DatabaseType::SqlServer).len();
+            let index = (statements == 1).then_some(offset);
+            offset += statements;
+            index
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub struct EndedSessions {
     entries: HashMap<String, (Instant, Failure)>,
@@ -418,6 +436,7 @@ pub async fn execute(
             "Transaction control and USE are managed by the manual transaction session",
         ));
     }
+    let batch_statement_indexes = sqlserver_batch_statement_indexes(&batches);
     let (connection, metadata, connection_id, pool_key, expired, context_changed) = {
         let mut sessions = state.transaction_sessions.write().await;
         let session = sessions.get_mut(id).ok_or_else(|| missing(state, id))?;
@@ -484,74 +503,100 @@ pub async fn execute(
             None
         };
     let agent_transport = matches!(&*conn, TxnConnection::Agent { .. });
+    let mut collected: Vec<ExecuteMultiResult> = Vec::new();
+    let mut failed_batch_index: Option<usize> = None;
     let run = async {
-        let mut results = Vec::new();
-        for batch in &batches {
+        for (batch_index, batch) in batches.iter().enumerate() {
             let rewritten = sql_for_execution_context_with_identifier_quote(
                 Some(DatabaseType::SqlServer),
                 batch,
                 schema,
                 Some("["),
             );
-            match &mut *conn {
-                TxnConnection::SqlServer { client: Some(client), .. } => {
-                    let mut client = client.lock().await;
-                    let batch_results = db::sqlserver::execute_simple_batch_with_max_rows_metadata(
-                        &mut client,
-                        &rewritten,
-                        options.max_rows,
-                    )
-                    .await?;
-                    results.extend(sqlserver_batch_results(batch_results));
-                    require_native_transaction(&mut client).await?;
-                }
-                TxnConnection::Agent { client, .. } => {
-                    let opts = manual_txn_agent_query_options(
-                        options.max_rows.unwrap_or(MAX_ROWS),
-                        options.table_data_preview,
-                        None,
-                        None,
-                    );
-                    let mut params =
-                        agent_execute_query_params(&rewritten, Some(database).filter(|d| !d.is_empty()), None, opts);
-                    params["timeoutSecs"] = serde_json::json!(timeout.map(|t| t.as_secs()).unwrap_or(0));
-                    params["returnAllResults"] = serde_json::json!(true);
-                    let client = client.clone();
-                    let cancellation = token.clone();
-                    let completion = registered.clone();
-                    let mut drop_cancellation = AgentQueryCancellation(Some(token.clone()));
-                    let task = tokio::spawn(async move {
-                        // Keep terminal confirmation pending while JDBC is still
-                        // executing or cancelling after the outer future is dropped.
-                        let _completion = completion;
+            let statement_index = batch_statement_indexes.get(batch_index).copied().flatten();
+            let outcome: Result<(), String> = async {
+                match &mut *conn {
+                    TxnConnection::SqlServer { client: Some(client), .. } => {
                         let mut client = client.lock().await;
-                        client
-                            .call_with_timeout_and_cancel::<Vec<db::QueryResult>>(
-                                "execute_query",
-                                params,
-                                timeout,
-                                Some(cancellation),
-                            )
-                            .await
-                    });
-                    let result = task.await;
-                    drop_cancellation.0 = None;
-                    let batch_results =
-                        result.map_err(|error| format!("SQL Server Agent query task failed: {error}"))??;
-                    results.extend(batch_results.into_iter().map(|result| {
-                        ExecuteMultiResult::success_with_optional_server_large_values(
-                            result,
-                            options.table_data_preview,
+                        let batch_results = db::sqlserver::execute_simple_batch_with_max_rows_metadata(
+                            &mut client,
+                            &rewritten,
+                            options.max_rows,
                         )
-                    }));
+                        .await?;
+                        let mut batch_results = sqlserver_batch_results(batch_results);
+                        for result in &mut batch_results {
+                            result.statement_index = statement_index;
+                        }
+                        collected.extend(batch_results);
+                        require_native_transaction(&mut client).await?;
+                        Ok(())
+                    }
+                    TxnConnection::Agent { client, .. } => {
+                        let opts = manual_txn_agent_query_options(
+                            options.max_rows.unwrap_or(MAX_ROWS),
+                            options.table_data_preview,
+                            None,
+                            None,
+                        );
+                        let mut params = agent_execute_query_params(
+                            &rewritten,
+                            Some(database).filter(|d| !d.is_empty()),
+                            None,
+                            opts,
+                        );
+                        params["timeoutSecs"] = serde_json::json!(timeout.map(|t| t.as_secs()).unwrap_or(0));
+                        params["returnAllResults"] = serde_json::json!(true);
+                        let client = client.clone();
+                        let cancellation = token.clone();
+                        let completion = registered.clone();
+                        let mut drop_cancellation = AgentQueryCancellation(Some(token.clone()));
+                        let task = tokio::spawn(async move {
+                            // Keep terminal confirmation pending while JDBC is still
+                            // executing or cancelling after the outer future is dropped.
+                            let _completion = completion;
+                            let mut client = client.lock().await;
+                            client
+                                .call_with_timeout_and_cancel::<Vec<db::QueryResult>>(
+                                    "execute_query",
+                                    params,
+                                    timeout,
+                                    Some(cancellation),
+                                )
+                                .await
+                        });
+                        let result = task.await;
+                        drop_cancellation.0 = None;
+                        let batch_results =
+                            result.map_err(|error| format!("SQL Server Agent query task failed: {error}"))??;
+                        let mut batch_results: Vec<ExecuteMultiResult> = batch_results
+                            .into_iter()
+                            .map(|result| {
+                                ExecuteMultiResult::success_with_optional_server_large_values(
+                                    result,
+                                    options.table_data_preview,
+                                )
+                            })
+                            .collect();
+                        for result in &mut batch_results {
+                            result.statement_index = statement_index;
+                        }
+                        collected.extend(batch_results);
+                        Ok(())
+                    }
+                    _ => Err("The SQL Server transaction connection is no longer available".to_owned()),
                 }
-                _ => return Err("The SQL Server transaction connection is no longer available".to_owned()),
+            }
+            .await;
+            if let Err(error) = outcome {
+                failed_batch_index = Some(batch_index);
+                return Err(error);
             }
         }
-        if results.is_empty() {
-            results.push(empty_query_result(0).into());
+        if collected.is_empty() {
+            collected.push(empty_query_result(0).into());
         }
-        Ok(results)
+        Ok(())
     };
     let result = if agent_transport {
         // Let the Agent corridor consume cancellation and timeout itself. An
@@ -579,13 +624,13 @@ pub async fn execute(
         }
     };
     match result {
-        Ok(results) => {
+        Ok(()) => {
             let mut sessions = state.transaction_sessions.write().await;
             if let Some(session) = sessions.get_mut(id) {
                 session.busy = false;
                 session.last_activity = Instant::now();
                 guard.armed = false;
-                Ok(results)
+                Ok(collected)
             } else {
                 guard.armed = false;
                 Err(failure(Kind::ConnectionLost, Outcome::Unknown, "Connection ended while the query was executing"))
@@ -621,6 +666,43 @@ pub async fn execute(
             )
             .await;
             guard.armed = false;
+            // UI callers keep the completed results and the failing GO batch's
+            // error (#16290). The session ended even when rollback could not be
+            // confirmed. Bound saves and cursor page fetches still reject.
+            if options.preserve_partial_results
+                && options.bound_statements.is_none()
+                && options.result_session_id.is_none()
+                && !token.is_cancelled()
+                && !metadata.lifecycle.cancellation().is_cancelled()
+            {
+                let failure =
+                    encoded.strip_prefix(ERROR_PREFIX).and_then(|json| serde_json::from_str::<Failure>(json).ok());
+                let detail = failure.as_ref().map(|failure| failure.detail.clone()).unwrap_or_else(|| encoded.clone());
+                let rolled_back = failure.as_ref().is_some_and(|failure| failure.outcome == Outcome::RolledBack);
+                let statement_index =
+                    failed_batch_index.and_then(|index| batch_statement_indexes.get(index).copied().flatten());
+                let message = match (failed_batch_index, rolled_back) {
+                    (Some(index), true) => {
+                        format!("Batch {} failed: {detail}. The manual transaction was rolled back.", index + 1)
+                    }
+                    (Some(index), false) => format!("Batch {} failed: {detail}.", index + 1),
+                    (None, true) => format!("{detail}. The manual transaction was rolled back."),
+                    (None, false) => detail,
+                };
+                let backend_error =
+                    backend_error(&encoded).unwrap_or_else(|| BackendError::from_legacy_string(&encoded));
+                let error_result = ExecuteMultiResult::execution_error_with_backend(
+                    error_query_result(message),
+                    statement_index,
+                    backend_error,
+                )
+                .with_manual_transaction_session_ended();
+                for result in &mut collected {
+                    result.manual_transaction_session_ended = true;
+                }
+                collected.push(error_result);
+                return Ok(collected);
+            }
             Err(encoded)
         }
     }
@@ -918,10 +1000,16 @@ for line in sys.stdin:
     if method == 'execute_query':
         if not params.get('returnAllResults'): error = 'batch mode missing'
         elif 'RAISE_ERROR' in sql: error = 'server rejected SQL'
+        elif 'CONNECTION_RESET' in sql: error = 'connection reset by peer'
         elif 'STATE_LOST' in sql: error = 'DBX_MANUAL_TRANSACTION_STATE_LOST: hidden commit'
         elif 'SHORT_SLOW' in sql: time.sleep(0.65)
         elif 'SLOW' in sql: time.sleep(2)
         result = [{'columns':['sql'], 'rows':[[sql]], 'affected_rows':0, 'execution_time_ms':1}]
+        if 'TWO_RESULTS' in sql:
+            result = [
+                {'columns':['first'], 'rows':[['one']], 'affected_rows':0, 'execution_time_ms':1},
+                {'columns':['second'], 'rows':[['two']], 'affected_rows':0, 'execution_time_ms':1},
+            ]
     else:
         result = {'ok':True}
     if method == 'rollback_manual_transaction' and rollback_fails: error = 'rollback rejected'
@@ -1055,6 +1143,202 @@ for line in sys.stdin:
             .unwrap_err();
         assert_eq!(events(&dir).iter().filter(|e| e["method"] == "execute_query").count(), 1);
         assert_eq!(events(&dir).iter().filter(|e| e["method"] == "rollback_manual_transaction").count(), 1);
+    }
+
+    #[test]
+    fn batch_statement_indexes_map_single_statement_batches_to_source_statements() {
+        let batches = split_sql_batches("EXEC dbo.ReturnTwoResultSets;\nGO\nSELECT 1;\nGO\nSELECT 2; SELECT 3");
+        assert_eq!(sqlserver_batch_statement_indexes(&batches), vec![Some(0), Some(1), None]);
+
+        let batches = split_sql_batches("SELECT 1; SELECT 2;\nGO\nSELECT 3");
+        assert_eq!(sqlserver_batch_statement_indexes(&batches), vec![None, Some(2)]);
+
+        let batches = split_sql_batches("IF 1 = 1 BEGIN SELECT 1; SELECT 2; END\nGO\nSELECT 3");
+        assert_eq!(sqlserver_batch_statement_indexes(&batches), vec![Some(0), Some(1)]);
+    }
+
+    #[tokio::test]
+    async fn preserve_partial_results_attributes_error_to_failing_single_statement_batch() {
+        let (state, id, _dir) = mock_session(false, false).await;
+        let sql = "EXEC dbo.ReturnTwoResultSets /* TWO_RESULTS */\nGO\nSELECT RAISE_ERROR\nGO\nSELECT 3";
+        let results = execute(
+            &state,
+            &id,
+            sql,
+            "db",
+            None,
+            ManualTransactionExecutionOptions { preserve_partial_results: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].statement_index, Some(0));
+        assert_eq!(results[1].statement_index, Some(0));
+        assert!(results[0].manual_transaction_session_ended);
+        assert!(results[1].manual_transaction_session_ended);
+        let failed = &results[2];
+        assert!(failed.execution_error);
+        assert_eq!(failed.statement_index, Some(1));
+    }
+
+    #[tokio::test]
+    async fn preserve_partial_results_offsets_indexes_after_multi_statement_batch() {
+        let (state, id, _dir) = mock_session(false, false).await;
+        let results = execute(
+            &state,
+            &id,
+            "SELECT 1; SELECT 2\nGO\nSELECT RAISE_ERROR",
+            "db",
+            None,
+            ManualTransactionExecutionOptions { preserve_partial_results: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(!results[0].execution_error);
+        assert_eq!(results[0].statement_index, None);
+        assert!(results[0].manual_transaction_session_ended);
+        assert!(results[1].execution_error);
+        assert_eq!(results[1].statement_index, Some(2));
+        assert!(results[1].manual_transaction_session_ended);
+    }
+
+    #[tokio::test]
+    async fn preserve_partial_results_omits_statement_index_for_multi_statement_failing_batch() {
+        let (state, id, _dir) = mock_session(false, false).await;
+        let results = execute(
+            &state,
+            &id,
+            "SELECT 1; SELECT RAISE_ERROR",
+            "db",
+            None,
+            ManualTransactionExecutionOptions { preserve_partial_results: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 1);
+        assert!(results[0].execution_error);
+        assert_eq!(results[0].statement_index, None);
+        assert!(results[0].result.rows[0][0].as_str().unwrap().starts_with("Batch 1 failed: "));
+    }
+
+    #[tokio::test]
+    async fn preserve_partial_results_returns_batches_before_failure() {
+        let (state, id, dir) = mock_session(false, false).await;
+        let sql = "SELECT 1\nGO\nSELECT RAISE_ERROR\nGO\nSELECT 3";
+        let results = execute(
+            &state,
+            &id,
+            sql,
+            "db",
+            None,
+            ManualTransactionExecutionOptions { preserve_partial_results: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(!results[0].execution_error);
+        assert!(results[0].manual_transaction_session_ended);
+        assert_eq!(results[0].statement_index, Some(0));
+        assert!(results[0].result.rows[0][0].as_str().unwrap().contains("SELECT 1"));
+        let failed = &results[1];
+        assert!(failed.execution_error);
+        assert!(failed.manual_transaction_session_ended);
+        assert_eq!(failed.statement_index, Some(1));
+        let message = failed.result.rows[0][0].as_str().unwrap();
+        assert!(message.starts_with("Batch 2 failed: "), "{message}");
+        assert!(message.contains("server rejected SQL"), "{message}");
+        assert!(message.ends_with(". The manual transaction was rolled back."), "{message}");
+        let error = failed.error.as_ref().unwrap();
+        assert_eq!(error.code(), "DBX-TXN-1010");
+        assert_eq!(serde_json::to_value(error).unwrap()["transactionOutcome"], "rolled_back");
+        assert!(!state.transaction_sessions.read().await.contains_key(&id));
+        let events = events(&dir);
+        assert_eq!(events.iter().filter(|event| event["method"] == "execute_query").count(), 2);
+        assert_eq!(events.iter().filter(|event| event["method"] == "rollback_manual_transaction").count(), 1);
+        let _ = execute(&state, &id, "SELECT 3", "db", None, ManualTransactionExecutionOptions::default())
+            .await
+            .unwrap_err();
+    }
+
+    #[tokio::test]
+    async fn preserve_partial_results_keeps_connection_loss_without_rollback() {
+        let (state, id, dir) = mock_session(false, false).await;
+        let results = execute(
+            &state,
+            &id,
+            "SELECT 1\nGO\nSELECT CONNECTION_RESET",
+            "db",
+            None,
+            ManualTransactionExecutionOptions { preserve_partial_results: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results[0].manual_transaction_session_ended);
+        let failed = &results[1];
+        assert!(failed.manual_transaction_session_ended);
+        assert_eq!(failed.statement_index, Some(1));
+        let error = failed.error.as_ref().unwrap();
+        assert_eq!(error.code(), "DBX-TXN-1005");
+        assert_eq!(serde_json::to_value(error).unwrap()["transactionOutcome"], "unknown");
+        let message = failed.result.rows[0][0].as_str().unwrap();
+        assert!(message.starts_with("Batch 2 failed: "), "{message}");
+        assert!(message.contains("connection reset by peer"), "{message}");
+        assert!(!message.contains("was rolled back"), "{message}");
+        assert!(!state.transaction_sessions.read().await.contains_key(&id));
+        assert_eq!(events(&dir).iter().filter(|event| event["method"] == "rollback_manual_transaction").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn preserve_partial_results_keeps_unknown_rollback_outcome() {
+        let (state, id, _dir) = mock_session(true, false).await;
+        let results = execute(
+            &state,
+            &id,
+            "SELECT 1\nGO\nSELECT RAISE_ERROR",
+            "db",
+            None,
+            ManualTransactionExecutionOptions { preserve_partial_results: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results[0].manual_transaction_session_ended);
+        let failed = &results[1];
+        assert!(failed.manual_transaction_session_ended);
+        let error = failed.error.as_ref().unwrap();
+        assert_eq!(error.code(), "DBX-TXN-1006");
+        assert_eq!(serde_json::to_value(error).unwrap()["transactionOutcome"], "unknown");
+        let message = failed.result.rows[0][0].as_str().unwrap();
+        assert!(message.starts_with("Batch 2 failed: "), "{message}");
+        assert!(!message.contains("was rolled back"), "{message}");
+        assert!(!state.transaction_sessions.read().await.contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn preserve_partial_results_keeps_rejection_for_bound_and_page_fetches() {
+        for options in [
+            ManualTransactionExecutionOptions {
+                preserve_partial_results: true,
+                result_session_id: Some("page".to_owned()),
+                ..Default::default()
+            },
+            ManualTransactionExecutionOptions {
+                preserve_partial_results: true,
+                bound_statements: Some(Vec::new()),
+                ..Default::default()
+            },
+        ] {
+            let (state, id, dir) = mock_session(false, false).await;
+            let error =
+                execute(&state, &id, "SELECT 1\nGO\nSELECT RAISE_ERROR", "db", None, options).await.unwrap_err();
+            let error = error_json(&error);
+            assert_eq!(error["code"], "DBX-TXN-1010");
+            assert_eq!(error["transactionOutcome"], "rolled_back");
+            assert!(!state.transaction_sessions.read().await.contains_key(&id));
+            assert_eq!(events(&dir).iter().filter(|event| event["method"] == "execute_query").count(), 2);
+        }
     }
 
     #[tokio::test]

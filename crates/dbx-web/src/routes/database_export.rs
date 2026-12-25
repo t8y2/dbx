@@ -486,6 +486,7 @@ mod progress_tests {
 mod tests {
     use super::{
         should_host_snapshot_for_request, should_log_snapshot_rollback_error, snapshot_error_is_nonrecoverable,
+        ExportKind,
     };
     use dbx_core::models::connection::DatabaseType;
 

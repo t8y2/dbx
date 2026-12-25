@@ -7551,8 +7551,8 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
     assert.notEqual(first.executionId, second.executionId);
 
     const [firstStream, secondStream] = FakeEventSource.instances;
-    assert.equal(firstStream.url, `/api/export/query-result/progress/${first.exportId}`);
-    assert.equal(secondStream.url, `/api/export/query-result/progress/${second.exportId}`);
+    assert.equal(firstStream.url, `/api/export/query-result/progress/${first.exportId}?generation=${generations[0]}`);
+    assert.equal(secondStream.url, `/api/export/query-result/progress/${second.exportId}?generation=${generations[1]}`);
     firstStream.emitProgress({ exportId: first.exportId, generation: generations[0], tableName: "", rowsExported: 1, totalRows: 1, status: "Running" });
     secondStream.emitProgress({ exportId: second.exportId, generation: generations[1], tableName: "", rowsExported: 1, totalRows: 1, status: "Running" });
     const task = (exportId: string) => tracker.tasks.value.find((item) => item.exportId === exportId);

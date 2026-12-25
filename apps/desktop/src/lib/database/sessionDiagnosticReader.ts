@@ -63,12 +63,12 @@ export function createSessionDiagnosticReader(context: { connectionId: string; d
     closeWhenSettled();
   }
 
-  async function query(sql: string, maxRows = 501): Promise<QueryResult> {
+  async function query(sql: string, maxRows = 501, timeoutSecs = 10): Promise<QueryResult> {
     controller.signal.throwIfAborted();
     const executionId = uuid();
-    const timer = setTimeout(() => stop("timeout"), 10_000);
+    const timer = setTimeout(() => stop("timeout"), timeoutSecs * 1000);
     try {
-      const transport = track(backend.executeQuery(connectionId, database, sql, undefined, executionId, { clientSessionId, maxRows, timeoutSecs: 10 }), executionId);
+      const transport = track(backend.executeQuery(connectionId, database, sql, undefined, executionId, { clientSessionId, maxRows, timeoutSecs }), executionId);
       const result = await waitForLargeValueSnapshot(transport, controller.signal);
       controller.signal.throwIfAborted();
       if (result.execution_error) throw new Error(result.error ? formatError(result.error) : "Diagnostic query failed");

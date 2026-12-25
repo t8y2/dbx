@@ -2444,7 +2444,7 @@ async function openSqlServerActivityTrace() {
 
 async function openSqlServerReplicaHealth() {
   const connection = connectionStore.getConfig(activeNode.value.connectionId || "");
-  if (!connection || connection.db_type !== "sqlserver") return;
+  if (!connection || effectiveDatabaseTypeForConnection(connection) !== "sqlserver") return;
   try {
     await connectionStore.ensureConnected(connection.id);
     replicaHealthConnection.value = { id: connection.id, name: connection.name };

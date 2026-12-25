@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { RefreshCw } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import * as api from "@/lib/backend/api";
+import { createSessionDiagnosticReader, type SessionDiagnosticReader } from "@/lib/database/sessionDiagnosticReader";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { loadSqlServerReplicaHealth, type SqlServerReplicaHealth } from "@/lib/sqlserver/sqlServerReplicaHealth";
 
@@ -16,16 +16,21 @@ const loading = ref(false);
 const error = ref("");
 const columns = ["group", "primary", "replica", "role", "connected", "database", "synchronization", "health", "sendQueue", "redoQueue"] as const;
 let closed = false;
+let activeReader: SessionDiagnosticReader | undefined;
 onBeforeUnmount(() => {
   closed = true;
+  activeReader?.stop();
 });
 
 async function refresh() {
   if (loading.value) return;
   loading.value = true;
   error.value = "";
+  // Keep the switch to master out of the JDBC pool shared by metadata requests.
+  const reader = createSessionDiagnosticReader({ connectionId: props.connectionId, database: "master" });
+  activeReader = reader;
   try {
-    const data = await loadSqlServerReplicaHealth((sql, maxRows) => api.executeQuery(props.connectionId, "master", sql, undefined, undefined, { maxRows, timeoutSecs: 15 }));
+    const data = await loadSqlServerReplicaHealth((sql, maxRows) => reader.query(sql, maxRows, 15));
     if (!closed) result.value = data;
   } catch (cause) {
     if (!closed) {
@@ -33,6 +38,8 @@ async function refresh() {
       error.value = translateBackendError(t, cause);
     }
   } finally {
+    reader.close();
+    activeReader = undefined;
     if (!closed) loading.value = false;
   }
 }

@@ -908,9 +908,27 @@ pub async fn execute_query_with_max_rows(
         );
         let req = build_request(client, client.http.post(&url).body(sql.to_string()));
         let resp = req.send().await.map_err(|e| format!("ClickHouse request failed: {e}"))?;
-        if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            return Err(format!("ClickHouse error: {body}"));
+        let status = resp.status();
+        let exception_code = resp
+            .headers()
+            .get("X-ClickHouse-Exception-Code")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|code| *code != 0);
+        // Progress headers can commit HTTP 200 before ClickHouse finishes executing.
+        let body = resp.text().await.map_err(|e| format!("ClickHouse response failed: {e}"))?;
+        let body = body.trim();
+        if !status.is_success()
+            || exception_code.is_some()
+            || (body.starts_with("Code: ") && body.contains(". DB::Exception:"))
+            || body.starts_with("Poco::Exception. Code: ")
+        {
+            let detail = if body.is_empty() {
+                exception_code.map_or_else(|| status.to_string(), |code| format!("Code: {code}"))
+            } else {
+                body.to_string()
+            };
+            return Err(format!("ClickHouse error: {detail}"));
         }
         Ok(QueryResult {
             columns: vec![],
@@ -1230,6 +1248,39 @@ mod tests {
         });
 
         (format!("http://{address}"), server)
+    }
+
+    #[tokio::test]
+    async fn insert_detects_clickhouse_errors_with_http_success_status() {
+        for (body, exception_code, expected_error) in [
+            ("", Some("1000"), Some("Code: 1000")),
+            ("Poco::Exception. Code: 1000, e.code() = 1062, Duplicate entry", None, Some("Duplicate entry")),
+            ("Code: 62. DB::Exception: Syntax error", None, Some("Syntax error")),
+            ("", None, None),
+        ] {
+            use tokio::io::AsyncWriteExt;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_http_request(&mut socket).await;
+                let header =
+                    exception_code.map_or_else(String::new, |code| format!("X-ClickHouse-Exception-Code: {code}\r\n"));
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let client = ChClient::new(&format!("http://{address}"), None, None, Duration::from_secs(5));
+            let result = execute_query(&client, "default", "INSERT INTO mysql_dst VALUES (1)").await;
+            server.await.unwrap();
+            if let Some(expected) = expected_error {
+                assert!(result.unwrap_err().contains(expected));
+            } else {
+                assert!(result.unwrap().rows.is_empty());
+            }
+        }
     }
 
     #[tokio::test]

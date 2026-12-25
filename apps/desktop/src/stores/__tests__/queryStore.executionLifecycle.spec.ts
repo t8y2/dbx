@@ -1,8 +1,13 @@
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import { buildExplainSql } from "@/lib/diagram/explainPlan";
+import type { BackendError } from "@/lib/backend/errorUtils";
+import i18n from "@/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import * as api from "@/lib/backend/api";
+import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
+import { buildTabResultSnapshot } from "@/lib/query/results/resultSnapshot";
+import { firstCompilerErrorPosition } from "@/lib/query/routineCompilation";
 import { useQueryStore } from "../queryStore";
 import { useConnectionStore } from "../connectionStore";
 
@@ -46,7 +51,7 @@ function emptyResult() {
   return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
 }
 
-function setupSql(dbType: "mysql" | "postgres" = "mysql") {
+function setupSql(dbType: "mysql" | "postgres" | "oracle" | "oceanbase-oracle" | "dameng" | "sqlserver" = "mysql") {
   const connections = useConnectionStore();
   connections.connections.push({ id: "original", name: dbType, db_type: dbType, host: "localhost", port: 3306, username: "", password: "", query_timeout_secs: 1, write_timeout_secs: 1 });
   vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
@@ -66,6 +71,21 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  it.each(["jdbc:odps:https://example.test/api?project=reporting", "jdbc:h2:mem:reporting"])("captures MaxCompute setup for result export on %s", async (connectionString) => {
+    const connections = useConnectionStore();
+    connections.connections.push({ id: "original", name: "JDBC", db_type: "jdbc", host: "", port: 0, username: "", password: "", connection_string: connectionString });
+    vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+    const { store, id, tab } = setup();
+    const setupStatement = "SET odps.sql.allow.fullscan = true";
+    const query = "SELECT * FROM orders";
+    tab.resultBaseSql = `${setupStatement}; ${query};`;
+    tab.result = { ...emptyResult(), columns: ["id"], rows: [[1]], statement_index: 1, sourceStatement: query };
+
+    const request = await store.buildQueryResultExportRequest(id, { exportId: "export", filePath: "orders.csv", format: "csv" });
+    expect(request?.sql).toBe(query);
+    expect(request?.setupSql).toEqual(connectionString.startsWith("jdbc:odps:") ? [setupStatement] : undefined);
+  });
+
   it.each(["ack", "timeout", "failure"])("settles only the cancelled multi-database worker on %s", async (mode) => {
     const { store, id, tab } = setup();
     const workerId = store.createMultiDbExecutionWorker(id, { connectionId: "worker", database: "other" }, "scope")!;
@@ -280,6 +300,522 @@ describe("query execution ownership", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(tab.result).toBe(error);
   });
+  it.each([
+    ["INSERT INTO t VALUES (1)", true],
+    ["INSERT INTO t VALUES (1);\nCOMMIT;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT WRITE;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT WORK WRITE NOWAIT BATCH;", false],
+    ["INSERT INTO t VALUES (1);\n-- done\ncommit work;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT COMMENT 'nightly; job';", false],
+    ["INSERT INTO t VALUES (1);\nROLLBACK;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT;\nSELECT 1 FROM dual;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT;\nINSERT INTO t VALUES (2);", true],
+    ["INSERT INTO t VALUES (1);\nROLLBACK TO SAVEPOINT a;", true],
+    ["INSERT INTO t VALUES (1);\nROLLBACK WORK TO a;", true],
+    ["INSERT INTO t VALUES (1);\nCOMMIT FORCE '22.57.53';", true],
+    ["BEGIN\n  INSERT INTO t VALUES (1);\n  COMMIT;\nEND;", true],
+  ])("tracks uncommitted Oracle work after %j", async (sql, uncommitted) => {
+    const { store, id, tab } = setupSql("oracle");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const execute = async (script: string) => {
+      const results = splitSqlStatementRanges(script, "oracle").map((statement) => ({ ...emptyResult(), ...(/^SELECT/.test(statement.sql) ? { manual_transaction_proven_read_only: true } : {}) }));
+      vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce(results);
+      await store.executeTabSql(id, script);
+    };
+    await execute(sql);
+    expect(!!tab.txnPossiblyDirty).toBe(uncommitted);
+    expect(tab.txnSessionId).toBe("txn");
+    await execute("SELECT 1 FROM dual");
+    expect(!!tab.txnPossiblyDirty).toBe(uncommitted);
+    await execute("COMMIT");
+    expect(!!tab.txnPossiblyDirty).toBe(false);
+    await execute("DELETE FROM t");
+    expect(tab.txnPossiblyDirty).toBe(true);
+  });
+
+  it("shows Oracle procedure errors when execution returns only an informational warning", async () => {
+    const { store, id, tab } = setupSql("oracle");
+    tab.sql = "CREATE OR REPLACE PROCEDURE APP.P_TEST AS\nBEGIN\n  missing_proc;\nEND;";
+    tab.objectSource = { schema: "APP", name: "P_TEST", objectType: "PROCEDURE" };
+    const message = "The execution is complete, but with warnings";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message }] }]);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["ATTRIBUTE", "LINE", "POSITION", "TEXT"], rows: [["ERROR", 3, 3, "PLS-00201: missing_proc"]] });
+    await store.executeTabSql(id, tab.sql);
+    expect(tab.result?.messages?.[0].message).toBe(message);
+    expect(tab.objectSourceCompileErrors?.messages).toContainEqual(expect.objectContaining({ line: 3, position: 3, text: "PLS-00201: missing_proc" }));
+    expect(firstCompilerErrorPosition(tab.objectSourceCompileErrors)).toEqual({ line: 3, column: 3 });
+    expect(tab.editorRevealRequest).toBeUndefined();
+    expect(tab.uiState).toMatchObject({ activeOutputView: "messages", resultPaneOpen: true });
+    expect(api.executeQuery).toHaveBeenCalledWith("original", "db", expect.stringContaining("OWNER = 'APP' AND NAME = 'P_TEST' AND TYPE = 'PROCEDURE'"), undefined, expect.any(String), expect.objectContaining({ clientSessionId: expect.any(String) }));
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([emptyResult()]);
+    await store.executeTabSql(id, tab.sql);
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+    expect(api.executeQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the first real OceanBase error in the selected statement, preserving a warning", async () => {
+    const { store, id, tab } = setupSql("oceanbase-oracle");
+    const prefix = "select 1 from dual;\n\n";
+    const ddl = 'CREATE OR REPLACE PROCEDURE "Owner"."P\'1" AS\nBEGIN\n' + "  NULL;\n".repeat(486) + "   missing_proc;\n   other_proc;\nEND;";
+    tab.sql = prefix + ddl;
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message: "The execution is complete, but with warnings" }] }]);
+    vi.mocked(api.executeQuery).mockResolvedValueOnce({
+      ...emptyResult(),
+      columns: ["ATTRIBUTE", "LINE", "POSITION", "TEXT"],
+      rows: [
+        ["WARNING", 2, 1, "earlier warning"],
+        ["ERROR", 490, 4, "second error"],
+        ["ERROR", "489", "4", "OBE-00942: table or view does not exist"],
+      ],
+    });
+    await store.executeTabSql(id, ddl, { sourceOffset: prefix.length });
+    expect(firstCompilerErrorPosition(tab.objectSourceCompileErrors)).toEqual({ line: 491, column: 4 });
+    expect(tab.objectSourceCompileErrors?.messages.map((message) => message.line)).toEqual([491, 492, 4]);
+    expect(vi.mocked(api.executeQuery).mock.calls[0]?.[2]).toContain("OWNER = 'Owner' AND NAME = 'P''1'");
+    store.updateSql(id, tab.sql + "\n");
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it("uses Oracle's thrown compiler detail without reading the dictionary again", async () => {
+    const { store, id, tab } = setupSql("oracle");
+    tab.sql = "CREATE OR REPLACE PROCEDURE P AS\nBEGIN\n  missing_proc;\nEND;";
+    vi.mocked(api.executeMulti).mockRejectedValueOnce(new Error("ORA-24344: PROCEDURE APP.P was created with compilation errors:\nLine 3, column 3: PLS-00201: missing_proc"));
+    await store.executeTabSql(id, tab.sql);
+    expect(firstCompilerErrorPosition(tab.objectSourceCompileErrors)).toEqual({ line: 3, column: 3 });
+    expect(tab.result?.execution_error).toBe(true);
+    expect(api.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("keeps %s diagnostic failures outside the user's manual transaction", async (engine) => {
+    const { store, id, tab } = setupSql(engine);
+    tab.autoCommit = false;
+    tab.sql = "CREATE OR REPLACE PROCEDURE APP.P AS BEGIN NULL; END;";
+    const message = "The execution is complete, but with warnings";
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message }] }]);
+    vi.mocked(api.executeQuery).mockRejectedValueOnce(new Error("no dictionary access"));
+    await store.executeTabSql(id, tab.sql);
+    expect(api.executeInManualTransaction).toHaveBeenCalledTimes(1);
+    expect(api.executeQuery).toHaveBeenCalledWith("original", "db", expect.stringContaining("OWNER = 'APP'"), undefined, expect.any(String), expect.objectContaining({ clientSessionId: undefined }));
+    expect(tab.txnSessionId).toBe("txn");
+    expect(tab.result?.messages?.[0].message).toBe(message);
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it("does not substitute a different session's current schema for an unqualified manual DDL", async () => {
+    const { store, id, tab } = setupSql("oracle");
+    tab.autoCommit = false;
+    tab.sql = "CREATE OR REPLACE PROCEDURE P AS BEGIN NULL; END;";
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message: "The execution is complete, but with warnings" }] }]);
+    await store.executeTabSql(id, tab.sql);
+    expect(api.executeInManualTransaction).toHaveBeenCalledTimes(1);
+    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it.each(["failed", "acknowledged"])("retains a completed DDL result when diagnostic cancellation is %s", async (outcome) => {
+    const { store, id, tab } = setupSql("oceanbase-oracle");
+    tab.sql = "CREATE PROCEDURE APP.P AS BEGIN NULL; END;";
+    const started = deferred<void>();
+    const read = deferred<Awaited<ReturnType<typeof api.executeQuery>>>();
+    const message = "The execution is complete, but with warnings";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message }] }]);
+    vi.mocked(api.executeQuery).mockImplementationOnce(() => {
+      started.resolve();
+      return read.promise;
+    });
+    if (outcome === "failed") vi.mocked(api.cancelQuery).mockRejectedValueOnce(new Error("cancel failed"));
+    else vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    const running = store.executeTabSql(id, tab.sql);
+    await started.promise;
+    const completed = tab.result;
+    await store.cancelTabExecution(id);
+    await vi.advanceTimersByTimeAsync(2100);
+    read.resolve({ ...emptyResult(), columns: ["ATTRIBUTE", "LINE", "POSITION", "TEXT"], rows: [["ERROR", 1, 1, "late error"]] });
+    await running;
+    expect(api.cancelQuery).toHaveBeenCalledTimes(1);
+    expect(tab.result).toBe(completed);
+    expect(tab.result?.messages?.[0].message).toBe(message);
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+    expect(tab.isExecuting).toBe(false);
+  });
+
+  it("keeps the original result if a diagnostic read fails and never replays DDL", async () => {
+    const { store, id, tab } = setupSql("oceanbase-oracle");
+    tab.sql = "CREATE PROCEDURE P AS BEGIN NULL; END;";
+    const message = "The execution is complete, but with warnings";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message }] }]);
+    vi.mocked(api.executeQuery).mockRejectedValueOnce(new Error("no access"));
+    await store.executeTabSql(id, tab.sql);
+    expect(tab.result?.messages?.[0].message).toBe(message);
+    expect(api.executeMulti).toHaveBeenCalledTimes(1);
+    expect(api.executeQuery).toHaveBeenCalledTimes(1);
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it("discards a late diagnostic after the editor changed and was restored", async () => {
+    const { store, id, tab } = setupSql("oceanbase-oracle");
+    tab.sql = "CREATE PROCEDURE P AS BEGIN NULL; END;";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([emptyResult()]);
+    vi.mocked(api.executeQuery).mockImplementationOnce(async () => {
+      const original = tab.sql;
+      store.updateSql(id, "");
+      store.updateSql(id, original);
+      return { ...emptyResult(), rows: [["ERROR", 1, 1, "old"]] };
+    });
+    await store.executeTabSql(id, tab.sql);
+    expect(api.executeQuery).toHaveBeenCalledTimes(1);
+    expect(tab.editorRevealRequest).toBeUndefined();
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it("keeps partial manual-transaction results and clears the dead session on a rolled-back batch", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    tab.txnPossiblyDirty = true;
+    const connections = useConnectionStore();
+    const lost = vi.spyOn(connections, "recordConnectionLostError");
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      {
+        ...emptyResult(),
+        columns: ["1"],
+        rows: [[1]],
+        statement_index: 0,
+        manual_transaction_proven_read_only: true,
+        manual_transaction_session_ended: true,
+        large_value_cells: [{ row_index: 0, column_index: 0, original_bytes: 1000, value_ref: "lob-ref" }],
+        large_value_context: { connectionId: "original", database: "db", clientSessionId: "client", txnSessionId: "txn" },
+      },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Statement 2 failed: invalid column [AB]. The manual transaction was rolled back."]],
+        execution_error: true,
+        statement_index: 1,
+        manual_transaction_session_ended: true,
+      },
+    ]);
+    await store.executeTabSql(id, "select 1 from dual;\nselect AB from dual");
+    expect(vi.mocked(api.executeInManualTransaction).mock.calls[0]?.[14]).toBe(true);
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(!!tab.txnPossiblyDirty).toBe(false);
+    expect(tab.results?.length).toBe(2);
+    expect(tab.results?.[0]?.rows).toEqual([[1]]);
+    expect(tab.results?.[0]?.execution_error).not.toBe(true);
+    // Server large values belonged to the rolled-back transaction session;
+    // the preview marker stays but the dead session context is removed.
+    expect(tab.results?.[0]?.large_value_cells?.length).toBe(1);
+    expect(tab.results?.[0]?.large_value_context).toBeUndefined();
+    expect(tab.results?.[1]?.execution_error).toBe(true);
+    // An ordinary SQL error is routed through the same connection-health check
+    // and must not mark the connection disconnected.
+    expect(lost).toHaveBeenCalledOnce();
+    expect(lost.mock.results[0]?.value).toBe(false);
+  });
+
+  it.each([
+    ["DBX-TXN-1010", "backendErrors.transaction.executionFailed", "rolled_back", "Batch 2 failed: server rejected SQL. The manual transaction was rolled back."],
+    ["DBX-TXN-1006", "backendErrors.transaction.rollbackFailed", "unknown", "Batch 2 failed: server rejected SQL."],
+  ] as const)("keeps partial SQL Server results with %s and reports the typed rollback state", async (code, messageKey, transactionOutcome, message) => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = false;
+    tab.txnPossiblyDirty = true;
+    const connections = useConnectionStore();
+    const lost = vi.spyOn(connections, "recordConnectionLostError");
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-1");
+    const backendError: BackendError = {
+      version: 1,
+      code,
+      messageKey,
+      messageParams: {},
+      source: "legacy_backend",
+      operationOutcome: "unknown",
+      detail: "server rejected SQL",
+      transactionOutcome,
+    };
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [[message]],
+        execution_error: true,
+        statement_index: 1,
+        error: backendError,
+        manual_transaction_session_ended: true,
+      },
+    ]);
+    await store.executeTabSql(id, "SELECT 1\nGO\nSELECT bad");
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(tab.txnStatus).toBe("lost");
+    expect(tab.txnNotice).toContain(i18n.global.t(messageKey));
+    expect(tab.txnNotice?.endsWith(i18n.global.t("toolbar.txnRollbackConfirmed"))).toBe(transactionOutcome === "rolled_back");
+    expect(!!tab.txnPossiblyDirty).toBe(false);
+    expect(tab.results?.length).toBe(2);
+    expect(tab.results?.[0]?.execution_error).not.toBe(true);
+    expect(tab.results?.[0]?.sourceStatement).toContain("SELECT 1");
+    expect(tab.results?.[1]?.execution_error).toBe(true);
+    expect(tab.results?.[1]?.sourceStatement).toContain("SELECT bad");
+    expect(lost).toHaveBeenCalledOnce();
+    expect(lost.mock.results[0]?.value).toBe(false);
+  });
+
+  it("marks unattributed rolled-back SQL Server results as unsafe to replay", async () => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-unattributed");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      { ...emptyResult(), columns: ["id"], rows: [[1]], manual_transaction_session_ended: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Batch 2 failed: server rejected SQL. The manual transaction was rolled back."]],
+        execution_error: true,
+        manual_transaction_session_ended: true,
+      },
+    ]);
+    await store.executeTabSql(id, "SELECT 1; SELECT 2\nGO\nSELECT bad");
+    expect(tab.results?.[0]?.sourceStatement).toBeUndefined();
+    expect(tab.results?.[0]?.sourceStatementAmbiguous).toBe(true);
+    expect(tab.results?.[1]?.sourceStatement).toBeUndefined();
+    expect(tab.results?.[1]?.sourceStatementAmbiguous).toBe(true);
+    // The ambiguity marker survives result snapshots even though the transient
+    // rollback marker is excluded.
+    const snapshot = buildTabResultSnapshot(tab)!;
+    expect(snapshot.result?.manual_transaction_session_ended).toBeUndefined();
+    expect(snapshot.result?.sourceStatementAmbiguous).toBe(true);
+  });
+
+  it("rejects direct full export of an ambiguous truncated SQL Server result", async () => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = false;
+    const begin = vi.mocked(api.beginManualTransaction);
+    begin.mockResolvedValue("sqlserver-txn-export");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      { ...emptyResult(), columns: ["id"], rows: [[1]], truncated: true, has_more: false, page_has_more: false, manual_transaction_session_ended: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Batch 2 failed: server rejected SQL. The manual transaction was rolled back."]],
+        execution_error: true,
+        manual_transaction_session_ended: true,
+      },
+    ]);
+    await store.executeTabSql(id, "SELECT id FROM dbo.many_rows; SELECT 1\nGO\nSELECT bad");
+    tab.activeResultIndex = 0;
+    tab.result = tab.results![0];
+    expect(tab.result?.sourceStatementAmbiguous).toBe(true);
+    expect(tab.result?.truncated).toBe(true);
+    begin.mockClear();
+    vi.mocked(api.executeQuery).mockClear();
+    vi.mocked(api.executeMulti).mockClear();
+
+    const guidance = i18n.global.t("grid.resultSourceAmbiguous");
+    await expect(store.fetchTabResultForExport(id)).rejects.toThrow(guidance);
+    expect(begin).not.toHaveBeenCalled();
+    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(api.executeMulti).not.toHaveBeenCalled();
+
+    // Snapshot restoration keeps the guard even though the rollback marker is
+    // excluded from snapshots.
+    const snapshot = buildTabResultSnapshot(tab)!;
+    tab.result = snapshot.result!;
+    tab.results = snapshot.results;
+    await expect(store.fetchTabResultForExport(id)).rejects.toThrow(guidance);
+
+    // A complete ambiguous result can still be exported from cached rows
+    // without starting a query or transaction.
+    tab.result = { ...tab.result!, truncated: false };
+    tab.results = [tab.result, ...(tab.results?.slice(1) ?? [])];
+    const exported = await store.fetchTabResultForExport(id);
+    expect(exported?.rows).toEqual([[1]]);
+    expect(begin).not.toHaveBeenCalled();
+    expect(api.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["confirmed rollback", "DBX-TXN-1010", "backendErrors.transaction.executionFailed", "rolled_back"],
+    ["unknown rollback", "DBX-TXN-1006", "backendErrors.transaction.rollbackFailed", "unknown"],
+  ] as const)("reports a late SQL Server response that ended the write session after the write deadline (%s)", async (_label, code, messageKey, transactionOutcome) => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-late");
+    const pending = deferred<Awaited<ReturnType<typeof api.executeInManualTransaction>>>();
+    vi.mocked(api.executeInManualTransaction).mockReturnValueOnce(pending.promise);
+    const running = store.executeTabSql(id, "UPDATE users SET active = 1\nGO\nUPDATE bad SET active = 1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeInManualTransaction).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await running).toBe(true);
+    expect(tab.isExecuting).toBe(false);
+    const backendError: BackendError = {
+      version: 1,
+      code,
+      messageKey,
+      messageParams: {},
+      source: "legacy_backend",
+      operationOutcome: "unknown",
+      detail: "server rejected SQL",
+      transactionOutcome,
+    };
+    const failureMessage = transactionOutcome === "rolled_back" ? "Batch 2 failed: server rejected SQL. The manual transaction was rolled back." : "Batch 2 failed: server rejected SQL.";
+    pending.resolve([
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [[failureMessage]],
+        execution_error: true,
+        statement_index: 1,
+        manual_transaction_session_ended: true,
+        error: backendError,
+      },
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(tab.txnStatus).toBe("lost");
+    expect(tab.txnNotice).toContain(i18n.global.t(messageKey));
+    expect(tab.txnNotice?.endsWith(i18n.global.t("toolbar.txnRollbackConfirmed"))).toBe(transactionOutcome === "rolled_back");
+    expect(!!tab.txnPossiblyDirty).toBe(false);
+    expect(tab.results?.some((result) => result.columns.includes("1") && result.rows?.[0]?.[0] === 1)).not.toBe(true);
+  });
+
+  it("leaves ambiguous SQL Server rolled-back batch error source attribution unset", async () => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-ambiguous");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Batch 2 failed: server rejected SQL. The manual transaction was rolled back."]],
+        execution_error: true,
+        manual_transaction_session_ended: true,
+      },
+    ]);
+    await store.executeTabSql(id, "SELECT 1;\nGO\nSELECT 2; SELECT bad");
+    expect(tab.results?.[0]?.sourceStatement).toContain("SELECT 1");
+    expect(tab.results?.[1]?.execution_error).toBe(true);
+    expect(tab.results?.[1]?.statement_index).toBeUndefined();
+    expect(tab.results?.[1]?.sourceStatement).toBeUndefined();
+  });
+
+  it("attributes every result set of a single-statement GO batch to the same source statement", async () => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-two-results");
+    const backendError: BackendError = {
+      version: 1,
+      code: "DBX-TXN-1010",
+      messageKey: "backendErrors.transaction.executionFailed",
+      messageParams: {},
+      source: "legacy_backend",
+      operationOutcome: "unknown",
+      detail: "server rejected SQL",
+      transactionOutcome: "rolled_back",
+    };
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      { ...emptyResult(), columns: ["first"], rows: [["one"]], statement_index: 0, manual_transaction_session_ended: true },
+      { ...emptyResult(), columns: ["second"], rows: [["two"]], statement_index: 0, manual_transaction_session_ended: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Batch 2 failed: server rejected SQL. The manual transaction was rolled back."]],
+        execution_error: true,
+        statement_index: 1,
+        error: backendError,
+        manual_transaction_session_ended: true,
+      },
+    ]);
+    await store.executeTabSql(id, "EXEC dbo.ReturnTwoResultSets;\nGO\nSELECT RAISE_ERROR;\nGO\nSELECT 3");
+    expect(tab.results?.length).toBe(3);
+    expect(tab.results?.[0]?.sourceStatement).toContain("EXEC dbo.ReturnTwoResultSets");
+    expect(tab.results?.[1]?.sourceStatement).toContain("EXEC dbo.ReturnTwoResultSets");
+    expect(tab.results?.[2]?.sourceStatement).toContain("SELECT RAISE_ERROR");
+    expect(tab.results?.[2]?.sourceStatement).not.toContain("EXEC");
+    expect(tab.txnStatus).toBe("lost");
+  });
+
+  it("clears the manual session on a rejected execution with unconfirmed rollback", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const message = "Statement 1 failed: invalid column [AB]. The manual transaction session was discarded; rollback could not be confirmed.";
+    vi.mocked(api.executeInManualTransaction).mockRejectedValueOnce(new Error(message));
+    await store.executeTabSql(id, "select AB from dual");
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(tab.result?.execution_error).toBe(true);
+    expect(tab.result?.rows?.[0]?.[0]).toContain("rollback could not be confirmed");
+  });
+
+  it("leaves an ordinary SQL error's connection marked connected on a rolled-back batch", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const connections = useConnectionStore();
+    const lost = vi.spyOn(connections, "recordConnectionLostError");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), columns: ["Error"], rows: [["Statement 1 failed: invalid column [AB]. The manual transaction was rolled back."]], execution_error: true, statement_index: 0, manual_transaction_session_ended: true }]);
+    await store.executeTabSql(id, "select AB from dual");
+    expect(lost).toHaveBeenCalledOnce();
+    expect(lost.mock.results[0]?.value).toBe(false);
+  });
+
+  it("passes a connection-reset diagnostic from a rolled-back batch to connection health", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const connections = useConnectionStore();
+    const lost = vi.spyOn(connections, "recordConnectionLostError").mockReturnValue(true);
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Statement 2 failed: Agent RPC error (-1): connection reset by peer. The manual transaction was rolled back."]],
+        execution_error: true,
+        statement_index: 1,
+        manual_transaction_session_ended: true,
+      },
+    ]);
+    await store.executeTabSql(id, "select 1 from dual;\nselect 2 from dual");
+    expect(lost).toHaveBeenCalledOnce();
+    expect(lost.mock.calls[0]?.[0]).toBe("original");
+    expect(String(lost.mock.calls[0]?.[1])).toContain("connection reset by peer");
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(tab.results?.length).toBe(2);
+  });
+
+  it("does not disconnect a replacement connection from a stale rolled-back manual response", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const pending = deferred<Awaited<ReturnType<typeof api.executeInManualTransaction>>>();
+    vi.mocked(api.executeInManualTransaction).mockReturnValueOnce(pending.promise);
+    const lost = vi.spyOn(useConnectionStore(), "recordConnectionLostError");
+    const running = store.executeTabSql(id, "select 1 from dual;\nselect 2 from dual");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeInManualTransaction).toHaveBeenCalledOnce();
+    store.updateConnection(id, "replacement", "db2");
+    store.updateConnection(id, "original", "db");
+    pending.resolve([
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_session_ended: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Statement 2 failed: connection reset by peer. The manual transaction was rolled back."]],
+        execution_error: true,
+        statement_index: 1,
+        manual_transaction_session_ended: true,
+      },
+    ]);
+    expect(await running).toBe(false);
+    expect(lost).not.toHaveBeenCalled();
+  });
+
   it("ignores stale SQL errors after disconnect and release", async () => {
     const { store, id, tab } = setupSql();
     const lost = vi.spyOn(useConnectionStore(), "recordConnectionLostError");

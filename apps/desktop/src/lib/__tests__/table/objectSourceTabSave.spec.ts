@@ -176,8 +176,36 @@ describe("App object source tab Save handler", () => {
     await expect(pending).resolves.toBe(false);
     expect(draft.tab.sql).toBe(draft.sql);
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
-    expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("ERROR 3:12 missing identifier"), 5000);
+    expect(draft.tab.objectSourceCompileErrors?.messages).toMatchObject([{ line: 3, position: 12, text: "missing identifier", unlocated: true }]);
+    expect(draft.tab.uiState?.activeOutputView).toBe("messages");
+    expect(draft.toast).not.toHaveBeenCalled();
     expect(draft.toast).not.toHaveBeenCalledWith("objects.sourceSaved", 2000);
+  });
+
+  it.each(["matching", "changed", "unconfirmed", "readback-failed"])("checks the exact write before revealing a %s diagnostic", async (scenario) => {
+    const draft = openDraft("CompilerPosition");
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(async () => {
+      const result = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
+      result.acknowledged = scenario !== "unconfirmed";
+      result.readback!.definitionMatches = scenario !== "changed";
+      result.readback!.state = scenario === "readback-failed" ? "readback-failed" : "invalid";
+      result.readback!.compilerMessages = [{ attribute: "ERROR", line: 1, position: 1, text: "PLS-00201" }];
+      return result;
+    });
+    const pending = draft.save();
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(pending).resolves.toBe(false);
+    if (scenario === "matching") {
+      expect(draft.tab.editorRevealRequest).toMatchObject({ line: 1, column: draft.sql.indexOf("FUNCTION") + 1 });
+      expect(draft.tab.uiState?.activeOutputView).toBe("messages");
+      expect(draft.toast).not.toHaveBeenCalled();
+    } else {
+      expect(draft.tab.objectSourceCompileErrors).toBeUndefined();
+      expect(draft.tab.editorRevealRequest).toBeUndefined();
+      expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("PLS-00201"), 5000);
+    }
   });
 
   it("does not attach compiler locations to source edited after the save started", async () => {

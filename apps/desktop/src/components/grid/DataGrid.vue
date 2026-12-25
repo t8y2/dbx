@@ -520,7 +520,7 @@ import { filterObjectBrowserTableColumns } from "@/lib/table/objectBrowserTableI
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { reserveDataGridHeaderLine } from "@/lib/dataGrid/dataGridHeaderLayout";
 import { buildColumnIndexMap, columnIndexCacheAction, columnIndexColorClass, columnIndexNameKey, type ColumnIndexKind } from "@/lib/dataGrid/dataGridColumnIndexIcon";
-import { isSchemaAware, supportsTableStructureEditing } from "@/lib/database/databaseCapabilities";
+import { getDatabaseCapability, isSchemaAware, supportsTableStructureEditing } from "@/lib/database/databaseCapabilities";
 import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, saveTableDataQueryDefaults, type TableDataQueryDefaultsScope } from "@/lib/table/tableDataQueryDefaults";
 import { rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import { buildDataGridLocalFilterOptions, restoreDataGridLocalColumnFilters, type DataGridLocalFilterOption } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
@@ -994,6 +994,7 @@ const columnTypeMap = computed(() => {
           characterMaximumLength: col.character_maximum_length,
           numericPrecision: col.numeric_precision,
           numericScale: col.numeric_scale,
+          databaseType: resolvedDatabaseType.value,
         }),
       );
     }
@@ -3839,7 +3840,10 @@ function onHeaderClickCapture(event: MouseEvent) {
 }
 
 function onHeaderClick(visibleColIdx: number, event: MouseEvent) {
-  if (!suppressHeaderClickIfNeeded(event)) selectColumn(visibleColIdx, event);
+  if (suppressHeaderClickIfNeeded(event)) return;
+  // A bulk edit writes to the current selection, so it has to end before the selection moves.
+  commitInlineBulkEdit(currentIoTDBTimestampEditValue());
+  selectColumn(visibleColIdx, event);
 }
 
 function updateGridHorizontalViewport(element: HTMLElement) {
@@ -4748,7 +4752,7 @@ const canDeleteExistingRows = computed(() => !!props.customSaveHandler || canDel
 watch(
   () => [props.databaseType, props.connectionId, props.database, props.tableMeta?.schema, props.tableMeta?.tableName],
   async () => {
-    if ((props.databaseType !== "hive" && props.databaseType !== "transwarp") || !props.connectionId || !props.database || !props.tableMeta) {
+    if (!getDatabaseCapability(props.databaseType).tableData.requiresTransactionalTableForExistingRows || !props.connectionId || !props.database || !props.tableMeta) {
       hiveTableTransactional.value = undefined;
       return;
     }

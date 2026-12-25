@@ -77,7 +77,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
 
   // A target switch invalidates publication immediately. Only the owner of the
   // running slot can clear its flags, including when the old target is gone.
-  function track(tab: QueryTab, executionId: string, connectionId: string) {
+  function track(tab: QueryTab, executionId: string, connectionId: string, preserveResult?: (tab: QueryTab) => boolean) {
     const epoch = targetEpoch(tab);
     const cancelCount = tab.cancelRequestCount ?? 0;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -106,7 +106,8 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     }
 
     function settle(status: "acknowledged" | "missing" | "failed", error?: unknown) {
-      if (!current()) {
+      // Cancellation of a follow-up read cannot change a published SQL outcome.
+      if (!current() || run.resultFinalized) {
         finish();
         return;
       }
@@ -119,7 +120,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
         failBatchSqlExecution(tab, executionId, error, false);
       }
       finishBatchSqlExecution(tab, executionId, status === "acknowledged");
-      if (!restorePendingResultRun(tab, executionId) && status !== "missing") {
+      if (!restorePendingResultRun(tab, executionId) && status !== "missing" && !preserveResult?.(tab)) {
         publishError(tab, status === "failed" ? error : new Error("Query canceled"));
       }
       finish();
@@ -134,15 +135,15 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
       settleTimer = setTimeout(() => settle("acknowledged"), CANCEL_ACK_SETTLE_TIMEOUT_MS);
     }
 
-    const run = { executionId, current, cancelled, retire, finish, settle, acknowledge };
+    const run = { executionId, current, cancelled, retire, finish, settle, acknowledge, resultFinalized: false };
     active.set(tab, run);
     return run;
   }
 
-  function beginExecution(tab: QueryTab, executionId: string, connectionId = tab.connectionId, runId: string | null = null, startedAt = Date.now()) {
+  function beginExecution(tab: QueryTab, executionId: string, connectionId = tab.connectionId, runId: string | null = null, startedAt = Date.now(), options?: { preserveResult?: (tab: QueryTab) => boolean }) {
     // Transfer the slot without emitting a transient idle state to synchronous watchers.
     active.get(tab)?.retire();
-    const run = track(tab, executionId, connectionId);
+    const run = track(tab, executionId, connectionId, options?.preserveResult);
     tab.isExecuting = true;
     tab.isCancelling = false;
     tab.executingResultRunId = runId;

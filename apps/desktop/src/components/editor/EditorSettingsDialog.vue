@@ -345,6 +345,7 @@ import {
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
   mcpWebBackendUrl,
+  mcpProfileEnv,
   type McpHttpClientTab,
   type McpLaunchConfig,
   preferMcpNativeLaunch,
@@ -2138,6 +2139,9 @@ const sqlShortcutFormPreviewSql = computed(() =>
       sqlByDatabaseType: sqlShortcutForm.value.sqlByDatabaseType,
     },
     sqlShortcutForm.value.kind === "select-limit" ? sqlShortcutPreviewDatabaseType.value : sqlShortcutForm.value.editingDatabaseType || undefined,
+    // Generated keywords (not the stored template) follow the formatter case, so
+    // the preview must show exactly what the action will insert (#17301).
+    settingsStore.editorSettings.sqlFormatter.keywordCase,
   ),
 );
 
@@ -5857,7 +5861,7 @@ const mcpLaunchConfig = computed<McpLaunchConfig | undefined>(() => {
       },
     };
   }
-  const env = mcpStatus.value?.data_dir ? { DBX_DATA_DIR: mcpStatus.value.data_dir } : undefined;
+  const env = mcpProfileEnv(mcpStatus.value);
   if (mcpStatus.value?.native_bin_path) {
     return preferMcpNativeLaunch({ command: "dbx-mcp-server", env }, mcpStatus.value.native_bin_path);
   }
@@ -15754,10 +15758,11 @@ LIMIT 100;</pre>
             </div>
           </template>
 
-          <!-- Built-in count: read-only SQL -->
+          <!-- Built-in count: read-only SQL, rendered through the same preview
+               so its keywords follow the formatter case like the inserted body -->
           <div v-else-if="sqlShortcutFormIsBuiltin" class="flex flex-col gap-1.5">
             <Label>{{ t("settings.sqlShortcutsSql") }}</Label>
-            <pre class="overflow-x-auto whitespace-pre-wrap rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed">{{ sqlShortcutForm.sql }}</pre>
+            <pre class="overflow-x-auto whitespace-pre-wrap rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed">{{ sqlShortcutFormPreviewSql }}</pre>
             <p class="text-xs text-muted-foreground">
               {{ t("settings.sqlShortcutsVariableHint", { token: SQL_SHORTCUT_TABLE_TOKEN }) }}
             </p>

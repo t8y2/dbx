@@ -1,6 +1,11 @@
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import type { ObjectSourceKind } from "@/types/database";
 
-function oracleCompilationHeader(sql: string) {
+function dictionaryName(token: { kind: string; text: string }) {
+  return token.kind === "quoted_identifier" ? token.text.slice(1, -1).replaceAll('""', '"') : token.text.toUpperCase();
+}
+
+export function oracleCompilationHeader(sql: string) {
   const tokens = tokenizeSqlSemantic(sql, "oracle").filter((token) => token.kind !== "comment");
   if (tokens[0]?.normalized !== "create") return null;
   let index = 1;
@@ -11,23 +16,21 @@ function oracleCompilationHeader(sql: string) {
   const unit = tokens[index];
   if (unit?.kind !== "word" || !/^(?:procedure|function|package|type|trigger|view)$/.test(unit.normalized)) return null;
   index++;
-  if (["package", "type"].includes(unit.normalized) && tokens[index]?.normalized === "body") index++;
+  const isBody = ["package", "type"].includes(unit.normalized) && tokens[index]?.normalized === "body";
+  if (isBody) index++;
   const first = tokens[index];
   const conditional = first?.normalized === "if" && tokens[index + 1]?.normalized === "not" && tokens[index + 2]?.normalized === "exists";
   if (conditional) index += 3;
   const qualifiedName = tokens[index];
   if (tokens[index + 1]?.text === ".") index += 2;
   const name = tokens[index];
-  if (!first || !name || !["word", "quoted_identifier"].includes(name.kind)) return null;
-  return { start: unit.span.start, prefixStart: first.span.start, qualifiedStart: qualifiedName.span.start, nameStart: name.span.start, conditional };
+  if (!first || !qualifiedName || !name || !["word", "quoted_identifier"].includes(name.kind) || !["word", "quoted_identifier"].includes(qualifiedName.kind)) return null;
+  const objectType = (unit.normalized.toUpperCase() + (isBody ? "_BODY" : "")) as ObjectSourceKind;
+  const owner = qualifiedName === name ? undefined : dictionaryName(qualifiedName);
+  return { objectType, owner, name: dictionaryName(name), start: unit.span.start, prefixStart: first.span.start, qualifiedStart: qualifiedName.span.start, nameStart: name.span.start, conditional };
 }
 
-export function oracleCompilationSourceStart(sql: string): number | null {
-  return oracleCompilationHeader(sql)?.start ?? null;
-}
-
-export function oracleDeclarationDiagnosticOffset(sql: string, message: { line: number; position: number }, detail: string): number | null {
-  const header = oracleCompilationHeader(sql);
+export function oracleDeclarationDiagnosticOffset(sql: string, message: { line: number; position: number }, detail: string, header = oracleCompilationHeader(sql)): number | null {
   if (!header) return null;
   const body = sql.slice(header.start);
   const raw = routineDiagnosticOffset(body, message);

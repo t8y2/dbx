@@ -3009,8 +3009,12 @@ fn read_xlsx_rich_text<R: BufRead>(
     }
 }
 
+/// A cell that only holds whitespace is the Excel user's idea of an empty cell: the spacebar
+/// "clears" it, and the grid renders it indistinguishable from blank. With the option on it
+/// therefore follows the empty-string rule and imports as NULL (covers spaces, tabs, and the
+/// no-break spaces web exports leave behind); with the option off the value is preserved as-is.
 fn xlsx_string_value(value: Cow<'_, str>, empty_string_as_null: bool) -> serde_json::Value {
-    if empty_string_as_null && value.is_empty() {
+    if empty_string_as_null && value.trim().is_empty() {
         serde_json::Value::Null
     } else {
         serde_json::Value::String(value.into_owned())
@@ -5600,7 +5604,9 @@ fn textual_source_columns_for_import(
 /// On strongly typed targets numeric and temporal columns have no empty-string value: PostgreSQL and strict MySQL
 /// reject `''`, and SQL Server silently stores `0` for numeric columns. Delimited imports keep
 /// empty fields as `""` by default (only `\N` means NULL), so an empty cell bound for one
-/// of these columns is written as NULL instead (#17222). Text columns keep the empty string.
+/// of these columns is written as NULL instead (#17222). Whitespace-only strings count as empty
+/// here as well: Excel cells "cleared" with a space arrive as `" "`, which strict MySQL/MariaDB
+/// rejects with `ERROR 1366: Incorrect integer value: ' '`. Text columns keep the string.
 fn is_empty_string_for_non_text_target(
     value: &serde_json::Value,
     data_type: Option<&str>,
@@ -5608,7 +5614,7 @@ fn is_empty_string_for_non_text_target(
 ) -> bool {
     // SQLite affinity permits empty text even in INTEGER/DATE columns. Preserve
     // the source's distinction between empty text and an explicit NULL.
-    value.as_str().is_some_and(str::is_empty)
+    value.as_str().is_some_and(|value| value.trim().is_empty())
         && sql_import_dialect_family(*db_type) != SqlImportDialectFamily::Sqlite
         && data_type.is_some_and(is_numeric_or_temporal_import_target_type)
 }
@@ -11071,6 +11077,58 @@ mod tests {
     }
 
     #[test]
+    fn xlsx_whitespace_only_cells_follow_the_empty_string_option() {
+        // Excel cells "cleared" with the spacebar hold " " (and web exports leave no-break
+        // spaces behind): with the option on they import as NULL, otherwise byte-for-byte.
+        let sheet_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:C2"/>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>inline_space</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>shared_nbsp</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>formula_space</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t> </t></is></c>
+      <c r="B2" t="s"><v>0</v></c>
+      <c r="C2" t="str"><f>" "</f><v> </v></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+        let shared_strings_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1">
+  <si><t>&#160;</t></si>
+</sst>"#;
+        let path =
+            std::env::temp_dir().join(format!("dbx-table-import-whitespace-cells-{}.xlsx", uuid::Uuid::new_v4()));
+        std::fs::write(&path, build_preview_test_xlsx(sheet_xml, Some(shared_strings_xml))).unwrap();
+
+        let on = TableImportParseOptions { empty_string_as_null: Some(true), ..TableImportParseOptions::default() };
+        let off = TableImportParseOptions { empty_string_as_null: Some(false), ..TableImportParseOptions::default() };
+        for (options, expected) in [
+            (&on, vec![serde_json::Value::Null, serde_json::Value::Null, serde_json::Value::Null]),
+            (&off, vec![serde_json::json!(" "), serde_json::json!("\u{00a0}"), serde_json::json!(" ")]),
+        ] {
+            let parsed = parse_xlsx_file_with_options(&path.to_string_lossy(), options, 10).unwrap();
+            let (preview, _) = parse_xlsx_preview_file_with_options(&path.to_string_lossy(), options, 10).unwrap();
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+            stream_xlsx_rows_to_channel(&path.to_string_lossy(), options, 500, None, HashSet::new(), false, sender)
+                .unwrap();
+            let mut streamed_rows = Vec::new();
+            while let Some(message) = receiver.blocking_recv() {
+                if let XlsxStreamMessage::Rows(rows) = message.unwrap() {
+                    streamed_rows.extend(rows);
+                }
+            }
+            assert_eq!(parsed.rows, vec![expected.clone()], "parse, {options:?}");
+            assert_eq!(preview.rows, vec![expected.clone()], "preview, {options:?}");
+            assert_eq!(streamed_rows, vec![expected], "stream, {options:?}");
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn xlsx_text_escape_decoder_preserves_invalid_and_protected_sequences() {
         for (encoded, expected) in [
             ("a_x000D_\nb", "a\r\nb"),
@@ -13983,6 +14041,36 @@ second</t></si>
             normalize_import_value(&serde_json::json!(""), None, &DatabaseType::Postgres, false, None),
             serde_json::json!("")
         );
+    }
+
+    #[test]
+    fn whitespace_only_fields_import_as_null_for_numeric_and_temporal_targets() {
+        // Excel cells "cleared" with a space arrive as `" "` and the create-table inference
+        // sample (first 100 rows) may never see one, so the column stays numeric; strict
+        // MySQL/MariaDB then rejects the row with `ERROR 1366: Incorrect integer value: ' '`.
+        // Whitespace-only text therefore follows the same NULL rule as `""` (#17222).
+        for value in [" ", "\u{00a0}", " \t\r\n"] {
+            let batches = import_batches_for(
+                vec![vec![serde_json::json!(value), serde_json::json!(value)]],
+                &[("n", "int"), ("d", "date")],
+                &DatabaseType::Mysql,
+            );
+            assert_eq!(batches[0].sql, "INSERT INTO `issue_6491` (`n`, `d`) VALUES\n(NULL, NULL)");
+
+            let batches =
+                import_batches_for(vec![vec![serde_json::json!(value)]], &[("n", "bigint")], &DatabaseType::Postgres);
+            assert_eq!(batches[0].sql, "INSERT INTO \"issue_6491\" (\"n\") VALUES\n(NULL)");
+        }
+
+        // Text targets keep the whitespace byte-for-byte...
+        let batches = import_batches_for(vec![vec![serde_json::json!(" ")]], &[("note", "text")], &DatabaseType::Mysql);
+        assert_eq!(batches[0].sql, "INSERT INTO `issue_6491` (`note`) VALUES\n(' ')");
+
+        // ...and SQLite affinity keeps the source's whitespace even in typed columns.
+        for db in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            let batches = import_batches_for(vec![vec![serde_json::json!(" ")]], &[("n", "INTEGER")], &db);
+            assert!(batches[0].sql.ends_with("(' ')"), "{db:?}: {}", batches[0].sql);
+        }
     }
 
     #[test]

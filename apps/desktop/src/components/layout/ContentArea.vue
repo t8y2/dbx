@@ -11,7 +11,8 @@ import { extractGraphCells, graphPropertyFromUpdateResult, type GraphEdge, type 
 import { graphAdapterForDatabase } from "@/lib/graph/graphAdapters";
 import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
-import { hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
+import { currentCompilerReport, hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
+import { firstCompilerErrorPosition, visibleQueryMessages } from "@/lib/query/routineCompilation";
 import { isBatchResultIncomplete } from "@/lib/query/queryPaginationResult";
 import { batchResultInsertRequest } from "@/lib/query/queryResultBatchInsert";
 import { batchSqlRecoveryState, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
@@ -78,7 +79,6 @@ import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomC
 import { Switch } from "@/components/ui/switch";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import HelpTooltip from "@/components/ui/tooltip/HelpTooltip.vue";
-import { oracleDeclarationDiagnosticOffset } from "@/lib/table/routineSourceDiagnosticOffset";
 import ColumnInfoPanel from "@/components/editor/ColumnInfoPanel.vue";
 import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 const PlDebugPanel = defineAsyncComponent(() => import("@/components/debug/PlDebugPanel.vue"));
@@ -188,6 +188,7 @@ const ExplainPlanViewer = defineAsyncComponent(() => import("@/components/explai
 const QueryChart = defineAsyncComponent(() => import("@/components/chart/QueryChart.vue"));
 const GraphResultView = defineAsyncComponent(() => import("@/components/graph/GraphResultView.vue"));
 import { useQueryStore } from "@/stores/queryStore";
+import { planMaxComputeQueryExports } from "@/lib/sql/contextMenuExportSql";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import type { ContentAreaSurfaceEmits, ContentAreaSurfaceProps } from "@/components/layout/querySurfaces";
@@ -221,7 +222,7 @@ import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { dataTabExecutionDatabase } from "@/lib/table/dataTabExecutionDatabase";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection, isMaxComputeJdbcConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import { supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { chartableColumnIndexes } from "@/lib/dataGrid/chartData";
 import { elasticsearchJsonResponseForResult } from "@/lib/elasticsearch/elasticsearchJsonResponse";
@@ -910,6 +911,7 @@ async function exportSelectedResultSheets(items: ResultSetItem[], allRows: boole
         throw new Error(t("grid.exportDatabaseRowLimit", { limit: settings.exportRowLimit }));
       }
       if (allRows && item.incomplete) {
+        if (item.result.sourceStatementAmbiguous) throw new Error(t("grid.resultSourceAmbiguous"));
         sheet.readFullResult = queryStore.captureTabResultForExport(tabId, item.result);
         if (!sheet.readFullResult) throw new Error(t("tabs.batchExportUnavailable", { name: sheetName }));
       }
@@ -1174,9 +1176,9 @@ const canShowExplainOutput = computed(() => !!props.activeTab.explainPlan || !!p
 const resultMessages = computed<QueryMessage[]>(() => {
   if (props.activeTab.liveQueryMessages?.length) return props.activeTab.liveQueryMessages;
   const results = props.activeTab.results?.length ? props.activeTab.results : props.activeTab.result ? [props.activeTab.result] : [];
-  return results.flatMap(queryResultMessages);
+  return visibleQueryMessages(results.flatMap(queryResultMessages), objectSourceCompileErrors.value);
 });
-const resultMessageCount = computed(() => resultMessages.value.length);
+const resultMessageCount = computed(() => resultMessages.value.length + (objectSourceCompileErrors.value?.messages.length ?? 0));
 const canShowMessagesOutput = computed(() => resultMessageCount.value > 0);
 const showStandaloneResultToolbar = computed(() => activeElasticsearchJsonResponse.value || props.activeOutputView !== "result" || (redisResultViewMode.value === "console" && canShowRedisConsoleOutput.value) || !props.activeTab.result || !hasTabularResult.value);
 const standaloneResultToolbarCompact = computed(() => isDataGridToolbarCompact(standaloneResultToolbarWidth.value, standaloneResultToolbarViewportWidth.value));
@@ -1546,23 +1548,14 @@ const objectSourceSaveElapsedSeconds = computed(() => formatElapsedSeconds(objec
 // Naming the phase turns a blank wait into visible progress.
 // Compilation errors belong to the object they were reported for; a reused tab must
 // not point its error lines at unrelated source.
-const objectSourceCompileErrors = computed(() => {
-  const reported = props.activeTab.objectSourceCompileErrors;
-  const source = props.activeTab.objectSource;
-  if (!reported || !source || reported.name !== source.name || reported.objectType !== source.objectType) return null;
-  if (reported.editorRevision !== undefined && reported.editorRevision !== (props.activeTab.objectSourceEditorRevision ?? 0)) return null;
-  return reported;
-});
-function revealCompileError(position: { line: number; column: number; text?: string }) {
-  const tab = props.activeTab;
-  if (effectiveDatabaseTypeForConnection(props.activeConnection) === "oceanbase-oracle" && objectSourceCompileErrors.value?.editorRevision !== undefined) {
-    const offset = oracleDeclarationDiagnosticOffset(tab.sql, { line: position.line, position: position.column }, position.text ?? "");
-    if (offset === null) return;
-    const lines = tab.sql.slice(0, offset).split("\n");
-    queryStore.revealEditorPosition(tab.id, { line: lines.length, column: (lines[lines.length - 1]?.length ?? 0) + 1 });
-    return;
-  }
-  queryStore.revealEditorPosition(tab.id, position);
+const objectSourceCompileErrors = computed(() => currentCompilerReport(props.activeTab));
+const compilerErrorLines = computed(() => objectSourceCompileErrors.value?.messages.filter((item) => item.attribute === "ERROR" && !item.unlocated).map((item) => item.line));
+function dismissCompilerErrors() {
+  queryStore.setObjectSourceCompileErrors(props.activeTab.id, undefined);
+  if (!resultMessages.value.length) selectOutputView(props.activeTab.id, "result");
+}
+function revealCompileError(position: { line: number; column: number }) {
+  queryStore.revealEditorPosition(props.activeTab.id, position);
 }
 const objectSourceSaveLabel = computed(() => {
   const stage = props.activeTab.objectSourceSave?.stage;
@@ -1740,8 +1733,15 @@ watch(
           } else if (executionCompletion) {
             return;
           }
-          if (error) {
-            if (!completion || completion.revoked || !completion.executionId || result.sourceExecutionId !== completion.executionId || props.activeTab.sql !== completion.sql || props.activeTab.result !== result) return;
+          const report = objectSourceCompileErrors.value;
+          const compilation = report?.executionId && report.executionId === result?.sourceExecutionId;
+          if (error || compilation) {
+            if (!completion || completion.revoked || !completion.executionId || result?.sourceExecutionId !== completion.executionId || props.activeTab.sql !== completion.sql || props.activeTab.result !== result) return;
+            if (compilation) {
+              const first = firstCompilerErrorPosition(report);
+              if (first) revealCompileError(first);
+              return;
+            }
             const mapped = sqlErrorEditorOffset(activeResultErrorOffsetOptions());
             if (mapped) completion.editor?.scrollCursorIntoView?.(mapped.offset);
           } else {
@@ -2454,7 +2454,10 @@ function unfoldAll(): boolean {
 async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[]; statements?: string[] }) {
   const tab = props.activeTab;
   if (!tab || tab.mode !== "query") return;
-  if (payload.statements && payload.statements.length > 1) {
+  const statements = payload.statements?.length ? payload.statements : [payload.sql];
+  const queries = isMaxComputeJdbcConnection(connectionStore.getConfig(tab.connectionId)) ? planMaxComputeQueryExports(statements) : statements.map((sql) => ({ sql, setupSql: undefined }));
+  if (queries.length === 0) return;
+  if (queries.length > 1) {
     // One file per selected statement; every export goes through the same tracker as a single-query export.
     let directory = "";
     if (isTauriRuntime()) {
@@ -2462,8 +2465,8 @@ async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" 
       if (!picked) return;
       directory = picked;
     }
-    const fileNames = multiQueryExportFileNames(payload.statements.length, payload.format);
-    for (const [index, statement] of payload.statements.entries()) await queryStore.exportQuerySqlDirect(tab.id, statement, payload.format, joinExportPath(directory, fileNames[index]!));
+    const fileNames = multiQueryExportFileNames(queries.length, payload.format);
+    for (const [index, query] of queries.entries()) await queryStore.exportQuerySqlDirect(tab.id, query.sql, payload.format, joinExportPath(directory, fileNames[index]!), undefined, query.setupSql);
     return;
   }
   let filePath = `query-result.${payload.format}`;
@@ -2477,7 +2480,7 @@ async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" 
     if (!picked) return;
     filePath = picked;
   }
-  await queryStore.exportQuerySqlDirect(tab.id, payload.sql, payload.format, filePath, payload.columnComments);
+  await queryStore.exportQuerySqlDirect(tab.id, queries[0]!.sql, payload.format, filePath, payload.columnComments, queries[0]!.setupSql);
 }
 
 function pasteClipboardAsSqlInCondition() {
@@ -2785,7 +2788,8 @@ defineExpose({
                   :compress-request-id="compressSqlRequest?.tabId === activeTab.id ? compressSqlRequest.id : undefined"
                   :keyword-case-request-id="keywordCaseRequest?.tabId === activeTab.id ? keywordCaseRequest.id : undefined"
                   :keyword-case-request-mode="keywordCaseRequest?.tabId === activeTab.id ? keywordCaseRequest.mode : undefined"
-                  :execution-error="activeQueryError"
+                  :execution-error="objectSourceCompileErrors ? '' : activeQueryError"
+                  :compiler-error-lines="compilerErrorLines"
                   :execution-error-sql="activeTab.lastExecutedSql"
                   :execution-error-result="activeQueryError ? activeTab.result : undefined"
                   :result-columns="activeTab.result?.columns"
@@ -2833,14 +2837,6 @@ defineExpose({
                   @close-column-panel="onHandleCloseColumnPanel"
                 />
               </div>
-              <ObjectSourceCompileErrors
-                v-if="objectSourceCompileErrors"
-                :messages="objectSourceCompileErrors.messages"
-                :object-name="objectSourceCompileErrors.name"
-                @navigate="revealCompileError"
-                @fix-with-ai="(instruction) => emit('fixWithAi', activeTab.id, instruction)"
-                @dismiss="queryStore.setObjectSourceCompileErrors(activeTab.id, undefined)"
-              />
               <ColumnInfoPanel
                 v-if="showColumnInfo"
                 :columns="columnInfoColumns"
@@ -3544,7 +3540,18 @@ defineExpose({
 
             <RedisQueryConsoleOutput v-else-if="activeOutputView === 'result' && redisResultViewMode === 'console' && canShowRedisConsoleOutput" :result="activeTab.result" :results="activeTab.results" :loading="activeTab.isExecuting" />
 
-            <QueryMessagesView v-else-if="activeOutputView === 'messages'" class="flex-1 min-h-0" :messages="resultMessages" />
+            <template v-else-if="activeOutputView === 'messages'">
+              <ObjectSourceCompileErrors
+                v-if="objectSourceCompileErrors"
+                :messages="objectSourceCompileErrors.messages"
+                :object-name="objectSourceCompileErrors.name"
+                :write-acknowledged="!objectSourceCompileErrors.executionId"
+                @navigate="revealCompileError"
+                @fix-with-ai="(instruction) => emit('fixWithAi', activeTab.id, instruction)"
+                @dismiss="dismissCompilerErrors"
+              />
+              <QueryMessagesView v-if="resultMessages.length || !objectSourceCompileErrors" class="flex-1 min-h-0" :messages="resultMessages" />
+            </template>
 
             <template v-else>
               <ElasticsearchJsonResponsePanel v-if="activeElasticsearchJsonResponse" ref="elasticsearchJsonResponsePanelRef" class="flex-1 min-h-0" :status="activeElasticsearchJsonResponse.status" :body="activeElasticsearchJsonResponse.body" />

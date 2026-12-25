@@ -102,6 +102,10 @@ export function jdbcConnectionUsesDriverRowOffset(connection: JdbcDialectConnect
   return !JDBC_STATEMENT_MAX_ROWS_URL_PREFIXES.some((prefix) => url.startsWith(prefix));
 }
 
+export function isMaxComputeJdbcConnection(connection?: JdbcDialectConnection): boolean {
+  return connection?.db_type === "jdbc" && (connection.connection_string?.trim().toLowerCase().startsWith("jdbc:odps:") ?? false);
+}
+
 export function effectiveDatabaseTypeForConnection(connection?: JdbcDialectConnection): DatabaseType | undefined {
   if (!connection) return undefined;
   if (connection.db_type === "gbase8s") return "informix";

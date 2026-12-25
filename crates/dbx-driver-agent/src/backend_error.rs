@@ -203,7 +203,7 @@ impl BackendError {
             ManualTransactionFailureKind::IdleTimeout => CatalogCode::TransactionIdleTimeout,
             ManualTransactionFailureKind::ExecutionFailed => CatalogCode::TransactionExecutionFailed,
         };
-        let mut error = Self::new(
+        let error = Self::new(
             catalog_entry(code),
             BackendErrorSource::LegacyBackend,
             BackendErrorOrigin::database(BackendErrorAdapter::Native),
@@ -221,8 +221,13 @@ impl BackendError {
             bounded_detail(detail),
             None,
         );
-        error.transaction_outcome = Some(outcome);
-        error
+        error.with_transaction_outcome(outcome)
+    }
+
+    /// Add the transaction cleanup outcome while preserving the statement error.
+    pub fn with_transaction_outcome(mut self, outcome: TransactionOutcome) -> Self {
+        self.transaction_outcome = Some(outcome);
+        self
     }
 
     /// Convert a typed Agent error into the stable v1 JDBC catalog envelope.

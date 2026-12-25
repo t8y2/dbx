@@ -777,6 +777,7 @@ pub async fn execute_in_manual_transaction(
     bound_statements: Option<Vec<db::BlobBoundStatement>>,
     defer_lobs: Option<bool>,
     report_compilation_errors: Option<bool>,
+    preserve_partial_results: Option<bool>,
 ) -> Result<Vec<dbx_core::query::ExecuteMultiResult>, ManualTransactionCommandError> {
     let messages = query_messages_callback(&app, &state, execution_id.as_deref());
     dbx_core::query::query_messages::with_query_messages(
@@ -798,6 +799,10 @@ pub async fn execute_in_manual_transaction(
                 execution_id,
                 timeout_secs,
                 report_compilation_errors: report_compilation_errors.unwrap_or(false),
+                // Opt-in from the request: editor execution asks for partial
+                // results so a rolled-back batch keeps its earlier tabs (#16290);
+                // other callers keep the rejection contract.
+                preserve_partial_results: preserve_partial_results.unwrap_or(false),
             },
         ),
     )

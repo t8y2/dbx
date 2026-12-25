@@ -176,6 +176,24 @@ pub async fn list_databases_core(state: &AppState, connection_id: &str) -> Resul
     retry_metadata_connection(state, connection_id, None, || list_databases_once(state, connection_id)).await
 }
 
+/// Only the sidebar requests unavailable databases and their status, so the
+/// ordinary database list still supplies the online names to query callers.
+pub async fn list_sqlserver_sidebar_databases_core(
+    state: &AppState,
+    connection_id: &str,
+) -> Result<Option<Vec<db::sqlserver::SqlServerSidebarDatabase>>, String> {
+    retry_metadata_connection(state, connection_id, None, || async {
+        let pool_handle = state.pool_handle(connection_id).await;
+        let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) else {
+            return Ok(None);
+        };
+        let _permit = state.acquire_metadata_permit(connection_id, None, DatabaseType::SqlServer, None).await?;
+        let mut client = lock_sqlserver_metadata_client(&client).await?;
+        db::sqlserver::list_sidebar_databases(&mut client).await.map(Some)
+    })
+    .await
+}
+
 /// Lists XuguDB tablespaces and their physical data files for the selected
 /// database. This is deliberately a no-op for every other database type so
 /// the common schema surface and non-Xugu drivers remain untouched.

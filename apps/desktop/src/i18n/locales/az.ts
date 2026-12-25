@@ -543,6 +543,18 @@ export default withEnglishFallback({
     historyLoadMore: "Daha çox yüklə",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "Bərpa edilir",
+      recovering: "Bərpa prosesi gedir",
+      recoveryPending: "Bərpa gözləyir",
+      suspect: "Şübhəli",
+      emergency: "Fövqəladə rejim",
+      offline: "Oflayn",
+      copying: "Kopyalanır",
+      singleUser: "Tək istifadəçi",
+      restrictedUser: "Məhdud istifadəçi",
+      readOnly: "Yalnız oxuma",
+    },
     connections: "ƏLAQƏLƏR",
     noConnections: "Hələ əlaqə yoxdur",
     importExport: "İdxal / ixrac",

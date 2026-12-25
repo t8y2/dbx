@@ -2698,6 +2698,40 @@ pub async fn list_databases(client: &mut SqlServerClient) -> Result<Vec<Database
         .collect())
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct SqlServerDatabaseStatus {
+    state: Option<u8>,
+    user_access: Option<u8>,
+    is_read_only: Option<bool>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct SqlServerSidebarDatabase {
+    name: String,
+    sqlserver_status: SqlServerDatabaseStatus,
+}
+
+pub async fn list_sidebar_databases(client: &mut SqlServerClient) -> Result<Vec<SqlServerSidebarDatabase>, String> {
+    let stream = client
+        .query("SELECT name, state, user_access, is_read_only FROM sys.databases ORDER BY name", &[])
+        .await
+        .map_err(|error| error.to_string())?;
+    let rows = stream.into_first_result().await.map_err(|error| error.to_string())?;
+    rows.iter()
+        .map(|row| {
+            Ok(SqlServerSidebarDatabase {
+                name: row.try_get::<&str, _>(0)?.unwrap_or_default().to_owned(),
+                sqlserver_status: SqlServerDatabaseStatus {
+                    state: row.try_get(1)?,
+                    user_access: row.try_get(2)?,
+                    is_read_only: row.try_get(3)?,
+                },
+            })
+        })
+        .collect::<Result<_, tiberius::error::Error>>()
+        .map_err(|error| error.to_string())
+}
+
 pub async fn list_database_metadata(client: &mut SqlServerClient) -> Result<Vec<DatabaseInfo>, String> {
     let rows = match list_database_metadata_rows(client).await {
         Ok(rows) => rows,

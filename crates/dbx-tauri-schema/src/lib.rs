@@ -12,6 +12,7 @@ macro_rules! define_registry {
 
 define_registry![
     list_databases,
+    list_sqlserver_sidebar_databases,
     list_database_metadata,
     list_database_storage,
     list_xugu_tablespaces,

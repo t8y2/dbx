@@ -1215,6 +1215,18 @@ export default withEnglishFallback({
     noMatch: "Совпадений нет",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "Восстановление из копии",
+      recovering: "Восстановление",
+      recoveryPending: "Ожидает восстановления",
+      suspect: "Подозрительная",
+      emergency: "Аварийный режим",
+      offline: "Вне сети",
+      copying: "Копирование",
+      singleUser: "Один пользователь",
+      restrictedUser: "Ограниченный доступ",
+      readOnly: "Только чтение",
+    },
     connections: "ПОДКЛЮЧЕНИЯ",
     noConnections: "Подключений пока нет",
     importExport: "Импорт / экспорт",

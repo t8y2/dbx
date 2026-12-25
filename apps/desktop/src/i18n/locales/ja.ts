@@ -1418,6 +1418,18 @@ export default withEnglishFallback({
     noMatch: "一致する項目がありません",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "復元中",
+      recovering: "回復中",
+      recoveryPending: "回復保留中",
+      suspect: "障害の疑い",
+      emergency: "緊急モード",
+      offline: "オフライン",
+      copying: "コピー中",
+      singleUser: "シングルユーザー",
+      restrictedUser: "制限ユーザー",
+      readOnly: "読み取り専用",
+    },
     connections: "接続",
     noConnections: "まだ接続がありません",
     importExport: "インポート / エクスポート",

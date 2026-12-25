@@ -1329,6 +1329,10 @@ export async function listDatabases(connectionId: string): Promise<DatabaseInfo[
   return get(`/api/schema/databases?${qs({ connection_id: connectionId })}`);
 }
 
+export async function listSqlServerSidebarDatabases(connectionId: string): Promise<DatabaseInfo[] | null> {
+  return get(`/api/schema/sqlserver/sidebar-databases?${qs({ connection_id: connectionId })}`);
+}
+
 export async function listDatabaseMetadata(connectionId: string): Promise<DatabaseInfo[]> {
   return get(`/api/schema/database-metadata?${qs({ connection_id: connectionId })}`);
 }

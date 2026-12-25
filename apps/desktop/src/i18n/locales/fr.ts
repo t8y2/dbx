@@ -1116,6 +1116,18 @@ export default withEnglishFallback({
     noMatch: "Aucun résultat",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "Restauration",
+      recovering: "Récupération",
+      recoveryPending: "Récupération en attente",
+      suspect: "Suspecte",
+      emergency: "Urgence",
+      offline: "Hors ligne",
+      copying: "Copie",
+      singleUser: "Utilisateur unique",
+      restrictedUser: "Utilisateurs restreints",
+      readOnly: "Lecture seule",
+    },
     connections: "CONNEXIONS",
     noConnections: "Aucune connexion pour l'instant",
     importExport: "Import / Export",

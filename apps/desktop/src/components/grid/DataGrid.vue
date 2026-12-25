@@ -598,7 +598,6 @@ const cellDetailButtonEnabled = computed(() => settingsStore.editorSettings.data
 const cellDetailDialogDefault = computed(() => settingsStore.editorSettings.dataGridCellDetailDialogDefault);
 const dataGridCrosshairHighlight = computed(() => settingsStore.editorSettings.dataGridCrosshairHighlight);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
-// The DOM rows use a 1.2 line height, eight pixels of padding and a border.
 const gridRowHeight = computed(() => dataGridRowHeight(tableFontSize.value, settingsStore.editorSettings.dataGridRowPadding));
 const rowNumberWidth = ref(DATA_GRID_ROW_NUM_WIDTH);
 const largeValueResolutionVersion = ref(0);
@@ -18845,6 +18844,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     ref="scrollerRef"
                     class="data-grid-scroller dbx-data-grid-font-family h-full overflow-x-auto overscroll-none"
                     :class="{
+                      'data-grid-scroller--custom-row-padding': settingsStore.editorSettings.dataGridRowPadding !== 'auto',
                       'is-scrolling': isScrolling,
                       'has-horizontal-scrollbar': hasGridHorizontalOverflow,
                     }"
@@ -20141,6 +20141,11 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 .data-grid-row {
   line-height: 1.2;
   background-color: var(--data-grid-cell-bg);
+}
+
+.data-grid-scroller--custom-row-padding :is(.data-grid-cell, .data-grid-row-number) {
+  padding-block: 0;
+  align-content: center;
 }
 
 /* 行列十字高亮：覆盖基础单元格变量而非只涂父行，避免不透明 data-grid-cell /

@@ -581,7 +581,21 @@ export function createConnectionLifecycle({
     return connectionConfigFingerprint(nextConnections[index]!);
   }
 
-  async function retryConnectAfterExpiredPassword(config: ConnectionConfig, localAttempt: number, error: unknown, defaultRememberPassword: boolean): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword: boolean }> {
+  async function connectDbOnce(config: ConnectionConfig, localAttempt: number): Promise<{ id: string; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
+    if (config.db_type === "oracle" && !config.one_time && config.oracle_connection_type !== "tns" && !config.connection_string?.trim()) {
+      const result = await withConnectionAttemptTimeout(api.connectDbWithInfo(config, localAttempt), config);
+      return { id: result.id, oracleConnectVariant: result.oracleConnectVariant };
+    }
+    const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
+    return { id };
+  }
+
+  async function retryConnectAfterExpiredPassword(
+    config: ConnectionConfig,
+    localAttempt: number,
+    error: unknown,
+    defaultRememberPassword: boolean,
+  ): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword: boolean; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
     const message = connectionErrorMessage(error);
     if (!isPasswordExpiredFailure(config, message)) throw error;
     const { useExpiredPasswordPromptStore } = await import("@/stores/expiredPasswordPromptStore");
@@ -595,12 +609,13 @@ export function createConnectionLifecycle({
     if (!prompted) throw error;
     const updatedConfig = { ...config, password: prompted.newPassword };
     ensureLocalConnectionAttemptActive(updatedConfig.id, localAttempt);
-    const id = await withConnectionAttemptTimeout(api.connectDb(updatedConfig, localAttempt), updatedConfig);
+    const { id, oracleConnectVariant } = await connectDbOnce(updatedConfig, localAttempt);
     return {
       config: updatedConfig,
       id,
       rememberPassword: prompted.updateSavedPassword,
       overrideRememberPassword: true,
+      oracleConnectVariant,
     };
   }
 
@@ -609,13 +624,9 @@ export function createConnectionLifecycle({
     localAttempt: number,
     defaultRememberPassword = false,
   ): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword?: boolean; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
-    if (config.db_type === "oracle" && !config.one_time && config.oracle_connection_type !== "tns" && !config.connection_string?.trim()) {
-      const result = await withConnectionAttemptTimeout(api.connectDbWithInfo(config, localAttempt), config);
-      return { config, id: result.id, rememberPassword: false, oracleConnectVariant: result.oracleConnectVariant };
-    }
     try {
-      const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
-      return { config, id, rememberPassword: false };
+      const { id, oracleConnectVariant } = await connectDbOnce(config, localAttempt);
+      return { config, id, rememberPassword: false, oracleConnectVariant };
     } catch (error) {
       const message = connectionErrorMessage(error);
       if (isPasswordExpiredFailure(config, message)) {
@@ -626,8 +637,8 @@ export function createConnectionLifecycle({
       config = prompted.config;
       ensureLocalConnectionAttemptActive(config.id, localAttempt);
       try {
-        const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
-        return { config, id, rememberPassword: prompted.rememberPassword };
+        const { id, oracleConnectVariant } = await connectDbOnce(config, localAttempt);
+        return { config, id, rememberPassword: prompted.rememberPassword, oracleConnectVariant };
       } catch (retryError) {
         if (isPasswordExpiredFailure(config, connectionErrorMessage(retryError))) {
           return retryConnectAfterExpiredPassword(config, localAttempt, retryError, defaultRememberPassword || prompted.rememberPassword);

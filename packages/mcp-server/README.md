@@ -201,6 +201,8 @@ For a MySQL-to-MySQL transfer, call `dbx_prepare_transfer` first, review the res
 }
 ```
 
+For MySQL and OceanBase MySQL mode, set `source.schema` to `source.database`. Optional `table_filters` keys must name selected tables. Each value can be a predicate or a single read-only `SELECT` or `WITH` query. Local and Web MCP check all filter reads against the selected source database before preview and start, including reads in joins and subqueries.
+
 The returned `transfer_id` can be passed to `dbx_transfer_status` or `dbx_cancel_transfer`. Status responses include the task state and persisted table-level items such as pending, running, succeeded, failed, or cancelled.
 
 Salesforce connections take SOQL through `dbx_execute_query` and list objects through `dbx_list_tables`. `dbx_execute_batch` and `dbx_open_session` are refused: SOQL is read-only, and every call is a stateless REST request with no session to pin. A record write is a two-step confirmed operation — `dbx_salesforce_prepare_write` returns a summary plus a single-use `confirm_token` that expires after 5 minutes, a person approves that summary, and `dbx_salesforce_apply_write` sends exactly the prepared statement. Preparing needs the per-connection **Allow DML** switch in DBX Settings → MCP, which is off by default, and Salesforce cannot roll an applied write back.
@@ -599,6 +601,8 @@ MCP 配置：
 | `dbx_send_message` | 向支持的消息队列 Topic 发送消息 |
 | `dbx_open_table` | 在 DBX 桌面端打开表 |
 | `dbx_execute_and_show` | 执行查询并在 DBX 桌面端展示结果 |
+
+迁移 MySQL 或 OceanBase MySQL 模式的数据时，`source.schema` 必须与 `source.database` 一致。可选的 `table_filters` 以选中的表名为键，值可以是筛选条件或单条只读 `SELECT`、`WITH` 查询。本地和 Web MCP 都会在预览和启动前校验读取范围，联表和子查询也只能读取本次选定的源库。
 
 `dbx_execute_query` 支持可选参数 `max_rows`（取值 1–1000，默认 100；越界值会被夹取到范围内，而不是报错）。该参数仅对 SQL 连接生效：MongoDB shell 命令始终最多返回 100 行，路由到批量执行器的多语句脚本每条语句最多返回 100 行。
 

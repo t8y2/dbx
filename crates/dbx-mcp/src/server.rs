@@ -1505,6 +1505,7 @@ impl DbxMcpServer {
         if !source_scope.visible || source_level < dbx_core::mcp_access::McpAccessLevel::Read {
             return Err(tool_error("SCOPE_OUT_OF_POLICY", "The source database is outside the MCP transfer scope."));
         }
+        authorize_transfer_reads(source, request)?;
         let target_scope =
             access.resolve(&target.group_ids, &target.connection.id, Some(("database", target_database)));
         let target_level = access
@@ -1612,6 +1613,7 @@ impl DbxMcpServer {
 
         // Resolve both endpoints and the policy again after the prompt. Any
         // change while the dialog is open invalidates the approval.
+        self.ensure_tool_allowed("dbx_start_transfer").await?;
         let refreshed_source = self.resolve_connection(&request.source.selector).await?;
         let refreshed_target = self.resolve_connection(&request.target.selector).await?;
         if refreshed_source.connection != source.connection || refreshed_target.connection != target.connection {
@@ -1621,6 +1623,7 @@ impl DbxMcpServer {
         self.resolve_database(Some(transfer.target_database.clone()), &refreshed_target)?;
         self.resolve_schema(Some(transfer.source_schema.clone()))?;
         self.resolve_schema(Some(transfer.target_schema.clone()))?;
+        authorize_transfer_reads(&refreshed_source, transfer)?;
         let refreshed_access = self
             .backend
             .load_mcp_access_policy()
@@ -8373,6 +8376,54 @@ fn ensure_sql_database_scope(
     Ok(())
 }
 
+/// Both Local and Web dispatch through this gate before preview or start.
+/// MySQL uses the database as its schema. A transfer grants one source
+/// database even when the connection permits ordinary queries across several.
+#[allow(clippy::result_large_err)]
+fn authorize_transfer_reads(
+    source: &ResolvedConnection,
+    request: &dbx_core::transfer::TransferRequest,
+) -> Result<(), CallToolResult> {
+    use dbx_core::transfer::{count_sql_with_where, parse_transfer_table_filter, TransferTableFilter};
+
+    let database = &request.source_database;
+    if request.source_schema != *database {
+        return Err(tool_error("DATABASE_OUT_OF_SCOPE", "The MySQL source schema must match the source database."));
+    }
+    if request.table_filters.is_empty() {
+        return Ok(());
+    }
+    let connection = &source.connection;
+    let transfer_scope = DatabaseScope::Selected(vec![database.clone()]);
+    let mut policy = effective_policy_for_database_with_groups(&source.policy, &source.group_ids, connection, database);
+    policy.read_only = true;
+    for (table, raw) in &request.table_filters {
+        if !request.tables.contains(table) {
+            return Err(tool_error("INVALID_TRANSFER_FILTER", "Filters must refer to selected source tables."));
+        }
+        // A full query replaces the table read. Predicates can contain
+        // subqueries, so check the engine's SELECT, never a bare expression.
+        let sql =
+            match parse_transfer_table_filter(raw).map_err(|error| tool_error("INVALID_TRANSFER_FILTER", error))? {
+                None => continue,
+                Some(TransferTableFilter::Query(query)) => query,
+                Some(TransferTableFilter::Predicate(_)) => count_sql_with_where(
+                    table,
+                    &request.source_schema,
+                    &connection.db_type,
+                    Some(raw.as_str()),
+                    request.source_catalog.as_deref(),
+                ),
+            };
+        ensure_sql_database_scope(&transfer_scope, connection, database, &sql)?;
+        ensure_sql_database_execution_scope(&source.policy, connection, database, &sql)?;
+        dbx_core::query::read_only_gate::require_single_read_only_statement(&sql, connection.db_type)
+            .map_err(|error| tool_error("INVALID_TRANSFER_FILTER", error.to_string()))?;
+        validate_sql_policy(connection, &policy, database, &sql, false)?;
+    }
+    Ok(())
+}
+
 fn is_database_discovery_sql(sql: &str) -> bool {
     let normalized = sql.trim().trim_end_matches(';').trim().to_ascii_lowercase();
     matches!(normalized.as_str(), "show databases" | "show schemas")
@@ -9527,6 +9578,111 @@ mod tests {
         ServiceExt,
     };
     use std::{collections::HashSet, sync::atomic::AtomicUsize, time::Duration};
+
+    fn transfer_request(filter: &str) -> TransferRequest {
+        serde_json::from_value(json!({
+            "source": {"connection_id":"src", "database":"app", "schema":"app"},
+            "target": {"connection_id":"dst", "database":"copy", "schema":"copy"},
+            "tables":["orders", "users"], "content":"data_only", "confirm":true,
+            "table_filters":{"users":filter}
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn transfer_filters_require_single_read_only_source_queries() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("src", "src", "mysql", "app"), connection("dst", "dst", "mysql", "copy")],
+            policy: McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() },
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+        for (filter, allowed) in [
+            ("", true),
+            ("WHERE active = 1", true),
+            ("SELECT * FROM app.users WHERE id > 0", true),
+            ("WITH u AS (SELECT * FROM app.users) SELECT * FROM u", true),
+            ("SELECT * FROM app.users FOR UPDATE", false),
+            ("SELECT * FROM app.users; SELECT 1", false),
+            ("WITH u AS (SELECT * FROM other.users) SELECT * FROM u", false),
+        ] {
+            let (transfer, source, _) = server.resolve_transfer_request(&transfer_request(filter)).await.unwrap();
+            let result = authorize_transfer_reads(&source, &transfer);
+            assert_eq!(result.is_ok(), allowed, "{filter}: {result:?}");
+        }
+        let (mut transfer, source, _) = server.resolve_transfer_request(&transfer_request("active = 1")).await.unwrap();
+        transfer.tables = vec!["orders".into()];
+        let error = authorize_transfer_reads(&source, &transfer).unwrap_err();
+        assert!(result_text(&error).contains("INVALID_TRANSFER_FILTER"));
+        transfer.table_filters.clear();
+        transfer.source_schema = "other".into();
+        let error = authorize_transfer_reads(&source, &transfer).unwrap_err();
+        assert!(result_text(&error).contains("DATABASE_OUT_OF_SCOPE"));
+    }
+
+    #[tokio::test]
+    async fn transfer_rechecks_tool_access_after_approval() {
+        let policy = call_safety_policy(true);
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("src", "src", "mysql", "app"), connection("dst", "dst", "mysql", "copy")],
+            policy: policy.clone(),
+            tool_approval_answer: Some(true),
+            policy_after_approval: Some(McpGlobalPolicy { allowed_tool_names: Some(vec![]), ..policy }),
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        let mut request = transfer_request("active = 1");
+        request.mode = McpTransferMode::Overwrite;
+        let result = server.start_transfer(Parameters(request)).await;
+        assert!(result_text(&result).contains("TOOL_OUT_OF_SCOPE"), "{result:?}");
+        assert_eq!(backend.tool_approvals.lock().unwrap().len(), 1);
+    }
+
+    async fn check_transfer_source_scope(backend: Arc<dyn DbxBackend>, web: bool) {
+        let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), web);
+        for filter in ["SELECT * FROM other.users", "WHERE id IN (SELECT id FROM other.users)"] {
+            for start in [false, true] {
+                let request = Parameters(transfer_request(filter));
+                let result =
+                    if start { server.start_transfer(request).await } else { server.prepare_transfer(request).await };
+                assert!(result_text(&result).contains("DATABASE_OUT_OF_SCOPE"), "{filter}: {result:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_filters_enforce_source_scope_locally_and_over_web() {
+        use axum::{extract::Request, Json, Router};
+        let configs = vec![connection("src", "src", "mysql", "app"), connection("dst", "dst", "mysql", "copy")];
+        let policy = McpGlobalPolicy { read_only: false, ..Default::default() };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("dbx.db");
+        let storage = dbx_core::storage::Storage::open(&path).await.unwrap();
+        storage.save_connections(&configs).await.unwrap();
+        storage.save_mcp_global_policy(&policy).await.unwrap();
+        check_transfer_source_scope(Arc::new(crate::LocalBackend::open(&path).await.unwrap()), false).await;
+
+        let mut v1 = json!(policy);
+        v1["configured"] = json!(true);
+        let v2 = json!(dbx_core::mcp_access::McpAccessPolicy::from_v1(&policy));
+        let router = Router::new().fallback(move |request: Request| {
+            let body = match request.uri().path() {
+                "/api/auth/check" => json!({"authenticated":true,"required":false,"setup_required":false}),
+                "/api/app-settings/mcp-policy" => v1.clone(),
+                "/api/app-settings/mcp-access-policy" => v2.clone(),
+                "/api/connection/list" => json!(configs),
+                "/api/layout/sidebar" => json!({"groups":[], "order":[]}),
+                _ => serde_json::Value::Null,
+            };
+            async move { Json(body) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let http_server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let web = crate::WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        check_transfer_source_scope(Arc::new(web), true).await;
+        http_server.abort();
+    }
 
     #[test]
     fn transfer_text_contains_payload_and_normalizes_transfer_id() {

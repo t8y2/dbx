@@ -976,6 +976,7 @@ watch(targetDatabase, async (db) => {
 
 async function applyTransferPrefill() {
   resetState();
+  const isCancelled = taskLoadTracker.watchGuard();
   pendingSourceSchemaPrefill.value = props.prefillSchema ?? "";
   pendingSelectedTablesPrefill.value = props.prefillTables?.length ? [...props.prefillTables] : null;
   if (props.prefillViews?.length) {
@@ -987,29 +988,33 @@ async function applyTransferPrefill() {
     skipSourceWatch.value = true;
     sourceConnectionId.value = props.prefillConnectionId;
     if (isCatalogCapable(props.prefillConnectionId)) {
-      await loadCatalogs(props.prefillConnectionId, "source");
+      await loadCatalogs(props.prefillConnectionId, "source", isCancelled);
+      if (isCancelled()) return;
       if (props.prefillCatalog) {
         sourceCatalog.value = props.prefillCatalog;
       }
       if (sourceCatalog.value) {
-        await loadDatabasesForCatalog(props.prefillConnectionId, sourceCatalog.value, "source");
+        await loadDatabasesForCatalog(props.prefillConnectionId, sourceCatalog.value, "source", isCancelled);
       }
     } else {
-      await loadDatabases(props.prefillConnectionId, "source");
+      await loadDatabases(props.prefillConnectionId, "source", isCancelled);
     }
+    if (isCancelled()) return;
     if (props.prefillDatabase !== undefined) sourceDatabase.value = encodedDatabase(props.prefillConnectionId, props.prefillDatabase);
   }
   if (props.prefillTargetConnectionId) {
     skipTargetWatch.value = true;
     targetConnectionId.value = props.prefillTargetConnectionId;
     if (isCatalogCapable(props.prefillTargetConnectionId)) {
-      await loadCatalogs(props.prefillTargetConnectionId, "target");
+      await loadCatalogs(props.prefillTargetConnectionId, "target", isCancelled);
+      if (isCancelled()) return;
       if (targetCatalog.value) {
-        await loadDatabasesForCatalog(props.prefillTargetConnectionId, targetCatalog.value, "target");
+        await loadDatabasesForCatalog(props.prefillTargetConnectionId, targetCatalog.value, "target", isCancelled);
       }
     } else {
-      await loadDatabases(props.prefillTargetConnectionId, "target");
+      await loadDatabases(props.prefillTargetConnectionId, "target", isCancelled);
     }
+    if (isCancelled()) return;
     if (props.prefillTargetDatabase !== undefined) targetDatabase.value = encodedDatabase(props.prefillTargetConnectionId, props.prefillTargetDatabase);
   }
 }

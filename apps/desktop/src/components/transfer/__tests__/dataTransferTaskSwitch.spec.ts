@@ -55,11 +55,15 @@ vi.mock("@/components/diff/SchemaDiffDeployStep.vue", () => ({
 }));
 
 // Each listSchemas call waits until the test releases it, so the response order can be chosen.
+const databaseOptionRequests = vi.hoisted(() => [] as Array<((resolve: (values: string[]) => void) => void) | undefined>);
 const schemaRequests = vi.hoisted(() => [] as Array<{ database: string; release: () => void }>);
 
 vi.mock("@/composables/useDatabaseOptions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/composables/useDatabaseOptions")>()),
-  fetchNamespaceOptionsForConnection: async () => ["spxtdb1", "spxtdb2", "spxtdb6"],
+  fetchNamespaceOptionsForConnection: async () => {
+    const deferred = databaseOptionRequests.shift();
+    return deferred ? await new Promise<string[]>(deferred) : ["spxtdb1", "spxtdb2", "spxtdb6"];
+  },
 }));
 
 vi.mock("@/lib/backend/api", async (importOriginal) => ({
@@ -122,8 +126,8 @@ async function releaseAll() {
 
 type DialogState = Record<string, any>;
 
-/** Mounts the dialog closed (children stubbed) and exposes its setup state to drive the form directly. */
-function mountDialog(): DialogState {
+/** Mounts the dialog with children stubbed and exposes its setup state to drive the form directly. */
+function mountDialog(props: Partial<{ open: boolean; prefillConnectionId: string; prefillDatabase: string; prefillTargetConnectionId: string; prefillTargetDatabase: string }> = {}): DialogState {
   const pinia = createPinia();
   setActivePinia(pinia);
   const store = useConnectionStore(pinia);
@@ -137,7 +141,7 @@ function mountDialog(): DialogState {
   store.ensureConnected = async () => undefined;
   const dialog = ref<ComponentPublicInstance | null>(null);
   app = createApp({
-    render: () => h(DataTransferDialog, { ref: dialog, open: false }),
+    render: () => h(DataTransferDialog, { ref: dialog, open: false, ...props }),
   });
   app.use(pinia);
   app.use(
@@ -163,6 +167,7 @@ function formSummary(state: DialogState) {
 afterEach(() => {
   app?.unmount();
   app = undefined;
+  databaseOptionRequests.length = 0;
   schemaRequests.length = 0;
 });
 
@@ -214,6 +219,34 @@ describe("DataTransferDialog saved task switching", () => {
 
     for (const lookup of editLookups) lookup.release();
     await settle();
+    expect(formSummary(state)).toEqual(loaded);
+    expect(state.isConfigDirty).toBe(false);
+  });
+
+  it.each(["source", "target"] as const)("does not let a delayed %s prefill overwrite a saved task", async (side) => {
+    let resolvePrefill: ((values: string[]) => void) | undefined;
+    if (side === "target") databaseOptionRequests.push(undefined);
+    databaseOptionRequests.push((resolve) => {
+      resolvePrefill = resolve;
+    });
+    const state = mountDialog({
+      open: true,
+      prefillConnectionId: "pg",
+      prefillDatabase: "spxtdb1",
+      prefillTargetConnectionId: "pg",
+      prefillTargetDatabase: "spxtdb1",
+    });
+    await settle();
+    expect(resolvePrefill).toBeTypeOf("function");
+
+    const load = state.loadTaskIntoForm(savedTask("saved", "spxtdb2"));
+    await releaseAll();
+    expect(await load).toBe(true);
+    const loaded = formSummary(state);
+    expect(loaded).toEqual([databaseOption(state.sourceDatabases, "spxtdb2"), "ld", databaseOption(state.targetDatabases, "spxtdb6"), "ld", ["tbq_cx_list_result"]]);
+
+    resolvePrefill!(["spxtdb1", "spxtdb2", "spxtdb6"]);
+    await releaseAll();
     expect(formSummary(state)).toEqual(loaded);
     expect(state.isConfigDirty).toBe(false);
   });

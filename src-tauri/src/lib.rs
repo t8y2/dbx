@@ -2893,6 +2893,8 @@ pub fn run() {
             commands::mcp_http_server::save_mcp_http_server_settings,
             commands::mcp_http_server::mcp_http_server_status,
             commands::mcp_http_server::rotate_mcp_http_server_token,
+            commands::app_settings::load_startup_ssh_forward_ids,
+            commands::app_settings::set_startup_ssh_forward,
             commands::app_settings::load_editor_settings,
             commands::app_settings::save_editor_settings,
             commands::app_settings::load_global_search_settings,

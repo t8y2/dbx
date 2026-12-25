@@ -74,6 +74,7 @@ const CONFIG_SECRET_BLOB_KEY: &str = "config";
 pub(crate) const GLOBAL_SECRET_NAMESPACE: &str = "dbx.global";
 const STORAGE_DB_FILE_NAME: &str = "dbx.db";
 static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+const STARTUP_SSH_FORWARD_KEY_PREFIX: &str = "startup_ssh_forward:";
 const APP_STATE_EDITOR_SETTINGS_KEY: &str = "editor_settings";
 const APP_STATE_OPEN_TABS_KEY: &str = "open_tabs";
 const APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY: &str = "saved_sql_editor_positions";
@@ -6411,6 +6412,30 @@ impl Storage {
             })
             .await?;
         json.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
+    }
+
+    pub async fn load_startup_ssh_forward_ids(&self) -> Result<Vec<String>, String> {
+        self.with_conn(|conn| {
+            let mut statement = conn
+                .prepare("SELECT substr(key, length(?1) + 1) FROM app_state WHERE key GLOB (?1 || '*') ORDER BY key")
+                .map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([STARTUP_SSH_FORWARD_KEY_PREFIX], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<String>, _>>().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub async fn set_startup_ssh_forward(&self, connection_id: &str, enabled: bool) -> Result<(), String> {
+        let key = format!("{STARTUP_SSH_FORWARD_KEY_PREFIX}{connection_id}");
+        if enabled {
+            return self.save_app_state_value(&key, &serde_json::Value::Bool(true)).await;
+        }
+        self.with_conn(move |conn| {
+            conn.execute("DELETE FROM app_state WHERE key = ?1", [key]).map(|_| ()).map_err(|error| error.to_string())
+        })
+        .await
     }
 
     pub async fn save_editor_settings(&self, settings: &serde_json::Value) -> Result<(), String> {

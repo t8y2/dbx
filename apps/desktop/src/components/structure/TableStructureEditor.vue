@@ -6784,6 +6784,7 @@ const isEditioningTriggerView = computed(
 );
 const insteadOfTriggerView = computed(() => props.tableType === "view" && !isEditioningTriggerView.value);
 const needsOracleTriggerViewDdl = computed(() => isOracleTriggerView.value && !isEditioningTriggerView.value && (!ddlFetched.value || !rawDdlContent.value.trim()) && !triggers.value.some((trigger) => /^INSTEAD OF\b/i.test(trigger.original?.timing.trim() ?? "")));
+const triggerViewDdlError = computed(() => !triggersLoading.value && !secondaryMetadataErrors.value.triggers && needsOracleTriggerViewDdl.value && ddlLoadError.value);
 const canAddTrigger = computed(() => canEditTriggers.value && !triggersLoading.value && !(isOracleTriggerView.value && ddlLoading.value));
 const supportsTriggerEnableToggle = computed(() => isOracleTriggerEditor.value || isSqlServerTriggerEditor.value);
 
@@ -10678,6 +10679,9 @@ watch(
           </TabsContent>
 
           <TabsContent ref="triggersScrollerRef" v-if="tableMetadataCapabilities.triggers" value="triggers" class="col-start-1 row-start-2 structure-card-scroller m-0 min-h-0 flex-1 overflow-auto p-[var(--structure-cell-px)]" @scroll.passive="onStructureContentScroll('triggers', $event)">
+            <div v-if="triggerViewDdlError" role="alert" class="mb-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {{ triggerViewDdlError }}
+            </div>
             <div v-if="triggersLoading" class="flex items-center justify-center gap-2 py-10 text-muted-foreground">
               <Loader2 class="h-4 w-4 animate-spin" />
               {{ t("common.loading") }}
@@ -10685,13 +10689,10 @@ watch(
             <div v-else-if="secondaryMetadataErrors.triggers" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {{ secondaryMetadataErrors.triggers }}
             </div>
-            <div v-else-if="needsOracleTriggerViewDdl && ddlLoadError" role="alert" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-              {{ ddlLoadError }}
-            </div>
-            <div v-else-if="triggers.length === 0" class="py-10 text-center text-muted-foreground">
+            <div v-else-if="triggers.length === 0 && !triggerViewDdlError" class="py-10 text-center text-muted-foreground">
               {{ t("structureEditor.emptyReadonly") }}
             </div>
-            <div v-else class="flex h-full min-h-0 flex-col gap-1.5">
+            <div v-else-if="triggers.length" class="flex h-full min-h-0 flex-col gap-1.5">
               <!-- Trigger list (master) -->
               <div v-show="!triggerEditorExpanded || !selectedTrigger" class="min-h-24 shrink-0 overflow-auto rounded-md border" :class="selectedTrigger ? 'max-h-[35%]' : 'max-h-full'">
                 <div

@@ -139,6 +139,21 @@ it.each(["permission denied", "No DDL available"])("blocks the first Oracle view
   expect(rpc.getTableDisplayDdl).toHaveBeenCalledTimes(2);
 });
 
+it("keeps an existing compound trigger selectable when the Oracle view DDL read fails", async () => {
+  rpc.listTriggers.mockResolvedValue([{ name: "EXISTING", timing: "COMPOUND", event: "INSERT", statement: "BEGIN NULL; END;" }] satisfies TriggerInfo[]);
+  rpc.getTableDisplayDdl.mockRejectedValueOnce(new Error("permission denied"));
+  const { host, addButton, newTriggerTiming } = await mountView("oracle");
+
+  addButton()!.click();
+  await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain("permission denied"));
+  expect(newTriggerTiming()).toBeUndefined();
+  const existing = host.querySelector<HTMLElement>('span[title="EXISTING"]');
+  expect(existing).not.toBeNull();
+  existing!.click();
+  await vi.waitFor(() => expect(host.querySelector("[data-trigger-parameters]")).not.toBeNull());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("permission denied");
+});
+
 it("releases the Oracle view DDL loading state when a retained editor reconnects", async () => {
   const ddlRead = Promise.withResolvers<string>();
   rpc.getTableDisplayDdl.mockReturnValueOnce(ddlRead.promise).mockResolvedValueOnce(editioningDdl);

@@ -2,6 +2,8 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { revealExportedPath } from "@/lib/export/exportPath";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { ToastAction } from "@/composables/useToast";
+import i18n from "@/i18n";
+import { translateBackendError } from "@/i18n/backend-errors";
 
 export function shouldAutoRevealExportedFile(): boolean {
   if (!isTauriRuntime()) return false;
@@ -51,8 +53,8 @@ export function notifyExportComplete(options: NotifyExportCompleteOptions): void
       label: openFolderLabel,
       onClick: () => {
         void revealExportedFile(trimmed, (error) => {
-          const message = error instanceof Error ? error.message : String(error);
-          toast(`Failed to open folder: ${message}`, 5000);
+          const { t } = i18n.global;
+          toast(t("exportProgress.openFolderFailed", { message: translateBackendError(t, error) }), 5000);
         });
       },
     };

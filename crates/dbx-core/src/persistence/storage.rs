@@ -6429,11 +6429,23 @@ impl Storage {
 
     pub async fn set_startup_ssh_forward(&self, connection_id: &str, enabled: bool) -> Result<(), String> {
         let key = format!("{STARTUP_SSH_FORWARD_KEY_PREFIX}{connection_id}");
-        if enabled {
-            return self.save_app_state_value(&key, &serde_json::Value::Bool(true)).await;
-        }
+        let connection_id = connection_id.to_owned();
         self.with_conn(move |conn| {
-            conn.execute("DELETE FROM app_state WHERE key = ?1", [key]).map(|_| ()).map_err(|error| error.to_string())
+            if enabled {
+                let saved = conn
+                    .execute(
+                        "INSERT OR REPLACE INTO app_state (key, value_json)
+                         SELECT ?1, 'true' WHERE EXISTS (SELECT 1 FROM connections WHERE id = ?2)",
+                        params![key, connection_id],
+                    )
+                    .map_err(|error| error.to_string())?;
+                if saved == 0 {
+                    return Err("The saved connection no longer exists.".into());
+                }
+            } else {
+                conn.execute("DELETE FROM app_state WHERE key = ?1", [key]).map_err(|error| error.to_string())?;
+            }
+            Ok(())
         })
         .await
     }
@@ -8196,6 +8208,18 @@ fn preserve_unreadable_connections_for_replacement(
     Ok(preserved_ids)
 }
 
+fn delete_unreferenced_startup_ssh_forwards(tx: &Transaction<'_>) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM app_state
+         WHERE key GLOB (?1 || '*') AND NOT EXISTS (
+             SELECT 1 FROM connections WHERE id = substr(app_state.key, length(?1) + 1)
+         )",
+        [STARTUP_SSH_FORWARD_KEY_PREFIX],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
 fn delete_unreferenced_connection_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     retained_ids: &[String],
@@ -8415,6 +8439,7 @@ impl Storage {
                 )
                 .map_err(|e| e.to_string())?;
             }
+            delete_unreferenced_startup_ssh_forwards(&tx)?;
             tx.commit().map_err(|e| e.to_string())
         })
         .await
@@ -8534,6 +8559,7 @@ impl Storage {
                     params![mqtt_history_key, mqtt_retention_key],
                 )
                 .map_err(|e| e.to_string())?;
+                delete_unreferenced_startup_ssh_forwards(&tx)?;
             }
             tx.commit().map_err(|e| e.to_string())?;
             Ok(removed)
@@ -10742,7 +10768,8 @@ fn apply_sync_connections_in_tx(
     if merge_existing {
         Ok(())
     } else {
-        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)
+        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)?;
+        delete_unreferenced_startup_ssh_forwards(tx)
     }
 }
 
@@ -15997,6 +16024,49 @@ mod tests {
         assert!(policy.configured);
         assert!(!policy.allow_dangerous_sql);
         assert_eq!(policy.query_timeout_secs, None);
+    }
+
+    #[tokio::test]
+    async fn startup_ssh_forward_selection_follows_saved_connection_lifetime() {
+        let path = temp_db_path("startup-ssh-forward-lifetime");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let kept = plain_connection("kept", "");
+        let removed = plain_connection("removed", "");
+        storage.save_connections(&[kept.clone(), removed.clone()]).await.unwrap();
+        storage.set_startup_ssh_forward(&kept.id, true).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+
+        storage.save_connections(std::slice::from_ref(&kept)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept.id.clone(), removed.id.clone()]);
+
+        storage.delete_connections(std::slice::from_ref(&removed.id)).await.unwrap();
+        assert!(storage.set_startup_ssh_forward(&removed.id, true).await.is_err());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept.id.clone()]);
+
+        storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() }).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        assert!(storage.remove_connection_for_mcp(&removed.id).await.unwrap());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept.id.clone()]);
+
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        let codec = storage.secret_codec_for_write(false).await.unwrap();
+        let kept_id = kept.id.clone();
+        storage
+            .with_conn(move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|error| error.to_string())?;
+                apply_sync_connections_in_tx(&tx, &codec, &[kept], false)?;
+                tx.commit().map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept_id]);
+
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

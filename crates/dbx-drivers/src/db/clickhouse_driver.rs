@@ -132,6 +132,7 @@ impl Clone for ChClient {
 
 #[derive(Deserialize)]
 struct ChJsonResult {
+    exception: Option<String>,
     meta: Vec<ChColumn>,
     data: Vec<Vec<serde_json::Value>>,
     #[serde(default)]
@@ -348,7 +349,11 @@ async fn ch_query_with_limit(
         }
         return Err(error);
     }
-    resp.json::<ChJsonResult>().await.map_err(|e| format!("ClickHouse parse error: {e}"))
+    let result = resp.json::<ChJsonResult>().await.map_err(|e| format!("ClickHouse parse error: {e}"))?;
+    if let Some(exception) = &result.exception {
+        return Err(format!("ClickHouse error: {exception}"));
+    }
+    Ok(result)
 }
 
 fn is_readonly_result_limit_error(error: &str) -> bool {
@@ -391,7 +396,7 @@ async fn ch_query_with_client_limit(
     };
 
     stream_query_once(client, database, sql, Some(max_rows), None, false, &mut collect_item).await?;
-    Ok(ChJsonResult { rows: data.len(), meta, data })
+    Ok(ChJsonResult { rows: data.len(), meta, data, exception: None })
 }
 
 async fn stream_query_once(
@@ -1233,6 +1238,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn jsoncompact_query_rejects_partial_rows_with_exception() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let exception = "Code: 395. DB::Exception: Value passed to throwIf is non-zero";
+        let response = serde_json::json!({
+            "meta": [{"name": "number", "type": "UInt64"}],
+            "data": [[0], [1]],
+            "rows": 2,
+            "exception": exception,
+        });
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.lines().next().unwrap().contains("default_format=JSONCompact"));
+            write_http_response(&mut socket, "200 OK", &response.to_string()).await;
+        });
+        let client = ChClient::new(&format!("http://{address}"), None, None, Duration::from_secs(5));
+        let result = execute_query(&client, "default", "SELECT number FROM numbers(5)").await;
+        server.await.unwrap();
+        assert_eq!(result.unwrap_err(), format!("ClickHouse error: {exception}"));
+    }
+
+    #[tokio::test]
     async fn cte_insert_accepts_empty_command_response_without_result_limits() {
         let sql = "WITH a AS (SELECT 1 AS eid), b AS (SELECT 1 AS eid) \
                    INSERT INTO test123(eid) SELECT b.eid FROM a LEFT JOIN b ON a.eid = b.eid";
@@ -1567,6 +1595,7 @@ mod tests {
     #[test]
     fn limited_query_result_truncates_extra_probe_row() {
         let result = ChJsonResult {
+            exception: None,
             meta: vec![ChColumn { name: "id".to_string(), _type: "UInt64".to_string() }],
             data: (0..=crate::execution::MAX_ROWS).map(|value| vec![serde_json::Value::Number(value.into())]).collect(),
             rows: crate::execution::MAX_ROWS + 1,

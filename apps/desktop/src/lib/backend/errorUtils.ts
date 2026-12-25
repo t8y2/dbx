@@ -212,8 +212,8 @@ export function isManualTransactionSessionDiscarded(message: string): boolean {
 }
 
 // Legacy manual-transaction RPCs wrap the driver error with this fixed message.
-export function manualTransactionRolledBackCause(message: string): string | undefined {
-  return /^Statement [1-9]\d* failed: ([\s\S]+)\. The manual transaction was rolled back\.$/.exec(message.trim())?.[1];
+export function manualTransactionStatementFailureCause(message: string): string | undefined {
+  return /^Statement [1-9]\d* failed: ([\s\S]+?)\. The manual transaction (?:was rolled back\.|session was discarded; rollback could not be confirmed\.(?: [\s\S]+)?)$/.exec(message.trim())?.[1];
 }
 
 export function isUnsupportedManualTransactionMethod(error: unknown): boolean {

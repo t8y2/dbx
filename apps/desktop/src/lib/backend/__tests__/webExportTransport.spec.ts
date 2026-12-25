@@ -60,7 +60,7 @@ it.each([
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(streamUrl).toBe("");
   respond(Response.json({ exportId: "same-id", generation: "current" }));
-  await vi.waitFor(() => expect(streamUrl).toContain(`/api/export/${kind}/progress/same-id`));
+  await vi.waitFor(() => expect(streamUrl).toContain(`/api/export/${kind}/progress/same-id?generation=current`));
   done("same-id", "earlier");
   expect(progress).not.toHaveBeenCalled();
   expect(anchor.click).not.toHaveBeenCalled();

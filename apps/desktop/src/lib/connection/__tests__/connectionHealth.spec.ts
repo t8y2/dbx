@@ -19,7 +19,14 @@ describe("connectionHealth", () => {
     expect(shouldMarkDisconnected("Access denied for user root")).toBe(false);
   });
 
-  it.each(["ORA-03113", "ORA-03114", "Agent RPC error (-1): java.sql.SQLRecoverableException: ORA-03114", "Statement 1 failed: Agent RPC error (-32000): ORA-03113. The manual transaction was rolled back."])("marks a local Oracle disconnect: %s", (message) => {
+  it.each([
+    "ORA-03113",
+    "ORA-03114",
+    "Agent RPC error (-1): java.sql.SQLRecoverableException: ORA-03114",
+    "Statement 1 failed: Agent RPC error (-32000): ORA-03113. The manual transaction was rolled back.",
+    "Statement 1 failed: ORA-03113. The manual transaction session was discarded; rollback could not be confirmed.",
+    "Statement 2 failed: Agent RPC error (-32000): ORA-03114. The manual transaction session was discarded; rollback could not be confirmed. Rollback failed: session unavailable",
+  ])("marks a local Oracle disconnect: %s", (message) => {
     expect(shouldMarkDisconnected(message)).toBe(true);
     expect(shouldMarkDisconnected(message, { includeTimeoutSignals: false })).toBe(true);
   });
@@ -27,6 +34,8 @@ describe("connectionHealth", () => {
   it.each([
     ["ORA-03113: end-of-file on communication channel\nORA-02063: preceding line from REMOTE", false],
     ["ORA-02068: following severe error from REMOTE\nORA-03114: not connected to ORACLE", false],
+    ["Statement 1 failed: ORA-03113\nORA-02063: preceding line from REMOTE. The manual transaction session was discarded; rollback could not be confirmed.", false],
+    ["Statement 1 failed: invalid identifier. The manual transaction session was discarded; rollback could not be confirmed.", false],
     ["java.sql.SQLRecoverableException: Socket read timed out", true],
     ["io.grpc.StatusRuntimeException: DEADLINE_EXCEEDED", true],
   ] as const)("keeps the connection after a remote or timeout pagination error: %s", (message, defaultDecision) => {

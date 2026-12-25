@@ -4142,7 +4142,8 @@ async function startWebDataExport(kind: WebDataExportKind, request: TableExportR
     const { generation } = await accepted;
     return await new Promise<TableExportProgress>((resolve, reject) => {
       let settled = false;
-      const eventSource = new EventSource(apiUrl(`${base}/progress/${id}`));
+      const suffix = `${id}?generation=${encodeURIComponent(generation)}`;
+      const eventSource = new EventSource(apiUrl(`${base}/progress/${suffix}`));
 
       const finish = (callback: () => void) => {
         if (settled) return;
@@ -4162,7 +4163,7 @@ async function startWebDataExport(kind: WebDataExportKind, request: TableExportR
           } else if (progress.status === "Done") {
             finish(() => {
               const download = document.createElement("a");
-              download.href = apiUrl(`${base}/download/${id}?generation=${encodeURIComponent(generation)}`);
+              download.href = apiUrl(`${base}/download/${suffix}`);
               download.click();
               resolve(progress);
             });

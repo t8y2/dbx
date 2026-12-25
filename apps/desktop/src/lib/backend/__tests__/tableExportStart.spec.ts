@@ -29,7 +29,7 @@ describe("web table export", () => {
     expect(streams).toHaveLength(0);
     await vi.waitFor(() => expect(streams).toHaveLength(1));
     const [source] = streams;
-    expect(source.url).toBe("/api/export/table/progress/export-1");
+    expect(source.url).toBe("/api/export/table/progress/export-1?generation=current");
 
     const progress = { exportId: request.exportId, generation: "current", tableName: request.tableName, status, rowsExported: 12, totalRows: 12, errorMessage: status === "Error" ? "export interrupted" : undefined };
     source.onmessage?.({ data: JSON.stringify(progress) });

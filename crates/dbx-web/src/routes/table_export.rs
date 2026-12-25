@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::error::AppError;
 use crate::routes::export_download::{
-    export_download_filename, CancelExportRequest, DownloadFile, DownloadGeneration, ExportKind,
+    export_download_filename, CancelExportRequest, DownloadFile, DownloadGeneration, ExportKind, ProgressGeneration,
 };
 use crate::state::WebState;
 
@@ -71,8 +71,10 @@ pub async fn start_table_export(
 pub async fn table_export_progress(
     State(state): State<Arc<WebState>>,
     Path(export_id): Path<String>,
+    Query(progress): Query<ProgressGeneration>,
 ) -> Result<Sse<impl Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>>, AppError> {
-    Ok(crate::sse::sse_from_watch(state.download_jobs.subscribe(ExportKind::Table, &export_id)?))
+    let rx = state.download_jobs.subscribe(ExportKind::Table, &export_id, progress.generation)?;
+    Ok(crate::sse::sse_from_watch(rx))
 }
 
 pub async fn cancel_table_export(
@@ -148,9 +150,11 @@ mod tests {
             client.get(format!("{origin}{path}")).header("cookie", format!("dbx_session={owner}"))
         };
         let owner_post = |path: &str| client.post(format!("{origin}{path}")).header("cookie", "dbx_session=owner");
-        let mut table_events = get("/table/progress/shared-id", "owner").send().await.unwrap();
-        let mut query_events = get("/query/progress/shared-id", "owner").send().await.unwrap();
         let stale = uuid::Uuid::new_v4();
+        for endpoint in ["table", "query"] {
+            let premature = format!("/{endpoint}/progress/shared-id?generation={stale}");
+            assert_eq!(get(&premature, "owner").send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+        }
         assert_eq!(
             get(&format!("/table/download/shared-id?generation={stale}"), "owner").send().await.unwrap().status(),
             reqwest::StatusCode::NOT_FOUND
@@ -195,7 +199,22 @@ mod tests {
             "filePath": "staff.csv", "format": "csv", "sql": sql, "queryBaseSql": sql, "pageSize": 25, "csvWithoutBom": true,
         }})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
 
-        for events in [&mut table_events, &mut query_events] {
+        let table_generation = table_accepted["generation"].as_str().unwrap();
+        let query_generation = query_accepted["generation"].as_str().unwrap();
+        for (endpoint, generation, other_generation) in
+            [("table", table_generation, query_generation), ("query", query_generation, table_generation)]
+        {
+            let progress_path = format!("/{endpoint}/progress/shared-id");
+            let progress = format!("{progress_path}?generation={generation}");
+            assert_eq!(get(&progress, "other").send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+            for wrong in [stale.to_string().as_str(), other_generation] {
+                let wrong_progress = format!("{progress_path}?generation={wrong}");
+                assert_eq!(
+                    get(&wrong_progress, "owner").send().await.unwrap().status(),
+                    reqwest::StatusCode::NOT_FOUND
+                );
+            }
+            let mut events = get(&progress, "owner").send().await.unwrap().error_for_status().unwrap();
             let mut payload = Vec::new();
             loop {
                 let chunk = events.chunk().await.unwrap().expect("terminal SSE event");
@@ -203,14 +222,13 @@ mod tests {
                 let text = String::from_utf8_lossy(&payload);
                 assert!(!text.contains("\"status\":\"Error\""), "{text}");
                 if text.contains("\"status\":\"Done\"") {
+                    assert!(text.contains(generation), "{text}");
                     break;
                 }
             }
         }
-        let table_download =
-            format!("/table/download/shared-id?generation={}", table_accepted["generation"].as_str().unwrap());
-        let query_download =
-            format!("/query/download/shared-id?generation={}", query_accepted["generation"].as_str().unwrap());
+        let table_download = format!("/table/download/shared-id?generation={table_generation}");
+        let query_download = format!("/query/download/shared-id?generation={query_generation}");
         for (endpoint, download) in [("table", &table_download), ("query", &query_download)] {
             let bare_path = format!("/{endpoint}/download/shared-id");
             assert_eq!(get(&bare_path, "owner").send().await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);

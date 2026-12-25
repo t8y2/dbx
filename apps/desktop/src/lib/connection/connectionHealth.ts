@@ -1,4 +1,4 @@
-import { LEGACY_BACKEND_ERROR_CODE, manualTransactionRolledBackCause, normalizeBackendError, sanitizeBackendErrorMessage } from "@/lib/backend/errorUtils";
+import { LEGACY_BACKEND_ERROR_CODE, manualTransactionStatementFailureCause, normalizeBackendError, sanitizeBackendErrorMessage } from "@/lib/backend/errorUtils";
 
 const CONNECTION_ERROR_PATTERNS = [
   "connection reset",
@@ -52,7 +52,7 @@ export function shouldMarkDisconnected(error: unknown, { includeTimeoutSignals =
   const category = backendError?.diagnostics?.category;
   const vendorCode = backendError?.diagnostics?.vendorCode;
   const detail = sanitizeBackendErrorMessage(backendError?.detail ?? staleConnectionMessage(error));
-  const message = (manualTransactionRolledBackCause(detail) ?? detail).trim().toLowerCase();
+  const message = (manualTransactionStatementFailureCause(detail) ?? detail).trim().toLowerCase();
   // A DB link error can carry the same Oracle code as a local disconnect.
   if (vendorCode === 2063 || vendorCode === 2068 || ORACLE_DATABASE_LINK_ERROR.test(message)) return false;
   if (!includeTimeoutSignals && category && category !== "connection" && category !== "protocol" && category !== "sql") return false;

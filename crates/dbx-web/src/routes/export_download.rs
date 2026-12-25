@@ -35,6 +35,11 @@ pub struct DownloadGeneration {
 }
 
 #[derive(Deserialize)]
+pub struct ProgressGeneration {
+    pub generation: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelExportRequest {
     pub export_id: String,
@@ -100,26 +105,28 @@ impl DownloadJobs {
         self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    pub(crate) fn subscribe(&self, kind: ExportKind, id: &str) -> Result<watch::Receiver<String>, AppError> {
+    pub(crate) fn subscribe(
+        &self,
+        kind: ExportKind,
+        id: &str,
+        generation: Option<Uuid>,
+    ) -> Result<watch::Receiver<String>, AppError> {
         let key = JobKey::new(kind, id)?;
         let mut jobs = self.jobs();
-        if let Some(job) = jobs.get(&key) {
+        if let Some(job) = jobs.get(&key).filter(|job| generation.is_none_or(|generation| job.generation == generation))
+        {
             return Ok(job.progress.subscribe());
+        }
+        // A generation identifies a specific accepted export. Only legacy clients
+        // without a generation can subscribe before starting a table or query export.
+        if generation.is_some() {
+            return Err(AppError::not_found("Export task is not available"));
         }
         let job = Arc::new(Job::new());
         let receiver = job.progress.subscribe();
         jobs.insert(key.clone(), job.clone());
         self.expire(key, &job, PENDING_TTL, |phase| matches!(phase, JobPhase::Pending));
         Ok(receiver)
-    }
-
-    pub(crate) fn database_progress(&self, id: &str, generation: Uuid) -> Result<watch::Receiver<String>, AppError> {
-        let key = JobKey::new(ExportKind::Database, id)?;
-        self.jobs()
-            .get(&key)
-            .filter(|job| job.generation == generation)
-            .map(|job| job.progress.subscribe())
-            .ok_or_else(|| AppError::not_found("Export task is not available"))
     }
 
     pub(crate) fn start(&self, kind: ExportKind, id: &str) -> Result<RunningExport, AppError> {
@@ -469,7 +476,7 @@ mod tests {
         let path = file.path().to_path_buf();
         std::fs::write(&path, b"staff").unwrap();
         let jobs = DownloadJobs::default();
-        let receiver = jobs.subscribe(ExportKind::Table, "id").unwrap();
+        let receiver = jobs.subscribe(ExportKind::Table, "id", None).unwrap();
         let job = jobs.start(ExportKind::Table, "id").unwrap();
         let generation = job.generation();
         job.progress(TableExportProgress {

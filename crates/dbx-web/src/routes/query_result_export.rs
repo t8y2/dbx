@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::error::AppError;
 use crate::routes::export_download::{
-    export_download_filename, CancelExportRequest, DownloadFile, DownloadGeneration, ExportKind,
+    export_download_filename, CancelExportRequest, DownloadFile, DownloadGeneration, ExportKind, ProgressGeneration,
 };
 use crate::state::WebState;
 
@@ -109,8 +109,10 @@ pub async fn start_query_result_export(
 pub async fn query_result_export_progress(
     State(state): State<Arc<WebState>>,
     Path(export_id): Path<String>,
+    Query(progress): Query<ProgressGeneration>,
 ) -> Result<Sse<impl Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>>, AppError> {
-    Ok(crate::sse::sse_from_watch(state.download_jobs.subscribe(ExportKind::QueryResult, &export_id)?))
+    let rx = state.download_jobs.subscribe(ExportKind::QueryResult, &export_id, progress.generation)?;
+    Ok(crate::sse::sse_from_watch(rx))
 }
 
 pub async fn cancel_query_result_export(

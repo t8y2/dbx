@@ -247,6 +247,15 @@ impl ClickHouseStreamParser {
             }
             _ => {
                 let row = parse_stream_value_array(line, "row")?;
+                // The in-format exception is a single string regardless of the projection.
+                // With one output column it can be indistinguishable from a valid string row.
+                if self.columns.len() != 1 {
+                    if let [serde_json::Value::String(message)] = row.as_slice() {
+                        if message.starts_with("Code: ") && message.contains("DB::Exception:") {
+                            return Err(format!("ClickHouse error: {message}"));
+                        }
+                    }
+                }
                 self.line_index += 1;
                 Ok(Some(ClickHouseQueryStreamItem::Row(row)))
             }
@@ -349,7 +358,22 @@ async fn ch_query_with_limit(
         }
         return Err(error);
     }
-    let result = resp.json::<ChJsonResult>().await.map_err(|e| format!("ClickHouse parse error: {e}"))?;
+    let mut resp = resp;
+    let exception_tag =
+        resp.headers().get("X-ClickHouse-Exception-Tag").and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let mut body = Vec::new();
+    let read_result = loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break Ok(()),
+            Err(error) => break Err(error),
+        }
+    };
+    if let Some(message) = exception_tag.as_deref().and_then(|tag| clickhouse_exception_frame(&body, tag)) {
+        return Err(format!("ClickHouse error: {}", String::from_utf8_lossy(message)));
+    }
+    read_result.map_err(|e| format!("ClickHouse response failed: {e}"))?;
+    let result: ChJsonResult = serde_json::from_slice(&body).map_err(|e| format!("ClickHouse parse error: {e}"))?;
     if let Some(exception) = &result.exception {
         return Err(format!("ClickHouse error: {exception}"));
     }
@@ -397,6 +421,24 @@ async fn ch_query_with_client_limit(
 
     stream_query_once(client, database, sql, Some(max_rows), None, false, &mut collect_item).await?;
     Ok(ChJsonResult { rows: data.len(), meta, data, exception: None })
+}
+
+fn clickhouse_exception_frame<'a>(body: &'a [u8], tag: &str) -> Option<&'a [u8]> {
+    if tag.len() != 16 || !tag.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    let frame = body.strip_suffix(b"\r\n__exception__\r\n")?;
+    let footer_start = frame.iter().rposition(|&byte| byte == b'\n')? + 1;
+    let footer = std::str::from_utf8(&frame[footer_start..]).ok()?;
+    let (length, closing_tag) = footer.split_once(' ')?;
+    if closing_tag != tag || !length.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    // The length includes the line feed ClickHouse appends to the message.
+    let message_start = footer_start.checked_sub(length.parse::<usize>().ok()?)?;
+    let opening = format!("\r\n__exception__\r\n{tag}\r\n");
+    frame[..message_start].strip_suffix(opening.as_bytes())?;
+    Some(&frame[message_start..footer_start])
 }
 
 async fn stream_query_once(
@@ -1235,6 +1277,46 @@ mod tests {
         });
 
         (format!("http://{address}"), server)
+    }
+
+    #[test]
+    fn streamed_jsoncompact_rejects_exception_row_after_partial_data() {
+        let mut parser = ClickHouseStreamParser::default();
+        parser.parse_line(r#"["number","value"]"#).unwrap();
+        parser.parse_line(r#"["UInt64","UInt8"]"#).unwrap();
+        assert!(parser.parse_line("[0,0]").unwrap().is_some());
+        assert_eq!(
+            parser.parse_line(r#"["Code: 395. DB::Exception: test failure"]"#).unwrap_err(),
+            "ClickHouse error: Code: 395. DB::Exception: test failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn jsoncompact_query_preserves_framed_exception_after_partial_json() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let tag = "abcdefghijklmnop";
+        let message = "Code: 395. DB::Exception: test failure\n";
+        let body = format!(
+            "{{\"meta\":[],\"data\":[[0],\r\n__exception__\r\n{tag}\r\n{message}{} {tag}\r\n__exception__\r\n",
+            message.len()
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_http_request(&mut socket).await;
+            // ClickHouse can close without the terminating HTTP chunk after sending the frame.
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nX-ClickHouse-Exception-Tag: {tag}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n",
+                body.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = ChClient::new(&format!("http://{address}"), None, None, Duration::from_secs(5));
+        let result = execute_query(&client, "default", "SELECT number FROM numbers(5)").await;
+        server.await.unwrap();
+        assert_eq!(result.unwrap_err(), format!("ClickHouse error: {message}"));
     }
 
     #[tokio::test]

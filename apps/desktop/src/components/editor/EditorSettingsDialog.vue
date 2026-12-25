@@ -7927,7 +7927,7 @@ const aiSupportsAnthropicApiStyle = computed(() => aiEditProvider.value === "cus
 const aiCliMcpNeedsInstall = computed(() => aiIsCliProvider.value && (!mcpStatus.value || !mcpStatus.value.installed));
 const aiCliMcpCanInstall = computed(() => {
   const status = mcpStatus.value;
-  return !mcpInstalling.value && !mcpUninstalling.value && !!status?.npm_available && (!status.installed || status.update_available);
+  return !mcpScoopManaged.value && !mcpInstalling.value && !mcpUninstalling.value && !!status?.npm_available && (!status.installed || status.update_available);
 });
 const aiCliMcpActionLabel = computed(() => {
   if (!mcpStatus.value?.installed) return t("settings.mcpInstallButton");
@@ -14181,6 +14181,9 @@ LIMIT 100;</pre>
                       </p>
                       <p v-if="mcpStatus?.error || mcpStatusError" class="select-text leading-relaxed">
                         {{ mcpStatusError || mcpStatus?.error }}
+                      </p>
+                      <p v-if="mcpScoopManaged && mcpStatus?.update_available" class="leading-relaxed">
+                        {{ t("settings.mcpScoopUpdateHint", { command: mcpCommand }) }}
                       </p>
                     </div>
                     <div class="flex shrink-0 items-center gap-2">

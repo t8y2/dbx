@@ -44,12 +44,19 @@ afterEach(() => {
 });
 
 describe("EditorGotoLinePanel shortcut", () => {
-  it("keeps a second go-to-line press away from the webview", async () => {
-    const input = await openPanel();
-    const isMac = navigator.platform.toUpperCase().includes("MAC");
+  it.each([
+    { platform: "Win32", modifiers: { ctrlKey: true } },
+    { platform: "MacIntel", modifiers: { metaKey: true, altKey: true } },
+  ])("keeps a second go-to-line press away from the webview on $platform", async ({ platform, modifiers }) => {
+    const platformGetter = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+    try {
+      const input = await openPanel();
 
-    expect(press(input, { key: "g", code: "KeyG", ctrlKey: !isMac, metaKey: isMac }).defaultPrevented).toBe(true);
-    expect(press(input, { key: "1", code: "Digit1" }).defaultPrevented).toBe(false);
+      expect(press(input, { key: "g", code: "KeyG", ...modifiers }).defaultPrevented).toBe(true);
+      expect(press(input, { key: "1", code: "Digit1" }).defaultPrevented).toBe(false);
+    } finally {
+      platformGetter.mockRestore();
+    }
   });
 
   it("follows a rebound shortcut", async () => {

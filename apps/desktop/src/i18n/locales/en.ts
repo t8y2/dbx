@@ -4458,6 +4458,7 @@ export default {
       "metadata-unavailable": "DBX could not load table metadata, so result editing is disabled.",
     },
     sortUnsupported: "This SQL does not support full-result sorting. Try again with a single SELECT query.",
+    resultSourceAmbiguous: "This result came from a batch with multiple statements, so DBX cannot safely re-run it alone. Select and execute the intended SELECT explicitly.",
     truncatedHint: "Results were truncated after loading {count} rows. Use the footer pagination to browse loaded data; exporting the full result reruns the database query.",
     victoriaMetricsTruncatedHint: "Results exceeded the loading limit, so only the first {count} rows were loaded. Rows per page only paginates loaded data; shorten the time range or add filters to retrieve a complete result.",
     cut: "Cut",

@@ -148,7 +148,7 @@ export interface ConnectionConfig {
   id: string;
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
-  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
+  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle" | "redshift";
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;

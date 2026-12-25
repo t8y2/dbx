@@ -981,7 +981,7 @@ export function useSqlExecution(deps: {
 
     if (cancelRequested()) return finish({ status: "cancelled" });
     const cancelRequestCount = tab.cancelRequestCount ?? 0;
-    if (input.manualTransaction && (!input.executionTarget || !supportsTransaction(effectiveDatabaseTypeForConnection(connection)))) {
+    if (input.manualTransaction && (!input.executionTarget || !supportsTransaction(effectiveDatabaseTypeForConnection(connection), connection.db_type))) {
       return finish({ status: "failed", errorMessage: t("multiDbExecute.manualUnsupported") });
     }
     const workerId = input.executionTarget ? queryStore.createMultiDbExecutionWorker(tab.id, input.executionTarget, input.scopeId ?? "") : undefined;

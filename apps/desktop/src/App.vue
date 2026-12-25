@@ -6804,6 +6804,7 @@ onUnmounted(() => {
           :driver-progress-map="componentUpdates.driverProgressMap.value"
           :jdbc-update="componentUpdates.jdbcPluginStatus.value"
           :mcp-update="componentUpdates.mcpStatus.value"
+          :mcp-install-error="componentUpdates.mcpInstallError.value"
           :plugin-updates="componentUpdates.pluginUpdates.value"
           :component-updates-loading="componentUpdates.loading.value"
           :component-updates-error="componentUpdates.lastError.value"

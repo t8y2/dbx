@@ -31,6 +31,7 @@ mod db2;
 mod ddl_plan;
 mod mysql_batch;
 mod mysql_binary;
+mod mysql_dameng;
 use mysql_remote_read::CompressedSession;
 mod mysql_load;
 mod mysql_local_copy;
@@ -16144,6 +16145,13 @@ async fn create_transfer_target_table(
         )?
     };
     if target_table_created {
+        // Keep index failures outside the table-already-exists handler. In particular,
+        // do not start copying data after failing to install a unique index.
+        for index in prepared.secondary_indexes {
+            execute_on_pool(state, target_pool_key, &index.ddl).await.map_err(|error| {
+                format!("Failed to create index '{}' on new table '{target_table}': {error}", index.name)
+            })?;
+        }
         pending_fk_alters.extend(deferred_fk_alters.into_iter().map(|statement| (target_table.to_string(), statement)));
         let comment_stmts = generate_comment_ddl_with_column_quoting(
             &request.target_columns(columns),

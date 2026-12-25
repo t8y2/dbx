@@ -318,6 +318,7 @@ pub(super) fn prepare(
     Ok(ddl_plan::PreparedTableDdl {
         ddl,
         reused_source_ddl: false,
+        secondary_indexes: vec![],
         deferred_fk_alters: vec![],
         deferred_fk_names: vec![],
         source_evidence: None,

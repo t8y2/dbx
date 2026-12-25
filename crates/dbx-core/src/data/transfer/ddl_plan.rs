@@ -1,4 +1,4 @@
-//! Prepare target CREATE TABLE and deferred foreign keys without executing DDL.
+//! Prepare target CREATE TABLE, secondary indexes and deferred foreign keys without executing DDL.
 //!
 //! The transfer pass and the structure-only SQL preview share this planning helper, so both
 //! always agree on the DDL that will run and the names it will use. Nothing here executes
@@ -13,9 +13,17 @@ fn xugu_table_ddl_is_unavailable(sql: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct PreparedIndex {
+    pub name: String,
+    pub ddl: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PreparedTableDdl {
     pub ddl: String,
     pub reused_source_ddl: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) secondary_indexes: Vec<PreparedIndex>,
     pub deferred_fk_alters: Vec<String>,
     pub deferred_fk_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,6 +75,11 @@ pub(super) async fn prepare_table_ddl(
         None
     };
     let rebuild = request.drop_target_before_create;
+    let secondary_indexes = if matches!((source_db_type, target_db_type), (DatabaseType::Mysql, DatabaseType::Dameng)) {
+        mysql_dameng::prepare_indexes(state, request, source_pool_key, table, target_table, columns).await?
+    } else {
+        Vec::new()
+    };
     // Every column reference below (CREATE TABLE, keys) uses the target-side names.
     let target_columns = request.target_columns(columns);
     let columns = target_columns.as_slice();
@@ -370,7 +383,14 @@ pub(super) async fn prepare_table_ddl(
             "stripNotNull": effective_strip_not_null,
         })
     });
-    Ok(PreparedTableDdl { ddl, reused_source_ddl, deferred_fk_alters, deferred_fk_names, source_evidence })
+    Ok(PreparedTableDdl {
+        ddl,
+        reused_source_ddl,
+        secondary_indexes,
+        deferred_fk_alters,
+        deferred_fk_names,
+        source_evidence,
+    })
 }
 
 #[cfg(test)]

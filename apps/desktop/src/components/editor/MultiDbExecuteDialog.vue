@@ -75,7 +75,10 @@ const executionMode = ref<MultiDbExecutionMode>("serial");
 const manualTransaction = ref(false);
 const discardTransactionsOpen = ref(false);
 const closingTransactions = ref(false);
-const supportsManualTransaction = computed(() => isTauriRuntime() && supportsTransaction(props.databaseType));
+const supportsManualTransaction = computed(() => {
+  const source = props.initialTargets[0];
+  return isTauriRuntime() && supportsTransaction(props.databaseType, source && targetSelection.connection(source.connectionId)?.db_type);
+});
 const currentTime = ref(Date.now());
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 let validationRun = 0;

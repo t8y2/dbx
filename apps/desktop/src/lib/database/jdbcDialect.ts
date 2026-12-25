@@ -74,7 +74,7 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
   if (!connectionString || savedUrl) {
     if (/^(?:Amazon\s+)?Redshift$/i.test(connection.database_info?.productName?.trim() ?? "")) return "redshift";
     if (/^com\.amazon\.redshift(?:\.jdbc(?:4[012])?)?\.Driver$/i.test(connection.jdbc_driver_class?.trim() ?? "")) return "redshift";
-    if (!connection.jdbc_driver_class?.trim() && connection.jdbc_driver_paths?.some((path) => /(?:^|[\\/])redshift-jdbc(?:4[012])?(?:-[\w.-]+)?\.jar$/i.test(path))) return "redshift";
+    if (!connection.jdbc_driver_class?.trim() && connection.jdbc_driver_paths?.some((path) => /(?:^|[\\/])redshift-?jdbc(?:4[012])?(?:-[\w.-]+)?\.jar$/i.test(path))) return "redshift";
   }
   const haystack = [connection.driver_profile, connection.driver_label, connection.connection_string, connection.jdbc_driver_class, ...(connection.jdbc_driver_paths ?? []), connection.database_info?.productName, connection.database_info?.serverComment, connection.database_info?.driverName]
     .filter(Boolean)

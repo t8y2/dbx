@@ -38,7 +38,7 @@ import {
   kingbaseSqlDatabaseType,
   quoteFoldingDatabaseTypeForConnection,
 } from "@/lib/database/jdbcDialect";
-import { supportsTransfer } from "@/lib/database/databaseFeatureSupport";
+import { supportsTransaction, supportsTransfer } from "@/lib/database/databaseFeatureSupport";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
 import { sidebarObjectKindsForDatabase } from "@/lib/database/databaseObjectCapabilities";
 
@@ -97,6 +97,8 @@ describe("jdbc dialect inference", () => {
     { database_info: { productName: "Redshift" } },
     { database_info: { productName: "Amazon Redshift" } },
     { jdbc_driver_paths: ["C:\\drivers\\redshift-jdbc42-2.1.0.32.jar"] },
+    { jdbc_driver_paths: ["/drivers/RedshiftJDBC41-1.2.55.1083.jar"] },
+    { jdbc_driver_paths: ["RedshiftJDBC42-1.2.55.1083.jar"] },
   ])("uses Redshift schema and pagination for JDBC metadata %j", (metadata) => {
     const connection = { db_type: "jdbc" as const, ...metadata };
     const type = effectiveDatabaseTypeForConnection(connection);
@@ -105,6 +107,14 @@ describe("jdbc dialect inference", () => {
     expect(connectionObjectTreeNodeSchema(connection, "demo", "sales")).toBe("sales");
     expect(jdbcConnectionUsesDriverRowOffset(connection, type)).toBe(false);
     expect(shouldIncludeSyntheticRowId(type, [], "TABLE")).toBe(false);
+  });
+
+  it("preserves manual transactions for Redshift JDBC targets without enabling native Redshift", () => {
+    const connection = { db_type: "jdbc" as const, connection_string: "jdbc:redshift://example.invalid:5439/demo" };
+    const type = effectiveDatabaseTypeForConnection(connection);
+    expect(supportsTransaction(type, connection.db_type)).toBe(true);
+    expect(supportsTransaction(type, "redshift")).toBe(false);
+    expect(supportsTransaction("databend", "jdbc")).toBe(false);
   });
 
   it("prefers the saved Redshift URL hint over a PostgreSQL-compatible path only while the URL is hidden", () => {

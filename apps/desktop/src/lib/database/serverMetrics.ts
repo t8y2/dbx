@@ -61,9 +61,11 @@ const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"];
 
 export function formatBytes(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "0 B";
-  const exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), BYTE_UNITS.length - 1);
-  const scaled = value / 1024 ** exponent;
-  return `${scaled.toFixed(exponent === 0 ? 0 : 1)} ${BYTE_UNITS[exponent]}`;
+  let exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), BYTE_UNITS.length - 1);
+  const digits = (e: number) => (e === 0 ? 0 : 1);
+  // Move up a unit when rounding reaches it, so 1,048,575 bytes reads "1.0 MB", not "1024.0 KB".
+  if (exponent < BYTE_UNITS.length - 1 && Number((value / 1024 ** exponent).toFixed(digits(exponent))) >= 1024) exponent += 1;
+  return `${(value / 1024 ** exponent).toFixed(digits(exponent))} ${BYTE_UNITS[exponent]}`;
 }
 
 export function formatBytesPerSec(value: number): string {

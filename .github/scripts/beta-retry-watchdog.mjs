@@ -49,6 +49,23 @@ if (run.attempt !== 1) {
   process.exit(0);
 }
 
+// A newer beta run that is still building (for example a rescue rerun in
+// progress) supersedes this failed one; retrying an older draft underneath it
+// could publish stale content onto the beta channel after the newer build.
+const busy = ["in_progress", "queued"].flatMap((status) =>
+  ghJson([
+    "run", "list", "--repo", repo,
+    "--workflow", "release.yml",
+    "--status", status,
+    "--limit", "15",
+    "--json", "headBranch,createdAt",
+  ]),
+).filter((r) => /^v\d+\.\d+\.\d+-beta\.\d{8}\.\d+$/.test(r.headBranch ?? ""));
+if (busy.some((r) => Date.parse(r.createdAt) > Date.parse(run.createdAt))) {
+  console.log("Skip: a newer beta Release run is queued or still in progress.");
+  process.exit(0);
+}
+
 let release;
 try {
   release = ghJson(["release", "view", tag, "--repo", repo, "--json", "isDraft"]);

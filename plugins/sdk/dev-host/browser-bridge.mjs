@@ -175,6 +175,18 @@ function installBridge(channel) {
     encodeBase64: encode,
     decodeBase64: decode,
   });
+  // DBX loads plugin UIs in a sandboxed iframe without allow-modals, so the
+  // native dialogs are silent no-ops there (alert → undefined, confirm →
+  // false, prompt → null). This sandbox behaves the same way; reporting every
+  // call turns a button that silently does nothing into a visible diagnostic.
+  for (const name of ["alert", "confirm", "prompt"]) {
+    const native = window[name];
+    window[name] = function (...args) {
+      const result = native.apply(this, args);
+      request("dev.blockedModal", { name, message: typeof args[0] === "string" ? args[0].slice(0, 200) : "" }).catch(() => undefined);
+      return result;
+    };
+  }
   addEventListener("message", (event) => {
     const m = event.data;
     if (event.source !== parent || m?.source !== "dbx-host" || m.channel !== channel || m.version !== 1) return;

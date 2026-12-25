@@ -27,6 +27,14 @@ struct ArtifactMetadataRequest {
     target: String,
     url: Option<String>,
     signing_key_id: Option<String>,
+    source: Option<ArtifactSource>,
+}
+
+/// Revision control provenance of the packaged sources.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArtifactSource {
+    revision: String,
+    dirty: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +96,8 @@ where
     let mut artifact_metadata = None;
     let mut artifact_target = None;
     let mut artifact_url = None;
+    let mut source_revision = None;
+    let mut source_dirty = false;
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--key-id" => key_id = Some(arguments.next().ok_or("--key-id requires a value")?),
@@ -97,11 +107,18 @@ where
             }
             "--target" => artifact_target = Some(arguments.next().ok_or("--target requires a value")?),
             "--artifact-url" => artifact_url = Some(arguments.next().ok_or("--artifact-url requires a value")?),
+            "--source-revision" => {
+                source_revision = Some(arguments.next().ok_or("--source-revision requires a value")?);
+            }
+            "--source-dirty" => source_dirty = true,
             _ => return Err(format!("Unknown argument '{argument}'\n{}", usage())),
         }
     }
     let artifact_metadata =
         artifact_metadata_request(artifact_metadata, artifact_target, artifact_url, key_id.as_deref())?;
+    let artifact_metadata = artifact_metadata
+        .map(|request| attach_source(request, source_revision.as_deref(), source_dirty))
+        .transpose()?;
     if output.extension().and_then(|extension| extension.to_str()) != Some("dbxp") {
         return Err("Output file must use the .dbxp extension".to_string());
     }
@@ -412,12 +429,35 @@ fn artifact_metadata_request(
                 target,
                 url,
                 signing_key_id: signing_key_id.map(str::to_string),
+                source: None,
             }))
         }
         (None, Some(_), _) => Err("--target requires --artifact-metadata".to_string()),
         (None, None, Some(_)) => Err("--artifact-url requires --artifact-metadata and --target".to_string()),
         (Some(_), None, _) => Err("--artifact-metadata requires --target".to_string()),
     }
+}
+
+/// Records the caller-supplied source provenance on an artifact metadata
+/// request. A dirty flag without a revision describes nothing and is rejected.
+fn attach_source(
+    mut request: ArtifactMetadataRequest,
+    revision: Option<&str>,
+    dirty: bool,
+) -> Result<ArtifactMetadataRequest, String> {
+    let Some(revision) = revision else {
+        if dirty {
+            return Err("--source-dirty requires --source-revision".to_string());
+        }
+        return Ok(request);
+    };
+    let revision = revision.trim().to_ascii_lowercase();
+    let hexdigest = revision.len() == 40 || revision.len() == 64;
+    if !hexdigest || !revision.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("--source-revision must be a full git commit hash".to_string());
+    }
+    request.source = Some(ArtifactSource { revision, dirty });
+    Ok(request)
 }
 
 fn prepare_artifact_metadata_request(
@@ -453,6 +493,9 @@ fn write_artifact_metadata(
         "sha256": sha256_file(package_output)?,
         "size": package_size
     });
+    if let Some(source) = &request.source {
+        metadata["source"] = serde_json::json!({ "revision": source.revision, "dirty": source.dirty });
+    }
     if let Some(signing_key_id) = &request.signing_key_id {
         metadata["signingKeyId"] = serde_json::Value::String(signing_key_id.clone());
     }
@@ -671,7 +714,7 @@ fn executable_permissions(path: &Path) -> u32 {
 
 fn usage() -> String {
     format!(
-        "Usage: dbx-plugin-packager <source-dir> <output.dbxp> [--key-id ID] [--artifact-metadata FILE --target TARGET [--artifact-url URL]]\n       {}",
+        "Usage: dbx-plugin-packager <source-dir> <output.dbxp> [--key-id ID] [--artifact-metadata FILE --target TARGET [--artifact-url URL] [--source-revision HASH [--source-dirty]]]\n       {}",
         sign_usage()
     )
 }
@@ -755,6 +798,57 @@ mod tests {
     fn normalizes_safe_archive_names_and_rejects_parent_paths() {
         assert_eq!(archive_name(Path::new("bin/darwin-arm64/plugin")).unwrap(), "bin/darwin-arm64/plugin");
         assert!(archive_name(Path::new("../plugin")).is_err());
+    }
+
+    #[test]
+    fn records_source_provenance_in_artifact_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("manifest.json"), r#"{"manifest_version":1,"id":"example.plugin"}"#).unwrap();
+        let revision = "0123456789abcdef0123456789abcdef01234567";
+        let package = |name: &str, provenance: &[&str]| {
+            let output = root.path().join(format!("{name}.dbxp"));
+            let metadata = root.path().join(format!("{name}.artifact.json"));
+            let mut arguments = vec![
+                source.to_string_lossy().into_owned(),
+                output.to_string_lossy().into_owned(),
+                "--artifact-metadata".to_string(),
+                metadata.to_string_lossy().into_owned(),
+                "--target".to_string(),
+                "universal".to_string(),
+            ];
+            arguments.extend(provenance.iter().map(|argument| argument.to_string()));
+            run_package_cli(arguments, false).unwrap_or_else(|error| panic!("{name}: {error}"));
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&metadata).unwrap()).unwrap()
+        };
+
+        // Metadata written by older callers keeps its shape when no provenance is supplied.
+        assert!(package("plain", &[]).get("source").is_none());
+        assert_eq!(
+            package("clean", &["--source-revision", revision])["source"],
+            serde_json::json!({ "revision": revision, "dirty": false })
+        );
+        assert_eq!(
+            package("dirty", &["--source-revision", revision, "--source-dirty"])["source"],
+            serde_json::json!({ "revision": revision, "dirty": true })
+        );
+
+        let reject = |provenance: &[&str], message: &str| {
+            let output = root.path().join("rejected.dbxp");
+            let mut arguments = vec![
+                source.to_string_lossy().into_owned(),
+                output.to_string_lossy().into_owned(),
+                "--artifact-metadata".to_string(),
+                root.path().join("rejected.artifact.json").to_string_lossy().into_owned(),
+                "--target".to_string(),
+                "universal".to_string(),
+            ];
+            arguments.extend(provenance.iter().map(|argument| argument.to_string()));
+            assert!(run_package_cli(arguments, false).unwrap_err().contains(message));
+        };
+        reject(&["--source-dirty"], "--source-dirty requires --source-revision");
+        reject(&["--source-revision", "abc123"], "full git commit hash");
     }
 
     #[test]

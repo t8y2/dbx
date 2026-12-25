@@ -1,0 +1,9 @@
+# Keep line endings identical on every platform so the bytes packaged on a
+# Windows or macOS CI runner match the committed files.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.dbxp binary
+*.png binary
+*.jpg binary
+*.ico binary

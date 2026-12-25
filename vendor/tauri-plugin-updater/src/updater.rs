@@ -1218,36 +1218,29 @@ impl Update {
 
         if !installed {
             log::debug!("app installation needs admin privileges");
-            // Pass both paths as data, including when staging beside an app on a custom volume.
             const REPLACE_BUNDLE: &str = r#"
-                on replaceBundle(oldApp, newApp)
-                    set targetPath to quoted form of oldApp
-                    set stagedPath to quoted form of newApp
-                    do shell script "/bin/rm -rf " & targetPath & " && /bin/mv -f " & stagedPath & " " & targetPath with administrator privileges
+                on replaceBundle(oldApp, newApp, replaceCommand)
+                    do shell script "/bin/sh -c " & quoted form of replaceCommand & " dbx-updater " & quoted form of oldApp & " " & quoted form of newApp with administrator privileges
                 end replaceBundle
             "#;
             let args = [
                 osakit::Value::String(self.extract_path.to_string_lossy().into_owned()),
                 osakit::Value::String(tmp_extract_dir.path().to_string_lossy().into_owned()),
+                osakit::Value::String(include_str!("replace_macos_app.sh").to_owned()),
             ];
 
             let (tx, rx) = std::sync::mpsc::channel();
-            let res = (self.run_on_main_thread)(Box::new(move || {
+            (self.run_on_main_thread)(Box::new(move || {
                 let mut script = osakit::Script::new_from_source(osakit::Language::AppleScript, REPLACE_BUNDLE);
                 let result = script
                     .compile()
                     .map_err(|error| error.to_string())
                     .and_then(|()| script.execute_function("replaceBundle", args).map_err(|error| error.to_string()));
                 let _ = tx.send(result);
-            }));
-
-            if res.is_err() || !matches!(rx.recv(), Ok(Ok(_))) {
-                std::fs::remove_dir_all(tmp_extract_dir.path()).ok();
-                return Err(Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "Failed to move the new app into place",
-                )));
-            }
+            }))?;
+            rx.recv()
+                .map_err(|error| std::io::Error::other(format!("Failed to receive the macOS update result: {error}")))?
+                .map_err(|error| std::io::Error::other(format!("Failed to install the macOS update: {error}")))?;
         }
 
         let _ = std::process::Command::new("touch").arg(&self.extract_path).status();

@@ -4,7 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
 import { createLargeDocumentSqlLanguage } from "@/lib/editor/codemirrorLargeDocumentSqlLanguage";
-import { resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow, resolveStatementWindowFromSyntaxTree } from "@/lib/sql/sqlSyntaxTreeWindow";
+import { isSqlStringOrCommentAt, resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow, resolveStatementWindowFromSyntaxTree } from "@/lib/sql/sqlSyntaxTreeWindow";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { DatabaseType } from "@/types/database";
 
@@ -226,6 +226,17 @@ describe("documents highlighted by the large-document stream tokenizer", () => {
 
     expect(resolveLexicalLeafFromSyntaxTree(state, sql.indexOf("abc") + 1)).toBeNull();
     expect(resolveLexicalLeafFromSyntaxTree(state, sql.indexOf("note") + 1)).toBeNull();
+  });
+
+  it("distinguishes comments and literals from quoted names for navigation hover", () => {
+    const sql = "select 'payload', `column_name` from table_name -- line note\n/* block note */";
+    for (const state of [stateFor(sql, "mysql", "mysql"), streamStateFor(sql)]) {
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("payload") + 1)).toBe(true);
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("line note") + 1)).toBe(true);
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("block note") + 1)).toBe(true);
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("column_name") + 1)).toBe(false);
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("table_name") + 1)).toBe(false);
+    }
   });
 
   it("leaves statement boundaries to the bounded scanner", () => {

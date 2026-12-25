@@ -1,4 +1,3 @@
-import { syntaxTree } from "@codemirror/language";
 import { StateEffect, StateField } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { getSqlCompletionContext } from "@/lib/sql/sqlCompletion";
@@ -9,6 +8,7 @@ import { findDerivedTableColumnNavigation } from "@/lib/sql/semantic/model";
 import { resolveOraclePackageMemberNavigation } from "@/lib/sql/oraclePackageMemberNavigation";
 import { MAX_ALIAS_HIGHLIGHT_SQL_LENGTH, sqlAliasHighlightGroups } from "@/lib/sql/semantic/aliasHighlights";
 import { resolveSqlStatementWindow } from "@/lib/sql/sqlStatementWindow";
+import { isSqlStringOrCommentAt } from "@/lib/sql/sqlSyntaxTreeWindow";
 import {
   extractIdentifierDetailsAt,
   extractQualifiedIdentifierAt,
@@ -108,10 +108,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     if (!props.connectionId || props.database == null) return null;
     const pos = currentView.posAtCoords({ x: event.clientX, y: event.clientY });
     if (pos == null) return null;
-    if (excludeCommentsAndStrings) {
-      const token = syntaxTree(currentView.state).resolveInner(pos, 1).name;
-      if (token === "LineComment" || token === "BlockComment" || token === "String") return null;
-    }
+    if (excludeCommentsAndStrings && isSqlStringOrCommentAt(currentView.state, pos)) return null;
     // Identifier extraction only looks around `pos`; slice a small window so
     // modifier-held mouse moves never materialize the whole document string.
     const windowFrom = Math.max(0, pos - 1024);

@@ -835,6 +835,8 @@ export default withEnglishFallback({
     createFolderFailed: "Gagal membuat folder: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "Urungkan operasi berkas terakhir",
+    undoFileOperationFailed: "Operasi berkas tidak dapat diurungkan. {message}",
     searchContentIncomplete: "Hasil pencarian tidak lengkap: konten {count} berkas tidak dapat dimuat.",
     matchPreviewLimit: "Pratinjau dibatasi pada {limit} baris pertama dari {total} baris yang cocok.",
     title: "SQL Library",

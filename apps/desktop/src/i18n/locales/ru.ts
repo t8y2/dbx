@@ -1313,6 +1313,8 @@ export default withEnglishFallback({
     createFolderFailed: "Не удалось создать папку: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "Отменить последнюю операцию с файлом",
+    undoFileOperationFailed: "Не удалось отменить операцию с файлом. {message}",
     title: "Библиотека SQL",
     storageAppData: "данных приложения",
     storageHelp: "Содержимое библиотеки SQL хранится в {appData} DBX, а не в виде отдельных .sql-файлов на диске.\nЧтобы использовать файлы в файловой системе, экспортируйте библиотеку SQL.",

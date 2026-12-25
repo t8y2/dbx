@@ -1332,6 +1332,8 @@ export default withEnglishFallback({
     createFolderFailed: "Impossibile creare la cartella: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "Annulla l’ultima operazione sui file",
+    undoFileOperationFailed: "Impossibile annullare l’operazione sui file. {message}",
     title: "Libreria SQL",
     storageAppData: "dati dell'app",
     storageHelp: "Il contenuto della Libreria SQL viene salvato nei {appData} DBX, non come file .sql autonomi sul disco.\nPer usarlo nel file system, esporta la Libreria SQL.",

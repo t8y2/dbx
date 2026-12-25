@@ -637,6 +637,8 @@ export default withEnglishFallback({
     createFolderFailed: "Klasör oluşturulamadı: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "Son dosya işlemini geri al",
+    undoFileOperationFailed: "Dosya işlemi geri alınamadı. {message}",
     title: "SQL Kitaplığı",
     storageAppData: "uygulama verisinde",
     storageHelp: "SQL Kitaplığı içeriği, diskte bağımsız .sql dosyaları olarak değil, DBX {appData} saklanır.\nDosya sisteminde dosya kullanmak için SQL Kitaplığını dışa aktarın.",

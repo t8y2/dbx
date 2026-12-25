@@ -637,6 +637,8 @@ export default withEnglishFallback({
     createFolderFailed: "Qovluğu yaratmaq mümkün olmadı: {message}",
   },
   sqlLibrary: {
+    undoFileOperation: "Son fayl əməliyyatını geri al",
+    undoFileOperationFailed: "Fayl əməliyyatını geri almaq mümkün olmadı. {message}",
     title: "SQL kitabxanası",
     storageAppData: "tətbiq verilənlərində",
     storageHelp: "SQL kitabxanasının məzmunu diskdə ayrıca .sql faylları kimi deyil, DBX {appData} saxlanılır.\nFayl sistemində fayllardan istifadə etmək üçün SQL kitabxanasını ixrac edin.",

@@ -284,6 +284,9 @@ pub struct ConnectionConfig {
     /// Schema changes (CREATE/ALTER/DROP/TRUNCATE) are never bounded by it.
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+    /// Zero keeps independent sessions. A positive limit shares one pool across tabs.
+    #[serde(default)]
+    pub mysql_connection_limit: u16,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -891,6 +894,8 @@ struct ConnectionConfigData {
     pub query_timeout_secs: u64,
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+    #[serde(default)]
+    pub mysql_connection_limit: u16,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -1016,6 +1021,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             write_timeout_secs: data.write_timeout_secs,
             idle_timeout_secs: data.idle_timeout_secs,
             manual_transaction_timeout_secs: data.manual_transaction_timeout_secs,
+            mysql_connection_limit: data.mysql_connection_limit,
             idle_disconnect_secs: data.idle_disconnect_secs,
             keepalive_interval_secs: data.keepalive_interval_secs,
             ssl: data.ssl,
@@ -3739,6 +3745,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: super::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: super::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: super::default_idle_disconnect_secs(),
             keepalive_interval_secs: super::default_keepalive_interval_secs(),
             ssl: false,
@@ -4141,11 +4148,14 @@ mod tests {
         }))
         .unwrap();
 
+        assert_eq!(config.mysql_connection_limit, 0);
         assert_eq!(config.idle_disconnect_secs, 0);
         // 显式配置后能正常往返，且不影响并存的 idle_timeout_secs。
         let mut value = serde_json::to_value(&config).unwrap();
+        value["mysql_connection_limit"] = serde_json::json!(1);
         value["idle_disconnect_secs"] = serde_json::json!(120);
         let configured: ConnectionConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(configured.mysql_connection_limit, 1);
         assert_eq!(configured.idle_disconnect_secs, 120);
         assert_eq!(configured.idle_timeout_secs, super::default_idle_timeout_secs());
     }

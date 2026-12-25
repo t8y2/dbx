@@ -24,6 +24,11 @@ import org.junit.jupiter.api.Test;
 
 class InformixAgentTest {
     @Test
+    void tableDdlKeepsThePrecisionOfMoney() {
+        Assertions.assertTrue(new InformixAgent().moneyTakesPrecision());
+    }
+
+    @Test
     void buildsJdbcUrlWithExplicitInformixServerAndLocaleParameters() {
         String url = InformixAgent.jdbcUrl(
             new ConnectParams(
@@ -306,6 +311,7 @@ class InformixAgentTest {
         String columnsSql = JdbcMetadataSqlFake.statements.get(3);
         Assertions.assertTrue(primaryKeySql.contains("WHERE t.tabname = ? AND c.constrtype = 'P' AND t.owner = ?"), primaryKeySql);
         Assertions.assertTrue(columnsSql.contains("WHERE t.tabname = ? AND t.owner = ?"), columnsSql);
+        Assertions.assertTrue(columnsSql.contains("c.collength"), columnsSql);
         Assertions.assertEquals(
             List.of(
                 "param:1=orders",
@@ -320,6 +326,24 @@ class InformixAgentTest {
                 JdbcMetadataSqlFake.statements.get(5)
             )
         );
+    }
+
+    @Test
+    void decodesColumnLengthPrecisionAndScaleFromCollength() {
+        // 256 in coltype marks NOT NULL and must not change the result.
+        Assertions.assertEquals(8, InformixAgent.characterMaximumLength(256, 8));
+        // VARCHAR(20) and VARCHAR(200, 150), whose collength is negative in the SMALLINT column.
+        Assertions.assertEquals(20, InformixAgent.characterMaximumLength(13, 20));
+        Assertions.assertEquals(200, InformixAgent.characterMaximumLength(13, 150 * 256 + 200 - 65536));
+        Assertions.assertNull(InformixAgent.characterMaximumLength(5, 12 * 256 + 2));
+
+        Assertions.assertEquals(12, InformixAgent.numericPrecision(5 + 256, 12 * 256 + 2));
+        Assertions.assertEquals(2, InformixAgent.numericScale(5 + 256, 12 * 256 + 2));
+        Assertions.assertEquals(0, InformixAgent.numericScale(8, 16 * 256));
+        // DECIMAL(16) without a scale.
+        Assertions.assertEquals(16, InformixAgent.numericPrecision(5, 16 * 256 + 255));
+        Assertions.assertNull(InformixAgent.numericScale(5, 16 * 256 + 255));
+        Assertions.assertNull(InformixAgent.numericPrecision(2, 4));
     }
 
     @Test

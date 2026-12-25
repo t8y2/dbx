@@ -793,7 +793,7 @@ export const useConnectionStore = defineStore("connection", () => {
     clearSidebarStorageCaches,
     clearPrimaryVisibleObjectNames,
     clearConnectionIdentifierQuote,
-    invalidateCompletionCache: (id, database) => invalidateCompletionCache(id, database),
+    invalidateCompletionCache: (id, database, options) => invalidateCompletionCache(id, database, options),
     forgetPagedTreeLists,
     clearLoadedChildrenCache,
     invalidateSidebarTableSearchIndexesForConnection,
@@ -807,6 +807,9 @@ export const useConnectionStore = defineStore("connection", () => {
 
   const {
     invalidateCompletionCache,
+    loadPersistedCompletionTables,
+    savePersistedCompletionTables,
+    deletePersistedCompletionForConnection,
     indexCompletionTables,
     tableInfosToCompletionTables,
     listMongoCompletionFields,
@@ -1456,6 +1459,7 @@ export const useConnectionStore = defineStore("connection", () => {
       query_timeout_inherit: queryTimeoutInherit,
       write_timeout_secs: writeTimeoutInherit ? settingsStore.editorSettings.globalWriteTimeoutSecs : normalizeWriteTimeoutSecs(config.write_timeout_secs),
       write_timeout_inherit: writeTimeoutInherit,
+      mysql_connection_limit: config.mysql_connection_limit ?? 0,
       idle_timeout_secs: config.idle_timeout_secs ?? 60,
       manual_transaction_timeout_secs: normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs),
       // 空闲自动断开默认不启用（0），落盘时同样补默认值。
@@ -2127,8 +2131,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function ownerAwareMetadataCacheVersion(config: ConnectionConfig | undefined, version: string, schema?: string): string {
-    // Older SunDB schema snapshots omit both the sequence group and flat sequence rows.
-    if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9")) return `${version}-sundb-sequences-v1`;
+    // Older SunDB snapshots omit sequences or trim their identifiers. Reload exact edit targets.
+    if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9" || version === "objects-v9")) return `${version}-sundb-sequences-v2`;
     if (schema && config?.db_type === "jdbc" && connectionShouldDiscoverJdbcSchemas(config)) {
       // Older caches contain unrestricted objects and children without schemas.
       // Keep catalog-only JDBC caches and recognized dialects on their old keys.
@@ -2732,8 +2736,11 @@ export const useConnectionStore = defineStore("connection", () => {
         : markPackageNodesExpandable(buildSimpleObjectTreeNodes({ nodeId: node.id, connectionId, database: node.database!, schema: effectiveSchema, catalog: node.catalog, objects, databaseType: effectiveDatabaseTypeForConnection(config) }));
       return children.map((child) => ({ ...child, catalog: node.catalog, linkedServer: node.linkedServer, linkedCatalog: node.linkedCatalog, linkedSchema: node.linkedSchema }));
     };
+    let published: TreeNode[] | undefined;
     const publish = () => {
-      if (!signal.aborted) onProgress?.(childrenFromObjects());
+      if (signal.aborted || !onProgress) return;
+      published = childrenFromObjects();
+      onProgress(published);
     };
     for (const request of requestGroups) {
       if (!request.objectTypes.length) continue;
@@ -2781,20 +2788,20 @@ export const useConnectionStore = defineStore("connection", () => {
       let offset = 0;
       let refreshFromStart = false;
 
-      // Publish consecutive cached pages immediately. A stale page remains useful
-      // as the first paint. Any cached snapshot is then revalidated from zero so
-      // a fresh-but-incomplete cache cannot hide objects added outside the app.
+      // All cached pages are read synchronously. Project the complete prefix once
+      // before the first await instead of sorting and building every prefix.
+      // Revalidate from zero even on a fresh but incomplete cache hit.
       while (!signal.aborted && connectedIds.value.has(connectionId)) {
         const cached = cachedMetadataPage(pageScope(offset));
         if (!cached) break;
         refreshFromStart = true;
         objects.push(...(cached.value as ObjectInfo[]));
-        publish();
         if (cached.stale || cached.value.length < pageSize) break;
         offset += cached.value.length;
       }
 
       if (refreshFromStart) {
+        publish();
         objects.splice(groupStart);
         offset = 0;
       }
@@ -2808,7 +2815,8 @@ export const useConnectionStore = defineStore("connection", () => {
       }
     }
     if (signal.aborted || !connectedIds.value.has(connectionId)) return [];
-    return childrenFromObjects();
+    // Every successful live page, including an empty one, publishes its snapshot.
+    return published ?? childrenFromObjects();
   }
 
   async function loadPagedSimpleTableChildren(options: {
@@ -4250,6 +4258,7 @@ export const useConnectionStore = defineStore("connection", () => {
           // Cache cleanup is best effort; the connection has already been removed.
         }
         await deleteSchemaCachePrefixBestEffort(quickOpenMetadataCacheKey(connectionId));
+        await deletePersistedCompletionForConnection(connectionId);
       }),
     );
   }
@@ -4962,7 +4971,7 @@ export const useConnectionStore = defineStore("connection", () => {
       node.children = [];
       clearLoadedChildrenCache(node.id);
     }
-    invalidateCompletionCache(connectionId, database);
+    invalidateCompletionCache(connectionId, database, { preservePersisted: true });
     clearSidebarStorageCaches(connectionId, database);
     invalidateObjectBrowserRowsCache({ connectionId, database });
     // 数据库级生命周期边界：与连接级断开一致，数据标签页的元数据 freshness
@@ -9545,6 +9554,8 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionCache,
     invalidateCompletionTableCache,
     completionCacheRevision,
+    loadPersistedCompletionTables,
+    savePersistedCompletionTables,
     acquireEditorCompletionCache: editorCompletionCaches.acquire,
     invalidateMetadataCache,
     invalidateOracleTriggerLists,

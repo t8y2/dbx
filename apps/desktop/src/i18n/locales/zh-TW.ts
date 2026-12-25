@@ -1,3 +1,4 @@
+import { redisTransferZhTW as redisTransfer } from "./redisTransfer";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhTW as tableColumnPaste } from "./tableColumnPaste";
@@ -70,6 +71,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "屬性",
+    value: "序列值",
+    ordered: "有序",
+    undo: "復原修改",
+    cache: "1 表示不快取",
+    noValue: "無法讀取序列值，請檢查字典檢視權限。",
+    restart: "字典值為 {from}。下次取值將重設為 {to}，可能產生重複鍵。",
+    conflict: "序列定義、權限或待重設的值已變更，請重新整理後重試。",
+    invalidIncrement: "步長不得為零，且絕對值必須小於最大值與最小值之差。",
+    invalidCacheSize: "快取數量須為正整數。啟用循環時，快取須小於循環長度。",
+    partial: "各陳述式分別生效，失敗時可能已套用部分變更。",
+  },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "原始碼已開啟，但無法核實錯誤位置，請依原行列檢查。",
@@ -532,6 +546,7 @@ export default withEnglishFallback({
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "基礎型別",
@@ -1417,7 +1432,7 @@ export default withEnglishFallback({
     createSqliteFile: "建立 SQLite 資料庫",
     memoryDatabasePathHint: "輸入 :memory: 可建立 SQLite 或 DuckDB 記憶體資料庫。",
     duckdbEngine: "引擎版本",
-    duckdbEnginePreviewHint: "DuckDB 2.0.1 建立的資料庫檔案使用 2.0 儲存格式，1.x 無法開啟；部分 SQL 語法與預設行為也和 1.5.5 不同。既有資料庫檔案仍可正常讀取。",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1 建立的資料庫檔案使用 2.0 儲存格式，1.x 無法開啟；部分 SQL 語法與預設行為也和 {defaultVersion} 不同。既有資料庫檔案仍可正常讀取。",
     sqliteCipherKey: "SQLite 加密密碼",
     sqliteCipherKeyPlaceholder: "未加密 SQLite 留空",
     sqliteExtensions: "SQLite 擴充庫",
@@ -1938,6 +1953,9 @@ export default withEnglishFallback({
     idleTimeout: "閒置逾時（秒）",
     manualTransactionTimeout: "交易閒置逾時（秒）",
     manualTransactionTimeoutHint: "手動交易在此時間內未執行任何語句時將自動回滾，範圍 {min}–{max} 秒。",
+    mysqlConnectionLimitShort: "用於減少本機存取資料庫時產生的連線埠數量。",
+    mysqlConnectionLimit: "最大連線數",
+    mysqlConnectionLimitHint: "0 沿用預設策略。1–100 讓所有分頁與中繼資料查詢共用連線集區，1 為單一連線，3 為低並行。重新連線後生效。共用時暫存表與工作階段變數不跨執行保留，請使用手動交易。交易期間會占用一條連線。",
     idleTimeoutHint: "僅 MySQL 系與 MongoDB 生效：回收連線集區內的閒置實體連線，不改變連線狀態（仍顯示為已連線）。",
     idleDisconnect: "閒置自動斷開（秒）",
     idleDisconnectHint: "連線在此秒數內無任何查詢活動時自動關閉其連線集區；與上方「閒置逾時」不同，後者只回收連線集區內的閒置實體連線。",
@@ -2714,7 +2732,15 @@ export default withEnglishFallback({
     searchResults: "搜尋編號、名稱或 SQL",
     exportSelectedResultsXlsx: "匯出 XLSX",
     batchLoadedRowsOnly: "僅使用已載入的資料列與原始值，不會重新執行查詢。",
-    batchIncompleteResult: "不完整",
+    batchResultSet: "結果集",
+    batchLoadedRowCount: "已載入列數",
+    batchExportScope: "XLSX 匯出範圍",
+    batchExportLoadedRows: "僅已載入的列（{rows} 列）",
+    batchExportAllRows: "所有列",
+    batchExportLoadedHint: "將匯出 {count} 個結果集，共 {rows} 列，無需重新查詢。",
+    batchExportAllRowsHint: "將匯出所選 {count} 個結果集的所有列，其中 {queries} 個需要重新查詢。",
+    batchExportEmpty: "請選擇要匯出的結果集。",
+    batchExportUnavailable: "無法完整匯出「{name}」。請先載入所有資料列再試。",
     batchCopyUnsupportedResult: "{name}：無法確認安全的單表 INSERT 對應，或尚未載入完整的儲存格值。未複製任何內容。",
     batchResultsChanged: "產生期間結果已變更。未複製任何內容；請重新選取結果。",
     batchResultActions: "批次操作",
@@ -5494,9 +5520,12 @@ export default withEnglishFallback({
     truncateTableSuccess: "資料表「{name}」已截斷",
     duplicateStructureSuccess: "已克隆為新資料表「{name}」",
     tableOperationFailed: "操作失敗：{message}",
-    tableOperationTimedOut: "「{name}」的操作耗時較長，尚未被取消，可能仍在資料庫端繼續執行。請稍後自行確認執行結果，或點擊「取消」手動終止。（{message}）",
+    tableOperationTimedOut: "等候「{name}」的操作結果逾時。操作可能仍在資料庫中執行，請確認結果後再重試。（{message}）",
     tableOperationCancelled: "「{name}」的操作已取消",
     tableOperationCancelUnconfirmed: "「{name}」的取消請求未被資料庫確認，該操作可能已經完成，也可能仍在繼續執行，請自行核實實際結果。（{message}）",
+    tableOperationOutcomeUnknown: "「{name}」的操作可能仍在資料庫中執行。請確認結果後再重試。",
+    tableOperationTimeoutReconcileLabel: "我已確認「{name}」在資料庫中的實際狀態",
+    tableOperationTimeoutReconcileHint: "先前對「{name}」的操作結果未確認，仍可能在伺服器執行，確認無衝突後再繼續。",
     tableOperationCancelPending: "「{name}」的取消請求尚未得到確認，該操作可能仍在資料庫中執行。可以再次點擊取消，或稍後再查看結果。",
     dangerOperationAlreadyRunning: "還有一個危險操作正在執行，請等待其完成或取消後再開始新的操作。",
     objectDropRefreshFailed: "物件已刪除，但側邊欄重新整理失敗：{message}",
@@ -9834,6 +9863,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web 端",
     supportInfoOperatingSystem: "作業系統",
     supportInfoArchitecture: "系統架構",
+    supportInfoDesktopEnvironment: "桌面環境",
     supportInfoUnknown: "未知",
     settingsTransferTitle: "設定匯入與匯出",
     settingsTransferDescription: "將應用程式設定匯出至檔案進行設定備份，或從備份檔案還原設定。",
@@ -13725,6 +13755,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "背景服務在登入期間執行，電腦須保持喚醒。",
     serverRuntime: "備份由伺服器執行，關閉瀏覽器不影響執行。",
     workerLastSeen: "背景最近回應：{time}",
+    desktopFallback: "桌面版正在接手備份。請保持 DBX 開啟，結束程式會取消這次備份。",
     workerStarting: "等待備份背景服務啟動",
     serverDestination: "伺服器備份根目錄：{path}",
     timeZone: "時區（IANA）",
@@ -14253,7 +14284,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "重新檢查後，目前資料與金鑰已符合啟動條件，可以進入 DBX。但未收到完整的重設成功結果，請保留備份並檢查受影響的憑證。",
     recoveryTitle: "無法讀取已儲存的憑證",
-    recoveryIntro: "資料遷移已完成，但目前無法取得原加密金鑰。連線設定仍在，已儲存的密碼等憑證暫時無法讀取。",
+    recoveryIntro: "目前無法讀取已儲存的認證資料。連線設定仍在，無需重新移轉。",
+    openTemporary: "開啟暫時工作區",
+    temporaryHint: "在獨立視窗手動連線或開啟 SQL 檔案。離開後將清除暫時工作區的資料，請將需要保留的檔案另存至其他目錄。",
+    temporaryNotice: "暫時工作區 · 離開後清除本機資料",
+    temporaryFailed: "暫時工作區啟動或清理失敗，請檢查系統暫存目錄。",
     encryptedRecordCountLabel: "受影響的加密記錄：",
     encryptedRecordHint: "一筆加密記錄可能包含多項憑證，記錄數量不等於密碼數量。",
     recoveryAccount: "更換過系統帳戶或裝置？請回到原帳戶、原裝置嘗試開啟 DBX。",

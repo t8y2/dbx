@@ -29,11 +29,10 @@ pub use dbx_drivers::execution::{
 use futures::StreamExt;
 use mysql_async::prelude::Queryable;
 use serde::{Deserialize, Serialize};
-use sqlparser::ast::{
-    visit_relations_mut, Ident, ObjectName, ObjectNamePart, ObjectType, Statement, TableFactor, VisitMut, VisitorMut,
-};
-use sqlparser::dialect::{GenericDialect, MsSqlDialect, PostgreSqlDialect};
+use sqlparser::ast::{ObjectName, ObjectNamePart, ObjectType, Statement, TableFactor, Visit, Visitor};
+use sqlparser::dialect::{Dialect, GenericDialect, MsSqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
+use sqlparser::tokenizer::Location;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1090,136 +1089,111 @@ fn sql_for_execution_context_with_identifier_quote(
     let Some(schema) = schema.map(str::trim).filter(|schema| !schema.is_empty()) else {
         return sql.to_string();
     };
-    match db_type {
-        Some(DatabaseType::Iris) => {
-            qualify_iris_unqualified_dml(sql, schema, identifier_quote).unwrap_or_else(|| sql.to_string())
-        }
+    let (dialect, schema_identifier): (&dyn Dialect, String) = match db_type {
+        // IRIS may have delimited identifiers disabled, so keep ordinary names unquoted.
+        Some(DatabaseType::Iris) => (&GenericDialect {}, quote_iris_identifier(schema, identifier_quote)),
         Some(DatabaseType::SqlServer) => {
-            qualify_sqlserver_unqualified_dml(sql, schema).unwrap_or_else(|| sql.to_string())
+            (&MsSqlDialect {}, crate::sql_dialect::quote_table_identifier(db_type, schema))
         }
         Some(DatabaseType::Kingbase) => {
-            qualify_kingbase_unqualified_relations(sql, schema, identifier_quote).unwrap_or_else(|| sql.to_string())
+            let quote = if identifier_quote.map(str::trim) == Some("`") { '`' } else { '"' };
+            let escaped = schema.replace(quote, &format!("{quote}{quote}"));
+            (&PostgreSqlDialect {}, format!("{quote}{escaped}{quote}"))
         }
-        _ => sql.to_string(),
-    }
-}
+        _ => return sql.to_string(),
+    };
+    let Ok(statements) = Parser::parse_sql(dialect, sql) else {
+        return sql.to_string();
+    };
 
-fn qualify_iris_unqualified_dml(sql: &str, schema: &str, identifier_quote: Option<&str>) -> Option<String> {
-    let dialect = GenericDialect {};
-    let mut statements = Parser::parse_sql(&dialect, sql).ok()?;
-    if statements.is_empty() {
-        return None;
-    }
-
-    // Caché/IRIS installations may run with delimited identifiers disabled. The
-    // JDBC preparser then turns a double-quoted name into a `:%qpar` parameter,
-    // and the statement fails at prepare with "IDENTIFIER expected". Ordinary
-    // schema names are case-insensitive there, so they must stay unquoted.
-    let schema_identifier = Ident::new(quote_iris_identifier(schema, identifier_quote));
-    let mut changed = false;
-    for statement in &mut statements {
+    let mut starts = Vec::new();
+    for statement in &statements {
         if !statement_uses_schema_context(statement) {
             continue;
         }
-        let cte_names = statement_cte_names(statement);
-        let table_aliases = statement_table_aliases(statement);
-        let _ = visit_relations_mut(statement, |name| {
-            if qualify_unqualified_relation_name(name, &schema_identifier, &cte_names, &table_aliases) {
-                changed = true;
-            }
-            ControlFlow::<()>::Continue(())
-        });
-    }
-
-    changed.then(|| statements.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))
-}
-
-fn qualify_sqlserver_unqualified_dml(sql: &str, schema: &str) -> Option<String> {
-    let dialect = MsSqlDialect {};
-    let mut statements = Parser::parse_sql(&dialect, sql).ok()?;
-    if statements.is_empty() {
-        return None;
-    }
-
-    let mut changed = false;
-    for statement in &mut statements {
-        if !statement_uses_schema_context(statement) {
-            continue;
-        }
-        let cte_names = statement_cte_names(statement);
-        let table_aliases = statement_table_aliases(statement);
-        let mut qualifier = SchemaRelationQualifier {
-            schema_identifier: Ident::with_quote('[', schema),
-            cte_names: &cte_names,
-            table_aliases: &table_aliases,
+        let mut collector = SchemaRelationCollector {
+            cte_names: statement_cte_names(statement),
+            table_aliases: statement_table_aliases(statement),
+            skip_parameterized_tables: db_type != Some(DatabaseType::Iris),
             parameterized_table_depth: 0,
-            changed: false,
+            starts: &mut starts,
         };
-        let _ = statement.visit(&mut qualifier);
-        changed |= qualifier.changed;
+        let _ = statement.visit(&mut collector);
     }
-
-    changed.then(|| statements.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))
+    insert_schema_prefixes(sql, &schema_identifier, starts).unwrap_or_else(|| sql.to_string())
 }
 
-fn qualify_kingbase_unqualified_relations(sql: &str, schema: &str, identifier_quote: Option<&str>) -> Option<String> {
-    let dialect = PostgreSqlDialect {};
-    let mut statements = Parser::parse_sql(&dialect, sql).ok()?;
-    if statements.is_empty() {
-        return None;
-    }
-
-    let mut changed = false;
-    for statement in &mut statements {
-        if !statement_uses_schema_context(statement) {
-            continue;
+// Only use the AST to locate names. Reprinting it can double-decode literals
+// ('a''''b' becomes 'a''b') and strip comments, hints and statement delimiters.
+fn insert_schema_prefixes(sql: &str, schema: &str, mut starts: Vec<Location>) -> Option<String> {
+    starts.sort_unstable();
+    starts.dedup();
+    let mut starts = starts.into_iter();
+    let mut next = starts.next()?;
+    let mut result = String::with_capacity(sql.len() + (schema.len() + 1) * (starts.len() + 1));
+    let mut copied = 0;
+    // sqlparser counts Unicode characters from 1 and starts a new line only at LF.
+    let mut location = Location::new(1, 1);
+    for (offset, ch) in sql.char_indices() {
+        if location == next {
+            result.push_str(&sql[copied..offset]);
+            result.push_str(schema);
+            result.push('.');
+            copied = offset;
+            let Some(start) = starts.next() else {
+                result.push_str(&sql[copied..]);
+                return Some(result);
+            };
+            next = start;
         }
-        let cte_names = statement_cte_names(statement);
-        let table_aliases = statement_table_aliases(statement);
-        let mut qualifier = SchemaRelationQualifier {
-            schema_identifier: Ident::with_quote(identifier_quote_char(identifier_quote), schema),
-            cte_names: &cte_names,
-            table_aliases: &table_aliases,
-            parameterized_table_depth: 0,
-            changed: false,
-        };
-        let _ = statement.visit(&mut qualifier);
-        changed |= qualifier.changed;
+        if ch == '\n' {
+            location.line += 1;
+            location.column = 1;
+        } else {
+            location.column += 1;
+        }
     }
-
-    changed.then(|| statements.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))
+    // Missing or invalid source location: never send a partially qualified statement.
+    None
 }
 
-struct SchemaRelationQualifier<'a> {
-    schema_identifier: Ident,
-    cte_names: &'a HashSet<String>,
-    table_aliases: &'a HashSet<String>,
+struct SchemaRelationCollector<'a> {
+    cte_names: HashSet<String>,
+    table_aliases: HashSet<String>,
+    skip_parameterized_tables: bool,
     parameterized_table_depth: usize,
-    changed: bool,
+    starts: &'a mut Vec<Location>,
 }
 
-impl VisitorMut for SchemaRelationQualifier<'_> {
+impl Visitor for SchemaRelationCollector<'_> {
     type Break = ();
 
-    fn pre_visit_table_factor(&mut self, table_factor: &mut TableFactor) -> ControlFlow<Self::Break> {
+    fn pre_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<Self::Break> {
         if matches!(table_factor, TableFactor::Table { args: Some(_), .. }) {
             self.parameterized_table_depth += 1;
         }
         ControlFlow::Continue(())
     }
 
-    fn post_visit_table_factor(&mut self, table_factor: &mut TableFactor) -> ControlFlow<Self::Break> {
+    fn post_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<Self::Break> {
         if matches!(table_factor, TableFactor::Table { args: Some(_), .. }) {
             self.parameterized_table_depth = self.parameterized_table_depth.saturating_sub(1);
         }
         ControlFlow::Continue(())
     }
 
-    fn post_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<Self::Break> {
-        if self.parameterized_table_depth == 0
-            && qualify_unqualified_relation_name(relation, &self.schema_identifier, self.cte_names, self.table_aliases)
-        {
-            self.changed = true;
+    fn post_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
+        if self.skip_parameterized_tables && self.parameterized_table_depth > 0 {
+            return ControlFlow::Continue(());
+        }
+        if let [ObjectNamePart::Identifier(table)] = relation.0.as_slice() {
+            let upper_name = table.value.to_ascii_uppercase();
+            if !self.cte_names.contains(&upper_name)
+                && !self.table_aliases.contains(&upper_name)
+                && !table.value.starts_with(['@', '#'])
+            {
+                self.starts.push(table.span.start);
+            }
         }
         ControlFlow::Continue(())
     }
@@ -1234,39 +1208,6 @@ fn statement_uses_schema_context(statement: &Statement) -> bool {
             | Statement::Delete(_)
             | Statement::Truncate(_)
     )
-}
-
-/// Qualify a single-part relation with `schema_identifier`, which is already
-/// rendered in the dialect's own spelling (quoted where the dialect needs it,
-/// unquoted where quoting would break parsing).
-fn qualify_unqualified_relation_name(
-    name: &mut ObjectName,
-    schema_identifier: &Ident,
-    cte_names: &HashSet<String>,
-    table_aliases: &HashSet<String>,
-) -> bool {
-    let [ObjectNamePart::Identifier(table)] = name.0.as_slice() else {
-        return false;
-    };
-    let upper_name = table.value.to_ascii_uppercase();
-    if cte_names.contains(&upper_name) || table_aliases.contains(&upper_name) {
-        return false;
-    }
-    if table.value.starts_with('@') || table.value.starts_with('#') {
-        return false;
-    }
-
-    let table = table.clone();
-    name.0 = vec![ObjectNamePart::Identifier(schema_identifier.clone()), ObjectNamePart::Identifier(table)];
-    true
-}
-
-fn identifier_quote_char(identifier_quote: Option<&str>) -> char {
-    match identifier_quote.map(str::trim) {
-        Some("`") => '`',
-        Some("\"") => '"',
-        _ => '"',
-    }
 }
 
 fn statement_cte_names(statement: &Statement) -> HashSet<String> {
@@ -1300,10 +1241,10 @@ struct TableAliasCollector<'a> {
     names: &'a mut HashSet<String>,
 }
 
-impl VisitorMut for TableAliasCollector<'_> {
+impl Visitor for TableAliasCollector<'_> {
     type Break = ();
 
-    fn post_visit_table_factor(&mut self, table_factor: &mut TableFactor) -> ControlFlow<Self::Break> {
+    fn post_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<Self::Break> {
         if let TableFactor::Table { alias: Some(alias), .. } = table_factor {
             self.names.insert(alias.name.value.to_ascii_uppercase());
         }
@@ -1313,7 +1254,7 @@ impl VisitorMut for TableAliasCollector<'_> {
 
 /// FROM-clause aliases resolve to their table, so a single-part relation that
 /// matches one must never be schema-qualified (e.g. `UPDATE p ... FROM products p`).
-fn statement_table_aliases(statement: &mut Statement) -> HashSet<String> {
+fn statement_table_aliases(statement: &Statement) -> HashSet<String> {
     let mut names = HashSet::new();
     let mut collector = TableAliasCollector { names: &mut names };
     let _ = statement.visit(&mut collector);
@@ -1331,6 +1272,11 @@ pub enum QueryExecutionMode {
     Standard,
     Simple,
     PostgresReadOnlyTransaction,
+    /// Internal to streaming export. Ordinary REST queries remain single requests.
+    #[serde(skip)]
+    ElasticsearchRestExport {
+        offset: usize,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2176,9 +2122,8 @@ fn apply_mysql_client_session_context<'a>(
     database: &'a str,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
-        if pool.is_stateless_http_tunnel() {
-            // COM_INIT_DB updates the bridge's per-client request database;
-            // there is no physical MySQL session to pin or restore here.
+        if pool.shared_across_tabs() || pool.is_stateless_http_tunnel() {
+            // A shared checkout or stateless tunnel has no tab-specific current database.
             if !database.is_empty() {
                 db::mysql::select_session_database(conn, database).await?;
             }
@@ -2318,6 +2263,9 @@ async fn do_execute_typed(
             return Err("DuckDB worker support is not compiled in this build".into());
         }
         PoolKind::Mysql(p, mode) => {
+            if p.shared_across_tabs() && crate::query_execution_sql::mysql_statement_opens_explicit_transaction(sql) {
+                return Err("Use a manual transaction when the MySQL connection limit is enabled. A standalone BEGIN cannot span shared checkouts.".into());
+            }
             let p = p.clone();
             let bare = *mode == crate::connection::MysqlMode::Bare;
             let max_rows = options.max_rows;
@@ -2332,7 +2280,9 @@ async fn do_execute_typed(
             {
                 Ok(conn) => conn,
                 Err(err) if err == QUERY_CANCELED => {
-                    state.remove_pool_by_key(pool_key).await;
+                    if !p.shared_across_tabs() {
+                        state.remove_pool_by_key(pool_key).await;
+                    }
                     return Err(err.into());
                 }
                 Err(err) => return Err(err.into()),
@@ -2610,15 +2560,25 @@ async fn do_execute_typed(
             let client = client.clone();
             let sql = sql.to_string();
             let max_rows = options.max_rows;
-            let result = wait_for_query_opt(
-                cancel_token,
-                query_timeout,
-                db::elasticsearch_driver::execute_rest_query_with_cursor(
-                    &client,
-                    &sql,
-                    options.result_session_id.as_deref(),
-                ),
-            )
+            let result = wait_for_query_opt(cancel_token, query_timeout, async {
+                if let QueryExecutionMode::ElasticsearchRestExport { offset } = options.execution_mode {
+                    db::elasticsearch_driver::export_rest_search_page(
+                        &client,
+                        &sql,
+                        options.page_size.unwrap_or(1000),
+                        offset,
+                        options.result_session_id.as_deref(),
+                    )
+                    .await
+                } else {
+                    db::elasticsearch_driver::execute_rest_query_with_cursor(
+                        &client,
+                        &sql,
+                        options.result_session_id.as_deref(),
+                    )
+                    .await
+                }
+            })
             .await
             .map(|result| truncate_result_with_max_rows(result, max_rows));
             if matches!(result.as_ref(), Err(err) if should_discard_pool_after_error(pool_db_type, err)) {
@@ -5738,6 +5698,12 @@ async fn execute_multi_mysql(
     options: QueryExecutionOptions,
     progress: Option<&ExecuteMultiProgressCallback>,
 ) -> Result<Vec<ExecuteMultiResult>, String> {
+    if pool.shared_across_tabs()
+        && statements.len() == 1
+        && crate::query_execution_sql::mysql_statement_opens_explicit_transaction(&statements[0])
+    {
+        return Err("Use a manual transaction when the MySQL connection limit is enabled. A standalone BEGIN cannot span shared checkouts.".into());
+    }
     let trace_id = options.execution_id.as_deref().unwrap_or("none");
     let total_started_at = std::time::Instant::now();
     let (statement_read_secs, statement_write_secs) = {
@@ -5770,7 +5736,7 @@ async fn execute_multi_mysql(
         Ok(conn) => conn,
         Err(err) => {
             if matches!(pool_error_action(db_type, &err), PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)
-                || err == QUERY_CANCELED
+                || (err == QUERY_CANCELED && !pool.shared_across_tabs())
             {
                 state.remove_pool_by_key(pool_key).await;
             }
@@ -7107,6 +7073,9 @@ async fn exec_tx_mysql_inner(
 ) -> Result<db::QueryResult, String> {
     let mut conn = db::mysql::get_conn_with_health_check_with_timeout(&pool, budget.checkout_timeout).await?;
     apply_oceanbase_mysql_session_timeout(state, pool_key, &mut conn, budget.query_timeout).await?;
+    if pool.shared_across_tabs() && !database.is_empty() {
+        db::mysql::select_session_database(&mut conn, database).await?;
+    }
     db::mysql::apply_catalog_database_context(&mut conn, catalog_dialect, catalog, database).await?;
     mysql_query_drop_with_timeout(
         &mut conn,
@@ -7761,6 +7730,9 @@ async fn begin_transaction_session(
         }
         TxnPoolHandle::Mysql(mysql_pool) => {
             let mut conn = mysql_pool.get_conn().await.map_err(|e| format!("Failed to get MySQL connection: {e}"))?;
+            if mysql_pool.shared_across_tabs() && !database.is_empty() {
+                db::mysql::select_session_database(&mut conn, database).await?;
+            }
             db::mysql::apply_catalog_database_context(&mut conn, mysql_catalog_dialect, catalog, database).await?;
             if let Some(isolation_sql) = mysql_transaction_isolation_sql(consistent_snapshot, mysql_catalog_dialect) {
                 conn.query_drop(isolation_sql).await.map_err(|e| format!("SET TRANSACTION failed: {e}"))?;
@@ -9178,7 +9150,6 @@ pub async fn rollback_manual_transaction(state: &AppState, txn_session_id: &str)
 mod tests {
     use super::*;
     use crate::query_cancel::RunningTaskMetadata;
-    use std::sync::atomic::Ordering;
     use tokio::time::timeout;
 
     #[test]
@@ -10039,15 +10010,6 @@ mod tests {
         // panicked on None. The panic fired before the watchdog disarm/join and
         // before ROLLBACK, leaking the watchdog thread and leaving the BEGIN
         // transaction open on the pooled connection.
-        //
-        // Determinism: the bundled SQLite 3.45.3 clears the interrupt flag at
-        // VDBE step start whenever `nVdbeActive == 0` (sqlite3Step), so a
-        // pre-set interrupt fires only if it lands mid-statement. This was
-        // verified empirically below. So the interrupt is issued from a timer
-        // thread DURING a slow-but-bounded statement whose VDBE loop re-checks
-        // the interrupt flag every iteration (WITH RECURSIVE row generator —
-        // same technique the watchdog test uses; a lock busy-wait would not be
-        // aborted because pager_wait_on_lock does not recheck isInterrupted).
         let pool = db::sqlite::connect_path(":memory:").await.expect("connect in-memory SQLite");
         db::sqlite::execute_query(&pool, "CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)")
             .await
@@ -10058,38 +10020,42 @@ mod tests {
         let mut budget = DbOperationBudget::with_defaults();
         budget.query_timeout = None; // external interrupt: no in-process watchdog is armed
 
-        // Arm the timer BEFORE the statement starts and send the go signal first,
-        // so the interrupt can land mid-statement. A single pre-set interrupt
-        // would be cleared (nVdbeActive==0 at step start), so the timer fires in
-        // a short retry loop: as soon as the slow statement is running, the flag
-        // sticks and the VDBE aborts on its next interrupt check. The `done` flag
-        // stops the loop as soon as exec returns so no stray interrupt can hit a
-        // later query, and we join the timer before any further query anyway.
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (timer_tx, timer_rx) = std::sync::mpsc::channel();
-        let timer = {
-            let done = done.clone();
-            std::thread::spawn(move || {
-                timer_rx.recv().expect("go signal");
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                while !done.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
-                    interrupt.interrupt(); // external interrupt mid-statement
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            })
-        };
-        timer_tx.send(()).expect("send go signal");
+        // An interrupt sent before the statement can abort BEGIN instead.
+        // Signal from inside the INSERT and keep its SQLite VM active until
+        // the external thread has sent the interrupt.
+        let (statement_started_tx, statement_started_rx) = std::sync::mpsc::channel();
+        let (interrupt_sent_tx, interrupt_sent_rx) = std::sync::mpsc::channel();
+        pool.with_connection(|conn| {
+            conn.create_scalar_function(
+                "dbx_test_interrupt_point",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| {
+                    statement_started_tx
+                        .send(())
+                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+                    interrupt_sent_rx
+                        .recv_timeout(Duration::from_secs(10))
+                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+                    Ok(1_i64)
+                },
+            )
+            .map_err(|error| error.to_string())
+        })
+        .expect("register SQLite statement interrupt point");
+        let interrupter = std::thread::spawn(move || {
+            statement_started_rx.recv_timeout(Duration::from_secs(10)).expect("SQLite statement started");
+            interrupt.interrupt();
+            interrupt_sent_tx.send(()).expect("SQLite statement received interrupt");
+        });
 
-        // Single slow statement that takes seconds to run, so an interrupt that
-        // lands within milliseconds of its start always hits mid-execution.
-        let slow_sql = "INSERT INTO t (val) SELECT 'slow' FROM (WITH RECURSIVE cnt(x) AS \
-                        (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 10000000) SELECT x FROM cnt)";
-        let error = exec_tx_sqlite_inner(pool.clone(), &[slow_sql.to_string()], std::time::Instant::now(), &budget)
-            .await
-            .expect_err("sqlite transaction must fail with the external interrupt");
-
-        done.store(true, Ordering::Relaxed);
-        timer.join().expect("timer thread joined");
+        let sql = concat!(
+            "INSERT INTO t (val) SELECT 'slow' FROM (WITH RECURSIVE cnt(x) AS ",
+            "(SELECT dbx_test_interrupt_point() UNION ALL SELECT x + 1 FROM cnt WHERE x < 1000) SELECT x FROM cnt)"
+        );
+        let result = exec_tx_sqlite_inner(pool.clone(), &[sql.to_string()], std::time::Instant::now(), &budget).await;
+        interrupter.join().expect("join SQLite interrupt thread");
+        let error = result.expect_err("sqlite transaction must fail with the external interrupt");
 
         // Must NOT panic, must NOT be masked as a timeout (no budget), and must
         // surface as a plain statement error like any other failure.
@@ -10834,6 +10800,7 @@ for line in sys.stdin:
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 30,
             ssl: false,
@@ -14430,6 +14397,7 @@ done
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,
@@ -15074,6 +15042,56 @@ done
     }
 
     #[test]
+    fn kingbase_execution_context_preserves_embedded_quotes_in_inserts() {
+        for value in ["a''''b", "\n        page.ajaxPost(postParams, callback, '''');\n  "] {
+            let sql = format!("insert into scripts(id,body) values('test','{value}');");
+            let run = |sql: &str| {
+                sql_for_execution_context_with_identifier_quote(
+                    Some(DatabaseType::Kingbase),
+                    sql,
+                    Some("app"),
+                    Some("`"),
+                )
+            };
+            assert_eq!(run(&sql), sql.replace("into ", "into `app`."));
+            for table in ["`scripts`", "app.scripts"] {
+                let explicit = sql.replace("scripts", table);
+                assert_eq!(run(&explicit), explicit);
+            }
+            assert_eq!(sql_for_execution_context(Some(DatabaseType::Kingbase), &sql, None), sql);
+        }
+    }
+
+    #[test]
+    fn execution_context_only_inserts_schema_prefixes_in_original_sql() {
+        let sql = "/* 中文 */ update t set v = 'a''''b' where id in (select id from u);\r\n\
+                   -- t and u\r\nselect '中文 🐘' from t; ";
+        for (db, prefix) in
+            [(DatabaseType::Kingbase, "\"app\"."), (DatabaseType::SqlServer, "[app]."), (DatabaseType::Iris, "app.")]
+        {
+            let expected =
+                sql.replace("update t", &format!("update {prefix}t")).replace("from ", &format!("from {prefix}"));
+            assert_eq!(sql_for_execution_context(Some(db), sql, Some("app")), expected);
+        }
+    }
+
+    #[test]
+    fn execution_context_preserves_quoted_names_and_escapes_schema() {
+        assert_eq!(
+            sql_for_execution_context(
+                Some(DatabaseType::Kingbase),
+                r#"select 'a''''b' from "a""b""c";"#,
+                Some("x\"\"y")
+            ),
+            r#"select 'a''''b' from "x""""y"."a""b""c";"#
+        );
+        assert_eq!(
+            sql_for_execution_context(Some(DatabaseType::SqlServer), "select * from [My Table];", Some("x]y")),
+            "select * from [x]]y].[My Table];"
+        );
+    }
+
+    #[test]
     fn kingbase_execution_context_uses_driver_identifier_quote() {
         assert_eq!(
             sql_for_execution_context_with_identifier_quote(
@@ -15654,6 +15672,47 @@ for line in sys.stdin:
         assert!(matches!(terminal.status, crate::database_export::ExportStatus::Done));
         assert_eq!(terminal.rows_exported, 3);
 
+        rollback_manual_transaction(&state, &txn_id).await.unwrap();
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn oracle_query_result_export_closes_cursor_on_first_page_writer_failure() {
+        let (state, txn_id, dir) = manual_transaction_test_state(DatabaseType::Oracle).await;
+        // XLSX opens its destination only after the first page supplies the columns.
+        let path = dir.join("missing").join("events.xlsx");
+        let mut request =
+            manual_transaction_export_request(&txn_id, &path, "SELECT val FROM APP.EVENTS ORDER BY val", 2);
+        request.format = "xlsx".into();
+        let error = crate::data::query_result_export::export_query_result_core(&state, &request, None, |_| {})
+            .await
+            .unwrap_err();
+        assert!(error.contains("Failed to create XLSX file"), "{error}");
+        assert!(state.transaction_sessions.read().await.contains_key(&txn_id));
+        assert!(!close_manual_transaction_query_session(&state, "agent-conn", &txn_id, "cursor-1").await.unwrap());
+        rollback_manual_transaction(&state, &txn_id).await.unwrap();
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn oracle_query_result_export_closes_cursor_on_cancellation() {
+        let (state, txn_id, dir) = manual_transaction_test_state(DatabaseType::Oracle).await;
+        let path = dir.join("cancel.csv");
+        let request = manual_transaction_export_request(&txn_id, &path, "SELECT val FROM APP.EVENTS", 2);
+        let token = CancellationToken::new();
+        crate::data::query_result_export::export_query_result_core(&state, &request, Some(token.clone()), |update| {
+            if update.rows_exported == 2 {
+                token.cancel();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(token.is_cancelled());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("page-row-3"));
+        assert!(state.transaction_sessions.read().await.contains_key(&txn_id));
+        assert!(!close_manual_transaction_query_session(&state, "agent-conn", &txn_id, "cursor-1").await.unwrap());
         rollback_manual_transaction(&state, &txn_id).await.unwrap();
         drop(state);
         let _ = std::fs::remove_dir_all(dir);

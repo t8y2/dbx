@@ -741,6 +741,18 @@ export default withEnglishFallback({
     noMatch: "Tidak ada yang cocok",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "Memulihkan cadangan",
+      recovering: "Pemulihan berjalan",
+      recoveryPending: "Pemulihan tertunda",
+      suspect: "Dicurigai rusak",
+      emergency: "Darurat",
+      offline: "Luring",
+      copying: "Menyalin",
+      singleUser: "Pengguna tunggal",
+      restrictedUser: "Pengguna terbatas",
+      readOnly: "Hanya baca",
+    },
     connections: "KONEKSI",
     noConnections: "Belum ada koneksi",
     importExport: "Impor / Ekspor",

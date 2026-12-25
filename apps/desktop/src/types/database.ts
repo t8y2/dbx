@@ -1081,6 +1081,12 @@ export interface JdbcPluginStatus {
   path: string;
 }
 
+export interface SqlServerDatabaseStatus {
+  state: number | null;
+  user_access: number | null;
+  is_read_only: boolean | null;
+}
+
 export interface DatabaseInfo {
   name: string;
   size_bytes?: number | null;
@@ -1091,6 +1097,7 @@ export interface DatabaseInfo {
   default_collation?: string | null;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibility_mode?: string | null;
+  sqlserver_status?: SqlServerDatabaseStatus;
 }
 
 export interface DatabaseStorageInfo {
@@ -2488,6 +2495,7 @@ export interface TreeNode {
   database?: string;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibilityMode?: string;
+  sqlServerStatus?: SqlServerDatabaseStatus;
   catalog?: string;
   catalogType?: string;
   linkedServer?: string;

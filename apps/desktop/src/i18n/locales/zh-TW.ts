@@ -1224,6 +1224,18 @@ export default withEnglishFallback({
     noMatch: "沒有符合項目",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "還原中",
+      recovering: "復原中",
+      recoveryPending: "等待復原",
+      suspect: "可疑",
+      emergency: "緊急",
+      offline: "離線",
+      copying: "複製中",
+      singleUser: "單一使用者",
+      restrictedUser: "受限使用者",
+      readOnly: "唯讀",
+    },
     connections: "連線",
     noConnections: "暫無連線",
     importExport: "匯入/匯出",

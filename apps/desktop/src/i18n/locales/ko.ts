@@ -1243,6 +1243,18 @@ export default withEnglishFallback({
     noMatch: "일치 항목이 없습니다",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "복원 중",
+      recovering: "복구 중",
+      recoveryPending: "복구 보류",
+      suspect: "의심 상태",
+      emergency: "긴급 모드",
+      offline: "오프라인",
+      copying: "복사 중",
+      singleUser: "단일 사용자",
+      restrictedUser: "제한된 사용자",
+      readOnly: "읽기 전용",
+    },
     connections: "연결",
     noConnections: "아직 연결이 없습니다",
     importExport: "가져오기 / 내보내기",

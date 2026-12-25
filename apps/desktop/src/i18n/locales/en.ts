@@ -1454,6 +1454,18 @@ export default {
     noMatch: "No matches",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "Restoring",
+      recovering: "Recovering",
+      recoveryPending: "Recovery pending",
+      suspect: "Suspect",
+      emergency: "Emergency",
+      offline: "Offline",
+      copying: "Copying",
+      singleUser: "Single user",
+      restrictedUser: "Restricted user",
+      readOnly: "Read-only",
+    },
     connections: "CONNECTIONS",
     noConnections: "No connections yet",
     importExport: "Import / Export",

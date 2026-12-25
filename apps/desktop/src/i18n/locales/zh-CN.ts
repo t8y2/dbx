@@ -1388,6 +1388,18 @@ export default withEnglishFallback({
     noMatch: "没有匹配项",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "还原中",
+      recovering: "恢复中",
+      recoveryPending: "等待恢复",
+      suspect: "可疑",
+      emergency: "紧急",
+      offline: "脱机",
+      copying: "复制中",
+      singleUser: "单用户",
+      restrictedUser: "受限用户",
+      readOnly: "只读",
+    },
     connections: "连接",
     noConnections: "暂无连接",
     importExport: "导入/导出",

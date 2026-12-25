@@ -543,6 +543,18 @@ export default withEnglishFallback({
     historyLoadMore: "Daha fazla yükle",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "Geri yükleniyor",
+      recovering: "Kurtarılıyor",
+      recoveryPending: "Kurtarma bekliyor",
+      suspect: "Şüpheli",
+      emergency: "Acil durum",
+      offline: "Çevrimdışı",
+      copying: "Kopyalanıyor",
+      singleUser: "Tek kullanıcı",
+      restrictedUser: "Kısıtlı kullanıcı",
+      readOnly: "Salt okunur",
+    },
     connections: "BAĞLANTILAR",
     noConnections: "Henüz bağlantı yok",
     importExport: "İçe / Dışa Aktar",

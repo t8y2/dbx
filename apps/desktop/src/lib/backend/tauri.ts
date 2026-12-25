@@ -2021,6 +2021,10 @@ export async function listDatabases(connectionId: string): Promise<DatabaseInfo[
   return invoke("list_databases", { connectionId });
 }
 
+export async function listSqlServerSidebarDatabases(connectionId: string): Promise<DatabaseInfo[] | null> {
+  return invoke("list_sqlserver_sidebar_databases", { connectionId });
+}
+
 export async function listDatabaseMetadata(connectionId: string): Promise<DatabaseInfo[]> {
   return invoke("list_database_metadata", { connectionId });
 }

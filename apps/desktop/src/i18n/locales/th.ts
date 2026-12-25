@@ -1319,6 +1319,18 @@ export default withEnglishFallback({
     noMatch: "ไม่ตรงกัน",
   },
   sidebar: {
+    sqlServerDatabaseStatus: {
+      restoring: "กำลังกู้คืนจากสำรอง",
+      recovering: "กำลังกู้ระบบ",
+      recoveryPending: "รอกู้ระบบ",
+      suspect: "สงสัยว่ามีปัญหา",
+      emergency: "โหมดฉุกเฉิน",
+      offline: "ออฟไลน์",
+      copying: "กำลังคัดลอก",
+      singleUser: "ผู้ใช้คนเดียว",
+      restrictedUser: "จำกัดผู้ใช้",
+      readOnly: "อ่านอย่างเดียว",
+    },
     connections: "การเชื่อมต่อ",
     noConnections: "ยังไม่มีการเชื่อมต่อ",
     importExport: "นำเข้า / ส่งออก",

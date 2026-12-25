@@ -231,6 +231,7 @@ export const getSqlServerCompletionContext = forward("getSqlServerCompletionCont
 export const listDorisCatalogs = forward("listDorisCatalogs");
 export const listDorisCatalogDatabases = forward("listDorisCatalogDatabases");
 export const listSqlServerLinkedServers = forward("listSqlServerLinkedServers");
+export const listSqlServerSidebarDatabases = forward("listSqlServerSidebarDatabases");
 export const listSqlServerLinkedServerCatalogs = forward("listSqlServerLinkedServerCatalogs");
 export const listSqlServerLinkedServerSchemas = forward("listSqlServerLinkedServerSchemas");
 export const listSqlServerLinkedServerTables = forward("listSqlServerLinkedServerTables");

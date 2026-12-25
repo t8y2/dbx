@@ -1930,7 +1930,7 @@ export function shouldChainSqlCompletionAfterAccept(item: { type?: string; apply
 
 export type SqlKeywordCase = "preserve" | "upper" | "lower";
 
-type SqlCompletionApplyDialect = "mysql" | "postgres" | "sqlserver" | "oracle" | "upper" | "clickhouse" | "elasticsearch";
+type SqlCompletionApplyDialect = "mysql" | "postgres" | "postgres-bare" | "sqlserver" | "oracle" | "upper" | "clickhouse" | "elasticsearch";
 
 // QueryEditor may use another dialect as a CodeMirror syntax fallback.
 // Completion apply text must still follow the connected database's identifier
@@ -2244,6 +2244,21 @@ function ensureReferencedTableColumns(columnsByTable: Map<string, SqlCompletionC
   return map;
 }
 
+/**
+ * "Quote identifiers in generated SQL" off (#9775): Oracle-like and
+ * upper-folding (Dameng, DB2) completions insert bare names instead of quoting
+ * mixed-case ones. PostgreSQL-family engines fold unquoted names too, but their
+ * grammar still cannot carry a reserved word or a name with punctuation bare,
+ * so they switch to the `postgres-bare` apply policy, which keeps exactly those
+ * delimiters (#17794).
+ */
+function completionQuotingDialect(dialect: SqlCompletionApplyDialect | undefined, quoteIdentifiers?: boolean): SqlCompletionApplyDialect | undefined {
+  if (quoteIdentifiers !== false) return dialect;
+  if (dialect === "oracle" || dialect === "upper") return undefined;
+  if (dialect === "postgres") return "postgres-bare";
+  return dialect;
+}
+
 class SqlCompletionProvider {
   private readonly items: SqlCompletionItem[] = [];
   private readonly t?: SqlCompletionTranslations;
@@ -2262,9 +2277,7 @@ class SqlCompletionProvider {
     this.t = input.translations;
     const dialect = sqlCompletionApplyDialect(input.databaseType, input.dialect);
     this.identifierDialect = dialect;
-    // "Quote identifiers in generated SQL" off: Oracle-like and upper-folding (Dameng, DB2)
-    // completions insert bare names instead of quoting mixed-case ones.
-    this.dialect = input.quoteIdentifiers === false && (dialect === "oracle" || dialect === "upper") ? undefined : dialect;
+    this.dialect = completionQuotingDialect(dialect, input.quoteIdentifiers);
     this.databaseType = input.databaseType;
     this.columnsByTable = ensureReferencedTableColumns(input.columnsByTable, context.referencedTables);
     this.matchMode = input.completionMatchMode ?? "fuzzy";
@@ -6447,7 +6460,23 @@ function completionLookupIdentifier(value: string, databaseType?: DatabaseType):
   return value.startsWith('"') ? name.replaceAll('""', '"') : name.toUpperCase();
 }
 
+// PostgreSQL accepts ASCII letters, digits, `_` and `$` in a bare identifier.
+// Anything else (spaces, punctuation, non-ASCII, a reserved word) must stay
+// delimited, or the generated SQL would not parse at all.
+const POSTGRES_BARE_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_$]*$/;
+
+function requiresPostgresBareIdentifierQuote(identifier: string): boolean {
+  return !POSTGRES_BARE_IDENTIFIER.test(identifier) || POSTGRES_IDENTIFIER_KEYWORDS.has(identifier.toLowerCase());
+}
+
 export function quoteSqlIdentifier(identifier: string, dialect?: SqlCompletionApplyDialect): string {
+  if (dialect === "postgres-bare") {
+    // "Quote identifiers in generated SQL" off on a folding PostgreSQL-family
+    // engine: an ordinary name written bare folds to the same identifier, so it
+    // is left as metadata spells it; required delimiters stay (#17794).
+    if (isQuotedIdentifier(identifier) || !requiresPostgresBareIdentifierQuote(identifier)) return identifier;
+    return `"${identifier.replaceAll('"', '""')}"`;
+  }
   if (dialect === "oracle") {
     // Oracle folds bare identifiers to uppercase, so only all-uppercase names
     // stay resolvable unquoted; mixed-case names keep their quotes.
@@ -6564,6 +6593,9 @@ function quoteSelectStarColumnIdentifier(identifier: string, dialect?: SqlComple
   if (quoteIdentifiers === false) {
     const applyDialect = databaseType ? sqlCompletionApplyDialect(databaseType, undefined) : dialect;
     if (applyDialect === "oracle" || applyDialect === "upper") return identifier;
+    // PostgreSQL-family: keep only the delimiters the grammar requires, exactly
+    // like single-column apply, so `t.*` and one column never disagree (#17794).
+    if (applyDialect === "postgres" || applyDialect === "postgres-bare") return quoteSqlIdentifier(identifier, "postgres-bare");
   }
   if (databaseType === "oracle" || databaseType === "oceanbase-oracle" || (databaseType === undefined && dialect === "oracle")) return quoteTableIdentifierIfNeeded("oracle", identifier);
   if (databaseType === "clickhouse" || (databaseType === undefined && dialect === "clickhouse")) {
@@ -6581,10 +6613,10 @@ function quoteSelectStarColumnIdentifier(identifier: string, dialect?: SqlComple
 // MySQL on Linux, `settle_mz` and `SETTLE_MZ` are different tables (#12938).
 function applySqlIdentifierCase(value: string, identifierCase?: SqlKeywordCase, dialect?: SqlCompletionApplyDialect): string {
   if (!identifierCase || identifierCase === "preserve" || isQuotedIdentifier(value.trim())) return value;
-  if (dialect !== "oracle" && dialect !== "upper" && dialect !== "postgres") return value;
+  if (dialect !== "oracle" && dialect !== "upper" && dialect !== "postgres" && dialect !== "postgres-bare") return value;
   if (quoteCompletionApplyIdentifier(value, dialect) !== value) return value;
   const cased = identifierCase === "lower" ? value.toLowerCase() : identifierCase === "upper" ? value.toUpperCase() : value;
-  const pattern = dialect === "postgres" ? /^[A-Za-z_][A-Za-z0-9_$]*$/ : /^[A-Za-z][A-Za-z0-9_$#]*$/;
+  const pattern = dialect === "postgres" || dialect === "postgres-bare" ? /^[A-Za-z_][A-Za-z0-9_$]*$/ : /^[A-Za-z][A-Za-z0-9_$#]*$/;
   return pattern.test(cased) && !POSTGRES_IDENTIFIER_KEYWORDS.has(cased.toLowerCase()) ? cased : value;
 }
 
@@ -7805,10 +7837,10 @@ function requiresUnqualifiedUpdateSetTargetColumns(databaseType?: DatabaseType, 
   if (databaseType) {
     if (UNQUALIFIED_UPDATE_SET_LHS_DIALECTS.has(resolveSqlDialectId({ databaseType }))) return true;
     if (databaseType === "kwdb" || databaseType === "gbase8c") return true;
-    if (databaseType === "kingbase") return dialect === "postgres";
+    if (databaseType === "kingbase") return dialect === "postgres" || dialect === "postgres-bare";
     return false;
   }
-  return dialect === "postgres";
+  return dialect === "postgres" || dialect === "postgres-bare";
 }
 
 /**

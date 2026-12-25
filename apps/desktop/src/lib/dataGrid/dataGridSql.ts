@@ -40,6 +40,8 @@ export interface DataGridSaveStatementOptions {
   newRows: GridCellValue[][];
   /** `生成 SQL 时包含数据库名`: qualify `database.table` engines in the save SQL. */
   includeDatabaseName?: boolean;
+  /** `生成 SQL 时为标识符添加引号`: false omits optional identifier quotes in the save SQL (#17794). */
+  quoteIdentifiers?: boolean;
 }
 
 export interface DataGridCopyUpdateStatementOptions {

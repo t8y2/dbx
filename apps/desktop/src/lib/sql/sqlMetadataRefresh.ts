@@ -102,7 +102,7 @@ function tableNameFromDdlStatement(statement: string): string | undefined {
   while (tokenIsIdentifier(tokens[index])) {
     parts.push(unquoteSqlSemanticIdentifier(tokens[index]!));
     index++;
-    if (tokens[index]?.text !== ".") return parts.at(-1);
+    if (tokens[index]?.text !== ".") return parts[parts.length - 1];
     index++;
   }
   return undefined;

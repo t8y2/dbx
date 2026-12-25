@@ -1,4 +1,6 @@
 import { cloneBatchSqlExecution, touchResult, clearResultRuns, activeResultRunOwnsDisplayedResult, projectResultRun } from "@/lib/query/results/resultRun";
+import { influxDbBoundedWhere, needsInfluxDbOpenWindow } from "@/lib/influxdb/influxDbOpenWhere";
+import { hasInfluxDbTimeLowerBound } from "@/lib/influxdb/influxDbOpenWindow";
 import { clearResultNavigationState, publishResultGeneration, applyLocalSortView, type ResultPublicationOrigin } from "@/lib/query/results/resultViewState";
 import { markQueryResultRowsRaw, markQueryResultsRowsRaw, assignDisplayedResult, releaseTabResultObjectPayloads } from "@/lib/query/results/resultPayload";
 import { createResultLifecycle } from "@/lib/query/results/resultLifecycle";
@@ -5680,6 +5682,16 @@ export const useQueryStore = defineStore("query", () => {
       }
 
       clearInvalidDataTabSortState(tab, tableMeta.columns);
+      // Restored, reopened or duplicated InfluxQL tabs may carry no time range (or one
+      // saved before ranges were added); refreshing them must not scan every shard.
+      if (needsInfluxDbOpenWindow(effectiveDbType) && !hasInfluxDbTimeLowerBound(tab.whereInput)) {
+        const boundedWhere = await influxDbBoundedWhere({ connectionId: tab.connectionId, database: tableMeta.database ?? tab.database, tableName: tableMeta.tableName }, tab.whereInput);
+        if (preparation.cancelled()) return false;
+        if (boundedWhere !== tab.whereInput) {
+          tab.whereInput = boundedWhere;
+          tab.resultPageOffset = 0;
+        }
+      }
       const primaryKeys = tab.tableMeta ? tab.tableMeta.primaryKeys : tableMeta.primaryKeys;
       const sortOrder = tab.resultSortMode !== "local" && tab.resultSortColumn && tab.resultSortDirection ? `${quoteTableDataIdentifier(effectiveDbType, tab.resultSortColumn, identifierQuote)} ${tab.resultSortDirection.toUpperCase()}` : undefined;
       const orderBy = combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput) || sortOrder;

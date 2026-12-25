@@ -407,6 +407,8 @@ import {
 import { removeVirtualRowIdentifier, saveVirtualRowIdentifier, tableDataVirtualRowIdentifierScope, type VirtualRowIdentifierScope } from "@/lib/table/virtualRowIdentifier";
 
 import { useToast } from "@/composables/useToast";
+import { influxDbOpenWhere, needsInfluxDbOpenWindow, resolveInfluxDbAdjacentSegment } from "@/lib/influxdb/influxDbOpenWhere";
+import { hasInfluxDbTimeLowerBound, influxDbFilteredWhere, parseInfluxDbSegmentWhere } from "@/lib/influxdb/influxDbOpenWindow";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useDataGridExport, type DataGridExportSheet, type DataGridTabularExportFormat, type MongoCopyUpdateTarget, type UseDataGridExportOptions } from "@/composables/useDataGridExport";
@@ -454,7 +456,7 @@ import { useDataGridAutoRefresh } from "@/composables/useDataGridAutoRefresh";
 import { useDataGridAsyncSurface } from "@/composables/useDataGridAsyncSurface";
 import { useSqlPluginCodecs } from "@/composables/useSqlPluginCodecs";
 import type { PluginDecodeRequest } from "@/lib/dataGrid/sqlPluginCodec";
-import { createDataGridFilterConditionCache, useDataGridFilterBuilder, type DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
+import { createDataGridFilterConditionCache, rewriteDataGridImportedWhere, useDataGridFilterBuilder, type DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
 import { DATA_GRID_DISTINCT_VALUE_DEFAULT_LIMIT, useDataGridDistinctValueLoader } from "@/composables/useDataGridDistinctValueLoader";
 import { dataGridDistinctValueKey, dataGridNullSuggestionFilterMode, toggleAllDataGridDistinctValueOptions, type DataGridDistinctValueSource, type DataGridDistinctValueSuggestionState, type DataGridDistinctValueSuggestionTarget } from "@/lib/dataGrid/dataGridDistinctValueSuggestions";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
@@ -4663,7 +4665,8 @@ const canFetchNextInfiniteScrollSegment = computed(() =>
 const canAppendNextPage = computed(() => (props.pageOffset ?? 0) === 0 && canFetchNextInfiniteScrollSegment.value && props.result.rows.length < infiniteScrollMaxRows.value);
 // Editable query results also carry table metadata, but their SQL predicates
 // are not the table browser's whereInput. Never count that table as a fallback.
-const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta);
+// InfluxQL `COUNT(*)` counts each field separately, so it can't give the row total of a `SELECT *`.
+const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta && !needsInfluxDbOpenWindow(resolvedDatabaseType.value));
 const canJumpLastPage = computed(() => canGoNextPage.value && (hasKnownPaginationTotalRowCount.value || canCalculateTotalRowCount.value));
 const totalRowCountBusy = computed(() => props.totalRowCountLoading === true || manualTotalRowCountLoading.value);
 const pageJumpBusy = computed(() => !!props.pageJumpProgress && props.pageJumpProgress.totalRequests > 1);
@@ -6234,6 +6237,7 @@ async function reloadTableData(intent: DataGridReloadIntent) {
   if (transactionActive.value) {
     discardChanges();
   }
+  await boundInfluxWhereInput();
   const resetToFirstPage = hasPendingConditionInputs();
   if (resetToFirstPage) {
     currentPage.value = 1;
@@ -9350,6 +9354,8 @@ async function applyTypedWhereFilter() {
 
 async function applyWhereFilter() {
   if (!props.onExecuteSql) return;
+  isApplyingWhere.value = true;
+  await boundInfluxWhereInput();
   const whereInput = currentWhereInput();
   if (whereInput) rememberDataGridConditionHistory("where", conditionHistoryScope.value, whereInput);
   isApplyingWhere.value = true;
@@ -9388,6 +9394,103 @@ async function applyWhereFilter() {
     queryControlError.value = String(e?.message || e);
   } finally {
     isApplyingWhere.value = false;
+  }
+}
+
+// InfluxQL table data is read one shard group at a time (see lib/influxdb).
+// While the WHERE box holds such a time range, step to the neighbouring
+// groups that hold data instead of reading the whole measurement.
+const influxSegment = computed(() => {
+  if (props.context !== "table-data" || !needsInfluxDbOpenWindow(resolvedDatabaseType.value)) return undefined;
+  const where = currentWhereInput();
+  const range = parseInfluxDbSegmentWhere(where);
+  return range && where ? { ...range, where } : undefined;
+});
+const influxSegmentBusy = ref<"older" | "newer">();
+
+function influxTarget() {
+  const meta = props.tableMeta;
+  const database = meta?.database ?? props.database;
+  return meta && props.connectionId && database ? { connectionId: props.connectionId, database, tableName: meta.tableName } : undefined;
+}
+
+/** Puts `where` in the WHERE box as the applied condition, dropping unapplied drafts. */
+function replaceAppliedWhereInput(where: string) {
+  structuredWhereDraft.value = undefined;
+  whereFilterInput.value = where;
+  commitTypedWhereDraft();
+}
+
+/** Rewrites the applied WHERE box for a time range, keeping imported rules in step. */
+function rewriteInfluxWhereInput(where: string) {
+  const result = rewriteDataGridImportedWhere(filterBuilder, whereFilterInput, where);
+  if (result === "independent") return;
+  if (result === "reimported") {
+    appliedStructuredRules.value = cloneDataGridStructuredFilterRules(structuredFilterRules.value);
+  } else {
+    appliedStructuredRules.value = undefined;
+    resetStructuredFilters();
+  }
+  persistStructuredFilterState();
+}
+
+/**
+ * InfluxQL table data never runs without a lower time bound: one would plan
+ * every shard (see lib/influxdb). A condition without one, such as a cleared
+ * box or a tag filter, gets the newest segment AND-ed on, visibly.
+ */
+async function boundInfluxWhereInput() {
+  if (props.context !== "table-data" || !needsInfluxDbOpenWindow(resolvedDatabaseType.value) || typedWhereDraft.value || structuredWhereDraft.value) return;
+  const where = currentWhereInput();
+  const target = influxTarget();
+  if (!target || hasInfluxDbTimeLowerBound(where)) return;
+  try {
+    const window = await influxDbOpenWhere(target);
+    if (!window || currentWhereInput() !== where || typedWhereDraft.value || structuredWhereDraft.value) return;
+    rewriteInfluxWhereInput(influxDbFilteredWhere(whereFilterInput.value, window));
+  } catch (error) {
+    console.warn("[DBX] failed to bound the InfluxDB time range", error);
+  }
+}
+const influxSegmentExhausted = ref<{ direction: "older" | "newer"; where: string }>();
+const influxSegmentLabel = computed(() => {
+  const segment = influxSegment.value;
+  if (!segment) return "";
+  const wholeDays = segment.start.getUTCHours() === 0 && segment.start.getUTCMinutes() === 0 && segment.end.getUTCHours() === 0 && segment.end.getUTCMinutes() === 0;
+  const format = (date: Date) => (wholeDays ? date.toISOString().slice(0, 10) : date.toISOString().slice(0, 16).replace("T", " "));
+  return `${format(segment.start)} ~ ${format(segment.end)} UTC`;
+});
+
+function influxSegmentDisabled(direction: "older" | "newer"): boolean {
+  const exhausted = influxSegmentExhausted.value;
+  return !!influxSegmentBusy.value || isApplyingWhere.value || (exhausted?.direction === direction && exhausted.where === influxSegment.value?.where);
+}
+
+async function stepInfluxSegment(direction: "older" | "newer") {
+  const segment = influxSegment.value;
+  const target = influxTarget();
+  if (!segment || !target || influxSegmentDisabled(direction)) return;
+  influxSegmentBusy.value = direction;
+  try {
+    const next = await resolveInfluxDbAdjacentSegment(target, segment, direction);
+    if (influxSegment.value?.where !== segment.where) return;
+    if (!next) {
+      influxSegmentExhausted.value = { direction, where: segment.where };
+      toast(t(direction === "older" ? "influxdb.noOlderSegment" : "influxdb.noNewerSegment"), 3000);
+      return;
+    }
+    // Swap only the time range and keep the rest of the condition. A range in
+    // the box itself is edited in place; otherwise (structured rules, or an
+    // unapplied edit) the whole applied condition moves into the box, so the
+    // query always runs the range the label shows.
+    const inBox = !typedWhereDraft.value && !structuredWhereDraft.value ? parseInfluxDbSegmentWhere(whereFilterInput.value) : undefined;
+    if (inBox) rewriteInfluxWhereInput(influxDbFilteredWhere(inBox.filter, next.where));
+    else replaceAppliedWhereInput(influxDbFilteredWhere(segment.filter, next.where));
+    await applyWhereFilter();
+  } catch (error) {
+    toast(t("influxdb.segmentFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  } finally {
+    influxSegmentBusy.value = undefined;
   }
 }
 
@@ -19592,6 +19695,17 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </button>
         </span>
         <span v-if="hasData" data-grid-column-count class="shrink-0">{{ t("grid.columnsCount", { count: result.columns.length }) }}</span>
+        <span v-if="influxSegment" data-influx-segment class="flex shrink-0 items-center gap-1">
+          <Button variant="ghost" size="sm" class="h-5 gap-0.5 px-1 text-xs" :disabled="influxSegmentDisabled('older')" :aria-busy="influxSegmentBusy === 'older' ? 'true' : undefined" :title="t('influxdb.olderSegmentHint')" @click="stepInfluxSegment('older')">
+            <Loader2 v-if="influxSegmentBusy === 'older'" class="h-3 w-3 animate-spin" />
+            <ChevronLeft v-else class="h-3 w-3" />{{ t("influxdb.olderSegment") }}
+          </Button>
+          <span class="text-foreground/80" :title="t('influxdb.segmentHint')">{{ influxSegmentLabel }}</span>
+          <Button variant="ghost" size="sm" class="h-5 gap-0.5 px-1 text-xs" :disabled="influxSegmentDisabled('newer')" :aria-busy="influxSegmentBusy === 'newer' ? 'true' : undefined" :title="t('influxdb.newerSegmentHint')" @click="stepInfluxSegment('newer')">
+            {{ t("influxdb.newerSegment") }}<Loader2 v-if="influxSegmentBusy === 'newer'" class="h-3 w-3 animate-spin" />
+            <ChevronRight v-else class="h-3 w-3" />
+          </Button>
+        </span>
         <span v-if="showTruncationWarning" class="shrink-0 text-amber-500 text-xs">(truncated)</span>
         <span v-if="!hasData" class="shrink-0">{{ t("grid.rowsAffected", { count: result.affected_rows }) }}</span>
         <QueryTimingDetails v-if="isResultsContext" :result="result" :render-ms="resultViewUpdateMs" />

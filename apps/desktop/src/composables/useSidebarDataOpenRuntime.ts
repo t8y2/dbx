@@ -23,6 +23,8 @@ import { tableDataLargeValuePreviewOptions } from "@/lib/dataGrid/dataGridLargeV
 import { canActivateExistingDataTableTab } from "@/lib/tabs/dataTabActivation";
 import { beginDataTabNavigation, endDataTabNavigation, isCurrentDataTabNavigation } from "@/lib/tabs/dataTabNavigationGeneration";
 import { dataTabExecutionDatabase } from "@/lib/table/dataTabExecutionDatabase";
+import { influxDbOpenWhere, needsInfluxDbOpenWindow } from "@/lib/influxdb/influxDbOpenWhere";
+import { hasInfluxDbTimeLowerBound, influxDbFilteredWhere } from "@/lib/influxdb/influxDbOpenWindow";
 import type { NavigationOpenOptions } from "@/composables/useNavigationTargets";
 
 const DATA_TAB_METADATA_TTL_MS = TABLE_METADATA_CACHE_TTL_MS;
@@ -441,6 +443,16 @@ export function useSidebarDataOpenRuntime() {
       const savedQuery = config?.db_type === "oracle" ? oracleDefaults : loadTableDataQueryDefaults(dataTabTarget);
       const savedOrderBy = settingsStore.editorSettings.dataGridOrderByVisible === false ? undefined : savedQuery?.orderBy;
       const initialOrderBy = savedOrderBy ?? defaultSort.orderBy;
+      // An InfluxQL measurement opened without a time range scans every shard; open
+      // the range holding its newest data instead, as a visible WHERE the user can edit.
+      // A saved WHERE without a lower time bound (a tag filter) gets the range AND-ed on.
+      const resolveInfluxOpenWhere = () => influxDbOpenWhere({ connectionId: node.connectionId, database: node.database, tableName: node.label });
+      let influxOpenWhere = needsInfluxDbOpenWindow(effectiveDbType) && !hasInfluxDbTimeLowerBound(savedQuery?.whereInput) ? await resolveInfluxOpenWhere() : undefined;
+      const savedWhereInput = savedQuery?.whereInput && influxOpenWhere ? influxDbFilteredWhere(savedQuery.whereInput, influxOpenWhere) : savedQuery?.whereInput;
+      if (!isActive()) {
+        logPhase("superseded-after-influx-window", { tabId });
+        return;
+      }
       // #12647：首开路径同样尊重"该连接的行定位器已被引擎拒绝"的记忆，否则
       // 被降级过的连接每次重新单击表都会再发一次注定失败的定位器查询。
       const locatorTableKey = rowIdLocatorTableKey(node.connectionId, node.database, tableSchema, node.catalog, node.label);
@@ -464,7 +476,7 @@ export function useSidebarDataOpenRuntime() {
           limit,
           includeRowId: withRowId,
           guardUnboundedScan: true,
-          whereInput: withSavedDefaults ? savedQuery?.whereInput : undefined,
+          whereInput: (withSavedDefaults ? savedWhereInput : undefined) ?? influxOpenWhere,
           orderBy: withSavedDefaults ? initialOrderBy : defaultSort.orderBy,
         });
       const sql = await buildOpenSql(includeRowId);
@@ -486,7 +498,8 @@ export function useSidebarDataOpenRuntime() {
       queryStore.updateSql(tabId, sql);
       const openedTab = queryStore.tabs.find((item) => item.id === tabId);
       if (openedTab) {
-        if (savedQuery?.whereInput) openedTab.whereInput = savedQuery.whereInput;
+        if (savedWhereInput) openedTab.whereInput = savedWhereInput;
+        else if (influxOpenWhere) openedTab.whereInput = influxOpenWhere;
         if (initialOrderBy) openedTab.orderByInput = initialOrderBy;
       }
       logPhase("sql-updated", { tabId });
@@ -545,12 +558,14 @@ export function useSidebarDataOpenRuntime() {
         // 与行定位器降级互斥（else-if），同一次失败只归一个降级路径管。
         try {
           removeTableDataQueryDefaults(dataTabTarget);
+          // The saved WHERE is gone; never fall back to an unbounded InfluxQL read.
+          if (influxOpenWhere === undefined && needsInfluxDbOpenWindow(effectiveDbType)) influxOpenWhere = await resolveInfluxOpenWhere();
           const plainSql = await buildOpenSql(includeRowId, false);
           if (plainSql === sql) return; // 保存默认值本就未参与（显式 whereInput 等），保留原错误可见
           if (!stillOwnsPublishedResult()) return;
           queryStore.updateSql(tabId, plainSql);
           if (openedTab) {
-            openedTab.whereInput = undefined;
+            openedTab.whereInput = influxOpenWhere;
             openedTab.orderByInput = defaultSort.orderBy;
           }
           const plainPublished = await queryStore.executeTabSql(tabId, plainSql, executeOptions);

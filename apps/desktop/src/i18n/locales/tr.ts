@@ -12227,4 +12227,15 @@ export default withEnglishFallback({
     unavailable: "Bölüm ayrıntıları kullanılamıyor.",
     searchPlaceholder: "Bölümlerde ara…",
   },
+  influxdb: {
+    openWindowFallback: "{table} için en son verinin zamanı belirlenemedi; yalnızca son 1 saat sorgulandı. Daha eski verilere ihtiyacınız varsa WHERE içindeki zaman aralığını değiştirebilirsiniz.",
+    olderSegment: "Daha eski",
+    newerSegment: "Daha yeni",
+    olderSegmentHint: "Veri içeren önceki zaman aralığına atlar; veri olmayan zaman aralıkları otomatik olarak atlanır.",
+    newerSegmentHint: "Veri içeren sonraki zaman aralığına atlar; veri olmayan zaman aralıkları otomatik olarak atlanır.",
+    segmentHint: "Verileri InfluxDB parçalarına göre bölüm bölüm okur. Bu zaman aralığı içinde sayfalar arasında gezinebilir veya daha eski ya da daha yeni bir zaman aralığına geçebilirsiniz.",
+    noOlderSegment: "Daha eski veri yok.",
+    noNewerSegment: "Daha yeni veri yok.",
+    segmentFailed: "Sonraki zaman aralığı bulunamadı: {message}",
+  },
 });

@@ -8763,6 +8763,17 @@ export default {
     summaryLease: "lease",
     summarySize: "size",
   },
+  influxdb: {
+    openWindowFallback: "Couldn't find where the newest data in {table} is, so only the last hour was queried. Edit the time range in WHERE to see older data.",
+    olderSegment: "Older",
+    newerSegment: "Newer",
+    olderSegmentHint: "Jump to the previous time range that holds data, skipping time without data",
+    newerSegmentHint: "Jump to the next time range that holds data, skipping time without data",
+    segmentHint: "Rows are read one InfluxDB shard group at a time. Page within this range, or step to an older or newer range.",
+    noOlderSegment: "No older data.",
+    noNewerSegment: "No newer data.",
+    segmentFailed: "Couldn't find the next time range: {message}",
+  },
   redis: {
     runCollectionInNewQuery: "Run in New Query",
     monitorStop: "Stop listening",

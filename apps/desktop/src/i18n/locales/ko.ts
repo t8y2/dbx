@@ -14307,4 +14307,15 @@ export default withEnglishFallback({
     unavailable: "파티션 세부 정보를 사용할 수 없습니다.",
     searchPlaceholder: "파티션 검색…",
   },
+  influxdb: {
+    openWindowFallback: "{table}의 최신 데이터 시간을 확인하지 못해 최근 1시간만 조회했습니다. 더 이전 데이터가 필요하면 WHERE에서 시간 범위를 수정할 수 있습니다.",
+    olderSegment: "더 이전",
+    newerSegment: "더 최근",
+    olderSegmentHint: "데이터가 있는 이전 시간 구간으로 이동하며, 데이터가 없는 시간은 자동으로 건너뜁니다",
+    newerSegmentHint: "데이터가 있는 다음 시간 구간으로 이동하며, 데이터가 없는 시간은 자동으로 건너뜁니다",
+    segmentHint: "InfluxDB 샤드별로 데이터를 구간 단위로 읽습니다. 이 시간 구간 안에서 페이지를 넘기거나 더 이전 또는 더 최근 시간 구간으로 전환할 수 있습니다.",
+    noOlderSegment: "더 이전 데이터가 없습니다.",
+    noNewerSegment: "더 최근 데이터가 없습니다.",
+    segmentFailed: "다음 시간 구간을 찾지 못했습니다: {message}",
+  },
 });

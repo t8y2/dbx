@@ -14735,4 +14735,15 @@ export default withEnglishFallback({
     unavailable: "分區明細不可用。",
     searchPlaceholder: "搜尋分區…",
   },
+  influxdb: {
+    openWindowFallback: "無法確定 {table} 最新資料的時間，只查詢了最近 1 小時。需要更早的資料，可以在 WHERE 裡修改時間範圍。",
+    olderSegment: "較早",
+    newerSegment: "較近",
+    olderSegmentHint: "跳到上一個有資料的時間段，沒有資料的時間會自動略過",
+    newerSegmentHint: "跳到下一個有資料的時間段，沒有資料的時間會自動略過",
+    segmentHint: "依 InfluxDB 分片逐段讀取資料。可以在這個時間段內翻頁，也可以切換到較早或較近的時間段。",
+    noOlderSegment: "沒有更早的資料了。",
+    noNewerSegment: "沒有更近的資料了。",
+    segmentFailed: "找不到下一個時間段：{message}",
+  },
 });

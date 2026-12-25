@@ -16058,7 +16058,7 @@ mod tests {
                 let tx = conn
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(|error| error.to_string())?;
-                apply_sync_connections_in_tx(&tx, &codec, &[kept], false)?;
+                super::apply_sync_connections_in_tx(&tx, &codec, &[kept], false)?;
                 tx.commit().map_err(|error| error.to_string())
             })
             .await

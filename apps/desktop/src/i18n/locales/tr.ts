@@ -2997,6 +2997,7 @@ export default withEnglishFallback({
       "metadata-unavailable": "DBX tablo meta verisini yükleyemedi, bu yüzden sonuç düzenleme devre dışı.",
     },
     sortUnsupported: "Bu SQL, sonucun tamamının sıralanmasını desteklemiyor. Tek bir SELECT sorgusuyla tekrar deneyin.",
+    resultSourceAmbiguous: "Bu sonuç birden fazla ifade içeren bir toplu işlemden geldiği için DBX bunu tek başına güvenle yeniden çalıştıramaz. İstediğiniz SELECT'i açıkça seçip çalıştırın.",
     truncatedHint: "{count} satır yüklendikten sonra sonuçlar kısaltıldı. Yüklenen veriye göz atmak için alt bilgideki sayfalamayı kullanın; sonucun tamamını dışa aktarmak veritabanı sorgusunu yeniden çalıştırır.",
     victoriaMetricsTruncatedHint: "Sonuçlar yükleme sınırını aştı, bu yüzden yalnızca ilk {count} satır yüklendi. Sayfa başına satır yalnızca yüklenen veriyi sayfalar; eksiksiz bir sonuç için zaman aralığını daraltın veya filtre ekleyin.",
     cut: "Kes",

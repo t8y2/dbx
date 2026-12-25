@@ -4382,6 +4382,7 @@ export default withEnglishFallback({
       "metadata-unavailable": "无法读取目标表元数据，暂不能启用结果编辑。",
     },
     sortUnsupported: "当前 SQL 不支持全量排序，请改为单条 SELECT 查询后再尝试。",
+    resultSourceAmbiguous: "该结果来自包含多条语句的批处理，DBX 无法安全地单独重新执行。请手动选中并执行所需的 SELECT 语句。",
     truncatedHint: "结果已截断，已加载前 {count} 行。可通过底部分页浏览已加载数据；导出完整结果时会重新查询数据库。",
     victoriaMetricsTruncatedHint: "结果超过加载上限，仅加载前 {count} 行。右下角每页行数只调整已加载数据的分页显示；请缩短查询时间范围或增加筛选条件以获取完整结果。",
   },

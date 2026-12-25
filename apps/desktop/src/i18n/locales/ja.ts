@@ -4037,6 +4037,7 @@ export default withEnglishFallback({
       "metadata-unavailable": "DBXがテーブルメタデータを読み込めなかったため、結果の編集は無効です。",
     },
     sortUnsupported: "このSQLは完全な結果の並べ替えをサポートしていません。単一のSELECTクエリで再試行してください。",
+    resultSourceAmbiguous: "この結果は複数のステートメントを含むバッチからのものため、DBX は単独で安全に再実行できません。目的の SELECT を明示的に選択して実行してください。",
     truncatedHint: "結果は{count}行を読み込んだ時点で切り詰められました。フッターのページネーションで読み込み済みデータを参照できます。完全な結果のエクスポート時はデータベースへ再問い合わせします。",
     victoriaMetricsTruncatedHint: "結果が読み込み上限を超えたため、先頭の{count}行のみ読み込みました。1ページあたりの行数は読み込み済みデータだけをページ分割します。完全な結果を取得するには、時間範囲を短くするかフィルターを追加してください。",
     loadingMore: "さらにデータを読み込み中...",

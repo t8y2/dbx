@@ -354,7 +354,12 @@ impl SqlDialectProfile {
             db_type,
             DatabaseType::Sqlite | DatabaseType::Rqlite | DatabaseType::Turso | DatabaseType::CloudflareD1
         ) {
-            return Self { supports_sqlite_trigger_blocks: true, ..Self::default() };
+            // SQLite strings have no backslash escapes: '\' is a one-character literal.
+            return Self {
+                supports_backslash_escaped_quotes: false,
+                supports_sqlite_trigger_blocks: true,
+                ..Self::default()
+            };
         }
 
         if matches!(db_type, DatabaseType::InfluxDb3) {
@@ -2504,11 +2509,17 @@ pub fn split_sql_batches(sql: &str) -> Vec<String> {
 /// The batches of a script with how often each one runs, for callers that can repeat a batch
 /// without copying it. Batches that `GO 0` skips are left out.
 pub fn split_sql_batch_runs(sql: &str) -> Vec<(String, usize)> {
+    split_sql_source_batches(sql).into_iter().filter(|(_, count)| *count > 0).collect()
+}
+
+/// Every batch written in a script with how often it runs, including those that `GO 0` skips, for
+/// callers that map a batch back to its position in the script.
+pub fn split_sql_source_batches(sql: &str) -> Vec<(String, usize)> {
     let ranges = split_sql_batch_ranges(sql, SqlDialectProfile::sql_server());
     if ranges.is_empty() {
         return split_sql_batches(sql).into_iter().map(|batch| (batch, 1)).collect();
     }
-    ranges.into_iter().filter(|(_, count)| *count > 0).map(|(range, count)| (range.text, count)).collect()
+    ranges.into_iter().map(|(range, count)| (range.text, count)).collect()
 }
 
 /// Most text `split_sql_batches` copies for `GO n`. A batch beyond it keeps its `GO n` line, so the
@@ -7824,6 +7835,41 @@ SELECT 2 FROM RDB$DATABASE;";
         assert_eq!(
             split_sql_statements_for_database(sql, DatabaseType::Sqlite),
             vec!["CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM c; END;", "SELECT 1"]
+        );
+    }
+
+    #[test]
+    fn sqlite_backslash_is_a_literal_character_in_strings() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "SELECT replace(path, '\\', '/') FROM files; DELETE FROM files WHERE path = 'tmp';",
+                &["SELECT replace(path, '\\', '/') FROM files", "DELETE FROM files WHERE path = 'tmp'"],
+            ),
+            ("SELECT '\\'; SELECT 2;", &["SELECT '\\'", "SELECT 2"]),
+            ("SELECT 'C:\\dir\\'; SELECT 2;", &["SELECT 'C:\\dir\\'", "SELECT 2"]),
+            (
+                "SELECT * FROM t WHERE name LIKE 'A\\_%' ESCAPE '\\'; SELECT 1;",
+                &["SELECT * FROM t WHERE name LIKE 'A\\_%' ESCAPE '\\'", "SELECT 1"],
+            ),
+            ("SELECT 'a\\\\'; SELECT 2;", &["SELECT 'a\\\\'", "SELECT 2"]),
+            ("SELECT 'it''s'; SELECT 2;", &["SELECT 'it''s'", "SELECT 2"]),
+            ("SELECT \"a\\\"; SELECT 2;", &["SELECT \"a\\\"", "SELECT 2"]),
+        ];
+        for db in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            for (sql, expected) in cases {
+                assert_eq!(split_sql_statements_for_database(sql, db), *expected, "{db:?}: {sql}");
+            }
+            let sql = "SELECT '\\'; DELETE FROM files;";
+            assert_eq!(
+                find_statement_at_cursor_for_database(sql, sql.find("DELETE").unwrap(), db),
+                "DELETE FROM files"
+            );
+        }
+
+        let mysql = "SELECT 'it\\'s; ok'; SELECT 2;";
+        assert_eq!(
+            split_sql_statements_for_database(mysql, DatabaseType::Mysql),
+            vec!["SELECT 'it\\'s; ok'", "SELECT 2"]
         );
     }
 

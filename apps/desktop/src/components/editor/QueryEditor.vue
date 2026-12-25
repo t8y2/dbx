@@ -1647,7 +1647,8 @@ function runSqlShortcutAction(action: ReturnType<typeof enabledSqlShortcutAction
     selected = resolveSqlShortcutTableToken(line.text, { from: localHead, to: localHead, empty: true, head: localHead }, resolveSqlDialectId(sqlCompletionDialectOptions()));
   }
   if (!selected) return false;
-  const sql = buildSqlShortcutExecutionSql(action, selected, props.databaseType);
+  // Generated keywords must agree with the formatter's keyword case (#17301).
+  const sql = buildSqlShortcutExecutionSql(action, selected, props.databaseType, settingsStore.editorSettings.sqlFormatter.keywordCase);
   emitExecutionRequest(sql);
   return true;
 }

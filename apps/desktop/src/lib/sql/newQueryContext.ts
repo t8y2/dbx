@@ -1,6 +1,6 @@
 import { resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { normalizeSqliteNamespace } from "@/lib/database/sqliteNamespace";
-import type { SqlFormatterCase } from "@/lib/sql/sqlFormatterConfig";
+import { sqlKeywordCaseText, type SqlFormatterCase } from "@/lib/sql/sqlFormatterConfig";
 import { metricRangeQuery, qualifiedTableName } from "@/lib/table/tableSelectSql";
 import type { ConnectionConfig, DatabaseType, QueryTab, TreeNode } from "@/types/database";
 
@@ -198,8 +198,7 @@ export function buildSelectAllSql(
 ): string {
   if (databaseType === "victoriametrics") return metricRangeQuery(table.tableName);
   const ref = qualifiedTableName({ databaseType, driverProfile, identifierQuote, database: table.database, schema: table.schema, catalog: table.catalog, tableName: table.tableName, includeDatabaseName, quoteIdentifiers, quoteFoldingDatabaseType });
-  const keywords = (sql: string) => (keywordCase === "lower" ? sql.toLowerCase() : sql);
-  return `${keywords("SELECT * FROM")} ${ref}`;
+  return `${sqlKeywordCaseText("SELECT * FROM", keywordCase)} ${ref}`;
 }
 
 /**

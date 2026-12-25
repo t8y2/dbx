@@ -8064,6 +8064,7 @@ function buildColumnInfo(column: SqlCompletionColumn): string | undefined {
   return [title, ...details].join("\n");
 }
 
+const JOIN_SHARED_COLUMN_BOOST = 1700;
 // Key-based predicates outrank unfiltered ID columns (2501 + type priority),
 // while catalog foreign keys (3200+) remain ahead of inferred relationships.
 const JOIN_SHARED_KEY_BOOST = 2700;
@@ -8089,8 +8090,9 @@ function buildJoinConditionItems(context: SqlCompletionContext, columnsByTable: 
   for (const previous of previousRefs) {
     const previousColumns = columnsForReferencedTable(previous, columnsByTable, currentSchema);
     const foreignKeys = buildForeignKeyJoinConditionItemsForPair(previous, latest, foreignKeysByTable, prefix, dialect, keywordCase, currentSchema, matchMode);
-    const inferred = buildJoinConditionItemsForPair(previous, previousColumns, latest, latestColumns, prefix, dialect, keywordCase, matchMode);
-    items.push(...foreignKeys, ...(foreignKeys.length ? inferred.filter((item) => item.boost >= JOIN_SHARED_KEY_BOOST) : inferred));
+    const catalogPredicates = foreignKeys.length ? new Set(foreignKeys.map((item) => item.apply)) : undefined;
+    const inferred = buildJoinConditionItemsForPair(previous, previousColumns, latest, latestColumns, prefix, dialect, keywordCase, matchMode, catalogPredicates);
+    items.push(...foreignKeys, ...(catalogPredicates ? inferred.filter((item) => item.boost >= JOIN_SHARED_KEY_BOOST || item.boost === JOIN_SHARED_COLUMN_BOOST) : inferred));
   }
 
   if (!context.joinContinuation || context.joinContinuation === "condition") return items;
@@ -8275,6 +8277,7 @@ function buildJoinConditionItemsForPair(
   dialect?: SqlCompletionApplyDialect,
   keywordCase?: SqlKeywordCase,
   matchMode: SqlCompletionMatchMode = "fuzzy",
+  catalogPredicates?: ReadonlySet<string | undefined>,
 ): SqlCompletionItem[] {
   const items: SqlCompletionItem[] = [];
   const leftRef = left.alias || left.name;
@@ -8295,7 +8298,10 @@ function buildJoinConditionItemsForPair(
     emittedPairs.add(key);
     const label = `${leftRef}.${leftColumn.name} = ${rightRef}.${rightColumn.name}`;
     if (prefix && !matchesPrefix(label, prefix, matchMode)) return;
-    const apply = `${leftApplyRef}.${quoteCompletionApplyIdentifier(leftColumn.name, dialect)} = ${rightApplyRef}.${quoteCompletionApplyIdentifier(rightColumn.name, dialect)}`;
+    const leftOperand = `${leftApplyRef}.${quoteCompletionApplyIdentifier(leftColumn.name, dialect)}`;
+    const rightOperand = `${rightApplyRef}.${quoteCompletionApplyIdentifier(rightColumn.name, dialect)}`;
+    const apply = `${leftOperand} = ${rightOperand}`;
+    if (boost === JOIN_SHARED_COLUMN_BOOST && (catalogPredicates?.has(apply) || catalogPredicates?.has(`${rightOperand} = ${leftOperand}`))) return;
     items.push({
       label,
       type: "snippet",
@@ -8318,7 +8324,7 @@ function buildJoinConditionItemsForPair(
     if (name === "id") continue;
     const rightMatches = rightByName.get(name);
     if (!rightMatches?.length) continue;
-    addPair(leftMatches[0], rightMatches[0], name.endsWith("_id") ? JOIN_SHARED_KEY_BOOST : 1700);
+    addPair(leftMatches[0], rightMatches[0], name.endsWith("_id") ? JOIN_SHARED_KEY_BOOST : JOIN_SHARED_COLUMN_BOOST);
   }
 
   // Pattern 5: parent_id -> id (self-referencing / hierarchical)

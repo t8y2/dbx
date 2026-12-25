@@ -2624,6 +2624,7 @@ export async function executeInManualTransaction(
   boundStatements?: BlobBoundStatement[],
   deferLobs?: boolean,
   reportCompilationErrors?: boolean,
+  preservePartialResults?: boolean,
 ): Promise<QueryResult[]> {
   return invokeBackend("execute_in_manual_transaction", {
     txnSessionId,
@@ -2640,6 +2641,7 @@ export async function executeInManualTransaction(
     boundStatements,
     deferLobs,
     reportCompilationErrors,
+    preservePartialResults,
   });
 }
 

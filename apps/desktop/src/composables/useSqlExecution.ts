@@ -51,6 +51,12 @@ interface SqlExecutionOptions {
   openInNewResultTab?: boolean;
   editorViewportRequestId?: number;
   syntaxDialect?: SqlExecutionSnapshot["syntaxDialect"];
+  /**
+   * The executed SQL was explicitly selected by the user. The store then only
+   * names the result from comments inside that SQL, not from the document line
+   * above it (#17237).
+   */
+  manualSelection?: true;
   /** Tab that owns this execution request; resolved once, never re-read from the global active tab. */
   tabId?: string;
   /**
@@ -313,8 +319,10 @@ export function useSqlExecution(deps: {
   const sqlParameterDatabaseType = ref<DatabaseType | undefined>();
   const sqlParameterEnabledSyntaxes = ref<SqlParameterSyntax[]>([]);
   const pendingSourceOffset = ref<number | undefined>();
+  const pendingManualSelection = ref<true | undefined>();
   const pendingDangerKind = ref<"sql" | "redis">("sql");
   const pendingDangerSourceOffset = ref<number | undefined>();
+  const pendingDangerManualSelection = ref<true | undefined>();
   const pendingOpenInNewResultTab = ref(false);
   // Separate from the danger/redis parking's flag: the parameter dialog is
   // modeless, so a dangerous run can park and settle while a parameter request
@@ -353,6 +361,7 @@ export function useSqlExecution(deps: {
     dangerSql.value = sql;
     pendingDangerSql.value = "";
     pendingDangerSourceOffset.value = undefined;
+    pendingDangerManualSelection.value = undefined;
     pendingDangerKind.value = "sql";
     pendingOpenInNewResultTab.value = false;
     pendingDangerEditorViewportRequestId.value = undefined;
@@ -402,7 +411,7 @@ export function useSqlExecution(deps: {
     return { tabId: tab.id, connection: resolveExecutionConnection(tabId) };
   }
 
-  async function resolvedExecutableSql(source: SqlExecutionOverride | undefined, context: SqlExecutionContext): Promise<{ sql: string; sourceOffset?: number; editorViewportRequestId?: number }> {
+  async function resolvedExecutableSql(source: SqlExecutionOverride | undefined, context: SqlExecutionContext): Promise<{ sql: string; sourceOffset?: number; editorViewportRequestId?: number; manualSelection?: true }> {
     const atSetEnabled = resolveSqlVariableSyntaxToggles(settingsStore.editorSettings.sqlVariableSyntaxOverrides, context.connection?.db_type, settingsStore.editorSettings.sqlVariableSubstitutionEnabled).atSet;
     const databaseType = kingbaseSqlDatabaseType(context.connection) ?? effectiveDatabaseTypeForConnection(context.connection) ?? context.connection?.db_type;
     const expand = (sql: string, declarationSql?: string) => (atSetEnabled ? expandSqlVariables(sql, { declarationSql, databaseType }).sql : sql);
@@ -411,11 +420,14 @@ export function useSqlExecution(deps: {
     const resolved = deps.resolveExecutableSql ? await deps.resolveExecutableSql(source, resolveExecutionTab(context.tabId)) : isSqlExecutionSnapshot(source) ? resolveExecutableSql(source.fullSql, source.selectedSql, { cursorPos: source.cursorPos }) : deps.executableSql.value;
     const declarationSql = isSqlExecutionSnapshot(source) ? (source.disjointSelection ? `${source.fullSql.slice(0, source.selectionFrom)}\n${resolved}` : source.fullSql.slice(0, source.selectionTo)) : resolved;
     const sql = expand(resolved, declarationSql);
-    const editorViewportRequestId = isSqlExecutionSnapshot(source) ? source.editorViewportRequestId : undefined;
-    if (!isSqlExecutionSnapshot(source) || source.disjointSelection || !source.selectedSql.trim() || sql !== resolved) return { sql, editorViewportRequestId };
+    const executionOrigin = {
+      editorViewportRequestId: isSqlExecutionSnapshot(source) ? source.editorViewportRequestId : undefined,
+      ...(isSqlExecutionSnapshot(source) && source.manualSelection ? { manualSelection: true as const } : {}),
+    };
+    if (!isSqlExecutionSnapshot(source) || source.disjointSelection || !source.selectedSql.trim() || sql !== resolved) return { sql, ...executionOrigin };
 
     const leadingWhitespace = source.selectedSql.length - source.selectedSql.trimStart().length;
-    return { sql, sourceOffset: source.selectionFrom + leadingWhitespace, editorViewportRequestId };
+    return { sql, sourceOffset: source.selectionFrom + leadingWhitespace, ...executionOrigin };
   }
 
   /**
@@ -458,12 +470,13 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("no-tab", options.tabId);
     }
-    const { sql, sourceOffset, editorViewportRequestId: snapshotRequestId } = await resolvedExecutableSql(sqlOverride, context);
+    const { sql, sourceOffset, editorViewportRequestId: snapshotRequestId, manualSelection } = await resolvedExecutableSql(sqlOverride, context);
     const editorViewportRequestId = snapshotRequestId ?? options.editorViewportRequestId;
     const executionOptions = {
       ...options,
       editorViewportRequestId,
       syntaxDialect: isSqlExecutionSnapshot(sqlOverride) ? sqlOverride.syntaxDialect : options.syntaxDialect,
+      ...(manualSelection ? { manualSelection } : {}),
       tabId: context.tabId,
     };
     if (!sql.trim()) {
@@ -565,6 +578,7 @@ export function useSqlExecution(deps: {
         pendingDangerSql.value = sql;
         pendingDangerKind.value = "redis";
         pendingDangerSourceOffset.value = sourceOffset;
+        pendingDangerManualSelection.value = options.manualSelection;
         pendingOpenInNewResultTab.value = options.openInNewResultTab === true;
         pendingDangerEditorViewportRequestId.value = options.editorViewportRequestId;
         pendingDangerTabId.value = context.tabId;
@@ -600,6 +614,7 @@ export function useSqlExecution(deps: {
       pendingDangerSql.value = sql;
       pendingDangerKind.value = "sql";
       pendingDangerSourceOffset.value = sourceOffset;
+      pendingDangerManualSelection.value = options.manualSelection;
       pendingOpenInNewResultTab.value = options.openInNewResultTab === true;
       pendingDangerEditorViewportRequestId.value = options.editorViewportRequestId;
       pendingDangerTabId.value = context.tabId;
@@ -649,6 +664,7 @@ export function useSqlExecution(deps: {
     sqlParameterDatabaseType.value = parameterDatabaseType;
     sqlParameterEnabledSyntaxes.value = enabledSyntaxes;
     pendingSourceOffset.value = sourceOffset;
+    pendingManualSelection.value = options.manualSelection;
     pendingSqlParameterOpenInNewResultTab.value = options.openInNewResultTab === true;
     pendingSqlParameterEditorViewportRequestId.value = options.editorViewportRequestId;
     pendingSqlParameterTabId.value = tab?.id ?? options.tabId;
@@ -792,6 +808,7 @@ export function useSqlExecution(deps: {
       tabId: executionTabId,
       ...(isRedis ? { skipRedisSafetyCheck: deps.blockDangerousRedisCommands?.value === false } : {}),
       ...(sourceOffset !== undefined ? { sourceOffset } : {}),
+      ...(options.manualSelection ? { manualSelection: true } : {}),
       ...(options.openInNewResultTab ? { openInNewResultTab: true } : {}),
       ...(options.syntaxDialect ? { syntaxDialect: options.syntaxDialect } : {}),
       ...(options.timeoutSecsOverride !== undefined ? { timeoutSecsOverride: options.timeoutSecsOverride } : {}),
@@ -1196,6 +1213,7 @@ export function useSqlExecution(deps: {
     dangerSql.value = sql;
     pendingDangerSql.value = sql;
     pendingDangerKind.value = "sql";
+    pendingDangerManualSelection.value = undefined;
     pendingOpenInNewResultTab.value = false;
     pendingDangerTabId.value = tabId;
     const tab = resolveExecutionTab(tabId);
@@ -1291,6 +1309,7 @@ export function useSqlExecution(deps: {
     }
     const sql = pendingDangerSql.value;
     const sourceOffset = pendingDangerSourceOffset.value;
+    const manualSelection = pendingDangerManualSelection.value;
     const kind = pendingDangerKind.value;
     const openInNewResultTab = pendingOpenInNewResultTab.value;
     const editorViewportRequestId = pendingDangerEditorViewportRequestId.value;
@@ -1299,6 +1318,7 @@ export function useSqlExecution(deps: {
     const timeoutSecsOverride = pendingDangerTimeoutSecsOverride.value;
     pendingDangerSql.value = "";
     pendingDangerSourceOffset.value = undefined;
+    pendingDangerManualSelection.value = undefined;
     pendingDangerKind.value = "sql";
     pendingOpenInNewResultTab.value = false;
     pendingDangerEditorViewportRequestId.value = undefined;
@@ -1328,7 +1348,7 @@ export function useSqlExecution(deps: {
       return;
     }
     try {
-      reportDeferredExecution(await doExecute(sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: tab.id, ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }));
+      reportDeferredExecution(await doExecute(sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: tab.id, ...(manualSelection ? { manualSelection } : {}), ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }));
     } catch (error) {
       reportDeferredExecutionFailure(error, tab.id);
     }
@@ -1356,7 +1376,9 @@ export function useSqlExecution(deps: {
     sqlParameterDatabaseType.value = undefined;
     sqlParameterEnabledSyntaxes.value = [];
     const sourceOffset = pendingSourceOffset.value;
+    const manualSelection = pendingManualSelection.value;
     pendingSourceOffset.value = undefined;
+    pendingManualSelection.value = undefined;
     pendingSqlParameterOpenInNewResultTab.value = false;
     pendingSqlParameterEditorViewportRequestId.value = undefined;
     pendingSqlParameterTabId.value = undefined;
@@ -1375,7 +1397,7 @@ export function useSqlExecution(deps: {
       return;
     }
     try {
-      reportDeferredExecution(await continueExecute(context, sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: context.tabId, ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }));
+      reportDeferredExecution(await continueExecute(context, sql, sourceOffset, { openInNewResultTab, editorViewportRequestId, syntaxDialect, tabId: context.tabId, ...(manualSelection ? { manualSelection } : {}), ...(timeoutSecsOverride !== undefined ? { timeoutSecsOverride } : {}) }));
     } catch (error) {
       reportDeferredExecutionFailure(error, context.tabId);
     }
@@ -1394,6 +1416,7 @@ export function useSqlExecution(deps: {
     sqlParameterDatabaseType.value = undefined;
     sqlParameterEnabledSyntaxes.value = [];
     pendingSourceOffset.value = undefined;
+    pendingManualSelection.value = undefined;
     pendingSqlParameterOpenInNewResultTab.value = false;
     pendingSqlParameterEditorViewportRequestId.value = undefined;
     pendingSqlParameterTabId.value = undefined;
@@ -1434,6 +1457,7 @@ export function useSqlExecution(deps: {
     const abandonedTabId = pendingDangerTabId.value;
     pendingDangerSql.value = "";
     pendingDangerSourceOffset.value = undefined;
+    pendingDangerManualSelection.value = undefined;
     pendingDangerKind.value = "sql";
     pendingOpenInNewResultTab.value = false;
     pendingDangerEditorViewportRequestId.value = undefined;

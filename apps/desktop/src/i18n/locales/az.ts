@@ -2546,6 +2546,7 @@ export default withEnglishFallback({
     booleanValueZeroOne: "0 / 1",
     moreValues: "Daha {count} dəyər var, nəticələri daraltmaq üçün yazmağa davam edin",
     filterByValue: "Bu dəyərə görə süz",
+    filterValueOnServer: "Verilənlər bazasında bu dəyərə görə filtrlə",
     filterExcludeValue: "Bu dəyəri istisna et",
     filterLike: "Dəyəri ehtiva edir",
     filterNotLike: "Ehtiva etmir",

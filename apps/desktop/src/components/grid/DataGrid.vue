@@ -175,6 +175,7 @@ import {
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
 import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { clickHouseResultFilterSource } from "@/lib/dataGrid/clickHouseResultFilterSql";
 import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridColumnInfo, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
 import {
@@ -772,6 +773,7 @@ interface DataGridProps {
   exportSql?: string;
   pageSql?: string;
   onExecuteSql?: (sql: string) => Promise<void>;
+  onExecuteResultFilter?: (sql: string) => void;
   fullExportResult?: (onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void) => Promise<QueryResult | undefined>;
   captureFullExportResult?: UseDataGridExportOptions["captureFullExportResult"];
   captureQueryResultExportRequest?: UseDataGridExportOptions["captureQueryResultExportRequest"];
@@ -1024,6 +1026,10 @@ const watermark = computed(() => {
 // editor and clipboard path must decode it whenever MongoDB values are on screen.
 const usesMongoDocumentGridValues = computed(() => props.mongoCollectionGrid === true || resolvedDatabaseType.value === "mongodb");
 const isResultsContext = computed(() => props.context === "results");
+const clickHouseFilterSource = computed(() => {
+  if (!isResultsContext.value || resolvedDatabaseType.value !== "clickhouse" || !props.onExecuteResultFilter || !props.exportSql || !props.result.sourceStatement || props.result.sourceStatementAmbiguous || isQueryExecutionErrorResult(props.result)) return undefined;
+  return clickHouseResultFilterSource(props.exportSql);
+});
 const canShowWhereSearch = computed(() => !!props.onExecuteSql && !isResultsContext.value && resolvedDatabaseType.value !== "victoriametrics" && resolvedDatabaseType.value !== "nebula");
 const canUseWhereSearch = computed(() => !!props.tableMeta && canShowWhereSearch.value);
 const canUseServerColumnFilter = computed(() => canUseWhereSearch.value && !!props.connectionId && !!props.tableMeta);
@@ -9136,6 +9142,32 @@ async function applyContextFilter(mode: FilterMode) {
   }
 }
 
+async function filterClickHouseResultOnServer() {
+  const target = contextFilterTarget.value;
+  const source = clickHouseFilterSource.value;
+  const executeSql = props.onExecuteResultFilter;
+  if (!target || !source || !executeSql || props.loading) return;
+
+  activeContextFilterActions.add(target.id);
+  try {
+    const mode = target.sourceValue === null && !target.requiresHydration ? "is-null" : "equals";
+    const condition = await contextFilterCondition(target, mode);
+    if (!condition || !gridRef.value?.isConnected || props.result !== target.sourceResult || clickHouseFilterSource.value !== source || props.loading) return;
+
+    console.debug("[DBX][grid:server-result-filter:execute]", { columnIndex: target.col });
+    executeSql(`SELECT * FROM (
+${source}
+) AS dbx_filtered_result
+WHERE ${condition}`);
+  } catch (error) {
+    console.warn("[DBX][grid:server-result-filter:error]", error instanceof Error ? error.name : typeof error);
+    toast(translateBackendError(t, error), 5000);
+  } finally {
+    activeContextFilterActions.delete(target.id);
+    if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+  }
+}
+
 async function openContextCustomFilter() {
   if (!canUseWhereSearch.value) return;
   const target = contextFilterTarget.value;
@@ -16498,7 +16530,7 @@ function rowActionLabels() {
 }
 
 function filterSubmenu(): ContextMenuItem {
-  return createDataGridFilterSubmenu({
+  const submenu = createDataGridFilterSubmenu({
     label: t("grid.filter"),
     icon: Filter,
     labels: {
@@ -16518,6 +16550,11 @@ function filterSubmenu(): ContextMenuItem {
     clear: clearContextFilter,
     hideCustom: canClientFilterResult.value,
   });
+  const column = contextCell.value ? props.result.columns[contextCell.value.col] : undefined;
+  if (clickHouseFilterSource.value && !props.loading && column && props.result.columns.filter((name) => name === column).length === 1) {
+    submenu.children?.push({ label: "", separator: true }, { label: t("grid.filterValueOnServer"), icon: Database, action: filterClickHouseResultOnServer });
+  }
+  return submenu;
 }
 
 function targetHighlightColumnIndexes(): number[] {

@@ -3451,6 +3451,7 @@ export default withEnglishFallback({
     booleanValueZeroOne: "0 / 1",
     moreValues: "{count}개 값 더, 결과를 좁히려면 계속 입력하세요",
     filterByValue: "이 값으로 필터",
+    filterValueOnServer: "데이터베이스에서 이 값으로 필터링",
     filterExcludeValue: "이 값 제외",
     filterLike: "값 포함",
     filterNotLike: "포함하지 않음",

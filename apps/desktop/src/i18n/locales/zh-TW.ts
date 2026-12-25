@@ -3320,6 +3320,7 @@ export default withEnglishFallback({
     hideNullColumnsHint: "切換隱藏目前結果中整欄皆為 NULL 的欄位。",
     moreValues: "還有 {count} 個值，輸入關鍵字繼續縮小範圍",
     filterByValue: "篩選此值",
+    filterValueOnServer: "在資料庫中篩選此值",
     filterExcludeValue: "排除此值",
     filterLike: "包含此值",
     filterNotLike: "不包含此值",

@@ -3727,6 +3727,7 @@ export default withEnglishFallback({
     booleanValueZeroOne: "0 / 1",
     moreValues: "มีค่าอีก {count} รายการ พิมพ์ต่อเพื่อจำกัดผลลัพธ์",
     filterByValue: "กรองตามค่านี้",
+    filterValueOnServer: "กรองตามค่านี้ในฐานข้อมูล",
     filterExcludeValue: "ไม่รวมค่านี้",
     filterLike: "มีข้อความนี้",
     filterNotLike: "ไม่มี",

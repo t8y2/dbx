@@ -3921,6 +3921,7 @@ export default {
     booleanValueZeroOne: "0 / 1",
     moreValues: "{count} more values, keep typing to narrow results",
     filterByValue: "Filter by This Value",
+    filterValueOnServer: "Filter by this value on the database",
     filterExcludeValue: "Exclude This Value",
     filterLike: "Contains Value",
     filterNotLike: "Does Not Contain",

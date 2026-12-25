@@ -3573,6 +3573,7 @@ export default withEnglishFallback({
     booleanValueZeroOne: "0 / 1",
     moreValues: "ещё {count} значений, продолжайте вводить для уточнения",
     filterByValue: "Фильтровать по этому значению",
+    filterValueOnServer: "Фильтровать по этому значению в базе данных",
     filterExcludeValue: "Исключить это значение",
     filterLike: "Содержит значение",
     filterNotLike: "Не содержит",

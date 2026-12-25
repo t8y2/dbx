@@ -3,6 +3,8 @@ import * as api from "@/lib/backend/api.ts";
 import { buildTableSelectSql } from "@/lib/table/tableSelectSql.ts";
 import { uuid } from "@/lib/common/utils.ts";
 import { SINGLE_DATABASE_TYPES } from "@/lib/database/databaseCapabilitySets";
+import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
+import { effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { isXuguSyntheticScope } from "@/lib/sidebar/xuguPublicSynonyms";
 import type { SqlInsertDialect } from "@/lib/export/sqlInsertMode";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
@@ -97,6 +99,18 @@ export interface AllDatabaseExportPlanItem {
 export function filterExportableSchemas(schemas: readonly string[], databaseType?: DatabaseType): string[] {
   if (databaseType !== "xugu") return [...schemas];
   return schemas.filter((schema) => !isXuguSyntheticScope(schema));
+}
+
+export function selectDatabaseExportSchema(schemas: readonly string[], preferredSchema: string, database: string, connection?: JdbcDialectConnection): string {
+  if (preferredSchema && schemas.includes(preferredSchema)) return preferredSchema;
+  if (schemas.includes("public")) return "public";
+  if (schemas.length > 0) return schemas[0] ?? "";
+
+  // A known flat JDBC dialect can use its database/catalog for export when
+  // the driver has no separate schema metadata (#15068).
+  if (connection?.db_type !== "jdbc") return "";
+  const dialect = effectiveDatabaseTypeForConnection(connection);
+  return dialect && dialect !== "jdbc" && !isSchemaAware(dialect) ? database : "";
 }
 
 export interface DatabaseBackupSnapshotOptions {

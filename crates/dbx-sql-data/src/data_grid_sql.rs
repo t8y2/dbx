@@ -500,9 +500,24 @@ pub fn prepare_data_grid_save(options: DataGridSaveStatementOptions) -> DataGrid
     prepare_data_grid_save_for_driver_profile(options, None)
 }
 
+/// Save statements generated with the editor's default settings: every
+/// identifier keeps its delimiter.
 pub fn prepare_data_grid_save_for_driver_profile(
+    options: DataGridSaveStatementOptions,
+    driver_profile: Option<&str>,
+) -> DataGridSavePreparation {
+    prepare_data_grid_save_with_identifier_quotes(options, driver_profile, true)
+}
+
+/// Save, rollback, and keyless-guard statements for one grid edit. `quote_identifiers`
+/// is the `生成 SQL 时为标识符添加引号` editor setting (#17794): off, PostgreSQL-family
+/// engines emit ordinary identifiers bare (unquoted names fold to lowercase there),
+/// while reserved words and names the grammar cannot carry bare keep their
+/// delimiters, so the statement always stays valid.
+pub fn prepare_data_grid_save_with_identifier_quotes(
     mut options: DataGridSaveStatementOptions,
     driver_profile: Option<&str>,
+    quote_identifiers: bool,
 ) -> DataGridSavePreparation {
     if crate::sql_dialect::is_tdengine_jdbc(options.database_type, driver_profile) {
         options.database_type = Some(DatabaseType::Tdengine);
@@ -543,15 +558,20 @@ pub fn prepare_data_grid_save_for_driver_profile(
         };
     }
     let mut bound_statements = Vec::new();
-    let statements =
-        build_data_grid_save_statements(&options, driver_profile, &mut keyless_guards, &mut bound_statements);
+    let statements = build_data_grid_save_statements(
+        &options,
+        driver_profile,
+        quote_identifiers,
+        &mut keyless_guards,
+        &mut bound_statements,
+    );
     if !bound_statements.iter().any(|statement| !statement.blob_parameters.is_empty()) {
         bound_statements.clear();
     }
     DataGridSavePreparation {
         validation_error: None,
         statements,
-        rollback_statements: build_data_grid_rollback_statements(&options, driver_profile),
+        rollback_statements: build_data_grid_rollback_statements(&options, driver_profile, quote_identifiers),
         execution_schema: data_grid_save_execution_schema(options.database_type, driver_profile, &options.table_meta),
         keyless_guards,
         bound_statements,
@@ -651,7 +671,7 @@ pub fn build_data_grid_copy_update_statements(options: DataGridCopyUpdateStateme
                     .or_else(|| spatial_columns.get(index).copied().flatten());
                 format!(
                     "{} = {}",
-                    data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()),
+                    data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref(), true),
                     format_grid_assignment_sql_literal_with_spatial(
                         row.get(*index).unwrap_or(&Value::Null),
                         options.database_type,
@@ -677,6 +697,7 @@ pub fn build_data_grid_copy_update_statements(options: DataGridCopyUpdateStateme
                     primary_key_info[index],
                     false,
                     context,
+                    true,
                 )
             })
             .collect::<Vec<_>>()
@@ -831,6 +852,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
                     options.database_type,
                     &meta.table_name,
                     options.identifier_quote.as_deref(),
+                    true,
                 );
             }
             // MySQL-compatible engines can store the database in either field.
@@ -883,6 +905,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
                 options.database_type,
                 &options.columns[*index],
                 options.identifier_quote.as_deref(),
+                true,
             ))
         })
         .collect::<Vec<_>>()
@@ -1485,7 +1508,7 @@ pub fn build_data_grid_conditional_update_sql(options: DataGridConditionalUpdate
     );
     let sets = format!(
         "{} = {}",
-        data_grid_identifier(options.database_type, &column_info.name, options.identifier_quote.as_deref()),
+        data_grid_identifier(options.database_type, &column_info.name, options.identifier_quote.as_deref(), true),
         format_grid_save_sql_literal(
             &options.value,
             options.database_type,
@@ -1907,7 +1930,7 @@ fn validate_keyless_row_predicate(options: &DataGridSaveStatementOptions) -> Opt
             continue;
         };
         let predicate =
-            build_row_where(options.database_type, &save_columns, row, column_info, options.literal_context());
+            build_row_where(options.database_type, &save_columns, row, column_info, options.literal_context(), true);
         if predicate.trim().is_empty() {
             return Some(KEYLESS_UNIDENTIFIABLE_ROW_ERROR.to_string());
         }
@@ -2011,6 +2034,7 @@ struct GuardedPredicate {
 fn build_data_grid_save_statements(
     options: &DataGridSaveStatementOptions,
     driver_profile: Option<&str>,
+    quote_identifiers: bool,
     keyless_guards: &mut Vec<DataGridSaveGuard>,
     bound_statements: &mut Vec<dbx_types::types::BlobBoundStatement>,
 ) -> Vec<String> {
@@ -2034,7 +2058,7 @@ fn build_data_grid_save_statements(
         driver_profile,
         options.table_meta.schema.as_deref(),
     );
-    let table = data_grid_save_table_name(options, schema);
+    let table = data_grid_save_table_name(options, schema, quote_identifiers);
     let mut statements = Vec::new();
     let primary_key_set: Vec<String> =
         options.table_meta.primary_keys.iter().map(|primary_key| normalize_column_name(primary_key)).collect();
@@ -2080,7 +2104,12 @@ fn build_data_grid_save_statements(
                 }
                 Some(format!(
                     "{} = {}",
-                    data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()),
+                    data_grid_identifier(
+                        options.database_type,
+                        column,
+                        options.identifier_quote.as_deref(),
+                        quote_identifiers,
+                    ),
                     format_grid_save_sql_literal(
                         value,
                         options.database_type,
@@ -2101,6 +2130,7 @@ fn build_data_grid_save_statements(
             row,
             column_info,
             options.literal_context(),
+            quote_identifiers,
         );
         let guarded_lob = append_oracle_lob_save_guards(
             options,
@@ -2108,6 +2138,7 @@ fn build_data_grid_save_statements(
             row,
             changes.iter().map(|(index, _)| *index),
             &mut predicate.sql,
+            quote_identifiers,
         );
         if guarded_lob {
             // An appended `AND ...` guard makes the clause more than the plain
@@ -2151,9 +2182,16 @@ fn build_data_grid_save_statements(
             row,
             column_info,
             options.literal_context(),
+            quote_identifiers,
         );
-        let guarded_lob =
-            append_oracle_lob_save_guards(options, &save_columns, row, 0..save_columns.len(), &mut predicate.sql);
+        let guarded_lob = append_oracle_lob_save_guards(
+            options,
+            &save_columns,
+            row,
+            0..save_columns.len(),
+            &mut predicate.sql,
+            quote_identifiers,
+        );
         if guarded_lob {
             predicate.plain = None;
         }
@@ -2217,7 +2255,14 @@ fn build_data_grid_save_statements(
         };
         let columns = insert_pairs
             .iter()
-            .map(|(column, _)| data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()))
+            .map(|(column, _)| {
+                data_grid_identifier(
+                    options.database_type,
+                    column,
+                    options.identifier_quote.as_deref(),
+                    quote_identifiers,
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let values = insert_pairs
@@ -2269,6 +2314,7 @@ fn build_data_grid_save_statements(
                 row,
                 column_info,
                 options.literal_context(),
+                quote_identifiers,
             );
             keyless_guards.push(DataGridSaveGuard {
                 sql: format!("SELECT COUNT(*) AS {KEYLESS_GUARD_COUNT_ALIAS} FROM {table} WHERE ({})", predicate.sql),
@@ -2309,6 +2355,7 @@ fn build_data_grid_save_statements(
 fn build_data_grid_rollback_statements(
     options: &DataGridSaveStatementOptions,
     driver_profile: Option<&str>,
+    quote_identifiers: bool,
 ) -> Vec<String> {
     if options.database_type == Some(DatabaseType::Tdengine) {
         return build_tdengine_data_grid_rollback_statements(options);
@@ -2337,7 +2384,7 @@ fn build_data_grid_rollback_statements(
         driver_profile,
         options.table_meta.schema.as_deref(),
     );
-    let table = data_grid_save_table_name(options, schema);
+    let table = data_grid_save_table_name(options, schema, quote_identifiers);
     let mut statements = Vec::new();
     let postgres_ctid_identity = is_postgres_ctid_primary_keys(options.database_type, &options.table_meta.primary_keys)
         && find_column_index(options.database_type, &save_columns, DBX_ROWID_COLUMN).is_some();
@@ -2349,10 +2396,16 @@ fn build_data_grid_rollback_statements(
             options.database_type,
             Some(DatabaseType::Mysql | DatabaseType::StarRocks | DatabaseType::Firebird)
         ) {
-            build_mysql_insert_rollback_where(options, &save_columns, row, column_info)
+            build_mysql_insert_rollback_where(options, &save_columns, row, column_info, quote_identifiers)
         } else {
-            let where_clause =
-                build_save_row_where(options.database_type, &save_columns, row, column_info, options.literal_context());
+            let where_clause = build_save_row_where(
+                options.database_type,
+                &save_columns,
+                row,
+                column_info,
+                options.literal_context(),
+                quote_identifiers,
+            );
             (!where_clause.is_empty()).then_some(where_clause)
         };
         // Returning only the other undo statements would present a partial rollback as complete.
@@ -2394,7 +2447,14 @@ fn build_data_grid_rollback_statements(
         };
         let columns = insert_pairs
             .iter()
-            .map(|(column, _)| data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()))
+            .map(|(column, _)| {
+                data_grid_identifier(
+                    options.database_type,
+                    column,
+                    options.identifier_quote.as_deref(),
+                    quote_identifiers,
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let values = insert_pairs
@@ -2466,7 +2526,12 @@ fn build_data_grid_rollback_statements(
             .map(|((column_index, _), column)| {
                 format!(
                     "{} = {}",
-                    data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()),
+                    data_grid_identifier(
+                        options.database_type,
+                        column,
+                        options.identifier_quote.as_deref(),
+                        quote_identifiers,
+                    ),
                     format_grid_assignment_sql_literal(
                         row.get(*column_index).unwrap_or(&Value::Null),
                         options.database_type,
@@ -2487,6 +2552,7 @@ fn build_data_grid_rollback_statements(
                 &after_row,
                 column_info,
                 options.literal_context(),
+                quote_identifiers,
             );
             if row_predicate.is_empty() {
                 continue;
@@ -2500,6 +2566,7 @@ fn build_data_grid_rollback_statements(
                 &after_row,
                 column_info,
                 options.literal_context(),
+                quote_identifiers,
             )
         };
         let mut predicates = vec![rollback_identity];
@@ -2512,6 +2579,7 @@ fn build_data_grid_rollback_statements(
                     column_info_for(column_info, column),
                     true,
                     options.literal_context(),
+                    quote_identifiers,
                 )
             }));
         }
@@ -2731,6 +2799,7 @@ fn build_mysql_insert_rollback_where(
     columns: &[Option<String>],
     row: &[Value],
     column_info: &[DataGridColumnInfo],
+    quote_identifiers: bool,
 ) -> Option<String> {
     if options.table_meta.primary_keys.is_empty() {
         return None;
@@ -2758,6 +2827,7 @@ fn build_mysql_insert_rollback_where(
         row,
         column_info,
         options.literal_context(),
+        quote_identifiers,
     ))
 }
 
@@ -4196,8 +4266,9 @@ fn build_primary_key_where(
     row: &[Value],
     column_info: &[DataGridColumnInfo],
     context: GridLiteralContext<'_>,
+    quote_identifiers: bool,
 ) -> String {
-    build_primary_key_predicate(database_type, primary_keys, columns, row, column_info, context).sql
+    build_primary_key_predicate(database_type, primary_keys, columns, row, column_info, context, quote_identifiers).sql
 }
 
 /// Builds a row's key `WHERE` clause and, for a single-column key, the structured
@@ -4211,6 +4282,7 @@ fn build_primary_key_predicate(
     row: &[Value],
     column_info: &[DataGridColumnInfo],
     context: GridLiteralContext<'_>,
+    quote_identifiers: bool,
 ) -> MysqlKeyPredicate {
     if is_postgres_ctid_primary_keys(database_type, primary_keys) {
         if let Some(row_id_index) = find_column_index(database_type, columns, DBX_ROWID_COLUMN) {
@@ -4231,7 +4303,7 @@ fn build_primary_key_predicate(
         // A keyless row predicate matches every column value: never one plain
         // equality, and never batched (`supports_mysql_data_grid_batch`).
         return MysqlKeyPredicate {
-            sql: build_row_where(database_type, columns, row, column_info, context),
+            sql: build_row_where(database_type, columns, row, column_info, context, quote_identifiers),
             plain: None,
         };
     }
@@ -4250,6 +4322,7 @@ fn build_primary_key_predicate(
             column_info_for(column_info, primary_key),
             false,
             context,
+            quote_identifiers,
         );
         parts.push(part);
         if single_key {
@@ -4295,6 +4368,7 @@ fn build_row_where(
     row: &[Value],
     column_info: &[DataGridColumnInfo],
     context: GridLiteralContext<'_>,
+    quote_identifiers: bool,
 ) -> String {
     columns
         .iter()
@@ -4311,6 +4385,7 @@ fn build_row_where(
                 column_info_for(column_info, column),
                 true,
                 context,
+                quote_identifiers,
             ))
         })
         .collect::<Vec<_>>()
@@ -4323,6 +4398,7 @@ fn build_save_row_where(
     row: &[Value],
     column_info: &[DataGridColumnInfo],
     context: GridLiteralContext<'_>,
+    quote_identifiers: bool,
 ) -> String {
     columns
         .iter()
@@ -4339,6 +4415,7 @@ fn build_save_row_where(
                 column_info_for(column_info, column),
                 true,
                 context,
+                quote_identifiers,
             ))
         })
         .collect::<Vec<_>>()
@@ -4360,6 +4437,7 @@ pub fn build_column_predicate(
         column_info,
         use_binary_text_comparison,
         GridLiteralContext { identifier_quote, ..Default::default() },
+        true,
     )
 }
 
@@ -4370,8 +4448,18 @@ pub(crate) fn build_column_predicate_with_context(
     column_info: Option<&DataGridColumnInfo>,
     use_binary_text_comparison: bool,
     context: GridLiteralContext<'_>,
+    quote_identifiers: bool,
 ) -> String {
-    build_column_predicate_with_plain(database_type, column, value, column_info, use_binary_text_comparison, context).0
+    build_column_predicate_with_plain(
+        database_type,
+        column,
+        value,
+        column_info,
+        use_binary_text_comparison,
+        context,
+        quote_identifiers,
+    )
+    .0
 }
 
 /// Renders one key predicate and, alongside it, the structured
@@ -4386,8 +4474,9 @@ fn build_column_predicate_with_plain(
     column_info: Option<&DataGridColumnInfo>,
     use_binary_text_comparison: bool,
     context: GridLiteralContext<'_>,
+    quote_identifiers: bool,
 ) -> (String, Option<MysqlPlainEquality>) {
-    let ident = predicate_ident(database_type, column, context.identifier_quote);
+    let ident = predicate_ident(database_type, column, context.identifier_quote, quote_identifiers);
     if value.is_null() {
         return (format!("{ident} IS NULL"), None);
     }
@@ -4420,8 +4509,9 @@ fn build_save_column_predicate(
     column_info: Option<&DataGridColumnInfo>,
     use_binary_text_comparison: bool,
     context: GridLiteralContext<'_>,
+    quote_identifiers: bool,
 ) -> String {
-    let ident = predicate_ident(database_type, column, context.identifier_quote);
+    let ident = predicate_ident(database_type, column, context.identifier_quote, quote_identifiers);
     if value.is_null() || empty_string_saves_as_null(value, column_info) {
         format!("{ident} IS NULL")
     } else if let Some(predicate) = oracle_lob_predicate(database_type, &ident, value, column_info) {
@@ -4510,6 +4600,7 @@ fn append_oracle_lob_save_guards(
     row: &[Value],
     indexes: impl Iterator<Item = usize>,
     where_clause: &mut String,
+    quote_identifiers: bool,
 ) -> bool {
     let mut guarded = false;
     let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
@@ -4517,7 +4608,8 @@ fn append_oracle_lob_save_guards(
         let Some(column) = columns.get(index).and_then(|column| column.as_deref()) else {
             continue;
         };
-        let ident = predicate_ident(options.database_type, column, options.identifier_quote.as_deref());
+        let ident =
+            predicate_ident(options.database_type, column, options.identifier_quote.as_deref(), quote_identifiers);
         if let Some(predicate) = oracle_lob_predicate(
             options.database_type,
             &ident,
@@ -5250,7 +5342,12 @@ fn clickhouse_no_mutable_columns_error() -> String {
     "ClickHouse primary or partition key columns cannot be updated. Change a non-key column before saving.".to_string()
 }
 
-fn predicate_ident(database_type: Option<DatabaseType>, name: &str, identifier_quote: Option<&str>) -> String {
+fn predicate_ident(
+    database_type: Option<DatabaseType>,
+    name: &str,
+    identifier_quote: Option<&str>,
+    quote_identifiers: bool,
+) -> String {
     if is_synthetic_row_id(database_type, Some(name)) {
         if uses_postgres_ctid(database_type) {
             return "(tableoid::text || ':' || ctid::text || ':' || xmin::text)".to_string();
@@ -5260,7 +5357,7 @@ fn predicate_ident(database_type: Option<DatabaseType>, name: &str, identifier_q
         }
         "ROWIDTOCHAR(ROWID)".to_string()
     } else {
-        data_grid_identifier(database_type, name, identifier_quote)
+        data_grid_identifier(database_type, name, identifier_quote, quote_identifiers)
     }
 }
 
@@ -5272,7 +5369,43 @@ pub fn qualified_table_name(database_type: Option<DatabaseType>, schema: Option<
     crate::sql_dialect::qualified_table_name(database_type, schema, table_name)
 }
 
-fn data_grid_identifier(database_type: Option<DatabaseType>, name: &str, identifier_quote: Option<&str>) -> String {
+/// Whether `生成 SQL 时为标识符添加引号` off may drop PostgreSQL delimiters.
+///
+/// Only native PostgreSQL (`db_type=postgres`) is decided here. openGauss and
+/// GaussDB expose a per-database `datcompatibility` mode (A/B/PG) that the
+/// grid-save options do not carry, and their MySQL-compatibility databases quote
+/// with backticks because double quotes are string literals there; guessing a
+/// mode from the database type could emit statements the server rejects, so those
+/// keep the historical always-quoted SQL. A PostgreSQL connection to an openGauss
+/// Lite server is indistinguishable from native PostgreSQL at this layer — which
+/// is exactly why it gets the strict rule below: a delimiter is dropped only when
+/// the bare name still addresses the same, unambiguous catalog object (#17794).
+fn omits_optional_postgres_identifier_quotes(
+    database_type: Option<DatabaseType>,
+    identifier_quote: Option<&str>,
+) -> bool {
+    database_type == Some(DatabaseType::Postgres) && identifier_quote != Some("`")
+}
+
+/// `生成 SQL 时为标识符添加引号` off: leave the name bare only when PostgreSQL
+/// accepts it bare and it is not a reserved word; everything else keeps its
+/// delimiter so the generated SQL still parses (#17794).
+fn postgres_identifier_without_optional_quotes(name: &str) -> String {
+    if crate::sql_dialect::is_optional_postgres_identifier(name) {
+        return name.to_string();
+    }
+    quote_table_identifier(Some(DatabaseType::Postgres), name)
+}
+
+fn data_grid_identifier(
+    database_type: Option<DatabaseType>,
+    name: &str,
+    identifier_quote: Option<&str>,
+    quote_identifiers: bool,
+) -> String {
+    if !quote_identifiers && omits_optional_postgres_identifier_quotes(database_type, identifier_quote) {
+        return postgres_identifier_without_optional_quotes(name);
+    }
     if database_type == Some(DatabaseType::Iris) {
         return crate::sql_dialect::quote_iris_identifier(name, identifier_quote);
     }
@@ -5317,7 +5450,22 @@ pub fn data_grid_generated_table_name(
 /// database, otherwise from `table_meta.database` — and SQL Server gets the
 /// three-part `database.schema.table` form. Every other engine keeps the
 /// historical shape.
-fn data_grid_save_table_name(options: &DataGridSaveStatementOptions, schema: Option<&str>) -> String {
+fn data_grid_save_table_name(
+    options: &DataGridSaveStatementOptions,
+    schema: Option<&str>,
+    quote_identifiers: bool,
+) -> String {
+    if !quote_identifiers
+        && omits_optional_postgres_identifier_quotes(options.database_type, options.identifier_quote.as_deref())
+    {
+        // PostgreSQL addresses a table as `schema.table`; the database/catalog
+        // prefix never applies, so the reference keeps the historical shape.
+        let table = postgres_identifier_without_optional_quotes(&options.table_meta.table_name);
+        return match schema.map(str::trim).filter(|schema| !schema.is_empty()) {
+            Some(schema) => format!("{}.{table}", postgres_identifier_without_optional_quotes(schema)),
+            None => table,
+        };
+    }
     data_grid_generated_table_name(
         options.database_type,
         options.table_meta.catalog.as_deref(),
@@ -5353,7 +5501,7 @@ pub fn data_grid_qualified_table_name(
 }
 
 fn column_filter_ref(database_type: Option<DatabaseType>, column_name: &str, identifier_quote: Option<&str>) -> String {
-    let quoted = predicate_ident(database_type, column_name, identifier_quote);
+    let quoted = predicate_ident(database_type, column_name, identifier_quote, true);
     if database_type == Some(DatabaseType::Neo4j) {
         format!("n.{quoted}")
     } else {
@@ -6081,7 +6229,7 @@ mod tests {
     #[test]
     fn sundb_grid_save_leaves_simple_identifiers_unquoted() {
         let statements =
-            build_data_grid_save_statements(&sundb_people_save_options(), None, &mut Vec::new(), &mut Vec::new());
+            build_data_grid_save_statements(&sundb_people_save_options(), None, true, &mut Vec::new(), &mut Vec::new());
 
         assert_eq!(statements.len(), 1);
         assert!(statements[0].starts_with("UPDATE rs_salest_budget SET "), "{}", statements[0]);
@@ -12286,6 +12434,138 @@ mod tests {
         assert!(result.rollback_statements.iter().any(|statement| statement.contains(r#"WHERE "ID" = 101"#)));
     }
 
+    fn postgres_identifier_quote_options(
+        table_name: &str,
+        primary_keys: &[&str],
+        columns: &[&str],
+        rows: Vec<Vec<Value>>,
+        dirty: Vec<(usize, Vec<(usize, Value)>)>,
+    ) -> DataGridSaveStatementOptions {
+        DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            compatibility_mode: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("demo_schema".to_string()),
+                table_name: table_name.to_string(),
+                primary_keys: primary_keys.iter().map(|key| key.to_string()).collect(),
+                columns: Some(columns.iter().map(|name| column(name, "text", true, None)).collect()),
+            },
+            columns: columns.iter().map(|name| name.to_string()).collect(),
+            source_columns: None,
+            rows,
+            dirty_rows: dirty,
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        }
+    }
+
+    #[test]
+    fn postgres_grid_save_preserves_catalog_names_that_fold_to_a_sibling() {
+        // Review feedback on #17794 (2026-12-25): PostgreSQL folds every unquoted
+        // identifier to lowercase. A catalog column `Amount` must keep its quotes —
+        // emitting `Amount` bare folds to `amount` and would write the sibling
+        // column instead, in both the UPDATE and its undo statement.
+        let options = postgres_identifier_quote_options(
+            "t_demo",
+            &["id"],
+            &["id", "Amount", "amount", "col_name"],
+            vec![vec![json!(1), json!("case-sensitive"), json!("folded"), json!("old")]],
+            vec![(0, vec![(1, json!("new_case")), (3, json!("new"))])],
+        );
+
+        let bare = prepare_data_grid_save_with_identifier_quotes(options, None, false);
+        assert_eq!(bare.validation_error, None);
+        assert_eq!(
+            bare.statements,
+            vec![r#"UPDATE demo_schema.t_demo SET "Amount" = 'new_case', col_name = 'new' WHERE id = 1;"#]
+        );
+        // The undo statement pins the written values too, so a concurrent writer
+        // cannot have the rollback overwrite its change.
+        assert_eq!(
+            bare.rollback_statements,
+            vec![
+                r#"UPDATE demo_schema.t_demo SET "Amount" = 'case-sensitive', col_name = 'old' WHERE id = 1 AND "Amount" = 'new_case' AND col_name = 'new';"#
+            ]
+        );
+    }
+
+    #[test]
+    fn postgres_grid_save_leaves_lowercase_names_bare_when_the_setting_is_off() {
+        // Only a name that folds onto itself is equivalent without delimiters.
+        let options = postgres_identifier_quote_options(
+            "t_demo",
+            &["id"],
+            &["id", "col_name"],
+            vec![vec![json!(1), json!("old")]],
+            vec![(0, vec![(1, json!("new"))])],
+        );
+
+        let bare = prepare_data_grid_save_with_identifier_quotes(options.clone(), None, false);
+        assert_eq!(bare.validation_error, None);
+        assert_eq!(bare.statements, vec!["UPDATE demo_schema.t_demo SET col_name = 'new' WHERE id = 1;"]);
+
+        let quoted = prepare_data_grid_save_with_identifier_quotes(options, None, true);
+        assert_eq!(quoted.statements, vec![r#"UPDATE "demo_schema"."t_demo" SET "col_name" = 'new' WHERE "id" = 1;"#]);
+    }
+
+    #[test]
+    fn opengauss_grid_save_keeps_historical_quotes_without_a_compatibility_mode_signal() {
+        // openGauss/GaussDB report a per-database `datcompatibility` mode (A/B/PG)
+        // that the grid-save options do not carry. Without it a backtick
+        // (MySQL-compatibility) database is indistinguishable from a `"` one, so
+        // the setting must not relax openGauss quoting: no mode is guessed.
+        let mut options = postgres_identifier_quote_options(
+            "t_demo",
+            &["id"],
+            &["id", "col_name"],
+            vec![vec![json!(1), json!("old")]],
+            vec![(0, vec![(1, json!("new"))])],
+        );
+        options.database_type = Some(DatabaseType::OpenGauss);
+
+        let bare = prepare_data_grid_save_with_identifier_quotes(options.clone(), None, false);
+        let quoted = prepare_data_grid_save_with_identifier_quotes(options, None, true);
+        assert_eq!(bare.validation_error, None);
+        assert_eq!(bare.statements, quoted.statements);
+        assert_eq!(bare.statements, vec![r#"UPDATE "demo_schema"."t_demo" SET "col_name" = 'new' WHERE "id" = 1;"#]);
+    }
+
+    #[test]
+    fn postgres_grid_save_without_quotes_keeps_delimiters_the_grammar_requires() {
+        // A reserved word and a padded name cannot be written bare in PostgreSQL;
+        // dropping their quotes would trade one syntax error for another.
+        let options = postgres_identifier_quote_options(
+            "order",
+            &["id"],
+            &["id", "order", "my col"],
+            vec![vec![json!(1), json!("a"), json!("b")]],
+            vec![(0, vec![(1, json!("c")), (2, json!("d"))])],
+        );
+
+        let bare = prepare_data_grid_save_with_identifier_quotes(options, None, false);
+        assert_eq!(bare.validation_error, None);
+        assert_eq!(
+            bare.statements,
+            vec![r#"UPDATE demo_schema."order" SET "order" = 'c', "my col" = 'd' WHERE id = 1;"#]
+        );
+    }
+
+    #[test]
+    fn other_engines_keep_their_identifier_quotes_when_the_setting_is_off() {
+        let mut options = mysql_people_save_options(1);
+        options.dirty_rows = vec![(0, vec![(1, json!("blocked"))])];
+
+        let quoted = prepare_data_grid_save_with_identifier_quotes(options.clone(), None, true);
+        let bare = prepare_data_grid_save_with_identifier_quotes(options, None, false);
+        assert_eq!(bare.statements, quoted.statements);
+        assert_eq!(bare.statements, vec![r#"UPDATE `app`.`people` SET `status` = 'blocked' WHERE `id` = 1;"#]);
+    }
+
     #[test]
     fn mysql_join_result_delete_targets_only_the_resolved_source_primary_key() {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
@@ -13222,6 +13502,7 @@ mod tests {
             &[json!(1)],
             &[column("id", "int", false, None)],
             Default::default(),
+            true,
         );
         assert_eq!(predicate.sql, "`id` = 1");
         assert!(predicate.plain.is_some());
@@ -13236,6 +13517,7 @@ mod tests {
             &[json!(r#"{"a":1}"#)],
             &[column("payload", "json", false, None)],
             Default::default(),
+            true,
         );
         assert!(json_predicate.sql.contains("CAST("), "{}", json_predicate.sql);
         assert!(json_predicate.plain.is_none(), "a wrapped literal must stay in the OR form");

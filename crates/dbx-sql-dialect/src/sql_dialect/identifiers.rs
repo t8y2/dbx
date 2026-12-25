@@ -600,6 +600,16 @@ fn is_simple_unquoted_identifier(name: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch == '$' || ch.is_ascii_alphanumeric())
 }
 
+/// Whether a PostgreSQL identifier may be written without delimiters and still
+/// address the object the catalog reported. PostgreSQL folds every unquoted name
+/// to lowercase, so only an all-lowercase simple name is equivalent: a catalog
+/// name such as `Amount` must keep its quotes, otherwise `Amount` folds to
+/// `amount` and addresses a different column when both exist (#17794).
+/// Reserved words and names the grammar cannot carry bare keep their quotes.
+pub fn is_optional_postgres_identifier(name: &str) -> bool {
+    is_simple_lower_identifier(name) && !is_postgres_reserved_identifier(name)
+}
+
 /// SAP HANA 2.0 / Cloud `RESERVED_KEYWORDS` plus core SQL reserved words that
 /// must remain double-quoted in INSERT table/column references.
 pub fn is_saphana_reserved_identifier(name: &str) -> bool {
@@ -913,6 +923,19 @@ mod tests {
     #[test]
     fn still_escapes_a_quote_inside_a_plain_postgres_name() {
         assert_eq!(quote_table_identifier(Some(DatabaseType::Postgres), "we\"ird"), "\"we\"\"ird\"");
+    }
+
+    #[test]
+    fn optional_postgres_identifier_requires_the_folded_spelling() {
+        // #17794: PostgreSQL folds every unquoted identifier to lowercase, so only a
+        // name that already is the folded spelling may lose its quotes. `Amount`
+        // would otherwise address the separate `amount` column.
+        for safe in ["col_name", "amount", "_id", "col$1"] {
+            assert!(is_optional_postgres_identifier(safe), "expected bare-safe: {safe}");
+        }
+        for quoted in ["Amount", "AMOUNT", "COL_NAME", "order", "my col", "col-name", "中文"] {
+            assert!(!is_optional_postgres_identifier(quoted), "expected quoted: {quoted}");
+        }
     }
 
     #[test]

@@ -406,6 +406,9 @@ pub struct PrepareDataGridSaveRequest {
     pub options: dbx_core::data_grid_sql::DataGridSaveStatementOptions,
     #[serde(default)]
     pub driver_profile: Option<String>,
+    /// `生成 SQL 时为标识符添加引号`; absent keeps the historical always-quoted SQL.
+    #[serde(default)]
+    pub quote_identifiers: Option<bool>,
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -1642,7 +1645,11 @@ pub async fn analyze_editable_query_editability(
 pub async fn prepare_data_grid_save(
     Json(req): Json<PrepareDataGridSaveRequest>,
 ) -> Json<dbx_core::data_grid_sql::DataGridSavePreparation> {
-    Json(dbx_core::data_grid_sql::prepare_data_grid_save_for_driver_profile(req.options, req.driver_profile.as_deref()))
+    Json(dbx_core::data_grid_sql::prepare_data_grid_save_with_identifier_quotes(
+        req.options,
+        req.driver_profile.as_deref(),
+        req.quote_identifiers.unwrap_or(true),
+    ))
 }
 
 #[utoipa::path(

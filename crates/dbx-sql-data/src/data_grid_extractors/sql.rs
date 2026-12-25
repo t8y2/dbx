@@ -394,6 +394,7 @@ pub(super) fn write_sql_deletes(
                 info,
                 false,
                 GridLiteralContext { identifier_quote: quote, ..context.literal_context() },
+                true,
             ));
         }
         delete_statements.push(data_grid_statement(
@@ -553,6 +554,7 @@ pub(super) fn write_sql_deletes_inserts(
                         info,
                         false,
                         GridLiteralContext { identifier_quote: quote, ..context.literal_context() },
+                        true,
                     )
                 })
                 .collect::<Vec<_>>()
@@ -853,6 +855,7 @@ pub(super) fn write_where_clause(
                 predicate_info[column_index].as_deref(),
                 true,
                 context.literal_context(),
+                true,
             );
             write_bytes(output, predicate.as_bytes())?;
         }
@@ -966,6 +969,7 @@ pub(super) fn write_sql_select(
             context.literal_info(column_info, column).as_deref(),
             true,
             context.literal_context(),
+            true,
         ));
     }
     write_bytes(output, format!("SELECT * FROM {table} WHERE {};", predicates.join(" AND ")).as_bytes())

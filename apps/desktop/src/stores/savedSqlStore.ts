@@ -5,6 +5,7 @@ import * as api from "@/lib/backend/api";
 import { forgetSavedSqlEditorPosition } from "@/lib/app/savedSqlEditorPosition";
 import { ensureSqlExtension, nextAvailableSqlName } from "@/lib/savedSql/savedSqlFileName";
 import { nextSavedSqlCopyName } from "@/lib/savedSql/savedSqlClipboard";
+import type { SavedSqlBatchFailureLike } from "@/lib/savedSql/savedSqlErrors";
 import { savedSqlBatchReassignment, type SavedSqlBatchTargetSelection } from "@/lib/savedSql/savedSqlBatchTarget";
 import { savedSqlDatabaseScopeKey } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { normalizeSqlExecutionTarget, sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
@@ -19,7 +20,7 @@ interface SavedSqlState {
   files: SavedSqlFile[];
 }
 
-type SavedSqlFileUndo = { kind: "delete"; file: SavedSqlFile } | { kind: "move"; id: string; fromFolderId?: string; toFolderId?: string; orderIndex: number };
+type SavedSqlFileUndo = { kind: "delete"; file: SavedSqlFile } | { kind: "move"; id: string; fileName: string; fromFolderId?: string; toFolderId?: string; orderIndex: number };
 
 interface SaveFileInput {
   isDefaultQuery?: boolean;
@@ -1028,46 +1029,59 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     await deleteFiles([id]);
   }
 
-  async function undoFileOperation() {
-    if (!canUndoFileOperation.value) return;
+  async function undoFileOperationEntry(entry: SavedSqlFileUndo, skippedEarlierMoves: number) {
+    if (entry.kind === "delete") {
+      const releaseName = reserveFileName(entry.file);
+      try {
+        await enqueueFileWrite(entry.file.id, () => api.saveSavedSqlFile({ ...entry.file, sqlLoaded: true }, true));
+        deletingFiles.delete(entry.file.id);
+      } finally {
+        releaseName();
+      }
+      return;
+    }
+
+    const file = getFile(entry.id);
+    if (!file) throw new Error("The SQL file no longer exists.");
+    const releaseName = reserveFileName({ ...file, folderId: entry.toFolderId });
+    // The backend shifts subsequent files when an earlier entry is restored.
+    // Insert without the missing entries so a retry can fill their original slots.
+    const orderIndex = Math.max(0, entry.orderIndex - skippedEarlierMoves);
+    try {
+      await enqueueFileWrite(entry.id, () => api.restoreSavedSqlFileLocation(entry.id, entry.fromFolderId, entry.toFolderId, orderIndex));
+    } finally {
+      releaseName();
+    }
+  }
+
+  async function undoFileOperation(): Promise<SavedSqlBatchFailureLike[]> {
+    if (!canUndoFileOperation.value) return [];
     undoingFileOperation.value = true;
     const operation = fileUndo.value;
-    let remaining = operation;
+    const remaining: SavedSqlFileUndo[] = [];
+    const failures: SavedSqlBatchFailureLike[] = [];
+    const skippedMovesByFolder = new Map<string | undefined, number>();
     try {
       await refreshFromStorage();
       for (const entry of operation) {
-        if (entry.kind === "delete") {
-          const releaseName = reserveFileName(entry.file);
-          try {
-            await enqueueFileWrite(entry.file.id, () => api.saveSavedSqlFile({ ...entry.file, sqlLoaded: true }, true));
-            deletingFiles.delete(entry.file.id);
-          } finally {
-            releaseName();
-          }
-        } else {
-          const file = getFile(entry.id);
-          if (!file) throw new Error("The SQL file no longer exists.");
-          const releaseName = reserveFileName({ ...file, folderId: entry.toFolderId });
-          try {
-            await enqueueFileWrite(entry.id, () => api.restoreSavedSqlFileLocation(entry.id, entry.fromFolderId, entry.toFolderId, entry.orderIndex));
-          } finally {
-            releaseName();
-          }
+        const skippedEarlierMoves = entry.kind === "move" ? (skippedMovesByFolder.get(entry.toFolderId) ?? 0) : 0;
+        try {
+          await undoFileOperationEntry(entry, skippedEarlierMoves);
+        } catch (error) {
+          remaining.push(entry);
+          failures.push({ fileName: entry.kind === "delete" ? entry.file.name : entry.fileName, error });
+          if (entry.kind === "move") skippedMovesByFolder.set(entry.toFolderId, skippedEarlierMoves + 1);
         }
-        const next = remaining.slice(1);
-        if (fileUndo.value === remaining) fileUndo.value = next;
-        remaining = next;
       }
+      if (fileUndo.value === operation) fileUndo.value = remaining;
+      if (remaining.length < operation.length) {
+        console.debug("[DBX][saved-sql:undo:applied]", { count: operation.length - remaining.length });
+        await refreshFromStorage();
+        await syncToLocalDirectory();
+      }
+      return failures;
     } finally {
-      try {
-        if (remaining.length < operation.length) {
-          console.debug("[DBX][saved-sql:undo:applied]", { count: operation.length - remaining.length });
-          await refreshFromStorage();
-          await syncToLocalDirectory();
-        }
-      } finally {
-        undoingFileOperation.value = false;
-      }
+      undoingFileOperation.value = false;
     }
   }
 
@@ -1094,7 +1108,7 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
           const saved = await persistFile(file, "metadata");
           const previous = previousFiles.get(saved.id);
           if (previous && (previous.folderId || undefined) !== (saved.folderId || undefined)) {
-            moves.push({ kind: "move", id: saved.id, fromFolderId: saved.folderId || undefined, toFolderId: previous.folderId || undefined, orderIndex: previous.orderIndex ?? 0 });
+            moves.push({ kind: "move", id: saved.id, fileName: previous.name, fromFolderId: saved.folderId || undefined, toFolderId: previous.folderId || undefined, orderIndex: previous.orderIndex ?? 0 });
           }
           return saved;
         }),

@@ -1185,7 +1185,8 @@ async function executeBatchDelete() {
 
 async function undoFileOperation() {
   try {
-    await savedSqlStore.undoFileOperation();
+    const failures = await savedSqlStore.undoFileOperation();
+    if (failures.length > 0) toast(savedSqlBatchErrorMessage(failures, t), 5000);
   } catch (error) {
     console.warn("[DBX][saved-sql:undo:error]", error);
     toast(t("sqlLibrary.undoFileOperationFailed", { message: savedSqlErrorMessage(error, t) }), 5000);

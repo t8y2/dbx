@@ -138,6 +138,7 @@ async fn execute(
         max_rows: req.max_rows,
         table_data_preview: req.table_data_preview.unwrap_or(false),
         page_size: req.page_size,
+        agent_export_page_bytes: None,
         result_session_id: req.result_session_id,
         classification_sql: req.classification_sql,
         execution_id: req.execution_id,

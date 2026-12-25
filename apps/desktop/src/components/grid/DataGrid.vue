@@ -126,7 +126,7 @@ import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetails
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 import GridSnapshotDialog from "@/components/grid/GridSnapshotDialog.vue";
 import type { QueryResult, ColumnInfo, ConstraintInfo, DatabaseType, DorisTableLayout, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TriggerInfo, TableInfoTab, QueryResultSourceColumnRef, QueryPageJumpProgress } from "@/types/database";
-import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
+import { isQueryExecutionErrorResult, queryResultFailure, resultPaginationFailures } from "@/lib/query/queryResultError";
 import { shouldNavigateFromTableInfoColumnClick } from "@/lib/table/tableInfoColumnNavigation";
 import { tableInfoTabForDrawerToggle } from "@/lib/table/tableInfoTabPreference";
 import { findTableStatistics } from "@/lib/dataGrid/tableInfoOverview";
@@ -1107,6 +1107,15 @@ watch(
 );
 const configuredQueryResultMaxRows = computed(() => effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
 const queryResultMaxRows = computed(() => resolveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows, localQueryResultMaxRowsOverride.value));
+const paginationFailure = computed(() => resultPaginationFailures.get(props.result));
+const paginationBlocked = computed(() => paginationFailure.value?.kind === "session-lost");
+const paginationErrorMessage = computed(() => {
+  const failure = paginationFailure.value;
+  if (!failure) return "";
+  if (failure.kind === "session-lost") return t("grid.paginationSessionLost");
+  if (failure.kind === "disconnected") return t("grid.paginationDisconnected");
+  return t("grid.paginationFailed", { message: String(failure.errorResult.rows[0]?.[0] ?? "") });
+});
 const paginationMaxRows = computed(() =>
   resolveDiscreteQueryPaginationMaxRows({
     isResultsContext: isResultsContext.value,
@@ -4486,8 +4495,10 @@ watch(
 // Complete an append only after both the loading state and appended result have
 // propagated. Large results can update those props in separate render cycles.
 watch(
-  () => [props.loading, props.result.rows.length, props.result.appended_from_row_count] as const,
-  ([loading]) => {
+  () => [props.loading, props.result.rows.length, props.result.appended_from_row_count, paginationFailure.value, props.result] as const,
+  ([loading, , , failure, result], [wasLoading, , , previousFailure, previousResult]) => {
+    // Cancelling a cursorless reload keeps the displayed page without publishing a failure.
+    const reloadStoppedOnSamePage = wasLoading && !loading && loadAllRowsReloadPending && result === previousResult;
     if (!loading && infiniteScrollLoading.value) {
       const shouldSelectLastRow = infiniteScrollLoadAllPending;
       infiniteScrollLoadAllPending = false;
@@ -4515,6 +4526,14 @@ watch(
         infiniteScrollAllLoaded = true;
       }
       if (shouldSelectLastRow) selectAndRevealLastLoadedRow();
+    } else if (reloadStoppedOnSamePage || (!loading && failure && failure !== previousFailure)) {
+      loadAllRowsActive.value = false;
+      loadAllRowsReloadPending = false;
+      loadAllRowsReloadLimit = undefined;
+      const displayedPageSize = normalizeResultPageSize(props.pageLimit ?? pageSize.value);
+      pageSize.value = displayedPageSize;
+      const stepSize = effectiveDataGridPageSize(displayedPageSize, resultsActiveQueryResultMaxRows.value);
+      currentPage.value = Math.floor((props.pageOffset ?? 0) / stepSize) + 1;
     }
   },
   { flush: "post" },
@@ -4835,6 +4854,7 @@ function emitPaginate(offset: number, limit: number, maxRowsOverride = localQuer
 }
 
 function executeServerPageJump(targetPage: number, updateCurrentPage = false) {
+  if (paginationBlocked.value) return;
   const offset = (targetPage - 1) * effectivePageSize.value;
   if (!Number.isSafeInteger(offset)) {
     return;
@@ -4900,7 +4920,7 @@ watch(
 );
 
 function firstPage() {
-  if (currentPage.value <= 1) return;
+  if (paginationBlocked.value || currentPage.value <= 1) return;
   currentPage.value = 1;
   lastInfiniteScrollPage = 0;
   resetGridVerticalScroll(true);
@@ -4913,7 +4933,7 @@ function prevPage() {
   requestServerPageJump(currentPage.value - 1, true);
 }
 function nextPage() {
-  if (!canGoNextPage.value) return;
+  if (paginationBlocked.value || !canGoNextPage.value) return;
   currentPage.value++;
   resetGridVerticalScroll(true);
   emitPaginate((currentPage.value - 1) * effectivePageSize.value, pageSize.value);
@@ -4931,7 +4951,7 @@ function jumpPage(page: number) {
 }
 
 function infiniteScrollNextPage() {
-  if (infiniteScrollLoading.value || props.loading) return;
+  if (paginationBlocked.value || infiniteScrollLoading.value || props.loading) return;
   if (!canFetchNextInfiniteScrollSegment.value) {
     infiniteScrollAllLoaded = true;
     return;
@@ -5029,7 +5049,7 @@ function nextLoadAllSegment() {
 }
 
 function loadAllRowsAndGoToLast() {
-  if (!props.loadAllRowsEnabled || gridSurfaceBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value) return;
+  if (paginationBlocked.value || !props.loadAllRowsEnabled || gridSurfaceBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value) return;
   // search_after cursor paging fetches page by page; a single giant append
   // against those cursors is untested, so ES/Easysearch grids keep the
   // reveal-only shortcut instead of loading everything.
@@ -5148,7 +5168,7 @@ function confirmLoadAllRows() {
   if (segment) startLoadAllRows(segment);
 }
 function checkInfiniteScroll(scroller: HTMLElement) {
-  if (!infiniteScrollEnabled.value || infiniteScrollLoading.value || props.loading) return;
+  if (paginationBlocked.value || !infiniteScrollEnabled.value || infiniteScrollLoading.value || props.loading) return;
   if (infiniteScrollAllLoaded) return;
   if (infiniteScrollCheckScheduled) return;
   infiniteScrollCheckScheduled = true;
@@ -5242,7 +5262,7 @@ function finishManualTotalRowCount() {
 }
 
 async function lastPage() {
-  if (infiniteScrollEnabled.value || allRowsLoaded.value) return;
+  if (paginationBlocked.value || infiniteScrollEnabled.value || allRowsLoaded.value) return;
   // Navicat-style: always re-COUNT when jumping to the last page.
   if (props.countTotalRows) {
     const generation = await beginManualTotalRowCount(true);
@@ -5278,14 +5298,17 @@ async function lastPage() {
       if (!sql || generation !== manualTotalRowCountGeneration) return;
       const result = await api.executeQuery(props.connectionId, props.executionDatabase ?? props.database ?? "", sql, countTarget.schema, undefined, dataGridCountQueryOptions(connectionStore.getConfig(props.connectionId), settingsStore.editorSettings.globalQueryTimeoutSecs));
       if (generation !== manualTotalRowCountGeneration) return;
+      if (isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
       // InfluxQL aggregates return one count per field column with a leading time cell.
       const total = sumGridCountValues(result.rows?.[0]) ?? 0;
       if (!Number.isFinite(total) || total < 0) return;
       manualTotalRowCount.value = total;
       jumpToCountedLastPage(total);
       await nextTick();
-    } catch {
-      // COUNT query failed — ignore silently
+    } catch (error) {
+      if (generation === manualTotalRowCountGeneration) {
+        toast(t("grid.calculateTotalRowsFailed", { message: translateBackendError(t, error) }), 5000);
+      }
     } finally {
       finishManualTotalRowCount();
     }
@@ -5297,7 +5320,7 @@ async function lastPage() {
 }
 
 function handleGridPaginationShortcut(event: KeyboardEvent): boolean {
-  if (!props.paginationEnabled || gridPaginationBusy.value || infiniteScrollEnabled.value) return false;
+  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value || infiniteScrollEnabled.value) return false;
   const shortcuts = settingsStore.editorSettings.shortcuts;
   let navigate: (() => void) | undefined;
   if (currentPage.value > 1 && isGoToFirstPageShortcut(event, shortcuts)) navigate = firstPage;
@@ -5351,6 +5374,7 @@ async function calculateTotalRowCount() {
     if (!countTarget?.sql || generation !== manualTotalRowCountGeneration) return;
     const result = await api.executeQuery(props.connectionId, props.executionDatabase ?? props.database ?? "", countTarget.sql, countTarget.schema, undefined, dataGridCountQueryOptions(connectionStore.getConfig(props.connectionId), settingsStore.editorSettings.globalQueryTimeoutSecs));
     if (generation !== manualTotalRowCountGeneration) return;
+    if (isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
     // InfluxQL returns zero rows when nothing matches instead of a count of 0.
     const total = sumGridCountValues(result.rows?.[0]) ?? 0;
     if (Number.isFinite(total) && total >= 0) {
@@ -11370,7 +11394,7 @@ const exportWarning = computed(() => {
 const exportAllResultsHint = computed(() => (props.context === "results" && !hasCompleteLocalResult.value && (Boolean(props.queryResultExportRequest) || Boolean(props.fullExportResult)) ? t("grid.exportAllResultsRequeryHint") : ""));
 const loadAllToolbarState = computed(() => ({
   visible: props.paginationEnabled && props.loadAllRowsEnabled,
-  disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value,
+  disabled: paginationBlocked.value || gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value,
 }));
 
 function selectExportMenuItem(value: string) {
@@ -19533,6 +19557,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     </div>
 
     <!-- Error bar -->
+    <div role="status" aria-atomic="true" class="shrink-0">
+      <ErrorBanner v-if="paginationErrorMessage" :message="paginationErrorMessage" />
+    </div>
     <ErrorBanner v-if="queryControlError" variant="card" :title="t('grid.queryError')" :message="queryControlError" copy-mode="label" dismissible @dismiss="queryControlError = ''" />
     <ErrorBanner v-if="saveError" variant="card" :title="t('grid.saveErrorTitle')" :message="saveError" copy-mode="label" dismissible @dismiss="saveError = ''" />
 
@@ -19606,7 +19633,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
       <DataGridPagination
         v-model:custom-page-size-input="customPageSizeInput"
-        :pagination-enabled="paginationEnabled"
+        :pagination-enabled="paginationEnabled && !paginationBlocked"
         :selection-summary="selectionSummary"
         :selection-summary-sum-text="selectionSummarySumText"
         :selection-summary-average-text="selectionSummaryAverageText"

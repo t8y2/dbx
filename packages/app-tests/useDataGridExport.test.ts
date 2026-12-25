@@ -913,6 +913,20 @@ test("complete local query result export removes only internal hidden columns", 
   ]);
 });
 
+test("limits a page but refuses to silently truncate an explicit selection", async () => {
+  useSettingsStore().updateEditorSettings({ exportRowLimitEnabled: true, exportRowLimit: 100 });
+  const rows = Array.from({ length: 101 }, (_, index) => [index + 1]);
+  const { composable } = buildExportHarness({ columns: ["id"], rows });
+  await composable.exportCurrentPageCsv();
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls[0]?.[2].length, 100);
+  toastMock.mockClear();
+  translateMock.mockClear();
+  await composable.exportCsv(rows.map((_, index) => index + 1));
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 1);
+  assert.ok(translateMock.mock.calls.some(([key, args]) => key === "grid.exportDatabaseRowLimit" && args?.limit === 100));
+  assert.match(String(toastMock.mock.calls.at(-1)?.[0]), /grid\.exportDatabaseRowLimit/);
+});
+
 test("complete local CSV, XLSX, and TXT exports honor the enabled row limit", async () => {
   useSettingsStore().updateEditorSettings({ exportRowLimitEnabled: true, exportRowLimit: 100 });
   const completeLocalResult: QueryResult = {

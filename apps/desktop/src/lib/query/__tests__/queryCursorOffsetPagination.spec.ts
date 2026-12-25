@@ -79,6 +79,25 @@ describe("cursor offset original-value ownership", () => {
     expect(releaseResults).not.toHaveBeenCalled();
   });
 
+  it("closes the skipped cursor but preserves a later batch failure and its partial results", async () => {
+    const skipped = page("skipped");
+    const partial = page("partial", false);
+    const failed = { ...page("error", false), execution_error: true, manual_transaction_session_ended: true };
+    const closeSession = vi.fn();
+    const releaseResults = vi.fn(async () => {});
+    const results = await executeCursorOffsetPage({
+      offset: 1,
+      limit: 1,
+      fetchPage: vi.fn().mockResolvedValueOnce([skipped]).mockResolvedValueOnce([partial, failed]),
+      closeSession,
+      releaseResults,
+      isCancelled: () => false,
+    });
+    expect(results).toEqual([partial, failed]);
+    expect(closeSession).toHaveBeenCalledExactlyOnceWith("cursor");
+    expect(releaseResults).toHaveBeenCalledExactlyOnceWith([skipped]);
+  });
+
   it("does not attach discarded references to an exhausted empty result", async () => {
     const exhausted = page("discarded", false);
     const releaseResults = vi.fn(async () => {});

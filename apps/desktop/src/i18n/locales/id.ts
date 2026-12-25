@@ -9292,6 +9292,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "Gunakan ikon untuk menunjukkan jenis indeks setiap kolom di header grid: kunci utama (oranye), indeks unik (merah), indeks biasa (hijau).",
     compactColumnHeaderActions: "Ringkas alat header kolom",
     compactColumnHeaderActionsDescription: "Pindahkan alat formatter dan filter lokal ke menu lainnya agar nama kolom mendapat prioritas.",
+    queryResultHeaderClickOpensFilter: "Klik kolom untuk memfilter hasil kueri",
+    queryResultHeaderClickOpensFilterDescription: "Klik biasa pada header kolom hasil kueri membuka filter lokal untuk nilai kolom tersebut.",
     dataGridQuickEntry: "Entri cepat grid",
     dataGridQuickEntryDescription: "Jika diaktifkan, mengedit sel atau mengisi baris kosong di bawah akan langsung disimpan ke database begitu fokus berpindah. Berguna untuk entri yang sering, tetapi dapat menyebabkan penulisan yang tidak disengaja.",
     dataGridAutoTransposeSingleRow: "Transpos otomatis hasil kueri satu baris",

@@ -11990,6 +11990,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "ใช้ไอคอนระบุชนิด Index ของแต่ละคอลัมน์ที่ส่วนหัวกริด: Primary Key (สีส้ม), Unique Index (สีแดง), Index ปกติ (สีเขียว)",
     compactColumnHeaderActions: "เครื่องมือส่วนหัวคอลัมน์แบบกะทัดรัด",
     compactColumnHeaderActionsDescription: "ย้ายเครื่องมือจัดรูปแบบและตัวกรองเฉพาะที่ไปไว้ในเมนูเพิ่มเติม เพื่อให้ชื่อคอลัมน์มีพื้นที่มากขึ้น",
+    queryResultHeaderClickOpensFilter: "คลิกคอลัมน์เพื่อกรองผลลัพธ์คิวรี",
+    queryResultHeaderClickOpensFilterDescription: "การคลิกหัวคอลัมน์ในผลลัพธ์คิวรีจะเปิดตัวกรองค่าของคอลัมน์นั้น",
     dataGridQuickEntry: "กรอกข้อมูลในกริดอย่างรวดเร็ว",
     dataGridQuickEntryDescription: "เมื่อเปิดใช้ การแก้ไขเซลล์หรือการเติมแถวว่างด้านล่างจะบันทึกลงฐานข้อมูลทันทีเมื่อออกจากเซลล์ เหมาะกับการกรอกข้อมูลบ่อยครั้ง แต่อาจทำให้เขียนข้อมูลโดยไม่ตั้งใจ",
     dataGridAutoTransposeSingleRow: "เปลี่ยนผลลัพธ์ Query แถวเดียวเป็น Transpose อัตโนมัติ",

@@ -11487,6 +11487,8 @@ export default {
     showIndexIndicatorsInHeaderDescription: "Use icons to indicate each column's index type in the grid header: primary key (orange), unique index (red), regular index (green).",
     compactColumnHeaderActions: "Compact column header tools",
     compactColumnHeaderActionsDescription: "Move formatter and local filter tools into a more menu so column names get priority.",
+    queryResultHeaderClickOpensFilter: "Filter on result column name click",
+    queryResultHeaderClickOpensFilterDescription: "Click a column name in query results to open the local value filter. The sort button stays available in the column header.",
     dataGridQuickEntry: "Quick grid entry",
     dataGridQuickEntryDescription: "When enabled, editing a cell or filling the bottom blank row saves to the database as soon as focus leaves. Useful for frequent entry, but it can cause accidental writes.",
     dataGridAutoTransposeSingleRow: "Auto-transpose single-row query results",

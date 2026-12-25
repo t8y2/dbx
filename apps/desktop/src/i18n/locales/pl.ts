@@ -9715,6 +9715,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "Używaj ikon do oznaczania typu indeksu kolumny w nagłówku siatki: klucz główny (pomarańczowy), indeks unikalny (czerwony), zwykły indeks (zielony).",
     compactColumnHeaderActions: "Kompaktowe narzędzia nagłówka kolumny",
     compactColumnHeaderActionsDescription: "Przenieś narzędzia formatowania i lokalnego filtrowania do menu „więcej”, aby dać pierwszeństwo nazwom kolumn.",
+    queryResultHeaderClickOpensFilter: "Filtruj wyniki zapytania kliknięciem kolumny",
+    queryResultHeaderClickOpensFilterDescription: "Zwykłe kliknięcie nagłówka kolumny w wynikach zapytania otwiera lokalny filtr wartości tej kolumny.",
     dataGridQuickEntry: "Szybkie wprowadzanie w siatce",
     dataGridQuickEntryDescription: "Gdy włączone, edycja komórki lub wypełnienie dolnego pustego wiersza zapisuje dane do bazy zaraz po opuszczeniu pola. Przydatne przy częstym wprowadzaniu, ale może prowadzić do przypadkowych zapisów.",
     dataGridAutoTransposeSingleRow: "Automatycznie transponuj jednowierszowe wyniki zapytań",

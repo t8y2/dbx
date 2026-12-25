@@ -10603,6 +10603,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "Utilise des icônes pour indiquer le type d'index de chaque colonne dans l'en-tête de la grille : clé primaire (orange), index unique (rouge), index ordinaire (vert).",
     compactColumnHeaderActions: "Outils d'en-tête de colonne compacts",
     compactColumnHeaderActionsDescription: "Déplace les outils de formatage et de filtre local dans un menu supplémentaire pour donner la priorité aux noms de colonne.",
+    queryResultHeaderClickOpensFilter: "Filtrer les résultats de requête en cliquant sur une colonne",
+    queryResultHeaderClickOpensFilterDescription: "Un clic simple sur l’en-tête d’une colonne du résultat ouvre le filtre local de ses valeurs.",
     dataGridQuickEntry: "Saisie rapide dans la grille",
     dataGridQuickEntryDescription: "Lorsque cette option est activée, la modification d'une cellule ou le remplissage de la ligne vide du bas est enregistré dans la base de données dès que le focus est perdu. Utile pour une saisie fréquente, mais peut provoquer des écritures accidentelles.",
     dataGridAutoTransposeSingleRow: "Transposer automatiquement les résultats de requête à une seule ligne",

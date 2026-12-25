@@ -3840,7 +3840,13 @@ function onHeaderClickCapture(event: MouseEvent) {
 }
 
 function onHeaderClick(visibleColIdx: number, event: MouseEvent) {
-  if (!suppressHeaderClickIfNeeded(event)) selectColumn(visibleColIdx, event);
+  if (suppressHeaderClickIfNeeded(event)) return;
+  if (isResultsContext.value && settingsStore.editorSettings.queryResultHeaderClickOpensFilter && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    const columnIndex = visibleColumnIndexes.value[visibleColIdx];
+    if (columnIndex !== undefined && localFilterOpenColumn.value !== columnIndex) openCompactLocalFilter(columnIndex);
+    return;
+  }
+  selectColumn(visibleColIdx, event);
 }
 
 function updateGridHorizontalViewport(element: HTMLElement) {

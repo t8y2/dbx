@@ -8418,6 +8418,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "Izgara başlığında her sütunun dizin türünü simgeyle belirt: birincil anahtar (turuncu), benzersiz dizin (kırmızı), normal dizin (yeşil).",
     compactColumnHeaderActions: "Sıkışık sütun başlığı araçları",
     compactColumnHeaderActionsDescription: 'Biçimlendirici ve yerel filtre araçlarını bir "daha fazla" menüsüne taşıyarak sütun adlarına öncelik verin.',
+    queryResultHeaderClickOpensFilter: "Sütuna tıklayarak sorgu sonuçlarını filtrele",
+    queryResultHeaderClickOpensFilterDescription: "Sorgu sonuçlarında sütun başlığına normal tıklama, o sütunun değerleri için yerel filtreyi açar.",
     dataGridQuickEntry: "Hızlı ızgara girişi",
     dataGridQuickEntryDescription: "Etkinleştirildiğinde, bir hücreyi düzenlemek ya da alttaki boş satırı doldurmak, odak ayrıldığı anda veritabanına kaydeder. Sık veri girişi için kullanışlıdır, ancak istenmeyen yazmalara yol açabilir.",
     dataGridAutoTransposeSingleRow: "Tek satırlık sorgu sonuçlarını otomatik devrik göster",

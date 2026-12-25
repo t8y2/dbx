@@ -163,7 +163,7 @@ import { beginClosingBrowserState, restoreDocumentBrowserState, saveDocumentBrow
 import { clearDataGridStructuredFilterStatesForTab, copyDataGridStructuredFilterStatesForTab } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSearchStatesForTab } from "@/lib/dataGrid/dataGridSearchStatePersistence";
 import { buildTabResultSnapshot, deleteTabResultSnapshot, pruneTabResultSnapshots, readTabResultSnapshot, tabResultCacheKey, writeTabResultSnapshot } from "@/lib/tabs/tabResultCache";
-import { queryResultBaseSql, queryResultExecutionSql, resultGroupGridInstanceKeys, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
+import { queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource, resultGroupGridInstanceKeys, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { batchSqlRecoverySql, batchSqlRecoveryState, mergeBatchQueryResults, offsetBatchQueryResultIndexes, prepareBatchSqlRecovery, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
 import { decodeQueryResultArchive, type DecodedQueryResultArchive } from "@/lib/query/queryResultArchive";
@@ -539,6 +539,15 @@ function annotateQueryResultSources(results: QueryResult[], sql: string, databas
   let useDatabase: string | undefined;
   for (const result of results) {
     const explicitIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
+    if (explicitIndex === undefined && databaseType === "sqlserver" && result.manual_transaction_rolled_back === true) {
+      // A multi-statement GO batch yields several result sets (or an error) that
+      // cannot be attributed to one source statement; without a backend
+      // statement index they must not be mapped to another statement by
+      // sequential fallback, nor fall back to replaying the whole script.
+      result.sourceStatementAmbiguous = true;
+      continue;
+    }
+    delete result.sourceStatementAmbiguous;
     const sourceIndex = explicitIndex ?? statementIndex;
     statementIndex = Math.max(statementIndex, sourceIndex + 1);
     const statement = statements[sourceIndex];
@@ -9231,6 +9240,21 @@ export const useQueryStore = defineStore("query", () => {
             try {
               if (effectiveDbType === "sqlserver") tab.txnStatus = "executing";
               const results = await executeInTransaction(txnSessionId);
+              const lateRolledBack = results.find((result) => result.execution_error === true && result.manual_transaction_rolled_back === true);
+              if (effectiveDbType === "sqlserver" && writeWaitExpired && lateRolledBack) {
+                // The local write deadline already returned to the caller, but
+                // the backend has now rolled back and removed the session. Never
+                // restore "active" on an abandoned rolled-back response; report
+                // the typed outcome with the same ownership checks as the late
+                // rejection path. Abandoned results are released by the caller.
+                for (const result of results) {
+                  if (result.manual_transaction_rolled_back === true && result.large_value_context?.txnSessionId) result.large_value_context = undefined;
+                }
+                if (findExecutionTab(id) === tab && tab.txnSessionId === txnSessionId) {
+                  reportSqlServerTransactionError(tab, lateRolledBack.error ?? queryResultErrorText(lateRolledBack));
+                }
+                return results;
+              }
               if (effectiveDbType === "sqlserver" && tab.txnSessionId === txnSessionId) tab.txnStatus = "active";
               return results;
             } catch (error) {
@@ -9321,6 +9345,17 @@ export const useQueryStore = defineStore("query", () => {
       // the rollback instead of a live transaction and every collected result
       // stays viewable (#16290). Mirrors the `rolled back` error-path cleanup.
       const rolledBackManualBatch = tab.autoCommit === false && responseResults.some((result) => result.manual_transaction_rolled_back === true);
+      if (rolledBackManualBatch) {
+        for (const result of responseResults) {
+          if (result.manual_transaction_rolled_back !== true || !result.large_value_context?.txnSessionId) continue;
+          // The rollback removed the transaction session and invalidated its
+          // server-side large values. Drop the dead context so reads fail with
+          // the local missing-context guidance instead of asking the backend
+          // for a removed transaction session; truncated previews stay in the
+          // rows with their large-value markers.
+          result.large_value_context = undefined;
+        }
+      }
       if (rolledBackManualBatch && tab.txnSessionId) {
         const failedResult = responseResults.find((result) => result.execution_error === true && result.manual_transaction_rolled_back === true);
         if (failedResult) {
@@ -9334,23 +9369,31 @@ export const useQueryStore = defineStore("query", () => {
             return false;
           }
         }
-        if (effectiveDbType === "postgres" && tab.mode === "query" && !options?.pagination?.sessionId) {
-          // Earlier explicit COMMITs survive the rollback of the failed final
-          // transaction. Run the rollback-aware index refresh while the session
-          // still owns its pending state, exactly like the rejection path.
-          const failedStatementIndex = responseResults.find((result) => result.execution_error === true && Number.isInteger(result.statement_index))?.statement_index;
-          if (failedStatementIndex !== undefined) {
-            const statements = splitSqlStatementRanges(sqlToExecute, effectiveDbType, sqlStatementParameterOptions);
-            if (failedStatementIndex <= statements.length) {
-              const completed = statements.slice(0, failedStatementIndex).map((statement) => statement.sql);
-              refreshIndexesAfterQuery(tab, completed, indexRefreshScope, conn, effectiveDbType, true);
+        if (isSqlServerTransactionTab(tab)) {
+          // SQL Server owns typed transaction outcomes (rollback failed,
+          // unknown, connection lost) and its sticky toolbar state; route the
+          // synthesized error through the same reporter as the rejection path.
+          if (failedResult) reportSqlServerTransactionError(tab, failedResult.error ?? queryResultErrorText(failedResult));
+          else clearManualTransactionSession(tab);
+        } else {
+          if (effectiveDbType === "postgres" && tab.mode === "query" && !options?.pagination?.sessionId) {
+            // Earlier explicit COMMITs survive the rollback of the failed final
+            // transaction. Run the rollback-aware index refresh while the session
+            // still owns its pending state, exactly like the rejection path.
+            const failedStatementIndex = responseResults.find((result) => result.execution_error === true && Number.isInteger(result.statement_index))?.statement_index;
+            if (failedStatementIndex !== undefined) {
+              const statements = splitSqlStatementRanges(sqlToExecute, effectiveDbType, sqlStatementParameterOptions);
+              if (failedStatementIndex <= statements.length) {
+                const completed = statements.slice(0, failedStatementIndex).map((statement) => statement.sql);
+                refreshIndexesAfterQuery(tab, completed, indexRefreshScope, conn, effectiveDbType, true);
+              }
             }
           }
+          clearTxnPossiblyDirty(tab);
+          tab.txnSessionId = undefined;
+          tab.txnAutoRolledBack = false;
+          discardTransactionIndexRefresh(tab);
         }
-        clearTxnPossiblyDirty(tab);
-        tab.txnSessionId = undefined;
-        tab.txnAutoRolledBack = false;
-        discardTransactionIndexRefresh(tab);
       }
       // A single result has an unambiguous request boundary. This includes fetch and
       // transport, but excludes SQL preparation and the grid's later render work.
@@ -10588,7 +10631,12 @@ export const useQueryStore = defineStore("query", () => {
     if (probeRowLimit && ((tab.autoCommit === false && tab.txnSessionId) || tab.resultSessionId || sourceResult.session_id)) throw new Error(i18n.global.t("grid.exportDatabaseLoadComplete"));
     const sql = queryResultExecutionSql(tab);
     const baseSql = queryResultBaseSql(tab);
-    if (!sql.trim()) return cachedResultForExport();
+    if (!sql.trim()) {
+      // An ambiguous result has no replay SQL. A direct full export must not
+      // silently hand back a truncated snapshot as if it were complete.
+      if (queryResultHasAmbiguousSource(tab) && !sourceSnapshotComplete) throw new Error(i18n.global.t("grid.resultSourceAmbiguous"));
+      return cachedResultForExport();
+    }
 
     const location = capture?.location ?? queryResultExecutionLocation(tab);
     const connStore = useConnectionStore();

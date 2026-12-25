@@ -8103,10 +8103,10 @@ pub struct ManualTransactionExecutionOptions {
     pub classification_sql: Option<String>,
     pub report_compilation_errors: bool,
     /// When a statement fails and the transaction is rolled back, return the
-    /// results already collected plus a synthesized per-statement error result
-    /// (marked `manual_transaction_rolled_back`) instead of `Err`. UI callers
-    /// only: internal callers (SQL file import, exports) rely on `Err` to
-    /// detect failure.
+    /// results already collected plus a synthesized error result (marked
+    /// `manual_transaction_rolled_back`) instead of `Err`. SQL Server GO batches
+    /// report the failing batch. UI callers only: internal callers (SQL file
+    /// import, exports) rely on `Err` to detect failure.
     pub preserve_partial_results: bool,
 }
 

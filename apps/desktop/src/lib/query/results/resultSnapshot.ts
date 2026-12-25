@@ -94,6 +94,7 @@ export function snapshotMetadata(result: SnapshotMetadata): SnapshotMetadata {
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,
+    sourceStatementAmbiguous: result.sourceStatementAmbiguous,
     sourceFrom: result.sourceFrom,
     sourceTo: result.sourceTo,
   } satisfies Record<keyof SnapshotMetadata, unknown>;

@@ -11,7 +11,7 @@ import { notifyConnectionStateChanged } from "@/lib/connection/connectionStateEv
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { disposeSqlServerActivityTracesForConnection, hasSqlServerActivityTraceForConnection } from "@/lib/sqlserver/sqlServerActivityTraceRuntime";
 import type { useSettingsStore } from "@/stores/settingsStore";
-import { isMysqlMissingPasswordFailure, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { isMysqlMissingPasswordFailure, isPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
 import { connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt } from "@/lib/connection/connectionPassword";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
@@ -583,7 +583,7 @@ export function createConnectionLifecycle({
 
   async function retryConnectAfterExpiredPassword(config: ConnectionConfig, localAttempt: number, error: unknown, defaultRememberPassword: boolean): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword: boolean }> {
     const message = connectionErrorMessage(error);
-    if (!isMysqlPasswordExpiredFailure(config, message)) throw error;
+    if (!isPasswordExpiredFailure(config, message)) throw error;
     const { useExpiredPasswordPromptStore } = await import("@/stores/expiredPasswordPromptStore");
     const prompted = await useExpiredPasswordPromptStore().requestPasswordReset({
       connectionId: config.id,
@@ -618,7 +618,7 @@ export function createConnectionLifecycle({
       return { config, id, rememberPassword: false };
     } catch (error) {
       const message = connectionErrorMessage(error);
-      if (isMysqlPasswordExpiredFailure(config, message)) {
+      if (isPasswordExpiredFailure(config, message)) {
         return retryConnectAfterExpiredPassword(config, localAttempt, error, defaultRememberPassword);
       }
       if (!isMysqlMissingPasswordFailure(config, message) && !isSqliteMissingEncryptionPasswordFailure(config, message)) throw error;
@@ -629,7 +629,7 @@ export function createConnectionLifecycle({
         const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
         return { config, id, rememberPassword: prompted.rememberPassword };
       } catch (retryError) {
-        if (isMysqlPasswordExpiredFailure(config, connectionErrorMessage(retryError))) {
+        if (isPasswordExpiredFailure(config, connectionErrorMessage(retryError))) {
           return retryConnectAfterExpiredPassword(config, localAttempt, retryError, defaultRememberPassword || prompted.rememberPassword);
         }
         throw retryError;

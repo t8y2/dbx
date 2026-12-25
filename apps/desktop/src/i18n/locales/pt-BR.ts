@@ -2521,6 +2521,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "A falha na inicialização do Agent pode ocorrer porque o software de segurança está verificando ou bloqueando os arquivos do Agent do DBX. Adicione o diretório a seguir à zona de confiança (lista de permissões) do software de segurança e tente novamente: {dir}",
     disconnectSelectedPartialFailures: "{succeeded} conexões desconectadas, {failed} falharam: {failures}",
     disconnectAllFailed: "Falha ao desconectar: {failures}",
+    oraclePasswordExpiredHint: "A senha desta conta Oracle expirou (ORA-28001). Defina uma nova senha na janela pop-up ou redefina a senha no servidor e tente novamente.",
   },
   editor: {
     duckdbDraining: "A consulta anterior do DuckDB ainda está sendo interrompida. Tente novamente em breve.",

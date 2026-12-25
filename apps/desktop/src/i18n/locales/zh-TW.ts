@@ -2417,6 +2417,7 @@ export default withEnglishFallback({
     expiredPasswordSubmitting: "正在更新密碼...",
     disconnectSelectedPartialFailures: "已中斷 {succeeded} 個連線，{failed} 個失敗：{failures}",
     disconnectAllFailed: "中斷失敗：{failures}",
+    oraclePasswordExpiredHint: "該 Oracle 帳號密碼已過期（ORA-28001），請在彈出視窗中設定新密碼，或在伺服器端重設密碼後重試。",
   },
   editor: {
     duckdbDraining: "上一筆 DuckDB 查詢仍在停止，請稍後重試。",

@@ -2393,6 +2393,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "L'échec du démarrage de l'Agent peut être dû à un logiciel de sécurité qui analyse ou bloque les fichiers Agent de DBX. Veuillez ajouter le répertoire suivant à la zone de confiance (liste blanche) de votre logiciel de sécurité, puis réessayez : {dir}",
     disconnectSelectedPartialFailures: "Déconnecté {succeeded} connexions, {failed} échecs : {failures}",
     disconnectAllFailed: "Échec de la déconnexion : {failures}",
+    oraclePasswordExpiredHint: "Le mot de passe de ce compte Oracle a expiré (ORA-28001). Veuillez définir un nouveau mot de passe dans la fenêtre contextuelle ou réinitialiser le mot de passe côté serveur, puis réessayer.",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",

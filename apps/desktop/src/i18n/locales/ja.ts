@@ -2695,6 +2695,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent の起動に失敗した場合、セキュリティソフトが DBX の Agent ファイルをスキャンまたはブロックしている可能性があります。次のディレクトリをセキュリティソフトの信頼ゾーン（ホワイトリスト）に追加してから、再試行してください：{dir}",
     disconnectSelectedPartialFailures: "{succeeded} 個の接続を切断しました。{failed} 個が失敗しました：{failures}",
     disconnectAllFailed: "切断に失敗しました：{failures}",
+    oraclePasswordExpiredHint: "この Oracle アカウントのパスワードは期限切れです（ORA-28001）。ポップアップで新しいパスワードを設定するか、サーバー側でパスワードをリセットしてから再試行してください。",
   },
   editor: {
     duckdbDraining: "前回の DuckDB クエリはまだ停止処理中です。しばらくしてから再試行してください。",

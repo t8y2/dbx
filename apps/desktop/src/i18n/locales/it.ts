@@ -2434,6 +2434,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "L'avvio dell'Agent potrebbe non riuscire perché un software di sicurezza sta scansionando o bloccando i file Agent di DBX. Aggiungi la seguente directory all'area di fiducia (whitelist) del software di sicurezza, quindi riprova: {dir}",
     disconnectSelectedPartialFailures: "Disconnesse {succeeded} connessioni, {failed} non riuscite: {failures}",
     disconnectAllFailed: "Disconnessione non riuscita: {failures}",
+    oraclePasswordExpiredHint: "La password dell'account Oracle è scaduta (ORA-28001). Imposta una nuova password nella finestra di dialogo oppure reimposta la password sul server e riprova.",
   },
   editor: {
     duckdbDraining: "La query DuckDB precedente è ancora in fase di arresto. Riprova a breve.",

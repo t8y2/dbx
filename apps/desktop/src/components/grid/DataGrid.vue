@@ -319,7 +319,7 @@ import {
 } from "@/lib/dataGrid/dataGridInfiniteScroll";
 import { resolveDataGridWheelScroll } from "@/lib/dataGrid/dataGridWheel";
 import {
-  CANVAS_DATA_GRID_ROW_HEIGHT,
+  dataGridRowHeight,
   clearFitCanvasTextCache,
   canvasDataGridActionOverlayWidth,
   canvasDataGridActionReservedWidth,
@@ -599,7 +599,7 @@ const cellDetailDialogDefault = computed(() => settingsStore.editorSettings.data
 const dataGridCrosshairHighlight = computed(() => settingsStore.editorSettings.dataGridCrosshairHighlight);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
 // The DOM rows use a 1.2 line height, eight pixels of padding and a border.
-const gridRowHeight = computed(() => Math.max(CANVAS_DATA_GRID_ROW_HEIGHT, Math.ceil(tableFontSize.value * 1.2) + 9));
+const gridRowHeight = computed(() => dataGridRowHeight(tableFontSize.value, settingsStore.editorSettings.dataGridRowPadding));
 const rowNumberWidth = ref(DATA_GRID_ROW_NUM_WIDTH);
 const largeValueResolutionVersion = ref(0);
 // Direct table browsing uses a byte-budgeted preview. Keep that fast path, but
@@ -12957,8 +12957,6 @@ function moveSelectedCell(rowDelta: number, colDelta: number, extend = false): b
 }
 
 // Rows moved by a single PageUp/PageDown, i.e. one viewport worth of rows.
-// Canvas mode computes this from its fixed row height; the DOM virtual scroller reuses the same
-// approximate row height (26px) that scrollGridRowIntoView relies on.
 function gridPageRowCount(): number {
   const canvasMode = useCanvasGridRows.value;
   const scroller = canvasMode ? canvasScrollerElement() : gridScrollerElement();
@@ -18027,7 +18025,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             autocapitalize="off"
                             autocorrect="off"
                             spellcheck="false"
-                            class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-1.5 py-0 leading-[26px] outline-none z-10"
+                            class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-1.5 py-0 leading-(--dbx-table-row-height) outline-none z-10"
                             @blur="commitEditFromCellBlur"
                             @click.stop
                             @input="onCellEditTextareaInput"
@@ -18772,7 +18770,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           autocapitalize="off"
                           autocorrect="off"
                           spellcheck="false"
-                          class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[22px] outline-none z-10"
+                          class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[calc(var(--dbx-table-row-height)-4px)] outline-none z-10"
                           @blur="commitEditFromCellBlur"
                           @click.stop
                           @input="onCellEditTextareaInput"
@@ -19002,7 +19000,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               autocapitalize="off"
                               autocorrect="off"
                               spellcheck="false"
-                              class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[22px] outline-none z-10"
+                              class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[calc(var(--dbx-table-row-height)-4px)] outline-none z-10"
                               @blur="commitEditFromCellBlur"
                               @click.stop
                               @input="onCellEditTextareaInput"

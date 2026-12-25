@@ -11512,6 +11512,8 @@ export default {
     infiniteScrollDescription: "Automatically load the next batch when scrolling to the bottom.",
     dataGridShowWhitespace: "Show whitespace",
     dataGridShowWhitespaceDescription: "Show spaces as · and tabs as → in data cells. Copied and edited values remain unchanged.",
+    dataGridRowPadding: "Grid row padding",
+    dataGridRowPaddingDescription: "Set the space above and below the text in pixels. Choose Default to keep the original row height.",
     dataGridStripedRows: "Zebra stripes",
     dataGridStripedRowsDescription: "When enabled, alternating rows in the data grid display different background colors.",
     flatteningMultiLineText: "Flattening Multi-line Text",

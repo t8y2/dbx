@@ -11774,6 +11774,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "末尾までスクロールしたときに、次のデータを自動的に読み込みます。",
     dataGridShowWhitespace: "空白文字を表示",
     dataGridShowWhitespaceDescription: "データセルのスペースを ·、タブを → で表示します。コピーや編集する値は変わりません。",
+    dataGridRowPadding: "グリッド行の上下の余白",
+    dataGridRowPaddingDescription: "テキストの上下それぞれの余白をピクセル単位で指定します。既定値では元の行の高さを維持します。",
     dataGridStripedRows: "ゼブラストライプ",
     dataGridStripedRowsDescription: "有効にすると、データグリッドの奇数行と偶数行が異なる背景色で交互に表示されます。",
     flatteningMultiLineText: "複数行テキストを1行で表示",

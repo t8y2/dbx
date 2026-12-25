@@ -152,6 +152,7 @@ import {
   SIDEBAR_CONNECTION_ICON_STYLES,
   isSidebarConnectionIconStyle,
   type SidebarConnectionIconStyle,
+  DATA_GRID_ROW_PADDING_MAX,
   MAX_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
   MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
 } from "@/stores/settingsStore";
@@ -1010,6 +1011,7 @@ const editDataGridPrimaryKeyColumnColorEnabled = ref(settingsStore.editorSetting
 const editDataGridPrimaryKeyColumnColor = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColor);
 const editDataGridNotNullColumnColorEnabled = ref(settingsStore.editorSettings.dataGridNotNullColumnColorEnabled);
 const editDataGridNotNullColumnColor = ref(settingsStore.editorSettings.dataGridNotNullColumnColor);
+const editDataGridRowPadding = ref(settingsStore.editorSettings.dataGridRowPadding);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
 const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
@@ -1577,6 +1579,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor.value,
     dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled.value,
     dataGridNotNullColumnColor: editDataGridNotNullColumnColor.value,
+    dataGridRowPadding: editDataGridRowPadding.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
     dataGridResultBackground: editDataGridResultBackground.value,
@@ -2462,6 +2465,7 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridPrimaryKeyColumnColor.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColor;
   editDataGridNotNullColumnColorEnabled.value = settingsStore.editorSettings.dataGridNotNullColumnColorEnabled;
   editDataGridNotNullColumnColor.value = settingsStore.editorSettings.dataGridNotNullColumnColor;
+  editDataGridRowPadding.value = settingsStore.editorSettings.dataGridRowPadding;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
   editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
@@ -2683,6 +2687,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor,
   dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled,
   dataGridNotNullColumnColor: editDataGridNotNullColumnColor,
+  dataGridRowPadding: editDataGridRowPadding,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
   dataGridResultBackground: editDataGridResultBackground,
@@ -3469,6 +3474,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
     editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
     editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
+    editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -3637,6 +3643,7 @@ function resetAllDefaults() {
   editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
   editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
   editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
+  editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
   editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -12079,6 +12086,21 @@ onUnmounted(() => {
                       <Switch id="data-grid-not-null-column-color-enabled" v-model="editDataGridNotNullColumnColorEnabled" />
                     </div>
                   </div>
+                </div>
+                <div data-settings-search-id="data-grid-row-padding" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-row-padding">{{ t("settings.dataGridRowPadding") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.dataGridRowPaddingDescription") }}</p>
+                  </div>
+                  <Select v-model="editDataGridRowPadding">
+                    <SelectTrigger id="data-grid-row-padding" class="h-8 w-32 shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{{ t("common.default") }}</SelectItem>
+                      <SelectItem v-for="index in DATA_GRID_ROW_PADDING_MAX + 1" :key="index" :value="index - 1">{{ index - 1 }} px</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div data-settings-search-id="data-grid-striped-rows" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">

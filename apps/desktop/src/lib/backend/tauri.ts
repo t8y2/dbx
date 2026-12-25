@@ -474,6 +474,15 @@ export interface SavedSqlSyncRequest {
   entries: SavedSqlSyncEntry[];
 }
 
+export interface SavedSqlClipboardFile {
+  fileName: string;
+  sql: string;
+}
+
+export interface SavedSqlClipboardRequest {
+  files: SavedSqlClipboardFile[];
+}
+
 export interface WebDavConfig {
   endpoint: string;
   username?: string;
@@ -3907,6 +3916,14 @@ export async function restoreSqliteDatabase(connectionId: string, sourcePath: st
 
 export async function syncSavedSqlDirectory(request: SavedSqlSyncRequest): Promise<void> {
   return invoke("sync_saved_sql_directory", { request });
+}
+
+export async function copySavedSqlFilesToClipboard(request: SavedSqlClipboardRequest): Promise<void> {
+  return invoke("copy_saved_sql_files_to_clipboard", { request });
+}
+
+export async function copyFilePathsToClipboard(paths: string[]): Promise<void> {
+  return invoke("copy_file_paths_to_clipboard", { paths });
 }
 
 export async function saveSidebarLayout(layout: import("@/types/database").SidebarLayout): Promise<void> {

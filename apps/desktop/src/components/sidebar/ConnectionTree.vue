@@ -10,6 +10,8 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useSidebarMenuPresentation } from "@/composables/useSidebarMenuPresentation";
 import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
 import { useToast } from "@/composables/useToast";
+import { savedSqlClipboardFileIds } from "@/lib/savedSql/savedSqlClipboard";
+import { copySavedSqlFilesToSystemClipboard, isRecentFileClipboardCopy, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
 import type { ColumnInfo, ObjectSourceKind, QueryTab, TableInfo, TableNameFilter, TreeNode, TreeNodeType } from "@/types/database";
 import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { listEventTriggers } from "@/lib/backend/api";
@@ -3491,12 +3493,35 @@ function requestSelectedConnectionDisconnect(): boolean {
   return false;
 }
 
+function copySavedSqlSidebarNodes(savedSqlFileIds: readonly string[]): void {
+  store.treeClipboard = { kind: "saved-sql-copy", fileIds: [...savedSqlFileIds] };
+  void (async () => {
+    let copiedCount = 0;
+    try {
+      const files = (await Promise.all(savedSqlFileIds.map((id) => savedSqlStore.ensureFileContent(id)))).filter((file): file is NonNullable<typeof file> => Boolean(file));
+      if (files.length === 0) return;
+      copiedCount = files.length;
+      await copySavedSqlFilesToSystemClipboard(files.map((file) => ({ fileName: file.name, sql: file.sql })));
+    } catch (error) {
+      toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+      return;
+    }
+    toast(t("savedSql.copied", { count: copiedCount }), 2000);
+  })();
+}
+
 function copySelectedSidebarNames(): boolean {
   const nodes = selectedSidebarNodesInVisibleOrder();
   if (nodes.length === 0) return false;
   const copiedCount = copySelectedConnectionsToClipboards(nodes, (connectionIds) => store.copyConnectionsToTreeClipboard(connectionIds), copyToClipboard);
   if (copiedCount > 0) {
     toast(t("connection.copied"), 2000);
+    return true;
+  }
+  const savedSqlFileIds = savedSqlClipboardFileIds(nodes);
+  if (savedSqlFileIds.length > 0) {
+    markFileClipboardCopyHandled();
+    copySavedSqlSidebarNodes(savedSqlFileIds);
     return true;
   }
   const tableNodes = nodes.filter((node) => node.type === "table" && !!node.connectionId && !!node.database);
@@ -3543,9 +3568,39 @@ function requestSelectedSidebarPaste(): boolean {
       .catch((e: any) => toast(t("connection.saveFailed", { message: e?.message || String(e) }), 5000));
     return true;
   }
-  if (clipboard?.kind !== "table-copy" || clipboard.tables.length === 0 || !selectedNodeId) return false;
+  if (!selectedNodeId) return false;
+  if (clipboard?.kind === "saved-sql-copy" && clipboard.fileIds.length > 0) {
+    return pasteHandlerRegistry.request(selectedNodeId);
+  }
+  if (clipboard?.kind !== "table-copy" || clipboard.tables.length === 0) return false;
 
   return pasteHandlerRegistry.request(selectedNodeId);
+}
+
+function onWindowCopy(event: ClipboardEvent) {
+  if (event.defaultPrevented || window.getSelection()?.toString()) return;
+  const active = document.activeElement;
+  if (!sidebarShortcutTargetIsActive(active) || !sidebarShortcutTargetAllowsAppShortcut(active)) return;
+  const nodes = selectedSidebarNodesInVisibleOrder();
+  const savedSqlFileIds = savedSqlClipboardFileIds(nodes);
+  if (savedSqlFileIds.length === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  if (isRecentFileClipboardCopy()) return;
+  markFileClipboardCopyHandled();
+  copySavedSqlSidebarNodes(savedSqlFileIds);
+}
+
+function onWindowPaste(event: ClipboardEvent) {
+  if (event.defaultPrevented) return;
+  const active = document.activeElement;
+  if (!sidebarShortcutTargetIsActive(active) || !sidebarShortcutTargetAllowsAppShortcut(active)) return;
+  if (store.treeClipboard?.kind !== "saved-sql-copy" || store.treeClipboard.fileIds.length === 0) return;
+  if (!requestSelectedSidebarPaste()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
 }
 
 onMounted(() => {
@@ -3553,6 +3608,8 @@ onMounted(() => {
   window.addEventListener("storage", refreshSidebarDatabaseAliases);
   sidebarLayoutMonitor.start();
   window.addEventListener("keydown", onWindowKeydown);
+  window.addEventListener("copy", onWindowCopy, true);
+  window.addEventListener("paste", onWindowPaste, true);
 });
 
 onUnmounted(() => {
@@ -3577,6 +3634,8 @@ onUnmounted(() => {
   sidebarTreeItemDialogController.value = null;
   resetSidebarTreeDialogState();
   window.removeEventListener("keydown", onWindowKeydown);
+  window.removeEventListener("copy", onWindowCopy, true);
+  window.removeEventListener("paste", onWindowPaste, true);
   cancelPendingSidebarDataOpen();
   remoteTableSearchDebouncer.cancelAll();
   localTableSearchDebouncer.cancelAll();

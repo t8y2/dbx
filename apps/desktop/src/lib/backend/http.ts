@@ -1321,6 +1321,14 @@ export async function syncSavedSqlDirectory(_request: SavedSqlSyncRequest): Prom
   throw new Error("SQL directory sync is only available in the desktop app.");
 }
 
+export async function copySavedSqlFilesToClipboard(_request: import("./tauri").SavedSqlClipboardRequest): Promise<void> {
+  throw new Error("SQL file clipboard is only available in the desktop app.");
+}
+
+export async function copyFilePathsToClipboard(_paths: string[]): Promise<void> {
+  throw new Error("File clipboard is only available in the desktop app.");
+}
+
 // ---------------------------------------------------------------------------
 // Schema
 // ---------------------------------------------------------------------------

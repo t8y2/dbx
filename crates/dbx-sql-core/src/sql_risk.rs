@@ -1496,7 +1496,10 @@ fn is_positive_mysql_builtin_aggregate(sql: &str, function: &Function, canonical
         "sum" => {
             list.args.len() == 1
                 && list.clauses.is_empty()
-                && matches!(list.duplicate_treatment, None | Some(DuplicateTreatment::All | DuplicateTreatment::Distinct))
+                && matches!(
+                    list.duplicate_treatment,
+                    None | Some(DuplicateTreatment::All | DuplicateTreatment::Distinct)
+                )
                 && matches!(list.args.first(), Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(_))))
         }
         "group_concat" => {

@@ -41,3 +41,20 @@ export function verifiedNativeTarget(status: McpServerStatus | null, target: str
   }
   return true;
 }
+
+// Ordinary refreshes share the current request. Verification must observe a
+// request started after installation, even if the user refreshed mid-update.
+export function createMcpStatusRefresh(load: () => Promise<void>) {
+  let pending: Promise<void> | undefined;
+  function refreshMcpStatus() {
+    pending ??= load().finally(() => {
+      pending = undefined;
+    });
+    return pending;
+  }
+  async function refreshAfterInstall() {
+    await pending;
+    await refreshMcpStatus();
+  }
+  return { refreshMcpStatus, refreshAfterInstall };
+}

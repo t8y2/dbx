@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useComponentUpdates } from "@/composables/useComponentUpdates";
 import type { McpServerStatus } from "@/lib/backend/tauri";
-import { beginMcpStatusRequest, isLatestMcpStatusRequest, mcpUpdateAvailability, windowsMcpCmd } from "@/lib/mcp/mcpUpdateStatus";
+import { beginMcpStatusRequest, createMcpStatusRefresh, isLatestMcpStatusRequest, mcpUpdateAvailability, windowsMcpCmd } from "@/lib/mcp/mcpUpdateStatus";
 
 const api = vi.hoisted(() => ({
   checkMcpServerStatus: vi.fn<() => Promise<McpServerStatus>>(),
@@ -15,7 +15,10 @@ const api = vi.hoisted(() => ({
 
 vi.mock("@/lib/backend/api", () => api);
 vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { autoUpdateMcp: true } }) }));
-vi.mock("@/i18n", () => ({ currentLocale: () => "en" }));
+vi.mock("@/i18n", () => ({
+  currentLocale: () => "en",
+  default: { global: { t: (key: string, args?: { target: string; actual: string }) => (args ? `${key} ${args.target} ${args.actual}` : key) } },
+}));
 vi.mock("@/lib/updates/updatePreviewMock", () => ({ isUpdatePreviewMockEnabled: () => false }));
 vi.mock("@/lib/plugins/pluginMarketplace", () => ({ buildMarketplacePluginListings: () => [] }));
 
@@ -155,7 +158,7 @@ describe("Windows native MCP installation", () => {
     const result = await updates.installCategory("mcp");
     expect(api.installMcpServer).toHaveBeenCalledWith("0.4.155");
     expect(result.mcp).toBe(false);
-    expect(result.failed[0]).toContain("0.4.155");
+    expect(result.failed[0]).toContain("settings.mcpVersionMismatch 0.4.155");
     expect(updates.mcpInstallError.value).toBeTruthy();
   });
 
@@ -171,4 +174,25 @@ describe("Windows native MCP installation", () => {
     expect(updates.mcpInstallError.value).toBe("");
     expect(updates.mcpUpdateAvailable.value).toBe(true);
   });
+});
+
+it("waits for a new status after an overlapping manual refresh", async () => {
+  let finish!: () => void;
+  const load = vi
+    .fn<() => Promise<void>>()
+    .mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValue(undefined);
+  const { refreshMcpStatus, refreshAfterInstall } = createMcpStatusRefresh(load);
+  const first = refreshMcpStatus();
+  expect(refreshMcpStatus()).toBe(first);
+  const verification = refreshAfterInstall();
+  expect(load).toHaveBeenCalledTimes(1);
+  finish();
+  await verification;
+  expect(load).toHaveBeenCalledTimes(2);
 });

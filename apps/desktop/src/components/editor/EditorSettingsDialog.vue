@@ -349,7 +349,7 @@ import {
   type McpLaunchConfig,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
-import { beginMcpStatusRequest, mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
+import { beginMcpStatusRequest, createMcpStatusRefresh, mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { addMcpAllowedToolName, customMcpAllowedToolNames, isMcpPolicyMutationBlocked, mcpExecutionModeFromPolicy, mcpPolicyFieldsForExecutionMode, MCP_PLUGIN_TOOLS_WILDCARD, toggleMcpAllowedToolName, type McpExecutionMode } from "@/lib/mcp/mcpPolicySelection";
 import { mergeMcpToolsetSelection, setMcpToolsetEnabled, setMcpToolsEnabled, setMcpCategoryEnabled, type McpCapabilityCategoryId } from "@/lib/mcp/mcpToolCatalog";
@@ -5908,8 +5908,7 @@ const mcpStatusLabel = computed(() => {
 
 const mcpUninstallCommand = computed(() => mcpStatus.value?.uninstall_command || "npm uninstall -g @dbx-app/mcp-server");
 const mcpNativeMigrationAvailable = computed(() => mcpStatus.value?.installation_source === "npm");
-async function refreshMcpStatus() {
-  if (mcpStatusLoading.value) return;
+const { refreshMcpStatus, refreshAfterInstall } = createMcpStatusRefresh(async () => {
   mcpStatusLoading.value = true;
   mcpStatusError.value = "";
   const requestId = beginMcpStatusRequest();
@@ -5927,7 +5926,7 @@ async function refreshMcpStatus() {
     mcpStatusLoading.value = false;
   }
   await refreshMcpKeychainAccess();
-}
+});
 
 // macOS only: an MCP client launches dbx-mcp in the background, where Keychain cannot prompt.
 // A missing or stale authorization therefore surfaces only as an opaque tool error in the client.
@@ -5985,8 +5984,7 @@ async function installMcp() {
     const result = mcpNativeMigrationAvailable.value || !mcpStatus.value?.installed ? await installNativeMcpServer(target) : await installMcpServer(target);
     mcpInstallMessage.value = result;
     mcpInstallError.value = false;
-    // 安装成功后刷新状态
-    await refreshMcpStatus();
+    await refreshAfterInstall();
     if (target && (mcpStatusError.value || !verifiedNativeTarget(mcpStatus.value, target))) {
       throw new Error(t("settings.mcpVersionMismatch", { target, actual: mcpStatusError.value ? t("settings.mcpVersionUnknown") : (mcpStatus.value?.current_version ?? t("settings.mcpVersionUnknown")) }));
     }

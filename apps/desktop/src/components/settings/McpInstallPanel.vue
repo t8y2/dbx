@@ -31,7 +31,8 @@ const mcpManualCommands = computed<Array<{ label: string; kind: InstallCommand; 
   { label: "PowerShell", kind: "install", command: mcpCommand.value },
 ]);
 
-const mcpInstallDisabled = computed(() => props.mcpInstalling || props.busy || Boolean(!mcpWindowsUnknown.value && props.mcpStatus?.installed && !props.mcpStatus.update_available && !mcpNativeMigrationAvailable.value));
+const isUpToDate = computed(() => Boolean(props.mcpStatus?.installed && !props.mcpStatus.update_available && !mcpWindowsUnknown.value && !mcpNativeMigrationAvailable.value));
+const mcpInstallDisabled = computed(() => props.mcpInstalling || props.busy || isUpToDate.value);
 const mcpInstallButtonLabel = computed(() => {
   if (props.mcpInstalling) return t("settings.mcpInstalling");
   if (mcpWindowsUnknown.value) return t("settings.mcpUpdateButton");
@@ -59,7 +60,7 @@ const mcpInstallButtonLabel = computed(() => {
       </template>
       <Button type="button" variant="default" :disabled="mcpInstallDisabled" @click="emit('install')">
         <Loader2 v-if="mcpInstalling" class="mr-2 h-4 w-4 animate-spin" />
-        <CheckCircle2 v-if="!mcpInstalling && !mcpWindowsUnknown && mcpStatus?.installed && !mcpStatus?.update_available && !mcpNativeMigrationAvailable" class="mr-2 h-4 w-4" />
+        <CheckCircle2 v-if="!mcpInstalling && isUpToDate" class="mr-2 h-4 w-4" />
         {{ mcpInstallButtonLabel }}
       </Button>
     </div>

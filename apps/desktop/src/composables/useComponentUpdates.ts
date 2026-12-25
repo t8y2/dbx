@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import * as api from "@/lib/backend/api";
-import { currentLocale } from "@/i18n";
+import i18n, { currentLocale } from "@/i18n";
 import { buildMarketplacePluginListings, markPluginRequiresNewerDbx, parsePluginIncompatibility, pluginSourceChange, type MarketplacePluginListing } from "@/lib/plugins/pluginMarketplace";
 import { mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -278,7 +278,7 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
       await refresh({ force: Boolean(target && result.mcp) });
       if (target && result.mcp && !verifiedNativeTarget(mcpStatus.value, target)) {
         result.mcp = false;
-        mcpInstallError.value = `MCP: expected ${target}, detected ${mcpStatus.value?.current_version ?? "unknown"}. Refresh status and retry.`;
+        mcpInstallError.value = `MCP: ${i18n.global.t("settings.mcpVersionMismatch", { target, actual: mcpStatus.value?.current_version ?? i18n.global.t("settings.mcpVersionUnknown") })}`;
         result.failed.push(mcpInstallError.value);
       }
       if (lastError.value && lastError.value !== initialCheckError) result.failed.push(lastError.value);

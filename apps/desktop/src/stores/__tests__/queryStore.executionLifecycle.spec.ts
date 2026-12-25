@@ -3,6 +3,7 @@ import { buildExplainSql } from "@/lib/diagram/explainPlan";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import * as api from "@/lib/backend/api";
+import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { useQueryStore } from "../queryStore";
 import { useConnectionStore } from "../connectionStore";
 
@@ -46,7 +47,7 @@ function emptyResult() {
   return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
 }
 
-function setupSql(dbType: "mysql" | "postgres" = "mysql") {
+function setupSql(dbType: "mysql" | "postgres" | "oracle" = "mysql") {
   const connections = useConnectionStore();
   connections.connections.push({ id: "original", name: dbType, db_type: dbType, host: "localhost", port: 3306, username: "", password: "", query_timeout_secs: 1, write_timeout_secs: 1 });
   vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
@@ -66,6 +67,21 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  it.each(["jdbc:odps:https://example.test/api?project=reporting", "jdbc:h2:mem:reporting"])("captures MaxCompute setup for result export on %s", async (connectionString) => {
+    const connections = useConnectionStore();
+    connections.connections.push({ id: "original", name: "JDBC", db_type: "jdbc", host: "", port: 0, username: "", password: "", connection_string: connectionString });
+    vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+    const { store, id, tab } = setup();
+    const setupStatement = "SET odps.sql.allow.fullscan = true";
+    const query = "SELECT * FROM orders";
+    tab.resultBaseSql = `${setupStatement}; ${query};`;
+    tab.result = { ...emptyResult(), columns: ["id"], rows: [[1]], statement_index: 1, sourceStatement: query };
+
+    const request = await store.buildQueryResultExportRequest(id, { exportId: "export", filePath: "orders.csv", format: "csv" });
+    expect(request?.sql).toBe(query);
+    expect(request?.setupSql).toEqual(connectionString.startsWith("jdbc:odps:") ? [setupStatement] : undefined);
+  });
+
   it.each(["ack", "timeout", "failure"])("settles only the cancelled multi-database worker on %s", async (mode) => {
     const { store, id, tab } = setup();
     const workerId = store.createMultiDbExecutionWorker(id, { connectionId: "worker", database: "other" }, "scope")!;
@@ -280,6 +296,40 @@ describe("query execution ownership", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(tab.result).toBe(error);
   });
+  it.each([
+    ["INSERT INTO t VALUES (1)", true],
+    ["INSERT INTO t VALUES (1);\nCOMMIT;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT WRITE;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT WORK WRITE NOWAIT BATCH;", false],
+    ["INSERT INTO t VALUES (1);\n-- done\ncommit work;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT COMMENT 'nightly; job';", false],
+    ["INSERT INTO t VALUES (1);\nROLLBACK;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT;\nSELECT 1 FROM dual;", false],
+    ["INSERT INTO t VALUES (1);\nCOMMIT;\nINSERT INTO t VALUES (2);", true],
+    ["INSERT INTO t VALUES (1);\nROLLBACK TO SAVEPOINT a;", true],
+    ["INSERT INTO t VALUES (1);\nROLLBACK WORK TO a;", true],
+    ["INSERT INTO t VALUES (1);\nCOMMIT FORCE '22.57.53';", true],
+    ["BEGIN\n  INSERT INTO t VALUES (1);\n  COMMIT;\nEND;", true],
+  ])("tracks uncommitted Oracle work after %j", async (sql, uncommitted) => {
+    const { store, id, tab } = setupSql("oracle");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const execute = async (script: string) => {
+      const results = splitSqlStatementRanges(script, "oracle").map((statement) => ({ ...emptyResult(), ...(/^SELECT/.test(statement.sql) ? { manual_transaction_proven_read_only: true } : {}) }));
+      vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce(results);
+      await store.executeTabSql(id, script);
+    };
+    await execute(sql);
+    expect(!!tab.txnPossiblyDirty).toBe(uncommitted);
+    expect(tab.txnSessionId).toBe("txn");
+    await execute("SELECT 1 FROM dual");
+    expect(!!tab.txnPossiblyDirty).toBe(uncommitted);
+    await execute("COMMIT");
+    expect(!!tab.txnPossiblyDirty).toBe(false);
+    await execute("DELETE FROM t");
+    expect(tab.txnPossiblyDirty).toBe(true);
+  });
+
   it("ignores stale SQL errors after disconnect and release", async () => {
     const { store, id, tab } = setupSql();
     const lost = vi.spyOn(useConnectionStore(), "recordConnectionLostError");

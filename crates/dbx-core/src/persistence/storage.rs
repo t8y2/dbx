@@ -16042,13 +16042,13 @@ mod tests {
         storage.delete_connections(std::slice::from_ref(&removed.id)).await.unwrap();
         assert!(storage.set_startup_ssh_forward(&removed.id, true).await.is_err());
         storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
-        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept.id.clone()]);
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
 
         storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() }).await.unwrap();
         storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
         assert!(storage.remove_connection_for_mcp(&removed.id).await.unwrap());
         storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
-        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept.id.clone()]);
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
 
         storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
         let codec = storage.secret_codec_for_write(false).await.unwrap();

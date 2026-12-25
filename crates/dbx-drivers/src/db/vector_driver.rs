@@ -197,6 +197,8 @@ fn vector_auth(kind: VectorDbKind, username: Option<&str>, password: Option<&str
         VectorDbKind::Qdrant if !password.is_empty() => Some(VectorAuth::ApiKey(password.to_string())),
         VectorDbKind::Qdrant => None,
         VectorDbKind::Milvus if !username.is_empty() => Some(VectorAuth::Bearer(format!("{username}:{password}"))),
+        // Zilliz Cloud also accepts an API key without a username.
+        VectorDbKind::Milvus if !password.is_empty() => Some(VectorAuth::Bearer(password.to_string())),
         VectorDbKind::Milvus => None,
         VectorDbKind::Weaviate if !password.is_empty() => Some(VectorAuth::Bearer(password.to_string())),
         VectorDbKind::Weaviate => None,
@@ -1611,6 +1613,27 @@ mod tests {
 
         assert_eq!(error, "Milvus error (code 800): database not found[database=resume_test]");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn milvus_uses_api_key_or_cluster_credentials_for_rest_requests() {
+        for (user, password, expected) in [
+            ("", "test-api-key", Some("Bearer test-api-key")),
+            ("root", "test-password", Some("Bearer root:test-password")),
+            ("", "", None),
+        ] {
+            let client = VectorClient::new(
+                VectorDbKind::Milvus,
+                "https://cluster.example.com:443",
+                Some(user),
+                Some(password),
+                false,
+                Duration::from_secs(1),
+            );
+            let request = test_connection_request(&client).build().unwrap();
+            assert_eq!(request.url().as_str(), "https://cluster.example.com/v2/vectordb/collections/list");
+            assert_eq!(request.headers().get("authorization").map(|h| h.to_str().unwrap()), expected);
+        }
     }
 
     #[test]

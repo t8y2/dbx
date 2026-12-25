@@ -4495,7 +4495,8 @@ impl AppState {
                     &url,
                     Some(&db_config.username),
                     Some(&db_config.password),
-                    db_config.ssl,
+                    // Milvus HTTPS endpoints must verify the server before sending a bearer token.
+                    db_config.ssl && kind != db::vector_driver::VectorDbKind::Milvus,
                     connect_timeout,
                 )
                 .with_database(db_config.database.as_deref());

@@ -87,7 +87,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { getSqlFileDefaultSaveDirectory, saveSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
 import { isWindows } from "@/lib/backend/platform";
 import { applyCnosdbTenantToExternalConfig, CNOSDB_DEFAULT_TENANT, cnosdbTenantFromExternalConfig } from "@/lib/connection/cnosdbTenant";
-import { applyMeilisearchBasePathToExternalConfig, applyParsedConnectionUrl, externalBasePath, normalizeBasePath, normalizeMongoConnectionString, parseConnectionUrl } from "@/lib/connection/connectionUrl";
+import { applyMeilisearchBasePathToExternalConfig, applyParsedConnectionUrl, externalBasePath, normalizeBasePath, normalizeMongoConnectionString, parseConnectionUrl, resolveMilvusEndpoint } from "@/lib/connection/connectionUrl";
 import { hasGbase8cConnectionDatabase } from "@/lib/connection/gbase8cDatabase";
 import { type GbaseProfile, gbaseProfileFromConfig, isGbaseProfile } from "@/lib/connection/gbaseProfiles";
 import { loadVisibleDatabasesPickerNames } from "@/lib/connection/visibleDatabasesPickerLoad";
@@ -930,6 +930,14 @@ function markSqlServerPortExplicit() {
 }
 
 function handleHostBlur() {
+  if (form.value.db_type === "milvus") {
+    try {
+      Object.assign(form.value, resolveMilvusEndpoint(form.value.host, form.value.port, form.value.ssl));
+    } catch {
+      // Keep incomplete input editable. Test and save report validation errors.
+    }
+    return;
+  }
   if (form.value.db_type === "sqlserver") {
     const parsed = parseSqlServerHostPort(form.value.host, form.value.port);
     form.value.host = parsed.host;
@@ -5742,6 +5750,8 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.username = "";
     config.password = config.password.trim();
     config.database = undefined;
+  } else if (config.db_type === "milvus") {
+    Object.assign(config, resolveMilvusEndpoint(config.host, config.port, config.ssl));
   } else if (config.db_type === "sqlserver") {
     if (sqlServerAuthError.value) throw new Error(sqlServerAuthError.value);
     if (sqlServerUsesWindowsAuthentication(config)) {

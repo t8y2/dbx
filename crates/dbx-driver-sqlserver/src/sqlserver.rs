@@ -3921,70 +3921,34 @@ fn sqlserver_is_temp_table_name(table: &str) -> bool {
 fn sqlserver_temp_columns_sql(table: &str) -> String {
     let table_name = sqlserver_unquoted_table_name(table);
     let object_id = format!("OBJECT_ID(N'tempdb..' + QUOTENAME({}))", sqlserver_nstring_literal(table_name));
-    sqlserver_columns_sql_for_objects(
-        "tempdb.sys.objects",
-        "tempdb.sys.schemas",
-        "tempdb.sys.columns",
-        "tempdb.sys.types",
-        "tempdb.sys.default_constraints",
-        "tempdb.sys.identity_columns",
-        "tempdb.sys.computed_columns",
-        "tempdb.sys.indexes",
-        "tempdb.sys.index_columns",
-        "tempdb.sys.extended_properties",
-        &format!("o.object_id = {object_id}"),
-    )
+    sqlserver_columns_sql_for_catalog("tempdb.sys.", &format!("o.object_id = {object_id}"))
 }
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
     let schema_filter = sqlserver_object_schema_name_predicate(schema, table, "s.name");
-    sqlserver_columns_sql_for_objects(
-        "sys.objects",
-        "sys.schemas",
-        "sys.columns",
-        "sys.types",
-        "sys.default_constraints",
-        "sys.identity_columns",
-        "sys.computed_columns",
-        "sys.indexes",
-        "sys.index_columns",
-        "sys.extended_properties",
-        &format!("{schema_filter} AND o.name = {table_name}"),
-    )
+    sqlserver_columns_sql_for_catalog("sys.", &format!("{schema_filter} AND o.name = {table_name}"))
 }
 
-fn sqlserver_columns_sql_for_objects(
-    objects: &str,
-    schemas: &str,
-    columns: &str,
-    types: &str,
-    default_constraints: &str,
-    identity_columns: &str,
-    computed_columns: &str,
-    indexes: &str,
-    index_columns: &str,
-    extended_properties: &str,
-    object_predicate: &str,
-) -> String {
+fn sqlserver_columns_sql_for_catalog(catalog_prefix: &str, object_predicate: &str) -> String {
     // COLUMNPROPERTY keeps hidden/generated flags separate and returns NULL on
     // SQL Server versions that do not expose a newer property.
     format!(
         "SELECT {SQLSERVER_COLUMN_METADATA_SELECT} \
-         FROM {objects} o \
-         JOIN {schemas} s ON s.schema_id = o.schema_id \
-         JOIN {columns} c ON c.object_id = o.object_id \
-         JOIN {types} ty ON ty.user_type_id = c.user_type_id \
-         LEFT JOIN {default_constraints} dc ON dc.object_id = c.default_object_id \
-         LEFT JOIN {identity_columns} ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id \
-         LEFT JOIN {computed_columns} cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id \
+         FROM {catalog_prefix}objects o \
+         JOIN {catalog_prefix}schemas s ON s.schema_id = o.schema_id \
+         JOIN {catalog_prefix}columns c ON c.object_id = o.object_id \
+         JOIN {catalog_prefix}types ty ON ty.user_type_id = c.user_type_id \
+         LEFT JOIN {catalog_prefix}default_constraints dc ON dc.object_id = c.default_object_id \
+         LEFT JOIN {catalog_prefix}identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id \
+         LEFT JOIN {catalog_prefix}computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id \
          LEFT JOIN ( \
            SELECT ic.object_id, ic.column_id \
-           FROM {indexes} i \
-           JOIN {index_columns} ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+           FROM {catalog_prefix}indexes i \
+           JOIN {catalog_prefix}index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
            WHERE i.is_primary_key = 1 \
          ) pk ON pk.object_id = c.object_id AND pk.column_id = c.column_id \
-         OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM {extended_properties} ep WHERE ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = N'MS_Description') ep \
+         OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM {catalog_prefix}extended_properties ep WHERE ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = N'MS_Description') ep \
          WHERE {object_predicate} AND o.type IN ('U','V') \
          ORDER BY c.column_id"
     )

@@ -265,6 +265,12 @@ pub struct ExecuteMultiResult {
     /// treat it as a no-op rather than an unproven statement.
     #[serde(skip_serializing_if = "is_false")]
     pub manual_transaction_no_statement: bool,
+    /// Manual-transaction UX metadata: set on every result of a manual
+    /// transaction batch when a statement failure ended and rolled back the
+    /// transaction. Lets the frontend clear the dead session while keeping the
+    /// results already collected plus the failing statement's error result.
+    #[serde(skip_serializing_if = "is_false")]
+    pub manual_transaction_rolled_back: bool,
     /// MySQL auto-commit tab: set on every result of the batch when the tab's
     /// connection was settled. `Some(true)` means the connection still holds a
     /// transaction the user opened explicitly and DBX kept it open
@@ -338,6 +344,7 @@ impl ExecuteMultiResult {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_rolled_back: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
@@ -356,6 +363,7 @@ impl ExecuteMultiResult {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_rolled_back: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
@@ -376,6 +384,7 @@ impl ExecuteMultiResult {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_rolled_back: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
@@ -393,6 +402,7 @@ impl ExecuteMultiResult {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_rolled_back: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
@@ -438,6 +448,7 @@ impl ExecuteMultiResult {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_rolled_back: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
@@ -454,6 +465,21 @@ impl ExecuteMultiResult {
 
     fn success_with_optional_server_large_values(result: db::QueryResult, table_data_preview: bool) -> Self {
         Self::success_with_optional_server_large_values_and_charset(result, table_data_preview, None)
+    }
+
+    fn success_with_index_and_optional_server_large_values_and_charset(
+        result: db::QueryResult,
+        statement_index: usize,
+        table_data_preview: bool,
+        data_charset: Option<db::mysql::MySqlDataCharset>,
+    ) -> Self {
+        Self::success_with_index_and_large_values_and_charset(
+            result,
+            statement_index,
+            Vec::new(),
+            table_data_preview,
+            data_charset,
+        )
     }
 
     fn success_with_optional_server_large_values_and_charset(
@@ -478,6 +504,7 @@ impl ExecuteMultiResult {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_rolled_back: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
@@ -491,6 +518,11 @@ impl ExecuteMultiResult {
 
     fn with_manual_transaction_no_statement(mut self) -> Self {
         self.manual_transaction_no_statement = true;
+        self
+    }
+
+    fn with_manual_transaction_rolled_back(mut self) -> Self {
+        self.manual_transaction_rolled_back = true;
         self
     }
 
@@ -843,6 +875,7 @@ impl From<db::QueryResult> for ExecuteMultiResult {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_rolled_back: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
@@ -861,6 +894,7 @@ impl From<db::sqlserver::SqlServerBatchResult> for ExecuteMultiResult {
             server_message: result.server_message,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_rolled_back: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
@@ -8068,6 +8102,12 @@ pub struct ManualTransactionExecutionOptions {
     /// pagination) do not change toolbar semantics. Fail-closed on mismatch.
     pub classification_sql: Option<String>,
     pub report_compilation_errors: bool,
+    /// When a statement fails and the transaction is rolled back, return the
+    /// results already collected plus a synthesized per-statement error result
+    /// (marked `manual_transaction_rolled_back`) instead of `Err`. UI callers
+    /// only: internal callers (SQL file import, exports) rely on `Err` to
+    /// detect failure.
+    pub preserve_partial_results: bool,
 }
 
 pub async fn execute_in_manual_transaction_with_options(
@@ -8314,8 +8354,9 @@ pub async fn execute_in_manual_transaction_with_options(
             Ok(mut query_result) => {
                 query_result.execution_time_ms =
                     query_result.execution_time_ms.max(statement_dispatch_start.elapsed().as_millis());
-                let mut executed = ExecuteMultiResult::success_with_optional_server_large_values_and_charset(
+                let mut executed = ExecuteMultiResult::success_with_index_and_optional_server_large_values_and_charset(
                     query_result,
+                    i,
                     options.table_data_preview,
                     mysql_data_charset,
                 );
@@ -8342,11 +8383,35 @@ pub async fn execute_in_manual_transaction_with_options(
                     let _ = rollback_manual_txn_connection(&mut conn).await;
                     release_manual_txn_session_pool(state, &connection_id, &mut conn).await;
                 }
-                return Err(if options.bound_statements.is_some() {
+                let message = if options.bound_statements.is_some() {
                     format!("Bound BLOB save failed: {e}. The transaction session was discarded; the operation outcome may be unknown.")
                 } else {
                     format!("Statement {} failed: {}. The manual transaction was rolled back.", i + 1, e)
-                });
+                };
+                // UI callers keep the rollback safety semantics above, but the
+                // results already fetched stay viewable: return them plus a
+                // synthesized error result marked rolled back so the frontend
+                // clears the dead session and shows every tab (#16290). Statements
+                // after the failing one are not executed. Cursor page fetches keep
+                // the error path so pagination callers still observe the rejection.
+                if options.preserve_partial_results
+                    && options.bound_statements.is_none()
+                    && options.result_session_id.is_none()
+                {
+                    let backend_error = crate::backend_error::BackendError::from_legacy_string(&message);
+                    let error_result = ExecuteMultiResult::execution_error_with_backend(
+                        error_query_result(message),
+                        Some(i),
+                        backend_error,
+                    )
+                    .with_manual_transaction_rolled_back();
+                    for result in &mut results {
+                        result.manual_transaction_rolled_back = true;
+                    }
+                    results.push(error_result);
+                    return Ok(results);
+                }
+                return Err(message);
             }
         }
     }
@@ -9704,6 +9769,55 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn failed_batch_preserves_partial_results_when_requested() {
+            let (state, commands, _directory) = snapshot_state(Some("SELECT 2")).await;
+            let results = timeout(
+                Duration::from_secs(5),
+                execute_in_manual_transaction_with_options(
+                    &state,
+                    "snapshot",
+                    "SELECT 1; SELECT 2; SELECT 3",
+                    "test",
+                    None,
+                    ManualTransactionExecutionOptions { preserve_partial_results: true, ..Default::default() },
+                ),
+            )
+            .await
+            .expect("manual transaction must not deadlock")
+            .expect("partial results must be returned as Ok");
+            assert_eq!(results.len(), 2);
+            assert!(!results[0].execution_error);
+            assert_eq!(results[0].statement_index, Some(0));
+            assert!(results[0].manual_transaction_rolled_back);
+            assert!(results[1].execution_error);
+            assert_eq!(results[1].statement_index, Some(1));
+            assert!(results[1].manual_transaction_rolled_back);
+            let message = results[1].result.rows[0][0].as_str().unwrap();
+            assert!(message.contains("Statement 2 failed"));
+            assert!(message.contains("manual transaction was rolled back"));
+            // Rollback cleanup is unchanged and statements after the failure never run.
+            assert!(!state.transaction_sessions.read().await.contains_key("snapshot"));
+            assert_eq!(*commands.lock().unwrap(), ["SELECT 1", "SELECT 2", "ROLLBACK"]);
+        }
+
+        #[tokio::test]
+        async fn successful_batch_assigns_statement_indexes() {
+            let (state, _commands, _directory) = snapshot_state(None).await;
+            let results = execute_snapshot_batch(&state, "SELECT 1; UPDATE users SET id = 2", None).await.unwrap();
+            assert_eq!(results.iter().map(|result| result.statement_index).collect::<Vec<_>>(), vec![Some(0), Some(1)]);
+        }
+
+        #[tokio::test]
+        async fn failed_batch_keeps_error_contract_without_partial_results_option() {
+            let (state, commands, _directory) = snapshot_state(Some("SELECT 2")).await;
+            let error = execute_snapshot_batch(&state, "SELECT 1; SELECT 2; SELECT 3", None).await.unwrap_err();
+            assert!(error.contains("Statement 2 failed"));
+            assert!(error.contains("manual transaction was rolled back"));
+            assert!(!state.transaction_sessions.read().await.contains_key("snapshot"));
+            assert_eq!(*commands.lock().unwrap(), ["SELECT 1", "SELECT 2", "ROLLBACK"]);
+        }
+
+        #[tokio::test]
         async fn cancelled_stream_after_write_keeps_existing_rollback_cleanup() {
             let (state, commands, _directory) = snapshot_state(None).await;
             execute_snapshot_batch(&state, "UPDATE users SET id = 2", Some("UPDATE users SET id = 2")).await.unwrap();
@@ -10349,16 +10463,24 @@ mod tests {
         let plain_value = serde_json::to_value(&plain).unwrap();
         assert!(plain_value.get("manual_transaction_proven_read_only").is_none());
         assert!(plain_value.get("manual_transaction_no_statement").is_none());
+        assert!(plain_value.get("manual_transaction_rolled_back").is_none());
 
         let proven = plain.clone().with_manual_transaction_proven_read_only();
         let proven_value = serde_json::to_value(&proven).unwrap();
         assert_eq!(proven_value.get("manual_transaction_proven_read_only"), Some(&serde_json::Value::Bool(true)));
         assert!(proven_value.get("manual_transaction_no_statement").is_none());
+        assert!(proven_value.get("manual_transaction_rolled_back").is_none());
+
+        let rolled_back = plain.clone().with_manual_transaction_rolled_back();
+        let rolled_back_value = serde_json::to_value(&rolled_back).unwrap();
+        assert_eq!(rolled_back_value.get("manual_transaction_rolled_back"), Some(&serde_json::Value::Bool(true)));
+        assert!(rolled_back_value.get("manual_transaction_proven_read_only").is_none());
 
         let no_statement = plain.with_manual_transaction_no_statement();
         let no_statement_value = serde_json::to_value(&no_statement).unwrap();
         assert_eq!(no_statement_value.get("manual_transaction_no_statement"), Some(&serde_json::Value::Bool(true)));
         assert!(no_statement_value.get("manual_transaction_proven_read_only").is_none());
+        assert!(no_statement_value.get("manual_transaction_rolled_back").is_none());
     }
 
     #[test]

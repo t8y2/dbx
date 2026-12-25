@@ -9199,12 +9199,12 @@ export const useQueryStore = defineStore("query", () => {
                 ] as const;
                 const reportCompilationErrors = tab.mode === "query" && shouldReportOracleCompilationErrors(effectiveDbType, sqlToExecute);
                 const results = await (effectiveDbType === "sqlserver"
-                  ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs)
+                  ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs, undefined, undefined, undefined, true)
                   : deferLobs
-                    ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs, undefined, true, ...(reportCompilationErrors ? [true] : []))
+                    ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs, undefined, true, reportCompilationErrors ? true : undefined, true)
                     : reportCompilationErrors
-                      ? api.executeInManualTransaction(...args, undefined, undefined, undefined, undefined, true)
-                      : api.executeInManualTransaction(...args));
+                      ? api.executeInManualTransaction(...args, undefined, undefined, undefined, undefined, true, true)
+                      : api.executeInManualTransaction(...args, undefined, undefined, undefined, undefined, undefined, true));
                 bindLargeValueContext(results, sessionId);
                 for (const result of results) {
                   if (result.session_id) result.manual_transaction_session_id = sessionId;
@@ -9312,6 +9312,45 @@ export const useQueryStore = defineStore("query", () => {
       if (!execution.current()) {
         void releaseResultLargeValues(...responseResults);
         return false;
+      }
+      // A manual-transaction statement failure now comes back as a successful
+      // response carrying the results collected before the failing statement
+      // plus a synthesized error result and a rolled-back marker (core keeps
+      // the rollback safety semantics). Clear the dead session before the
+      // sticky-dirty aggregation and result publishing run, so the view shows
+      // the rollback instead of a live transaction and every collected result
+      // stays viewable (#16290). Mirrors the `rolled back` error-path cleanup.
+      const rolledBackManualBatch = tab.autoCommit === false && responseResults.some((result) => result.manual_transaction_rolled_back === true);
+      if (rolledBackManualBatch && tab.txnSessionId) {
+        const failedResult = responseResults.find((result) => result.execution_error === true && result.manual_transaction_rolled_back === true);
+        if (failedResult) {
+          // The rejection path ran connection-loss detection on every thrown
+          // statement error. The synthesized error result carries the same
+          // original diagnostic, so feed it to the same detection here;
+          // ordinary SQL errors simply leave the connection marked connected.
+          useConnectionStore().recordConnectionLostError(executionConnectionId, queryResultErrorText(failedResult));
+          if (!execution.current()) {
+            void releaseResultLargeValues(...responseResults);
+            return false;
+          }
+        }
+        if (effectiveDbType === "postgres" && tab.mode === "query" && !options?.pagination?.sessionId) {
+          // Earlier explicit COMMITs survive the rollback of the failed final
+          // transaction. Run the rollback-aware index refresh while the session
+          // still owns its pending state, exactly like the rejection path.
+          const failedStatementIndex = responseResults.find((result) => result.execution_error === true && Number.isInteger(result.statement_index))?.statement_index;
+          if (failedStatementIndex !== undefined) {
+            const statements = splitSqlStatementRanges(sqlToExecute, effectiveDbType, sqlStatementParameterOptions);
+            if (failedStatementIndex <= statements.length) {
+              const completed = statements.slice(0, failedStatementIndex).map((statement) => statement.sql);
+              refreshIndexesAfterQuery(tab, completed, indexRefreshScope, conn, effectiveDbType, true);
+            }
+          }
+        }
+        clearTxnPossiblyDirty(tab);
+        tab.txnSessionId = undefined;
+        tab.txnAutoRolledBack = false;
+        discardTransactionIndexRefresh(tab);
       }
       // A single result has an unambiguous request boundary. This includes fetch and
       // transport, but excludes SQL preparation and the grid's later render work.
@@ -9456,7 +9495,10 @@ export const useQueryStore = defineStore("query", () => {
         }
         const hadAutoCommitOpenTransaction = current.autoCommitOpenTransaction === true;
         if (current.autoCommit !== false) applyAutoCommitTransactionReport(current, results);
-        if (current.mode === "query" && !options?.pagination?.sessionId) {
+        // A rolled-back manual batch already ran the rollback-aware index
+        // refresh before its session state was cleared; the ordinary refresh
+        // would misread rolled-back DDL as committed.
+        if (current.mode === "query" && !options?.pagination?.sessionId && !rolledBackManualBatch) {
           const executedStatements = results.flatMap((result) => (result.sourceStatement && !isQueryExecutionErrorResult(result) ? [result.executedStatement ?? result.sourceStatement] : []));
           const autoCommitRolledBack = current.autoCommit !== false && results.some((result) => result.auto_commit_explicit_transaction_rolled_back === true || result.auto_commit_session_autocommit_rolled_back === true);
           refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType, autoCommitRolledBack, hadAutoCommitOpenTransaction);

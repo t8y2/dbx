@@ -47,7 +47,7 @@ function emptyResult() {
   return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
 }
 
-function setupSql(dbType: "mysql" | "postgres" | "oracle" = "mysql") {
+function setupSql(dbType: "mysql" | "postgres" | "oracle" | "dameng" = "mysql") {
   const connections = useConnectionStore();
   connections.connections.push({ id: "original", name: dbType, db_type: dbType, host: "localhost", port: 3306, username: "", password: "", query_timeout_secs: 1, write_timeout_secs: 1 });
   vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
@@ -328,6 +328,102 @@ describe("query execution ownership", () => {
     expect(!!tab.txnPossiblyDirty).toBe(false);
     await execute("DELETE FROM t");
     expect(tab.txnPossiblyDirty).toBe(true);
+  });
+
+  it("keeps partial manual-transaction results and clears the dead session on a rolled-back batch", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    tab.txnPossiblyDirty = true;
+    const connections = useConnectionStore();
+    const lost = vi.spyOn(connections, "recordConnectionLostError");
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_proven_read_only: true, manual_transaction_rolled_back: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Statement 2 failed: invalid column [AB]. The manual transaction was rolled back."]],
+        execution_error: true,
+        statement_index: 1,
+        manual_transaction_rolled_back: true,
+      },
+    ]);
+    await store.executeTabSql(id, "select 1 from dual;\nselect AB from dual");
+    expect(vi.mocked(api.executeInManualTransaction).mock.calls[0]?.[14]).toBe(true);
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(!!tab.txnPossiblyDirty).toBe(false);
+    expect(tab.results?.length).toBe(2);
+    expect(tab.results?.[0]?.rows).toEqual([[1]]);
+    expect(tab.results?.[0]?.execution_error).not.toBe(true);
+    expect(tab.results?.[1]?.execution_error).toBe(true);
+    // An ordinary SQL error is routed through the same connection-health check
+    // and must not mark the connection disconnected.
+    expect(lost).toHaveBeenCalledOnce();
+    expect(lost.mock.results[0]?.value).toBe(false);
+  });
+
+  it("leaves an ordinary SQL error's connection marked connected on a rolled-back batch", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const connections = useConnectionStore();
+    const lost = vi.spyOn(connections, "recordConnectionLostError");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), columns: ["Error"], rows: [["Statement 1 failed: invalid column [AB]. The manual transaction was rolled back."]], execution_error: true, statement_index: 0, manual_transaction_rolled_back: true }]);
+    await store.executeTabSql(id, "select AB from dual");
+    expect(lost).toHaveBeenCalledOnce();
+    expect(lost.mock.results[0]?.value).toBe(false);
+  });
+
+  it("passes a connection-reset diagnostic from a rolled-back batch to connection health", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const connections = useConnectionStore();
+    const lost = vi.spyOn(connections, "recordConnectionLostError").mockReturnValue(true);
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_rolled_back: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Statement 2 failed: Agent RPC error (-1): connection reset by peer. The manual transaction was rolled back."]],
+        execution_error: true,
+        statement_index: 1,
+        manual_transaction_rolled_back: true,
+      },
+    ]);
+    await store.executeTabSql(id, "select 1 from dual;\nselect 2 from dual");
+    expect(lost).toHaveBeenCalledOnce();
+    expect(lost.mock.calls[0]?.[0]).toBe("original");
+    expect(String(lost.mock.calls[0]?.[1])).toContain("connection reset by peer");
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(tab.results?.length).toBe(2);
+  });
+
+  it("does not disconnect a replacement connection from a stale rolled-back manual response", async () => {
+    const { store, id, tab } = setupSql("dameng");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    const pending = deferred<Awaited<ReturnType<typeof api.executeInManualTransaction>>>();
+    vi.mocked(api.executeInManualTransaction).mockReturnValueOnce(pending.promise);
+    const lost = vi.spyOn(useConnectionStore(), "recordConnectionLostError");
+    const running = store.executeTabSql(id, "select 1 from dual;\nselect 2 from dual");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeInManualTransaction).toHaveBeenCalledOnce();
+    store.updateConnection(id, "replacement", "db2");
+    store.updateConnection(id, "original", "db");
+    pending.resolve([
+      { ...emptyResult(), columns: ["1"], rows: [[1]], statement_index: 0, manual_transaction_rolled_back: true },
+      {
+        ...emptyResult(),
+        columns: ["Error"],
+        rows: [["Statement 2 failed: connection reset by peer. The manual transaction was rolled back."]],
+        execution_error: true,
+        statement_index: 1,
+        manual_transaction_rolled_back: true,
+      },
+    ]);
+    expect(await running).toBe(false);
+    expect(lost).not.toHaveBeenCalled();
   });
 
   it("ignores stale SQL errors after disconnect and release", async () => {

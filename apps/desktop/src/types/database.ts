@@ -1864,6 +1864,12 @@ export interface QueryResult {
   /** Manual-transaction UX marker for the same dialects: set on the synthetic
    *  successful result of an empty/whitespace/comments-only manual script. */
   manual_transaction_no_statement?: true;
+  /** Manual-transaction UX marker: set on every result of a manual-transaction
+   *  batch when a statement failure ended and rolled back the transaction. The
+   *  batch still carries the results collected before the failing statement
+   *  plus a synthesized error result for it; the UI clears the dead session
+   *  while keeping those results viewable (#16290). */
+  manual_transaction_rolled_back?: true;
   /** MySQL auto-commit tab session state reported by the backend for this
    *  execution: true = the tab connection still holds a transaction the user
    *  opened explicitly (`BEGIN` / `START TRANSACTION`) and DBX kept it open;

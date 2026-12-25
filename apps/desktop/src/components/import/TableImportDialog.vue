@@ -136,6 +136,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+const selectedConnection = computed(() => (props.prefillConnectionId ? store.getConfig(props.prefillConnectionId) : undefined));
+const structureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(selectedConnection.value));
+const appendOnlyTarget = computed(() => structureDatabaseType.value === "argo");
 const targetColumns = ref<ColumnInfo[]>([]);
 const loadedTargetTableName = ref("");
 const existingTableNames = ref<string[]>([]);
@@ -228,8 +231,6 @@ const wizardSteps: Array<{ value: TableImportWizardStep; labelKey: string }> = [
   { value: "execution", labelKey: "tableImport.stepExecution" },
 ];
 
-const selectedConnection = computed(() => (props.prefillConnectionId ? store.getConfig(props.prefillConnectionId) : undefined));
-const structureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(selectedConnection.value));
 const defaultImportBatchSize = computed(() => {
   const connection = selectedConnection.value;
   if (connection?.db_type === "saphana") return 10_000;
@@ -639,7 +640,7 @@ function resetState() {
 }
 
 function defaultTargetMode(): ImportTargetMode {
-  return props.prefillTable ? "existing" : "create";
+  return props.prefillTable || appendOnlyTarget.value ? "existing" : "create";
 }
 
 function detectFormat(name: string): api.TableImportSourceFormat {
@@ -2144,6 +2145,12 @@ watch([titleRow, dataStartRow, lastDataRow], () => {
 watch([sourceFormat, trimValues, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
 watch([textEncoding, decimalSeparator], schedulePreviewReloadForTextOptions);
 watch([newTableName, columnMapping, columnGenerators, generatedColumns, columnDataTypes], saveActiveBatchTask, { deep: true });
+watch(appendOnlyTarget, (appendOnly) => {
+  if (appendOnly) {
+    targetMode.value = "existing";
+    importMode.value = "append";
+  }
+});
 watch(wizardStep, (step) => {
   if (step !== "mapping") {
     closeDataTypePicker();
@@ -2342,12 +2349,12 @@ watch(rawProgressPercent, (percent) => {
           <div class="grid gap-3 rounded-md border p-3" :class="showSchemaSelector ? 'grid-cols-1 md:grid-cols-[minmax(0,1.2fr)_minmax(140px,1fr)_minmax(180px,1.2fr)]' : 'grid-cols-[minmax(0,1fr)_minmax(220px,320px)]'">
             <div class="space-y-1.5">
               <Label class="text-xs">{{ t("tableImport.targetMode") }}</Label>
-              <div class="grid grid-cols-2 gap-2">
+              <div class="grid gap-2" :class="{ 'grid-cols-2': !appendOnlyTarget }">
                 <button type="button" class="rounded-md border px-3 py-2 text-left text-xs" :class="targetMode === 'existing' ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'" :disabled="!hasExistingTarget" @click="targetMode = 'existing'">
                   <div class="font-medium">{{ t("tableImport.existingTable") }}</div>
                   <div class="mt-1 truncate text-[11px] text-muted-foreground">{{ selectedExistingTable || t("tableImport.noExistingTarget") }}</div>
                 </button>
-                <button type="button" class="rounded-md border px-3 py-2 text-left text-xs" :class="targetMode === 'create' ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'" @click="targetMode = 'create'">
+                <button v-if="!appendOnlyTarget" type="button" class="rounded-md border px-3 py-2 text-left text-xs" :class="targetMode === 'create' ? 'border-primary bg-primary/5' : 'hover:bg-muted/30'" @click="targetMode = 'create'">
                   <div class="font-medium">{{ t("tableImport.createTable") }}</div>
                   <div class="mt-1 text-[11px] text-muted-foreground">{{ t("tableImport.createTableHint") }}</div>
                 </button>
@@ -2882,7 +2889,8 @@ watch(rawProgressPercent, (percent) => {
           <div class="grid grid-cols-3 gap-3">
             <div v-if="targetMode === 'existing'" class="space-y-1.5">
               <Label class="text-xs">{{ t("tableImport.mode") }}</Label>
-              <Select :model-value="importMode" @update:model-value="(value: any) => (importMode = value)">
+              <div v-if="appendOnlyTarget" class="flex h-8 items-center text-xs">{{ t("tableImport.append") }}</div>
+              <Select v-else :model-value="importMode" @update:model-value="(value: any) => (importMode = value)">
                 <SelectTrigger class="h-8 text-xs">
                   <SelectValue />
                 </SelectTrigger>

@@ -2234,7 +2234,7 @@
         "diagram": false,
         "tableDataEdit": true,
         "tableStructureEdit": false,
-        "tableImport": false,
+        "tableImport": true,
         "dataTransfer": true,
         "sqlFileExecution": true,
         "databaseCreate": false,

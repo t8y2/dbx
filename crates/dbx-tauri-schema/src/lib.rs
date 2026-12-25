@@ -62,6 +62,7 @@ define_registry![
     list_reference_keys,
     list_foreign_keys,
     list_foreign_keys_for_database,
+    load_schema_diff_metadata,
     list_triggers,
     list_constraints,
     list_partitions,
@@ -111,11 +112,12 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 75);
+        assert_eq!(COMMANDS.len(), 76);
         assert!(handles("list_databases"));
         assert!(handles("list_doris_partitions"));
         assert!(handles("list_table_children"));
         assert!(handles("get_table_metadata_batch"));
+        assert!(handles("load_schema_diff_metadata"));
         assert!(handles("load_schema_diff_routines"));
         assert!(handles("prepare_oracle_routine_save"));
         assert!(handles("prepare_oracle_routine_plan"));

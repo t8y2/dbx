@@ -137,6 +137,7 @@ import {
   metadataSchemaForConnection,
   quoteFoldingDatabaseTypeForConnection,
   sqlServerQualifiesSqlWithTabSchema,
+  isMaxComputeJdbcConnection,
 } from "@/lib/database/jdbcDialect";
 import { frontendDeadlineForConnection, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
@@ -155,7 +156,7 @@ import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
 import { externalSqlFileDisplayTitles, normalizeExternalSqlPath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
-import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab } from "@/composables/useDataGridEditor";
+import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState } from "@/composables/useDataGridEditor";
 import { combineDataGridOrderByInputs, copyDataGridSortBuilderStatesForTab } from "@/composables/useDataGridSortBuilder";
 import { beginClosingDataGridViewSnapshotsForTab, clearDataGridViewSnapshot } from "@/lib/dataGrid/dataGridViewStateCache";
 import { beginClosingBrowserState, restoreDocumentBrowserState, saveDocumentBrowserState } from "@/lib/tabs/documentBrowserStateCache";
@@ -781,6 +782,18 @@ function postgresTransactionBoundary(statement: string): { action: "begin" | "co
   const match = /^(commit|end|rollback|abort)(?: (?:work|transaction))?(?: and (chain|no chain))?(?: ;)?$/.exec(command);
   if (!match) return undefined;
   return { action: match[1] === "commit" || match[1] === "end" ? "commit" : "rollback", open: match[2] === "chain" };
+}
+
+/** Forms that leave nothing uncommitted. `ROLLBACK TO` a savepoint keeps the
+ *  transaction open, and `FORCE` settles another, in-doubt transaction. */
+function endsOracleTransaction(statement: string | undefined): boolean {
+  const sql = sqlStatementWithoutLeadingComments(statement);
+  if (!/^(?:COMMIT|ROLLBACK)\b/i.test(sql)) return false;
+  const command = tokenizeSqlSemantic(sql, "oracle")
+    .filter((token) => token.kind !== "comment")
+    .map((token) => token.normalized)
+    .join(" ");
+  return /^(?:commit(?: work)?(?: comment .+| write(?: .+)?)?|rollback(?: work)?)(?: ;)?$/s.test(command);
 }
 
 function isOracleCurrentSchemaStatement(statement: string | undefined): boolean {
@@ -5584,15 +5597,21 @@ export const useQueryStore = defineStore("query", () => {
     return targetSchemas.has(normalizeOptionalSchema(tableMeta.schema ?? tab.schema));
   }
 
-  function closeDroppedTableObjectTabs(target: DroppedTableObjectTarget) {
-    // A dropped table-like object makes existing data/structure tabs stale; close
-    // them immediately instead of letting the next refresh fail against a missing object.
-    closeTabsWhere((tab) => tabMatchesDroppedTableObject(tab, target));
+  function hasDataTabPendingChanges(tab: QueryTab): boolean {
+    return (tab.pendingDataChangeCount ?? 0) > 0 || !!tab.hasPendingDataEditorDraft || (tab.mode === "data" && dataGridPendingChangesState(tab.id, tab.id, tab.resultViewGeneration) !== undefined);
   }
 
-  async function refreshDataTabInternal(id: string, options?: { supersedeBusy?: boolean; propagateBuildError?: boolean }): Promise<boolean> {
+  function closeDroppedTableObjectTabs(target: DroppedTableObjectTarget, options?: { skipPendingChanges?: boolean }) {
+    // A dropped table-like object makes existing data/structure tabs stale; close
+    // them immediately instead of letting the next refresh fail against a missing object.
+    // Background drops (dismissed modals) preserve tabs with unsaved grid or structure edits.
+    closeTabsWhere((tab) => tabMatchesDroppedTableObject(tab, target) && !(options?.skipPendingChanges && (hasDataTabPendingChanges(tab) || !!tab.hasPendingNestedDraft || isTabDirty(tab))));
+  }
+
+  async function refreshDataTabInternal(id: string, options?: { supersedeBusy?: boolean; propagateBuildError?: boolean; skipPendingChanges?: boolean }): Promise<boolean> {
     const tab = tabs.value.find((candidate) => candidate.id === id);
     if (!tab || tab.mode !== "data" || (tab.isExecuting && !options?.supersedeBusy)) return false;
+    if (options?.skipPendingChanges && hasDataTabPendingChanges(tab)) return false;
 
     const connStore = useConnectionStore();
     const conn = connStore.getConfig(tab.connectionId);
@@ -5602,7 +5621,7 @@ export const useQueryStore = defineStore("query", () => {
 
     // Reserve the tab synchronously before SQL construction yields so repeated
     // refresh requests cannot build and execute duplicate queries.
-    const preparation = beginExecution(tab, refreshPreparationId);
+    const preparation = beginExecution(tab, refreshPreparationId, tab.connectionId, null, Date.now(), options?.skipPendingChanges ? { preserveResult: hasDataTabPendingChanges } : undefined);
     try {
       let tableMeta = tableMetaForDataTab(tab);
       if (!tableMeta?.tableName) return false;
@@ -5629,6 +5648,7 @@ export const useQueryStore = defineStore("query", () => {
         // 二次写回 tab（PR #6640 review blocker 1 的 tab-local 半边）
         if (connStore.metadataGenerationFor(tab.connectionId, tab.database) !== metadataGenerationAtStart) return false;
         if (preparation.cancelled()) return false;
+        if (options?.skipPendingChanges && hasDataTabPendingChanges(tab)) return false;
         setTableMeta(tab.id, tableMetadataToDataTabMeta(reloadedMetadata.metadata, { schema: tableMeta.schema }));
         tableMeta = tableMetaForDataTab(tab) ?? tableMeta;
       }
@@ -5671,12 +5691,14 @@ export const useQueryStore = defineStore("query", () => {
       const sql = await buildRefreshSql(useRowId);
       if (!sql.trim()) throw new Error("Failed to build table refresh SQL");
       if (preparation.cancelled()) return false;
+      if (options?.skipPendingChanges && hasDataTabPendingChanges(tab)) return false;
       updateSql(tab.id, sql);
       const executeOptions = {
         pagination: { limit, offset },
         preserveResultDuringExecution: true,
         publicationOrigin: "refresh" as const,
         reapplyLocalSort: !orderBy?.trim() ? captureLocalResultSort(tab) : undefined,
+        skipPublishIfPendingChanges: options?.skipPendingChanges,
       };
       let refreshExecuteError: unknown = undefined;
       let refreshExecutePublished: boolean | undefined;
@@ -5686,11 +5708,12 @@ export const useQueryStore = defineStore("query", () => {
         refreshExecuteError = error;
       }
       const executedTab = tabs.value.find((candidate) => candidate.id === id);
-      if (refreshExecuteError !== undefined && executedTab === tab && !executedTab.isExecuting && !executedTab.result) {
+      if (refreshExecuteError !== undefined && executedTab === tab && !executedTab.isExecuting && !executedTab.result && !(options?.skipPendingChanges && hasDataTabPendingChanges(executedTab))) {
         // 执行失败以异常上抛且尚未落结果时，先转成标准错误结果再统一判定。
         setErrorResult(id, refreshExecuteError);
       }
       if (refreshExecutePublished === false || executedTab !== tab || executedTab.isExecuting) return false;
+      if (options?.skipPendingChanges && hasDataTabPendingChanges(executedTab)) return false;
       const failedResult = executedTab.result;
       const failedResultGeneration = executedTab.resultViewGeneration;
       const stillOwnsFailedResult = () => {
@@ -5704,6 +5727,7 @@ export const useQueryStore = defineStore("query", () => {
         try {
           const fallbackSql = await buildRefreshSql(false);
           if (!stillOwnsFailedResult()) return false;
+          if (options?.skipPendingChanges && hasDataTabPendingChanges(executedTab)) return false;
           updateSql(tab.id, fallbackSql);
           const fallbackPublished = await executeTabSql(tab.id, fallbackSql, executeOptions);
           const retryTab = tabs.value.find((candidate) => candidate.id === id);
@@ -5720,7 +5744,7 @@ export const useQueryStore = defineStore("query", () => {
       }
       return true;
     } catch (error) {
-      if (preparation.current()) setErrorResult(id, error);
+      if (preparation.current() && !(options?.skipPendingChanges && hasDataTabPendingChanges(tab))) setErrorResult(id, error);
       if (options?.propagateBuildError) throw error;
       return false;
     } finally {
@@ -5733,14 +5757,18 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   async function refreshDataTabsForTable(target: TableDataRefreshTarget, options?: { skipPendingChanges?: boolean }): Promise<number> {
-    const matchingTabs = tabs.value.filter((tab) => tabMatchesTableDataRefreshTarget(tab, target));
-    if (matchingTabs.length === 0) return 0;
+    const matchingTabIds = tabs.value.filter((tab) => tabMatchesTableDataRefreshTarget(tab, target)).map((tab) => tab.id);
+    if (matchingTabIds.length === 0) return 0;
 
     let refreshed = 0;
-    for (const tab of matchingTabs) {
-      // Background imports must preserve unsaved grid edits and cell drafts.
-      if (options?.skipPendingChanges && ((tab.pendingDataChangeCount ?? 0) > 0 || tab.hasPendingDataEditorDraft)) continue;
-      if (await refreshDataTabInternal(tab.id, { supersedeBusy: true, propagateBuildError: true })) refreshed += 1;
+    for (const tabId of matchingTabIds) {
+      // Re-resolve each tab before refreshing: active-tab reuse or closing
+      // while an earlier tab's refresh was in flight can repurpose or remove it.
+      const tab = tabs.value.find((candidate) => candidate.id === tabId);
+      if (!tab || !tabMatchesTableDataRefreshTarget(tab, target)) continue;
+      // Background imports and sidebar mutations must preserve unsaved grid edits and cell drafts.
+      if (options?.skipPendingChanges && hasDataTabPendingChanges(tab)) continue;
+      if (await refreshDataTabInternal(tab.id, { supersedeBusy: true, propagateBuildError: true, skipPendingChanges: options?.skipPendingChanges })) refreshed += 1;
     }
 
     return refreshed;
@@ -7743,6 +7771,8 @@ export const useQueryStore = defineStore("query", () => {
       publicationOrigin?: ResultPublicationOrigin;
       /** Keep the requested page sort across publication and locator fallback. */
       reapplyLocalSort?: ReturnType<typeof captureLocalResultSort>;
+      /** Skip publishing replacement rows/errors if pending grid edits or cell drafts appeared mid-refresh. */
+      skipPublishIfPendingChanges?: boolean;
       mongoSafety?: MongoAggregateSafetyOptions;
       preserveResultDuringExecution?: boolean;
       preserveTotalRowCountDuringExecution?: boolean;
@@ -7900,7 +7930,7 @@ export const useQueryStore = defineStore("query", () => {
     const resumedExecutionTarget = batchResume?.batch.executionTarget;
     const executionConnectionId = resumedExecutionTarget?.connectionId ?? options?.executionTarget?.connectionId ?? tab.connectionId;
     resultSelection.invalidate(tab);
-    const execution = beginExecution(tab, executionId, executionConnectionId, !captureResultRun && updateActiveResultRun ? tab.activeResultRunId : null, tab.queryExecutionStartedAt ?? Date.now());
+    const execution = beginExecution(tab, executionId, executionConnectionId, !captureResultRun && updateActiveResultRun ? tab.activeResultRunId : null, tab.queryExecutionStartedAt ?? Date.now(), options?.skipPublishIfPendingChanges ? { preserveResult: hasDataTabPendingChanges } : undefined);
     // The run this execution updates in place, locked before any await. Completion
     // must not write into a different run the user switched to mid-execution.
     const lockedResultRunId = tab.executingResultRunId;
@@ -9355,11 +9385,14 @@ export const useQueryStore = defineStore("query", () => {
       // fetch (pagination.sessionId present) must neither set nor clear the
       // bit, and the Core no-op (empty script) must neither set nor clear it.
       // Otherwise any result that is not proven read-only dirties the session
-      // monotonically.
+      // until the transaction ends. A script can end it with its own COMMIT, so
+      // only the statements after the last one count (Oracle, #17730).
       if (tab.autoCommit === false && usesProvenReadOnlyStickyTransactionState(effectiveDbType) && !options?.pagination?.sessionId && tab.txnSessionId) {
         const rawResults = annotatedResults.results;
         const isCoreNoOp = rawResults.length > 0 && rawResults.every((result) => result.manual_transaction_no_statement === true);
-        if (!isCoreNoOp && rawResults.some((result) => result.manual_transaction_proven_read_only !== true)) {
+        const transactionEndIndex = effectiveDbType === "oracle" ? rawResults.map((result) => result.execution_error !== true && endsOracleTransaction(result.executedStatement ?? result.sourceStatement)).lastIndexOf(true) : -1;
+        if (transactionEndIndex >= 0) clearTxnPossiblyDirty(tab);
+        if (!isCoreNoOp && rawResults.slice(transactionEndIndex + 1).some((result) => result.manual_transaction_proven_read_only !== true)) {
           tab.txnPossiblyDirty = true;
         }
       }
@@ -9413,6 +9446,14 @@ export const useQueryStore = defineStore("query", () => {
       }
       const current = execution.current();
       if (current) {
+        if (options?.skipPublishIfPendingChanges && hasDataTabPendingChanges(current)) {
+          releaseReplacedResultLargeValues(current, ...results);
+          for (const result of results) {
+            if (result.session_id) void api.closeQuerySession(executionConnectionId, executionDatabase, result.session_id, executionClientSessionId, executionCatalog).catch(() => undefined);
+          }
+          queryExecutionLog("info", "refresh:preserved-pending-changes", { traceId, elapsed: elapsed() });
+          return false;
+        }
         const hadAutoCommitOpenTransaction = current.autoCommitOpenTransaction === true;
         if (current.autoCommit !== false) applyAutoCommitTransactionReport(current, results);
         if (current.mode === "query" && !options?.pagination?.sessionId) {
@@ -9740,6 +9781,9 @@ export const useQueryStore = defineStore("query", () => {
           // A failed background segment must not replace the visible result or
           // silently invalidate pending edits. The next explicit refresh can retry.
           queryExecutionLog("warn", "append-result:preserved-after-error", { traceId, elapsed: elapsed() });
+          return false;
+        } else if (options?.skipPublishIfPendingChanges && hasDataTabPendingChanges(current)) {
+          queryExecutionLog("warn", "refresh:preserved-pending-changes-after-error", { traceId, elapsed: elapsed() });
           return false;
         }
         const errorResult = toErrorResult(e);
@@ -10759,8 +10803,8 @@ export const useQueryStore = defineStore("query", () => {
       const queryBaseSql = effectiveDbType === "mysql" ? stripMysqlClientDisplayCommand(baseSql) : baseSql;
       // SQL pagination can return a full page without setting driver truncation.
       // The backend filters the original batch prefix for supported MySQL
-      // variable assignments or PostgreSQL temporary-table setup.
-      const replaysBatchSetup = effectiveDbType === "mysql" || effectiveDbType === "postgres";
+      // variable assignments, PostgreSQL temporary-table setup, or MaxCompute settings.
+      const replaysBatchSetup = effectiveDbType === "mysql" || effectiveDbType === "postgres" || isMaxComputeJdbcConnection(conn);
       let setupSql: string[] | undefined;
       if (replaysBatchSetup && sourceStatement && Number.isInteger(resultStatementIndex) && resultStatementIndex > 0) {
         const batchStatements = splitSqlStatementRanges(batchSql, effectiveDbType);
@@ -10813,7 +10857,7 @@ export const useQueryStore = defineStore("query", () => {
     return captureQueryResultExportRequest(id)?.(options);
   }
 
-  async function exportQuerySqlDirect(id: string, sql: string, format: "csv" | "xlsx" | "txt", filePath: string, columnComments?: (string | null)[]) {
+  async function exportQuerySqlDirect(id: string, sql: string, format: "csv" | "xlsx" | "txt", filePath: string, columnComments?: (string | null)[], setupSql?: string[]) {
     const source = tabs.value.find((item) => item.id === id);
     if (!source || source.mode !== "query" || !sql.trim()) return;
     const tab = source;
@@ -10834,6 +10878,7 @@ export const useQueryStore = defineStore("query", () => {
       schema: queryExecutionSchemaForTab(tab),
       sql: executableSql,
       queryBaseSql: executableSql,
+      setupSql,
       databaseType: effectiveDbType,
       useAgentCursor: usesAgentCursorForQuery(conn?.db_type, conn?.driver_profile),
       filePath,

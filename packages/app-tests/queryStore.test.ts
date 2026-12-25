@@ -7483,33 +7483,12 @@ test("buildQueryResultExportRequest uses sorted SQL and independent row-limit se
 test("same-tab direct exports use isolated sessions and cancel handlers", async () => {
   const restoreStorage = installMemoryStorage();
   const originalFetch = globalThis.fetch;
-  const originalEventSource = Object.getOwnPropertyDescriptor(globalThis, "EventSource");
   const startedRequests: Array<Record<string, any>> = [];
   const cancelRequests: Array<Record<string, any>> = [];
   const createdExportIds: string[] = [];
+  const statusPrefix = "/api/export/query-result/status/";
+  const completeStatus = new Map<string, () => void>();
 
-  class FakeEventSource {
-    static instances: FakeEventSource[] = [];
-    onopen: ((event: Event) => void) | null = null;
-    onmessage: ((event: MessageEvent) => void) | null = null;
-    onerror: ((event: Event) => void) | null = null;
-
-    constructor(readonly url: string) {
-      FakeEventSource.instances.push(this);
-    }
-
-    close() {}
-
-    emitOpen() {
-      this.onopen?.({} as Event);
-    }
-
-    emitProgress(progress: Record<string, unknown>) {
-      this.onmessage?.({ data: JSON.stringify(progress) } as MessageEvent);
-    }
-  }
-
-  Object.defineProperty(globalThis, "EventSource", { configurable: true, value: FakeEventSource });
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
   const store = useQueryStore();
@@ -7527,14 +7506,18 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
       cancelRequests.push(JSON.parse(String(init?.body ?? "{}")));
       return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
     }
+    if (path.startsWith(statusPrefix)) {
+      const exportId = decodeURIComponent(path.slice(statusPrefix.length));
+      return new Promise<Response>((resolve) => {
+        completeStatus.set(exportId, () => resolve(Response.json({ exportId, tableName: "", rowsExported: 0, totalRows: null, status: "Cancelled", errorMessage: "Export cancelled" })));
+      });
+    }
     return new Response("unexpected request", { status: 500 });
   });
 
   try {
     await store.exportQuerySqlDirect(tabId, "SELECT 1", "csv", "/tmp/first.csv");
     await store.exportQuerySqlDirect(tabId, "SELECT 2", "csv", "/tmp/second.csv");
-    await waitFor(() => FakeEventSource.instances.length === 2);
-    FakeEventSource.instances.forEach((source) => source.emitOpen());
     await waitFor(() => startedRequests.length === 2);
 
     const first = startedRequests[0].request;
@@ -7544,33 +7527,19 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
     assert.equal(second.clientSessionId, `${tabId}:export:${second.exportId}`);
     assert.notEqual(first.clientSessionId, second.clientSessionId);
     assert.notEqual(first.executionId, second.executionId);
+    await waitFor(() => createdExportIds.every((exportId) => completeStatus.has(exportId)));
 
     await tracker.cancelTask(first.exportId);
     assert.deepEqual(cancelRequests, [{ exportId: first.exportId, executionId: first.executionId }]);
     assert.equal(tracker.tasks.value.find((task) => task.exportId === second.exportId)?.status, "Running");
 
-    FakeEventSource.instances[0].emitProgress({
-      exportId: first.exportId,
-      tableName: "",
-      rowsExported: 0,
-      totalRows: null,
-      status: "Cancelled",
-      errorMessage: "Export cancelled",
-    });
-    FakeEventSource.instances[1].emitProgress({
-      exportId: second.exportId,
-      tableName: "",
-      rowsExported: 0,
-      totalRows: null,
-      status: "Cancelled",
-      errorMessage: "Export cancelled",
-    });
+    completeStatus.get(first.exportId)?.();
+    completeStatus.get(second.exportId)?.();
     await waitFor(() => tracker.tasks.value.filter((task) => task.exportId === first.exportId || task.exportId === second.exportId).every((task) => task.status === "Cancelled"));
   } finally {
+    completeStatus.forEach((complete) => complete());
     createdExportIds.forEach((exportId) => tracker.removeTask(exportId));
     globalThis.fetch = originalFetch;
-    if (originalEventSource) Object.defineProperty(globalThis, "EventSource", originalEventSource);
-    else Reflect.deleteProperty(globalThis, "EventSource");
     restoreStorage();
   }
 });

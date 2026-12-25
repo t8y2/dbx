@@ -151,8 +151,6 @@ impl Backend {
             .env("DBX_BIND_ADDR", "127.0.0.1")
             .env("DBX_KYLIN_DESKTOP", "1")
             .env("DBX_PASSWORD", password)
-            // 壳内口令是一次性随机值，禁止界面「查看密码」，避免把本地后端暴露给浏览器
-            .env("DBX_DISABLE_PASSWORD_VIEWER", "1")
             .env("no_proxy", "127.0.0.1,localhost,::1")
             .env("NO_PROXY", "127.0.0.1,localhost,::1")
             .env_remove("DBX_DISABLE_PASSWORD")

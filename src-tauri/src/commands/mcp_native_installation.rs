@@ -359,6 +359,7 @@ fn run_embedded_installer() -> Result<(), String> {
     let (program, arguments): (&str, &[&str]) = ("sh", &["-s"]);
 
     let mut command = dbx_core::process::new_std_command(program);
+    strip_appimage_loader_env(&mut command, std::env::var_os("APPIMAGE").is_some());
     command.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
         .into_iter()
@@ -381,6 +382,17 @@ fn run_embedded_installer() -> Result<(), String> {
     require_success(output, "Native MCP installer")
 }
 
+// An AppImage exports LD_LIBRARY_PATH pointing at its bundled libraries. The
+// installer runs system tools such as curl; inheriting that path makes system
+// curl load the AppImage's older libnghttp2 and abort before downloading the
+// MCP binary. Drop the bundled library path for the installer process so its
+// tools resolve against the host's own libraries.
+fn strip_appimage_loader_env(command: &mut std::process::Command, appimage: bool) {
+    if appimage {
+        command.env_remove("LD_LIBRARY_PATH");
+    }
+}
+
 fn require_success(output: Output, action: &str) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
@@ -398,6 +410,23 @@ fn require_success(output: Output, action: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appimage_installer_drops_bundled_library_path() {
+        let mut command = std::process::Command::new("sh");
+        strip_appimage_loader_env(&mut command, true);
+        assert!(
+            command.get_envs().any(|(key, value)| key == "LD_LIBRARY_PATH" && value.is_none()),
+            "AppImage installer must not inherit LD_LIBRARY_PATH"
+        );
+
+        let mut command = std::process::Command::new("sh");
+        strip_appimage_loader_env(&mut command, false);
+        assert!(
+            !command.get_envs().any(|(key, _)| key == "LD_LIBRARY_PATH"),
+            "non-AppImage installers keep the inherited environment"
+        );
+    }
 
     #[test]
     fn standalone_bin_directory_uses_separate_path_components() {

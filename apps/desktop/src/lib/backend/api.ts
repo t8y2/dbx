@@ -497,6 +497,7 @@ export const saveSavedSqlEditorPositions = forward("saveSavedSqlEditorPositions"
 export const loadTransferTaskLibrary = forward("loadTransferTaskLibrary");
 export const saveTransferTaskLibrary = forward("saveTransferTaskLibrary");
 export const webdavSyncTest = forward("webdavSyncTest");
+export const openTemporaryWorkspace = forward("openTemporaryWorkspace");
 export const migrationStatus = forward("migrationStatus");
 export const migrationStart = forward("migrationStart");
 export const migrationRetry = forward("migrationRetry");

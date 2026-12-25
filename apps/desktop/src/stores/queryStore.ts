@@ -137,6 +137,7 @@ import {
   metadataSchemaForConnection,
   quoteFoldingDatabaseTypeForConnection,
   sqlServerQualifiesSqlWithTabSchema,
+  isMaxComputeJdbcConnection,
 } from "@/lib/database/jdbcDialect";
 import { frontendDeadlineForConnection, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
@@ -781,6 +782,18 @@ function postgresTransactionBoundary(statement: string): { action: "begin" | "co
   const match = /^(commit|end|rollback|abort)(?: (?:work|transaction))?(?: and (chain|no chain))?(?: ;)?$/.exec(command);
   if (!match) return undefined;
   return { action: match[1] === "commit" || match[1] === "end" ? "commit" : "rollback", open: match[2] === "chain" };
+}
+
+/** Forms that leave nothing uncommitted. `ROLLBACK TO` a savepoint keeps the
+ *  transaction open, and `FORCE` settles another, in-doubt transaction. */
+function endsOracleTransaction(statement: string | undefined): boolean {
+  const sql = sqlStatementWithoutLeadingComments(statement);
+  if (!/^(?:COMMIT|ROLLBACK)\b/i.test(sql)) return false;
+  const command = tokenizeSqlSemantic(sql, "oracle")
+    .filter((token) => token.kind !== "comment")
+    .map((token) => token.normalized)
+    .join(" ");
+  return /^(?:commit(?: work)?(?: comment .+| write(?: .+)?)?|rollback(?: work)?)(?: ;)?$/s.test(command);
 }
 
 function isOracleCurrentSchemaStatement(statement: string | undefined): boolean {
@@ -9379,11 +9392,14 @@ export const useQueryStore = defineStore("query", () => {
       // fetch (pagination.sessionId present) must neither set nor clear the
       // bit, and the Core no-op (empty script) must neither set nor clear it.
       // Otherwise any result that is not proven read-only dirties the session
-      // monotonically.
+      // until the transaction ends. A script can end it with its own COMMIT, so
+      // only the statements after the last one count (Oracle, #17730).
       if (tab.autoCommit === false && usesProvenReadOnlyStickyTransactionState(effectiveDbType) && !options?.pagination?.sessionId && tab.txnSessionId) {
         const rawResults = annotatedResults.results;
         const isCoreNoOp = rawResults.length > 0 && rawResults.every((result) => result.manual_transaction_no_statement === true);
-        if (!isCoreNoOp && rawResults.some((result) => result.manual_transaction_proven_read_only !== true)) {
+        const transactionEndIndex = effectiveDbType === "oracle" ? rawResults.map((result) => result.execution_error !== true && endsOracleTransaction(result.executedStatement ?? result.sourceStatement)).lastIndexOf(true) : -1;
+        if (transactionEndIndex >= 0) clearTxnPossiblyDirty(tab);
+        if (!isCoreNoOp && rawResults.slice(transactionEndIndex + 1).some((result) => result.manual_transaction_proven_read_only !== true)) {
           tab.txnPossiblyDirty = true;
         }
       }
@@ -10794,8 +10810,8 @@ export const useQueryStore = defineStore("query", () => {
       const queryBaseSql = effectiveDbType === "mysql" ? stripMysqlClientDisplayCommand(baseSql) : baseSql;
       // SQL pagination can return a full page without setting driver truncation.
       // The backend filters the original batch prefix for supported MySQL
-      // variable assignments or PostgreSQL temporary-table setup.
-      const replaysBatchSetup = effectiveDbType === "mysql" || effectiveDbType === "postgres";
+      // variable assignments, PostgreSQL temporary-table setup, or MaxCompute settings.
+      const replaysBatchSetup = effectiveDbType === "mysql" || effectiveDbType === "postgres" || isMaxComputeJdbcConnection(conn);
       let setupSql: string[] | undefined;
       if (replaysBatchSetup && sourceStatement && Number.isInteger(resultStatementIndex) && resultStatementIndex > 0) {
         const batchStatements = splitSqlStatementRanges(batchSql, effectiveDbType);
@@ -10848,7 +10864,7 @@ export const useQueryStore = defineStore("query", () => {
     return captureQueryResultExportRequest(id)?.(options);
   }
 
-  async function exportQuerySqlDirect(id: string, sql: string, format: "csv" | "xlsx" | "txt", filePath: string, columnComments?: (string | null)[]) {
+  async function exportQuerySqlDirect(id: string, sql: string, format: "csv" | "xlsx" | "txt", filePath: string, columnComments?: (string | null)[], setupSql?: string[]) {
     const source = tabs.value.find((item) => item.id === id);
     if (!source || source.mode !== "query" || !sql.trim()) return;
     const tab = source;
@@ -10869,6 +10885,7 @@ export const useQueryStore = defineStore("query", () => {
       schema: queryExecutionSchemaForTab(tab),
       sql: executableSql,
       queryBaseSql: executableSql,
+      setupSql,
       databaseType: effectiveDbType,
       useAgentCursor: usesAgentCursorForQuery(conn?.db_type, conn?.driver_profile),
       filePath,

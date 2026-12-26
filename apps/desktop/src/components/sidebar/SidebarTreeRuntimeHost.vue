@@ -208,7 +208,7 @@ import {
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
-import { customTypeCapabilities, supportsOracleFamilyTypeManagement, supportsTypeObjectSource, supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
+import { customTypeCapabilities, sidebarObjectKindsForDatabase, supportsOracleFamilyTypeManagement, supportsTypeObjectSource, supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
 import { qualifiedNameForSidebarNode } from "@/lib/sidebar/sidebarTableNameCopy";
 import { schemaIndexIsSameOwner, schemaIndexNodeIdentity } from "@/lib/table/schemaIndexNavigation";
@@ -8618,6 +8618,9 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ label: "", separator: true });
     if (canOpenObjectBrowser.value) {
       items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.openObjectBrowser"), action: openObjectBrowser, icon: TableProperties });
+    }
+    if (node.type === "database" && node.connectionId && hasTreeNodeDatabaseContext(node) && (canOpenObjectBrowser.value || supportsObjectBrowserTreeNode(rawDatabaseType(), "schema")) && sidebarObjectKindsForDatabase(currentDatabaseType()).includes("TABLE")) {
+      items.push({ sidebarActionId: "contextMenu.tableNameFilters", label: t("contextMenu.tableNameFilters"), action: () => emit("open-table-name-filters", node), icon: ListFilter });
     }
     if (node.type === "schema" && node.schema && databaseTypeForNode(node) === "postgres") {
       items.push({

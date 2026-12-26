@@ -21,6 +21,16 @@ function roundTrip(tabs: QueryTab[]) {
 }
 
 describe("openTabsPersistence originalSql round-trip", () => {
+  it("never saves or restores a routine workspace alongside normal SQL drafts", () => {
+    const routine = queryTab({ id: "routine", mode: "pl-routine", pinned: true });
+    const draft = queryTab({ sql: "select 1" });
+    const saved = serializeOpenTabs([routine, draft]);
+    expect(saved.map((tab) => tab.id)).toEqual([draft.id]);
+    const restored = restoreOpenTabsPayload({ tabs: [routine, ...saved], activeTabId: routine.id });
+    expect(restored.tabs.map((tab) => tab.id)).toEqual([draft.id]);
+    expect(restored.activeTabId).toBe(draft.id);
+  });
+
   it("persists bookmarks for drafts and clean files before file content hydrates", () => {
     const tabs = [queryTab({ sql: "a\nb\nc", editorBookmarks: [2, 3] }), queryTab({ id: "file", sql: "a\nb\nc", originalSql: "a\nb\nc", savedSqlId: "saved-example", editorBookmarks: [3] })];
     const saved = serializeOpenTabs(tabs);

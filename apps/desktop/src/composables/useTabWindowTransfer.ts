@@ -536,6 +536,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
 
     if (!nativeTabDrag.value) {
       const payload = createTabWindowTransfer(tab, currentWindowLabel.value);
+      if (!payload) return;
       nativeTabDrag.value = { payload };
       storeDetachedTabTransfer(payload);
     }

@@ -70,7 +70,7 @@ import {
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
-import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
+import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, canSerializeOpenTab, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { createSqlRecoveryWriter } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
@@ -2225,7 +2225,12 @@ export const useQueryStore = defineStore("query", () => {
     activeTabHistory.value = activeTabId.value ? [activeTabId.value] : [];
   }
 
+  function canImportTransferredTab(tab: SavedOpenTab, liveTab?: QueryTab): boolean {
+    return !!tab && canSerializeOpenTab(tab) && (!liveTab || canSerializeOpenTab(liveTab));
+  }
+
   function importTransferredTab(savedTab: SavedOpenTab, liveTab?: QueryTab): string | null {
+    if (!canImportTransferredTab(savedTab, liveTab)) return null;
     if (tabs.value.some((tab) => tab.id === savedTab.id)) return null;
     const restored = restoreOpenTabsPayload({ tabs: [savedTab], activeTabId: savedTab.id });
     const tab = restored.tabs[0];
@@ -2266,6 +2271,7 @@ export const useQueryStore = defineStore("query", () => {
     if (index < 0) return null;
     const tab = tabs.value[index];
     const savedTab = serializeOpenTabs([tab])[0] ?? null;
+    if (!savedTab) return null;
     tabs.value.splice(index, 1);
     removeTabsFromGroups(new Set([id]));
     activeTabHistory.value = activeTabHistory.value.filter((historyId) => historyId !== id);
@@ -2277,7 +2283,11 @@ export const useQueryStore = defineStore("query", () => {
 
   function importTransferredTabs(entries: readonly { tab: SavedOpenTab; liveTab?: QueryTab }[], activeId?: string): boolean {
     // Validate the entire group before registering any of its tabs.
-    if (!entries.length || entries.some(({ tab }) => !tabs.value.some((current) => current.id === tab.id) && !restoreOpenTabsPayload({ tabs: [tab], activeTabId: tab.id }).tabs.length)) return false;
+    if (!entries.length) return false;
+    for (const { tab, liveTab } of entries) {
+      if (!canImportTransferredTab(tab, liveTab)) return false;
+      if (!tabs.value.some((current) => current.id === tab.id) && !restoreOpenTabsPayload({ tabs: [tab], activeTabId: tab.id }).tabs.length) return false;
+    }
     for (const entry of entries) {
       importTransferredTab(entry.tab, entry.liveTab);
     }

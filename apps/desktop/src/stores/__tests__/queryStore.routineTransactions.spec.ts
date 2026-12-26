@@ -1,8 +1,9 @@
 import { createPinia, disposePinia, setActivePinia } from "pinia";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { computed } from "vue";
 
 import { useManualTransactionControls } from "@/lib/editor/useManualTransactionControls";
+import { createTabWindowGroupTransfer, createTabWindowTransfer, tabWindowTransferEntries } from "@/lib/tabs/tabWindowTransfer";
 import { deferred, ended, inspection, target } from "./routineExecutionFixtures";
 
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
@@ -93,6 +94,47 @@ describe("queryStore default transaction mode", () => {
     mocks.saveOpenTabsState.mockResolvedValue(undefined);
     mocks.plRoutineReleaseResults.mockResolvedValue(undefined);
     delete editorSettings.defaultTransactionMode;
+  });
+
+  it("keeps a routine in its own window without disabling local reordering", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const { useRoutineExecutionStore } = await import("@/stores/routineExecutionStore");
+    const query = useQueryStore();
+    const sqlId = query.createTab("oracle-1", "ORCL");
+    const routineId = query.openRoutineExecution({ ...target, connectionId: "oracle-1", database: "ORCL" });
+    const routine = query.tabs.find((tab) => tab.id === routineId)!;
+    const sql = query.tabs.find((tab) => tab.id === sqlId)!;
+    const workspace = useRoutineExecutionStore().workspaces[routineId];
+    expect(workspace).toBeDefined();
+    expect(createTabWindowTransfer(routine, "main")).toBeNull();
+    expect(createTabWindowGroupTransfer([routine, sql], "main")).toBeNull();
+    expect(createTabWindowGroupTransfer([sql, routine], "main", sqlId)).toBeNull();
+    expect(query.detachTabForTransfer(routineId)).toBeNull();
+    expect(query.reorderTab(routineId, sqlId, "before")).toBe(true);
+    expect(query.tabs.map((tab) => tab.id)).toEqual([routineId, sqlId]);
+    expect(useRoutineExecutionStore().workspaces[routineId]).toBe(workspace);
+    expect(mocks.plRoutineReleaseResults).not.toHaveBeenCalled();
+  });
+
+  it("rejects incomplete or window-local transfers before importing any group member", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const source = useQueryStore();
+    const firstId = source.createTab("oracle-1", "ORCL", "first");
+    const secondId = source.createTab("oracle-1", "ORCL", "second");
+    const transfer = createTabWindowGroupTransfer(source.tabs, "main", secondId);
+    assert(transfer);
+    const [first, second] = tabWindowTransferEntries(transfer);
+    const destination = useQueryStore(createPinia());
+    const routine = { ...second.liveTab!, mode: "pl-routine" as const };
+    expect(destination.importTransferredTab(second.tab, routine)).toBeNull();
+    expect(destination.importTransferredTabs([first, { ...second, liveTab: routine }])).toBe(false);
+    expect(destination.importTransferredTabs([first, { tab: { ...second.tab, mode: "pl-routine" } }])).toBe(false);
+    expect(destination.tabs).toHaveLength(0);
+    expect(destination.importTransferredTabs([first, second], transfer.activeTabId)).toBe(true);
+    expect(destination.tabs.map((tab) => tab.id)).toEqual([firstId, secondId]);
+    expect(destination.activeTabId).toBe(secondId);
+    expect(destination.importTransferredTabs([{ ...second, liveTab: routine }])).toBe(false);
+    expect(source.detachTabForTransfer(firstId)?.id).toBe(firstId);
   });
 
   async function startManualRoutineWithLostReply() {

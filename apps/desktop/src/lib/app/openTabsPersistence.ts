@@ -147,10 +147,9 @@ function shouldPersistTabSql(tab: QueryTab) {
   return tab.originalSql !== undefined && tab.sql !== tab.originalSql;
 }
 
-// Pending object-source tabs are transient work surfaces. Persisting one while
-// its request is in flight would restore an empty source tab after restart,
-// because the request itself is intentionally not durable.
-function shouldPersistOpenTab(tab: QueryTab): boolean {
+// Restart and window transfers both need a self-contained snapshot. Routine
+// sessions and in-flight source requests belong to the original window.
+export function canSerializeOpenTab(tab: Partial<Pick<QueryTab, "mode" | "sourceLoad" | "typeManagementDraft">>): boolean {
   return tab.mode !== "pl-routine" && (!tab.sourceLoad || !!tab.typeManagementDraft);
 }
 
@@ -241,7 +240,7 @@ function persistedTabSql(tab: QueryTab): Pick<SavedOpenTab, "sql" | "sqlTruncate
 }
 
 export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
-  return tabs.filter(shouldPersistOpenTab).map((tab) => {
+  return tabs.filter(canSerializeOpenTab).map((tab) => {
     const persistedSql = persistedTabSql(tab);
     const activeResultRunId = tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId;
     return {
@@ -466,7 +465,7 @@ export interface PlannedOpenTabs {
 export function planOpenTabSqlSpill(tabs: QueryTab[]): PlannedOpenTabs {
   const spills: OpenTabSqlSpill[] = [];
   for (const tab of tabs) {
-    if (!shouldPersistOpenTab(tab) || !shouldPersistTabSql(tab)) continue;
+    if (!canSerializeOpenTab(tab) || !shouldPersistTabSql(tab)) continue;
     if (tab.sql.length > MAX_PERSISTED_TAB_SQL_CHARS) spills.push({ tabId: tab.id, sql: tab.sql });
   }
   return { savedTabs: serializeOpenTabs(tabs), spills };

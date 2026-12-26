@@ -2,7 +2,7 @@ import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import { buildExplainSql } from "@/lib/diagram/explainPlan";
 import type { BackendError } from "@/lib/backend/errorUtils";
 import i18n from "@/i18n";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import * as api from "@/lib/backend/api";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
@@ -213,6 +213,7 @@ describe("query execution ownership", () => {
   it("transfers the last selected result to a window that cannot resume the request", async () => {
     const { tab, selected, finish } = await startWithSecondResultSelected();
     const transfer = createTabWindowTransfer(tab, "main");
+    assert(transfer);
     await finish();
     const destination = useQueryStore(createPinia());
     destination.importTransferredTab(transfer.tab, transfer.liveTab);

@@ -64,6 +64,20 @@ describe("row count ownership", () => {
     setActivePinia(undefined);
   });
 
+  it("shares a returned count error without publishing zero and permits a fresh retry", async () => {
+    const { store, id, tab, count } = setup();
+    await store.executeTabSql(id, sql);
+    const manual = store.countTabResultRows(id);
+    count.resolve({ ...rows(0), execution_error: true, columns: ["Error"], rows: [["count failed"]] });
+    await expect(manual).rejects.toThrow("count failed");
+    expect(api.executeQuery).toHaveBeenCalledOnce();
+    expect(tab.resultTotalRowCountLoading).toBe(false);
+    expect(tab.resultTotalRowCount).toBeUndefined();
+    vi.mocked(api.executeQuery).mockResolvedValueOnce(rows(18));
+    expect(await store.countTabResultRows(id)).toBe(18);
+    expect(api.executeQuery).toHaveBeenCalledTimes(2);
+  });
+
   it("shares a running count with manual requests, then recounts on demand", async () => {
     const { store, id, tab, count } = setup();
     await store.executeTabSql(id, sql);

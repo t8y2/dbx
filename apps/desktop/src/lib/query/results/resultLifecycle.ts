@@ -1,3 +1,4 @@
+import { resultPaginationFailures } from "@/lib/query/queryResultError";
 import { buildRunSnapshot } from "./resultSnapshot";
 import { createResultSelection, restoreCachedResultPayload } from "./resultRestore";
 import { toRaw } from "vue";
@@ -479,7 +480,9 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     if (!tab?.result) return;
 
     const wasSorted = !!tab.result.local_sort;
+    const paginationFailure = resultPaginationFailures.get(tab.result);
     assignDisplayedResult(tab, sortResultRows(toRaw(tab.result), tab, column, columnIndex, direction));
+    if (paginationFailure) resultPaginationFailures.set(tab.result, paginationFailure);
     clearLegacySortBaseline(tab);
     // Reordering rows invalidates source-index view snapshots.
     const previousGeneration = tab.resultViewGeneration;

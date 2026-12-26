@@ -2797,12 +2797,12 @@ impl SqlImportRowStream {
         let Some(mut probe) = self.rejected_tables.take() else {
             return rejection;
         };
-        let dialect = sql_import_parser_dialect(self.namespace.family);
         while probe.second.is_none() && self.splitter.is_some() {
             // 余下内容无法解码时，原始的拒绝原因仍然是最有用的信息。
             let Ok(statements) = self.next_statements().await else {
                 break;
             };
+            let dialect = sql_import_parser_dialect(self.namespace.family);
             probe.observe(statements.iter().map(|statement| statement.sql.as_str()), dialect.as_ref());
         }
         probe.into_error(rejection)

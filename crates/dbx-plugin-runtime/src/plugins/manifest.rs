@@ -2229,7 +2229,7 @@ fn supported_icon_path(path: &Path) -> bool {
     })
 }
 
-fn valid_identifier(value: &str) -> bool {
+pub(super) fn valid_identifier(value: &str) -> bool {
     if value.is_empty() || value.len() > 128 {
         return false;
     }

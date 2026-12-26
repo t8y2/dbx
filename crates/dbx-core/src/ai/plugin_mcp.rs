@@ -422,7 +422,8 @@ pub async fn set_scope_rule(
         .into_iter()
         .find(|connection| connection.id == connection_id.trim())
         .ok_or_else(|| "CONNECTION_NOT_FOUND: connection is not available".to_string())?;
-    let manifest = match connection.plugin_id.as_deref() {
+    let plugin_id = crate::plugins::connection_plugin_id(&connection);
+    let manifest = match plugin_id {
         Some(id) => state
             .plugins
             .list_installed()?
@@ -431,7 +432,7 @@ pub async fn set_scope_rule(
             .map(|plugin| plugin.manifest),
         None => None,
     };
-    validate_scope_kind(connection.db_type, connection.plugin_id.as_deref(), manifest.as_ref(), kind.trim())?;
+    validate_scope_kind(connection.db_type, plugin_id, manifest.as_ref(), kind.trim())?;
     if rule.as_ref().is_some_and(|rule| {
         rule.sub_scope.is_some() || rule.sub_scope_kind.is_some() || !rule.toolset_ceilings.is_empty()
     }) {
@@ -488,7 +489,7 @@ pub async fn cli_readonly_external_tool_names(state: &crate::connection::AppStat
             }
         },
     };
-    let Some(plugin_id) = connection.plugin_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) else {
+    let Some(plugin_id) = crate::plugins::connection_plugin_id(&connection) else {
         return Vec::new();
     };
     let installed = match state.plugins.list_installed() {

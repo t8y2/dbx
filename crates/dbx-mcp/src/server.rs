@@ -46,6 +46,7 @@ use dbx_core::{
     mcp_policy::connection_allows_salesforce_dml,
     models::connection::ConnectionConfig,
     models::connection::DatabaseType,
+    plugins::connection_plugin_id,
     production_safety::{
         is_production_database, mongo_pipeline_targets_production_database,
         sql_references_disallowed_database_for_connection, targets_production_database,
@@ -2819,7 +2820,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_list_connections",
-        description = "List database connections configured in DBX. Returns connection IDs, names, group paths, database types, endpoints, selected databases, and saved connection notes.",
+        description = "List visible DBX connections with IDs, names, groups, database types, endpoints, databases and notes. Plugin rows also identify their saved plugin_id, plugin_connection_provider and plugin_connection_type when available. Use the plugin ID to look up authorized tools.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn list_connections(
@@ -4815,7 +4816,14 @@ impl DbxMcpServer {
         };
         let connection = &resolved.connection;
         if connection.db_type != DatabaseType::Redis {
-            return tool_error("INVALID_CONNECTION_TYPE", format!("Connection \"{}\" is not Redis.", connection.name));
+            let kind = connection_plugin_id(connection)
+                .map_or_else(|| connection.db_type.as_str().to_owned(), |id| format!("plugin {id}"));
+            return tool_error(
+                "INVALID_CONNECTION_TYPE",
+                format!(
+                    "The selected connection uses {kind}. Choose a connection with db_type=redis from dbx_list_connections and pass its connection_id."
+                ),
+            );
         }
         let database = match self.resolve_redis_database(request.db, &resolved) {
             Ok(database) => database,
@@ -6530,7 +6538,7 @@ impl DbxMcpServer {
                 .await
                 .map_err(|error| backend_tool_error("CONNECTION_LOAD_ERROR", error))?
                 .into_iter()
-                .find(|connection| connection.id == id && connection.plugin_id.as_deref() == Some(&entry.plugin_id))
+                .find(|connection| connection.id == id && connection_plugin_id(connection) == Some(&entry.plugin_id))
                 .ok_or_else(|| tool_error("CONNECTION_NOT_FOUND", "Plugin connection changed."))?;
             if !entry.tool.read_only {
                 if connection.read_only {
@@ -7010,7 +7018,7 @@ impl DbxMcpServer {
             self.backend.load_connections().await.map_err(|error| tool_error("CONNECTION_LOAD_ERROR", error))?;
         let mut allowed: std::collections::BTreeMap<String, Vec<(String, String)>> = std::collections::BTreeMap::new();
         for config in connections {
-            let Some(plugin_id) = config.plugin_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) else {
+            let Some(plugin_id) = connection_plugin_id(&config) else {
                 continue;
             };
             if !self.scope.matches_group(group_paths.get(&config.id))
@@ -7329,7 +7337,7 @@ impl DbxMcpServer {
             self.backend.load_connections().await.map_err(|error| tool_error("CONNECTION_LOAD_ERROR", error))?;
         Ok(connections
             .into_iter()
-            .filter(|config| config.plugin_id.as_deref().is_some_and(|id| !id.trim().is_empty()))
+            .filter(|config| connection_plugin_id(config).is_some())
             .map(|config| (config.id, config.read_only))
             .collect())
     }
@@ -9502,9 +9510,12 @@ fn format_credential_update_result(
 }
 
 fn format_connections(connections: &[ConnectionSummary]) -> String {
-    let mut output = String::from(
-        "| ID | Name | Group Path | Type | Host | Port | Database | Note |\n| --- | --- | --- | --- | --- | --- | --- | --- |",
-    );
+    let show_plugins = connections.iter().any(|row| row.db_type == DatabaseType::Plugin.as_str());
+    let mut headers = vec!["ID", "Name", "Group Path", "Type", "Host", "Port", "Database", "Note"];
+    if show_plugins {
+        headers.extend(["Plugin ID", "Provider", "Plugin type"]);
+    }
+    let mut output = format!("| {} |\n|{}", headers.join(" | "), " --- |".repeat(headers.len()));
     for connection in connections {
         output.push_str(&format!(
             "\n| {} | {} | {} | {} | {} | {} | {} | {} |",
@@ -9517,6 +9528,14 @@ fn format_connections(connections: &[ConnectionSummary]) -> String {
             escape_cell(&connection.database),
             escape_cell(&connection.note),
         ));
+        if show_plugins {
+            output.push_str(&format!(
+                " {} | {} | {} |",
+                connection.plugin.plugin_id.as_deref().unwrap_or_default(),
+                connection.plugin.plugin_connection_provider.as_deref().unwrap_or_default(),
+                connection.plugin.plugin_connection_type.as_deref().unwrap_or_default(),
+            ));
+        }
     }
     output
 }
@@ -11021,6 +11040,38 @@ mod tests {
                 }
             ]
         })
+    }
+
+    #[tokio::test]
+    async fn plugin_discovery_uses_saved_owners_without_including_stale_native_bindings() {
+        let mut first = plugin_connection("one", "shared", "example.alpha");
+        first.plugin_connection_type = Some("ssh".into());
+        first.plugin_connection_provider = Some("example.alpha.shell".into());
+        let mut second = plugin_connection("two", "shared", "example.beta");
+        second.plugin_connection_type = Some("ssh".into());
+        second.plugin_connection_provider = Some("example.beta.shell".into());
+        let mut native = connection("cache", "cache", "redis", "5");
+        native.plugin_id = Some("example.alpha".into());
+        let backend = Arc::new(FakeBackend {
+            connections: vec![first, second, native, plugin_connection("hidden", "hidden", "example.private")],
+            ..Default::default()
+        });
+        let scope = McpScope { connection_ids: vec!["one".into(), "two".into(), "cache".into()], ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend, scope, false);
+        let listed = server.list_connections(Parameters(ListConnectionsRequest {})).await;
+        let rows = listed.structured_content.as_ref().unwrap()["connections"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["db_type"], "plugin");
+        assert_eq!(rows[0]["plugin_id"], "example.alpha");
+        assert_eq!(rows[1]["plugin_connection_type"], "ssh");
+        assert_eq!(rows[1]["plugin_connection_provider"], "example.beta.shell");
+        assert!(rows[2].get("plugin_id").is_none());
+        assert!(result_text(&listed).contains("example.alpha.shell"));
+        assert!(!result_text(&listed).contains("example.private"));
+        let allowed = server.allowed_plugin_connections().await.unwrap();
+        assert_eq!(allowed["example.alpha"], vec![("one".to_string(), "shared".to_string())]);
+        assert_eq!(allowed["example.beta"], vec![("two".to_string(), "shared".to_string())]);
+        assert!(!allowed.contains_key("example.private"));
     }
 
     #[tokio::test]
@@ -13152,6 +13203,7 @@ mod tests {
             database: "app".to_string(),
             group_path: vec!["Project|A".to_string(), "Staging\nWest".to_string()],
             note: "Application | staging\nRead-only queries".to_string(),
+            plugin: Default::default(),
         }]);
         assert!(output.contains("id\\|1"));
         assert!(output.contains("local pg"));

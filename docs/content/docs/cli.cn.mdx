@@ -72,6 +72,8 @@ dbx context local --tables users,orders
 dbx open local users
 ```
 
+对于 `type` 为 `plugin` 的连接，`dbx connections list --json` 会列出保存的插件 ID（`plugin_id`）、提供者 ID（`plugin_connection_provider`）和连接类型（`plugin_connection_type`）。旧记录可能缺少其中一些字段。多个插件可以提供同一种类型，一个插件也可以提供多种类型。请按这些标识区分服务，避免根据显示名称或端口猜测。
+
 ## 诊断
 
 使用 `dbx doctor` 查看本地 DBX 路径、连接存储健康状态，以及桌面端 bridge 是否可用：

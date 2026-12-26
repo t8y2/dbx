@@ -15,6 +15,7 @@ use dbx_core::{
     history::HistoryEntry,
     mcp_policy::{connection_group_layout, McpConnectionGroupPath, McpGroupLayout},
     models::connection::{ConnectionConfig, DatabaseType},
+    plugins::{connection_plugin_id, PluginConnectionIdentity},
     storage::{DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState, Storage},
 };
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,8 @@ pub struct ConnectionSummary {
     pub database: String,
     pub group_path: Vec<String>,
     pub note: String,
+    #[serde(flatten)]
+    pub plugin: PluginConnectionIdentity,
 }
 
 impl From<&ConnectionConfig> for ConnectionSummary {
@@ -57,6 +60,7 @@ impl From<&ConnectionConfig> for ConnectionSummary {
             database: config.database.clone().unwrap_or_default(),
             group_path: Vec::new(),
             note: config.note.clone(),
+            plugin: PluginConnectionIdentity::from(config),
         }
     }
 }
@@ -1319,7 +1323,7 @@ impl LocalBackend {
                 .get(connection_id)
                 .cloned()
                 .ok_or_else(|| format!("Connection not found: {connection_id}"))?;
-            if config.plugin_id.as_deref() != Some(plugin_id) {
+            if connection_plugin_id(&config) != Some(plugin_id) {
                 return Err(format!("Connection \"{connection_id}\" is not bound to plugin \"{plugin_id}\""));
             }
             let lifecycle = self.plugin_tool_lifecycle(&config).await?;

@@ -73,9 +73,20 @@ export async function collectSidebarRemoteSearchResults(options: {
 
 export function mergeSidebarRemoteSearchResults(nodes: TreeNode[], results: readonly SidebarRemoteSearchResult[]): TreeNode[] {
   if (!results.length) return nodes;
-  return nodes.map((node) => {
-    const children = node.children ? mergeSidebarRemoteSearchResults(node.children, results) : undefined;
-    const result = results.find((candidate) => nodeMatchesRegexScopeIdentity(node, candidate.parentNodeId, candidate));
+  // IDs can repeat across catalogs. Narrow the candidates once, then keep the
+  // full scope check without scanning every searched group for every tree row.
+  const byParent = new Map<string, SidebarRemoteSearchResult[]>();
+  for (const result of results) {
+    const id = result.parentNodeId;
+    const group = byParent.get(id);
+    if (group) group.push(result);
+    else byParent.set(id, [result]);
+  }
+  return nodes.map(mergeNode);
+
+  function mergeNode(node: TreeNode): TreeNode {
+    const children = node.children?.map(mergeNode);
+    const result = byParent.get(node.id)?.find((candidate) => nodeMatchesRegexScopeIdentity(node, candidate.parentNodeId, candidate));
     if (!result) return children === node.children ? node : { ...node, children };
     const merged = [...(children ?? [])];
     const identities = new Set(merged.map((child) => child.id));
@@ -86,7 +97,7 @@ export function mergeSidebarRemoteSearchResults(nodes: TreeNode[], results: read
       }
     }
     return { ...node, children: merged };
-  });
+  }
 }
 
 export function removeVerifiedSidebarTriggerSearchResult(results: readonly SidebarRemoteSearchResult[], node: TreeNode): SidebarRemoteSearchResult[] {

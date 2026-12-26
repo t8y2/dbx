@@ -1,9 +1,9 @@
 import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey, oracleCompletionCacheKey } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
-import { executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { firstStatementStartingAfter, executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
-import { scalarPositionToUtf16Offset } from "@/lib/sql/errorPosition";
+import { scalarPositionToUtf16Offset } from "@/lib/sql/sqlDiagnostics";
 import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan, SqlSyntaxDiagnostic } from "@/types/database";
 
 export interface SqlSemanticDiagnostic {
@@ -34,16 +34,27 @@ export interface SqlSemanticDiagnosticVisibleRange {
  */
 export const MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH = 100_000;
 
-export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRanges: readonly SqlSemanticDiagnosticVisibleRange[], databaseType?: DatabaseType, cachedStatements?: readonly SqlTextRange[], parameterOptions?: { compatibilityMode?: string }): SqlTextRange[] {
+export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRanges: readonly SqlSemanticDiagnosticVisibleRange[], databaseType?: DatabaseType, cachedStatements?: readonly SqlTextRange[], parameterOptions?: { compatibilityMode?: string }, limit = Infinity): SqlTextRange[] {
   const statements = databaseType === "sqlserver" ? sqlServerSemanticDiagnosticRanges(sql) : (cachedStatements ?? executableStatementRanges(sql, databaseType, parameterOptions));
   if (statements.length === 0 || visibleRanges.length === 0) return [];
 
   const selected: SqlTextRange[] = [];
   const seen = new Set<string>();
-  for (const statement of statements) {
+  let from = sql.length,
+    to = 0;
+  for (const visible of visibleRanges) {
+    from = Math.min(from, visible.from);
+    to = Math.max(to, visible.to);
+  }
+  // Executable statements are ordered and disjoint. A statement beginning
+  // before the viewport can extend into it, so include its predecessor.
+  const start = Math.max(0, firstStatementStartingAfter(statements, from) - 1);
+  for (let index = start; index < statements.length && selected.length < limit; index++) {
+    const statement = statements[index];
+    if (statement.from >= to) break;
+    if (!visibleRanges.some((visibleRange) => rangesIntersect(statement, visibleRange))) continue;
     if (statement.to - statement.from > MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH) continue;
     if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) continue;
-    if (!visibleRanges.some((visibleRange) => rangesIntersect(statement, visibleRange))) continue;
     const key = `${statement.from}:${statement.to}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -332,21 +343,25 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
 
   for (const column of analysis.columns) {
     if (isUnquotedOracleBuiltinReference(column, schema)) continue;
+    const scope = column.scope_id == null ? undefined : scopesById.get(column.scope_id);
+    if (schema.databaseType === "sqlserver" && !column.qualifier && scope?.direct_table_sources_only === false) continue;
     const table = resolveColumnTable(column, tables, knownTables, schema.sql, scopesById);
-    if (!table) continue;
-    if (schema.missingTables?.has(tableReferenceKey(table))) continue;
+    if (!table) {
+      if (!isMissingSqlServerJoinColumn(column, tables, schema, scope)) continue;
+    } else {
+      if (schema.missingTables?.has(tableReferenceKey(table)) || (schema.databaseType === "sqlserver" && isSqlVirtualTableReference(table, schema.databaseType))) continue;
+      const columns = columnsForTable(table, schema);
+      if (!columns) continue;
 
-    const columns = columnsForTable(table, schema);
-    if (!columns) continue;
-
-    const columnNames = new Set(columns.map((item) => normalizeName(item.name)));
-    if (columnNames.has(normalizeName(column.name))) continue;
-    // Caché/IRIS arrow syntax refers to another table. The base-table
-    // columns cannot establish whether that property exists.
-    if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, column.span, arrowPropertyOffsets)) continue;
-    if (schema.databaseType === "tdengine" && normalizeName(column.name) === DBX_TDENGINE_TBNAME_COLUMN) {
-      tdengineStableTables ??= tdengineStableTableKeys(schema.tables);
-      if (tdengineStableTables.has(tableReferenceKey(table))) continue;
+      const columnNames = new Set(columns.map((item) => normalizeName(item.name)));
+      if (columnNames.has(normalizeName(column.name))) continue;
+      // Caché/IRIS arrow syntax refers to another table. The base-table
+      // columns cannot establish whether that property exists.
+      if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, column.span, arrowPropertyOffsets)) continue;
+      if (schema.databaseType === "tdengine" && normalizeName(column.name) === DBX_TDENGINE_TBNAME_COLUMN) {
+        tdengineStableTables ??= tdengineStableTableKeys(schema.tables);
+        if (tdengineStableTables.has(tableReferenceKey(table))) continue;
+      }
     }
 
     // SQL engines allow SELECT projection aliases in ORDER BY/GROUP BY (and,
@@ -413,7 +428,21 @@ function isUnquotedOracleBuiltinReference(column: SqlColumnReference, schema: Sq
 }
 
 export function isSqlVirtualTableReference(table: { name: string; schema?: string | null }, databaseType?: DatabaseType): boolean {
+  if (databaseType === "sqlserver") return /^[#@]/.test(table.name);
   return databaseType === "mysql" && !table.schema && normalizeName(table.name) === "dual";
+}
+
+function isMissingSqlServerJoinColumn(column: SqlColumnReference, tables: SqlTableReference[], schema: SqlSemanticDiagnosticSchema, scope?: SqlReferenceScope): boolean {
+  if (schema.databaseType !== "sqlserver" || column.qualifier || !scope?.direct_table_sources_only || scope.parent_id != null) return false;
+  const sources = tables.filter((table) => table.scope_id === scope.id);
+  if (sources.length < 2) return false;
+  const name = normalizeName(column.name);
+  return sources.every((table) => {
+    if (isSqlVirtualTableReference(table, schema.databaseType) || schema.missingTables?.has(tableReferenceKey(table))) return false;
+    const key = displayTableName(table);
+    const columns = schema.columnsByTable.get(key) ?? schema.columnsByTable.get(normalizeName(key));
+    return !!columns?.length && columns.every((item) => normalizeName(item.name) !== name);
+  });
 }
 
 function isVisibleProjectionAlias(sql: string, span: SqlTextSpan, name: string, databaseType?: DatabaseType): boolean {

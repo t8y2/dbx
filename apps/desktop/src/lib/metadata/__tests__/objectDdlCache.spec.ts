@@ -211,6 +211,20 @@ describe("objectDdlCache", () => {
     expect(mocks.deleteSchemaCachePrefix).toHaveBeenCalledWith(objectDdlCacheKey(request));
   });
 
+  it("invalidates schema-less MySQL DDL entries by database, including tabs that mirror the database in schema", async () => {
+    const hoverRequest = { connectionId: "mysql-1", database: "shop_db", schema: "", tableName: "users" } as const;
+    const mirroredRequest = { ...hoverRequest, schema: "shop_db" };
+    mocks.getTableDisplayDdl.mockResolvedValueOnce("before hover").mockResolvedValueOnce("before mirrored");
+    await expect(loadObjectDdl(hoverRequest)).resolves.toMatchObject({ ddl: "before hover", cacheStatus: "remote" });
+    await expect(loadObjectDdl(mirroredRequest)).resolves.toMatchObject({ ddl: "before mirrored", cacheStatus: "remote" });
+
+    await invalidateObjectDdlCache({ connectionId: "mysql-1", database: "shop_db" });
+
+    mocks.getTableDisplayDdl.mockResolvedValueOnce("after hover").mockResolvedValueOnce("after mirrored");
+    await expect(loadObjectDdl(hoverRequest)).resolves.toMatchObject({ ddl: "after hover", cacheStatus: "remote" });
+    await expect(loadObjectDdl(mirroredRequest)).resolves.toMatchObject({ ddl: "after mirrored", cacheStatus: "remote" });
+  });
+
   it("reloads from the database after table-level persisted cache invalidation", async () => {
     mocks.getTableDisplayDdl.mockResolvedValueOnce("old ddl").mockResolvedValueOnce("new ddl");
 

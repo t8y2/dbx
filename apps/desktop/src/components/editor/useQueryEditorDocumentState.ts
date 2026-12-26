@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { computed, watch, nextTick } from "vue";
 import { foldEffect, foldedRanges, unfoldEffect } from "@codemirror/language";
 import { Transaction, type StateEffect } from "@codemirror/state";
@@ -162,7 +163,7 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
   function swapEditorDocument(doc: string) {
     const currentView = view.value;
     if (!currentView || !runtime.historyResetComp || !runtime.codeMirrorHistory) return;
-    if (doc !== currentView.state.doc.toString()) {
+    if (doc !== sqlDocumentText(currentView.state.doc)) {
       currentView.dispatch({
         changes: { from: 0, to: currentView.state.doc.length, insert: doc },
         annotations: Transaction.addToHistory.of(false),
@@ -204,6 +205,10 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
     viewportOwnerTabId = tabId;
     lastEmittedViewport = undefined;
     clearScheduledPreviewContextRefresh();
+    // Take the incoming state out before evicting. The active view owns it
+    // now, and its old snapshot must not displace an inactive tab's undo stack.
+    const cached = tabId === undefined ? undefined : tabStateCache.get(tabId);
+    if (tabId !== undefined) tabStateCache.delete(tabId);
     if (prevTabId !== undefined) {
       tabStateCache.set(prevTabId, {
         state: currentView.state,
@@ -214,7 +219,6 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
         if (!oldest.done) tabStateCache.delete(oldest.value);
       }
     }
-    const cached = tabId === undefined ? undefined : tabStateCache.get(tabId);
     if (!cached) {
       swapEditorDocument(lfModelValue.value);
       restoreBookmarks();
@@ -245,7 +249,7 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
     applyEditorShortcutKeymaps();
     applyEditorIndentExtension();
     applyEditorCompletionExtension();
-    const previousDoc = currentView.state.doc.toString();
+    const previousDoc = sqlDocumentText(currentView.state.doc);
     const documentChanged = lfModelValue.value !== previousDoc;
     const hydrating = !previousDoc.length && !!props.bookmarkLines?.length;
     if (documentChanged) {

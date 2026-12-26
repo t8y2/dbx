@@ -126,16 +126,17 @@ test("PR notification automation stays disabled while its configuration is retai
   assert.equal(evaluateCondition(job(content, "notify"), { event: { pull_request: {} } }), false);
 });
 
-test("plugin checks run once before unchanged cross-platform verification", () => {
+test("CNB owns Linux plugin checks while cross-platform verification stays on GitHub", () => {
   const content = workflow("plugin-dev-host");
   const checks = job(content, "checks");
   const tests = job(content, "test");
+  assert.match(checks, /if: \$\{\{ false \}\}/);
   assert.match(checks, /runs-on: ubuntu-24\.04/);
   assert.match(checks, /npm run lint --prefix plugins\/sdk\/dev-host/);
   assert.match(checks, /npm run fmt:check --prefix plugins\/sdk\/dev-host/);
   assert.doesNotMatch(checks, /cargo|setup-go|rust-toolchain/);
-  assert.match(tests, /needs: checks/);
-  assert.match(tests, /os: \[ubuntu-24\.04, macos-15, windows-2022\]/);
+  assert.match(tests, /os: \[macos-15, windows-2022\]/);
+  assert.doesNotMatch(tests, /ubuntu-24\.04/);
   assert.doesNotMatch(tests, /npm run (?:lint|fmt:check)/);
   for (const command of ["npm test --prefix plugins/sdk/dev-host", "cargo nextest run", "cargo test --doc", "npm test --prefix packages/plugin-cli", "node scripts/verify-plugin-cli-package.mjs", "DBX_PLUGIN_CLI_VERIFY_NATIVE: '1'"]) {
     assert.ok(tests.includes(command), command);

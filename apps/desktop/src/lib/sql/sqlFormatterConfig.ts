@@ -1,3 +1,5 @@
+import type { SqlFormatDialect } from "./sqlFormatter";
+
 export const SQL_FORMATTER_CONFIG_VERSION = 2;
 export const SQL_FORMATTER_CONFIG_FORMATTER = "sql-formatter";
 
@@ -394,9 +396,28 @@ export function syncSqlFormatterConfigDraft(text: string, syncSettings: (setting
   return result;
 }
 
-export function sqlFormatterOptions(settings: unknown) {
+/**
+ * The one casing rule for SQL keywords DBX *generates* — completion templates,
+ * generated DML/quick actions, prefilled queries — so every surface agrees with
+ * the formatter (#17301).
+ *
+ * Generated text starts from the canonical UPPER spelling of a keyword, which is
+ * why only `lower` rewrites it: `upper` keeps the canonical spelling and
+ * `preserve` refers to text the user typed (never rewrite that), not to text DBX
+ * authors. Callers pass only keyword literals through this, never identifiers.
+ */
+export function sqlKeywordCaseText(value: string, keywordCase?: SqlFormatterCase): string {
+  return keywordCase === "lower" ? value.toLowerCase() : value.toUpperCase();
+}
+
+export function sqlFormatterOptions(settings: unknown, dialect: SqlFormatDialect = "generic") {
   const normalized = sqlFormatterOptionSettings(settings);
   const paramTypes = normalized.paramTypes ?? {};
+  const positional = paramTypes.positional ?? true;
+  const custom = [...(paramTypes.custom ?? []), ...DBX_CUSTOM_PARAM_TYPES];
+  // sql-formatter 先匹配占位符，再匹配运算符。让 PostgreSQL 识别 ?|、?&、?# 和 ?-，
+  // 同时保留 ?-- 注释和 ?-1 减法中的位置参数
+  if (dialect === "postgres" && positional) custom.push({ regex: String.raw`\?(?![|&#]|-(?![-\d]))` });
   return {
     keywordCase: normalized.keywordCase,
     dataTypeCase: normalized.dataTypeCase,
@@ -417,9 +438,9 @@ export function sqlFormatterOptions(settings: unknown) {
     newlineBeforeSemicolon: normalized.newlineBeforeSemicolon,
     paramTypes: {
       ...paramTypes,
-      positional: paramTypes.positional ?? true,
+      positional: dialect !== "postgres" && positional,
       named: paramTypes.named ?? [":", "@"],
-      custom: [...(paramTypes.custom ?? []), ...DBX_CUSTOM_PARAM_TYPES],
+      custom,
     },
   };
 }

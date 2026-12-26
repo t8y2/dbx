@@ -780,7 +780,7 @@ export function buildSimpleObjectTreeNodes({ nodeId, connectionId, database, sch
     // same reason the grouped one does: ` orders` and `orders` are two tables,
     // and folding them here drops one node and points the survivor at the wrong
     // table. Any other object kind keeps the normalized identity it always had.
-    const exactTableIdentifier = isTableLikeObjectKind(objectType);
+    const exactTableIdentifier = isTableLikeObjectKind(objectType) || (objectType === "SEQUENCE" && databaseType === "sundb");
     const name = schemaIndex || postgresSequence || exactTableIdentifier ? obj.name : normalizeDatabaseObjectName(obj.name);
     if (!name.trim()) continue;
 
@@ -1115,7 +1115,7 @@ export function buildGroupedObjectTreeNodes({
     // Table-like rows keep the driver-reported identifier through the group
     // bucket so the child builders below cannot fold `\` orders \`` into
     // `\`orders\``.
-    const exactIdentifier = isTableLikeObjectKind(t);
+    const exactIdentifier = isTableLikeObjectKind(t) || (t === "SEQUENCE" && databaseType === "sundb");
     const exactIdentity = schemaIndex || postgresSequence || exactIdentifier;
     const name = exactIdentity ? obj.name : normalizeDatabaseObjectName(obj.name);
     if (!name.trim()) continue;
@@ -1151,7 +1151,7 @@ export function buildGroupedObjectTreeNodes({
           const objectType = normalizeObjectType(obj.object_type);
           const schemaIndex = objectType === "INDEX" && supportsSchemaIndexManagement(databaseType);
           const postgresSequence = objectType === "SEQUENCE" && databaseType === "postgres";
-          const exactChildIdentifier = isTableLikeObjectKind(objectType);
+          const exactChildIdentifier = isTableLikeObjectKind(objectType) || (objectType === "SEQUENCE" && databaseType === "sundb");
           const childSchema = schemaIndex || postgresSequence || exactChildIdentifier ? (obj.schema ?? schema) : obj.schema ? normalizeDatabaseObjectName(obj.schema) : schema;
           const childType = typeof def.childType === "function" ? def.childType(objectType) : def.childType;
           const objectTypeSuffix = objectType === "PACKAGE" || objectType === "PACKAGE_BODY" || objectType === "TYPE" || objectType === "TYPE_BODY" ? `:${objectType}` : "";

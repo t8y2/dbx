@@ -41,3 +41,9 @@ export function isQueryTimeoutErrorMessage(message: string, backendError?: Backe
     /\bquery\b[\s\S]{0,80}\bexceeded\b[\s\S]{0,80}\b(?:execution\s+)?time\b/.test(lower)
   );
 }
+
+// The DBX envelope uses a generic SQL error code. Native MySQL keeps the
+// server number in the detail even when the rest of the error is localized.
+export function isMysqlCollationError(message: string, backendError?: BackendError): boolean {
+  return /\bERROR\s+(?:1267|1270|1271)\b(?:\s*\(HY000\))?\s*:/i.test(backendError?.detail || message);
+}

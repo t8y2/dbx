@@ -4270,6 +4270,10 @@ export default withEnglishFallback({
     loading: "Démarrage de DBX…",
     loadFailed: "Impossible de charger DBX. Veuillez réessayer.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "Le script n'inclut pas les mots de passe",
+  },
   common: {
     fileNotFound: "Le fichier n'existe pas : {path}",
     loading: "Chargement...",

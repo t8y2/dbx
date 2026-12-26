@@ -3152,6 +3152,10 @@ export default withEnglishFallback({
     legacy: "Arka uç bir hata döndürdü.",
     unknown: "Beklenmeyen bir arka uç hatası oluştu.",
   },
+  sqlServerCreate: {
+    script: "Betik",
+    secretsOmitted: "Parolalar betiğe dahil edilmez",
+  },
   common: {
     fileNotFound: "Dosya mevcut değil: {path}",
     loading: "Yükleniyor...",

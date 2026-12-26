@@ -4522,6 +4522,10 @@ export default withEnglishFallback({
     legacy: "バックエンドがエラーを返しました。",
     unknown: "予期しないバックエンドエラーが発生しました。",
   },
+  sqlServerCreate: {
+    script: "スクリプト",
+    secretsOmitted: "スクリプトにパスワードは含まれません",
+  },
   common: {
     fileNotFound: "ファイルが存在しません: {path}",
     loading: "読み込み中...",

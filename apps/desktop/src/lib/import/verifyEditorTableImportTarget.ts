@@ -1,7 +1,7 @@
 import { isSchemaAware, supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { connectionUsesConnectionRootSchemaMode, effectiveDatabaseTypeForConnection, metadataSchemaForConnection, objectListSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
-import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
+import { foldsUnquotedIdentifiers, sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 import { isTdengineStableTableType } from "@/lib/table/tableEditing";
 import type { ConnectionConfig, DatabaseType, QueryTab, TableInfo } from "@/types/database";
@@ -27,8 +27,6 @@ export type EditorTableImportVerificationResult = { ok: true; target: VerifiedTa
 
 const WRITABLE_IMPORT_TABLE_TYPES = new Set(["TABLE", "BASE_TABLE", "PARTITIONED_TABLE", "SYSTEM_VERSIONED", "CHILD_TABLE", "NORMAL_TABLE", "LOCAL_TEMPORARY", "TEMPORARY_TABLE", "TEMP_TABLE", "MANAGED_TABLE", "TRANSACTIONAL_TABLE"]);
 
-const CASE_FOLDING_DIALECT_IDS = new Set(["postgres", "oracle", "snowflake"]);
-
 export function isWritableImportTableType(tableType: string | null | undefined): boolean {
   const normalized = tableType
     ?.trim()
@@ -49,7 +47,7 @@ export function sourceTabMatchesImportOrigin(tab: Pick<QueryTab, "id" | "mode" |
 
 function matchMetadataTables(rows: readonly TableInfo[], options: { tableName: string; schema?: string; nameQuoted?: boolean; schemaQuoted?: boolean; databaseType?: DatabaseType }): TableInfo[] {
   const dialect = sqlSemanticDialectFor({ databaseType: options.databaseType });
-  const caseFoldingDialect = CASE_FOLDING_DIALECT_IDS.has(dialect.id);
+  const caseFoldingDialect = foldsUnquotedIdentifiers(dialect);
   const expectedName = dialect.normalizeIdentifier(options.tableName, options.nameQuoted);
   const expectedSchema = options.schema ? dialect.normalizeIdentifier(options.schema, options.schemaQuoted) : undefined;
 

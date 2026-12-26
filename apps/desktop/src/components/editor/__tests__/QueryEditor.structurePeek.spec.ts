@@ -17,7 +17,7 @@ vi.mock("@/lib/metadata/objectMetadataCache", async (importOriginal) => ({
   loadObjectMetadataFacet: vi.fn(async () => ({ value: [] })),
 }));
 
-async function mountEditor(sql: string, dialect: "mysql" | "postgres") {
+async function mountEditor(sql: string, databaseType: "mysql" | "postgres" | "oracle" | "snowflake") {
   const pinia = createPinia();
   useSettingsStore(pinia).editorSettings.sidebarMenuLayout = "full";
   const lookup = vi.spyOn(useConnectionStore(pinia), "lookupLocalCompletionTables");
@@ -25,7 +25,8 @@ async function mountEditor(sql: string, dialect: "mysql" | "postgres") {
   vi.spyOn(ddlCache, "loadObjectDdl").mockResolvedValue({ ddl: "CREATE TABLE orders (id int)", cacheStatus: "memory" });
   const host = document.createElement("div");
   document.body.append(host);
-  const app = createApp(() => h(QueryEditor, { modelValue: sql, tabId: "peek", connectionId: "c", database: "shop", databaseType: dialect, dialect, autoFocus: false }));
+  const dialect = databaseType === "postgres" ? "postgres" : "mysql";
+  const app = createApp(() => h(QueryEditor, { modelValue: sql, tabId: "peek", connectionId: "c", database: "shop", databaseType, dialect, autoFocus: false }));
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "zh", messages: { zh: zh as DefineLocaleMessage }, missingWarn: false, fallbackWarn: false }));
   onTestFinished(() => {
@@ -75,6 +76,31 @@ it.each([
   expect(document.querySelectorAll("[data-structure-peek-panel]")).toHaveLength(2);
   expect(Number(original.style.zIndex)).toBeGreaterThan(Number(other.style.zIndex));
   expect(columns.mock.calls.map(([request]) => `${request.schema}.${request.tableName}`)).toEqual([name, "public.orders"]);
+});
+
+it.each(["oracle", "snowflake"] as const)("keeps quoted lowercase names distinct from folded uppercase names in %s", async (databaseType) => {
+  const sql = 'SELECT * FROM "orders"; SELECT * FROM orders';
+  const { lookup, openFromMenu } = await mountEditor(sql, databaseType);
+  lookup.mockReturnValue([{ name: "ORDERS", comment: "客户订单" }]);
+  await openFromMenu(sql.indexOf("orders") + 1);
+  await openFromMenu(sql.lastIndexOf("orders") + 1);
+  const panels = document.querySelectorAll("[data-structure-peek-panel]");
+  expect(Array.from(panels, (panel) => panel.getAttribute("aria-label"))).toEqual(["表结构：orders", "表结构：ORDERS — 客户订单"]);
+  expect(vi.mocked(loadObjectMetadataFacet).mock.calls.map(([request]) => request.tableName)).toEqual(["orders", "ORDERS"]);
+});
+
+it("picks up the comment when a case-insensitive lookup supplies the stored spelling on reopen", async () => {
+  const sql = "SELECT * FROM orders";
+  const { lookup, openFromMenu } = await mountEditor(sql, "mysql");
+  const pos = sql.indexOf("orders") + 1;
+  lookup.mockReturnValue([]);
+  await openFromMenu(pos);
+  lookup.mockReturnValue([{ name: "Orders", comment: "客户订单" }]);
+  await openFromMenu(pos);
+  const panels = document.querySelectorAll("[data-structure-peek-panel]");
+  expect(panels).toHaveLength(1);
+  expect(panels[0]!.getAttribute("aria-label")).toContain("客户订单");
+  expect(loadObjectMetadataFacet).toHaveBeenCalledTimes(1);
 });
 
 it("does not replace the comment on a case-insensitive panel match with a different resolved name", async () => {

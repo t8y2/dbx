@@ -25,6 +25,7 @@ export interface QueryTableCandidateAtPositionInput {
 
 export interface QueryContextObjectTarget extends SqlObjectNavigationTarget {
   comment?: string;
+  commentReference?: { name: string; schema?: string };
 }
 
 export type QueryContextObjectAction = "view-data" | "peek-table-structure" | "edit-table-structure" | "import-data" | "edit-view" | "view-source" | "view-ddl";
@@ -135,7 +136,9 @@ export function resolveQueryContextObjectTarget(candidate: QueryCursorTableCandi
     schema: resolvedTarget?.schema ?? match?.schema ?? candidate.schema,
     type: resolvedTarget?.type ?? match?.type,
   });
-  return match?.comment && !resolvedTarget ? { ...target, comment: match.comment } : target;
+  if (!match?.comment || resolvedTarget) return target;
+  const recased = !exactIdentifiers && (candidate.tableName !== target.name || (candidate.schema && candidate.schema !== target.schema));
+  return { ...target, comment: match.comment, ...(recased ? { commentReference: { name: candidate.tableName, schema: candidate.schema } } : {}) };
 }
 
 export function queryContextObjectActions(type?: SqlObjectNavigationType, options?: QueryContextObjectActionsOptions): QueryContextObjectAction[] {
@@ -151,7 +154,7 @@ export function queryContextObjectActions(type?: SqlObjectNavigationType, option
 
 export function queryContextObjectRoute(action: QueryContextObjectAction, context: QueryContextObjectTarget): QueryContextObjectRoute {
   if (action === "peek-table-structure") return { event: "peekTableStructure", payload: [context] };
-  const { comment: _comment, ...target } = context;
+  const { comment: _comment, commentReference: _commentReference, ...target } = context;
   switch (action) {
     case "view-data":
       return { event: "viewTableData", payload: [target] };

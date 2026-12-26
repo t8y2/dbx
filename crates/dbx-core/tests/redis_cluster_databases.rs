@@ -262,6 +262,43 @@ async fn core_cluster_scan_cursors_reject_other_databases_without_consuming_owne
 
 #[tokio::test]
 #[ignore = "requires DBX_1271_CORE_FIXTURE=disposable-loopback and task Valkey 4-DB cluster"]
+async fn core_mcp_cluster_scan_visits_every_primary() {
+    let fixture = Fixture::open(PRIMARY, false).await;
+    let mut keys = Vec::new();
+    for tag in TAGS {
+        let key = fixture.key(tag, "mcp-scan");
+        fixture.set(0, &key, "value").await;
+        assert_fresh_master_value(0, &key, Some("value")).await;
+        keys.push(key);
+    }
+
+    let pattern = format!("{}:*", fixture.prefix);
+    let mut cursor = 0;
+    let mut found = BTreeSet::new();
+    for _ in 0..100 {
+        let page = redis_execute_mcp_command_core(
+            &fixture.state,
+            ID,
+            0,
+            &format!("SCAN {cursor} MATCH \"{pattern}\" COUNT 1"),
+            false,
+        )
+        .await
+        .unwrap();
+        let result = page.value.as_array().unwrap();
+        cursor = result[0].as_str().unwrap().parse().unwrap();
+        found.extend(result[1].as_array().unwrap().iter().map(|key| key.as_str().unwrap().to_string()));
+        if cursor == 0 {
+            break;
+        }
+    }
+    fixture.cleanup(&keys).await;
+    assert_eq!(cursor, 0, "MCP cluster scan must finish within the bound");
+    assert_eq!(found, keys.into_iter().collect());
+}
+
+#[tokio::test]
+#[ignore = "requires DBX_1271_CORE_FIXTURE=disposable-loopback and task Valkey 4-DB cluster"]
 async fn core_cluster_collection_cursor_is_database_scoped() {
     let fixture = Fixture::open(PRIMARY, false).await;
     let key = fixture.key(TAGS[0], "paged-hash");

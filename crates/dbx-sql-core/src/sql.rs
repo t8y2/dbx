@@ -2040,7 +2040,7 @@ fn split_sql_statement_ranges(sql: &str) -> Vec<SqlStatementRange> {
 /// Statement ranges that keep their byte offsets into `sql`, so callers can rewrite
 /// individual statements in place (see the Oracle administrative DDL tolerance in
 /// `sql_analysis`).
-pub(crate) fn statement_ranges_for_database(sql: &str, db_type: DatabaseType) -> Vec<SqlStatementRange> {
+pub fn statement_ranges_for_database(sql: &str, db_type: DatabaseType) -> Vec<SqlStatementRange> {
     split_sql_statement_ranges_with_options(sql, SqlParsingOptions::for_database_type(db_type))
 }
 
@@ -2497,12 +2497,22 @@ fn dollar_quote_tag_at_str(sql: &str, index: usize) -> Option<String> {
 }
 
 pub fn split_sql_batches(sql: &str) -> Vec<String> {
+    sql_server_batch_ranges(sql).into_iter().map(|range| range.text).collect()
+}
+
+/// SQL Server execution batches with byte offsets in the original script.
+pub fn sql_server_batch_ranges(sql: &str) -> Vec<SqlStatementRange> {
     let ranges = split_sql_batch_ranges(sql, SqlDialectProfile::sql_server());
-    if ranges.is_empty() {
-        let trimmed = sql.trim();
-        return if trimmed.is_empty() { Vec::new() } else { vec![trimmed.to_string()] };
+    if !ranges.is_empty() {
+        return ranges;
     }
-    ranges.into_iter().map(|range| range.text).collect()
+    let trimmed_start = sql.trim_start();
+    let trimmed = trimmed_start.trim_end();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let start = sql.len() - trimmed_start.len();
+    vec![SqlStatementRange { text: trimmed.to_string(), start, end: start + trimmed.len() }]
 }
 
 fn split_sql_batch_ranges(sql: &str, profile: SqlDialectProfile) -> Vec<SqlStatementRange> {
@@ -7234,6 +7244,24 @@ END PKG1;"#;
     #[test]
     fn split_batches_by_go() {
         assert_eq!(super::split_sql_batches("SELECT 1\nGO\nSELECT 2"), vec!["SELECT 1", "SELECT 2"]);
+    }
+
+    #[test]
+    fn split_batches_with_ranges_skip_queries_inside_comments() {
+        let statement = "SELECT 1;";
+        let header = format!("-- 🧪 {statement} is a diagnostic query\n");
+        let separator = "\nGO\n-- 再验证\n";
+        let sql = format!("{header}{statement}{separator}{statement}");
+        let ranges = super::sql_server_batch_ranges(&sql);
+        let first_start = header.len();
+        let second_start = first_start + statement.len() + separator.len();
+        assert_eq!(ranges.len(), 2);
+        for (range, start) in ranges.iter().zip([first_start, second_start]) {
+            assert_eq!(range.start, start);
+            assert_eq!(range.end, start + statement.len());
+            assert_eq!(range.text, statement);
+            assert_eq!(&sql[range.start..range.end], statement);
+        }
     }
 
     #[test]

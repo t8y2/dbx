@@ -625,11 +625,37 @@ fn is_mysql_table_comment(tokens: &[TokenWithSpan]) -> bool {
     matches!(parser.next_token().token, Token::EOF)
 }
 
+/// Whether a GO batch has one source statement to which its result can be attributed.
+pub fn sqlserver_batch_has_single_source_statement(sql: &str) -> bool {
+    let options = sqlparser::parser::ParserOptions {
+        require_semicolon_stmt_delimiter: false,
+        ..sqlparser::parser::ParserOptions::default()
+    };
+    parse_sqlserver_with_options(sql, options).is_ok_and(|statements| match statements.as_slice() {
+        [Statement::If(_)
+        | Statement::While(_)
+        | Statement::Case(_)
+        | Statement::StartTransaction { has_end_keyword: true, .. }] => false,
+        [_] => true,
+        _ => false,
+    })
+}
+
 fn parse_sqlserver(sql: &str) -> Result<Vec<Statement>, ParserError> {
+    parse_sqlserver_with_options(sql, sqlparser::parser::ParserOptions::default())
+}
+
+fn parse_sqlserver_with_options(
+    sql: &str,
+    options: sqlparser::parser::ParserOptions,
+) -> Result<Vec<Statement>, ParserError> {
     let dialect = GroupingDialect(MsSqlDialect {});
+    let parse = |tokens| {
+        Parser::new(&dialect).with_options(options.clone()).with_tokens_with_locations(tokens).parse_statements()
+    };
     let mut tokens = tokenize_grouping_sql(sql, &dialect)?;
     normalize_sqlserver_create_proc_tokens(&mut tokens);
-    match Parser::new(&dialect).with_tokens_with_locations(tokens).parse_statements() {
+    match parse(tokens) {
         Ok(statements) => Ok(statements),
         Err(error) => {
             let mut fallback_tokens = tokenize_grouping_sql(sql, &dialect)?;
@@ -638,9 +664,7 @@ fn parse_sqlserver(sql: &str) -> Result<Vec<Statement>, ParserError> {
             changed |= normalize_sqlserver_alter_table_add_tokens(&mut fallback_tokens);
             changed |= remove_sqlserver_query_hint_tokens(&mut fallback_tokens);
             if changed {
-                if let Ok(statements) =
-                    Parser::new(&dialect).with_tokens_with_locations(fallback_tokens).parse_statements()
-                {
+                if let Ok(statements) = parse(fallback_tokens) {
                     return Ok(statements);
                 }
             }
@@ -2612,6 +2636,34 @@ mod group_by_violation_tests {
                 violations("SELECT USER_ID, SUM(MONEY) FROM users GROUP BY USER_NAME", Some(dialect)).is_empty(),
                 "dialect {dialect}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod sqlserver_batch_source_tests {
+    use super::sqlserver_batch_has_single_source_statement;
+
+    #[test]
+    fn distinguishes_a_single_source_from_a_sqlserver_batch() {
+        for sql in [
+            "SELECT 1 AS a",
+            "SELECT 3 AS c;",
+            "SELECT N'SELECT 2; -- inline text' AS [SELECT]",
+            "SELECT 1 UNION ALL SELECT 2",
+            "SELECT * FROM t OPTION (RECOMPILE)",
+        ] {
+            assert!(sqlserver_batch_has_single_source_statement(sql), "{sql}");
+        }
+        for sql in [
+            "-- comment only",
+            "SELECT 1 AS a; SELECT 2 AS b;",
+            "SELECT 1 AS a\nSELECT 2 AS b",
+            "SELECT 1 AS a SELECT 2 AS b",
+            "IF 1 = 1 SELECT 1 ELSE SELECT 2",
+            "BEGIN\nSELECT 1\nSELECT 2\nEND",
+        ] {
+            assert!(!sqlserver_batch_has_single_source_statement(sql), "{sql}");
         }
     }
 }

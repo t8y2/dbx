@@ -1,5 +1,5 @@
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
+import { useQueryStore, type ExecutedQueryStatement } from "@/stores/queryStore";
 import { refreshMetadataAfterSqlExecution } from "@/lib/metadata/sqlExecutionMetadataRefresh";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
@@ -116,15 +116,16 @@ export function useTauriEvents(deps: {
             connection_id: string;
             database: string;
             sql: string;
+            statements?: ExecutedQueryStatement[];
             results: QueryResult[];
           }>("mcp-execute-query", async (event) => {
             try {
-              const { connection_id, database, sql, results } = event.payload;
+              const { connection_id, database, sql, statements, results } = event.payload;
               if (!connectionStore.connections.length) await connectionStore.initFromDisk();
               const config = connectionStore.getConfig(connection_id);
               if (!config) return;
               connectionStore.activeConnectionId = connection_id;
-              queryStore.showExecutedQueryResults(connection_id, database, sql, results);
+              queryStore.showExecutedQueryResults(connection_id, database, sql, results, statements);
               focusCurrentWindow();
               await refreshMetadataAfterSqlExecution(connectionStore, connection_id, database, sql, undefined, {
                 refreshTree: connectionStore.connectedIds.has(connection_id),

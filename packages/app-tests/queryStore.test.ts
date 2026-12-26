@@ -4,7 +4,7 @@ import { createPinia, disposePinia, getActivePinia, setActivePinia } from "pinia
 import { isReactive, nextTick, toRaw } from "vue";
 import { decodeQueryResultArchive } from "../../apps/desktop/src/lib/query/queryResultArchive.ts";
 import { analyzeEditableQueryEditability } from "../../apps/desktop/src/lib/sql/sqlAnalysis.ts";
-import { resultSqlForGrid } from "../../apps/desktop/src/lib/tabs/tabPresentation.ts";
+import { resultSqlForGrid, tabularResultItems } from "../../apps/desktop/src/lib/tabs/tabPresentation.ts";
 import { dataGridColumnCommentFor } from "../../apps/desktop/src/lib/dataGrid/dataGridColumnLookup.ts";
 import { parseMongoCommand } from "../../apps/desktop/src/lib/mongo/mongoShellCommand.ts";
 import { useExportTracker } from "../../apps/desktop/src/composables/useExportTracker.ts";
@@ -9528,6 +9528,232 @@ test("cursor execution uses only the immediately preceding comment from the full
     assert.equal(tab.result?.sourceLabel, undefined);
   } finally {
     globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test("external MCP execute-and-show results get comment and source labels like a normal run (#17306)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+
+  try {
+    connectionStore.addEphemeralConnection(conn("conn-1"));
+    const sql = `-- [1.1] 检查表 A\nSELECT 1 AS a FROM dual;\n\n-- [1.2] 检查表 B\nSELECT 2 AS b FROM dual;`;
+    const tabId = store.showExecutedQueryResults("conn-1", "db", sql, [
+      { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["b"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+    ]);
+    const tab = store.tabs.find((item) => item.id === tabId);
+    assert.ok(tab?.results);
+    assert.deepEqual(
+      tab.results.map((result) => result.sourceLabel),
+      ["[1.1] 检查表 A", "[1.2] 检查表 B"],
+    );
+    assert.deepEqual(
+      tab.results.map((result) => result.sourceLabelKind),
+      ["comment", "comment"],
+    );
+    assert.deepEqual(
+      tab.results.map((result) => result.sourceStatement),
+      ["SELECT 1 AS a FROM dual", "SELECT 2 AS b FROM dual"],
+    );
+    assert.deepEqual(
+      tabularResultItems(tab.results, { namingMode: "source", preferComments: true }).map((item) => item.label),
+      ["[1.1] 检查表 A", "[1.2] 检查表 B"],
+    );
+
+    // Without a comment, the table source name is used instead of falling back to 结果 N.
+    const noCommentTabId = store.showExecutedQueryResults("conn-1", "db", "SELECT a FROM first_table; SELECT b FROM second_table;", [
+      { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["b"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+    ]);
+    const noCommentTab = store.tabs.find((item) => item.id === noCommentTabId);
+    assert.deepEqual(
+      noCommentTab?.results?.map((result) => result.sourceLabel),
+      ["db.first_table", "db.second_table"],
+    );
+    assert.deepEqual(
+      noCommentTab?.results?.map((result) => result.sourceLabelKind),
+      ["source", "source"],
+    );
+  } finally {
+    restoreStorage();
+  }
+});
+
+test("external MCP execute-and-show SQL Server GO batches pair results with executed batches (#17306)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+
+  try {
+    connectionStore.addEphemeralConnection(sqlServerConn("mssql-1"));
+    const firstPrefix = "-- [1.1] 检查表 A\n";
+    const firstBatch = "SELECT 1 AS a;\nSELECT 2 AS b;";
+    const secondPrefix = "\nGO\n-- [1.2] 检查表 B\n";
+    const secondBatch = "SELECT 3 AS c;";
+    const sql = firstPrefix + firstBatch + secondPrefix + secondBatch;
+    const secondStart = firstPrefix.length + firstBatch.length + secondPrefix.length;
+    // The bridge executes two GO batches: the first holds two SELECTs and
+    // returns its first result set; the second holds one SELECT.
+    const tabId = store.showExecutedQueryResults(
+      "mssql-1",
+      "db",
+      sql,
+      [
+        { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+        { columns: ["c"], rows: [[3]], affected_rows: 0, execution_time_ms: 1 },
+      ],
+      [
+        { sql: firstBatch, source_is_single_statement: false, source_range: { from: firstPrefix.length, to: firstPrefix.length + firstBatch.length } },
+        { sql: secondBatch, source_is_single_statement: true, source_range: { from: secondStart, to: sql.length } },
+      ],
+    );
+    const tab = store.tabs.find((item) => item.id === tabId);
+    assert.ok(tab?.results);
+    // The second result must belong to batch 2 (not to SELECT 2 of batch 1).
+    assert.equal(tab.results[1]?.sourceStatement, "SELECT 3 AS c");
+    assert.equal(tab.results[1]?.sourceLabel, "[1.2] 检查表 B");
+    assert.equal(tab.results[1]?.sourceLabelKind, "comment");
+    // A multi-statement batch that returns one result cannot be attributed to
+    // one of its statements: leave its source metadata unset (no mislabelling).
+    assert.equal(tab.results[0]?.sourceStatement, undefined);
+    assert.equal(tab.results[0]?.sourceLabel, undefined);
+    assert.deepEqual(
+      tabularResultItems(tab.results, { namingMode: "source", preferComments: true }).map((item) => item.label),
+      [undefined, "[1.2] 检查表 B"],
+    );
+
+    // Plain non-batch SQL keeps the same statement/source annotation as before.
+    const plainTabId = store.showExecutedQueryResults(
+      "mssql-1",
+      "db",
+      "SELECT a FROM first_table; SELECT b FROM second_table;",
+      [
+        { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+        { columns: ["b"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+      ],
+      [{ sql: "SELECT a FROM first_table;", source_is_single_statement: true }, { sql: "SELECT b FROM second_table;", source_is_single_statement: true }],
+    );
+    const plainTab = store.tabs.find((item) => item.id === plainTabId);
+    assert.deepEqual(
+      plainTab?.results?.map((result) => result.sourceLabel),
+      ["db.first_table", "db.second_table"],
+    );
+    assert.deepEqual(
+      plainTab?.results?.map((result) => result.sourceStatement),
+      ["SELECT a FROM first_table", "SELECT b FROM second_table"],
+    );
+  } finally {
+    restoreStorage();
+  }
+});
+
+test("external MCP labels repeated SQL by its UTF-16 range even when a comment contains the SQL", () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+
+  try {
+    connectionStore.addEphemeralConnection(sqlServerConn("mssql-repeated"));
+    const statement = "SELECT 1 AS a;";
+    const firstPrefix = `-- 🧪 ${statement} in a comment\n`;
+    const secondPrefix = "\nGO\n-- 再验证\n";
+    const sql = firstPrefix + statement + secondPrefix + statement;
+    const from = firstPrefix.length;
+    const secondFrom = from + statement.length + secondPrefix.length;
+    const result = { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const tabId = store.showExecutedQueryResults(
+      "mssql-repeated",
+      "db",
+      sql,
+      [{ ...result }, { ...result }],
+      [
+        { sql: statement, source_is_single_statement: true, source_range: { from, to: from + statement.length } },
+        { sql: statement, source_is_single_statement: true, source_range: { from: secondFrom, to: sql.length } },
+      ],
+    );
+    const tab = store.tabs.find((item) => item.id === tabId);
+    assert.deepEqual(
+      tab?.results?.map((entry) => [entry.sourceLabel, entry.sourceFrom, entry.sourceTo]),
+      [
+        [`🧪 ${statement} in a comment`, from, from + statement.length - 1],
+        ["再验证", secondFrom, sql.length - 1],
+      ],
+    );
+  } finally {
+    restoreStorage();
+  }
+});
+
+test("external MCP execute-and-show keeps GO batch SQL whole for SQL Server single batch with comments (#17306)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+
+  try {
+    connectionStore.addEphemeralConnection(sqlServerConn("mssql-2"));
+    const sql = `-- [2.1] 单批多语句\nSELECT 1 AS a;\nSELECT 2 AS b;`;
+    const tabId = store.showExecutedQueryResults("mssql-2", "db", sql, [{ columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }], [{ sql: "SELECT 1 AS a;\nSELECT 2 AS b;", source_is_single_statement: false }]);
+    const tab = store.tabs.find((item) => item.id === tabId);
+    assert.equal(tab?.result?.sourceStatement, undefined);
+    assert.equal(tab?.result?.sourceLabel, undefined);
+
+    // A legacy event with no execution unit must not assign the first SELECT
+    // as the source of an ambiguous result.
+    const legacyTabId = store.showExecutedQueryResults("mssql-2", "db", sql, [{ columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]);
+    const legacyTab = store.tabs.find((item) => item.id === legacyTabId);
+    assert.equal(legacyTab?.result?.sourceStatement, undefined);
+    assert.equal(legacyTab?.result?.sourceLabel, undefined);
+  } finally {
+    restoreStorage();
+  }
+});
+
+test("external MCP SQL Server batch without semicolons leaves ambiguous sources unset", () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+
+  try {
+    connectionStore.addEphemeralConnection(sqlServerConn("mssql-no-delimiters"));
+    const firstPrefix = "-- two statements\n";
+    const firstBatch = "SELECT 1 AS a\nSELECT 2 AS b";
+    const secondPrefix = "\nGO\n-- one statement\n";
+    const secondBatch = "SELECT 3 AS c";
+    const sql = firstPrefix + firstBatch + secondPrefix + secondBatch;
+    const secondStart = firstPrefix.length + firstBatch.length + secondPrefix.length;
+    const firstResult = { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const tabId = store.showExecutedQueryResults(
+      "mssql-no-delimiters",
+      "db",
+      sql,
+      [firstResult, { columns: ["c"], rows: [[3]], affected_rows: 0, execution_time_ms: 1 }],
+      [
+        { sql: firstBatch, source_is_single_statement: false, source_range: { from: firstPrefix.length, to: firstPrefix.length + firstBatch.length } },
+        { sql: secondBatch, source_is_single_statement: true, source_range: { from: secondStart, to: sql.length } },
+      ],
+    );
+    const tab = store.tabs.find((item) => item.id === tabId);
+    assert.deepEqual(
+      tab?.results?.map((result) => [result.sourceStatement, result.sourceLabel, result.sourceFrom, result.sourceTo]),
+      [
+        [undefined, undefined, undefined, undefined],
+        [secondBatch, "one statement", secondStart, sql.length],
+      ],
+    );
+
+    const legacyId = store.showExecutedQueryResults("mssql-no-delimiters", "db", firstPrefix + firstBatch, [{ ...firstResult }]);
+    const legacy = store.tabs.find((item) => item.id === legacyId);
+    assert.equal(legacy?.result?.sourceStatement, undefined);
+    assert.equal(legacy?.result?.sourceLabel, undefined);
+  } finally {
     restoreStorage();
   }
 });

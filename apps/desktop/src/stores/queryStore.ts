@@ -542,14 +542,67 @@ function findSourceDocumentStatement(statements: ReturnType<typeof splitSqlState
   return statement && statement.from <= sourceFrom ? statement : undefined;
 }
 
-function annotateQueryResultSources(results: QueryResult[], sql: string, database: string | undefined, databaseType?: DatabaseType, sourceOffset?: number, parameterOptions?: SqlParameterOptions, executedSql?: string, sourceDocumentSql?: string): { results: QueryResult[]; useDatabase?: string } {
+export interface ExecutedQueryStatement {
+  sql: string;
+  source_is_single_statement?: boolean;
+  source_range?: { from: number; to: number };
+}
+
+function annotateQueryResultSources(
+  results: QueryResult[],
+  sql: string,
+  database: string | undefined,
+  databaseType?: DatabaseType,
+  sourceOffset?: number,
+  parameterOptions?: SqlParameterOptions,
+  executedSql?: string,
+  sourceDocumentSql?: string,
+  executedStatements?: readonly ExecutedQueryStatement[],
+): { results: QueryResult[]; useDatabase?: string } {
+  // The MCP bridge pairs each result with its execution unit and checks
+  // whether a SQL Server GO batch contains one attributable statement.
+  if (executedStatements) {
+    if (executedStatements.length !== results.length) return { results };
+    let previousEnd = 0;
+    let precedingBoundaryKnown = true;
+    let sourceDatabase = database;
+    let useDatabase: string | undefined;
+    for (let index = 0; index < results.length; index += 1) {
+      const result = results[index]!;
+      const { sql: executed, source_range: range, source_is_single_statement: singleSource } = executedStatements[index]!;
+      const source = range && range.from >= previousEnd && sql.slice(range.from, range.to) === executed ? range : undefined;
+      const gapBefore = source && precedingBoundaryKnown ? sql.slice(previousEnd, source.from) : "";
+      if (source) previousEnd = source.to;
+      precedingBoundaryKnown = !!source;
+      if (singleSource === false || (databaseType === "sqlserver" && singleSource !== true)) continue;
+      const innerStatements = splitSqlStatementRanges(executed, databaseType, parameterOptions);
+      if (innerStatements.length !== 1) continue;
+      const statement = innerStatements[0]!;
+      const from = source ? (sourceOffset ?? 0) + source.from : undefined;
+      annotateQueryResultSource(result, statement.sql, sourceDatabase, databaseType, from === undefined ? undefined : { from: from + statement.from, to: from + statement.to });
+      const preamble = `${gapBefore}${executed.slice(0, statement.from)}`;
+      const customName = queryResultNameFromPreamble(preamble, { databaseType });
+      if (customName) {
+        result.sourceLabel = customName;
+        result.sourceLabelKind = "comment";
+        // 保留结构化来源，方便“来源表名”模式在注释存在时仍显示表名。
+        // “注释”模式通过 sourceLabelKind 选择这个自定义名称。
+      }
+      const successfulUseDatabase = result.execution_error !== true ? useDatabaseFromStatement(statement.sql, databaseType) : undefined;
+      if (successfulUseDatabase) {
+        sourceDatabase = successfulUseDatabase;
+        useDatabase = successfulUseDatabase;
+      }
+    }
+    return { results, useDatabase };
+  }
   const statements = splitSqlStatementRanges(sql, databaseType, parameterOptions);
   // The backend positions errors against the SQL it actually received. When the
   // sent SQL was rewritten (pagination wrapper, injected hidden keys…), record
   // each statement's executed text so the error mapper can project the position
   // back onto `sourceStatement`.
-  const executedStatements = executedSql && executedSql !== sql ? splitSqlStatementRanges(executedSql, databaseType, parameterOptions) : undefined;
-  const alignedExecutedStatements = executedStatements && executedStatements.length === statements.length ? executedStatements : undefined;
+  const splitExecutedSql = executedSql && executedSql !== sql ? splitSqlStatementRanges(executedSql, databaseType, parameterOptions) : undefined;
+  const alignedExecutedStatements = splitExecutedSql && splitExecutedSql.length === statements.length ? splitExecutedSql : undefined;
   const documentStatements = sourceDocumentSql && sourceOffset !== undefined ? splitSqlStatementRanges(sourceDocumentSql, databaseType, parameterOptions) : [];
   let statementIndex = 0;
   let sourceDatabase = database;
@@ -3473,12 +3526,21 @@ export const useQueryStore = defineStore("query", () => {
     void loadDdlViewerTab(id);
   }
 
-  function showExecutedQueryResults(connectionId: string, database: string, sql: string, queryResults: QueryResult[]) {
+  function showExecutedQueryResults(connectionId: string, database: string, sql: string, queryResults: QueryResult[], executedStatements?: readonly ExecutedQueryStatement[]) {
     const id = createTab(connectionId, database, undefined, "query", undefined, sql);
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab) return id;
 
+    const connStore = useConnectionStore();
+    const conn = connStore.getConfig(connectionId);
+    const effectiveDbType = effectiveDatabaseTypeForConnection(conn);
+    const parameterOptions = sqlStatementParameterOptionsForCompatibility(effectiveDbType, effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(connectionId, database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined);
     const results = markQueryResultsRowsRaw(queryResults);
+    // A legacy event cannot tell whether a SQL Server GO batch is one
+    // statement. Other dialects can use the editor ranges when counts agree.
+    if (executedStatements || (effectiveDbType !== "sqlserver" && splitSqlStatementRanges(sql, effectiveDbType, parameterOptions).length === results.length)) {
+      annotateQueryResultSources(results, sql, database, effectiveDbType, undefined, parameterOptions, undefined, undefined, executedStatements);
+    }
     const firstDataResult = results.findIndex((result) => result.columns.length > 0);
     const activeIndex = firstDataResult >= 0 ? firstDataResult : 0;
     tab.lastExecutedSql = sql;

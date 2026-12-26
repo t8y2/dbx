@@ -555,7 +555,9 @@ function loadDatabases(): Promise<void> {
         if (!current()) return;
         createDatabases.value = databases.map((database) => ({ database }));
       }
-      if (currentTableGrants.value.length) syncAuthorizationSelectionsFromTableGrants();
+      // Opening the new user dialog can refresh this list mid-read. Let the
+      // pending grant batch restore the selection once all databases settle.
+      if (!currentTableGrantsLoading.value && currentTableGrants.value.length) syncAuthorizationSelectionsFromTableGrants();
     } catch (error: any) {
       if (!current()) return;
       createDatabasesLoadError.value = error?.message || String(error);

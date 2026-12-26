@@ -38,10 +38,11 @@ afterEach(() => {
   tableGrants.mockReset();
 });
 
-async function mountEditor(readGrants = () => Promise.resolve(grants([]))) {
+async function mountEditor(readGrants = () => Promise.resolve(grants([])), readOtherGrants?: () => Promise<ReturnType<typeof grants>>) {
   tableGrants.mockImplementation(async (database: string) => {
-    if (database === "db_b") throw new Error("CONNECT denied");
-    return readGrants();
+    if (database === "db_a") return readGrants();
+    if (readOtherGrants) return readOtherGrants();
+    throw new Error("CONNECT denied");
   });
   app = createApp({
     setup() {
@@ -50,7 +51,7 @@ async function mountEditor(readGrants = () => Promise.resolve(grants([]))) {
     },
   });
   app.mount(document.body.appendChild(document.createElement("div")));
-  await vi.waitFor(() => expect(document.body.textContent).toContain("CONNECT denied"));
+  await vi.waitFor(() => expect(tableGrants).toHaveBeenCalledWith("db_b"));
 }
 
 it("previews a grant on a selected PostgreSQL table even if another database denies CONNECT (#17929)", async () => {
@@ -82,6 +83,29 @@ it("preserves readable PostgreSQL grants for automatic selection and revoke prev
   expect(button("userAdmin.revoke").disabled).toBe(false);
   button("userAdmin.revoke").click();
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"] pre')?.textContent).toContain('REVOKE SELECT ON TABLE "public"."orders" FROM "reader";'));
+});
+
+it("waits for both databases before restoring grants when the new user dialog refreshes the list", async () => {
+  let finish!: (result: ReturnType<typeof grants>) => void;
+  const pending = new Promise<ReturnType<typeof grants>>((resolve) => (finish = resolve));
+  await mountEditor(
+    async () => grants([["public", "orders", "SELECT", "NO"]]),
+    () => pending,
+  );
+  button("userAdmin.newUser").click();
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("db_b"));
+  button("dangerDialog.cancel").click();
+  await nextTick();
+  expect(button("userAdmin.revoke").disabled).toBe(true);
+
+  finish(grants([["public", "invoices", "SELECT", "NO"]]));
+  await vi.waitFor(() => expect(button("userAdmin.revoke").disabled).toBe(false));
+  button("userAdmin.revoke").click();
+  await vi.waitFor(() => {
+    const sql = document.querySelector('[role="dialog"] pre')?.textContent;
+    expect(sql).toContain('REVOKE SELECT ON TABLE "public"."orders" FROM "reader";');
+    expect(sql).toContain('REVOKE SELECT ON TABLE "public"."invoices" FROM "reader";');
+  });
 });
 
 it("does not apply a late grant read to the next role, or treat an incomplete read as no grants", async () => {

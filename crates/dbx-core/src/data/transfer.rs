@@ -7375,6 +7375,24 @@ impl InsertSqlTemplate {
         identifier_quote: Option<&str>,
     ) -> Self {
         let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
+        Self::from_qualified_table(
+            columns,
+            &full_table,
+            db_type,
+            overrides_postgres_system_values,
+            quote_target_column_names,
+            identifier_quote,
+        )
+    }
+
+    fn from_qualified_table(
+        columns: &[String],
+        full_table: &str,
+        db_type: &DatabaseType,
+        overrides_postgres_system_values: bool,
+        quote_target_column_names: bool,
+        identifier_quote: Option<&str>,
+    ) -> Self {
         let col_list = columns
             .iter()
             .map(|column| transfer_write_column(column, db_type, quote_target_column_names, identifier_quote))
@@ -7631,6 +7649,7 @@ fn primary_key_upsert_clause(
     columns: &[String],
     pk_columns: &[String],
     db_type: &DatabaseType,
+    preserve_columns: &[usize],
     quote_target_column_names: bool,
     identifier_quote: Option<&str>,
 ) -> Result<String, String> {
@@ -7643,7 +7662,8 @@ fn primary_key_upsert_clause(
 
     let non_pk_columns = columns
         .iter()
-        .filter(|column| !pk_columns.iter().any(|primary_key| column.eq_ignore_ascii_case(primary_key)))
+        .enumerate()
+        .filter(|(_, column)| !pk_columns.iter().any(|primary_key| column.eq_ignore_ascii_case(primary_key)))
         .collect::<Vec<_>>();
     if non_pk_columns.is_empty() {
         return Err("Update-existing import requires at least one mapped non-primary-key column".to_string());
@@ -7655,9 +7675,13 @@ fn primary_key_upsert_clause(
     if use_mysql_style_conflict {
         let updates = non_pk_columns
             .iter()
-            .map(|column| {
+            .map(|(index, column)| {
                 let column = transfer_write_column(column, db_type, quote_target_column_names, identifier_quote);
-                format!("{column} = VALUES({column})")
+                if preserve_columns.contains(index) {
+                    format!("{column} = {column}")
+                } else {
+                    format!("{column} = VALUES({column})")
+                }
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -7674,9 +7698,13 @@ fn primary_key_upsert_clause(
             .join(", ");
         let updates = non_pk_columns
             .iter()
-            .map(|column| {
+            .map(|(index, column)| {
                 let column = transfer_write_column(column, db_type, quote_target_column_names, identifier_quote);
-                format!("{column} = EXCLUDED.{column}")
+                if preserve_columns.contains(index) {
+                    format!("{column} = dbx_import_target.{column}")
+                } else {
+                    format!("{column} = EXCLUDED.{column}")
+                }
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -9124,39 +9152,146 @@ pub(crate) fn generate_primary_key_upsert_sql_batches_from_value_rows(
         return Err(format!("Update-existing import conflict policy is not supported for {}", db_type.as_str()));
     }
 
-    let clause = primary_key_upsert_clause(columns, pk_columns, db_type, true, identifier_quote)?;
+    let clause = primary_key_upsert_clause(columns, pk_columns, db_type, &[], true, identifier_quote)?;
+    if value_rows.is_empty() {
+        return Ok(Vec::new());
+    }
     let clause_bytes = sql_text_bytes(&clause, db_type);
     let adjusted_limits = SqlBatchLimits {
         max_rows: limits.max_rows,
         target_sql_bytes: limits.target_sql_bytes.saturating_sub(clause_bytes).max(1),
         hard_sql_bytes: limits.hard_sql_bytes.map(|limit| limit.saturating_sub(clause_bytes).max(1)),
     };
-    let batches = generate_insert_sql_batches_from_value_rows(
-        columns,
-        value_rows,
-        table,
-        schema,
-        db_type,
-        catalog,
-        adjusted_limits,
-        false,
-        true,
-        identifier_quote,
-    )?;
+    let mut target = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
+    // The target must not shadow the EXCLUDED row in the conflict clause.
+    if identifier_quote.is_none()
+        && matches!(db_type, DatabaseType::Postgres | DatabaseType::Sqlite)
+        && table.eq_ignore_ascii_case("excluded")
+    {
+        target.push_str(" AS dbx_import_target");
+        log::debug!("[table-import] Using an insert target alias to disambiguate EXCLUDED for {}", db_type.as_str());
+    }
+    let template = InsertSqlTemplate::from_qualified_table(columns, &target, db_type, false, true, identifier_quote);
+    let batches = generate_insert_sql_batches_from_template(value_rows, db_type, adjusted_limits, &template)?;
 
     batches
         .into_iter()
         .map(|(mut sql, row_count)| {
             sql.push_str(&clause);
-            if limits.hard_sql_bytes.is_some_and(|limit| sql_text_bytes(&sql, db_type) > limit) {
-                return Err(format!(
-                    "SQL batch with update-existing conflict handling exceeds the {} byte hard limit",
-                    limits.hard_sql_bytes.unwrap_or_default()
-                ));
-            }
+            check_import_upsert_sql_size(&sql, db_type, limits)?;
             Ok((sql, row_count))
         })
         .collect()
+}
+
+fn check_import_upsert_sql_size(sql: &str, db_type: &DatabaseType, limits: SqlBatchLimits) -> Result<(), String> {
+    if limits.hard_sql_bytes.is_some_and(|limit| sql_text_bytes(sql, db_type) > limit) {
+        return Err(format!(
+            "SQL batch with update-existing conflict handling exceeds the {} byte hard limit",
+            limits.hard_sql_bytes.unwrap_or_default()
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn generate_null_preserving_import_upsert_batches(
+    columns: &[String],
+    value_rows: impl IntoIterator<Item = Vec<String>>,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    limits: SqlBatchLimits,
+    pk_columns: &[String],
+    identifier_quote: Option<&str>,
+) -> Result<Vec<(String, usize)>, String> {
+    if !matches!(db_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::Sqlite) {
+        return Err(format!("Non-null conflict updates are not supported for {}", db_type.as_str()));
+    }
+    primary_key_upsert_clause(columns, pk_columns, db_type, &[], true, identifier_quote)?;
+    let primary_key_indexes = pk_columns
+        .iter()
+        .map(|key| {
+            columns
+                .iter()
+                .position(|column| column == key)
+                .or_else(|| columns.iter().position(|column| column.eq_ignore_ascii_case(key)))
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| "Update-existing import requires every target primary-key column to be mapped".to_string())?;
+    let quoted_columns =
+        columns.iter().map(|column| transfer_write_column(column, db_type, true, identifier_quote)).collect::<Vec<_>>();
+    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, None, identifier_quote);
+    let use_mysql_style_conflict =
+        *db_type == DatabaseType::Mysql || (*db_type == DatabaseType::Postgres && identifier_quote.is_some());
+    let target_alias = if use_mysql_style_conflict { "" } else { " AS dbx_import_target" };
+    let locking_clause = if *db_type == DatabaseType::Sqlite { "" } else { " FOR UPDATE" };
+    let insert_prefix = format!("INSERT INTO {full_table}{target_alias} ({}) VALUES\n", quoted_columns.join(", "));
+
+    let mut batches = Vec::new();
+    let mut ordinary_rows = Vec::new();
+    for mut values in value_rows {
+        let null_columns = values
+            .iter()
+            .enumerate()
+            .filter_map(|(index, value)| (value == "NULL").then_some(index))
+            .collect::<Vec<_>>();
+        if null_columns.is_empty() {
+            ordinary_rows.push(format!("({})", values.join(", ")));
+            continue;
+        }
+        batches.extend(generate_primary_key_upsert_sql_batches_from_value_rows(
+            columns,
+            &ordinary_rows,
+            table,
+            schema,
+            db_type,
+            None,
+            limits,
+            pk_columns,
+            identifier_quote,
+        )?);
+        ordinary_rows.clear();
+
+        // The proposed insert is checked before conflict handling sees it. Resolve
+        // each NULL from the locked primary-key match; a missing row still supplies
+        // SQL NULL. Keep a single VALUES tuple for MySQL's non-strict NULL checks.
+        let key_predicate = primary_key_indexes
+            .iter()
+            .map(|&index| format!("{} = {}", quoted_columns[index], values[index]))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let has_primary_key = primary_key_indexes.iter().all(|&index| values[index] != "NULL");
+        if has_primary_key {
+            for &index in &null_columns {
+                let column = &quoted_columns[index];
+                let locked_value =
+                    format!("SELECT {column} FROM {full_table} WHERE {key_predicate} LIMIT 1{locking_clause}");
+                values[index] = if use_mysql_style_conflict {
+                    // LIMIT materializes the source so MySQL permits a same-table
+                    // read inside the scalar subquery of the INSERT.
+                    format!("(SELECT {column} FROM ({locked_value}) AS dbx_previous_value)")
+                } else {
+                    format!("({locked_value})")
+                };
+            }
+        }
+        let clause = primary_key_upsert_clause(columns, pk_columns, db_type, &null_columns, true, identifier_quote)?;
+        let sql = format!("{insert_prefix}({}){clause}", values.join(", "));
+        check_import_upsert_sql_size(&sql, db_type, limits)?;
+        batches.push((sql, 1));
+    }
+    batches.extend(generate_primary_key_upsert_sql_batches_from_value_rows(
+        columns,
+        &ordinary_rows,
+        table,
+        schema,
+        db_type,
+        None,
+        limits,
+        pk_columns,
+        identifier_quote,
+    )?);
+    Ok(batches)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9218,15 +9353,6 @@ fn generate_insert_sql_batches_from_value_rows(
     if value_rows.is_empty() {
         return Ok(Vec::new());
     }
-
-    let max_rows = limits.max_rows.max(1).min(match db_type {
-        DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
-        DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris | DatabaseType::Oscar => 1,
-        _ => usize::MAX,
-    });
-    let target_sql_bytes = limits.target_sql_bytes.max(1);
-    let batch_sql_bytes = limits.hard_sql_bytes.map_or(target_sql_bytes, |hard| target_sql_bytes.min(hard));
     let template = InsertSqlTemplate::new_with_column_quoting(
         columns,
         table,
@@ -9237,6 +9363,23 @@ fn generate_insert_sql_batches_from_value_rows(
         quote_target_column_names,
         identifier_quote,
     );
+    generate_insert_sql_batches_from_template(value_rows, db_type, limits, &template)
+}
+
+fn generate_insert_sql_batches_from_template(
+    value_rows: &[String],
+    db_type: &DatabaseType,
+    limits: SqlBatchLimits,
+    template: &InsertSqlTemplate,
+) -> Result<Vec<(String, usize)>, String> {
+    let max_rows = limits.max_rows.max(1).min(match db_type {
+        DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
+        DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
+        _ => usize::MAX,
+    });
+    let target_sql_bytes = limits.target_sql_bytes.max(1);
+    let batch_sql_bytes = limits.hard_sql_bytes.map_or(target_sql_bytes, |hard| target_sql_bytes.min(hard));
     let value_row_bytes = value_rows.iter().map(|row| sql_text_bytes(row, db_type)).collect::<Vec<_>>();
     let mut statements = Vec::new();
     let mut start = 0usize;

@@ -8604,6 +8604,8 @@ export default withEnglishFallback({
     emptyStringAsNull: "Empty string as NULL",
     emptyStringAsNullHint: "Se attivo, i campi vuoti vengono importati come NULL e \\N diventa testo normale; altrimenti restano stringhe vuote e \\N viene importato come NULL.",
     emptyStringAsNullExcelHint: "Se attivo, le stringhe vuote vengono importate come NULL; altrimenti rimangono stringhe vuote.",
+    updateExistingNonNull: "Aggiorna le righe esistenti (mantieni i valori precedenti per NULL)",
+    updateExistingNonNullHint: "Le stringhe vuote vengono ignorate solo se interpretate come NULL. Le nuove righe vengono inserite come di consueto.",
     jsonShape: "JSON rows",
     jsonShapeAuto: "Auto-detect",
     jsonShapeObjects: "Objects",

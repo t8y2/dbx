@@ -7702,6 +7702,8 @@ export default withEnglishFallback({
     failedRowsCopied: "已複製失敗列",
     successWithFailures: "已匯入 {count} 列，失敗 {failed} 列",
     updateExistingRows: "更新既有列",
+    updateExistingNonNull: "更新既有列（遇到 NULL 保留原值）",
+    updateExistingNonNullHint: "空字串只有解析為 NULL 時才會略過。新列照常插入。",
     updateExistingRequiresExistingTable: "衝突更新僅適用於既有目標資料表。",
     updateExistingUnsupportedDialect: "目前資料庫不支援衝突更新。",
     updateExistingRequiresPrimaryKey: "衝突更新需要目標資料表的主鍵中繼資料。",

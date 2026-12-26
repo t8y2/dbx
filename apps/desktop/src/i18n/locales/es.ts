@@ -8834,6 +8834,8 @@ export default withEnglishFallback({
     conflictError: "Detener con error",
     skipDuplicateRows: "Omitir filas duplicadas",
     updateExistingRows: "Actualizar la fila existente",
+    updateExistingNonNull: "Actualizar filas existentes (conservar valores si llega NULL)",
+    updateExistingNonNullHint: "Las cadenas vacías solo se omiten si se interpretan como NULL. Las filas nuevas se insertan como siempre.",
     updateExistingRequiresExistingTable: "Para actualizar en conflictos se requiere una tabla de destino existente.",
     updateExistingUnsupportedDialect: "La actualización en conflictos no es compatible con esta base de datos.",
     updateExistingRequiresPrimaryKey: "Para actualizar en conflictos se requieren metadatos de clave primaria de la tabla de destino.",

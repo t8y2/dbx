@@ -9111,6 +9111,8 @@ export default withEnglishFallback({
     conflictError: "S'arrêter avec une erreur",
     skipDuplicateRows: "Ignorer les lignes en double",
     updateExistingRows: "Mettre à jour la ligne existante",
+    updateExistingNonNull: "Mettre à jour les lignes existantes (garder les valeurs en cas de NULL)",
+    updateExistingNonNullHint: "Les chaînes vides ne sont ignorées que si elles sont interprétées comme NULL. Les nouvelles lignes sont insérées comme d’habitude.",
     updateExistingRequiresExistingTable: "La mise à jour en cas de conflit nécessite une table cible existante.",
     updateExistingUnsupportedDialect: "La mise à jour en cas de conflit n'est pas prise en charge pour cette base de données.",
     updateExistingRequiresPrimaryKey: "La mise à jour en cas de conflit nécessite les métadonnées de clé primaire de la table cible.",

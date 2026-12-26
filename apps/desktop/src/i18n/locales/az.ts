@@ -7202,6 +7202,8 @@ export default withEnglishFallback({
     emptyStringAsNull: "Boş sətri NULL kimi qəbul et",
     emptyStringAsNullHint: "İşarələndikdə boş sahələr NULL kimi idxal olunur və \\N adi mətn olur; əks halda boş sahələr boş sətir qalır və \\N NULL kimi idxal olunur.",
     emptyStringAsNullExcelHint: "İşarələndikdə boş sətirlər NULL kimi idxal olunur; əks halda boş sətir kimi saxlanılır.",
+    updateExistingNonNull: "Mövcud sətirləri yenilə (NULL üçün əvvəlki dəyərləri saxla)",
+    updateExistingNonNullHint: "Boş sətir yalnız NULL kimi oxunduqda ötürülür. Yeni sətirlər adi qaydada əlavə olunur.",
     jsonShape: "JSON sətirləri",
     jsonShapeAuto: "Avtomatik müəyyən et",
     jsonShapeObjects: "Obyektlər",

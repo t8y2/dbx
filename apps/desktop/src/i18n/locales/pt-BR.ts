@@ -8919,6 +8919,8 @@ export default withEnglishFallback({
     emptyStringAsNullHint: "Quando marcado, campos vazios são importados como NULL e \\N passa a ser texto; caso contrário, permanecem como strings vazias e \\N é importado como NULL.",
     emptyStringAsNullExcelHint: "Quando marcado, strings vazias são importadas como NULL; caso contrário, permanecem como strings vazias.",
     updateExistingRows: "Atualizar a linha existente",
+    updateExistingNonNull: "Atualizar linhas existentes (manter valores anteriores em caso de NULL)",
+    updateExistingNonNullHint: "Strings vazias só são ignoradas quando interpretadas como NULL. Novas linhas são inseridas normalmente.",
     updateExistingRequiresExistingTable: "Atualizar em caso de conflito exige uma tabela de destino existente.",
     updateExistingUnsupportedDialect: "Atualizar em caso de conflito não é suportado para este banco de dados.",
     updateExistingRequiresPrimaryKey: "Atualizar em caso de conflito exige os metadados da chave primária da tabela de destino.",

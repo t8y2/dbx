@@ -803,7 +803,7 @@ function createBridge() {
         ? (pluginId, options) => {
             const sessionId = folderSessionId;
             return tauriFileApi()
-              .then(({ pickPluginLocalFolder }) => pickPluginLocalFolder(pluginId, sessionId, options?.readOnly, options?.defaultRef))
+              .then(({ pickPluginLocalFolder }) => pickPluginLocalFolder(pluginId, sessionId, options?.readOnly))
               .then((meta) => adoptFolderHandle(pluginId, sessionId, meta));
           }
         : undefined,
@@ -812,19 +812,8 @@ function createBridge() {
       folderReadBinary: isTauriRuntime() ? (pluginId, folderHandleId, relativePath) => tauriFileApi().then(({ readPluginLocalFolderBinary }) => readPluginLocalFolderBinary(pluginId, folderHandleId, relativePath)) : undefined,
       openFolderFile: isTauriRuntime() ? (pluginId, folderHandleId, relativePath, target) => openFolderEntryFromPlugin(pluginId, folderHandleId, relativePath, target) : undefined,
       folderWriteText: isTauriRuntime() ? (pluginId, folderHandleId, relativePath, content, options) => tauriFileApi().then(({ writePluginLocalFolderText }) => writePluginLocalFolderText(pluginId, folderHandleId, relativePath, content, options?.create)) : undefined,
-      folderWriteBinary: isTauriRuntime()
-        ? (pluginId, folderHandleId, relativePath, dataBase64, options) => tauriFileApi().then(({ writePluginLocalFolderBinary }) => writePluginLocalFolderBinary(pluginId, folderHandleId, relativePath, dataBase64, options?.create, options?.offset, options?.finish))
-        : undefined,
+      folderWriteBinary: isTauriRuntime() ? (pluginId, folderHandleId, relativePath, dataBase64, options) => tauriFileApi().then(({ writePluginLocalFolderBinary }) => writePluginLocalFolderBinary(pluginId, folderHandleId, relativePath, dataBase64, options?.create)) : undefined,
       closeFolderHandle: isTauriRuntime() ? (pluginId, folderHandleId) => tauriFileApi().then(({ closePluginLocalFolder }) => closePluginLocalFolder(pluginId, folderHandleId)) : undefined,
-      recentFolders: isTauriRuntime() ? (pluginId) => tauriFileApi().then(({ recentPluginLocalFolders }) => recentPluginLocalFolders(pluginId)) : undefined,
-      openFolderRef: isTauriRuntime()
-        ? (pluginId, reference) => {
-            const sessionId = folderSessionId;
-            return tauriFileApi()
-              .then(({ openPluginLocalFolderByRef }) => openPluginLocalFolderByRef(pluginId, reference, sessionId))
-              .then((meta) => adoptFolderHandle(pluginId, sessionId, meta));
-          }
-        : undefined,
       // OS drops (with folder expansion) are a desktop-host capability; the
       // bridge advertises it to plugins through capabilities.fileTransfer.
       receiveOsDrops: isTauriRuntime(),

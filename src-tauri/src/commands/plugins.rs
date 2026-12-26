@@ -424,12 +424,7 @@ pub async fn uninstall_plugin(
     // workbenches fully functional.)
     crate::commands::plugin_file::close_all_plugin_files(&file_state, &plugin_id);
     crate::commands::plugin_file::close_all_plugin_folders(&file_state, &plugin_id);
-    // Revoke the persisted folder grants too: `recent-folders.json` is what lets
-    // `openFolderRef` reopen a directory without a dialog, so a reinstall with
-    // the same plugin id must not inherit the previous consent. Unrelated plugin
-    // data (storage, settings) stays untouched.
-    crate::commands::plugin_file::forget_recent_folders(&state.plugins.plugin_data_dir(&plugin_id));
-    // A reinstall must ask for AI tool access and data grants again.
+    // A reinstall must ask for folder access, AI tool access and data grants again.
     if let Err(error) = state.storage.forget_plugin_permissions(&plugin_id).await {
         log::warn!("Failed to clear permissions of uninstalled plugin {plugin_id}: {error}");
     }

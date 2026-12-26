@@ -111,19 +111,7 @@ Manifest 中的路径相对于包根目录，不能以 `/` 开头、不能包含
 ```json
 {
   "engines": { "dbx": ">=0.6.0", "host_api": "1" },
-  "permissions": [
-    "host.workbench",
-    "host.events",
-    "host.filesystem",
-    "host.binary",
-    "host.plans:read",
-    "host.schema:read",
-    "host.storage",
-    "host.clipboard:read",
-    "host.data:read",
-    "host.connections:read",
-    "host.network:https://s3.example.com:443"
-  ],
+  "permissions": ["host.workbench", "host.events", "host.filesystem", "host.binary", "host.plans:read", "host.schema:read", "host.storage", "host.clipboard:read", "host.data:read", "host.connections:read", "host.network:https://s3.example.com:443"],
   "entrypoints": {
     "ui": { "root": "ui", "entry": "ui/index.html" },
     "backend": {
@@ -259,12 +247,12 @@ if (window.dbxPlugin.capabilities?.openUrl) {
 
 ### 其他 Contributions
 
-| 类型                  | 必需字段                                                                | 用途                                                                                                     |
-| --------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `workbench`           | `type`, `id`, `label`                                                   | 注册可从侧边栏或插件入口打开的工作台。                                                                   |
-| `filesystem-provider` | `type`, `id`, `label`, `schemes`                                        | 注册虚拟文件系统；`root_uri` 例如 `s3://bucket`，能力可选 `read`、`write`、`delete`、`rename`、`mkdir`。 |
-| `context-menu`        | `type`、`id`、`label`、`menu: "connection"`、`"table"` 或 `"routine"`、可选 `action` | 向 Sidebar Tree 的连接、table 或存储过程/函数右键菜单增加后端动作，或打开已声明的 Workbench。             |
-| `result-view`         | `type`, `id`, `label`                                                   | 注册查询或任务结果视图。                                                                                 |
+| 类型                  | 必需字段                                                                             | 用途                                                                                                     |
+| --------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `workbench`           | `type`, `id`, `label`                                                                | 注册可从侧边栏或插件入口打开的工作台。                                                                   |
+| `filesystem-provider` | `type`, `id`, `label`, `schemes`                                                     | 注册虚拟文件系统；`root_uri` 例如 `s3://bucket`，能力可选 `read`、`write`、`delete`、`rename`、`mkdir`。 |
+| `context-menu`        | `type`、`id`、`label`、`menu: "connection"`、`"table"` 或 `"routine"`、可选 `action` | 向 Sidebar Tree 的连接、table 或存储过程/函数右键菜单增加后端动作，或打开已声明的 Workbench。            |
+| `result-view`         | `type`, `id`, `label`                                                                | 注册查询或任务结果视图。                                                                                 |
 
 `menu: "table"` contribution 当前只在用户对 Sidebar Tree 中的具体 table 节点打开右键菜单时生效。未声明 `action` 的旧式 contribution 会通过必需的 backend entrypoint 调用 `contextMenu/<contribution-id>`，并传递 table identity：
 
@@ -397,12 +385,12 @@ const assetUrl = await window.dbxPlugin.readAssetUrl("assets/empty-state.svg");
 | `explainPlan({ connectionId, database?, schema?, sql, mode, timeoutMs? })`   | 返回 `sql` 的估算执行计划；需要 `host.plans:read`。                                                                                                                                                                                                                                                                                                               |
 | `getTableMetadata({ connectionId, database?, schema?, table })`              | 读取已打开连接的窄化 table schema metadata；需要 `host.schema:read`。                                                                                                                                                                                                                                                                                             |
 | `queryData({ connectionId, database?, schema?, sql, maxRows?, timeoutMs? })` | 在用户授权给插件的连接上执行一条只读 SQL；需要 `host.data:read`。                                                                                                                                                                                                                                                                                                 |
-| `capabilities`                                                               | 来自 init 消息的 `{ downloadFile, planApi, schemaMetadataApi, dataApi, storage, ai, aiRecommendations, clipboardWrite, clipboardRead, floating, workbenchTitle, observations }`。字段缺失或为 `false` 表示当前宿主不支持该组 Host API，应据此关闭功能而不是用真实请求试探。                                                                                     |
+| `capabilities`                                                               | 来自 init 消息的 `{ downloadFile, planApi, schemaMetadataApi, dataApi, storage, ai, aiRecommendations, clipboardWrite, clipboardRead, floating, workbenchTitle, observations }`。字段缺失或为 `false` 表示当前宿主不支持该组 Host API，应据此关闭功能而不是用真实请求试探。                                                                                       |
 | `ai.openConversation({ title, prompt, context, send?, mode? })`              | 在内置 AI 面板新建插件对话；`send` 默认 `false`，`mode` 默认 `ask`。`mode: "agent"` 会在 context 包含已打开插件连接时使用实时插件工具；需要 `host.ai`，并以 `capabilities.ai` 广播。                                                                                                                                                                              |
 | `ai.setRecommendations({ context, items })`                                  | 覆盖当前工作台的默认推荐问题并立即刷新全局 AI 面板；每次最多 5 条，支持 `{{path.to.value}}` 占位符；需要 `host.ai` 和 `capabilities.aiRecommendations`。                                                                                                                                                                                                          |
 | `ai.clearRecommendations()`                                                  | 清空当前工作台的推荐问题；需要 `host.ai` 和 `capabilities.aiRecommendations`。                                                                                                                                                                                                                                                                                    |
 | `onInit(fn)` / `onEvent(fn)`                                                 | 监听初始化、环境变化或后端事件；转发后端事件需要 `host.events`。                                                                                                                                                                                                                                                                                                  |
-| `onHostEvent(fn)`                                                            | 接收结构化宿主活动（`query.*`、`connection.*`、`ai.*`、`transfer.*`、`plugin.*`）；需要对应的 `host.observe:*` 权限与 `capabilities.observations`（见 [宿主观测事件](#宿主观测事件)）。                                                                                                                                                                          |
+| `onHostEvent(fn)`                                                            | 接收结构化宿主活动（`query.*`、`connection.*`、`ai.*`、`transfer.*`、`plugin.*`）；需要对应的 `host.observe:*` 权限与 `capabilities.observations`（见 [宿主观测事件](#宿主观测事件)）。                                                                                                                                                                           |
 | `onHostGap(fn)`                                                              | 观测总线落后时接收显式丢弃通知（`{ skipped }`）；需要任意 `host.observe:*` 权限与 `capabilities.observations`。`id` 缺口不是丢事件信号。                                                                                                                                                                                                                          |
 | `storage`                                                                    | 本插件独享的持久化键值状态；需要 `host.storage`；见下文。                                                                                                                                                                                                                                                                                                         |
 | `fileTransfer`                                                               | 本地文件流式传输、下载与（桌面端）系统拖放；见下文。                                                                                                                                                                                                                                                                                                              |
@@ -581,6 +569,7 @@ if (window.dbxPlugin.capabilities.connectionsApi) {
 ```
 
 返回的每个连接对象包含：
+
 - `id`: 连接唯一标识，可直接传给 `queryData`、`getPlanCapabilities` 等；
 - `name`: 连接名称；
 - `dialect` / `dbType`: 数据库方言/类型（如 `mysql`, `postgres`, `sqlite` 等）；
@@ -686,15 +675,15 @@ const offDrop = fileTransfer.onDrop((files) => uploadAll(files));
 const offDrag = fileTransfer.onDragState((active) => showDropOverlay(active));
 ```
 
-| API                                        | 用途                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pick({ multiple })`                       | 原生打开对话框；返回已打开的读句柄 `{ handleId, name, size, contentType }`。                                                                                                                                                                                                                                                                                                                                                                                 |
-| `read(handleId, offset, length?)`          | 从读句柄流式读取一个分块 `{ dataBase64, length, eof }`。                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `beginSave({ name, contentType?, size? })` | 原生保存对话框 + 写句柄；返回 `{ handleId, chunkBytes }`，用户取消时为 `null`。                                                                                                                                                                                                                                                                                                                                                                              |
-| `write(handleId, offset, data)`            | 写入一个分块（二进制 transfer 或 base64）；返回 `{ written, nextOffset }`。                                                                                                                                                                                                                                                                                                                                                                                  |
-| `finish(handleId)` / `cancel(handleId)`    | 冲洗并关闭写句柄 / 丢弃任意句柄。                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| API                                        | 用途                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pick({ multiple })`                       | 原生打开对话框；返回已打开的读句柄 `{ handleId, name, size, contentType }`。                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `read(handleId, offset, length?)`          | 从读句柄流式读取一个分块 `{ dataBase64, length, eof }`。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `beginSave({ name, contentType?, size? })` | 原生保存对话框 + 写句柄；返回 `{ handleId, chunkBytes }`，用户取消时为 `null`。                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `write(handleId, offset, data)`            | 写入一个分块（二进制 transfer 或 base64）；返回 `{ written, nextOffset }`。                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `finish(handleId)` / `cancel(handleId)`    | 冲洗并关闭写句柄 / 丢弃任意句柄。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `onDrop(fn)`                               | 拖入本工作台的文件以读句柄送达；拖入文件夹会被展开为其中包含的文件（`.git` 等点开头文件与目录会被跳过），每个文件额外携带 `relativePath`（以 `/` 分隔、以拖入文件夹自身名字开头的路径，如 `folder/nested/a.csv`），可用于还原拖入的目录结构，也能区分不同拖入根目录下的同名文件。监听器签名为 `(files, { dropId, truncated, position })`：`dropId` 标识本次拖入的整组条目（取消与进度记账的分组键），`truncated` 为 `true` 表示展开因 2000 文件或 8 层深度上限被截断，`position` 为 drop 落点相对于 iframe 视口内的 CSS 坐标 `{ x, y }`。 |
-| `onDragState(fn)`                          | 是否有系统拖拽悬在本工作台上方；用它驱动拖放遮罩或高亮悬停元素。监听器签名为 `(active, position)`：`active` 为布尔值，`position` 为光标当前相对于 iframe 视口内的 CSS 坐标 `{ x, y }`（拖拽移出或结束时为 `undefined`）。 |
+| `onDragState(fn)`                          | 是否有系统拖拽悬在本工作台上方；用它驱动拖放遮罩或高亮悬停元素。监听器签名为 `(active, position)`：`active` 为布尔值，`position` 为光标当前相对于 iframe 视口内的 CSS 坐标 `{ x, y }`（拖拽移出或结束时为 `undefined`）。                                                                                                                                                                                                                                                                                                                 |
 
 桌面端与网页端的行为差异：请以 init 消息里 additive 的 `capabilities.fileTransfer` 标志位（`pick`、`beginSave`、`read`、`drop`、`folderExpansion`、`folder`、`folderBinary`、`folderBinaryRead`、`folderOpen`）做能力探测，不要靠试调用。桌面端 `pick` / `beginSave` 走原生对话框、`onDrop` 接收系统拖放（句柄由宿主惰性打开，读时分块流式，因此超大文件夹与大文件都不会占满句柄；选取文件数超过共享句柄池时自动降级为惰性条目，不会静默丢弃）。网页端 `pick` 回退到浏览器文件选择器、`beginSave` 回退为内存缓冲加浏览器下载、`onDrop` / `onDragState` 不会触发（`drop`/`folderExpansion`/`folder` 为 `false`）、句柄也没有 `relativePath`。`onDrop` 只在拖放落点位于本插件工作台区域内时触发；落点在宿主其他区域时保持宿主自身的行为。
 
@@ -707,36 +696,31 @@ const ft = window.dbxPlugin.fileTransfer;
 // 在 Web 宿主上 folder 能力为 false，必须先探测（在 init/ready 之后读取）。
 if (!window.dbxPlugin.capabilities?.fileTransfer?.folder) return;
 
-const picked = await ft.pickFolder();          // { folderHandleId, name, id }，用户取消时为 null
-if (!picked) return;                            // 用户关闭了对话框
-const { folderHandleId, id } = picked;
+const picked = await ft.pickFolder(); // { folderHandleId, name, label }，用户取消时为 null
+if (!picked) return; // 用户关闭了对话框
+const { folderHandleId } = picked;
 const { entries, truncated } = await ft.folderList(folderHandleId, { extensions: ["erm"] });
 const text = await ft.folderReadText(folderHandleId, "db/core.erm");
 await ft.folderWriteText(folderHandleId, "db/core.erm", edited); // 原子替换——失败时原文件完好
-await ft.folderWriteText(folderHandleId, "db/core.sql", ddl);    // 自动创建父目录
+await ft.folderWriteText(folderHandleId, "db/core.sql", ddl); // 自动创建父目录
 
-// 之后（甚至重启后）：列出历史授权并免对话框重开。
-const recents = await ft.recentFolders();      // [{ id, name, label }]，label 为脱敏路径，不含绝对路径
-const reopened = recents.length ? await ft.openFolderRef(recents[0].id) : null; // 目录不存在时为 null
 await ft.closeFolderHandle(folderHandleId);
 ```
 
-| API                                                | 用途                                                                                                                                                                        |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pickFolder({ readOnly?, defaultRef? })`           | 原生目录对话框；返回 `{ folderHandleId, name, id, label }`，用户取消时为 `null`。`id` 是历史授权的不透明引用，`label` 是脱敏展示路径，`defaultRef` 让对话框定位到该目录；`readOnly: true` 会拒绝后续写入。 |
-| `folderList(folderHandleId, { subPath?, extensions? })` | 递归列出条目 `{ name, relativePath, kind, size?, modifiedAt? }` 及 `truncated`。跳过点开头条目、符号链接与特殊文件；`extensions` 大小写不敏感；上限 2000 条、深度 8 层。      |
-| `folderReadText(folderHandleId, relativePath)`     | 以 UTF-8 文本读取文件。超过 10 MiB 时会先弹出原生确认框，用户拒绝则调用失败；超过 32 MiB 直接拒绝，因为文本结果会作为单个字符串通过桥传输。 |
-| `folderReadBinary(folderHandleId, relativePath)`   | 以 base64 读取文件原始字节（图片、XLSX），沿用相同的包含性校验与 10 MiB 确认阈值。                                                                                          |
-| `openFolderFile(folderHandleId, relativePath, target)` | 在插件之外打开条目：`"app"` 把 SQL/脚本文件以编辑器标签打开，`"system"` 交给系统默认程序。不返回值；绝对路径只保留在宿主内部。                                            |
-| `folderWriteText(folderHandleId, relativePath, content, { create? })` | 通过 temp+fsync+rename 原子替换文件内容，失败时原文件保持完好。自动创建缺失的父目录。不返回值；渲染层永远不会获知绝对路径。对同一文件的并发保存由 rename 串行化：最后完成的写入生效，读方不会看到写了一半的文件。 |
-| `folderWriteBinary(folderHandleId, relativePath, dataBase64, { create?, offset?, finish? })` | 以包含性校验写入 base64 原始字节（PNG/XLSX 导出）。单请求上限 8 MiB base64（约 6 MiB 原始字节）。传入 `offset` 可分块上传：所有分块先暂存在目标同目录的临时文件中，只有最后一块带 `finish: true` 时才原子替换目标文件；因此某一块失败、导出中断或工作台关闭都不会破坏原文件。`offset: 0` 开始一次新的上传，后续 offset 必须连续，使用 `offset` 时必须传 `finish`；不传 `offset` 时整文件原子替换。 |
-| `recentFolders()`                                  | 返回 `[{ id, name, label, needsConfirmation? }]`，最新的在前，去重且最多 10 条；目录被删除或移动的条目会被剔除。`label` 是脱敏路径（主目录内显示 `~/Projects/demo`，主目录外显示 `…/` 加最后 6 级），绝对路径不会离开宿主。`needsConfirmation: true` 表示该目录已被替换或记录早于身份追踪，需调用 `pickFolder({ defaultRef: id })` 重新授权。 |
-| `openFolderRef(id)`                                | 免对话框重开此前授权过的目录；返回 `{ folderHandleId, name, id, label }`，目录已不存在时为 `null`。只接受本插件拿到过的 id，无法用它访问任意目录。目录身份变化（同路径替换、持久化记录被换成 symlink、旧格式记录）时以 `grant_needs_confirmation` 失败，插件应改用 `pickFolder({ defaultRef: id })` 重新选择。 |
-| `closeFolderHandle(folderHandleId)`                | 释放授权。只释放由当前工作台实例创建的句柄；同一插件的其他工作台仍可继续读写。插件卸载或应用退出时由宿主清扫全部残留句柄。                                                    |
+| API                                                                        | 用途                                                                                                                                                                                                                                         |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pickFolder({ readOnly? })`                                                | 原生目录对话框；返回 `{ folderHandleId, name, label }`，用户取消时为 `null`。`label` 是脱敏展示路径，便于插件界面标明当前目录；`readOnly: true` 会拒绝后续写入。                                                                             |
+| `folderList(folderHandleId, { subPath?, extensions? })`                    | 递归列出条目 `{ name, relativePath, kind, size?, modifiedAt? }` 及 `truncated`。跳过点开头条目、符号链接与特殊文件；`extensions` 大小写不敏感；上限 2000 条、深度 8 层。                                                                     |
+| `folderReadText(folderHandleId, relativePath)`                             | 以 UTF-8 文本读取文件。超过 10 MiB 时会先弹出原生确认框，用户拒绝则调用失败；超过 32 MiB 直接拒绝，因为文本结果会作为单个字符串通过桥传输。                                                                                                  |
+| `folderReadBinary(folderHandleId, relativePath)`                           | 以 base64 读取文件原始字节（图片、XLSX），沿用相同的包含性校验与 10 MiB 确认阈值。                                                                                                                                                           |
+| `openFolderFile(folderHandleId, relativePath, target)`                     | 在插件之外打开条目：`"app"` 把 SQL/脚本文件以编辑器标签打开，`"system"` 交给系统默认程序。不返回值；绝对路径只保留在宿主内部。                                                                                                               |
+| `folderWriteText(folderHandleId, relativePath, content, { create? })`      | 通过 temp+fsync+rename 原子替换文件内容，失败时原文件保持完好。自动创建缺失的父目录。不返回值；渲染层永远不会获知绝对路径。对同一文件的并发保存由 rename 串行化：最后完成的写入生效，读方不会看到写了一半的文件。                            |
+| `folderWriteBinary(folderHandleId, relativePath, dataBase64, { create? })` | 以包含性校验原子写入 base64 原始字节（PNG/XLSX 导出），失败时保留原文件。单请求上限 8 MiB base64（约 6 MiB 原始字节），更大的载荷在 IPC 之前就会被拒绝。暂不支持分块上传：带 `offset` 或 `finish` 的请求会直接失败，而不是被当作整文件替换。 |
+| `closeFolderHandle(folderHandleId)`                                        | 释放授权。只释放由当前工作台实例创建的句柄；同一插件的其他工作台仍可继续读写。插件卸载或应用退出时由宿主清扫全部残留句柄。                                                                                                                   |
 
 绝对路径不会进入插件沙箱：句柄与历史条目都是不透明 id，句柄操作一律使用相对路径，`openFolderFile` 仅在宿主内部解析目标路径。授权根目录在 pick 时一次性 canonicalize 并 **冻结**，每次调用前按稳定目录身份重新校验（Unix 为 device/inode，Windows 为卷序列号/文件索引）——同路径换成另一个目录或换成符号链接都会被拒绝。读写与列举随后都从授权时打开的目录句柄出发（Unix 用 `openat`，Windows 用带 `RootDirectory` 的 `NtCreateFile`），因此即使替换发生在身份校验与操作之间，操作也无法被改道：写入只会落在用户当初选中的那个目录里。每个相对路径先做词法校验（禁止绝对路径与 `..` 组件），再逐组件 no-follow 走查：任何位置的符号链接都会被拒绝，包括会被误当成"缺失父目录"重建的悬空链接。缺失父目录逐级创建；分块写入先暂存到隐藏的临时条目，只有最后一块到达时才替换目标文件。写入使用原子 temp+fsync+rename，失败时原工程文件完好无损；句柄被撤销后，后续读、写与列举都会失败。这是单文件句柄模型的增量扩展：`pick` / `beginSave` / `onDrop` 保持原有的一次性语义。
 
-授权生命周期：授权记录归插件所有，活动句柄归创建它的工作台实例所有。活动句柄可由 `closeFolderHandle` 主动释放；某个工作台关闭时只释放该实例创建的句柄，同一插件的其他工作台（标签页、停靠面板、浮动窗口）仍可继续读写；插件卸载或应用退出时由宿主释放全部残留句柄，且卸载会一并删除持久化的历史授权列表，因此重装同一插件必须重新申请目录授权。历史列表连同目录身份一起持久化，因此重启后可凭 `openFolderRef` 免对话框重新授权同一目录——它只回放用户此前对该目录已给出的同意。若身份发生变化，`openFolderRef` 以 `grant_needs_confirmation` 失败，且 `recentFolders()` 会标记该条目；插件必须改用 `pickFolder({ defaultRef: id })` 让用户重新原生选择，而不能静默授权到新位置。
+授权生命周期：活动句柄归创建它的工作台实例所有，可由 `closeFolderHandle` 主动释放；某个工作台关闭时只释放该实例创建的句柄，同一插件的其他工作台（标签页、停靠面板、浮动窗口）仍可继续读写；插件卸载或应用退出时由宿主释放全部残留句柄。授权不会跨应用会话保留，重启后需要重新选择目录。
 
 ### 持久化 UI 状态
 
@@ -780,13 +764,13 @@ const unsubscribe = window.dbxPlugin.onHostEvent((event) => {
 
 原生批量路径（MySQL 多语句管道、SQL Server `GO` 批次）会发出一个 `query.started` 与恰好一个 `scope: "batch"` 的终态 `query.finished`（终态事件带 `batchComplete: true`，起始事件带 `statementCount`），以及每条已上报语句一个 `scope: "statement"`、带 `statementIndex` 的 `query.finished`。区分两种生命周期请使用 `scope` 字段而不是事件名：终态事件含 `status`：`ok` / `error` / `cancelled`、`completedStatements`、`failedStatements`，失败时附带上限截断的 `error`。即使批次在跑任何语句之前就失败（只读拒绝、连接池启动失败、取消），终态事件也会发出，因此请用 `batchComplete` 而不是逐语句事件来配对 `query.started`。批次成功返回但内部含失败结果的情况（如获取连接失败，或 `continue_on_error` 批次中部分语句失败）同样会得到 `status: "error"`；用户取消优先于语句错误。
 
-| 类别   | 事件类型                                                                                                                                                                                                                                                                                                                                                              |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 查询   | `query.started`、`query.finished`、`query.message`                                                                                                                                                                                                                                                                                                                    |
-| 连接   | `connection.opened`、`connection.open_failed`、`connection.closed`、`connection.liveness_lost`、`connection.idle_closed`                                                                                                                                                                                                                                              |
-| AI     | `ai.turn_started`、`ai.turn_ended`、`ai.text_delta`、`ai.reasoning_delta`、`ai.tool_call_started`、`ai.tool_call_finished`、`ai.approval_required`、`ai.approval_resolved`、`ai.write_sql_confirmation_required`、`ai.production_write_blocked`、`ai.response_complete`、`ai.output_truncated`、`ai.agent_finished`、`ai.context_compacted`、`ai.error` |
-| 传输   | `transfer.progress` —— `payload.taskKind` 取值为 `transfer`、`database-export`、`table-import`、`table-export`、`sql-file`、`mongo-dump`、`mongo-restore`、`mongo-import`、`mongo-export`、`query-result-export`、`dameng-dump`                                                                                                                                       |
-| 插件   | `plugin.activated`、`plugin.activate_failed`、`plugin.status_changed`、`plugin.stopped`                                                                                                                                                                                                                                                                                |
+| 类别 | 事件类型                                                                                                                                                                                                                                                                                                                                                |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 查询 | `query.started`、`query.finished`、`query.message`                                                                                                                                                                                                                                                                                                      |
+| 连接 | `connection.opened`、`connection.open_failed`、`connection.closed`、`connection.liveness_lost`、`connection.idle_closed`                                                                                                                                                                                                                                |
+| AI   | `ai.turn_started`、`ai.turn_ended`、`ai.text_delta`、`ai.reasoning_delta`、`ai.tool_call_started`、`ai.tool_call_finished`、`ai.approval_required`、`ai.approval_resolved`、`ai.write_sql_confirmation_required`、`ai.production_write_blocked`、`ai.response_complete`、`ai.output_truncated`、`ai.agent_finished`、`ai.context_compacted`、`ai.error` |
+| 传输 | `transfer.progress` —— `payload.taskKind` 取值为 `transfer`、`database-export`、`table-import`、`table-export`、`sql-file`、`mongo-dump`、`mongo-restore`、`mongo-import`、`mongo-export`、`query-result-export`、`dameng-dump`                                                                                                                         |
+| 插件 | `plugin.activated`、`plugin.activate_failed`、`plugin.status_changed`、`plugin.stopped`                                                                                                                                                                                                                                                                 |
 
 SQL 文本、工具参数、工具结果、上下文摘要、AI 增量与错误信息上限为 16 KiB；被截断的字段会在 `payload` 中设置 `<field>Truncated: true`。宿主还会对任何载荷中的每个字符串执行同样的上限，作为最后一道保护，新增字段无法绕过；整体超出体积预算的载荷会被替换为 `{ "truncated": true, "reason": "payload_too_large" }`。`ai.text_delta` 与 `ai.reasoning_delta` 属高频事件，仅投递到工作台 UI —— 声明 `host.observe:ai` 的 sidecar 会收到其他所有 AI 事件但收不到增量，因此请从 `ai.agent_finished` 的 `text` 字段持久化最终回答（即运行返回的最终文本，上限 16 KiB，被截断时带 `textTruncated`）。`ai.response_complete` 只有 CLI 适配器会发出，且明确是非终态事件。被取消的运行同样会以 `ai.agent_finished` 结束，其 `text` 包含宿主追加的取消提示。自身没有发出终态事件的失败运行会以 `ai.error` 结束（`message` 有限截断，用户主动停止时带 `cancelled: true`），因此每次运行都会关闭；循环自身已发出的 `ai.error` 不会被重复发送。
 
@@ -815,7 +799,7 @@ sidecar 收到的同样是事件内容，但以无 id 的 JSON-RPC 通知下发�
 总线落后时，sidecar 也会以同样方式收到无 id 的丢弃通知：
 
 ```json
-{"jsonrpc":"2.0","method":"host/observation_gap","params":{"skipped":12}}
+{ "jsonrpc": "2.0", "method": "host/observation_gap", "params": { "skipped": 12 } }
 ```
 
 该通知会发给所有声明了任意 `host.observe:*` 权限的在运行会话。

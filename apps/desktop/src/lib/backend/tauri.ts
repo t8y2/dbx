@@ -3548,23 +3548,12 @@ export async function closePluginLocalFile(pluginId: string, handleId: string): 
   return invoke("plugin_file_close", { pluginId, handleId });
 }
 
-export async function pickPluginLocalFolder(pluginId: string, sessionId: string, readOnly?: boolean, defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+export async function pickPluginLocalFolder(pluginId: string, sessionId: string, readOnly?: boolean): Promise<{ folderHandleId: string; name: string; label: string } | null> {
   return invoke("plugin_file_pick_folder", {
     pluginId,
     sessionId,
     readOnly: readOnly === true,
-    defaultRef: defaultRef || null,
   });
-}
-
-/** Recently granted project folders as opaque ids plus masked labels; paths stay in the host. */
-export async function recentPluginLocalFolders(pluginId: string): Promise<Array<{ id: string; name: string; label: string }>> {
-  return invoke("plugin_file_recent_folders", { pluginId });
-}
-
-/** Reopen a previously granted folder by opaque id without a dialog; the host re-validates the grant. */
-export async function openPluginLocalFolderByRef(pluginId: string, reference: string, sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
-  return invoke("plugin_file_open_folder_ref", { pluginId, sessionId, reference });
 }
 
 /** Release the folder grants created by one workbench session; sibling workbenches keep theirs. */
@@ -3597,18 +3586,15 @@ export async function writePluginLocalFolderText(pluginId: string, folderHandleI
   return invoke("plugin_file_folder_write_text", { pluginId, folderHandleId, relativePath, content, create });
 }
 
-export async function writePluginLocalFolderBinary(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, create = true, offset?: number, finish?: boolean): Promise<void> {
-  // An offset means a chunked write for large files: chunks are staged and the
-  // chunk carrying `finish` replaces the destination. Without an offset the
-  // whole file is replaced atomically.
+export async function writePluginLocalFolderBinary(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, create = true): Promise<void> {
+  // The destination is replaced atomically, so a failed write leaves the
+  // previous file untouched. Chunked uploads are not supported yet.
   return invoke("plugin_file_folder_write_binary", {
     pluginId,
     folderHandleId,
     relativePath,
     dataBase64,
     create,
-    ...(offset === undefined ? {} : { offset }),
-    ...(finish === undefined ? {} : { finish }),
   });
 }
 

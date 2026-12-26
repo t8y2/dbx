@@ -334,8 +334,8 @@ export interface PluginHostBridgeApi {
   finishFileSave?(pluginId: string, handleId: string): Promise<void>;
   /** Close any file handle, discarding unsaved state. */
   closeFileHandle?(pluginId: string, handleId: string): Promise<void>;
-  /** Native folder-picker dialog; resolves a directory handle the plugin can later enumerate/read/write silently. Null means the user cancelled. `defaultRef` starts the dialog in a recent grant. */
-  pickFolder?(pluginId: string, options?: { readOnly?: boolean; defaultRef?: string }): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null>;
+  /** Native folder-picker dialog; resolves a directory handle the plugin can later enumerate/read/write silently. Null means the user cancelled. */
+  pickFolder?(pluginId: string, options?: { readOnly?: boolean }): Promise<{ folderHandleId: string; name: string; label: string } | null>;
   /** Recursively list entries under a granted folder handle, optionally filtering by extension. */
   folderList?(pluginId: string, folderHandleId: string, options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: FolderEntry[]; truncated: boolean }>;
   /** Read a file inside a granted folder handle as UTF-8 text. */
@@ -348,20 +348,14 @@ export interface PluginHostBridgeApi {
   folderWriteText?(pluginId: string, folderHandleId: string, relativePath: string, content: string, options?: { create?: boolean }): Promise<void>;
   /**
    * Write raw base64 bytes (PNG/XLSX) inside a granted folder handle.
-   * Each request is capped at 8 MiB of base64 (`MAX_BRIDGE_BINARY_BYTES`, ~6 MiB
-   * of file bytes) and larger payloads are rejected here, before the IPC call.
-   * `offset` enables chunked writes: chunks are staged next to the destination
-   * and only replace it on the chunk that sets `finish: true`, so a failed or
-   * abandoned export leaves the previous file intact. `offset: 0` starts a new
-   * upload; without `offset` the whole file is replaced atomically.
+   * The destination is replaced atomically: a failed request leaves the previous
+   * file untouched. Each request is capped at 8 MiB of base64
+   * (`MAX_BRIDGE_BINARY_BYTES`, ~6 MiB of file bytes) and larger payloads are
+   * rejected here, before the IPC call. Chunked uploads are not supported yet.
    */
-  folderWriteBinary?(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, options?: { create?: boolean; offset?: number; finish?: boolean }): Promise<void>;
+  folderWriteBinary?(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, options?: { create?: boolean }): Promise<void>;
   /** Close a directory handle, releasing the grant. */
   closeFolderHandle?(pluginId: string, folderHandleId: string): Promise<void>;
-  /** Recently granted project folders as opaque ids plus a masked display label; absolute paths never reach the plugin. Entries flagged `needsConfirmation` require a fresh `pickFolder({ defaultRef: id })`. */
-  recentFolders?(pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>>;
-  /** Reopen a folder granted earlier by its opaque id without a dialog; ids this plugin never received are rejected. Rejects with `grant_needs_confirmation` when the directory identity changed. */
-  openFolderRef?(pluginId: string, reference: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null>;
   /** Whether this host receives OS file drops on the plugin's behalf (desktop only). */
   receiveOsDrops?: boolean;
   /** Whether this host can subscribe to host observation events; presence gates the `observations` capability. */
@@ -608,7 +602,6 @@ export class PluginHostBridge {
           folder: !!this.api.pickFolder && !!this.api.folderList && !!this.api.folderReadText && !!this.api.folderWriteText,
           folderBinary: !!this.api.folderWriteBinary,
           // Offset-based chunked writes, so large exports no longer need a save dialog.
-          folderBinaryChunkedWrite: !!this.api.folderWriteBinary,
           folderBinaryRead: !!this.api.folderReadBinary,
           folderOpen: !!this.api.openFolderFile,
         },
@@ -1161,9 +1154,11 @@ export class PluginHostBridge {
     }
     if (method === "host.pickFolder") {
       if (!this.api.pickFolder) throw new Error("Host folder picking is unavailable");
-      const input = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
-      const defaultRef = typeof input.defaultRef === "string" && input.defaultRef ? input.defaultRef : undefined;
-      return this.api.pickFolder(this.plugin.manifest.id, { readOnly: input.readOnly === true, defaultRef });
+      const input = requireRecord(params, "host.pickFolder params");
+      // Reopening a previously granted folder is not supported yet: a stale
+      // `defaultRef` must fail loudly instead of being silently ignored.
+      if (input.defaultRef !== undefined) throw new Error("Host folder reopening is unavailable");
+      return this.api.pickFolder(this.plugin.manifest.id, { readOnly: input.readOnly === true });
     }
     if (method === "host.folderList") {
       const input = requireRecord(params, "host.folderList params");
@@ -1196,31 +1191,19 @@ export class PluginHostBridge {
     if (method === "host.folderWriteBinary") {
       const input = requireRecord(params, "host.folderWriteBinary params");
       if (!this.api.folderWriteBinary) throw new Error("Host folder writing is unavailable");
-      // An offset means a chunked write above the bridge limit; the last chunk
-      // must say so, because staged chunks only replace the destination on
-      // `finish`. Requiring it here keeps an abandoned upload from being
-      // mistaken for a completed file.
-      const offset = typeof input.offset === "number" && Number.isFinite(input.offset) && input.offset >= 0 ? input.offset : undefined;
-      const finish = typeof input.finish === "boolean" ? input.finish : undefined;
-      if (offset !== undefined && finish === undefined) throw new Error("Chunked folder writes must set finish");
-      return this.api.folderWriteBinary(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), requireBase64(input.dataBase64, MAX_BRIDGE_BINARY_BYTES), { create: input.create !== false, offset, finish });
+      // Chunked uploads are not supported yet. Accepting `offset` silently would
+      // turn a partial upload into a whole-file replacement and truncate the
+      // destination, so any chunk marker is refused before the IPC call.
+      if (input.offset !== undefined || input.finish !== undefined) {
+        throw new Error("Chunked folder writes are not supported");
+      }
+      return this.api.folderWriteBinary(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), requireBase64(input.dataBase64, MAX_BRIDGE_BINARY_BYTES), { create: input.create !== false });
     }
     if (method === "host.closeFolderHandle") {
       const input = requireRecord(params, "host.closeFolderHandle params");
       if (!this.api.closeFolderHandle) throw new Error("Host folder handle is unavailable");
       await this.api.closeFolderHandle(this.plugin.manifest.id, requireHandleId(input.folderHandleId));
       return null;
-    }
-    if (method === "host.recentFolders") {
-      if (!this.api.recentFolders) throw new Error("Host recent folders are unavailable");
-      return this.api.recentFolders(this.plugin.manifest.id);
-    }
-    if (method === "host.openFolderRef") {
-      const input = requireRecord(params, "host.openFolderRef params");
-      if (!this.api.openFolderRef) throw new Error("Host folder reopening is unavailable");
-      // The host resolves the opaque id against this plugin's persisted grants,
-      // so a renderer cannot open an arbitrary directory by string alone.
-      return this.api.openFolderRef(this.plugin.manifest.id, requireString(input.reference));
     }
     if (method === "host.storageGet") {
       this.requirePermission("host.storage");
@@ -1824,12 +1807,8 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
         folderReadBinary: (folderHandleId, relativePath) => request('host.folderReadBinary', { folderHandleId, relativePath }),
         openFolderFile: (folderHandleId, relativePath, target) => request('host.openFolderFile', { folderHandleId, relativePath, target }),
         folderWriteText: (folderHandleId, relativePath, content, options) => request('host.folderWriteText', { folderHandleId, relativePath, content, create: options?.create !== false }),
-        folderWriteBinary: (folderHandleId, relativePath, dataBase64, options) => request('host.folderWriteBinary', { folderHandleId, relativePath, dataBase64, create: options?.create !== false, offset: options?.offset, finish: options?.finish }),
+        folderWriteBinary: (folderHandleId, relativePath, dataBase64, options) => request('host.folderWriteBinary', { folderHandleId, relativePath, dataBase64, create: options?.create !== false }),
         closeFolderHandle: (folderHandleId) => request('host.closeFolderHandle', { folderHandleId }),
-        // Persisted recent grants (opaque ids): lets plugins pre-target the native picker.
-        recentFolders: () => request('host.recentFolders'),
-        // Dialog-free reopen of a previously granted folder by opaque id.
-        openFolderRef: (reference) => request('host.openFolderRef', { reference }),
         onDragState: (listener) => { listeners.dragstate.add(listener); return () => listeners.dragstate.delete(listener); },
         onDrop: (listener) => { listeners.filedrop.add(listener); return () => listeners.filedrop.delete(listener); },
       }),

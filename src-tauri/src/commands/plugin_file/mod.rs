@@ -22,8 +22,8 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -31,8 +31,6 @@ use serde::Serialize;
 use tauri::{Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use uuid::Uuid;
-
-use super::connection::AppState;
 
 /// Mirrors the bridge binary cap: one read/write chunk never exceeds it.
 pub const MAX_CHUNK_BYTES: usize = 8 * 1024 * 1024;
@@ -128,10 +126,6 @@ pub struct PluginFileState {
     /// plugin silent list/read/write within the canonical root without ever
     /// exposing the absolute path to the renderer.
     pub(crate) folders: Mutex<HashMap<String, folder::OpenFolder>>,
-    /// In-flight chunked folder writes, keyed by plugin + grant + relative path.
-    /// Each entry owns a staging descriptor until the upload finishes, so an
-    /// export that never completes leaves the previous file untouched.
-    pub(crate) folder_chunks: Mutex<HashMap<String, folder::ChunkUpload>>,
 }
 
 impl PluginFileState {
@@ -275,10 +269,10 @@ mod folder;
 mod registry;
 
 use drop::open_dropped_plugin_files;
-pub(crate) use folder::{close_all_plugin_folders, forget_recent_folders};
+pub(crate) use folder::close_all_plugin_folders;
 use folder::{
-    close_folder, folder_list, folder_resolve_entry, folder_write_bytes, folder_write_bytes_chunk, folder_write_text,
-    open_folder, open_folder_with_identity, FolderHandleMeta, FolderListResult,
+    close_folder, folder_list, folder_resolve_entry, folder_write_bytes, folder_write_text, open_folder,
+    FolderHandleMeta, FolderListResult,
 };
 pub use registry::close_all_plugin_files;
 use registry::{
@@ -448,15 +442,13 @@ pub async fn plugin_file_close(app: tauri::AppHandle, plugin_id: String, handle_
 
 /// Opens the native folder picker and returns a directory handle for exactly
 /// the folder the user selected. The renderer provides nothing beyond its
-/// plugin id (and optionally an opaque recent-grant id to start in); the
-/// consent is anchored inside this Rust-side dialog.
+/// plugin id; the consent is anchored inside this Rust-side dialog.
 #[tauri::command]
 pub async fn plugin_file_pick_folder(
     app: tauri::AppHandle,
     plugin_id: String,
     session_id: String,
     read_only: Option<bool>,
-    default_ref: Option<String>,
 ) -> Result<Option<FolderHandleMeta>, String> {
     if plugin_id.trim().is_empty() {
         return Err("plugin id is required".to_string());
@@ -464,18 +456,7 @@ pub async fn plugin_file_pick_folder(
     if session_id.trim().is_empty() {
         return Err("workbench session id is required".to_string());
     }
-    let data_dir = app.state::<Arc<AppState>>().inner().plugins.plugin_data_dir(&plugin_id);
-    let mut dialog = app.dialog().file();
-    // Start the native picker in the folder behind the supplied recent id;
-    // unknown ids or missing directories fall back to the OS default.
-    if let Some(reference) = default_ref.as_deref() {
-        if let Some(record) = folder::find_recent_folder(&data_dir, reference) {
-            let directory = PathBuf::from(&record.path);
-            if directory.is_dir() {
-                dialog = dialog.set_directory(&directory);
-            }
-        }
-    }
+    let dialog = app.dialog().file();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     dialog.pick_folder(move |path| {
         let _ = sender.send(path);
@@ -488,65 +469,11 @@ pub async fn plugin_file_pick_folder(
     tauri::async_runtime::spawn_blocking(move || {
         let canonical = path.canonicalize().map_err(|error| format!("cannot resolve folder path: {error}"))?;
         let state = app.state::<PluginFileState>();
-        let mut meta = open_folder(state.inner(), &plugin_id, &canonical, &session_id, read_only)?;
-        // Persist the consent and hand back only the opaque id.
-        meta.id = Some(folder::remember_recent_folder(&data_dir, &canonical, read_only));
-        Ok(meta)
+        open_folder(state.inner(), &plugin_id, &canonical, &session_id, read_only)
     })
     .await
     .map_err(|error| error.to_string())?
     .map(Some)
-}
-
-/// Lists the project folders this plugin was previously granted, newest first.
-/// Entries carry an opaque id and display name; the absolute path never leaves
-/// the host.
-#[tauri::command]
-pub async fn plugin_file_recent_folders(
-    state: State<'_, Arc<AppState>>,
-    plugin_id: String,
-) -> Result<Vec<folder::RecentFolderMeta>, String> {
-    let data_dir = state.plugins.plugin_data_dir(&plugin_id);
-    tauri::async_runtime::spawn_blocking(move || folder::recent_folder_metas(&data_dir))
-        .await
-        .map_err(|error| error.to_string())
-}
-
-/// Reopens a previously granted folder by opaque id without a dialog. Only ids
-/// recorded for this plugin are accepted, so a renderer cannot use it to reach
-/// arbitrary directories, and no path is ever part of the request.
-#[tauri::command]
-pub async fn plugin_file_open_folder_ref(
-    app: tauri::AppHandle,
-    state: State<'_, Arc<AppState>>,
-    plugin_id: String,
-    session_id: String,
-    reference: String,
-) -> Result<Option<folder::FolderHandleMeta>, String> {
-    if plugin_id.trim().is_empty() {
-        return Err("plugin id is required".to_string());
-    }
-    if session_id.trim().is_empty() {
-        return Err("workbench session id is required".to_string());
-    }
-    let data_dir = state.plugins.plugin_data_dir(&plugin_id);
-    tauri::async_runtime::spawn_blocking(move || {
-        let (record, path, identity) =
-            folder::verify_recent_grant(&data_dir, &reference).map_err(|error| match error {
-                folder::RecentGrantError::Missing => "folder is not in this plugin's recent grants".to_string(),
-                folder::RecentGrantError::NeedsConfirmation => "grant_needs_confirmation".to_string(),
-            })?;
-        // Reopening counts as recent use. Reorder without recomputing the
-        // identity: a race here must not re-anchor the grant elsewhere.
-        folder::touch_recent_folder(&data_dir, &reference);
-        let state = app.state::<PluginFileState>();
-        let mut meta =
-            open_folder_with_identity(state.inner(), &plugin_id, &path, &session_id, identity, record.read_only)?;
-        meta.id = Some(reference.clone());
-        Ok(Some(meta))
-    })
-    .await
-    .map_err(|error| error.to_string())?
 }
 
 /// Releases every folder grant owned by one plugin. Called when its workbench
@@ -741,43 +668,16 @@ pub async fn plugin_file_folder_write_binary(
     relative_path: String,
     data_base64: String,
     create: Option<bool>,
-    offset: Option<u64>,
-    finish: Option<bool>,
 ) -> Result<(), String> {
     // One request matches the bridge validator and the documented 8 MiB base64
-    // ceiling; larger files arrive as offset chunks.
+    // ceiling. Chunked uploads are a separate, later capability.
     folder::check_folder_binary_payload(data_base64.len())?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())
         .map_err(|error| format!("invalid base64 payload: {error}"))?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<PluginFileState>();
-        match offset {
-            // Chunked writes are staged and only replace the destination when
-            // the caller marks the last chunk, so a failed or abandoned export
-            // never truncates the previous file.
-            Some(offset) => {
-                let finish = finish.ok_or_else(|| "chunked folder writes must set finish".to_string())?;
-                folder_write_bytes_chunk(
-                    state.inner(),
-                    &plugin_id,
-                    &folder_handle_id,
-                    &relative_path,
-                    &bytes,
-                    create.unwrap_or(true),
-                    offset,
-                    finish,
-                )
-            }
-            None => folder_write_bytes(
-                state.inner(),
-                &plugin_id,
-                &folder_handle_id,
-                &relative_path,
-                &bytes,
-                create.unwrap_or(true),
-            ),
-        }
+        folder_write_bytes(state.inner(), &plugin_id, &folder_handle_id, &relative_path, &bytes, create.unwrap_or(true))
     })
     .await
     .map_err(|error| error.to_string())?

@@ -4233,6 +4233,8 @@ export default withEnglishFallback({
     disabled: "Disabilitato",
     back: "Indietro",
     actions: "Azioni",
+    quickLocateByName: "Individua per nome",
+    quickLocatePlaceholder: "Individua nell'elenco corrente",
   },
   dateTimePicker: {
     inputPlaceholder: "AAAA-MM-GG HH:mm:ss",

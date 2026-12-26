@@ -4525,6 +4525,8 @@ export default withEnglishFallback({
     noMatches: "ไม่ตรงกัน",
     processing: "กำลังประมวลผล...",
     default: "ค่าเริ่มต้น",
+    quickLocateByName: "ค้นหาตามชื่อ",
+    quickLocatePlaceholder: "ค้นหาในรายการปัจจุบัน",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

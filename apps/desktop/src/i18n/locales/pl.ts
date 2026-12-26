@@ -3586,6 +3586,8 @@ export default withEnglishFallback({
     noMatches: "Brak wyników",
     processing: "Przetwarzanie...",
     default: "Domyślne",
+    quickLocateByName: "Lokalizuj według nazwy",
+    quickLocatePlaceholder: "Lokalizuj bieżącą listę",
   },
   dateTimePicker: {
     inputPlaceholder: "RRRR-MM-DD GG:mm:ss",

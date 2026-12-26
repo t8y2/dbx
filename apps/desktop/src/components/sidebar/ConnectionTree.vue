@@ -2,7 +2,7 @@
 import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmounted, type Component, type ComponentPublicInstance, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
+import { ScanSearch, Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -31,7 +31,7 @@ import {
   type SidebarRegexScopeIdentity,
   localTableSearchParentTypes,
 } from "@/lib/sidebar/sidebarSearchTree";
-import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
+import { createSidebarHighlightMatcher, createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
 import { collectScopedSidebarSearchQueries, createSidebarSearchHighlightResolver } from "@/lib/sidebar/sidebarSearchHighlight";
 import { filterConnectionIndexes, hideSimpleSidebarIndexes, insertConnectionIndexSearchControls } from "@/lib/sidebar/sidebarIndexSearch";
 import { hideSidebarCommonColumns } from "@/lib/sidebar/sidebarCommonColumns";
@@ -102,6 +102,7 @@ import { resolvePlainStickyContainerIndex } from "@/lib/sidebar/sidebarStickyPro
 import ActiveConnectionFilterButton from "./ActiveConnectionFilterButton.vue";
 import SidebarListOptionsIcon from "./SidebarListOptionsIcon.vue";
 import SidebarLocateButton from "./SidebarLocateButton.vue";
+import { useObjectQuickLocate } from "@/composables/useObjectQuickLocate";
 import SidebarRegexToggleButton from "./SidebarRegexToggleButton.vue";
 import SidebarTreeRuntimeHost from "./SidebarTreeRuntimeHost.vue";
 import SidebarTreeItemDialogs from "./SidebarTreeItemDialogs.vue";
@@ -1031,7 +1032,7 @@ const sidebarSearchHighlightResolver = computed(() => {
     indexSearchConnectionIds: indexSearchConnectionIds.value,
     includeIndexSearch: !isTreeSearchFiltering.value,
   });
-  return createSidebarSearchHighlightResolver({
+  const resolveSearchHighlight = createSidebarSearchHighlightResolver({
     globalQuery: deferredSearchQuery.value,
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
@@ -1040,6 +1041,19 @@ const sidebarSearchHighlightResolver = computed(() => {
     scopedTableQueries: scoped.scopedTableQueries,
     scopedIndexQueries: scoped.scopedIndexQueries,
   });
+  const query = quickLocate.query.value.trim();
+  if (!query) return resolveSearchHighlight;
+
+  const locateName = createSidebarHighlightMatcher(query, { matchMode: "fuzzy" });
+  return (node: TreeNode) => {
+    const previous = resolveSearchHighlight?.(node) ?? null;
+    if (!sidebarTableNameDisplayTypes.has(node.type)) return previous;
+    return {
+      matchLabel: (label: string) => [...locateName(label), ...(previous?.matchLabel(label) ?? [])],
+      matchComment: previous?.matchComment ?? null,
+      matchSecondary: previous?.matchSecondary ?? null,
+    };
+  };
 });
 
 const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
@@ -1122,6 +1136,20 @@ let sidebarCommentMeasureFrame = 0;
 const sidebarTreeContentWidth = ref(0);
 let sidebarTreeContentMeasureFrame = 0;
 const sidebarTableNameDisplayTypes = new Set<TreeNodeType>(["table", "view", "materialized_view", "mongo-collection", "dynamodb-table", "vector-collection", "elasticsearch-index"]);
+const quickLocateItems = computed(() => flatNodes.value.filter(({ node }) => sidebarTableNameDisplayTypes.has(node.type)).map(({ node }) => ({ id: node.id, name: node.tableName ?? node.label })));
+const quickLocate = useObjectQuickLocate(quickLocateItems, locateSidebarObject);
+const { active: quickLocateActive, query: quickLocateQuery, status: quickLocateStatus } = quickLocate;
+const visibleSearchInput = computed({
+  get: () => (quickLocateActive.value ? quickLocateQuery.value : searchQuery.value),
+  set: (value: string) => {
+    if (quickLocateActive.value) quickLocateQuery.value = value;
+    else searchQuery.value = value;
+  },
+});
+function toggleQuickLocate() {
+  quickLocate.toggle();
+  nextTick(() => searchInputRef.value?.focus());
+}
 const sidebarStorageDisplayTypes = new Set<TreeNodeType>(["database", "table", "materialized_view"]);
 
 function sidebarCommentLabel(node: TreeNode): string {
@@ -2070,6 +2098,14 @@ async function scrollToSidebarNode(nodeId: string, options?: { align?: SidebarNo
   if (nextScrollTop !== scroller.scrollTop) {
     scroller.scrollTop = nextScrollTop;
   }
+}
+
+function locateSidebarObject(id: string) {
+  store.selectedTreeNodeId = id;
+  store.selectedTreeNodeIds = [id];
+  store.treeSelectionAnchorId = id;
+  store.connectionMultiSelectActive = false;
+  void scrollToSidebarNode(id, { align: "smart" });
 }
 
 // Arrow-key navigation moves the selection first; only after the row re-renders
@@ -3328,6 +3364,7 @@ function focusSearch(target: Element | null = null): boolean {
 }
 
 function onSearchKeydown(event: KeyboardEvent) {
+  if (quickLocate.onKeydown(event)) return;
   if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) {
     const node = firstSidebarSearchMatchDataNode(visibleNodes.value, hasActiveSidebarSearch(searchQuery.value, store.sidebarTableSearchQueries));
     if (node) {
@@ -3656,20 +3693,35 @@ defineExpose({
       <div class="relative flex items-center gap-1">
         <div class="relative min-w-0 flex-1">
           <Loader2 v-if="isSidebarSearchLoading" class="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 animate-spin text-muted-foreground" />
-          <Search v-else class="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
+          <button
+            v-else
+            type="button"
+            class="absolute left-0.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent"
+            :title="t('common.quickLocateByName') + ' (' + quickLocate.title + ')'"
+            :aria-label="t('common.quickLocateByName')"
+            :aria-pressed="quickLocateActive"
+            @mousedown.prevent
+            @click="toggleQuickLocate"
+          >
+            <ScanSearch v-if="quickLocateActive" class="h-3 w-3 text-primary" />
+            <Search v-else class="h-3 w-3" />
+          </button>
           <input
             ref="searchInputRef"
-            v-model="searchQuery"
+            v-model="visibleSearchInput"
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
             class="w-full h-6 pl-7 pr-[4.75rem] text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring dark:selection:bg-foreground dark:selection:text-background"
-            :class="regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border'"
-            :aria-invalid="regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
-            :placeholder="activeSearchDatabase ? t('sidebar.searchInSelectedDatabase', { name: activeSearchDatabase.label }) : t('grid.search')"
+            :class="!quickLocateActive && regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border'"
+            :aria-invalid="!quickLocateActive && regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
+            :aria-label="quickLocateActive ? t('common.quickLocatePlaceholder') : t('grid.search')"
+            @blur="quickLocate.stop"
+            :placeholder="quickLocateActive ? t('common.quickLocatePlaceholder') : activeSearchDatabase ? t('sidebar.searchInSelectedDatabase', { name: activeSearchDatabase.label }) : t('grid.search')"
             @keydown="onSearchKeydown"
           />
-          <div class="absolute inset-y-0 right-0.5 flex items-center">
+          <span v-if="quickLocateActive" role="status" class="pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs tabular-nums text-muted-foreground">{{ quickLocateStatus }}</span>
+          <div v-else class="absolute inset-y-0 right-0.5 flex items-center">
             <button v-if="searchQuery" type="button" class="flex h-5 w-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="t('common.clear')" @click="searchQuery = ''">
               <X class="h-3 w-3" />
             </button>

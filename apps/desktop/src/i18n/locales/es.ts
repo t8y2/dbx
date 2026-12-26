@@ -4398,6 +4398,8 @@ export default withEnglishFallback({
     noMatches: "Sin coincidencias",
     processing: "Procesando...",
     default: "Predeterminado",
+    quickLocateByName: "Localizar por nombre",
+    quickLocatePlaceholder: "Localizar en la lista actual",
   },
   dateTimePicker: {
     inputPlaceholder: "AAAA-MM-DD HH:mm:ss",

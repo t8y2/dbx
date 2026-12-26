@@ -4314,6 +4314,8 @@ export default withEnglishFallback({
     processing: "Traitement en cours...",
     default: "Par défaut",
     column: "Colonne",
+    quickLocateByName: "Localiser par nom",
+    quickLocatePlaceholder: "Localiser la liste actuelle",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

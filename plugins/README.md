@@ -871,6 +871,19 @@ Plugins normally answer requests, but Host API 1.1 adds one method a plugin back
 - Capability gating: `plugin/initialize` advertises `host.hostApiVersion` (`1.1.0` or later) and `host.features` (containing `host.requestUserInput` when available). Only call the method when it is advertised; an older host reports `1.0.0` and drops the frame.
 - The Rust SDK (`dbx-plugin-sdk`) wraps this: `dbx_plugin_sdk::host_client()`, `HostClient::supports("host/requestUserInput")`, and `HostClient::request_user_input(&UserInputPrompt::secret("Verification code"))`.
 
+### Read-only compatibility for older plugins
+
+A plugin that predates the `mcp` contribution can be exposed to the external
+MCP surface for inspection through an operator-controlled process setting.
+
+Set DBX_MCP_READONLY_PLUGIN_IDS=com.astergaze.nats on the MCP host process.
+
+Use comma-separated exact plugin ids. Wildcards and uppercase ids are rejected.
+DBX exposes only tools whose `mcp/tools` annotations explicitly mark them
+read-only. Connection scope, the tool allowlist, and the plugin author's
+explicit `external_tools: false` opt-out still apply. This setting is
+process-scoped and does not modify the signed plugin package or saved grants.
+
 ## Tools for the built-in AI assistant
 
 A backend can expose tools to the built-in DBX AI agent through the MCP-shaped sidecar methods `mcp/tools` and `mcp/call` — the same methods DBX's MCP bridge uses:

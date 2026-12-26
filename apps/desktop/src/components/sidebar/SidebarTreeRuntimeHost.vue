@@ -605,6 +605,7 @@ const {
   openSchemaDiffForRoutine,
   openSqlFileExecution,
   openStructureEditor,
+  openTableDataGenerate,
   openTableImport,
   openTransfer,
 } = useSidebarTreeToolRuntime({
@@ -9253,6 +9254,9 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (sqlHistoryMenu) items.push(sqlHistoryMenu);
     if (canOpenDiagram.value) {
       items.push({ sidebarActionId: "diagram.open", label: t("diagram.open"), action: openDiagram, icon: Network });
+    }
+    if (isTableNotView.value && !isSqlServerLinkedNode(node) && node.connectionId && node.database) {
+      items.push({ sidebarActionId: "tableToolbox.generateData", label: t("tableToolbox.generateData"), action: openTableDataGenerate, icon: Database });
     }
     if (canOpenTableImport.value) {
       items.push({ sidebarActionId: "contextMenu.importData", label: t("contextMenu.importData"), action: openTableImport, icon: Download });

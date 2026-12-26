@@ -85,6 +85,7 @@ export function reorderSidebarMenuEntries(savedOrder: readonly string[], visible
 const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
   data: [
     "toolbar.executeAllSqlNoTimeout",
+    "tableToolbox.generateData",
     "contextMenu.importData",
     "contextMenu.exportData",
     "contextMenu.exportDatabase",

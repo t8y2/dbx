@@ -40,6 +40,7 @@ import {
   ChevronDown,
   ChevronUp,
   ChevronRight,
+  Database,
   Download,
   Eraser,
   Eye,
@@ -3883,6 +3884,16 @@ function openTableImport(row: ObjectBrowserRow) {
   };
 }
 
+function openTableDataGenerate(row: ObjectBrowserRow) {
+  if (row.type !== "TABLE" || !props.database) return;
+  connectionStore.tableDataGenerateSource = {
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: row.schema || selectedSchema.value,
+    tableName: row.name,
+  };
+}
+
 let objectBrowserTableImportRequestSeq = 0;
 
 async function openTableImportTarget(target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext) {
@@ -7173,6 +7184,7 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     { sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openNewQuery(item), icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery },
     ...(supportsAiAssistantContext(effectiveDatabaseType.value) ? [addToAiMenuItem(item)] : []),
     ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: Network }] : []),
+    ...(props.database ? [{ sidebarActionId: "tableToolbox.generateData", label: t("tableToolbox.generateData"), action: () => openTableDataGenerate(item), icon: Database }] : []),
     ...(canOpenTableImport.value ? [{ sidebarActionId: "contextMenu.importData", label: t("contextMenu.importData"), action: () => openTableImport(item), icon: Download }] : []),
     { sidebarActionId: "dataCompare.title", label: t("dataCompare.title"), action: () => openDataCompare(item), icon: ArrowRightLeft },
     { label: "", separator: true },

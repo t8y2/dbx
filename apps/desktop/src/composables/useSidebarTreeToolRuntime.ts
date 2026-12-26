@@ -164,6 +164,17 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     };
   }
 
+  function openTableDataGenerate() {
+    const node = activeNode.value;
+    if (node.type !== "table" || !node.connectionId || !node.database) return;
+    connectionStore.tableDataGenerateSource = {
+      connectionId: node.connectionId,
+      database: node.database,
+      schema: node.schema,
+      tableName: node.label,
+    };
+  }
+
   function openMongoImport() {
     const node = activeNode.value;
     if (!node.connectionId || !node.database || node.type !== "mongo-collection") return;
@@ -265,6 +276,7 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     openSchemaDiffForRoutine,
     openSqlFileExecution,
     openStructureEditor,
+    openTableDataGenerate,
     openTableImport,
     openTransfer,
   };

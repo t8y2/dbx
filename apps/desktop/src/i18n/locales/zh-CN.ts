@@ -11307,6 +11307,8 @@ export default withEnglishFallback({
     linuxFloatingFrameUnavailableEnvDisabled: "当前会话不可用（窗口保持不透明）：已被 DBX_LINUX_FLOATING_FRAME=0 禁用。",
     linuxFloatingFrameUnavailableUnsupportedSession: "当前会话不可用（窗口保持不透明）：自动透明效果需要 GNOME Wayland 会话。",
     showTrayIcon: "显示系统托盘/菜单栏图标",
+    minimizeToTrayOnStart: "启动时最小化到托盘",
+    minimizeToTrayOnStartDescription: "下次启动时隐藏主窗口。需要开启「显示托盘图标」。",
     showTrayIconDescription: "关闭后不显示图标，但关闭窗口仍会像之前一样隐藏到后台。",
     quitOnClose: "关闭窗口时退出程序",
     quitOnCloseDescription: "开启后，点击窗口关闭按钮将彻底退出 DBX，而不是隐藏到系统托盘。",

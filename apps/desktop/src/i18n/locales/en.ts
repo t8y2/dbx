@@ -11351,6 +11351,8 @@ export default {
     linuxFloatingFrameUnavailableEnvDisabled: "Unavailable in this session (window stays opaque): disabled by DBX_LINUX_FLOATING_FRAME=0.",
     linuxFloatingFrameUnavailableUnsupportedSession: "Unavailable in this session (window stays opaque): automatic transparency requires a GNOME Wayland session.",
     showTrayIcon: "Show tray/menu bar icon",
+    minimizeToTrayOnStart: "Start minimized to tray",
+    minimizeToTrayOnStartDescription: "Keep the main window hidden on the next launch. Requires Show tray icon.",
     showTrayIconDescription: "When disabled, no icon is shown, but closing the window still hides DBX in the background as before.",
     quitOnClose: "Quit when closing window",
     quitOnCloseDescription: "When enabled, clicking the close button exits DBX completely instead of hiding it to the tray. You can change this later in Appearance settings.",

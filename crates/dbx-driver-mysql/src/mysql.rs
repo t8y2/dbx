@@ -14,7 +14,7 @@ use std::net::IpAddr;
 use std::ops::ControlFlow;
 use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::time::Duration;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -220,6 +220,7 @@ pub struct MySqlPool {
     max_connections: usize,
     data_charset: Option<MySqlDataCharset>,
     checkout_verifications: std::sync::Arc<MySqlCheckoutVerifications>,
+    initial_connection_id: std::sync::Arc<std::sync::Mutex<Option<u32>>>,
     metadata_capabilities: std::sync::Arc<MySqlMetadataCapabilities>,
     multi_statement_batch_gate: MySqlMultiStatementBatchGate,
     /// Budget for checking a connection out of this pool.
@@ -255,6 +256,7 @@ impl MySqlPool {
             max_connections: max_connections.max(1),
             data_charset: None,
             checkout_verifications: Default::default(),
+            initial_connection_id: Default::default(),
             metadata_capabilities: Default::default(),
             multi_statement_batch_gate: Default::default(),
             checkout_timeout: checkout_timeout.max(Duration::from_secs(1)),
@@ -310,6 +312,52 @@ impl MySqlPool {
         }
         self.shared_across_tabs = true;
         Ok(())
+    }
+
+    /// Remembers that the server just answered on `conn`, so the next checkout
+    /// does not spend a round trip asking again.
+    pub fn record_reply(&self, conn: &mysql_async::Conn) {
+        self.checkout_verifications.record(conn.id(), Instant::now());
+    }
+
+    /// Whether the server answered recently enough for a replayable statement
+    /// to skip liveness probes (see [`get_conn_for_replayable_statement`]).
+    pub fn answered_recently(&self) -> bool {
+        self.checkout_verifications.any_recent(Instant::now(), MYSQL_REPLAYABLE_VERIFY_INTERVAL)
+    }
+
+    /// How to look into a statement on `conn` that gets no reply, or `None`
+    /// when the server answered on it moments ago.
+    pub fn unproven_connection(&self, conn: &mysql_async::Conn) -> Option<UnprovenConnection> {
+        let is_proven =
+            self.checkout_verifications.is_recent(conn.id(), Instant::now(), MYSQL_CHECKOUT_VERIFY_INTERVAL);
+        (!is_proven).then(|| UnprovenConnection {
+            opts: conn.opts().clone(),
+            connection_id: conn.id(),
+            silence_limit: self.liveness_timeout(),
+        })
+    }
+
+    /// How long a liveness probe on this pool may wait for its reply.
+    pub fn liveness_timeout(&self) -> Duration {
+        self.checkout_verifications.liveness_timeout()
+    }
+
+    /// Remembers the connection that proved a new pool works, and how long the
+    /// server took to answer the command sent on it at `sent_at`.
+    fn record_opened_connection(&self, conn: &mysql_async::Conn, sent_at: Instant) {
+        self.checkout_verifications.record_round_trip(conn.id(), sent_at, Instant::now());
+        *self.initial_connection_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(conn.id());
+    }
+
+    /// Server connection id and database of the connection a tab-scoped pool
+    /// opened when it was created, before any statement ran on it.
+    pub fn initial_client_session(&self) -> Option<(u32, String)> {
+        if !self.is_client_session_pool() {
+            return None;
+        }
+        let connection_id = *self.initial_connection_id.lock().unwrap_or_else(|e| e.into_inner());
+        connection_id.zip(self.opts.db_name().map(str::to_string))
     }
 
     /// Navicat PHP tunnels open a new MySQL session for every HTTP request.
@@ -403,49 +451,195 @@ pub trait MySqlPoolAccess {
     }
 }
 
-/// Connections that passed a `PING` this recently skip the next liveness
+/// Connections the server answered on this recently skip the next liveness
 /// `PING`, like the Tomcat JDBC pool's `validationInterval` (3 s by default).
 /// A burst of checkouts (opening a table, paging a grid, loading metadata) then
 /// pays one liveness round trip instead of one each, while a connection that
 /// sat idle longer is still verified and replaced when it died.
 const MYSQL_CHECKOUT_VERIFY_INTERVAL: Duration = Duration::from_secs(3);
 
-/// When each pooled connection, keyed by its server connection id, last passed
-/// a liveness `PING` (the checkout health check or the pool reuse probe).
+/// The same allowance for a statement its caller replays on a fresh connection.
+///
+/// A `PING` in front of a statement doubles its wait on a high-latency link. A
+/// read that meets a connection which died meanwhile is simply run again, so it
+/// can serve as its own liveness check. The allowance stays below the idle
+/// timeouts NAT gateways and proxies commonly use (60 s and up): a connection
+/// they dropped swallows the statement instead of failing it, which takes
+/// longer to notice (see [`UnprovenConnection`]).
+const MYSQL_REPLAYABLE_VERIFY_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Shortest time a liveness `PING` waits for its reply.
+const MYSQL_LIVENESS_MIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longest probe of one connection, so that a single delayed reply does not
+/// make the next dead connection take a minute to notice.
+const MYSQL_PROBE_MAX_TIMEOUT: Duration = Duration::from_secs(15);
+/// Round trips a liveness `PING` may take once the link is known to be slow.
+const MYSQL_LIVENESS_TIMEOUT_ROUND_TRIPS: u32 = 10;
+
+/// When the server last answered on each pooled connection, keyed by its server
+/// connection id, and how long a bare round trip took.
 #[doc(hidden)]
 #[derive(Debug, Default)]
 pub struct MySqlCheckoutVerifications {
     verified_at: std::sync::Mutex<HashMap<u32, Instant>>,
+    round_trip_ms: AtomicU64,
 }
 
 impl MySqlCheckoutVerifications {
-    fn is_recent(&self, connection_id: u32, now: Instant) -> bool {
+    fn is_recent(&self, connection_id: u32, now: Instant, allowance: Duration) -> bool {
         let verified_at = self.verified_at.lock().unwrap_or_else(|e| e.into_inner());
-        verified_at
-            .get(&connection_id)
-            .is_some_and(|verified| now.saturating_duration_since(*verified) < MYSQL_CHECKOUT_VERIFY_INTERVAL)
+        verified_at.get(&connection_id).is_some_and(|verified| now.saturating_duration_since(*verified) < allowance)
+    }
+
+    fn any_recent(&self, now: Instant, allowance: Duration) -> bool {
+        let verified_at = self.verified_at.lock().unwrap_or_else(|e| e.into_inner());
+        verified_at.values().any(|verified| now.saturating_duration_since(*verified) < allowance)
     }
 
     fn record(&self, connection_id: u32, now: Instant) {
         let mut verified_at = self.verified_at.lock().unwrap_or_else(|e| e.into_inner());
-        verified_at.retain(|_, verified| now.saturating_duration_since(*verified) < MYSQL_CHECKOUT_VERIFY_INTERVAL);
+        verified_at.retain(|_, verified| now.saturating_duration_since(*verified) < MYSQL_REPLAYABLE_VERIFY_INTERVAL);
         verified_at.insert(connection_id, now);
+    }
+
+    /// Records the reply to a command the server answers without doing any work.
+    fn record_round_trip(&self, connection_id: u32, sent_at: Instant, now: Instant) {
+        let elapsed = now.saturating_duration_since(sent_at);
+        self.round_trip_ms.store(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.record(connection_id, now);
+    }
+
+    /// Zero until the first reply was timed.
+    fn round_trip(&self) -> Duration {
+        Duration::from_millis(self.round_trip_ms.load(Ordering::Relaxed))
+    }
+
+    fn liveness_timeout(&self) -> Duration {
+        self.round_trip()
+            .saturating_mul(MYSQL_LIVENESS_TIMEOUT_ROUND_TRIPS)
+            .clamp(MYSQL_LIVENESS_MIN_TIMEOUT, MYSQL_PROBE_MAX_TIMEOUT)
     }
 }
 
-/// Pings a connection checked out of `pool` unless it passed a `PING` within
-/// the verification interval, and remembers a successful `PING`.
-pub async fn verify_pooled_conn<P>(pool: &P, conn: &mut mysql_async::Conn) -> Result<(), mysql_async::Error>
+/// Error of a statement that the server never received.
+const MYSQL_SILENT_CONNECTION_ERROR: &str = "MySQL connection was lost: the server did not receive the statement";
+
+/// A connection that got a statement without being probed right before it.
+///
+/// Most dead connections fail the statement at once. One the network dropped
+/// without telling either side swallows it, and no amount of waiting tells that
+/// apart from a slow statement. The server can: once it has been silent for as
+/// long as a liveness probe may take, a second connection asks what the session
+/// is doing.
+pub struct UnprovenConnection {
+    opts: mysql_async::Opts,
+    connection_id: u32,
+    silence_limit: Duration,
+}
+
+impl UnprovenConnection {
+    /// Waits for a command the server answers without doing any work, which
+    /// makes it as good as a probe.
+    pub async fn expect_prompt_reply<T>(&self, command: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+        tokio::time::timeout(self.silence_limit, command)
+            .await
+            .unwrap_or_else(|_| Err(MYSQL_SILENT_CONNECTION_ERROR.to_string()))
+    }
+
+    /// Waits for `statement`, however long it runs, unless the server says that
+    /// it never arrived. That ends the wait with a connection error.
+    pub async fn watch<T>(&self, statement: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+        let sent_at = Instant::now();
+        tokio::pin!(statement);
+        if let Ok(result) = tokio::time::timeout(self.silence_limit, &mut statement).await {
+            return result;
+        }
+        tokio::select! {
+            biased;
+            result = &mut statement => return result,
+            never_arrived = self.server_never_received_statement(sent_at) => {
+                if never_arrived {
+                    log::warn!(
+                        "[db:health.check:silent] MySQL connection {} swallowed a statement; reconnecting",
+                        self.connection_id
+                    );
+                    return Err(MYSQL_SILENT_CONNECTION_ERROR.to_string());
+                }
+            }
+        }
+        statement.await
+    }
+
+    /// `false` whenever the server's answer leaves any doubt.
+    async fn server_never_received_statement(&self, sent_at: Instant) -> bool {
+        // The lookup depends on no session setting, and replaying the setup
+        // would cost a round trip per statement.
+        let opts = mysql_async::OptsBuilder::from_opts(self.opts.clone()).setup(Vec::<String>::new());
+        let lookup = async {
+            let mut conn = mysql_async::Conn::new(opts).await?;
+            let lookup_id = conn.id();
+            let sql = format!(
+                "SELECT ID, COMMAND, TIME FROM information_schema.PROCESSLIST WHERE ID IN ({}, {lookup_id})",
+                self.connection_id
+            );
+            let rows = conn.query::<mysql_async::Row, _>(sql).await?;
+            disconnect_conn_best_effort(conn).await;
+            Ok::<_, mysql_async::Error>((lookup_id, rows))
+        };
+        let Ok(Ok((lookup_id, rows))) = tokio::time::timeout(self.silence_limit * 3, lookup).await else {
+            return false;
+        };
+        let session = |id: u32| rows.iter().find(|row| get_opt_i64(row, "ID") == Some(i64::from(id)));
+        // Behind a proxy or on another cluster node these ids mean something
+        // else. Seeing its own session proves the list is the right one.
+        if session(lookup_id).is_none() {
+            return false;
+        }
+        session(self.connection_id).is_some_and(|row| {
+            session_slept_through(
+                &get_str_by_name(row, "COMMAND"),
+                get_opt_i64(row, "TIME").unwrap_or_default(),
+                sent_at.elapsed(),
+            )
+        })
+    }
+}
+
+/// Whether a session with this process list entry has been asleep since before
+/// a statement was sent to it `since_sent` ago. One that already finished the
+/// statement has been asleep for less than that.
+fn session_slept_through(command: &str, seconds: i64, since_sent: Duration) -> bool {
+    command.eq_ignore_ascii_case("Sleep") && seconds as f64 >= since_sent.as_secs_f64() + 1.0
+}
+
+/// How long a liveness `PING` on `pool` waits before the connection counts as
+/// dead.
+///
+/// Deliberately independent of the connect timeout, which users raise to a
+/// minute for slow links: a connection the network dropped silently would hold
+/// a statement for all of it. A link known to be slow gets more time instead of
+/// having healthy connections torn down for answering late.
+fn liveness_timeout<P>(pool: &P) -> Duration
+where
+    P: MySqlPoolAccess + ?Sized,
+{
+    pool.checkout_verifications().map_or(MYSQL_LIVENESS_MIN_TIMEOUT, MySqlCheckoutVerifications::liveness_timeout)
+}
+
+/// Pings a connection checked out of `pool` unless the server answered on it
+/// within the verification interval, and remembers a successful `PING`.
+pub async fn verify_pooled_conn<P>(pool: &P, conn: &mut mysql_async::Conn) -> Result<(), String>
 where
     P: MySqlPoolAccess + ?Sized,
 {
     let verifications = pool.checkout_verifications();
-    if verifications.is_some_and(|verifications| verifications.is_recent(conn.id(), Instant::now())) {
+    if verifications.is_some_and(|known| known.is_recent(conn.id(), Instant::now(), MYSQL_CHECKOUT_VERIFY_INTERVAL)) {
         return Ok(());
     }
-    conn.ping().await?;
+    let sent_at = Instant::now();
+    ping_conn_with_timeout_and_cancel(conn, liveness_timeout(pool), None).await?;
     if let Some(verifications) = verifications {
-        verifications.record(conn.id(), Instant::now());
+        verifications.record_round_trip(conn.id(), sent_at, Instant::now());
     }
     Ok(())
 }
@@ -455,7 +649,7 @@ pub async fn get_event_info<P: MySqlPoolAccess + ?Sized>(
     database: &str,
     name: &str,
 ) -> Result<MysqlEventInfo, String> {
-    let mut conn = get_conn_with_health_check(pool).await?;
+    let mut conn = live_metadata_conn(pool).await?;
     let sql = format!(
         "SELECT EVENT_SCHEMA, EVENT_NAME, DEFINER, TIME_ZONE, EVENT_TYPE, EXECUTE_AT, INTERVAL_VALUE, INTERVAL_FIELD, STARTS, ENDS, STATUS, ON_COMPLETION, EVENT_COMMENT, EVENT_DEFINITION, CREATED, LAST_ALTERED, LAST_EXECUTED FROM information_schema.EVENTS WHERE EVENT_SCHEMA = {} AND EVENT_NAME = {} LIMIT 1",
         quote_value(database),
@@ -538,6 +732,22 @@ impl MySqlPoolAccess for mysql_async::Pool {
     fn checkout_max_connections(&self) -> Option<usize> {
         None
     }
+}
+
+/// Whether `error` is the server's rejection of one statement, which proves the
+/// connection it arrived on is alive.
+///
+/// Only SQLSTATE classes that describe the statement or its data count: syntax
+/// and names (`42`), missing database (`3D`), values and constraints (`21`,
+/// `22`, `23`), and deadlocks (`40`). Shutdown and idle-disconnect errors use
+/// other classes.
+pub fn is_statement_rejection(error: &str) -> bool {
+    let Some((_, server_error)) = error.split_once("Server error: `ERROR ") else { return false };
+    let Some((code, rest)) = server_error.split_once(" (") else { return false };
+    let Some((sql_state, _)) = rest.split_once(')') else { return false };
+    code.bytes().all(|byte| byte.is_ascii_digit())
+        && sql_state.len() == 5
+        && ["42", "3D", "21", "22", "23", "40"].iter().any(|class| sql_state.starts_with(class))
 }
 
 /// Clears a transaction that is still open on a pooled MySQL connection.
@@ -1038,27 +1248,62 @@ async fn query_first_nonblank_string(
     }
 }
 
+/// What the server reports about itself: comment, version, current database,
+/// charset and collation.
+const MYSQL_SERVER_INFO_EXPRESSIONS: [&str; 5] =
+    ["@@version_comment", "VERSION()", "DATABASE()", "@@character_set_server", "@@collation_server"];
+
+/// Reads [`MYSQL_SERVER_INFO_EXPRESSIONS`] in one statement.
+///
+/// The app asks for it right after connecting, when the pool has a single
+/// connection. One statement per value kept that connection busy for over two
+/// seconds on a slow link while the sidebar was waiting to list the databases.
+async fn query_server_info(pool: &MySqlPool, conn: &mut mysql_async::Conn) -> [Option<String>; 5] {
+    let mut values: [Option<String>; 5] = Default::default();
+    if pool.admin_only() {
+        return values;
+    }
+    match conn.query_first::<mysql_async::Row, _>(format!("SELECT {}", MYSQL_SERVER_INFO_EXPRESSIONS.join(", "))).await
+    {
+        Ok(Some(row)) => return std::array::from_fn(|index| get_opt_str_at(&row, index).and_then(nonblank)),
+        Ok(None) => {}
+        // A MySQL-compatible server may not know all of them. Ask one by one,
+        // so that the missing one does not hide the others. An administrative
+        // connection rejects every one of them.
+        Err(error) => {
+            pool.record_admin_rejection(&error.to_string());
+            log::debug!("Failed to read MySQL server information in one statement: {error}");
+        }
+    }
+    for (value, expression) in values.iter_mut().zip(MYSQL_SERVER_INFO_EXPRESSIONS) {
+        *value = query_first_nonblank_string(Some(pool), conn, &format!("SELECT {expression}")).await;
+    }
+    values
+}
+
 pub async fn database_connection_info(
     pool: &MySqlPool,
     product_name: impl Into<String>,
 ) -> Result<DatabaseConnectionInfo, String> {
     let product_name = nonblank(product_name.into()).unwrap_or_else(|| "MySQL".to_string());
-    let mut conn = get_conn_with_health_check(pool).await?;
+    let mut conn = live_metadata_conn(pool).await?;
 
-    let server_comment = query_first_nonblank_string(Some(pool), &mut conn, "SELECT @@version_comment").await;
+    let [server_comment, version, current_database, server_charset, server_collation] =
+        query_server_info(pool, &mut conn).await;
     let version_sql = database_product_version_query(&product_name, server_comment.as_deref());
-    let mut product_version = query_first_nonblank_string(Some(pool), &mut conn, version_sql).await;
-    if product_version.is_none() && version_sql == "SELECT current_version()" {
+    let product_version = if version_sql == "SELECT current_version()" {
         // VERSION() reports MySQL compatibility (often 5.1.0), not StarRocks.
-        product_version = server_comment.clone();
-    }
+        query_first_nonblank_string(Some(pool), &mut conn, version_sql).await.or_else(|| server_comment.clone())
+    } else {
+        version
+    };
     Ok(DatabaseConnectionInfo {
         product_name: Some(product_name),
         product_version,
-        current_database: query_first_nonblank_string(Some(pool), &mut conn, "SELECT COALESCE(DATABASE(), '')").await,
+        current_database,
         server_comment,
-        server_charset: query_first_nonblank_string(Some(pool), &mut conn, "SELECT @@character_set_server").await,
-        server_collation: query_first_nonblank_string(Some(pool), &mut conn, "SELECT @@collation_server").await,
+        server_charset,
+        server_collation,
         ..DatabaseConnectionInfo::default()
     })
 }
@@ -2852,10 +3097,12 @@ async fn verify_pool_connection_reporting_group_concat_max_len(
     let (mut conn, value) = match tokio::time::timeout(timeout, async {
         let mut conn =
             pool.get_conn().await.map_err(|error| MySqlVerifyError::Connect(mysql_connection_error_message(error)))?;
+        let sent_at = Instant::now();
         if let Err(error) = conn.ping().await {
             disconnect_conn_best_effort(conn).await;
             return Err(MySqlVerifyError::Connect(format!("MySQL ping failed: {error}")));
         }
+        pool.record_opened_connection(&conn, sent_at);
         let value = query_first_column::<u64>(&mut conn, "SELECT @@session.group_concat_max_len").await.ok().flatten();
         Ok((conn, value))
     })
@@ -2870,7 +3117,7 @@ async fn verify_pool_connection_reporting_group_concat_max_len(
         }
     };
     if probe_reset {
-        if let Err(reason) = probe_pool_connection_reset_bounded(&mut conn, timeout).await {
+        if let Err(reason) = probe_pool_connection_reset_bounded(pool, &mut conn, timeout).await {
             disconnect_conn_best_effort(conn).await;
             return Err(MySqlVerifyError::ResetUnsupported(reason));
         }
@@ -3172,8 +3419,17 @@ fn create_pool_with_reset_mode_and_resolved_ips(
         // to paths explicitly supplied by the user instead of enabling arbitrary reads.
         builder = builder.local_infile_handler(Some(mysql_async::WhiteListFsHandler::new(local_infile_paths)));
     }
+    // A physical connection the pool opens later (a replacement for a dead one,
+    // or a second one under load) just talked to the server.
+    let checkout_verifications = std::sync::Arc::<MySqlCheckoutVerifications>::default();
+    let opened = checkout_verifications.clone();
+    builder = builder.after_connect(move |conn| {
+        opened.record(conn.id(), Instant::now());
+        Box::pin(std::future::ready(Ok(())))
+    });
     let mut pool = MySqlPool::new_with_checkout_timeout(builder, max_connections, checkout_timeout);
     pool.data_charset = data_charset;
+    pool.checkout_verifications = checkout_verifications;
     Ok(pool)
 }
 
@@ -3818,10 +4074,33 @@ async fn probe_pool_connection_reset(conn: &mut mysql_async::Conn) -> Result<(),
     Ok(())
 }
 
-const MYSQL_RESET_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Shortest budget for probing whether the server supports session resets.
+const MYSQL_RESET_PROBE_MIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// How much slower than the round trip just observed each probe command may be.
+const MYSQL_RESET_PROBE_LATENCY_MARGIN: u32 = 3;
 
-async fn probe_pool_connection_reset_bounded(conn: &mut mysql_async::Conn, timeout: Duration) -> Result<(), String> {
-    let probe_timeout = timeout.min(MYSQL_RESET_PROBE_TIMEOUT);
+/// Budget for the reset probe on a link with this round trip time.
+///
+/// The probe sends the reset and then replays every setup statement, one round
+/// trip each. A connection with a charset or session variables of its own has
+/// several, which takes longer than the two seconds that suit a nearby server
+/// once a round trip takes about half a second. Running out reads as "not
+/// supported": the whole connection was then opened a second time.
+fn reset_probe_timeout(round_trip: Duration, setup_statements: usize) -> Duration {
+    let commands = u32::try_from(setup_statements).unwrap_or(u32::MAX).saturating_add(1);
+    round_trip
+        .saturating_mul(commands)
+        .saturating_mul(MYSQL_RESET_PROBE_LATENCY_MARGIN)
+        .clamp(MYSQL_RESET_PROBE_MIN_TIMEOUT, MYSQL_PROBE_MAX_TIMEOUT)
+}
+
+async fn probe_pool_connection_reset_bounded(
+    pool: &MySqlPool,
+    conn: &mut mysql_async::Conn,
+    timeout: Duration,
+) -> Result<(), String> {
+    let round_trip = pool.checkout_verifications.round_trip();
+    let probe_timeout = timeout.min(reset_probe_timeout(round_trip, pool.opts.setup().len()));
     match tokio::time::timeout(probe_timeout, probe_pool_connection_reset(conn)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(error.to_string()),
@@ -3853,14 +4132,14 @@ async fn verify_pool_connection_for_mode_with_display(
             }
         })?;
         connected = true;
-        if let Err(e) = conn.ping().await {
-            disconnect_conn_best_effort(conn).await;
-            return Err(MySqlVerifyError::Connect(format!("MySQL ping failed: {e}")));
-        }
+        // One command that returns rows proves everything a PING would, and
+        // every extra command here is a round trip added to opening a tab.
+        let sent_at = Instant::now();
         if let Err(e) = conn.query_drop("SELECT 1").await {
             disconnect_conn_best_effort(conn).await;
             return Err(MySqlVerifyError::Connect(format!("MySQL connection verification query failed: {e}")));
         }
+        pool.record_opened_connection(&conn, sent_at);
         Ok(conn)
     })
     .await
@@ -3880,7 +4159,7 @@ async fn verify_pool_connection_for_mode_with_display(
     // budget so a hung reset does not consume the whole connection timeout and can
     // still fall back to a pool with reset-on-return disabled.
     if probe_reset {
-        if let Err(reason) = probe_pool_connection_reset_bounded(&mut conn, timeout).await {
+        if let Err(reason) = probe_pool_connection_reset_bounded(pool, &mut conn, timeout).await {
             disconnect_conn_best_effort(conn).await;
             return Err(MySqlVerifyError::ResetUnsupported(reason));
         }
@@ -4841,7 +5120,11 @@ async fn browser_metadata_rows_with_budget(
     match result {
         Ok(result) => {
             // Completed protocol exchange: returning this connection to its pool is safe.
-            let _ = guard.conn.take();
+            let conn = guard.conn.take();
+            // Asking for fresh statistics changed a session variable.
+            if !fresh_statistics {
+                drop(conn.map(|conn| MetadataConn::new(pool, conn)));
+            }
             result
         }
         Err(_) => {
@@ -4917,7 +5200,7 @@ pub async fn list_databases_with_timeout(pool: &MySqlPool, timeout: Duration) ->
 }
 
 pub async fn list_database_metadata(pool: &MySqlPool) -> Result<Vec<DatabaseInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let result = match conn.query_iter(DATABASE_METADATA_SQL).await {
         Ok(result) => result,
         Err(error) => {
@@ -4956,7 +5239,7 @@ async fn list_databases_with_query(
     include_catalogless_when_blank: bool,
     timeout: Duration,
 ) -> Result<Vec<DatabaseInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, timeout).await?;
+    let mut conn = metadata_conn(pool, timeout).await?;
     let result = conn.query_iter(sql).await.map_err(|e| e.to_string())?;
     let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
     Ok(database_infos_from_names(rows.iter().map(|row| get_str(row, 0)), include_catalogless_when_blank))
@@ -5018,7 +5301,7 @@ pub async fn list_tables_filtered(
     table_name_filter: Option<&TableNameFilter>,
 ) -> Result<Vec<TableInfo>, String> {
     let mut compatibility = pool.metadata_capabilities.completion_compatibility();
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let rows: Vec<mysql_async::Row> = loop {
         let sql = list_tables_sql_with_compatibility(
             database,
@@ -5232,7 +5515,7 @@ pub async fn completion_assistant_search(
         request.object_kinds.clone()
     };
     let pattern = mysql_completion_like_pattern(&request.mask, request.match_mode.as_ref());
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let mut candidates = Vec::new();
     let mut compatibility = pool.metadata_capabilities.completion_compatibility();
     let mut used_escape_fallback = false;
@@ -5591,7 +5874,7 @@ pub async fn get_table_comment(pool: &MySqlPool, database: &str, table: &str) ->
 
 pub async fn get_table_comment_exact(pool: &MySqlPool, database: &str, table: &str) -> Result<Option<String>, String> {
     let sql = table_comment_sql(database, table);
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let result = conn.query_iter(&sql).await.map_err(|e| e.to_string())?;
     let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
     Ok(metadata_comment(rows.first().and_then(|row| get_opt_str(row, "TABLE_COMMENT")), true))
@@ -5625,7 +5908,7 @@ async fn enable_fresh_table_statistics(conn: &mut mysql_async::Conn, context: &s
 }
 
 async fn list_table_status_show(pool: &MySqlPool, database: &str) -> Result<HashMap<String, TableStatusMeta>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     list_table_status_show_filtered(&mut conn, database, None).await
 }
 
@@ -5749,7 +6032,7 @@ async fn list_logical_table_comments(
     let Some(sql) = logical_table_comments_sql(database, table_names) else {
         return Ok(HashMap::new());
     };
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let result = conn.query_iter(&sql).await.map_err(|error| error.to_string())?;
     let rows = result.collect_and_drop::<mysql_async::Row>().await.map_err(|error| error.to_string())?;
     Ok(rows
@@ -5781,7 +6064,7 @@ pub async fn list_logical_tables_show(pool: &MySqlPool, database: &str) -> Resul
     // Proxy logical names are authoritative here. Do not add SHOW TABLE STATUS: this hot
     // path must replace the information_schema lookup with one metadata request.
     let sql = logical_show_full_tables_sql(database);
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let result = conn.query_iter(&sql).await.map_err(|error| error.to_string())?;
     let rows = result.collect_and_drop::<mysql_async::Row>().await.map_err(|error| error.to_string())?;
     Ok(table_infos_from_show_rows(&rows))
@@ -5823,7 +6106,7 @@ async fn list_table_names_show_filtered(
     filter: Option<&str>,
     exact_names: &[String],
 ) -> Result<Vec<TableInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     list_table_names_show_filtered_with_conn(&mut conn, database, filter, exact_names).await
 }
 
@@ -6341,7 +6624,7 @@ async fn list_objects_inner(
     offset: Option<usize>,
     supplemental: bool,
 ) -> Result<PagedObjectList, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let wants_tables = wants_table_objects(object_types);
     let wants_routines = wants_routine_objects(object_types);
     let wants_triggers = wants_trigger_objects(object_types);
@@ -6701,13 +6984,13 @@ pub(super) fn table_infos_to_objects(
 }
 
 pub(super) async fn list_routine_objects(pool: &MySqlPool, database: &str) -> Result<Vec<ObjectInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let rows = query_routine_rows(&mut conn, database, None, None, None).await?;
     Ok(rows.iter().map(|row| row_to_object(row, database)).collect())
 }
 
 pub async fn list_completion_objects(pool: &MySqlPool, database: &str) -> Result<Vec<ObjectInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let mut objects = Vec::new();
 
     match query_routine_rows(&mut conn, database, None, None, None).await {
@@ -7209,7 +7492,7 @@ where
     P: MySqlPoolAccess + ?Sized,
 {
     let sql = columns_sql(database, table);
-    let mut conn = get_conn_with_health_check(pool).await?;
+    let mut conn = live_metadata_conn(pool).await?;
     let rows = match conn.query_iter(&sql).await {
         Ok(result) => Ok(result.collect_and_drop::<mysql_async::Row>().await.map_err(|e| e.to_string())?),
         Err(error) => Err(error),
@@ -7310,7 +7593,7 @@ pub async fn get_columns_show<P>(pool: &P, database: &str, table: &str) -> Resul
 where
     P: MySqlPoolAccess + ?Sized,
 {
-    let mut conn = get_conn_with_health_check(pool).await?;
+    let mut conn = live_metadata_conn(pool).await?;
     get_columns_show_on_connection(&mut conn, database, table, false).await
 }
 
@@ -7525,16 +7808,51 @@ pub async fn get_conn_with_health_check_with_cancel<P>(
 where
     P: MySqlPoolAccess + ?Sized,
 {
+    get_live_conn(pool, timeout, cleanup_timeout, cancel_token, MYSQL_CHECKOUT_VERIFY_INTERVAL).await
+}
+
+/// Checks out a connection for a statement the caller runs again on a fresh
+/// connection when this one turns out to be dead.
+///
+/// Such a statement is its own liveness check while the server answered
+/// recently, which saves the round trip of a `PING` in front of it. Never use
+/// this for a statement that must not run twice.
+pub async fn get_conn_for_replayable_statement<P>(
+    pool: &P,
+    timeout: Duration,
+    cleanup_timeout: Duration,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<mysql_async::Conn, String>
+where
+    P: MySqlPoolAccess + ?Sized,
+{
+    get_live_conn(pool, timeout, cleanup_timeout, cancel_token, MYSQL_REPLAYABLE_VERIFY_INTERVAL).await
+}
+
+async fn get_live_conn<P>(
+    pool: &P,
+    timeout: Duration,
+    cleanup_timeout: Duration,
+    cancel_token: Option<&CancellationToken>,
+    allowance: Duration,
+) -> Result<mysql_async::Conn, String>
+where
+    P: MySqlPoolAccess + ?Sized,
+{
     let start = Instant::now();
     let verifications = pool.checkout_verifications();
     let mut conn = get_conn_with_timeout_and_cancel(pool, timeout, cancel_token).await?;
-    if verifications.is_some_and(|verifications| verifications.is_recent(conn.id(), Instant::now())) {
+    if verifications.is_some_and(|known| known.is_recent(conn.id(), Instant::now(), allowance)) {
         return Ok(conn);
     }
-    match ping_conn_with_timeout_and_cancel(&mut conn, timeout, cancel_token).await {
+    // Waiting for the whole checkout budget would only delay the replacement of
+    // a connection the network dropped without telling either side.
+    let ping_timeout = liveness_timeout(pool).min(timeout);
+    let sent_at = Instant::now();
+    match ping_conn_with_timeout_and_cancel(&mut conn, ping_timeout, cancel_token).await {
         Ok(()) => {
             if let Some(verifications) = verifications {
-                verifications.record(conn.id(), Instant::now());
+                verifications.record_round_trip(conn.id(), sent_at, Instant::now());
             }
             log::debug!(
                 "[db:health.check:done] elapsed_ms={} timeout_ms={}",
@@ -7556,14 +7874,21 @@ where
             );
             let _ = tokio::time::timeout(cleanup_timeout, conn.disconnect()).await;
             let mut conn = get_conn_with_timeout_and_cancel(pool, timeout, cancel_token).await?;
-            if let Err(err) = ping_conn_with_timeout_and_cancel(&mut conn, timeout, cancel_token).await {
-                if err == crate::execution::QUERY_CANCELED {
-                    let _ = tokio::time::timeout(cleanup_timeout, conn.disconnect()).await;
+            // A connection opened for this checkout just completed its setup.
+            // Only another idle one needs the same proof.
+            if !verifications
+                .is_some_and(|known| known.is_recent(conn.id(), Instant::now(), MYSQL_CHECKOUT_VERIFY_INTERVAL))
+            {
+                let sent_at = Instant::now();
+                if let Err(err) = ping_conn_with_timeout_and_cancel(&mut conn, ping_timeout, cancel_token).await {
+                    if err == crate::execution::QUERY_CANCELED {
+                        let _ = tokio::time::timeout(cleanup_timeout, conn.disconnect()).await;
+                    }
+                    return Err(err);
                 }
-                return Err(err);
-            }
-            if let Some(verifications) = verifications {
-                verifications.record(conn.id(), Instant::now());
+                if let Some(verifications) = verifications {
+                    verifications.record_round_trip(conn.id(), sent_at, Instant::now());
+                }
             }
             log::info!(
                 "[db:health.check:recovered] elapsed_ms={} timeout_ms={}",
@@ -7607,10 +7932,69 @@ where
     }
 }
 
+/// How often a checkout steps aside for a connection on its way back.
+const MYSQL_RETURN_YIELDS: usize = 16;
+/// Shortest wait for a busy connection that is worth a timer.
+const MYSQL_RETURN_MIN_WAIT: Duration = Duration::from_millis(5);
+/// Longest wait for a connection on its way back.
+const MYSQL_RETURN_MAX_WAIT: Duration = Duration::from_millis(100);
+/// Longest wait for the only connection of a pool to finish what it is doing.
+const MYSQL_LONE_CONNECTION_MAX_WAIT: Duration = Duration::from_secs(1);
+
+/// Waits a moment for a connection that is about to be free, because opening
+/// another one takes about ten round trips.
+///
+/// The driver takes connections back in a background task, which often cannot
+/// run before the current task yields. A metadata request borrows a connection
+/// twice in a row, first to check that the pool is alive. The second time it
+/// used to find the pool empty, or to get another connection that then needed a
+/// `PING` of its own.
+async fn await_returned_connection<P>(pool: &P)
+where
+    P: MySqlPoolAccess + ?Sized,
+{
+    let metrics = pool.driver_pool().metrics();
+    let idle = || metrics.connections_in_pool.load(Ordering::Relaxed);
+    let open = || metrics.connection_count.load(Ordering::Relaxed);
+    let in_use = || metrics.connections_in_use.load(Ordering::Relaxed);
+    let is_returning = || open().saturating_sub(idle()) > in_use();
+    for _ in 0..MYSQL_RETURN_YIELDS {
+        if !is_returning() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    if idle() > 0 {
+        return;
+    }
+    let round_trip = pool.checkout_verifications().map_or(Duration::ZERO, MySqlCheckoutVerifications::round_trip);
+    let patience = if is_returning() {
+        // A busy machine needs a moment longer. So does a connection that is
+        // being opened or reset, which looks the same from here, so the wait
+        // stays a small part of what opening another one takes on this link.
+        (round_trip / 4).min(MYSQL_RETURN_MAX_WAIT)
+    } else if open() == 1 && pool.checkout_max_connections().is_some_and(|limit| limit > 1) {
+        // A new pool has one connection, and connecting starts several requests
+        // at once. Most of them are done after a single round trip.
+        (round_trip * 3 / 2).min(MYSQL_LONE_CONNECTION_MAX_WAIT)
+    } else {
+        return;
+    };
+    // A nearby server is done before a timer fires.
+    if patience < MYSQL_RETURN_MIN_WAIT {
+        return;
+    }
+    let give_up_at = Instant::now() + patience;
+    while idle() == 0 && Instant::now() < give_up_at {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
 pub async fn checkout_mysql_conn<P>(pool: &P, timeout: Duration) -> Result<mysql_async::Conn, super::PoolCheckoutError>
 where
     P: MySqlPoolAccess + ?Sized,
 {
+    await_returned_connection(pool).await;
     // Capture the phase before entering the driver future. The phase is tied
     // to this checkout's capacity decision, not to a later aggregate metric
     // snapshot that may already include another request.
@@ -7653,6 +8037,73 @@ where
             }
         }
         None => get_future.await,
+    }
+}
+
+/// A pooled connection borrowed for statements that only read metadata.
+///
+/// A shared pool resets a connection on return and replays the session setup,
+/// which keeps it unavailable for several round trips. On a slow link the next
+/// click in the sidebar then opened another connection, the slowest thing it
+/// could do. Reading metadata leaves nothing to reset, so the connection goes
+/// straight back unless the session has a transaction open, which happens when
+/// the connection settings turn auto-commit off. The driver itself discards a
+/// connection whose statement was abandoned before its reply arrived.
+struct MetadataConn<'a> {
+    conn: mysql_async::Conn,
+    verifications: Option<&'a MySqlCheckoutVerifications>,
+}
+
+impl<'a> MetadataConn<'a> {
+    fn new<P>(pool: &'a P, conn: mysql_async::Conn) -> Self
+    where
+        P: MySqlPoolAccess + ?Sized,
+    {
+        Self { conn, verifications: pool.checkout_verifications() }
+    }
+}
+
+async fn metadata_conn<P>(pool: &P, timeout: Duration) -> Result<MetadataConn<'_>, String>
+where
+    P: MySqlPoolAccess + ?Sized,
+{
+    get_conn_with_timeout(pool, timeout).await.map(|conn| MetadataConn::new(pool, conn))
+}
+
+async fn live_metadata_conn<P>(pool: &P) -> Result<MetadataConn<'_>, String>
+where
+    P: MySqlPoolAccess + ?Sized,
+{
+    get_conn_with_health_check(pool).await.map(|conn| MetadataConn::new(pool, conn))
+}
+
+impl Deref for MetadataConn<'_> {
+    type Target = mysql_async::Conn;
+
+    fn deref(&self) -> &Self::Target {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for MetadataConn<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.conn
+    }
+}
+
+impl Drop for MetadataConn<'_> {
+    fn drop(&mut self) {
+        let is_clean = session_status_from_last_ok(&self.conn)
+            .is_some_and(|status| status.autocommit && !status.in_transaction)
+            && last_ok_ends_response(&self.conn)
+            && !self.conn.is_disconnected();
+        if is_clean {
+            self.conn.reset_connection(false);
+            // The rows that were just read prove more than another PING would.
+            if let Some(verifications) = self.verifications {
+                verifications.record(self.conn.id(), Instant::now());
+            }
+        }
     }
 }
 
@@ -10089,7 +10540,7 @@ fn append_mysql_index_row(
 }
 
 pub async fn list_indexes(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<IndexInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     indexes_on_connection(pool, &mut conn, database, table).await
 }
 
@@ -10102,7 +10553,7 @@ pub async fn table_open_metadata(
 ) -> Result<(Vec<ColumnInfo>, Vec<IndexInfo>), String> {
     // Metadata recovery owns stale-socket retries. The first bounded read
     // validates this checkout without a separate PING.
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let capabilities = &pool.metadata_capabilities;
     let stats = capabilities.statistics_columns();
     let mut paired = None;
@@ -10249,7 +10700,7 @@ async fn indexes_on_connection(
 
 pub async fn show_create_table_ddl(pool: &MySqlPool, database: &str, table: &str) -> Result<String, String> {
     let sql = format!("SHOW CREATE TABLE {}", quote_table_ref(database, table));
-    let mut conn = get_conn_with_health_check(pool).await?;
+    let mut conn = live_metadata_conn(pool).await?;
     let result = conn.query_iter(&sql).await.map_err(|e| e.to_string())?;
     let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
     let row = rows.first().ok_or("DDL not found")?;
@@ -10319,7 +10770,7 @@ fn partition_info_from_row(row: &mysql_async::Row) -> Option<PartitionInfo> {
 }
 
 pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     // Use the text protocol like every other metadata query in this driver.
     // TDSQL documents COM_STMT_PREPARE as supported, but proxy behaviour on
     // information_schema varies by version; keep the one path all metadata
@@ -10341,7 +10792,7 @@ pub async fn list_foreign_keys(pool: &MySqlPool, database: &str, table: &str) ->
         quote_value(database),
         quote_value(table),
     );
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let column_result = conn.query_iter(&column_sql).await.map_err(|e| e.to_string())?;
     let column_rows: Vec<mysql_async::Row> = column_result.collect_and_drop().await.map_err(|e| e.to_string())?;
     if column_rows.is_empty() {
@@ -10402,7 +10853,7 @@ pub async fn list_foreign_keys_for_database(
          ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION",
         quote_value(database),
     );
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let column_result = conn.query_iter(&column_sql).await.map_err(|e| e.to_string())?;
     let column_rows: Vec<mysql_async::Row> = column_result.collect_and_drop().await.map_err(|e| e.to_string())?;
     if column_rows.is_empty() {
@@ -10454,7 +10905,7 @@ pub async fn list_triggers(pool: &MySqlPool, database: &str, table: &str) -> Res
         quote_value(database),
         quote_value(table),
     );
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let mut conn = metadata_conn(pool, pool.checkout_timeout()).await?;
     let result = conn.query_iter(&sql).await.map_err(|e| e.to_string())?;
     let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
 
@@ -10875,15 +11326,85 @@ mod tests {
 
     #[test]
     fn checkout_verification_skips_only_a_recently_verified_connection() {
+        for allowance in [MYSQL_CHECKOUT_VERIFY_INTERVAL, MYSQL_REPLAYABLE_VERIFY_INTERVAL] {
+            let verifications = MySqlCheckoutVerifications::default();
+            let verified = Instant::now();
+            assert!(!verifications.is_recent(7, verified, allowance));
+            assert!(!verifications.any_recent(verified, allowance));
+
+            verifications.record(7, verified);
+
+            let last_moment = verified + allowance - Duration::from_millis(1);
+            assert!(verifications.is_recent(7, last_moment, allowance));
+            assert!(verifications.any_recent(last_moment, allowance));
+            assert!(!verifications.is_recent(7, verified + allowance, allowance));
+            assert!(!verifications.any_recent(verified + allowance, allowance));
+            assert!(!verifications.is_recent(8, verified, allowance));
+        }
+    }
+
+    #[test]
+    fn only_a_session_asleep_since_before_the_statement_missed_it() {
+        let since_sent = Duration::from_millis(5_400);
+        // Idle for ten seconds before the statement was sent.
+        assert!(session_slept_through("Sleep", 15, since_sent));
+        // Finished the statement, whose reply is still on its way.
+        assert!(!session_slept_through("Sleep", 0, since_sent));
+        assert!(!session_slept_through("Sleep", 5, since_sent));
+        assert!(!session_slept_through("Query", 15, since_sent));
+        assert!(!session_slept_through("Execute", 15, since_sent));
+    }
+
+    #[test]
+    fn reset_probe_gets_time_for_every_round_trip_it_makes() {
+        // Nearby servers and proxies that swallow the reset keep the short budget.
+        assert_eq!(reset_probe_timeout(Duration::ZERO, 4), MYSQL_RESET_PROBE_MIN_TIMEOUT);
+        assert_eq!(reset_probe_timeout(Duration::from_millis(20), 4), MYSQL_RESET_PROBE_MIN_TIMEOUT);
+
+        // Five commands on a 458 ms link need 2.3 s when nothing is delayed.
+        let intercontinental = Duration::from_millis(458);
+        assert!(reset_probe_timeout(intercontinental, 4) >= intercontinental * 10);
+    }
+
+    #[test]
+    fn statement_rejections_are_told_apart_from_lost_connections() {
+        for rejection in [
+            "Server error: `ERROR 1054 (42S22): Unknown column 'closed_at' in 'field list''",
+            "Server error: `ERROR 1146 (42S02): Table 'loan.connection_log' doesn't exist'",
+            "Failed to select query database: Server error: `ERROR 1049 (42000): Unknown database 'idle''",
+            "Server error: `ERROR 1062 (23000): Duplicate entry 'closed' for key 'state''",
+        ] {
+            assert!(is_statement_rejection(rejection), "{rejection}");
+        }
+        for lost in [
+            "Input/output error: Input/output error: connection closed",
+            "Driver error: `Connection to the server is closed.'",
+            "Server error: `ERROR 1053 (08S01): Server shutdown in progress'",
+            "Server error: `ERROR 4031 (HY000): The client was disconnected by the server because of inactivity.'",
+            "Unknown column 'closed_at'",
+        ] {
+            assert!(!is_statement_rejection(lost), "{lost}");
+        }
+    }
+
+    #[test]
+    fn liveness_timeout_grows_with_the_observed_round_trip() {
         let verifications = MySqlCheckoutVerifications::default();
-        let verified = Instant::now();
-        assert!(!verifications.is_recent(7, verified));
+        let sent = Instant::now();
+        assert_eq!(verifications.liveness_timeout(), MYSQL_LIVENESS_MIN_TIMEOUT);
 
-        verifications.record(7, verified);
+        verifications.record_round_trip(7, sent, sent + Duration::from_millis(458));
+        assert_eq!(verifications.liveness_timeout(), MYSQL_LIVENESS_MIN_TIMEOUT);
 
-        assert!(verifications.is_recent(7, verified + MYSQL_CHECKOUT_VERIFY_INTERVAL - Duration::from_millis(1)));
-        assert!(!verifications.is_recent(7, verified + MYSQL_CHECKOUT_VERIFY_INTERVAL));
-        assert!(!verifications.is_recent(8, verified));
+        verifications.record_round_trip(7, sent, sent + Duration::from_millis(900));
+        assert_eq!(verifications.liveness_timeout(), Duration::from_secs(9));
+
+        verifications.record_round_trip(7, sent, sent + Duration::from_millis(4900));
+        assert_eq!(verifications.liveness_timeout(), MYSQL_PROBE_MAX_TIMEOUT);
+
+        // The link recovered: a dead connection must be noticed quickly again.
+        verifications.record_round_trip(7, sent, sent + Duration::from_millis(20));
+        assert_eq!(verifications.liveness_timeout(), MYSQL_LIVENESS_MIN_TIMEOUT);
     }
 
     #[test]
@@ -10892,7 +11413,7 @@ mod tests {
         let first = Instant::now();
         verifications.record(1, first);
 
-        verifications.record(2, first + MYSQL_CHECKOUT_VERIFY_INTERVAL);
+        verifications.record(2, first + MYSQL_REPLAYABLE_VERIFY_INTERVAL);
 
         let tracked: Vec<u32> = verifications.verified_at.lock().unwrap().keys().copied().collect();
         assert_eq!(tracked, vec![2]);

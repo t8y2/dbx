@@ -76,6 +76,8 @@ const HEALTH_CHECK_POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_millis(500);
 /// its own budget would make `check_connection_health` (and therefore
 /// `ensureConnected`) hang for the whole OS retry window.
 const HEALTH_CHECK_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Budget for saying goodbye to a connection the keepalive found dead.
+const MYSQL_KEEPALIVE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
 pub(crate) const METADATA_POOL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const METADATA_POOL_DEFAULT_LIMIT: usize = 6;
 pub(crate) const METADATA_POOL_SQLSERVER_LIMIT: usize = 1;
@@ -3659,7 +3661,8 @@ impl AppState {
                 }
 
                 if let Some(target) = target.as_mut() {
-                    let result = tokio::time::timeout(timeout, ping_keepalive_target(target, timeout)).await;
+                    let probe_timeout = keepalive_probe_timeout(target, timeout);
+                    let result = tokio::time::timeout(probe_timeout, ping_keepalive_target(target, timeout)).await;
                     match result {
                         Ok(Ok(())) => {}
                         Ok(Err(err)) => {
@@ -3707,7 +3710,7 @@ impl AppState {
                         Err(_) => {
                             log::warn!(
                                 "Connection keepalive timed out for '{key}' after {}s; invalidating pool",
-                                timeout.as_secs()
+                                probe_timeout.as_secs()
                             );
                             #[cfg(feature = "mq-admin")]
                             if let KeepaliveTarget::MessageQueue(adapter) = target {
@@ -4014,6 +4017,64 @@ impl AppState {
             return database;
         }
         selected
+    }
+
+    /// Pool for a statement executor, which validates the connection it checks
+    /// out and runs a `replayable` statement again if that connection died.
+    ///
+    /// The generic lookup probes a reused MySQL pool before returning it. For a
+    /// replayable statement that is a network round trip spent on a connection
+    /// the server answered on moments ago, so it is skipped then.
+    ///
+    /// Type-erased because the executors awaiting it are close to rustc's query
+    /// depth limit (see `settle_mysql_auto_commit_transaction_boxed`).
+    pub(crate) fn get_or_create_statement_pool<'a>(
+        &'a self,
+        connection_id: &'a str,
+        database: Option<&'a str>,
+        client_session_id: Option<&'a str>,
+        replayable: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>> {
+        Box::pin(async move {
+            if replayable {
+                if let Some(pool_key) = self.recently_used_mysql_pool(connection_id, database, client_session_id).await
+                {
+                    return Ok(pool_key);
+                }
+            }
+            self.get_or_create_pool_for_session(connection_id, database, client_session_id).await
+        })
+    }
+
+    async fn recently_used_mysql_pool(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+        client_session_id: Option<&str>,
+    ) -> Option<String> {
+        let config = {
+            let configs = self.configs.read().await;
+            let config = configs.get(connection_id)?;
+            if config.db_type != DatabaseType::Mysql || limited_mysql(config) {
+                return None;
+            }
+            config.clone()
+        };
+        let base_pool_key = base_pool_key_for_config(Some(&config), connection_id, database, None, false);
+        let pool_key =
+            pool_key_for_session_role(Some(&config), base_pool_key, client_session_id, AgentSessionRole::Workload);
+        self.wait_for_pool_drain(&pool_key).await;
+        let Some(PoolKind::Mysql(pool, _)) = self.pool_handle(&pool_key).await else {
+            return None;
+        };
+        if pool.is_stateless_http_tunnel()
+            || !pool.answered_recently()
+            || self.pool_credential_owner_mismatch(&config, &pool_key).await
+        {
+            return None;
+        }
+        self.touch_pool_activity(&pool_key).await;
+        Some(pool_key)
     }
 
     pub(crate) async fn get_or_create_metadata_pool_for_session(
@@ -4329,26 +4390,32 @@ impl AppState {
         );
     }
 
-    async fn get_or_create_pool_for_session_inner(
-        &self,
-        connection_id: &str,
-        database: Option<&str>,
-        catalog: Option<&str>,
-        client_session_id: Option<&str>,
+    /// Type-erased because opening a pool can reach every driver, which makes
+    /// this one of the deepest futures in the crate. Awaited inline, it only
+    /// stays below rustc's query depth limit while no caller adds a layer
+    /// (`error: queries overflow the depth limit!`).
+    fn get_or_create_pool_for_session_inner<'a>(
+        &'a self,
+        connection_id: &'a str,
+        database: Option<&'a str>,
+        catalog: Option<&'a str>,
+        client_session_id: Option<&'a str>,
         session_role: AgentSessionRole,
         connection_attempt: Option<u64>,
-    ) -> Result<String, String> {
-        self.get_or_create_pool_for_session_inner_with_receipt(
-            connection_id,
-            database,
-            catalog,
-            client_session_id,
-            session_role,
-            connection_attempt,
-            true,
-        )
-        .await
-        .map(|receipt| receipt.pool_key)
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>> {
+        Box::pin(async move {
+            self.get_or_create_pool_for_session_inner_with_receipt(
+                connection_id,
+                database,
+                catalog,
+                client_session_id,
+                session_role,
+                connection_attempt,
+                true,
+            )
+            .await
+            .map(|receipt| receipt.pool_key)
+        })
     }
 
     /// A bounded table read validates the physical connection on checkout in
@@ -4545,6 +4612,7 @@ impl AppState {
         let runtime_proxy = endpoint.proxy;
         let idle_timeout = std::time::Duration::from_secs(db_config.idle_timeout_secs);
         let mysql_pool_max_connections = mysql_pool_max_connections_for_session(client_session_id);
+        let mut new_mysql_pool = None;
         let mut fallback_oracle_config = None;
         let pool_result = async {
         let pool = match db_config.db_type {
@@ -4564,6 +4632,7 @@ impl AppState {
                 ) {
                     pool.set_stateless_http_tunnel();
                 }
+                new_mysql_pool = Some(pool.clone());
                 PoolKind::Mysql(pool, mode)
             }
             DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::ManticoreSearch => {
@@ -5283,6 +5352,9 @@ impl AppState {
                 connection_attempt,
             )
             .await;
+        if let Some(pool) = new_mysql_pool.filter(|_| published.is_ok() && is_mysql_tab_session(&config, &pool_key)) {
+            self.track_new_mysql_client_session(&pool_key, &pool).await;
+        }
         match &published {
             Ok(_) => self.publish_connection_opened(
                 connection_id,
@@ -6760,19 +6832,10 @@ impl AppState {
                                 // this probe or the checkout that follows it) is not
                                 // pinged again.
                                 conn.reset_connection(false);
-                                let timeout = crate::db::connection_timeout();
-                                match tokio::time::timeout(timeout, db::mysql::verify_pooled_conn(&pool, &mut conn))
-                                    .await
-                                {
-                                    Ok(Ok(())) => false,
-                                    Ok(Err(err)) => {
+                                match db::mysql::verify_pooled_conn(&pool, &mut conn).await {
+                                    Ok(()) => false,
+                                    Err(err) => {
                                         log::warn!("MySQL connection pool '{pool_key}' is stale: {err}");
-                                        true
-                                    }
-                                    Err(_) => {
-                                        log::warn!(
-                                            "MySQL connection pool '{pool_key}' is stale: health check timed out"
-                                        );
                                         true
                                     }
                                 }
@@ -7533,6 +7596,66 @@ impl AppState {
             .then_some((session.physical_connection_id, session.export_token))
     }
 
+    /// Locks the session records together with the pool registry.
+    ///
+    /// Never await the registry with the session lock held. A writer may have
+    /// replaced even the same driver handle while we waited for the session, so
+    /// the caller pins the generation through its synchronous update.
+    async fn pin_mysql_client_sessions(
+        &self,
+    ) -> (
+        tokio::sync::RwLockWriteGuard<'_, HashMap<String, MysqlClientSession>>,
+        tokio::sync::RwLockReadGuard<'_, ConnectionPoolRegistry>,
+    ) {
+        loop {
+            let sessions = self.mysql_client_sessions.write().await;
+            if let Ok(connections) = self.connections.try_read() {
+                return (sessions, connections);
+            }
+            drop(sessions);
+            drop(self.connections.read().await);
+        }
+    }
+
+    /// Records the database a tab's new connection was opened in, so its first
+    /// statement does not spend a round trip selecting the same database again.
+    ///
+    /// Skipped when another request published its pool first, because that
+    /// connection may already have run statements. A connection the pool opens
+    /// later has a different physical id and still gets its `USE`.
+    async fn track_new_mysql_client_session(&self, pool_key: &str, pool: &db::mysql::MySqlPool) {
+        let Some((physical_connection_id, database)) = pool.initial_client_session() else { return };
+        let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return };
+        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
+            return;
+        }
+        let (mut sessions, connections) = self.pin_mysql_client_sessions().await;
+        let is_current = connections
+            .publications
+            .get(pool_key)
+            .is_some_and(|current| current.is_same_pool(&snapshot.publication));
+        // A transaction of the session this one replaces is for the first
+        // statement to report as lost.
+        let is_replaceable = sessions.get(pool_key).is_none_or(|previous| {
+            !previous.publication.is_same_pool(&snapshot.publication)
+                && !previous.publication.has_preserved_transaction()
+                && previous.pending_preservation.upgrade().is_none()
+        });
+        if !is_current || !is_replaceable {
+            return;
+        }
+        sessions.insert(
+            pool_key.to_string(),
+            MysqlClientSession {
+                publication: snapshot.publication,
+                pending_preservation: Default::default(),
+                physical_connection_id,
+                export_token: uuid::Uuid::new_v4(),
+                database: Some(database),
+            },
+        );
+    }
+
     /// Only native workload tabs restore their current database with USE.
     /// Some("") represents a logical session without a default database.
     pub(crate) async fn mysql_session_logical_database<'a>(
@@ -7542,11 +7665,7 @@ impl AppState {
     ) -> Option<&'a str> {
         let configs = self.configs.read().await;
         let config = config_for_pool_key(pool_key, &configs)?;
-        (config.db_type == DatabaseType::Mysql
-            && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
-            && pool_key.starts_with(&format!("{}:session:", config.id))
-            && !pool_key.ends_with(":role:metadata"))
-        .then_some(database.unwrap_or_default())
+        is_mysql_tab_session(config, pool_key).then_some(database.unwrap_or_default())
     }
 
     /// Bind every client session to its pool generation, even when the driver
@@ -7560,17 +7679,7 @@ impl AppState {
         allow_preserve: bool,
     ) -> Result<(bool, MysqlTransactionMarker), String> {
         let snapshot = self.pool_publication_snapshot(pool_key).await.ok_or("MYSQL_CLIENT_SESSION_LOST: The original MySQL session pool is no longer available. Session state and the transaction outcome cannot be assumed to have survived.")?;
-        // Never await the registry with the session lock held. A writer may
-        // have replaced even the same driver handle while we waited for the
-        // session, so pin the generation through the synchronous update.
-        let (mut sessions, connections) = loop {
-            let sessions = self.mysql_client_sessions.write().await;
-            if let Ok(connections) = self.connections.try_read() {
-                break (sessions, connections);
-            }
-            drop(sessions);
-            drop(self.connections.read().await);
-        };
+        let (mut sessions, connections) = self.pin_mysql_client_sessions().await;
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
             || !connections
                 .publications
@@ -9460,6 +9569,19 @@ fn keepalive_target_from_pool(pool: &PoolKind, config: &ConnectionConfig) -> Opt
     }
 }
 
+/// How long a keepalive probe may take in total.
+///
+/// The MySQL probe replaces a connection that stopped answering. That needs
+/// time on top of noticing the silence: when the probe was cut off first, the
+/// pool was dropped and the user's next statement waited for the reconnect this
+/// background task is there to absorb.
+fn keepalive_probe_timeout(target: &KeepaliveTarget, connect_timeout: Duration) -> Duration {
+    match target {
+        KeepaliveTarget::Mysql(pool) => pool.liveness_timeout() + MYSQL_KEEPALIVE_CLEANUP_TIMEOUT + connect_timeout,
+        _ => connect_timeout,
+    }
+}
+
 async fn ping_keepalive_target(target: &mut KeepaliveTarget, timeout: Duration) -> Result<(), KeepaliveError> {
     match target {
         KeepaliveTarget::Mysql(pool) => {
@@ -9468,7 +9590,9 @@ async fn ping_keepalive_target(target: &mut KeepaliveTarget, timeout: Duration) 
             // replaces it when it died. A ping leaves no session state behind,
             // so return the connection without the COM_RESET_CONNECTION and
             // setup replay a shared pool would run.
-            let mut conn = db::mysql::get_conn_with_health_check(pool).await?;
+            let mut conn =
+                db::mysql::get_conn_with_health_check_with_cancel(pool, timeout, MYSQL_KEEPALIVE_CLEANUP_TIMEOUT, None)
+                    .await?;
             conn.reset_connection(false);
             Ok(())
         }
@@ -9901,6 +10025,15 @@ fn session_scoped_pool_key(base_pool_key: String, client_session_id: Option<&str
     normalize_client_session_id(client_session_id)
         .map(|session| format!("{base_pool_key}:session:{session}"))
         .unwrap_or(base_pool_key)
+}
+
+/// Whether `pool_key` names the connection of one native MySQL tab, whose
+/// current database DBX tracks across statements.
+fn is_mysql_tab_session(config: &ConnectionConfig, pool_key: &str) -> bool {
+    config.db_type == DatabaseType::Mysql
+        && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
+        && pool_key.starts_with(&format!("{}:session:", config.id))
+        && !pool_key.ends_with(":role:metadata")
 }
 
 fn is_session_scoped_pool_key(pool_key: &str) -> bool {

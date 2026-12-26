@@ -1869,6 +1869,8 @@ pub fn is_connection_error(err: &str) -> bool {
         || is_agent_rpc_timeout_error(&lower)
         || is_pool_saturation_error(err)
         || is_non_retryable_auth_or_access_error(err)
+        // Column and table names can contain any of the words below.
+        || db::mysql::is_statement_rejection(err)
     {
         return false;
     }
@@ -2306,6 +2308,67 @@ pub(crate) fn apply_mysql_client_session_context<'a>(
     })
 }
 
+struct MysqlStatementConnection {
+    conn: mysql_async::Conn,
+    /// Losing the connection costs nothing else: the statements only read, and
+    /// the user keeps no transaction open on it. They may run again on a fresh
+    /// connection.
+    replayable: bool,
+    /// Set when a replayable statement is the first thing sent in a while.
+    unproven: Option<db::mysql::UnprovenConnection>,
+}
+
+type MysqlStatementCheckout<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<MysqlStatementConnection, String>> + Send + 'a>>;
+
+/// Checks out the connection for `statements`.
+///
+/// Replayable ones skip the `PING` other checkouts send first, which is half of
+/// what the user waits for on a high-latency link.
+fn checkout_mysql_statement_conn<'a>(
+    state: &'a AppState,
+    pool_key: &'a str,
+    pool: &'a db::mysql::MySqlPool,
+    statements: &'a [&'a str],
+    budget: &'a DbOperationBudget,
+    cancel_token: Option<&'a CancellationToken>,
+) -> MysqlStatementCheckout<'a> {
+    Box::pin(async move {
+        // An HTTP tunnel opens a session per request, so there is no connection
+        // whose loss could be recovered from.
+        let replayable = !pool.is_stateless_http_tunnel()
+            && statements.iter().all(|statement| !is_write_sql(statement))
+            && !state.has_preserved_explicit_transaction(pool_key).await;
+        let (checkout, cleanup) = (budget.checkout_timeout, budget.cleanup_timeout);
+        let conn = if replayable {
+            db::mysql::get_conn_for_replayable_statement(pool, checkout, cleanup, cancel_token).await
+        } else {
+            db::mysql::get_conn_with_health_check_with_cancel(pool, checkout, cleanup, cancel_token).await
+        }?;
+        let unproven = if replayable { pool.unproven_connection(&conn) } else { None };
+        Ok(MysqlStatementConnection { conn, replayable, unproven })
+    })
+}
+
+/// Waits for the reply to a statement, looking into it when the connection was
+/// not probed first and stays silent. Type-erased like the other steps of
+/// `do_execute_typed`.
+fn await_mysql_statement<'a, T: 'a>(
+    unproven: Option<&'a db::mysql::UnprovenConnection>,
+    statement: impl std::future::Future<Output = Result<T, String>> + Send + 'a,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>> + Send + 'a>> {
+    match unproven {
+        Some(unproven) => Box::pin(unproven.watch(statement)),
+        None => Box::pin(statement),
+    }
+}
+
+/// Whether a statement failed because its connection is gone, so there is no
+/// session left whose transaction could be settled.
+fn mysql_connection_is_gone(db_type: Option<DatabaseType>, statement_error: Option<&str>) -> bool {
+    statement_error.is_some_and(|error| pool_error_action(db_type, error) == PoolErrorAction::ReconnectAndRetry)
+}
+
 async fn apply_oceanbase_mysql_session_timeout(
     state: &AppState,
     pool_key: &str,
@@ -2435,15 +2498,17 @@ async fn do_execute_typed(
             let bare = *mode == crate::connection::MysqlMode::Bare;
             let max_rows = options.max_rows;
             let max_result_bytes = options.max_result_bytes.filter(|value| *value > 0);
-            let mut conn = match db::mysql::get_conn_with_health_check_with_cancel(
+            let statement = [sql];
+            let checkout = checkout_mysql_statement_conn(
+                state,
+                pool_key,
                 &p,
-                operation_budget.checkout_timeout,
-                operation_budget.cleanup_timeout,
+                &statement,
+                &operation_budget,
                 cancel_token.as_ref(),
-            )
-            .await
-            {
-                Ok(conn) => conn,
+            );
+            let MysqlStatementConnection { mut conn, replayable, unproven } = match checkout.await {
+                Ok(checkout) => checkout,
                 Err(err) if err == QUERY_CANCELED => {
                     if !p.shared_across_tabs() {
                         state.remove_mysql_pool_if_generation_current(pool_key, &generation, None).await;
@@ -2455,7 +2520,7 @@ async fn do_execute_typed(
             let connection_id = conn.id();
             let may_change_database =
                 starts_with_executable_sql_keyword_for_database(sql, &["USE"], DatabaseType::Mysql);
-            let transaction_marker = apply_mysql_client_session_context(
+            let context = apply_mysql_client_session_context(
                 state,
                 pool_key,
                 &p,
@@ -2463,8 +2528,20 @@ async fn do_execute_typed(
                 database,
                 may_change_database,
                 options.preserve_explicit_transaction,
-            )
-            .await?;
+            );
+            let context = match &unproven {
+                Some(unproven) => unproven.expect_prompt_reply(context).await,
+                None => context.await,
+            };
+            let transaction_marker = match context {
+                Ok(marker) => marker,
+                Err(error) => {
+                    if replayable && mysql_connection_is_gone(pool_db_type, Some(&error)) {
+                        let _ = tokio::time::timeout(operation_budget.cleanup_timeout, conn.disconnect()).await;
+                    }
+                    return Err(error.into());
+                }
+            };
             if let Some(ref execution_id) = options.execution_id {
                 let kill_opts = conn.opts().clone();
                 // The interrupt runs after the user asked to cancel; give the
@@ -2498,20 +2575,28 @@ async fn do_execute_typed(
             let statement_result = wait_for_result_opt(
                 execution_cancel_token,
                 query_timeout,
-                db::mysql::execute_query_on_conn_with_limits_with_data_charset(
-                    &mut conn,
-                    sql,
-                    bare,
-                    max_rows,
-                    max_result_bytes,
-                    &options.result_key_columns,
-                    mysql_dialect,
-                    options.execution_id.as_deref(),
-                    db::mysql::MySqlTextReading { charset: p.data_charset(), exact: options.exact_text },
+                await_mysql_statement(
+                    unproven.as_ref(),
+                    db::mysql::execute_query_on_conn_with_limits_with_data_charset(
+                        &mut conn,
+                        sql,
+                        bare,
+                        max_rows,
+                        max_result_bytes,
+                        &options.result_key_columns,
+                        mysql_dialect,
+                        options.execution_id.as_deref(),
+                        db::mysql::MySqlTextReading { charset: p.data_charset(), exact: options.exact_text },
+                    ),
                 ),
             )
             .await
             .map(|result| result.result);
+
+            let statement_error = statement_result.as_ref().err().map(String::as_str);
+            if statement_error.is_none_or(db::mysql::is_statement_rejection) {
+                p.record_reply(&conn);
+            }
 
             // Client-session pools hold one connection for the whole tab and
             // skip COM_RESET_CONNECTION on return so session state survives
@@ -2532,14 +2617,22 @@ async fn do_execute_typed(
                 let status_is_final = *mode == crate::connection::MysqlMode::Normal
                     && statement_result.as_ref().is_ok_and(|result| !result.truncated)
                     && db::mysql::last_ok_ends_response(&conn);
-                let transaction = settle_mysql_auto_commit_transaction_boxed(
-                    &marker,
-                    &mut conn,
-                    options.preserve_explicit_transaction,
-                    crate::query_execution_sql::mysql_statement_opens_explicit_transaction(sql),
-                    status_is_final,
-                )
-                .await;
+                let transaction = match statement_error {
+                    Some(error) if replayable && mysql_connection_is_gone(pool_db_type, Some(error)) => {
+                        Err(error.to_string())
+                    }
+                    _ => {
+                        settle_mysql_auto_commit_transaction_boxed(
+                            &marker,
+                            &mut conn,
+                            options.preserve_explicit_transaction,
+                            crate::query_execution_sql::mysql_statement_opens_explicit_transaction(sql),
+                            status_is_final,
+                            mysql_settle_time_limit(&p, replayable),
+                        )
+                        .await
+                    }
+                };
                 match transaction {
                     Ok(transaction) => {
                         let source_token = mysql_export_token(state, pool_key, &p, connection_id).await;
@@ -2553,6 +2646,11 @@ async fn do_execute_typed(
                         );
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                         state.remove_mysql_pool_if_generation_current(pool_key, &generation, Some(&marker)).await;
+                        // Report the read's own outcome. When the connection is
+                        // what failed, the caller runs it again on a fresh one.
+                        if replayable {
+                            return statement_result.map_err(Into::into);
+                        }
                         let statement_error = statement_result.as_ref().err().map(String::as_str);
                         return Err(mysql_session_lost_message(statement_error, &error).into());
                     }
@@ -3816,7 +3914,12 @@ async fn execute_sql_statement_with_options_typed_inner(
     // survives across runs.
     let pool_database = query_pool_database(database, options.catalog.as_deref());
     let pool_key = state
-        .get_or_create_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref())
+        .get_or_create_statement_pool(
+            connection_id,
+            pool_database,
+            options.client_session_id.as_deref(),
+            !is_write_sql(sql),
+        )
         .await
         .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
 
@@ -4907,7 +5010,14 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     let pool_key = if browser_page.is_some() {
         state.mysql_table_read_pool(connection_id, database).await
     } else {
-        state.get_or_create_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref()).await
+        state
+            .get_or_create_statement_pool(
+                connection_id,
+                pool_database,
+                options.client_session_id.as_deref(),
+                !is_write_sql(sql),
+            )
+            .await
     }
     .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
     if let Some(execution_id) = options.execution_id.as_deref() {
@@ -5444,6 +5554,8 @@ struct MysqlBatchConnection<'a> {
     table_data_preview: bool,
     dialect: db::mysql::MySqlQueryDialect,
     diagnostic_trace_id: Option<&'a str>,
+    /// Taken by the first statement: its reply proves the connection.
+    unproven: Option<db::mysql::UnprovenConnection>,
 }
 
 impl MysqlBatchConnection<'_> {
@@ -5482,19 +5594,23 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
         let statement_timeout =
             statement_server_budget(self.statement_read_secs, self.statement_write_secs, self.db_type, statement);
         self.apply_session_timeout(statement_timeout).await?;
+        let unproven = self.unproven.take();
         wait_for_result_opt(
             self.cancel_token.clone(),
             statement_timeout,
-            db::mysql::execute_query_results_on_conn_with_limits_with_data_charset(
-                &mut *self.conn,
-                statement,
-                self.bare,
-                self.max_rows,
-                self.max_result_bytes,
-                self.result_key_columns,
-                self.dialect,
-                self.diagnostic_trace_id,
-                self.data_charset,
+            await_mysql_statement(
+                unproven.as_ref(),
+                db::mysql::execute_query_results_on_conn_with_limits_with_data_charset(
+                    &mut *self.conn,
+                    statement,
+                    self.bare,
+                    self.max_rows,
+                    self.max_result_bytes,
+                    self.result_key_columns,
+                    self.dialect,
+                    self.diagnostic_trace_id,
+                    self.data_charset,
+                ),
             ),
         )
         .await
@@ -5959,14 +6075,38 @@ fn settle_mysql_auto_commit_transaction_boxed<'a>(
     allow_preserve: bool,
     explicit_start_in_batch: bool,
     status_is_final: bool,
+    time_limit: Option<Duration>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<MysqlAutoCommitTransaction, String>> + Send + 'a>> {
-    Box::pin(settle_mysql_auto_commit_transaction(
-        marker,
-        conn,
-        allow_preserve,
-        explicit_start_in_batch,
-        status_is_final,
+    Box::pin(within_mysql_settle_limit(
+        time_limit,
+        settle_mysql_auto_commit_transaction(
+            marker,
+            conn,
+            allow_preserve,
+            explicit_start_in_batch,
+            status_is_final,
+        ),
     ))
+}
+
+/// How long settling a connection after `replayable` statements may take.
+///
+/// A connection the network dropped silently never answers, and the tab stays
+/// blocked until the operating system gives up on it. That is not worth waiting
+/// for when nothing but the connection is at stake. The limit still covers a
+/// cancelled read, whose `KILL QUERY` has to open a connection of its own first.
+fn mysql_settle_time_limit(pool: &db::mysql::MySqlPool, replayable: bool) -> Option<Duration> {
+    replayable.then(|| pool.liveness_timeout() * 3)
+}
+
+async fn within_mysql_settle_limit<T>(
+    time_limit: Option<Duration>,
+    settle: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let Some(time_limit) = time_limit else { return settle.await };
+    tokio::time::timeout(time_limit, settle)
+        .await
+        .unwrap_or_else(|_| Err(format!("the server did not answer within {} seconds", time_limit.as_secs())))
 }
 
 /// Settles the open transaction of a tab-scoped MySQL connection after an
@@ -6055,15 +6195,11 @@ async fn execute_multi_mysql(
         mysql_non_result_pipeline_enabled(statements.len(), options.continue_on_error, mode)
             && mysql_statements_have_non_result_batch(statements, dialect);
     let checkout_started_at = std::time::Instant::now();
-    let mut conn = match db::mysql::get_conn_with_health_check_with_cancel(
-        pool,
-        operation_budget.checkout_timeout,
-        operation_budget.cleanup_timeout,
-        cancel_token.as_ref(),
-    )
-    .await
-    {
-        Ok(conn) => conn,
+    let statement_refs: Vec<&str> = statements.iter().map(String::as_str).collect();
+    let checkout =
+        checkout_mysql_statement_conn(state, pool_key, pool, &statement_refs, &operation_budget, cancel_token.as_ref());
+    let MysqlStatementConnection { mut conn, replayable, unproven } = match checkout.await {
+        Ok(checkout) => checkout,
         Err(err) => {
             if matches!(pool_error_action(db_type, &err), PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)
                 || (err == QUERY_CANCELED && !pool.shared_across_tabs())
@@ -6077,7 +6213,7 @@ async fn execute_multi_mysql(
     let may_change_database = statements
         .iter()
         .any(|statement| starts_with_executable_sql_keyword_for_database(statement, &["USE"], DatabaseType::Mysql));
-    let transaction_marker = apply_mysql_client_session_context(
+    let context = apply_mysql_client_session_context(
         state,
         pool_key,
         pool,
@@ -6085,8 +6221,22 @@ async fn execute_multi_mysql(
         Some(database),
         may_change_database,
         options.preserve_explicit_transaction,
-    )
-    .await?;
+    );
+    let context = match &unproven {
+        Some(unproven) => unproven.expect_prompt_reply(context).await,
+        None => context.await,
+    };
+    let transaction_marker = match context {
+        Ok(marker) => marker,
+        Err(error) => {
+            if replayable && mysql_connection_is_gone(db_type, Some(&error)) {
+                let _ = tokio::time::timeout(operation_budget.cleanup_timeout, conn.disconnect()).await;
+                state.remove_mysql_pool_if_generation_current(pool_key, generation, None).await;
+                return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(error))]);
+            }
+            return Err(error);
+        }
+    };
     let (oceanbase_read_timeout_sql, oceanbase_unlimited_timeout_sql) = {
         let configs = state.configs.read().await;
         let config = crate::connection::config_for_pool_key(pool_key, &configs);
@@ -6179,6 +6329,7 @@ async fn execute_multi_mysql(
         table_data_preview: options.table_data_preview,
         dialect,
         diagnostic_trace_id: options.execution_id.as_deref(),
+        unproven,
     };
     let statements_started_at = std::time::Instant::now();
     let (mut results, error_action) = execute_mysql_batch_statements(
@@ -6204,6 +6355,9 @@ async fn execute_multi_mysql(
         let statement_error =
             results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
         return Err(mysql_session_lost_message(statement_error, "the MySQL batch response was out of sync"));
+    }
+    if error_action.is_none() {
+        pool.record_reply(&conn);
     }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return
@@ -6231,13 +6385,17 @@ async fn execute_multi_mysql(
             && results.iter().all(|result| !result.execution_error && !result.result.truncated)
             && db::mysql::last_ok_ends_response(&conn);
         let rollback_started_at = std::time::Instant::now();
-        let transaction = if let Some(marker) = transaction_marker.as_ref() {
-            settle_mysql_auto_commit_transaction(
+        let settle_time_limit = mysql_settle_time_limit(pool, replayable);
+        let transaction = if replayable && error_action == Some(PoolErrorAction::ReconnectAndRetry) {
+            Err("the connection was lost".to_string())
+        } else if let Some(marker) = transaction_marker.as_ref() {
+            settle_mysql_auto_commit_transaction_boxed(
                 marker,
                 &mut conn,
                 options.preserve_explicit_transaction,
                 explicit_start_in_batch,
                 status_is_final,
+                settle_time_limit,
             )
             .await
         } else if mysql_cleanup_rollback_is_noop(
@@ -6247,7 +6405,9 @@ async fn execute_multi_mysql(
         ) {
             Ok(MysqlAutoCommitTransaction::None)
         } else {
-            db::mysql::rollback_open_transaction(&mut conn).await.map(|()| MysqlAutoCommitTransaction::None)
+            within_mysql_settle_limit(settle_time_limit, db::mysql::rollback_open_transaction(&mut conn))
+                .await
+                .map(|()| MysqlAutoCommitTransaction::None)
         };
         match transaction {
             Ok(transaction) => {
@@ -6272,6 +6432,10 @@ async fn execute_multi_mysql(
                 log::warn!("[query][mysql-batch] trace_id={} open_txn_rollback_failed error={}", trace_id, error);
                 let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                 state.remove_mysql_pool_if_generation_current(pool_key, generation, transaction_marker.as_ref()).await;
+                // See the single-statement path: only the connection is lost.
+                if replayable {
+                    return Ok(results);
+                }
                 let statement_error =
                     results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
                 return Err(mysql_session_lost_message(statement_error, &error));

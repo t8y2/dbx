@@ -253,6 +253,13 @@ const HIDDEN_QUERY_KEY_DATABASE_TYPES = new Set<DatabaseType>(["mysql", "postgre
 const QUERY_RESULT_EXPORT_UNSUPPORTED_ERROR = "Streaming export is unsupported for this query. Simplify it or use a supported driver.";
 const BACKGROUND_CLIENT_SESSION_SUFFIXES = ["count", "explain", "export"] as const;
 const QUERY_METADATA_PREFLIGHT_BUDGET_MS = 1_000;
+// From here on the wait is felt. A link with 450 ms latency answers just within
+// the budget, so that every query on another table took a second longer.
+const QUERY_METADATA_PREFLIGHT_NOTICEABLE_MS = 300;
+// The backend validates these connections when a statement checks one out and
+// reconnects if it died. Probing the connection root first only adds a network
+// round trip to every statement.
+const EXECUTION_VALIDATED_CONNECTION_TYPES = new Set<DatabaseType>(["mysql", "oracle", "postgres"]);
 const QUERY_METADATA_PREFLIGHT_TIMEOUT = Symbol("query-metadata-preflight-timeout");
 const SAVED_SQL_EDITOR_POSITION_PERSIST_DELAY_MS = 500;
 type CloseConfirmContext = "tab" | "batch" | "app";
@@ -7888,6 +7895,10 @@ export const useQueryStore = defineStore("query", () => {
     return { sql: rewritten.sql, metadataSql: rewritten.sql, hiddenPrimaryKeys: rewritten.projections, largeValuePreview };
   }
 
+  // Connections that last took noticeably long to deliver table metadata. Their
+  // statements run at once, and the metadata only makes the result editable.
+  const slowMetadataPreflightConnections = new Set<string>();
+
   async function prepareEditableQueryExecution(
     tab: QueryTab,
     sql: string,
@@ -7978,8 +7989,23 @@ export const useQueryStore = defineStore("query", () => {
         // （如 SQLServer 只读账号、宽表、跨 schema 同义词）超时则先显示查询结果、
         // 放弃本次结果可编辑；loadEditableQuerySource 仍在后台完成加载并写入缓存，
         // 下次打开同一查询即可编辑（原先仅 Oracle/Xugu 有预算，其它库会被慢元数据阻塞）。
-        const loadedOrTimeout = await waitForQueryMetadataPreflight(loadEditableQuerySource(tab, analysis, source, conn, databaseType, executionDatabase, traceId, elapsed));
+        const loadStartedAt = performance.now();
+        const loading = loadEditableQuerySource(tab, analysis, source, conn, databaseType, executionDatabase, traceId, elapsed);
+        void loading.then(
+          () => {
+            if (performance.now() - loadStartedAt < QUERY_METADATA_PREFLIGHT_NOTICEABLE_MS) slowMetadataPreflightConnections.delete(target.request.connectionId);
+            else slowMetadataPreflightConnections.add(target.request.connectionId);
+          },
+          // The awaited path and the background analysis report load failures.
+          () => undefined,
+        );
+        if (slowMetadataPreflightConnections.has(target.request.connectionId)) {
+          queryExecutionLog("info", "metadata:preflight:deferred", { traceId, table: target.request.tableName, databaseType, elapsed: elapsed() });
+          return unchanged;
+        }
+        const loadedOrTimeout = await waitForQueryMetadataPreflight(loading);
         if (loadedOrTimeout === QUERY_METADATA_PREFLIGHT_TIMEOUT) {
+          slowMetadataPreflightConnections.add(target.request.connectionId);
           queryExecutionLog("info", "metadata:preflight:timeout", {
             traceId,
             table: target.request.tableName,
@@ -8893,7 +8919,7 @@ export const useQueryStore = defineStore("query", () => {
       } else {
         queryExecutionLog("info", "ensure-connected:start", { traceId, elapsed: elapsed() });
         const reconnectOpts = options?.passiveReconnect ? { skipIfClosedByUser: true, passive: true } : undefined;
-        if (conn?.db_type === "oracle" || conn?.db_type === "postgres") {
+        if (conn && EXECUTION_VALIDATED_CONNECTION_TYPES.has(conn.db_type)) {
           await connStore.ensureConnected(executionConnectionId, { verifyHealth: false, ...reconnectOpts });
         } else if (reconnectOpts) {
           await connStore.ensureConnected(executionConnectionId, reconnectOpts);

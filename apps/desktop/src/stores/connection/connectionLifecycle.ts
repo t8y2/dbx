@@ -394,12 +394,18 @@ export function createConnectionLifecycle({
 
   async function checkConnectionHealthWithTimeout(connectionId: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // A late reply is not a dead connection. The backend probes the same MySQL
+    // connection again for the request that follows and replaces it there if it
+    // really died, while reconnecting here would close every tab's session and
+    // drop all loaded metadata just because the link is slow.
+    const lateReplyIsInconclusive = getConfig(connectionId)?.db_type === "mysql";
     try {
       return await Promise.race([
         api.checkConnectionHealth(connectionId),
-        new Promise<never>((_, reject) => {
+        new Promise<void>((resolve, reject) => {
           timer = setTimeout(() => {
-            reject(new Error(`Connection health check timed out after ${Math.ceil(CONNECTION_HEALTH_CHECK_TIMEOUT_MS / 1000)}s.`));
+            if (lateReplyIsInconclusive) resolve();
+            else reject(new Error(`Connection health check timed out after ${Math.ceil(CONNECTION_HEALTH_CHECK_TIMEOUT_MS / 1000)}s.`));
           }, CONNECTION_HEALTH_CHECK_TIMEOUT_MS);
         }),
       ]);

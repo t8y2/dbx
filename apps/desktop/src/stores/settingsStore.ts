@@ -1398,6 +1398,7 @@ export interface EditorSettings {
   sidebarShowConnectionNotes: boolean;
   sidebarShowConnectionEndpoints: boolean;
   sidebarShowGroupConnectionCounts: boolean;
+  sidebarEmacsNavigation: boolean;
   sidebarShowPinnedObjects: boolean;
   sidebarHoverEnabled: boolean;
   sidebarHoverDelay: number;
@@ -1853,6 +1854,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sidebarShowConnectionNotes: false,
   sidebarShowConnectionEndpoints: false,
   sidebarShowGroupConnectionCounts: true,
+  sidebarEmacsNavigation: false,
   sidebarShowPinnedObjects: true,
   sidebarHoverEnabled: true,
   sidebarHoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT,
@@ -2764,6 +2766,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     sidebarShowConnectionNotes: settings.sidebarShowConnectionNotes === true,
     sidebarShowConnectionEndpoints: settings.sidebarShowConnectionEndpoints === true,
     sidebarShowGroupConnectionCounts: typeof settings.sidebarShowGroupConnectionCounts === "boolean" ? settings.sidebarShowGroupConnectionCounts : DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts,
+    sidebarEmacsNavigation: settings.sidebarEmacsNavigation === true,
     sidebarShowPinnedObjects: typeof settings.sidebarShowPinnedObjects === "boolean" ? settings.sidebarShowPinnedObjects : DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects,
     sidebarHoverEnabled: typeof settings.sidebarHoverEnabled === "boolean" ? settings.sidebarHoverEnabled : DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled,
     sidebarHoverDelay: normalizeSidebarHoverDelay(settings.sidebarHoverDelay),
@@ -3824,6 +3827,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.sidebarShowConnectionNotes !== undefined) editorSettings.value.sidebarShowConnectionNotes = partial.sidebarShowConnectionNotes === true;
     if (partial.sidebarShowConnectionEndpoints !== undefined) editorSettings.value.sidebarShowConnectionEndpoints = partial.sidebarShowConnectionEndpoints === true;
     if (partial.sidebarShowGroupConnectionCounts !== undefined) editorSettings.value.sidebarShowGroupConnectionCounts = partial.sidebarShowGroupConnectionCounts === true;
+    if (partial.sidebarEmacsNavigation !== undefined) editorSettings.value.sidebarEmacsNavigation = partial.sidebarEmacsNavigation === true;
     if (partial.sidebarShowPinnedObjects !== undefined) editorSettings.value.sidebarShowPinnedObjects = partial.sidebarShowPinnedObjects === true;
     if (partial.sidebarHoverEnabled !== undefined) editorSettings.value.sidebarHoverEnabled = partial.sidebarHoverEnabled === true;
     if (partial.sidebarHoverDelay !== undefined) editorSettings.value.sidebarHoverDelay = normalizeSidebarHoverDelay(partial.sidebarHoverDelay);

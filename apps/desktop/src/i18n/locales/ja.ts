@@ -12061,6 +12061,8 @@ export default withEnglishFallback({
     searchFontStack: "フォントを検索または入力、カンマ区切り",
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
+    sidebarEmacsNavigation: "サイドバー Emacs ナビゲーション",
+    sidebarEmacsNavigationDescription: "サイドバーのオブジェクトツリーの行にフォーカスがあるとき、Ctrl+N で次の表示項目を選択し、Ctrl+P で前の項目を選択します。",
     mcpWindowsNative: "デスクトップ版から直接インストールでき、PowerShell や CMD は不要です。",
     mcpManualCommands: "手動インストールコマンド（コピーのみ）",
     mcpCmdUnavailable: "CMD は Windows x64 のみ対応であり、先に安定版バージョン番号を取得する必要があります。",

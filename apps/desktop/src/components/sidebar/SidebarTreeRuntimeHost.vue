@@ -1605,7 +1605,16 @@ function onKeydown(event: KeyboardEvent) {
       return;
     }
   }
-  if (isSidebarTreeArrowKey(event) && handleSidebarTreeArrowKey(event)) {
+  if (settingsStore.editorSettings.sidebarEmacsNavigation && !event.isComposing && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    const key = event.key.toLowerCase();
+    if (key === "n" || key === "p") {
+      handleSidebarTreeArrowKey(key === "n" ? "ArrowDown" : "ArrowUp");
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
+  if (isSidebarTreeArrowKey(event) && handleSidebarTreeArrowKey(event.key)) {
     event.preventDefault();
     event.stopPropagation();
     return;
@@ -1652,10 +1661,10 @@ function isSidebarTreeArrowKey(event: KeyboardEvent): boolean {
   return !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "ArrowLeft" || event.key === "ArrowRight");
 }
 
-function handleSidebarTreeArrowKey(event: KeyboardEvent): boolean {
+function handleSidebarTreeArrowKey(key: string): boolean {
   const rows = sidebarTreeContext?.getVisibleFlatNodes?.();
   if (!rows?.length) return false;
-  const action = sidebarTreeArrowAction(rows, activeNode.value.id, event.key, {
+  const action = sidebarTreeArrowAction(rows, activeNode.value.id, key, {
     databaseType: currentDatabaseType(),
     isChildrenLoaded: connectionStore.isTreeNodeChildrenLoaded,
     hasActiveChildSearch: (nodeId) => Boolean(connectionStore.sidebarTableSearchQueries?.[nodeId]?.trim()),

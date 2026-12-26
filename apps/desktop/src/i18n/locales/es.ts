@@ -11923,6 +11923,8 @@ export default withEnglishFallback({
     searchFontStack: "Buscar o introducir fuentes, separadas por comas",
     queryResultsOnRight: "Mostrar los resultados de la consulta a la derecha",
     queryResultsOnRightDescription: "Muestra los resultados de la consulta a la derecha del editor SQL. Si se desactiva, se muestran debajo del editor.",
+    sidebarEmacsNavigation: "Navegación Emacs en la barra lateral",
+    sidebarEmacsNavigationDescription: "Cuando una fila del árbol de objetos de la barra lateral tiene el foco, pulsa Ctrl+N para seleccionar el siguiente elemento visible y Ctrl+P para seleccionar el anterior.",
     mcpWindowsNative: "Instalación directa en escritorio, sin necesidad de PowerShell ni CMD.",
     mcpManualCommands: "Comandos de instalación manual (solo copiar)",
     mcpCmdUnavailable: "CMD solo es compatible con Windows x64; primero debe obtener el número de versión estable.",

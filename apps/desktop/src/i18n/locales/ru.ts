@@ -13242,6 +13242,8 @@ export default withEnglishFallback({
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
+    sidebarEmacsNavigation: "Emacs-навигация в боковой панели",
+    sidebarEmacsNavigationDescription: "Когда строка дерева объектов боковой панели в фокусе, нажмите Ctrl+N, чтобы выбрать следующий видимый элемент, и Ctrl+P — предыдущий.",
     mcpWindowsNative: "Установка напрямую в настольном приложении, без PowerShell или CMD.",
     mcpManualCommands: "Команда ручной установки (только копирование)",
     mcpCmdUnavailable: "CMD поддерживается только в Windows x64; сначала нужно получить номер стабильной версии.",

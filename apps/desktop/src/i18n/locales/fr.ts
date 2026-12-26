@@ -12403,6 +12403,8 @@ export default withEnglishFallback({
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
+    sidebarEmacsNavigation: "Navigation Emacs dans la barre latérale",
+    sidebarEmacsNavigationDescription: "Lorsqu’une ligne de l’arborescence des objets de la barre latérale a le focus, appuyez sur Ctrl+N pour sélectionner l’élément visible suivant et sur Ctrl+P pour sélectionner le précédent.",
     mcpWindowsNative: "Installation directe sur le bureau, sans PowerShell ni CMD.",
     mcpManualCommands: "Commande d'installation manuelle (copie uniquement)",
     mcpCmdUnavailable: "CMD ne prend en charge que Windows x64, vous devez d'abord obtenir un numéro de version stable.",

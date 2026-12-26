@@ -13,7 +13,7 @@ use sqlparser::dialect::{
     SQLiteDialect, SparkSqlDialect,
 };
 use sqlparser::keywords::Keyword;
-use sqlparser::parser::{Parser, ParserError, ParserOptions};
+use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
 
 mod grouping_dialect;
@@ -613,7 +613,10 @@ fn is_mysql_table_comment(tokens: &[TokenWithSpan]) -> bool {
 
 /// Whether a GO batch has one source statement to which its result can be attributed.
 pub fn sqlserver_batch_has_single_source_statement(sql: &str) -> bool {
-    let options = ParserOptions { require_semicolon_stmt_delimiter: false, ..ParserOptions::default() };
+    let options = sqlparser::parser::ParserOptions {
+        require_semicolon_stmt_delimiter: false,
+        ..sqlparser::parser::ParserOptions::default()
+    };
     parse_sqlserver_with_options(sql, options).is_ok_and(|statements| match statements.as_slice() {
         [Statement::If(_)
         | Statement::While(_)
@@ -625,10 +628,13 @@ pub fn sqlserver_batch_has_single_source_statement(sql: &str) -> bool {
 }
 
 fn parse_sqlserver(sql: &str) -> Result<Vec<Statement>, ParserError> {
-    parse_sqlserver_with_options(sql, ParserOptions::default())
+    parse_sqlserver_with_options(sql, sqlparser::parser::ParserOptions::default())
 }
 
-fn parse_sqlserver_with_options(sql: &str, options: ParserOptions) -> Result<Vec<Statement>, ParserError> {
+fn parse_sqlserver_with_options(
+    sql: &str,
+    options: sqlparser::parser::ParserOptions,
+) -> Result<Vec<Statement>, ParserError> {
     let dialect = GroupingDialect(MsSqlDialect {});
     let parse = |tokens| {
         Parser::new(&dialect).with_options(options.clone()).with_tokens_with_locations(tokens).parse_statements()

@@ -96,7 +96,7 @@ async fn postgres_tsvector_generated_columns_are_readable_and_omitted_from_inser
         qualified_table_name: None,
         columns: result.columns.clone(),
         column_types: result.column_types.iter().map(|value| Some(value.clone())).collect(),
-        column_extras: Vec::new(),
+        column_extras: columns.iter().map(|column| column.extra.clone()).collect(),
         spatial_columns: Vec::new(),
         spatial_values: Vec::new(),
         rows: result.rows.clone(),
@@ -107,6 +107,102 @@ async fn postgres_tsvector_generated_columns_are_readable_and_omitted_from_inser
     .join("\n");
     assert!(export_insert.contains("\"id\", \"title\", \"body\""));
     assert!(!export_insert.contains("search_vector"));
+
+    postgres::execute_query(&pool, &format!("DROP SCHEMA IF EXISTS {schema_ident} CASCADE"))
+        .await
+        .expect("drop schema");
+}
+
+#[tokio::test]
+#[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a writable PostgreSQL database"]
+async fn postgres_regular_tsvector_columns_round_trip_through_insert_export() {
+    let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+    let pool = postgres::connect(&url, Duration::from_secs(5)).await.expect("connect postgres");
+    let schema = format!("dbx_tsvector_regular_{}", std::process::id());
+    let schema_ident = format!("\"{}\"", schema.replace('"', "\"\""));
+    let table = format!("{schema_ident}.articles_regular");
+
+    let _ = postgres::execute_query(&pool, &format!("DROP SCHEMA IF EXISTS {schema_ident} CASCADE")).await;
+    postgres::execute_query(&pool, &format!("CREATE SCHEMA {schema_ident}")).await.expect("create schema");
+    postgres::execute_query(
+        &pool,
+        &format!(
+            "CREATE TABLE {table} (\
+             id integer PRIMARY KEY,\
+             search_vector tsvector NOT NULL\
+             )"
+        ),
+    )
+    .await
+    .expect("create table");
+    postgres::execute_query(
+        &pool,
+        &format!(
+            "INSERT INTO {table} (id, search_vector) VALUES \
+             (1, ''::tsvector),\
+             (2, E'''back\\\\\\\\slash'':3B ''o''''clock'':1,2A'::tsvector)"
+        ),
+    )
+    .await
+    .expect("seed rows");
+
+    let result = postgres::execute_query(&pool, &format!("SELECT id, search_vector FROM {table} ORDER BY id"))
+        .await
+        .expect("select rows");
+    let columns = postgres::get_columns(&pool, &schema, "articles_regular").await.expect("get columns");
+    let table_meta = DataGridTableMeta {
+        catalog: None,
+        database: None,
+        schema: Some(schema.clone()),
+        table_name: "articles_regular".to_string(),
+        primary_keys: vec!["id".to_string()],
+        columns: Some(columns.iter().map(grid_column).collect()),
+    };
+
+    let copy_insert = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+        database_type: Some(DatabaseType::Postgres),
+        identifier_quote: None,
+        table_meta: Some(table_meta),
+        columns: result.columns.clone(),
+        column_types: None,
+        source_columns: None,
+        rows: result.rows.clone(),
+        primary_key_mode: dbx_core::data_grid_sql::DataGridPrimaryKeyMode::Include,
+        include_computed_columns: false,
+        include_database_name: true,
+        insert_mode: DataGridCopyInsertMode::Merged,
+        spatial_columns: None,
+        spatial_values: None,
+    })
+    .expect("copy insert");
+    assert!(copy_insert.contains("\"id\", \"search_vector\""));
+
+    let export_inserts = build_export_insert_statements(BuildExportInsertStatementsOptions {
+        database_type: Some(DatabaseType::Postgres),
+        identifier_quote: None,
+        schema: Some(schema.clone()),
+        table_name: Some("articles_regular".to_string()),
+        qualified_table_name: None,
+        columns: result.columns.clone(),
+        column_types: result.column_types.iter().map(|value| Some(value.clone())).collect(),
+        column_extras: columns.iter().map(|column| column.extra.clone()).collect(),
+        spatial_columns: Vec::new(),
+        spatial_values: Vec::new(),
+        rows: result.rows.clone(),
+        batch_size: Some(10),
+        preserve_original_language: false,
+    })
+    .expect("export insert");
+    assert_eq!(export_inserts.len(), 1);
+    assert!(export_inserts[0].contains("\"id\", \"search_vector\""));
+
+    postgres::execute_query(&pool, &format!("TRUNCATE TABLE {table}")).await.expect("truncate table");
+    postgres::execute_query(&pool, &export_inserts[0]).await.expect("re-insert exported sql");
+
+    let reloaded = postgres::execute_query(&pool, &format!("SELECT id, search_vector FROM {table} ORDER BY id"))
+        .await
+        .expect("re-select rows");
+    assert_eq!(reloaded.rows, result.rows);
 
     postgres::execute_query(&pool, &format!("DROP SCHEMA IF EXISTS {schema_ident} CASCADE"))
         .await

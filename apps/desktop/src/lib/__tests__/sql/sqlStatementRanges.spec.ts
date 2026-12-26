@@ -749,6 +749,35 @@ END`;
     expect(ranges[0].sql).not.toContain("\n/");
   });
 
+  it.each(["", "\n/"])("keeps compound Oracle trigger timing sections inside the outer END (delimiter %j)", (delimiter) => {
+    const trigger = `CREATE OR REPLACE EDITIONABLE TRIGGER "APP"."TR_COUNT"
+FOR INSERT OR UPDATE ON "APP"."ORDERS"
+COMPOUND /* timing sections */ TRIGGER
+  order_count PLS_INTEGER := 0;
+  PROCEDURE increment_count IS
+  BEGIN
+    order_count := order_count + 1;
+  END increment_count;
+
+  BEFORE EACH ROW IS
+  BEGIN
+    IF INSERTING THEN
+      increment_count;
+    END IF;
+  END BEFORE EACH ROW;
+
+  AFTER STATEMENT IS
+  BEGIN
+    NULL;
+  END AFTER STATEMENT;
+END "TR_COUNT";`;
+    const sql = `${trigger}${delimiter}\nALTER TRIGGER "APP"."TR_COUNT" ENABLE;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "oracle"))).toEqual([trigger, 'ALTER TRIGGER "APP"."TR_COUNT" ENABLE']);
+    expect(rangeSqlTexts(executableStatementRanges(sql, "oracle"))).toEqual([trigger, 'ALTER TRIGGER "APP"."TR_COUNT" ENABLE']);
+    expect(statementRangeAtCursor(sql, sql.indexOf("NULL;"), "oracle")?.sql).toBe(trigger);
+  });
+
   it("keeps issue #2405 Oracle PL/SQL block together without a slash delimiter", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges(oracleIssue2405PlSql, "oracle"))).toEqual([oracleIssue2405PlSql]);
   });

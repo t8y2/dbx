@@ -2951,6 +2951,9 @@ export default withEnglishFallback({
     recentTableOpen: "Abierta",
     recentTableClosed: "Cerrada recientemente",
     recentTabsTitle: "Pestañas recientes",
+    compareSelectedResults: "Comparar resultados seleccionados",
+    compareResultsTitle: "Comparación de conjuntos de resultados",
+    compareResultsLoadedOnly: "Mostrar solo las filas cargadas.",
   },
   executionSummary: {
     empty: "Sin resumen",

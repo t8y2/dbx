@@ -10191,7 +10191,7 @@ export const useQueryStore = defineStore("query", () => {
     };
   }
 
-  async function resolveResultMetadataForBatch(id: string, result: QueryResult): Promise<QueryMetadataPatch | undefined> {
+  async function resolveResultMetadataForBatch(id: string, result: QueryResult, purpose: "copy-as-sql" | "display" = "copy-as-sql"): Promise<QueryMetadataPatch | undefined> {
     const tab = findExecutionTab(id);
     if (!tab || !result.sourceStatement) return undefined;
     // Resolve on a detached context: checking a non-active result must never
@@ -10201,7 +10201,7 @@ export const useQueryStore = defineStore("query", () => {
     const databaseType = effectiveDatabaseTypeForConnection(connection);
     const damengSchema = damengResultSchemas.get(toRaw(result));
     if (damengSchema) location.schema = damengSchema.schema;
-    if (result === tab.result) {
+    if (result === tab.result && purpose === "copy-as-sql") {
       let tableMeta = tab.tableMeta;
       if (tab.mode === "data") {
         if (tab.tableMetaPending || !tableMeta?.columns.length) return undefined;
@@ -10253,6 +10253,7 @@ export const useQueryStore = defineStore("query", () => {
     // query-mode context expected by buildQueryMetadataPatch without changing
     // the live tab mode or its displayed result.
     const context = { ...tab, ...location, mode: "query" as const, result };
+    if (purpose === "display") return resolveQueryDisplayMetadata(context, result.sourceStatement, location.database, undefined, connection, false);
     return buildQueryMetadataPatch(context, result.sourceStatement, location.database, undefined, undefined, [], connection);
   }
 

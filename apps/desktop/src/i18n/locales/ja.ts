@@ -3125,6 +3125,9 @@ export default withEnglishFallback({
     recentTableOpen: "開いています",
     recentTableClosed: "最近閉じた",
     recentTabsTitle: "最近のタブ",
+    compareSelectedResults: "選択した結果を比較",
+    compareResultsTitle: "結果セットの比較",
+    compareResultsLoadedOnly: "読み込み済みの行のみを表示します。",
   },
   executionSummary: {
     empty: "サマリーはありません",

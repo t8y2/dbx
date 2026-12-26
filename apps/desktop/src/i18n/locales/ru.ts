@@ -2861,6 +2861,9 @@ export default withEnglishFallback({
     recentTableOpen: "Открытые",
     recentTableClosed: "Недавно закрытые",
     recentTabsTitle: "Недавние вкладки",
+    compareSelectedResults: "Сравнить выбранные результаты",
+    compareResultsTitle: "Сравнение наборов результатов",
+    compareResultsLoadedOnly: "Отображаются только загруженные строки.",
   },
   databaseBrowser: {
     search: "Поиск баз данных...",

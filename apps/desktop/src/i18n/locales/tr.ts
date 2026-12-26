@@ -2002,6 +2002,9 @@ export default withEnglishFallback({
     suffixDuplicateUseAnyway: "Yine de kullan",
     settingsSaveFailed: "Sekme ayarları kaydedilemedi: {message}",
     recentTabsTitle: "Son Sekmeler",
+    compareSelectedResults: "Seçili sonuçları karşılaştır",
+    compareResultsTitle: "Sonuç Kümesi Karşılaştırması",
+    compareResultsLoadedOnly: "Yalnızca yüklenen satırlar gösterilir.",
   },
   databaseBrowser: {
     search: "Veritabanlarında ara...",

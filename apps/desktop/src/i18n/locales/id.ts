@@ -2266,6 +2266,9 @@ export default withEnglishFallback({
     suffixDuplicateUseAnyway: "Tetap gunakan",
     settingsSaveFailed: "Tidak dapat menyimpan pengaturan tab: {message}",
     recentTabsTitle: "Tab Terbaru",
+    compareSelectedResults: "Bandingkan hasil yang dipilih",
+    compareResultsTitle: "Perbandingan kumpulan hasil",
+    compareResultsLoadedOnly: "Hanya menampilkan baris yang telah dimuat.",
   },
   databaseBrowser: {
     search: "Cari database...",

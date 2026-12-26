@@ -2851,6 +2851,9 @@ export default withEnglishFallback({
     recentTableOpen: "Aperta",
     recentTableClosed: "Chiusa di recente",
     recentTabsTitle: "Schede recenti",
+    compareSelectedResults: "Confronta risultati selezionati",
+    compareResultsTitle: "Confronto set di risultati",
+    compareResultsLoadedOnly: "Mostra solo le righe caricate.",
   },
   executionSummary: {
     empty: "Nessun riepilogo",

@@ -3470,6 +3470,7 @@ export default withEnglishFallback({
     copyFailureDetail: "Kopiuj szczegóły błędu",
     failureDetailCopied: "Skopiowano szczegóły błędu",
     failureDetailCopyFailed: "Nie udało się skopiować szczegółów błędu: {message}",
+    downloadResult: "Wynik pobierania",
   },
   welcome: {
     introEyebrow: "Obszar roboczy baz danych",

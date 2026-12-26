@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cancelDatabaseExport, cancelTableExport, exportDatabaseSql, startQueryResultExport, startTableExport } from "../http";
+import { cancelDatabaseExport, cancelTableExport, exportDatabaseSql, queryResultExportFileUrl, startQueryResultExport, startTableExport } from "../http";
 
 const fetchMock = vi.fn();
 const anchor = { href: "", click: vi.fn() };
@@ -49,27 +49,50 @@ it("binds database progress, cancellation and the single download to the accepte
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-it.each([
-  ["table", startTableExport],
-  ["query-result", startQueryResultExport],
-] as const)("only downloads %s results from the acknowledged task generation", async (kind, start) => {
+it("only downloads table exports from the acknowledged task generation", async () => {
   let respond!: (response: Response) => void;
   fetchMock.mockImplementationOnce(() => new Promise((resolve) => (respond = resolve)));
   const progress = vi.fn();
-  const completion = start({ exportId: "same-id" } as never, progress);
+  const completion = startTableExport({ exportId: "same-id" } as never, progress);
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(streamUrl).toBe("");
   respond(Response.json({ exportId: "same-id", generation: "current" }));
-  await vi.waitFor(() => expect(streamUrl).toContain(`/api/export/${kind}/progress/same-id?generation=current`));
+  await vi.waitFor(() => expect(streamUrl).toContain("/api/export/table/progress/same-id?generation=current"));
   done("same-id", "earlier");
   expect(progress).not.toHaveBeenCalled();
   expect(anchor.click).not.toHaveBeenCalled();
   done("same-id", "current");
   await expect(completion).resolves.toMatchObject({ status: "Done" });
   expect(progress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ generation: "current" }));
-  expect(anchor.href).toContain(`/api/export/${kind}/download/same-id?generation=current`);
+  expect(anchor.href).toContain("/api/export/table/download/same-id?generation=current");
   expect(anchor.click).toHaveBeenCalledOnce();
   expect(close).toHaveBeenCalledOnce();
+});
+
+it("polls the accepted query export and waits for a manual download", async () => {
+  const exportId = "query result#1";
+  fetchMock.mockResolvedValueOnce(Response.json({ exportId, generation: "current" })).mockResolvedValueOnce(Response.json({ exportId, generation: "current", status: "Done", rowsExported: 1, totalRows: 1 }));
+  const progress = vi.fn();
+
+  await expect(startQueryResultExport({ exportId } as never, progress)).resolves.toMatchObject({
+    status: "Done",
+    webQueryResultDownloadGeneration: "current",
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock.mock.calls[1][0]).toContain("/api/export/query-result/status/query%20result%231?generation=current");
+  expect(progress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ webQueryResultDownloadGeneration: "current" }));
+  expect(queryResultExportFileUrl(exportId, "current")).toBe("/api/export/query-result/download/query%20result%231?generation=current");
+  expect(streamUrl).toBe("");
+  expect(anchor.click).not.toHaveBeenCalled();
+});
+
+it("rejects stale query export progress without advertising a download", async () => {
+  fetchMock.mockResolvedValueOnce(Response.json({ exportId: "same-id", generation: "current" })).mockResolvedValueOnce(Response.json({ exportId: "same-id", generation: "earlier", status: "Done" }));
+  const progress = vi.fn();
+
+  await expect(startQueryResultExport({ exportId: "same-id" } as never, progress)).rejects.toThrow("progress does not match");
+  expect(progress).not.toHaveBeenCalled();
+  expect(anchor.click).not.toHaveBeenCalled();
 });
 
 it("does not subscribe to or cancel a denied table export", async () => {

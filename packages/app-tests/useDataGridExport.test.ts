@@ -141,6 +141,7 @@ function buildExportHarness(
     status: "",
     errorMessage: null as string | null,
     filePath: null as string | null,
+    webQueryResultDownload: undefined as { exportId: string; generation: string } | undefined,
   });
   const exportCancelHandler = ref<(() => Promise<void>) | null>(null);
   const fullExportResult = vi.fn(async () => {
@@ -474,6 +475,12 @@ test("default data grid export file names use sanitized base names and compact l
 });
 
 test("full query result CSV export streams through the backend without loading all rows", async () => {
+  const generation = "e21bdd3a-12f6-4dc6-8555-76fedbe7e30b";
+  apiMock.startQueryResultExport.mockImplementationOnce(async (request, onProgress) => {
+    const progress = { exportId: request.exportId, tableName: "", rowsExported: 2, totalRows: 2, status: "Done", webQueryResultDownloadGeneration: generation };
+    onProgress(progress);
+    return progress;
+  });
   useSettingsStore().updateEditorSettings({ globalDateTimeExportFormat: "YYYY/M/D HH:mm:ss", csvQuoteMode: "necessary" });
   const { composable, fullExportResult, queryResultExportRequest, exportProgressDialog, exportProgressState } = buildExportHarness();
 
@@ -488,6 +495,10 @@ test("full query result CSV export streams through the backend without loading a
   assert.equal(exportProgressDialog.value, true);
   assert.equal(exportProgressState.value.status, "Done");
   assert.equal(exportProgressState.value.filePath, apiMock.startQueryResultExport.mock.calls[0][0].filePath);
+  assert.deepEqual(exportProgressState.value.webQueryResultDownload, {
+    exportId: apiMock.startQueryResultExport.mock.calls[0][0].exportId,
+    generation,
+  });
 });
 
 test("MongoDB full query result CSV export uses the full-result fallback", async () => {

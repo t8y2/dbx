@@ -1542,6 +1542,7 @@ async fn serve() -> Result<(), String> {
             "/export/query-result/progress/{exportId}",
             get(routes::query_result_export::query_result_export_progress),
         )
+        .route("/export/query-result/status/{exportId}", get(routes::query_result_export::query_result_export_status))
         .route(
             "/export/query-result/download/{exportId}",
             get(routes::query_result_export::query_result_export_download)

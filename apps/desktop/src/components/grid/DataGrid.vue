@@ -10728,6 +10728,7 @@ const exportProgressState = ref({
   runningMessage: undefined as string | undefined,
   errorMessage: null as string | null,
   filePath: null as string | null,
+  webQueryResultDownload: undefined as { exportId: string; generation: string } | undefined,
   startedAt: undefined as number | undefined,
   finishedAt: undefined as number | undefined,
 });

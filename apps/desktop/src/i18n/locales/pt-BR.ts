@@ -4279,6 +4279,7 @@ export default withEnglishFallback({
     openTask: "Abrir tarefa",
     preparingSnapshot: "Gerando um snapshot de exportação consistente...",
     snapshotResources: "Grandes volumes de dados podem usar espaço temporário em disco. Outras consultas nesta conexão precisam aguardar a conclusão da geração do snapshot.",
+    downloadResult: "Resultado do download",
   },
   welcome: {
     introEyebrow: "Espaço de trabalho de banco de dados",

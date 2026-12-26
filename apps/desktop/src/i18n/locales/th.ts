@@ -4408,6 +4408,7 @@ export default withEnglishFallback({
     failureDetailCopyFailed: "คัดลอกรายละเอียดความล้มเหลวไม่สำเร็จ: {message}",
     preparingSnapshot: "กำลังสร้างสแนปช็อตการส่งออกที่สอดคล้องกัน...",
     snapshotResources: "ข้อมูลปริมาณมากอาจใช้พื้นที่ดิสก์ชั่วคราว คิวรีอื่นบนการเชื่อมต่อนี้ต้องรอจนกว่าการสร้างสแนปช็อตจะเสร็จสิ้น",
+    downloadResult: "ผลการดาวน์โหลด",
   },
   welcome: {
     introEyebrow: "Workspace ฐานข้อมูล",

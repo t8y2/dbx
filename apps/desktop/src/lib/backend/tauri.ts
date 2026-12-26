@@ -7197,6 +7197,7 @@ export interface TableExportProgress {
   totalRows: number | null;
   status: TableExportStatus;
   errorMessage?: string;
+  webQueryResultDownloadGeneration?: string;
 }
 
 export interface QueryResultExportRequest {

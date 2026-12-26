@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::response::{Response, Sse};
+use axum::http::header;
+use axum::response::{IntoResponse, Response, Sse};
 use axum::Json;
 use dbx_core::query_cancel::RunningTaskMetadata;
 use dbx_core::query_result_export::{self, QueryResultExportInvocation};
@@ -115,6 +116,17 @@ pub async fn query_result_export_progress(
     Ok(crate::sse::sse_from_watch(rx))
 }
 
+pub async fn query_result_export_status(
+    State(state): State<Arc<WebState>>,
+    Path(export_id): Path<String>,
+    Query(status): Query<DownloadGeneration>,
+) -> Result<Response, AppError> {
+    let progress = state.download_jobs.subscribe(ExportKind::QueryResult, &export_id, Some(status.generation))?;
+    let snapshot = progress.borrow();
+    let body = if snapshot.is_empty() { "null".to_owned() } else { snapshot.clone() };
+    Ok(([(header::CACHE_CONTROL, "no-store"), (header::CONTENT_TYPE, "application/json")], body).into_response())
+}
+
 pub async fn cancel_query_result_export(
     State(state): State<Arc<WebState>>,
     Json(req): Json<CancelExportRequest>,
@@ -136,7 +148,6 @@ pub async fn query_result_export_download(
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    use axum::http::header;
     use dbx_core::connection::AppState;
     use dbx_core::table_export::{ExportCompletion, ExportStatus, TableExportProgress};
 

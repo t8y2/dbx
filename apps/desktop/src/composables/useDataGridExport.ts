@@ -246,6 +246,7 @@ export interface UseDataGridExportOptions {
     runningMessage?: string;
     errorMessage: string | null;
     filePath: string | null;
+    webQueryResultDownload?: { exportId: string; generation: string };
     startedAt?: number;
     finishedAt?: number;
   }>;
@@ -2846,7 +2847,17 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const ownsView = () => !task.removed && !scopeDisposed && currentExportViewId === exportId;
     const updateView = () => {
       if (ownsView()) {
-        if (exportProgressState) exportProgressState.value = { ...exportProgressState.value, status: task.status, startedAt: task.startedAt, finishedAt: task.finishedAt, errorMessage: task.errorMessage };
+        if (exportProgressState) {
+          const generation = task.webQueryResultDownloadGeneration;
+          exportProgressState.value = {
+            ...exportProgressState.value,
+            status: task.status,
+            startedAt: task.startedAt,
+            finishedAt: task.finishedAt,
+            errorMessage: task.errorMessage,
+            webQueryResultDownload: generation ? { exportId, generation } : undefined,
+          };
+        }
         if (exportCancelHandler) exportCancelHandler.value = task.canCancel === false || task.status === "Done" || task.status === "Error" || task.status === "Cancelled" ? null : () => tracker.cancelTask(exportId);
       }
     };
@@ -2891,9 +2902,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           }
         });
         if (!terminalSeen) tracker.updateTableExportTask(exportId, progress);
+        updateView();
         terminalSeen ||= progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled";
         if (progress.status === "Done" && !task.removed) {
-          notifyExportSuccess(openAfterExport ? undefined : outputPath);
+          if (!progress.webQueryResultDownloadGeneration) notifyExportSuccess(openAfterExport ? undefined : outputPath);
           if (openAfterExport && isTauriRuntime()) await api.openQueryResultTempFile(outputPath);
         }
         return terminalSeen ? "settled" : "unknown";

@@ -4138,7 +4138,6 @@ export async function recordDatabaseExportDestination(_directory: string): Promi
 
 // --- Table Export ---
 
-type WebDataExportKind = "table" | "query-result";
 type WebDataExportProgress = TableExportProgress & { generation?: string };
 type WebDataExportAccepted = { generation: string };
 const activeWebDataExports = new Map<string, Promise<WebDataExportAccepted>>();
@@ -4149,8 +4148,8 @@ async function acceptWebExport(base: string, request: DatabaseExportRequest | Ta
   return response;
 }
 
-async function startWebDataExport(kind: WebDataExportKind, request: TableExportRequest | QueryResultExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  const base = `/api/export/${kind}`;
+export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
+  const base = "/api/export/table";
   const id = encodeURIComponent(request.exportId);
   const key = `${base}/${id}`;
   if (activeWebDataExports.has(key)) return Promise.reject(new Error("An export with this ID is already running"));
@@ -4201,17 +4200,13 @@ async function startWebDataExport(kind: WebDataExportKind, request: TableExportR
   }
 }
 
-async function cancelWebDataExport(kind: WebDataExportKind | "database", exportId: string): Promise<void> {
+async function cancelWebDataExport(kind: "table" | "query-result" | "database", exportId: string): Promise<void> {
   const base = `/api/export/${kind}`;
   const operation = activeWebDataExports.get(`${base}/${encodeURIComponent(exportId)}`);
   if (!operation) return;
   const accepted = await operation.catch(() => null);
   if (!accepted) return;
   return post(`${base}/cancel`, { exportId, generation: accepted.generation });
-}
-
-export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  return startWebDataExport("table", request, onProgress);
 }
 
 // Native dexp/dimp tools only exist next to a local Dameng client install, so
@@ -4258,7 +4253,48 @@ export async function cancelTableExport(exportId: string): Promise<void> {
 }
 
 export async function startQueryResultExport(request: QueryResultExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  return startWebDataExport("query-result", request, onProgress);
+  const base = "/api/export/query-result";
+  const id = encodeURIComponent(request.exportId);
+  const key = `${base}/${id}`;
+  if (activeWebDataExports.has(key)) throw new Error("An export with this ID is already running");
+
+  const accepted = acceptWebExport(base, request);
+  activeWebDataExports.set(key, accepted);
+  try {
+    const { generation } = await accepted;
+    const statusUrl = apiUrl(`${base}/status/${id}?generation=${encodeURIComponent(generation)}`);
+    let interruptedRequests = 0;
+    while (true) {
+      const response = await fetch(statusUrl, { cache: "no-store", signal: AbortSignal.timeout(8000) }).catch((error: unknown) => {
+        if (interruptedRequests >= 4) throw error;
+      });
+      // Retry temporary gateway interruptions against the same server job.
+      if (!response || (interruptedRequests < 4 && [502, 503, 504].includes(response.status))) {
+        interruptedRequests++;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * interruptedRequests));
+        continue;
+      }
+      if (!response.ok) throw await backendResponseError(response);
+      const progress: WebDataExportProgress | null = await response.json();
+      interruptedRequests = 0;
+      if (progress) {
+        if (progress.exportId !== request.exportId || progress.generation !== generation) {
+          throw new Error("Export progress does not match the accepted task");
+        }
+        if (progress.status === "Done") progress.webQueryResultDownloadGeneration = generation;
+        onProgress(progress);
+        if (progress.status === "Error") throw new Error(progress.errorMessage || "Export failed");
+        if (progress.status === "Done" || progress.status === "Cancelled") return progress;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  } finally {
+    activeWebDataExports.delete(key);
+  }
+}
+
+export function queryResultExportFileUrl(exportId: string, generation: string): string {
+  return apiUrl(`/api/export/query-result/download/${encodeURIComponent(exportId)}?generation=${encodeURIComponent(generation)}`);
 }
 
 export async function cancelQueryResultExport(exportId: string, _executionId?: string): Promise<void> {

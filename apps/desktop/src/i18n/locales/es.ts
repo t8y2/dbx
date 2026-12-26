@@ -4281,6 +4281,7 @@ export default withEnglishFallback({
     failureDetailCopyFailed: "No se pudieron copiar los detalles del fallo: {message}",
     preparingSnapshot: "Generando una instantánea de exportación coherente...",
     snapshotResources: "Los grandes volúmenes de datos pueden utilizar espacio temporal en disco. Las demás consultas de esta conexión deben esperar a que finalice la generación de la instantánea.",
+    downloadResult: "Resultado de la descarga",
   },
   welcome: {
     introEyebrow: "Espacio de trabajo de bases de datos",

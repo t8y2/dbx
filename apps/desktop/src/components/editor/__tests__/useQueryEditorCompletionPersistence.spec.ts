@@ -50,6 +50,30 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
 }
 
 describe("QueryEditor completion persistence", () => {
+  it.each(["oracle", "oceanbase-oracle"] as const)("matches %s diagnostic references against the stored spelling without folding catalog entries", async (databaseType) => {
+    const { metadata, store } = createHarness({ databaseType, dialect: "oracle", schema: "LOGIN" });
+    const span = { start_line: 1, end_line: 1, start_column: 1, end_column: 15 };
+    const mixed = { schema: "App", name: "Orders" };
+    const upper = { schema: "APP", name: "ORDERS" };
+    const quoted = { ...mixed, schemaQuoted: true, nameQuoted: true, span };
+    const bare = { schema: "app", name: "orders", schemaQuoted: false, nameQuoted: false, span };
+    store.lookupLocalCompletionTables.mockReturnValue([mixed, upper]);
+
+    await expect(metadata.findExactSemanticDiagnosticTable(quoted)).resolves.toEqual(mixed);
+    await expect(metadata.findExactSemanticDiagnosticTable(bare)).resolves.toEqual(upper);
+    expect(store.listCompletionTables).not.toHaveBeenCalled();
+
+    store.lookupLocalCompletionTables.mockReturnValue([]);
+    store.listCompletionTables.mockResolvedValue([upper, mixed]);
+    await expect(metadata.findExactSemanticDiagnosticTable(quoted)).resolves.toEqual(mixed);
+    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "demo", "Orders", expect.any(Number), "App", false, "LOGIN", undefined, expect.objectContaining({ oracleScope: { schema: "App", includePublicSynonyms: false } }));
+
+    store.listCompletionTables.mockResolvedValue([mixed]);
+    await expect(metadata.findExactSemanticDiagnosticTable(bare)).resolves.toBeNull();
+    await expect(metadata.findExactSemanticDiagnosticTable({ ...quoted, schema: "APP" })).resolves.toBeNull();
+    await expect(metadata.findExactSemanticDiagnosticTable({ ...quoted, name: "ORDERS" })).resolves.toBeNull();
+  });
+
   it("reads and saves the Oracle snapshot under the current session schema", async () => {
     const { metadata, store } = createHarness({ databaseType: "oracle", dialect: "oracle", clientSessionId: "sql-tab", schema: "LOGIN" });
     executeQuery.mockResolvedValueOnce({ rows: [["CURRENT_OWNER"]] });

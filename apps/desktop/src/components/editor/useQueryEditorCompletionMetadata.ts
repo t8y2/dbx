@@ -582,9 +582,12 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (!props.connectionId || props.database == null) return null;
     const target = completionMetadataTarget(table, scope);
     if (!target) return null;
-    const localMatches = connectionStore.lookupLocalCompletionTables(props.connectionId, target.database, table.name, MAX_COMPLETION_TABLES, target.schema, target.catalog);
-    // Native Oracle diagnostic references have already been folded using their SQL quote flags.
-    const matchesReference = (item: SqlCompletionTable) => (props.databaseType === "oracle" ? item.name === table.name && (!target.schema || item.schema === target.schema) : completionTablesMatch(item, table));
+    // Only SQL identifiers are folded. Catalog rows already carry the stored spelling.
+    const oracleReference = isOracleCompletionDatabase(props.databaseType) ? oracleCompletionReference(table, target.schema) : undefined;
+    const name = oracleReference?.name ?? table.name;
+    const schema = oracleReference?.schema ?? target.schema;
+    const localMatches = connectionStore.lookupLocalCompletionTables(props.connectionId, target.database, name, MAX_COMPLETION_TABLES, schema, target.catalog);
+    const matchesReference = (item: SqlCompletionTable) => (oracleReference ? item.name === name && (!schema || item.schema === schema) : completionTablesMatch(item, table));
     const localExact = props.databaseType === "postgres" && !target.schema ? undefined : localMatches.find(matchesReference);
     if (localExact) {
       cache.value.cachedTables = mergeCompletionTables(cache.value.cachedTables, [localExact]);
@@ -592,8 +595,9 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     }
 
     const generation = completionCacheGeneration;
-    const remoteMatches = await connectionStore.listCompletionTables(props.connectionId, target.database, table.name, MAX_COMPLETION_TABLES, target.schema, false, scope?.schema ?? props.schema, target.catalog, {
-      verifySchemaMetadata: !!target.schema,
+    const remoteMatches = await connectionStore.listCompletionTables(props.connectionId, target.database, name, MAX_COMPLETION_TABLES, schema, false, scope?.schema ?? props.schema, target.catalog, {
+      verifySchemaMetadata: !!schema,
+      ...(oracleReference && schema ? { oracleScope: { schema, includePublicSynonyms: false } } : {}),
       // Only a complete search_path lookup can establish absence.
       ...(props.databaseType === "postgres" && !target.schema ? { requireComplete: true } : {}),
     });

@@ -175,6 +175,28 @@ describe("connectionStore completion persistence", () => {
     expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", "public", "id")).toEqual([]);
   });
 
+  it("isolates mixed-case PostgreSQL search_path schemas from lowercase column caches", async () => {
+    const { store, config } = await storeWithConnection("postgres");
+    getColumns.mockResolvedValueOnce([{ name: "id", data_type: "integer", is_nullable: true }]).mockResolvedValueOnce([{ name: "id", data_type: "bigint", is_primary_key: true, is_nullable: false }]);
+    const lower = await store.listCompletionColumnsByPrefix(config.id, "app", "users", "tenant", "id");
+    completionAssistantSearch.mockResolvedValue({
+      candidates: [{ kind: "column", parent_name: "users", parent_schema: "Tenant", name: "id" }],
+      incomplete: false,
+      fallback_used: false,
+    });
+    const mixed = await store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "id");
+    const quoted = { schemaQuoted: true };
+    expect(lower).toMatchObject([{ schema: "tenant", dataType: "integer", isNullable: true }]);
+    expect(mixed).toMatchObject([{ schema: "Tenant", dataType: "bigint", isPrimaryKey: true, isNullable: false }]);
+    expect(store.lookupLocalCompletionColumns(config.id, "app", "users", "tenant")).toEqual(lower);
+    expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", "Tenant", "id", undefined, quoted)).toEqual(mixed);
+    const lowerKey = completionColumnsCacheKey(config.id, "app", "users", "tenant");
+    const mixedKey = completionColumnsCacheKey(config.id, "app", "users", "Tenant", undefined, quoted);
+    await vi.waitFor(() => expect(persisted.has(mixedKey)).toBe(true));
+    expect(decodeCompletionColumnsCache(persisted.get(lowerKey))?.columns).toEqual(lower);
+    expect(decodeCompletionColumnsCache(persisted.get(mixedKey))?.columns).toEqual(mixed);
+  });
+
   it("keeps SQL Server temporary table candidates without inventing nullability", async () => {
     const { store, config } = await storeWithConnection("sqlserver");
     completionAssistantSearch.mockResolvedValue({ candidates: [{ kind: "column", name: "id", data_type: "int" }], incomplete: false, fallback_used: false });

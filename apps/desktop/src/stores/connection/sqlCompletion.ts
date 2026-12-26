@@ -1234,6 +1234,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     // (database == schema), while this prefix path uses the database name, so
     // try both scopes before falling back to a prefix-only cache.
     let fullColumnsSchema = completionSchema;
+    let fullColumnsContext = context;
     let fullColumns = await loadPersistedCompletionColumns(connectionId, database, completionTable, completionSchema, catalog, context);
     if (fullColumns.length === 0 && completionSchema !== schema?.trim()) {
       fullColumns = await loadPersistedCompletionColumns(connectionId, database, completionTable, schema, catalog, context);
@@ -1244,7 +1245,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const filtered = columns.filter((column) => column.name.toLowerCase().startsWith(normalized) || Boolean(column.comment?.toLowerCase().startsWith(normalized)));
       if (!filtered.length) return [];
       // Editors retain this array across revalidation and external ALTERs.
-      const key = completionColumnPrefixKey(connectionId, database, completionTable, resolvedSchema, normalizedPrefix, catalog, context);
+      const key = completionColumnPrefixKey(connectionId, database, completionTable, resolvedSchema, normalizedPrefix, catalog, fullColumnsContext);
       const existing = completionColumnPrefixIndex.get(key);
       if (existing) {
         existing.columns.splice(0, existing.columns.length, ...filtered);
@@ -1252,7 +1253,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         existing.touched = Date.now();
         return existing.columns;
       }
-      indexCompletionColumnPrefix(connectionId, database, completionTable, resolvedSchema, normalizedPrefix, filtered, true, catalog, context);
+      indexCompletionColumnPrefix(connectionId, database, completionTable, resolvedSchema, normalizedPrefix, filtered, true, catalog, fullColumnsContext);
       return filtered;
     }
 
@@ -1317,13 +1318,16 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const visibleSchema = matches[0]?.schema;
       if (!visibleSchema || !matches.every((column) => column.schema === visibleSchema)) return matches;
       fullColumnsSchema = visibleSchema;
+      // search_path returns the stored spelling even when the SQL omits the
+      // schema. Keep "Tenant" separate from tenant in all column caches.
+      if (visibleSchema !== visibleSchema.toLowerCase()) fullColumnsContext = { ...context, schemaQuoted: true };
     } else if (!fullColumns.length) {
       return matches;
     }
 
     // The probe is limited to 128 rows. Refilter the whole table outside the
     // prefix limiter so the column request can acquire its own slot.
-    const refreshed = await listCompletionColumns(connectionId, database, completionTable, fullColumnsSchema, context, catalog, { forceRefresh: true });
+    const refreshed = await listCompletionColumns(connectionId, database, completionTable, fullColumnsSchema, fullColumnsContext, catalog, { forceRefresh: true });
     if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
     return refreshed.length ? cacheFullColumnMatches(refreshed, fullColumnsSchema) : matches;
   }

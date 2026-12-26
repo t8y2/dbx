@@ -1040,9 +1040,9 @@ const canShowProfile = computed(() => {
  * Kibana-style document split view (default), the _source table, and the raw
  * JSON response. Other databases never take part in this switch.
  */
-type ElasticsearchResultView = "documents" | "table" | "json";
+type ElasticsearchResultView = "documents" | "table" | "json" | "raw";
 const elasticsearchResultView = ref<ElasticsearchResultView>("documents");
-const showElasticsearchRawJson = computed(() => elasticsearchResultView.value === "json");
+const showElasticsearchRawJson = computed(() => elasticsearchResultView.value === "json" || elasticsearchResultView.value === "raw");
 watch(
   () => props.activeTab.result?.elasticsearch_raw_body,
   () => {
@@ -1061,6 +1061,11 @@ const activeElasticsearchDocuments = computed(() => {
  * straight to DataGrid with no behavioural change.
  */
 const hasElasticsearchDocumentView = computed(() => activeElasticsearchDocuments.value.length > 0);
+/** Panel view for the raw-body result; the panel's own switch writes back through update:view. */
+const elasticsearchPanelView = computed<"raw" | "json" | "document">(() => (elasticsearchResultView.value === "raw" ? "raw" : elasticsearchResultView.value === "json" ? "json" : "document"));
+function onElasticsearchPanelViewChange(view: "raw" | "json" | "document") {
+  elasticsearchResultView.value = view === "document" ? "documents" : view;
+}
 const showElasticsearchDocumentSplit = computed(() => elasticsearchResultView.value === "documents" && hasElasticsearchDocumentView.value && !activeElasticsearchJsonResponse.value);
 const resultArchiveExporting = ref(false);
 const queryResultTransferOpen = ref(false);
@@ -2088,7 +2093,7 @@ function refreshData(): boolean {
     reloadUnavailableDataTab();
     return true;
   }
-  if (activeElasticsearchJsonResponse.value || showElasticsearchDocumentSplit.value) {
+  if (activeElasticsearchJsonResponse.value || showElasticsearchDocumentSplit.value || showElasticsearchRawJson.value) {
     // Match DataGrid's toolbar refresh intent so multi-result runs are
     // refreshed as a group instead of replacing them with the active result.
     emit("reload", props.activeTab.id, activeResultSql.value, undefined, undefined, undefined, undefined, undefined, "refresh");
@@ -3567,19 +3572,20 @@ defineExpose({
                 :page-limit="activeTab.resultPageLimit ?? 0"
                 @paginate="(offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => emit('paginate', activeTab.id, offset, limit, whereInput, orderBy, appendResult)"
               />
-              <ElasticsearchJsonResponsePanel v-else-if="showElasticsearchRawJson && activeElasticsearchRawBody" ref="elasticsearchJsonResponsePanelRef" class="flex-1 min-h-0" :status="200" :body="activeElasticsearchRawBody" view="json" hide-view-switch :loading="activeResultIsLoading" />
               <ElasticsearchJsonResponsePanel
-                v-else-if="showElasticsearchDocumentSplit"
+                v-else-if="activeElasticsearchRawBody && (showElasticsearchDocumentSplit || showElasticsearchRawJson)"
                 ref="elasticsearchJsonResponsePanelRef"
                 class="flex-1 min-h-0"
                 :status="200"
-                :body="activeElasticsearchRawBody ?? ''"
-                view="document"
-                hide-view-switch
+                :body="activeElasticsearchRawBody"
+                :view="elasticsearchPanelView"
                 :loading="activeResultIsLoading"
                 :can-paginate="!!activeTab.resultPageSql && !activeTab.isExecuting"
                 :page-offset="activeTab.resultPageOffset ?? 0"
                 :page-limit="activeTab.resultPageLimit ?? 0"
+                can-show-table
+                @update:view="onElasticsearchPanelViewChange"
+                @show-table="elasticsearchResultView = 'table'"
                 @paginate="(offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => emit('paginate', activeTab.id, offset, limit, whereInput, orderBy, appendResult)"
               />
               <DataGrid

@@ -268,16 +268,8 @@ describe("ElasticsearchJsonResponsePanel view switching", () => {
     expect(container.textContent).not.toContain("mongo.documentView");
   });
 
-  it("hides its own view switch when the result toolbar drives the view", async () => {
-    const { root: container } = await mountPanel({ status: 200, body: hitsBody(2), view: "document", hideViewSwitch: true });
-
-    expect(container.querySelector('[role="option"]')).not.toBeNull();
-    expect(container.textContent).not.toContain("redis.rawContent");
-    expect(container.textContent).not.toContain("mongo.documentView");
-  });
-
   it("renders the JSON view when it is controlled to json", async () => {
-    const { root: container } = await mountPanel({ status: 200, body: hitsBody(2), view: "json", hideViewSwitch: true });
+    const { root: container } = await mountPanel({ status: 200, body: hitsBody(2), view: "json" });
 
     expect(container.querySelector('[role="option"]')).toBeNull();
     expect(detailText(container)).toContain('"doc-1"');
@@ -310,16 +302,9 @@ describe("ElasticsearchJsonResponsePanel view switching", () => {
     expect(listLabels(container)).toHaveLength(2);
   });
 
-  it("hides the in-panel switch when the toolbar owns it", async () => {
-    const { root: container } = await mountPanel({ status: 200, body: hitsBody(2), view: "document", hideViewSwitch: true });
-
-    expect(container.textContent).not.toContain("redis.jsonView");
-    expect(listLabels(container)).toHaveLength(2);
-  });
-
-  it("offers a table button when canShowTable is set", async () => {
+  it("offers a table button in a controlled document view when canShowTable is set", async () => {
     const onShowTable = vi.fn();
-    const { root: container } = await mountPanel({ status: 200, body: hitsBody(2), canShowTable: true, onShowTable });
+    const { root: container } = await mountPanel({ status: 200, body: hitsBody(2), view: "document", canShowTable: true, onShowTable });
     const tableButton = [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "tabs.tableData");
 
     expect(tableButton).toBeDefined();

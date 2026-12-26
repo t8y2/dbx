@@ -22,8 +22,6 @@ const props = withDefaults(
     canShowTable?: boolean;
     /** Controlled view; omit it to let the panel own the raw/json/document switch. */
     view?: ResponseView;
-    /** Hide the built-in view switch when a result toolbar drives the view. */
-    hideViewSwitch?: boolean;
     /** Pagination is offered only when the caller can re-run the query for it. */
     canPaginate?: boolean;
     pageOffset?: number;
@@ -280,7 +278,7 @@ defineExpose({ focusSearch });
         <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border bg-background text-muted-foreground shadow-sm" aria-hidden="true">
           <Code2 class="h-3.5 w-3.5" />
         </span>
-        <div v-if="!hideViewSwitch" class="inline-flex h-7 items-center rounded-md border bg-muted/45 p-0.5">
+        <div class="inline-flex h-7 items-center rounded-md border bg-muted/45 p-0.5">
           <button type="button" class="h-6 rounded-[4px] px-2 text-xs transition-colors" :class="responseView === 'raw' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" :aria-pressed="responseView === 'raw'" @click="switchResponseView('raw')">
             {{ t("redis.rawContent") }}
           </button>

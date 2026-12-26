@@ -482,6 +482,18 @@ async fn plan_table_structure(
     // drops the post-table index/foreign-key statements that are re-applied from structured
     // metadata below. A statement the create pass filters out must never appear here.
     statements.extend(transfer_ddl_statements(&ddl, target_db_type));
+    if let Some(stage) = prepared.staged_table {
+        for index in stage.indexes {
+            operations.push(TransferStructureOperation::object(
+                TransferStructureOperationKind::CreateIndex,
+                &index.name,
+                table,
+                target_table,
+            ));
+            statements.push(index.ddl);
+        }
+        statements.push(stage.publish_sql);
+    }
 
     let target_columns = request.target_columns(&columns);
     let comment_statements = generate_comment_ddl_with_column_quoting(
@@ -734,6 +746,7 @@ mod tests {
             oracle_plan: Some(ddl_plan::PreparedTableDdl {
                 ddl: "CREATE TABLE target (N NUMBER)".into(),
                 reused_source_ddl: true,
+                staged_table: None,
                 deferred_fk_alters: Vec::new(),
                 deferred_fk_names: Vec::new(),
                 source_evidence: Some(json!({"sourceDdl":"full original input"})),

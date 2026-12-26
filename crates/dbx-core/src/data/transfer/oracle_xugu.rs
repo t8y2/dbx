@@ -509,6 +509,7 @@ pub(super) fn prepare(
             statements.join(";\n")
         ),
         reused_source_ddl: false,
+        staged_table: None,
         deferred_fk_alters: vec![],
         deferred_fk_names: vec![],
         source_evidence: None,

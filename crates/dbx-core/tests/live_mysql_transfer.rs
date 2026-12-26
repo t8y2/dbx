@@ -115,6 +115,100 @@ async fn schema_count(pool: &mysql::MySqlPool, from_and_where: &str) -> String {
     query_text(pool, &format!("SELECT CAST(COUNT(*) AS CHAR) FROM information_schema.{from_and_where}")).await
 }
 
+#[tokio::test]
+#[ignore = "requires writable MySQL via DBX_LIVE_MYSQL_TRANSFER_*"]
+async fn live_mysql_to_dameng_structure_preview_keeps_secondary_indexes() {
+    use dbx_core::transfer::{preview_transfer_ownership, TransferStructureOperationKind};
+
+    let source = format!("dbx_dm_{}", uuid::Uuid::new_v4().simple());
+    let config = live_mysql_config("mysql-source");
+    let setup = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(config.id.clone(), config);
+    // Use an in-memory target for the subset of Dameng DDL also accepted by SQLite.
+    let target: ConnectionConfig = serde_json::from_value(json!({
+        "id": "empty-target", "name": "empty-target", "db_type": DatabaseType::Sqlite,
+        "host": ":memory:", "port": 0, "username": "", "password": ""
+    }))
+    .unwrap();
+    state.configs.write().await.insert(target.id.clone(), target);
+    let mut request = transfer_request("index-preview".into(), "mysql-source", &source, "main", TransferMode::Append);
+    request.target_connection_id = "empty-target".into();
+    request.target_schema.clear();
+    request.tables = vec!["orders".into()];
+    request.target_table_names.insert("orders".into(), "NEW_ORDERS".into());
+    request.target_column_name_case = TransferColumnNameCase::Upper;
+    request.content = TransferContent::StructureOnly;
+    request.create_table = true;
+    let target_pool = state.get_or_create_pool(&request.target_connection_id, None).await.unwrap();
+
+    mysql::execute_query(&setup, &format!("CREATE DATABASE {source}"), false).await.unwrap();
+    let preview = async {
+        let ddl = format!(
+            "CREATE TABLE {source}.orders (id INT PRIMARY KEY, order_no BIGINT, tenant_id INT, status INT, \
+             KEY idx_status (status), UNIQUE KEY uk_tenant_order (tenant_id, order_no)) ENGINE=InnoDB"
+        );
+        mysql::execute_query(&setup, &ddl, false).await?;
+        let source_pool = state.get_or_create_pool(&request.source_connection_id, Some(&source)).await?;
+        let preview = Box::pin(preview_transfer_ownership(
+            &state,
+            &request,
+            &DatabaseType::Mysql,
+            &DatabaseType::Dameng,
+            &source_pool,
+            &target_pool,
+        ))
+        .await?;
+        Box::pin(transfer_table(
+            &state,
+            &request,
+            "orders",
+            0,
+            &DatabaseType::Mysql,
+            &DatabaseType::Dameng,
+            &source_pool,
+            &target_pool,
+            &std::collections::HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        ))
+        .await?;
+        Ok::<_, String>(preview)
+    }
+    .await;
+    mysql::execute_query(&setup, &format!("DROP DATABASE {source}"), false).await.unwrap();
+
+    let structure = preview.unwrap().structure.unwrap();
+    let indexes = structure.operations.iter().filter(|op| op.kind == TransferStructureOperationKind::CreateIndex);
+    let tables = indexes.map(|op| op.target_table.as_deref()).collect::<Vec<_>>();
+    assert_eq!(tables, [Some("NEW_ORDERS"), Some("NEW_ORDERS")], "{}", structure.sql);
+    let sql = &structure.sql;
+    let statements =
+        sql.lines().filter(|line| line.starts_with("CREATE ") || line.starts_with("ALTER ")).collect::<Vec<_>>();
+    let [create, plain, unique, rename] = statements.as_slice() else { panic!("{sql}") };
+    let stage = create.strip_prefix("CREATE TABLE ").unwrap().strip_suffix(" (").unwrap();
+    assert!(stage.starts_with("\"DBX_STAGE_"), "{sql}");
+    assert!(plain.starts_with("CREATE INDEX \"IX_NEW_ORDERS_idx_status_"), "{sql}");
+    assert!(plain.ends_with(&format!(" ON {stage} (\"STATUS\");")), "{sql}");
+    assert!(unique.starts_with("CREATE UNIQUE INDEX \"IX_NEW_ORDERS_uk_tenant_order_"), "{sql}");
+    assert!(unique.ends_with(&format!(" ON {stage} (\"TENANT_ID\", \"ORDER_NO\");")), "{sql}");
+    assert_eq!(*rename, format!("ALTER TABLE {stage} RENAME TO \"NEW_ORDERS\";"));
+
+    // Execution generates fresh staging and index names. Inspect the keys on the published table.
+    let installed = execute_on_pool(
+        &state,
+        &target_pool,
+        "SELECT idx.\"unique\", col.name FROM pragma_index_list('NEW_ORDERS') AS idx \
+         JOIN pragma_index_info(idx.name) AS col WHERE idx.origin = 'c' ORDER BY idx.\"unique\", col.seqno",
+    )
+    .await
+    .unwrap();
+    assert_eq!(json!(installed.rows), json!([[0, "STATUS"], [1, "TENANT_ID"], [1, "ORDER_NO"]]));
+}
+
 #[test]
 #[ignore = "requires disposable MySQL 8.0.33 source and 8.0.45 target endpoints via DBX_LIVE_MYSQL_TRANSFER_SOURCE_*/TARGET_* variables"]
 fn live_mysql_cross_version_transfer_completes_on_small_stack() {

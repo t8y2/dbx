@@ -31,6 +31,7 @@ mod db2;
 mod ddl_plan;
 mod mysql_batch;
 mod mysql_binary;
+mod mysql_dameng;
 use mysql_remote_read::CompressedSession;
 mod mysql_load;
 mod mysql_local_copy;
@@ -16076,10 +16077,8 @@ async fn create_transfer_target_table(
         target_quote,
     )
     .await?;
-    // Shared DDL planning: the same helper the ownership preview uses, so the
-    // confirmation dialog and the actual creation can never disagree on the DDL
-    // or the names inside it. Rebuild mode additionally fails closed here when
-    // source metadata cannot be trusted.
+    // Plan the same target structure as the ownership preview. Rebuild mode
+    // additionally fails closed here when source metadata cannot be trusted.
     let mut prepared = ddl_plan::prepare_table_ddl(
         state,
         request,
@@ -16118,7 +16117,12 @@ async fn create_transfer_target_table(
     };
     let deferred_fk_alters = prepared.deferred_fk_alters;
     log::info!("[transfer] creating target table: {}", ddl.chars().take(200).collect::<String>());
-    let target_table_created = if *target_db_type == DatabaseType::Postgres {
+    let target_table_created = if let Some(stage) = prepared.staged_table {
+        // An index or rename collision must fail this attempt, never enter
+        // the existing-table path and proceed to write data.
+        stage.create(state, request, target_pool_key, &ddl).await?;
+        true
+    } else if *target_db_type == DatabaseType::Postgres {
         execute_postgres_transfer_create_table(
             state,
             target_pool_key,
@@ -16780,7 +16784,16 @@ where
     // When drop_target_before_create is true, the target table was just created
     // and is already empty, so TRUNCATE is unnecessary. `target_cleared` means
     // `clear_foreign_key_linked_overwrite_targets` already emptied it children first.
-    if request.mode == TransferMode::Overwrite && !request.drop_target_before_create && !target_cleared {
+    // A freshly published Dameng table started empty. Another transfer may
+    // already have written to it since the rename.
+    let new_dameng_target = request.create_table
+        && !target_table_preexisting
+        && matches!((source_db_type, target_db_type), (DatabaseType::Mysql, DatabaseType::Dameng));
+    if request.mode == TransferMode::Overwrite
+        && !request.drop_target_before_create
+        && !target_cleared
+        && !new_dameng_target
+    {
         if is_cancelled(&request.transfer_id).await {
             return Err("Cancelled".to_string());
         }

@@ -110,6 +110,14 @@ pub async fn list_databases(
 }
 
 #[tauri::command]
+pub async fn list_sqlserver_sidebar_databases(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+) -> Result<Option<Vec<db::sqlserver::SqlServerSidebarDatabase>>, String> {
+    dbx_core::schema::list_sqlserver_sidebar_databases_core(&state, &connection_id).await
+}
+
+#[tauri::command]
 pub async fn list_database_metadata(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

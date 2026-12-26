@@ -14,6 +14,7 @@ const originalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorag
 let requests: URL[] = [];
 let savedCaches: string[] = [];
 let listings: Record<string, unknown> = {};
+let sidebarDatabases: unknown = null;
 
 const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
 const listing = (...names: string[]) => ({ items: names.map((name) => ({ name, type_desc: "SQL_LOGIN", detail: null, disabled: false })), unavailable: null, limited: false });
@@ -27,12 +28,14 @@ beforeEach(() => {
   requests = [];
   savedCaches = [];
   listings = {};
+  sidebarDatabases = null;
   globalThis.fetch = (async (input, init) => {
     const url = new URL(String(input), "http://localhost");
     if (url.pathname === "/api/schema/sqlserver/security-items") {
       requests.push(url);
       return json(listings[url.searchParams.get("kind")!] ?? listing());
     }
+    if (url.pathname === "/api/schema/sqlserver/sidebar-databases") return json(sidebarDatabases);
     if (url.pathname === "/api/schema/databases") return json([{ name: "app" }]);
     if (url.pathname === "/api/schema/schemas") return json(["dbo", "sales"]);
     if (url.pathname === "/api/schema/sqlserver/linked-servers") return json([]);
@@ -89,6 +92,27 @@ test("adds one security folder per connection and one per database", async () =>
     ["users", "database_roles", "application_roles", "schemas"],
   );
   assert.equal(requests.length, 0, "building the folders must not query the server");
+});
+
+test("an offline database loses its security folder until it is back online", async () => {
+  const databases = (state: number) => [{ name: "app", sqlserver_status: { state, user_access: 0, is_read_only: false } }];
+  sidebarDatabases = databases(0);
+  const store = setup();
+  await store.loadDatabases(ID);
+  await store.loadTreeNodeChildren(find(store.treeNodes, `${ID}:app`)!);
+  assert.ok(find(store.treeNodes, DATABASE));
+
+  sidebarDatabases = databases(6);
+  await store.loadDatabases(ID, { force: true });
+  await store.loadTreeNodeChildren(find(store.treeNodes, `${ID}:app`)!);
+  assert.equal(find(store.treeNodes, `${ID}:app`)!.sqlServerStatus!.state, 6);
+  assert.equal(find(store.treeNodes, DATABASE), undefined);
+  assert.ok(find(store.treeNodes, SERVER), "the server folder stays");
+
+  sidebarDatabases = databases(0);
+  await store.loadDatabases(ID, { force: true });
+  await store.loadTreeNodeChildren(find(store.treeNodes, `${ID}:app`)!);
+  assert.ok(find(store.treeNodes, DATABASE));
 });
 
 test("simple mode and the legacy driver keep their previous layout", async () => {

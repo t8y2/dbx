@@ -72,3 +72,17 @@ it("keeps Homebrew's original command visible with no Windows alternatives", () 
   root.querySelector("button")!.click();
   expect(onCopy).toHaveBeenCalledWith("install", "brew upgrade t8y2/tap/dbx-mcp");
 });
+
+it("shows Scoop's update command and hides native Windows installer commands", () => {
+  const { root, onInstall } = mount(true, {
+    installation_source: "scoop",
+    update_command: "scoop update dbx-mcp",
+  });
+  const update = root.querySelector<HTMLButtonElement>("button");
+  expect(update?.disabled).toBe(true);
+  expect(update?.textContent).toContain(en.settings.mcpScoopManaged);
+  expect(root.textContent).toContain("scoop update dbx-mcp");
+  expect(root.querySelector("details")).toBeNull();
+  update?.click();
+  expect(onInstall).not.toHaveBeenCalled();
+});

@@ -14754,7 +14754,6 @@ LIMIT 100;</pre>
                           </div>
                         </div>
 
-                        <p v-if="mcpScoopManaged" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">{{ t("settings.mcpScoopUpdateHint", { command: mcpCommand }) }}</p>
                         <McpInstallPanel
                           v-if="!isWeb"
                           :mcp-status="mcpStatus"

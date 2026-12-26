@@ -1351,6 +1351,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crc",
+ "dbx-driver-support",
  "dbx-platform",
  "dbx-sql-core",
  "dbx-types",

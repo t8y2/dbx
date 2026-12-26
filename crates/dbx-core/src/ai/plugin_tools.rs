@@ -78,6 +78,7 @@ pub struct OpenPluginConnection {
     pub connection_id: String,
     pub connection_name: String,
     pub plugin_id: String,
+    pub provider_id: Option<String>,
 }
 
 /// One plugin tool as the model sees it.
@@ -106,6 +107,7 @@ pub struct PreparedPluginToolCall {
     pub read_only: bool,
     pub connection_id: String,
     pub connection_name: String,
+    provider_id: Option<String>,
     /// Exactly what is forwarded to the plugin (and shown for approval).
     pub arguments: Value,
 }
@@ -213,6 +215,7 @@ impl PluginToolBinding {
             read_only: self.read_only,
             connection_id: connection.connection_id.clone(),
             connection_name: connection.connection_name.clone(),
+            provider_id: connection.provider_id.clone(),
             arguments: Value::Object(arguments),
         })
     }
@@ -394,7 +397,8 @@ async fn open_plugin_connections(
                             && plugins.contains_key(&handle.plugin_id)
                             && seen.insert(handle.connection_id.clone()) =>
                     {
-                        Some((handle.connection_id.clone(), handle.plugin_id.clone()))
+                        let provider = handle.lifecycle_params().pointer("/provider/id").and_then(Value::as_str);
+                        Some((handle.connection_id.clone(), handle.plugin_id.clone(), provider.map(str::to_owned)))
                     }
                     _ => None,
                 })
@@ -404,7 +408,8 @@ async fn open_plugin_connections(
     let configs = state.configs.read().await;
     let connections = handles
         .into_iter()
-        .map(|(connection_id, plugin_id)| OpenPluginConnection {
+        .map(|(connection_id, plugin_id, provider_id)| OpenPluginConnection {
+            provider_id,
             connection_name: configs
                 .get(&connection_id)
                 .map_or_else(|| connection_id.clone(), |config| config.name.clone()),
@@ -492,6 +497,9 @@ pub async fn execute_plugin_tool(
         let lifecycle = current_lifecycle(state, &prepared.plugin_id, &prepared.connection_id)
             .await
             .ok_or_else(|| format!("The plugin connection '{}' is no longer open", prepared.connection_name))?;
+        if lifecycle.pointer("/provider/id").and_then(Value::as_str) != prepared.provider_id.as_deref() {
+            return Err("The connection provider changed while the tool call was awaiting approval".to_owned());
+        }
         let params = json!({
             "tool": prepared.plugin_tool,
             "arguments": prepared.arguments,
@@ -697,8 +705,15 @@ fn build_tool_set(
     // plugin id -> tool name -> (definition from the first listing, connections)
     let mut by_plugin: BTreeMap<String, BTreeMap<String, (RawPluginTool, Vec<OpenPluginConnection>)>> = BTreeMap::new();
     for (connection, tools) in listings {
-        let plugin_tools = by_plugin.entry(connection.plugin_id.clone()).or_default();
         for tool in tools {
+            // The built-in agent only offers tools for attached, open
+            // connections. A plugin-wide listing can contain other providers.
+            if !crate::plugins::tool_connection_provider(&tool.input_schema)
+                .is_ok_and(|provider| provider.is_none_or(|id| connection.provider_id.as_deref() == Some(id)))
+            {
+                continue;
+            }
+            let plugin_tools = by_plugin.entry(connection.plugin_id.clone()).or_default();
             let entry = plugin_tools.entry(tool.name.clone()).or_insert_with(|| (tool.clone(), Vec::new()));
             // Most restrictive wins: read-only only if every listing says so.
             entry.0.read_only &= tool.read_only;
@@ -1075,10 +1090,31 @@ mod tests {
 
     fn connection(id: &str, name: &str, plugin_id: &str) -> OpenPluginConnection {
         OpenPluginConnection {
+            provider_id: None,
             connection_id: id.to_string(),
             connection_name: name.to_string(),
             plugin_id: plugin_id.to_string(),
         }
+    }
+
+    #[test]
+    fn attached_connections_are_narrowed_by_each_tools_provider() {
+        let mut a = connection("a", "Terminal", "example.remote");
+        let mut b = connection("b", "Desktop", "example.remote");
+        a.provider_id = Some("example.shell".into());
+        b.provider_id = Some("example.desktop".into());
+        let listing = json!({"tools":[
+            {"name":"status","inputSchema":{"x-dbx-connection-provider":"example.shell","properties":{"connectionId":{"type":"string"}}}},
+            {"name":"invalid","inputSchema":{"x-dbx-connection-provider":"*"}},
+        ]});
+        let tools = PluginToolSet::from_listings_for_tests(
+            &[("example.remote", "Remote")],
+            vec![(a, listing.clone()), (b, listing)],
+        );
+        assert_eq!(tools.bindings.len(), 1);
+        let tool = &tools.bindings[0];
+        assert_eq!(tool.prepare(&json!({})).unwrap().connection_id, "a");
+        assert!(tool.prepare(&json!({"dbx_connection":"b"})).is_err());
     }
 
     /// Writes a minimal installable plugin container: one manifest, one

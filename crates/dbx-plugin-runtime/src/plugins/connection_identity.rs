@@ -36,3 +36,13 @@ impl From<&ConnectionConfig> for PluginConnectionIdentity {
         }
     }
 }
+
+/// Optional DBX extension on the plugin's input schema, outside properties.
+/// Invalid restrictions must never fall back to plugin-wide access.
+pub fn tool_connection_provider(schema: &serde_json::Value) -> Result<Option<&str>, &'static str> {
+    match schema.get("x-dbx-connection-provider") {
+        Some(serde_json::Value::String(id)) if valid_identifier(id) => Ok(Some(id.as_str())),
+        Some(_) => Err("Invalid plugin connection provider"),
+        None => Ok(None),
+    }
+}

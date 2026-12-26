@@ -245,6 +245,8 @@ Nacos user, role, and namespace administration, and Consul ACL and Intentions ad
 
 When `db_type` is `plugin`, the list includes the saved `plugin_id`, `plugin_connection_provider` and `plugin_connection_type` when available. Listing reads these fields without starting a plugin. Tool availability still depends on plugin declarations and grants. Use the connection ID to select a target when names overlap. A multi-connection scope requires an explicit selector when several connections are visible.
 
+A plugin can restrict an individual tool to one provider with `inputSchema.x-dbx-connection-provider`. DBX uses the exact saved provider ID to narrow the choices for that tool. The plugin's other connections remain available to their own tools. The restriction applies to flat tools and to `dbx_plugin_tools` and `dbx_plugin_call`.
+
 `dbx_execute_query` row controls:
 
 - `max_rows`: 1–1000, defaults to 100. Out-of-range values are clamped, not rejected. It applies to SQL connections only — MongoDB shell commands always return at most 100 rows, and multi-statement scripts routed to the batch executor return at most 100 rows per statement.

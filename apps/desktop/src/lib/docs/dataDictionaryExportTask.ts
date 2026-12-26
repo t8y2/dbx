@@ -4,7 +4,19 @@ import { emptyAnnotations } from "@/docs/annotationEdits";
 import type { SchemaSnapshot, SnapshotWarning } from "@/docs/types";
 import { uuid } from "@/lib/common/utils";
 import type { JdbcDialectConnection } from "@/lib/database/jdbcDialect";
-import { exportBlockedBySkippedTables, displayDictionaryTables, objectKey, orderDictionaryTables, warningsForSelection, type DictionaryExportFormat, type DictionaryLayout, type DictionaryObjectRef, type DictionaryTable } from "./dataDictionary";
+import {
+  dictionaryCatalogDatabaseType,
+  dictionaryCatalogScopes,
+  exportBlockedBySkippedTables,
+  displayDictionaryTables,
+  objectKey,
+  orderDictionaryTables,
+  warningsForSelection,
+  type DictionaryExportFormat,
+  type DictionaryLayout,
+  type DictionaryObjectRef,
+  type DictionaryTable,
+} from "./dataDictionary";
 import { renderDataDictionaryPdf } from "./renderDataDictionaryPdf";
 import type { DictionaryHtmlOptions, DictionaryTabularLabels } from "./renderDataDictionaryTabular";
 import { collectDictionaryHtmlCatalog } from "./dataDictionaryHtmlCatalog";
@@ -20,7 +32,7 @@ export interface DictionaryExportRequest {
   labels: DictionaryTabularLabels;
   format?: DictionaryExportFormat;
   connection?: JdbcDialectConnection;
-  html?: Omit<DictionaryHtmlOptions, "catalog">;
+  html?: Omit<DictionaryHtmlOptions, "catalog" | "showTriggerCount">;
   outputPath: string;
   overwrite: boolean;
   continueOnError: boolean;
@@ -121,15 +133,12 @@ export function startDataDictionaryExport(request: DictionaryExportRequest): boo
         const { renderDataDictionaryTabular } = await import("./renderDataDictionaryTabular");
         if (format === "html") {
           if (!request.html) throw new Error("HTML dictionary labels are missing");
-          const scopes = request.databases.flatMap((database) => {
-            const schemas = request.schemas.filter((item) => item.database === database);
-            return schemas.length ? schemas.map(({ name }) => ({ database, schema: name })) : [{ database, schema: "" }];
-          });
+          const scopes = dictionaryCatalogScopes(dictionaryCatalogDatabaseType(request.connection), request.databases, request.schemas);
           const catalog = await collectDictionaryHtmlCatalog(request.connectionId, request.connection, ordered, scopes, (scope, error) => {
             if (!request.continueOnError) throw error;
             warnings.push(request.skippedDatabase(scope, error instanceof Error ? error.message : String(error)));
           });
-          bytes = renderDataDictionaryTabular("html", ordered, request.labels, { ...tabularOptions, html: { ...request.html, catalog } });
+          bytes = renderDataDictionaryTabular("html", ordered, request.labels, { ...tabularOptions, html: { ...request.html, ...catalog } });
         } else {
           bytes = renderDataDictionaryTabular(format, ordered, request.labels, tabularOptions);
         }

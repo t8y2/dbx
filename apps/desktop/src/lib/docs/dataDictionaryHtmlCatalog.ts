@@ -1,10 +1,11 @@
 import * as api from "@/lib/backend/api";
+import { SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { normalizeSidebarObjectKind, sidebarObjectKindsForDatabase } from "@/lib/database/databaseObjectCapabilities";
 import { connectionDatabaseMetadataSchema, connectionObjectTreeQuerySchema, effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { mapWithConcurrency } from "@/lib/schema/schemaDiffMetadataLoad";
-import type { TriggerInfo } from "@/types/database";
+import type { DatabaseType, TriggerInfo } from "@/types/database";
 import { dictionaryCatalogDatabaseType, qualifiedObjectName, type DictionaryTable } from "./dataDictionary";
 
 export type DictionaryCatalogKind = "PROCEDURE" | "FUNCTION" | "TRIGGER";
@@ -16,24 +17,28 @@ export interface DictionaryCatalogObject {
   details?: string | null;
 }
 
+// StandardJdbcMetadata and unsupported providers return [] without querying triggers.
+// Only trust an empty result on known native readers, never an inferred JDBC dialect.
+const nativeTriggerReaders = new Set<DatabaseType>(["mysql", "postgres", "sqlite", "rqlite", "turso", "cloudflare-d1", "sqlserver"]);
+
 export async function collectDictionaryHtmlCatalog(
   connectionId: string,
   connection: JdbcDialectConnection | undefined,
   tables: ReadonlyArray<DictionaryTable>,
   scopes: ReadonlyArray<{ database: string; schema: string }>,
   onReadError: (scope: string, error: unknown) => void,
-): Promise<DictionaryCatalogObject[]> {
+): Promise<{ catalog: DictionaryCatalogObject[]; showTriggerCount: boolean }> {
   const databaseType = effectiveDatabaseTypeForConnection(connection);
   const schemaAware = isSchemaAware(dictionaryCatalogDatabaseType(connection));
   const routineKinds = sidebarObjectKindsForDatabase(databaseType).filter((kind) => kind === "PROCEDURE" || kind === "FUNCTION" || kind === "FUNCTION_INTERNAL" || kind === "FUNCTION_UDF");
   // Match the snapshot's small metadata fan-out; SQL Server shares a serialized session.
   const concurrency = databaseType === "sqlserver" ? 1 : 2;
-  async function read(scope: string, load: () => Promise<DictionaryCatalogObject[]>): Promise<DictionaryCatalogObject[]> {
+  async function read(scope: string, load: () => Promise<DictionaryCatalogObject[]>): Promise<DictionaryCatalogObject[] | null> {
     try {
       return await load();
     } catch (error) {
       onReadError(scope, error);
-      return [];
+      return null;
     }
   }
 
@@ -78,5 +83,8 @@ export async function collectDictionaryHtmlCatalog(
       });
     },
   );
-  return [...routines.flat(), ...triggers.flat()];
+  const entries = triggers.flatMap((items) => items ?? []);
+  const reliableEmpty = !!connection?.db_type && nativeTriggerReaders.has(connection.db_type) && connection.driver_profile?.trim().toLowerCase() !== SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
+  const showTriggerCount = triggers.length > 0 && triggers.every((items) => items !== null) && (entries.length > 0 || reliableEmpty);
+  return { catalog: [...routines.flatMap((items) => items ?? []), ...entries], showTriggerCount };
 }

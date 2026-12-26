@@ -223,6 +223,58 @@ describe("dictionary file formats", () => {
     expect(saveDataDictionaryFile).not.toHaveBeenCalled();
   });
 
+  it.each([{ db_type: "postgres" }, { db_type: "jdbc", connection_string: "jdbc:postgresql://localhost/shop" }] as const)("skips routines in a database with every schema unchecked on $db_type", async (connection) => {
+    const input = formatRequest("html");
+    input.connection = connection;
+    input.databases = ["shop", "archive"];
+    input.schemas = [{ database: "shop", name: "public" }];
+    input.objects = [{ database: "shop", schema: "public", name: "a", kind: "TABLE" }];
+    const raw = snapshot("shop", ["a"]);
+    vi.mocked(api.collectDocsSnapshotForExport).mockResolvedValue({ ...raw, tables: raw.tables.map((table) => ({ ...table, schema: "public" })) } as never);
+    vi.mocked(api.listObjects).mockImplementation(async (_id, database) => [{ name: database === "shop" ? "find_item" : "excluded", object_type: "FUNCTION", schema: "public" }]);
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 0));
+    expect(api.collectDocsSnapshotForExport).toHaveBeenCalledOnce();
+    expect(api.listObjects).toHaveBeenCalledExactlyOnceWith("connection", "shop", "public", ["PROCEDURE", "FUNCTION"]);
+    const html = new TextDecoder().decode(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1]);
+    expect(html).toContain("shop.public.find_item");
+    expect(html).not.toContain("excluded");
+  });
+
+  it("keeps flat database scopes and shows a confirmed zero trigger count", async () => {
+    const input = formatRequest("html");
+    input.databases = ["shop", "archive"];
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 0));
+    expect(vi.mocked(api.listObjects).mock.calls.map(([, database]) => database)).toEqual(["shop", "archive"]);
+    expect(api.listTriggers).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1])).toContain("Triggers <span>0</span>");
+  });
+
+  it.each([{ db_type: "jdbc" }, { db_type: "jdbc", connection_string: "jdbc:mysql://localhost/shop" }, { db_type: "access" }, { db_type: "sqlserver", driver_profile: "sqlserver-legacy" }] as const)("hides unverified empty trigger results on $db_type", async (connection) => {
+    const input = { ...formatRequest("html"), connection, continueOnError: false };
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 0));
+    const html = new TextDecoder().decode(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1]);
+    expect(html).not.toContain("Triggers");
+    expect(html).toContain("Functions <span>0</span>");
+  });
+
+  it("keeps trigger links without claiming a total when one relation fails", async () => {
+    const input = formatRequest("html");
+    input.objects = request(["shop"], ["a", "b"]).objects;
+    vi.mocked(api.collectDocsSnapshotForExport).mockResolvedValue(snapshot("shop", ["a", "b"]) as never);
+    vi.mocked(api.listTriggers)
+      .mockResolvedValueOnce([{ name: "audit", timing: "AFTER", event: "UPDATE" }])
+      .mockRejectedValueOnce(new Error("denied"));
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 1));
+    const html = new TextDecoder().decode(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1]);
+    expect(html).toContain("<h3>Triggers</h3>");
+    expect(html).toContain("shop.a / audit</a>");
+    expect(html).toContain("shop.b: denied");
+  });
+
   it("fails without saving if a strict HTML export cannot read the catalog", async () => {
     const input = { ...formatRequest("html"), continueOnError: false };
     const error = new Error("Trigger metadata denied");
@@ -260,6 +312,7 @@ describe("dictionary file formats", () => {
     expect(options.format).toBe("html");
     expect(html).toContain("shop.find_item");
     expect(html).toContain("shop.a: Denied: &lt;role&gt;");
+    expect(html).not.toContain("Triggers");
     expect(tracker.tasks.value[0]?.dictionaryWarnings).toBe(1);
   });
 

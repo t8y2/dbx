@@ -16,6 +16,7 @@ import {
   dataDictionaryFileName,
   dictionaryCatalogDatabaseType,
   dictionaryCatalogNames,
+  dictionaryCatalogScopes,
   exportBlockedBySkippedTables,
   isDictionaryProfile,
   objectKey,
@@ -231,7 +232,7 @@ async function loadObjects(): Promise<void> {
   loading.value = true;
   loadError.value = null;
   try {
-    const targets = schemaAware.value ? checkedSchemas.value.map((item) => ({ database: item.database, schema: item.name })) : checkedDatabases.value.map((database) => ({ database, schema: "" }));
+    const targets = dictionaryCatalogScopes(catalogDatabaseType.value, checkedDatabases.value, checkedSchemas.value);
     const listed: DictionaryObjectRef[] = [];
     for (const target of targets) {
       const tables = await api.listTables(connectionId, target.database, target.schema, undefined, undefined, undefined, ["TABLE", "VIEW", "MATERIALIZED_VIEW"] satisfies SidebarObjectKind[]);

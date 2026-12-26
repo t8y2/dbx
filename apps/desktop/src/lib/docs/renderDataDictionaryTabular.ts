@@ -14,6 +14,7 @@ export interface DictionaryHtmlOptions {
   backToContents: string;
   catalogLabels: Record<DictionaryCatalogKind, string>;
   catalog: DictionaryCatalogObject[];
+  showTriggerCount: boolean;
 }
 
 function objectType(table: DictionaryTable, labels: DataDictionaryLabels): string {
@@ -77,7 +78,13 @@ function dictionaryHtml(objects: DictionaryDocumentObject[], labels: DictionaryT
     group.push(index);
   });
   // Anchor IDs are generated rather than interpolated from schema or object names.
-  const toc = Array.from(groups, ([label, indexes]) => `<section class="group"><h3>${text(label)} <span>${indexes.length}</span></h3>${indexes.length ? `<ul>${indexes.map((index) => `<li><a href="#object-${index}">${text(entries[index]!.name)}</a></li>`).join("")}</ul>` : ""}</section>`).join("");
+  const toc = Array.from(groups, ([label, indexes]) => {
+    const showCount = label !== options.catalogLabels.TRIGGER || options.showTriggerCount;
+    if (!showCount && !indexes.length) return "";
+    const count = showCount ? ` <span>${indexes.length}</span>` : "";
+    const links = indexes.map((index) => `<li><a href="#object-${index}">${text(entries[index]!.name)}</a></li>`).join("");
+    return `<section class="group"><h3>${text(label)}${count}</h3>${links ? `<ul>${links}</ul>` : ""}</section>`;
+  }).join("");
   return `<!doctype html>
 <html lang="${options.lang.replace(/[^a-zA-Z0-9-]/g, "") || "en"}">
 <meta charset="utf-8">

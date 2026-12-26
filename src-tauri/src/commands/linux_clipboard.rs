@@ -70,13 +70,17 @@ thread_local! {
     static CURRENT_WRITE: std::cell::RefCell<std::rc::Weak<String>> = const { std::cell::RefCell::new(std::rc::Weak::new()) };
 }
 
-fn owns_gtk_clipboard() -> bool {
+fn owns_gtk_clipboard(selection: &gtk::gdk::Atom) -> bool {
+    // Another process can take the selection just before exit, while GTK's
+    // SelectionClear event is still queued. Check the server before saving.
     CURRENT_WRITE.with_borrow(|write| write.strong_count() != 0)
+        && gtk::gdk::selection_owner_get(selection)
+            .is_some_and(|owner| owner.window_type() != gtk::gdk::WindowType::Foreign)
 }
 
 // Tao iterates GTK without gtk_main_quit(), so request the handoff explicitly.
 pub(crate) fn store_clipboard_on_exit() {
-    if gtk::is_initialized_main_thread() && owns_gtk_clipboard() {
+    if gtk::is_initialized_main_thread() && owns_gtk_clipboard(&gtk::gdk::SELECTION_CLIPBOARD) {
         gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).store();
     }
 }
@@ -90,12 +94,13 @@ mod tests {
     #[ignore = "requires an X11 display, run under xvfb-run"]
     fn gtk_serves_utf8_for_each_requested_target_with_and_without_html() {
         gtk::init().unwrap();
-        let clipboard = gtk::Clipboard::get(&Atom::intern("DBX_TEST_CLIPBOARD"));
-        assert!(!owns_gtk_clipboard());
+        let selection = Atom::intern("DBX_TEST_CLIPBOARD");
+        let clipboard = gtk::Clipboard::get(&selection);
+        assert!(!owns_gtk_clipboard(&selection));
         let text = "SELECT '数据'\nFROM t";
         for html in [Some("<pre>数据</pre>"), None] {
             assert!(set_gtk_clipboard(&clipboard, text.to_owned(), html.map(str::to_owned)));
-            assert!(owns_gtk_clipboard());
+            assert!(owns_gtk_clipboard(&selection));
             for name in ["UTF8_STRING", "text/plain;charset=utf-8", "text/plain;charset=UTF-8", "text/plain"] {
                 let target = Atom::intern(name);
                 let response = clipboard.wait_for_contents(&target).unwrap();
@@ -106,11 +111,16 @@ mod tests {
             assert_eq!(rich.map(|response| response.data()), html.map(|value| value.as_bytes().to_vec()));
         }
         clipboard.set_text("another GTK widget");
-        assert!(!owns_gtk_clipboard());
+        assert!(!owns_gtk_clipboard(&selection));
         assert!(set_gtk_clipboard(&clipboard, String::new(), Some(String::new())));
         assert!(clipboard.wait_for_contents(&Atom::intern("text/plain;charset=utf-8")).unwrap().data().is_empty());
         assert!(clipboard.wait_for_contents(&Atom::intern("text/html")).unwrap().data().is_empty());
         clipboard.clear();
-        assert!(!owns_gtk_clipboard());
+        assert!(!owns_gtk_clipboard(&selection));
+
+        // Lose the selection without pumping the GTK event queue before exit.
+        assert!(set_gtk_clipboard(&clipboard, text.to_owned(), None));
+        assert!(gtk::gdk::selection_owner_set(None, &selection, 0, false));
+        assert!(!owns_gtk_clipboard(&selection));
     }
 }

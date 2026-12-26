@@ -7995,6 +7995,8 @@ export default withEnglishFallback({
     regenerate: "Wygeneruj ponownie",
     resultTitle: "Wyniki wykonania",
     successLabel: "Sukces: {count}",
+    processedLabel: "Przetworzono {count}",
+    nebulaInsertHint: "Istniejące wierzchołki lub krawędzie mogą zostać pominięte. NebulaGraph nie podaje liczby dodanych rekordów.",
     failLabel: "Niepowodzenia: {count}",
     totalLabel: "/ {count} wpisów",
     copySampleSql: "Kopiuj przykładowy SQL",

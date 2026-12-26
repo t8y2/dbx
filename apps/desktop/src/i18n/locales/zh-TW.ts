@@ -7806,6 +7806,8 @@ export default withEnglishFallback({
     regenerate: "重新生成",
     resultTitle: "執行結果",
     successLabel: "{count} 成功",
+    processedLabel: "已處理 {count} 筆",
+    nebulaInsertHint: "已有的頂點或邊可能會被略過。NebulaGraph 不會回傳實際新增的筆數。",
     failLabel: "{count} 失敗",
     totalLabel: "/ {count} 條",
     copySampleSql: "複製範例 SQL",

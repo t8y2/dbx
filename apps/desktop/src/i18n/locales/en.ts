@@ -10017,6 +10017,8 @@ export default {
     regenerate: "Regenerate",
     resultTitle: "Execution Results",
     successLabel: "{count} succeeded",
+    processedLabel: "{count} processed",
+    nebulaInsertHint: "Existing vertices or edges may be skipped. NebulaGraph does not report how many records were added.",
     failLabel: "{count} failed",
     totalLabel: "/ {count} entries",
     copySampleSql: "Copy sample SQL",

@@ -549,7 +549,7 @@ const insertProgress = computed(() => activeSession.value?.progress ?? null);
 const insertPercent = computed(() => {
   const p = insertProgress.value;
   if (!p || p.totalRows <= 0) return 0;
-  return Math.min(100, Math.round((p.insertedRows / p.totalRows) * 100));
+  return Math.min(100, Math.round((p.processedRows / p.totalRows) * 100));
 });
 
 function cancelInsert() {
@@ -1041,7 +1041,7 @@ async function onFileSelected(event: Event) {
                 <span class="truncate text-muted-foreground">
                   {{ t("dataGenerate.insertingTable", { table: insertProgress.tableName, index: insertProgress.tableIndex, count: insertProgress.tableCount }) }}
                 </span>
-                <span class="shrink-0 font-medium tabular-nums">{{ insertProgress.insertedRows.toLocaleString() }} / {{ insertProgress.totalRows.toLocaleString() }}</span>
+                <span class="shrink-0 font-medium tabular-nums">{{ insertProgress.processedRows.toLocaleString() }} / {{ insertProgress.totalRows.toLocaleString() }}</span>
               </div>
               <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                 <div class="h-full bg-primary transition-[width] duration-150" :style="{ width: insertPercent + '%' }" />
@@ -1096,12 +1096,14 @@ async function onFileSelected(event: Event) {
       <template v-else-if="currentStep === 'result'">
         <div class="flex min-h-0 flex-col rounded-md border">
           <div class="border-b bg-muted/10 px-4 py-2 text-sm font-medium">{{ t("dataGenerate.resultTitle") }}</div>
+          <p v-if="executeResults.some((result) => result.insertedRows === null)" class="border-b px-4 py-2 text-xs leading-relaxed text-muted-foreground">{{ t("dataGenerate.nebulaInsertHint") }}</p>
           <div class="divide-y max-h-[400px] overflow-y-auto">
             <div v-for="r in executeResults" :key="r.table" class="px-4 py-3 text-xs">
               <div class="flex items-center justify-between">
                 <span class="font-medium truncate">{{ r.table }}</span>
                 <span class="flex items-center gap-3 shrink-0">
-                  <span class="text-green-600 dark:text-green-400">{{ t("dataGenerate.successLabel", { count: r.ok }) }}</span>
+                  <span v-if="r.insertedRows === null">{{ t("dataGenerate.processedLabel", { count: r.processedRows }) }}</span>
+                  <span v-else class="text-green-600 dark:text-green-400">{{ t("dataGenerate.successLabel", { count: r.insertedRows }) }}</span>
                   <span v-if="r.err > 0" class="text-destructive">{{ t("dataGenerate.failLabel", { count: r.err }) }}</span>
                   <span class="text-muted-foreground">{{ t("dataGenerate.totalLabel", { count: r.total }) }}</span>
                 </span>

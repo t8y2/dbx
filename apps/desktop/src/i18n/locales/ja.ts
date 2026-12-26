@@ -9093,6 +9093,8 @@ export default withEnglishFallback({
     regenerate: "再生成",
     resultTitle: "実行結果",
     successLabel: "{count}件成功",
+    processedLabel: "{count} 件処理済み",
+    nebulaInsertHint: "既存の頂点やエッジはスキップされる場合があります。NebulaGraph は実際の追加件数を返しません。",
     failLabel: "{count}件失敗",
     totalLabel: "/ {count}エントリ",
     copySampleSql: "サンプル SQL をコピー",

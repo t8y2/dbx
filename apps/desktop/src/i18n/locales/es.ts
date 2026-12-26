@@ -8948,6 +8948,8 @@ export default withEnglishFallback({
     regenerate: "Regenerate",
     resultTitle: "Resultados de ejecución",
     successLabel: "{count} exitosas",
+    processedLabel: "{count} procesados",
+    nebulaInsertHint: "Es posible que se omitan los vértices o las aristas existentes. NebulaGraph no indica cuántos registros se añadieron.",
     failLabel: "{count} fallidas",
     totalLabel: "/ {count} filas",
     copySampleSql: "Copiar SQL de ejemplo",

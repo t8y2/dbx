@@ -4,6 +4,7 @@ import { markQueryResultRowsRaw, markQueryResultsRowsRaw, assignDisplayedResult,
 import { createResultLifecycle } from "@/lib/query/results/resultLifecycle";
 import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
+import { executionCompilerReport, firstCompilerErrorPosition, isOracleCompilationError, locateCompilerMessages } from "@/lib/query/routineCompilation";
 import { hasShortDataGridSqlPage } from "@/lib/dataGrid/dataGridPagination";
 import { createQueryRequestTiming } from "@/lib/queryRequestTiming";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
@@ -13,6 +14,7 @@ import { appendNeo4jNodeCells } from "@/lib/neo4j/neo4jNodeResult";
 import { UPDATE_RESTORE_KEY, assertUpdateAllowsInteraction } from "@/lib/app/updatePreparation";
 import { defineStore } from "pinia";
 import { usePlDebugStore } from "@/stores/plDebugStore";
+import { useRoutineExecutionStore, type RoutineCloseIntent, type RoutineExecutionTarget } from "@/stores/routineExecutionStore";
 import { isRedisMonitorCommand, startRedisMonitor } from "@/lib/redis/redisMonitor";
 import { uuid } from "@/lib/common/utils";
 import { computed, nextTick, onScopeDispose, reactive, ref, toRaw, watch } from "vue";
@@ -68,7 +70,7 @@ import {
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
-import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
+import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, canSerializeOpenTab, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { createSqlRecoveryWriter } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
@@ -607,13 +609,14 @@ function annotateQueryResultSources(results: QueryResult[], sql: string, databas
  *
  * The core returns per-statement error results for batches, but a
  * single-statement failure aborts the whole execute-multi command, leaving the
- * frontend to synthesize the error result here. Only annotated when the error
- * actually carries a position — either typed (PostgreSQL) or parseable from the
- * message text (Oracle's Agent offset) — and the submission is a single statement
- * (a multi-statement thrown error's position cannot be attributed to one statement).
+ * frontend to synthesize the error result here. Oracle compilation errors
+ * can also supply positions later via the dictionary. In all cases require
+ * a single statement so we know which source the positions belong to.
  */
 function annotateSingleStatementErrorResult(errorResult: QueryResult, sourceSql: string, databaseType: DatabaseType | undefined, sourceOffset: number | undefined, parameterOptions: SqlParameterOptions | undefined, executedSql: string | undefined): void {
-  if (!errorResult.error?.errorPosition && !sqlErrorHasMessagePosition(sqlErrorMessageText(errorResult))) return;
+  const text = sqlErrorMessageText(errorResult);
+  const compilationError = (databaseType === "oracle" || databaseType === "oceanbase-oracle") && isOracleCompilationError(text);
+  if (!compilationError && !errorResult.error?.errorPosition && !sqlErrorHasMessagePosition(text)) return;
   if (splitSqlStatementRanges(sourceSql, databaseType, parameterOptions).length !== 1) return;
   annotateQueryResultSources([errorResult], sourceSql, undefined, databaseType, sourceOffset, parameterOptions, executedSql);
 }
@@ -1738,6 +1741,8 @@ export const useQueryStore = defineStore("query", () => {
   const showCloseConfirm = ref(false);
   const pendingCloseTabId = ref<string | null>(null);
   const pendingBatchCloseTabIds = ref<string[] | null>(null);
+  let batchRoutineClosePlan: readonly RoutineCloseIntent[] = [];
+  let batchDebugCloseConsent: PlDebugCloseConsent | undefined;
   const pendingBatchCloseFinalActiveTabId = ref<string | null | undefined>(undefined);
   let pendingBatchCloseComplete: (() => void) | null = null;
   const isConfirmingAppClose = ref(false);
@@ -2220,7 +2225,12 @@ export const useQueryStore = defineStore("query", () => {
     activeTabHistory.value = activeTabId.value ? [activeTabId.value] : [];
   }
 
+  function canImportTransferredTab(tab: SavedOpenTab, liveTab?: QueryTab): boolean {
+    return !!tab && canSerializeOpenTab(tab) && (!liveTab || canSerializeOpenTab(liveTab));
+  }
+
   function importTransferredTab(savedTab: SavedOpenTab, liveTab?: QueryTab): string | null {
+    if (!canImportTransferredTab(savedTab, liveTab)) return null;
     if (tabs.value.some((tab) => tab.id === savedTab.id)) return null;
     const restored = restoreOpenTabsPayload({ tabs: [savedTab], activeTabId: savedTab.id });
     const tab = restored.tabs[0];
@@ -2261,6 +2271,7 @@ export const useQueryStore = defineStore("query", () => {
     if (index < 0) return null;
     const tab = tabs.value[index];
     const savedTab = serializeOpenTabs([tab])[0] ?? null;
+    if (!savedTab) return null;
     tabs.value.splice(index, 1);
     removeTabsFromGroups(new Set([id]));
     activeTabHistory.value = activeTabHistory.value.filter((historyId) => historyId !== id);
@@ -2272,7 +2283,11 @@ export const useQueryStore = defineStore("query", () => {
 
   function importTransferredTabs(entries: readonly { tab: SavedOpenTab; liveTab?: QueryTab }[], activeId?: string): boolean {
     // Validate the entire group before registering any of its tabs.
-    if (!entries.length || entries.some(({ tab }) => !tabs.value.some((current) => current.id === tab.id) && !restoreOpenTabsPayload({ tabs: [tab], activeTabId: tab.id }).tabs.length)) return false;
+    if (!entries.length) return false;
+    for (const { tab, liveTab } of entries) {
+      if (!canImportTransferredTab(tab, liveTab)) return false;
+      if (!tabs.value.some((current) => current.id === tab.id) && !restoreOpenTabsPayload({ tabs: [tab], activeTabId: tab.id }).tabs.length) return false;
+    }
     for (const entry of entries) {
       importTransferredTab(entry.tab, entry.liveTab);
     }
@@ -2942,7 +2957,18 @@ export const useQueryStore = defineStore("query", () => {
   function setObjectSourceCompileErrors(id: string, errors: QueryTab["objectSourceCompileErrors"]) {
     const tab = tabs.value.find((candidate) => candidate.id === id);
     if (!tab) return;
-    tab.objectSourceCompileErrors = errors?.messages.length ? errors : undefined;
+    if (!errors?.messages.length) {
+      tab.objectSourceCompileErrors = undefined;
+      return;
+    }
+    const messages = errors.executionId ? errors.messages : locateCompilerMessages(tab.sql, errors.messages);
+    tab.objectSourceCompileErrors = { ...errors, messages };
+    updateTabUiState(id, { activeOutputView: "messages", resultPaneOpen: true, autoSwitchedToMessagesDuringExecution: false });
+    // Executions use ContentArea's focus tracking. A source save has no execution.
+    if (!errors.executionId && activeTabId.value === id) {
+      const first = firstCompilerErrorPosition(tab.objectSourceCompileErrors);
+      if (first) revealEditorPosition(id, first);
+    }
   }
 
   /**
@@ -3839,6 +3865,30 @@ export const useQueryStore = defineStore("query", () => {
     return registerOpenTab({ id: uuid(), title, connectionId: context.connectionId, database: context.database, schema: context.schema, sql: "", isExecuting: false, isCancelling: false, isExplaining: false, mode: "pl-debug" });
   }
 
+  function openRoutineExecution(target: RoutineExecutionTarget): string {
+    const existing = tabs.value.find((tab) => tab.mode === "pl-routine" && JSON.stringify(tab.routineExecutionTarget) === JSON.stringify(target));
+    if (existing) {
+      switchTab(existing.id);
+      return existing.id;
+    }
+    const id = uuid();
+    useRoutineExecutionStore().open(id, target);
+    return registerOpenTab({
+      id,
+      title: `${target.packageName ? `${target.packageName}.` : ""}${target.objectName}`,
+      connectionId: target.connectionId,
+      database: target.database,
+      schema: target.schema ?? undefined,
+      sql: "",
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+      mode: "pl-routine",
+      autoCommit: !isTauriRuntime() || defaultAutoCommitForDbTypeWithSetting(useConnectionStore().getConfig(target.connectionId)?.db_type),
+      routineExecutionTarget: { ...target },
+    });
+  }
+
   function openMysqlDashboard(connectionId: string) {
     const existing = tabs.value.find((tab) => tab.mode === "mysql-dashboard" && tab.connectionId === connectionId);
     if (existing) {
@@ -4635,11 +4685,13 @@ export const useQueryStore = defineStore("query", () => {
     showCloseConfirm.value = true;
   }
 
+  function recordTabSavedSql(tab: QueryTab, savedSql: string) {
+    tab.originalSql = savedSql;
+    if (tab.sql === savedSql) queueSqlDocumentBookmarks(tab);
+  }
+
   function markTabClean(tab: QueryTab | undefined) {
-    if (tab) {
-      tab.originalSql = tab.sql;
-      queueSqlDocumentBookmarks(tab);
-    }
+    if (tab) recordTabSavedSql(tab, tab.sql);
   }
 
   function applyExternalSqlFileSnapshot(id: string, sql: string, version: NonNullable<QueryTab["externalSqlFileVersion"]>) {
@@ -4804,6 +4856,8 @@ export const useQueryStore = defineStore("query", () => {
     const finalActiveTabId = pendingBatchCloseFinalActiveTabId.value;
     const onComplete = pendingBatchCloseComplete;
     pendingBatchCloseTabIds.value = null;
+    batchRoutineClosePlan = [];
+    batchDebugCloseConsent = undefined;
     pendingBatchCloseFinalActiveTabId.value = undefined;
     pendingBatchCloseComplete = null;
     if (finalActiveTabId !== undefined) {
@@ -4839,6 +4893,16 @@ export const useQueryStore = defineStore("query", () => {
       return;
     }
 
+    const debugTab = remainingIds.map((id) => tabs.value.find((tab) => tab.id === id)).find((tab) => tab?.mode === "pl-debug");
+    if (debugTab) {
+      const consent = confirmPlDebugClose(debugTab, batchDebugCloseConsent);
+      if (!consent) {
+        cancelClosePendingTab();
+        return;
+      }
+      batchDebugCloseConsent = consent;
+    }
+
     if (
       remainingIds.some((id) => {
         const tab = tabs.value.find((item) => item.id === id);
@@ -4861,20 +4925,123 @@ export const useQueryStore = defineStore("query", () => {
       return;
     }
 
-    const debugTab = remainingIds.map((id) => tabs.value.find((tab) => tab.id === id)).find((tab) => tab?.mode === "pl-debug");
+    const routineTab = remainingIds.map((id) => tabs.value.find((tab) => tab.id === id)).find((tab) => tab && hasRoutineWorkspace(tab));
+    if (routineTab) {
+      const intent = batchRoutineClosePlan.find((entry) => entry.tab === routineTab);
+      if (!intent) {
+        cancelClosePendingTab();
+        activateTab(routineTab.id);
+        useToast().toast(t("routineExecution.transactionBusy"), 5000);
+      } else {
+        const isCurrent = () => batchRoutineClosePlan.includes(intent) && pendingBatchCloseTabIds.value?.includes(routineTab.id) === true;
+        void settleRoutineClosePlan([intent], isCurrent, false).then((settled) => {
+          if (!settled && isCurrent()) cancelClosePendingTab();
+        });
+      }
+      return;
+    }
     if (debugTab && waitForPlDebugRelease(debugTab, continuePendingBatchClose)) return;
 
+    const debugConsent = batchDebugCloseConsent;
     const onComplete = finishPendingBatchClose();
-    for (const id of remainingIds) closeTab(id, { force: true });
-    onComplete?.();
+    for (const id of remainingIds) closeTab(id, { force: true, debugConsent: id === debugTab?.id ? debugConsent : undefined });
+    if (!debugTab || !tabs.value.includes(debugTab)) onComplete?.();
+  }
+
+  function hasRoutineWorkspace(tab: QueryTab) {
+    return tab.mode === "pl-routine" && !!useRoutineExecutionStore().workspaces[tab.id];
+  }
+
+  function hasRoutineWorkspaces() {
+    return tabs.value.some(hasRoutineWorkspace);
+  }
+
+  function captureRoutineWorkspaceClose(source: readonly QueryTab[] = tabs.value): readonly RoutineCloseIntent[] {
+    const routine = useRoutineExecutionStore();
+    return Object.freeze(
+      source.filter(hasRoutineWorkspace).flatMap((tab) => {
+        const intent = routine.captureClose(tab.id);
+        return intent ? [intent] : [];
+      }),
+    );
+  }
+
+  async function settleRoutineClosePlan(plan: readonly RoutineCloseIntent[], isCurrent: () => boolean, skipHistory: boolean): Promise<boolean> {
+    const routine = useRoutineExecutionStore();
+    for (const intent of plan) {
+      if (!isCurrent()) return false;
+      const tab = intent.tab;
+      if (!tab || !tabs.value.includes(tab)) continue;
+      const ownsClose = () => isCurrent() && tabs.value.includes(tab);
+      const settled = await routine.close(tab.id, intent, ownsClose, () => closeTab(tab.id, { force: true, skipHistory }));
+      if (!isCurrent()) return false;
+      if (!settled || routine.workspaces[tab.id]) {
+        if (ownsClose()) {
+          activateTab(tab.id);
+          useToast().toast(t("routineExecution.transactionBusy"), 5000);
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function settleRoutineWorkspaceClose(isCurrent: () => boolean, plan = captureRoutineWorkspaceClose()): Promise<boolean> {
+    return (await settleRoutineClosePlan(plan, isCurrent, true)) && isCurrent() && !hasRoutineWorkspaces();
+  }
+
+  function waitForRoutineRelease(tab: QueryTab, onReleased: () => void): boolean {
+    if (tab.mode !== "pl-routine") return false;
+    const routine = useRoutineExecutionStore();
+    const intent = routine.captureClose(tab.id);
+    if (!intent) return false;
+    if (routine.isClosing(tab.id)) return true;
+    const ownsClose = () => tabs.value.includes(tab);
+    void routine.close(tab.id, intent, ownsClose, onReleased).then((released) => {
+      if (!released && ownsClose()) {
+        cancelClosePendingTab();
+        activateTab(tab.id);
+        useToast().toast(t("routineExecution.transactionBusy"), 5000);
+      }
+    });
+    return true;
+  }
+
+  type PlDebugCloseConsent = { tab: QueryTab; stillCurrent: () => boolean };
+
+  function confirmPlDebugClose(tab: QueryTab, previous?: PlDebugCloseConsent): PlDebugCloseConsent | null {
+    if (previous) return previous.tab === tab && previous.stillCurrent() ? previous : null;
+    const debug = usePlDebugStore();
+    const workspace = debug.workspaceTarget;
+    const source = workspace?.source;
+    const dirty = debug.workspaceSourceDirty;
+    const owner = debug.clientSessionId;
+    const revision = debug.workspaceIntentRevision;
+    const stillCurrent = () => {
+      if (!tabs.value.includes(tab) || debug.clientSessionId !== owner || debug.workspaceIntentRevision !== revision) return false;
+      if (!dirty) return !debug.workspaceSourceDirty;
+      return debug.workspaceTarget === workspace && workspace?.source === source;
+    };
+    if (dirty && !window.confirm(t("oracleTrigger.discardSourceConfirm"))) return null;
+    return stillCurrent() ? { tab, stillCurrent } : null;
   }
 
   let debugTabRelease: Promise<void> | null = null;
   function waitForPlDebugRelease(tab: QueryTab, onReleased: () => void): boolean {
     if (tab.mode !== "pl-debug") return false;
     const debug = usePlDebugStore();
+    if (debug.compilationBusy || debug.compilationUnresolved || (!debug.sessionRef && !debug.pendingStart && !debug.pendingClose && debug.workspaceProtected)) {
+      useToast().toast(t("plDebug.operation.unconfirmed"), 5000);
+      return true;
+    }
     if (!debug.sessionRef && !debug.pendingStart && !debug.pendingClose) return false;
-    if (debug.publicSnapshot?.releaseState === "released" && debug.publicSnapshot.runtimeExited && !debug.recoveryRequired && !debug.pendingStart && !debug.pendingClose) return false;
+    if (debug.publicSnapshot?.releaseState === "released" && debug.publicSnapshot.runtimeExited && !debug.recoveryRequired && !debug.pendingStart && !debug.pendingClose) {
+      if (debug.workspaceProtected) {
+        useToast().toast(t("plDebug.operation.unconfirmed"), 5000);
+        return true;
+      }
+      return false;
+    }
     if (!debugTabRelease) {
       debugTabRelease = debug
         .close()
@@ -4901,6 +5068,9 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     const existingIds = pendingBatchCloseTabIds.value;
+    const addedTabs = tabs.value.filter((tab) => uniqueIds.includes(tab.id) && !existingIds?.includes(tab.id));
+    const addedIntents = captureRoutineWorkspaceClose(addedTabs);
+    batchRoutineClosePlan = Object.freeze(existingIds ? [...batchRoutineClosePlan, ...addedIntents] : [...addedIntents]);
     if (existingIds) {
       // Sidebar bulk disconnects settle independently, so later scopes must join the open dialog instead of replacing it.
       const combinedIds = [...new Set([...existingIds, ...uniqueIds])];
@@ -4920,6 +5090,7 @@ export const useQueryStore = defineStore("query", () => {
           : onComplete;
       }
     } else {
+      batchDebugCloseConsent = undefined;
       pendingBatchCloseTabIds.value = uniqueIds;
       pendingBatchCloseFinalActiveTabId.value = finalActiveTabId;
       pendingBatchCloseComplete = onComplete ?? null;
@@ -4998,17 +5169,23 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function closeTab(id: string, { force = false, skipHistory = false, discardDraft = false }: { force?: boolean; skipHistory?: boolean; discardDraft?: boolean } = {}) {
+  function closeTab(id: string, { force = false, skipHistory = false, discardDraft = false, debugConsent }: { force?: boolean; skipHistory?: boolean; discardDraft?: boolean; debugConsent?: PlDebugCloseConsent } = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
     if (tab.typeManagementDraft?.state === "running") {
       useToast().toast(t("objects.typeManagementRunningClose"), 5000);
       return;
     }
-    if (waitForPlDebugRelease(tab, () => closeTab(id, { force, skipHistory, discardDraft }))) return;
+    if (waitForRoutineRelease(tab, () => closeTab(id, { force, skipHistory, discardDraft }))) return;
+    if (tab.mode === "pl-debug") {
+      const consent = confirmPlDebugClose(tab, debugConsent);
+      if (!consent) return;
+      debugConsent = consent;
+      if (waitForPlDebugRelease(tab, () => closeTab(id, { force, skipHistory, discardDraft, debugConsent: consent }))) return;
+    }
     if (needsDefaultQuerySave(tab) || (tab.isDefaultQuery && defaultQuerySaves.has(id))) {
       void flushDefaultQuery(tab)
-        .then(() => closeTab(id, { force, skipHistory, discardDraft }))
+        .then(() => closeTab(id, { force, skipHistory, discardDraft, debugConsent }))
         .catch(reportDefaultQuerySaveError);
       return;
     }
@@ -5018,6 +5195,9 @@ export const useQueryStore = defineStore("query", () => {
     }
     const idx = tabs.value.findIndex((t) => t.id === id);
     if (idx < 0) return;
+    if (tab.mode === "pl-debug" && usePlDebugStore().workspaceTarget) {
+      usePlDebugStore().reset();
+    }
     queueSqlDocumentBookmarks(tabs.value[idx]);
     persistSavedSqlEditorPosition(tabs.value[idx]);
     if (tab.mode === "sqlserver-trace") void disposeSqlServerActivityTrace(tab.id);
@@ -5104,38 +5284,45 @@ export const useQueryStore = defineStore("query", () => {
     const dirtyIds = closeConfirmDirtyTabIds.value;
     const pendingId = pendingCloseTabId.value;
     const batchIds = pendingBatchCloseTabIds.value?.filter((id) => tabs.value.some((tab) => tab.id === id)) ?? null;
-    const finalActiveTabId = pendingBatchCloseFinalActiveTabId.value;
-    const onBatchComplete = pendingBatchCloseComplete;
     const confirmingAppClose = isConfirmingAppClose.value;
     const confirmingWindowClose = isConfirmingWindowClose.value;
 
     pendingCloseTabId.value = null;
     showCloseConfirm.value = false;
-    pendingBatchCloseTabIds.value = null;
-    pendingBatchCloseFinalActiveTabId.value = undefined;
-    pendingBatchCloseComplete = null;
+    if (!batchIds || confirmingAppClose) {
+      pendingBatchCloseTabIds.value = null;
+      batchRoutineClosePlan = [];
+      pendingBatchCloseFinalActiveTabId.value = undefined;
+      pendingBatchCloseComplete = null;
+    }
     isConfirmingAppClose.value = false;
     isConfirmingWindowClose.value = false;
     closeConfirmContext.value = "tab";
 
     for (const id of dirtyIds) {
+      if (batchIds && !confirmingAppClose) {
+        const tab = tabs.value.find((item) => item.id === id);
+        if (tab?.typeManagementDraft?.state === "running") {
+          cancelClosePendingTab();
+          return;
+        }
+        if (tab?.typeManagementDraft) tab.typeManagementDraft = undefined;
+      }
       discardTabChanges(id);
       if (confirmingWindowClose) discardScratchTabForWindowClose(id);
     }
     if (confirmingAppClose) return;
 
-    const idsToClose = batchIds ?? (pendingId ? [pendingId] : []);
-    for (const id of idsToClose) closeTab(id, { force: true });
-    if (finalActiveTabId !== undefined) {
-      commitBatchCloseActiveTab(finalActiveTabId);
-    }
-    if (batchIds) onBatchComplete?.();
+    if (batchIds) continuePendingBatchClose();
+    else if (pendingId) closeTab(pendingId, { force: true });
   }
 
   function cancelClosePendingTab() {
     pendingCloseTabId.value = null;
     showCloseConfirm.value = false;
     pendingBatchCloseTabIds.value = null;
+    batchRoutineClosePlan = [];
+    batchDebugCloseConsent = undefined;
     pendingBatchCloseFinalActiveTabId.value = undefined;
     pendingBatchCloseComplete = null;
     isConfirmingAppClose.value = false;
@@ -5171,27 +5358,24 @@ export const useQueryStore = defineStore("query", () => {
   function completePendingCloseAfterSaveAll() {
     const pendingId = pendingCloseTabId.value;
     const batchIds = pendingBatchCloseTabIds.value?.filter((id) => tabs.value.some((tab) => tab.id === id)) ?? null;
-    const finalActiveTabId = pendingBatchCloseFinalActiveTabId.value;
-    const onBatchComplete = pendingBatchCloseComplete;
     const confirmingAppClose = isConfirmingAppClose.value;
 
     pendingCloseTabId.value = null;
     showCloseConfirm.value = false;
-    pendingBatchCloseTabIds.value = null;
-    pendingBatchCloseFinalActiveTabId.value = undefined;
-    pendingBatchCloseComplete = null;
+    if (!batchIds || confirmingAppClose) {
+      pendingBatchCloseTabIds.value = null;
+      batchRoutineClosePlan = [];
+      pendingBatchCloseFinalActiveTabId.value = undefined;
+      pendingBatchCloseComplete = null;
+    }
     isConfirmingAppClose.value = false;
     isConfirmingWindowClose.value = false;
     closeConfirmContext.value = "tab";
 
     if (confirmingAppClose) return "app" as const;
 
-    const idsToClose = batchIds ?? (pendingId ? [pendingId] : []);
-    for (const id of idsToClose) closeTab(id, { force: true });
-    if (finalActiveTabId !== undefined) {
-      commitBatchCloseActiveTab(finalActiveTabId);
-    }
-    if (batchIds) onBatchComplete?.();
+    if (batchIds) continuePendingBatchClose();
+    else if (pendingId) closeTab(pendingId, { force: true });
     return "tabs" as const;
   }
 
@@ -5460,6 +5644,7 @@ export const useQueryStore = defineStore("query", () => {
 
     const restoredTab = snapshotClosedTab(entry.tab);
     if (restoredTab.mode === "pl-debug") return openPlDebugTab(restoredTab);
+    if (restoredTab.mode === "pl-routine") return restoredTab.routineExecutionTarget ? openRoutineExecution(restoredTab.routineExecutionTarget) : null;
     if (restoredTab.isDefaultQuery) {
       const existing = tabs.value.find((tab) => tab.savedSqlId === restoredTab.savedSqlId);
       if (existing) {
@@ -5512,18 +5697,30 @@ export const useQueryStore = defineStore("query", () => {
     return restoredTab.id;
   }
 
-  function closeTabsWhere(predicate: (tab: QueryTab) => boolean) {
+  function closeTabsWhere(predicate: (tab: QueryTab) => boolean, previousDebugConsent?: PlDebugCloseConsent) {
     const closingIds = new Set(tabs.value.filter((tab) => predicate(tab)).map((tab) => tab.id));
     if (closingIds.size === 0) return;
 
     const closingTabs = tabs.value.filter((tab) => closingIds.has(tab.id));
     const debugTab = closingTabs.find((tab) => tab.mode === "pl-debug");
-    if (debugTab && waitForPlDebugRelease(debugTab, () => closeTabsWhere((tab) => closingIds.has(tab.id)))) return;
+    const debugConsent = debugTab ? confirmPlDebugClose(debugTab, previousDebugConsent) : undefined;
+    if (debugTab && !debugConsent) return;
+    const closingRoutines = captureRoutineWorkspaceClose(closingTabs);
+    if (closingRoutines.length) {
+      void settleRoutineClosePlan(closingRoutines, () => true, true).then((settled) => {
+        if (settled) closeTabsWhere((tab) => closingTabs.includes(tab) && !hasRoutineWorkspace(tab), debugConsent ?? undefined);
+      });
+      return;
+    }
+    if (debugTab && waitForPlDebugRelease(debugTab, () => closeTabsWhere((tab) => closingIds.has(tab.id), debugConsent ?? undefined))) return;
     if (closingTabs.some((tab) => needsDefaultQuerySave(tab) || (tab.isDefaultQuery && defaultQuerySaves.has(tab.id)))) {
       void flushDefaultQueries([...closingIds])
-        .then(() => closeTabsWhere((tab) => closingIds.has(tab.id)))
+        .then(() => closeTabsWhere((tab) => closingIds.has(tab.id), debugConsent ?? undefined))
         .catch(reportDefaultQuerySaveError);
       return;
+    }
+    if (debugTab && usePlDebugStore().workspaceTarget) {
+      usePlDebugStore().reset();
     }
     closingTabs.forEach((tab) => {
       if (tab.mode === "sqlserver-trace") void disposeSqlServerActivityTrace(tab.id);
@@ -5832,7 +6029,7 @@ export const useQueryStore = defineStore("query", () => {
    */
   function releaseTabsWhere(predicate: (tab: QueryTab) => boolean) {
     closeTabsWhere((tab) => predicate(tab) && tab.mode !== "query");
-    tabs.value.filter((tab) => predicate(tab)).forEach(releaseTabRuntimeState);
+    tabs.value.filter((tab) => predicate(tab) && tab.mode === "query").forEach(releaseTabRuntimeState);
   }
 
   function releaseConnectionTabs(connectionId: string) {
@@ -5934,6 +6131,10 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function setTabSql(tab: QueryTab, sql: string, source: "replacement" | "editor" = "replacement") {
+    if (tab.sql !== sql) {
+      tab.objectSourceCompileErrors = undefined;
+      tab.objectSourceEditorRevision = (tab.objectSourceEditorRevision ?? 0) + 1;
+    }
     const changed = tab.sql !== sql && !!tab.editorBookmarks?.length && !(tab.savedSqlId && tab.sql === "" && tab.originalSql === undefined);
     // Store-driven replacements must update inactive panel/reveal positions too.
     // CodeMirror transactions already map markers and publish bookmarksChange
@@ -6013,6 +6214,9 @@ export const useQueryStore = defineStore("query", () => {
     rollbackTabTransaction,
     commitTransaction,
     rollbackTransaction,
+    isManualTransactionFinishing,
+    pendingManualTransactionStart,
+    noteDiscardedRoutineTransaction,
     pendingTransactionEnd,
   } = createManualTransactions({
     tabs,
@@ -7989,6 +8193,11 @@ export const useQueryStore = defineStore("query", () => {
     // The run this execution updates in place, locked before any await. Completion
     // must not write into a different run the user switched to mid-execution.
     const lockedResultRunId = tab.executingResultRunId;
+    const editorRevision = tab.objectSourceEditorRevision ?? 0;
+    const editorSource = tab.objectSource;
+    const editorSql = tab.sql;
+    const editorSchema = tab.schema;
+    let collectCompilerErrors: ((result: QueryResult) => Promise<void>) | undefined;
     options?.onExecutionStarted?.();
     const tableDataNativeSelectionBlockOwner = tab.mode === "data" ? {} : undefined;
     tab.liveQueryMessages = [];
@@ -9054,6 +9263,32 @@ export const useQueryStore = defineStore("query", () => {
       }
       const sourceLabelDatabase = targetDatabase || conn?.database;
       const executionClientSessionId = options?.pagination?.clientSessionId ?? (tab.mode === "query" || tab.mode === "data" ? tabClientSessionId(tab) : undefined);
+      if (tab.mode === "query" && !usesExternalExecutionTarget && (effectiveDbType === "oracle" || effectiveDbType === "oceanbase-oracle") && /\bcreate\b/i.test(sqlToExecute)) {
+        const manualTransaction = tab.autoCommit === false ? { schema: executionSchema } : undefined;
+        const isCurrentEditor = () =>
+          execution.current() === tab &&
+          !execution.cancelled() &&
+          tab.connectionId === executionConnectionId &&
+          tab.database === executionDatabase &&
+          tab.schema === editorSchema &&
+          tab.objectSource === editorSource &&
+          tab.sql === editorSql &&
+          (tab.objectSourceEditorRevision ?? 0) === editorRevision;
+        if (isCurrentEditor()) setObjectSourceCompileErrors(id, undefined);
+        collectCompilerErrors = async (result) => {
+          if (!isCurrentEditor()) return;
+          const report = await executionCompilerReport({
+            databaseType: effectiveDbType,
+            executionId,
+            document: editorSql,
+            result,
+            manualTransaction,
+            // A failed statement on the manual session would roll back the user's transaction.
+            read: (statement) => api.executeQuery(executionConnectionId, executionDatabase, statement, executionSchema, executionId, { clientSessionId: manualTransaction ? undefined : executionClientSessionId, timeoutSecs: 5, maxRows: 100 }),
+          });
+          if (report && isCurrentEditor() && tab.result === result) setObjectSourceCompileErrors(id, { ...report, editorRevision });
+        };
+      }
       const releaseDiscardedResponse = (results: QueryResult[]) => {
         void releaseResultLargeValues(...results);
         if (paginationResult) closeDiscardedCursors(results, previousPaginationCursor);
@@ -10047,6 +10282,16 @@ export const useQueryStore = defineStore("query", () => {
         if (captureResultRun && !current.activeResultRunId) restorePendingResultRun(current, executionId);
         if (producedResult && replacedMultiResultGridKeys.length > 0 && current.results !== previousMultiResults) {
           for (const key of replacedMultiResultGridKeys) clearDataGridPendingSnapshot(key);
+        }
+        // Read only after streamed messages and the final result have been
+        // reconciled. A diagnostic failure must never replay or fail the DDL.
+        if (collectCompilerErrors && current.result?.sourceExecutionId === executionId && (current.results?.length ?? 1) <= 1) {
+          execution.resultFinalized = true;
+          try {
+            await collectCompilerErrors(current.result);
+          } catch {
+            queryExecutionLog("warn", "compile-diagnostics:unavailable", { traceId });
+          }
         }
         queryExecutionLog("info", "finish", { traceId, elapsed: elapsed() });
       } else {
@@ -11226,6 +11471,9 @@ export const useQueryStore = defineStore("query", () => {
     requestGridRevealColumn,
     revealColumnInDataGrid,
     closeTab,
+    hasRoutineWorkspaces,
+    captureRoutineWorkspaceClose,
+    settleRoutineWorkspaceClose,
     forceClosePendingTab,
     forceCloseAllPendingTabs,
     cancelClosePendingTab,
@@ -11240,6 +11488,7 @@ export const useQueryStore = defineStore("query", () => {
     completePendingCloseAfterSaveAll,
     isTabDirty,
     markTabClean,
+    recordTabSavedSql,
     applyExternalSqlFileSnapshot,
     markExternalSqlFileSaved,
     updateExternalSqlFileVersion,
@@ -11304,7 +11553,9 @@ export const useQueryStore = defineStore("query", () => {
     markManualTransactionDirty,
     commitTransaction,
     rollbackTransaction,
+    isManualTransactionFinishing,
     ensureManualTransactionSession,
+    pendingManualTransactionStart,
     renameTab,
     setTabTitleSuffix,
     openDatabaseBrowser,
@@ -11319,6 +11570,8 @@ export const useQueryStore = defineStore("query", () => {
     openProcessList,
     openSqlServerActivityTrace,
     openPlDebugTab,
+    openRoutineExecution,
+    noteDiscardedRoutineTransaction,
     openMysqlDashboard,
     openPostgresDashboard,
     openXuguDashboard,

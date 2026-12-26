@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingEn as redisGrouping } from "./redisGrouping";
@@ -65,6 +66,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.fr },
   sundbSequence: {
     properties: "Propriétés",
     value: "Valeur de séquence",
@@ -856,6 +858,7 @@ export default withEnglishFallback({
     hidePreviewSql: "Masquer l'aperçu SQL",
     saveSql: "Enregistrer dans la bibliothèque SQL",
     saveSqlFile: "Enregistrer dans le fichier d'origine",
+    saveRoutineToFile: "Enregistrer le code source tel quel",
     openSql: "Ouvrir un fichier SQL",
     exPasteSqlInCondition: "ExPaste : coller comme condition IN",
     theme: "Thème",
@@ -15138,7 +15141,12 @@ export default withEnglishFallback({
     viewBody: "Corps du type vue",
   },
   plDebug: {
+    operation: {
+      unconfirmed: "Le résultat de l’exécution n’est pas confirmé. Les opérations suivantes sont temporairement indisponibles.",
+    },
     breakpoints: {
+      sourceChanged: "Le code source a changé",
+      confirmOriginalLine: "Le code source a changé. Restaurer le point d’arrêt à sa ligne d’origine {line} ?",
       actionFailed: "Échec de la mise à jour du point d'arrêt : {error}",
       actions: "Actions",
       condition: "Condition",
@@ -15178,6 +15186,8 @@ export default withEnglishFallback({
       sourceUnavailable: "La source complète ou l'identité exacte de l'objet est indisponible. Relisez l'aperçu après avoir corrigé les permissions ou la source.",
       title: "Informations de débogage",
       unknown: "Non confirmé",
+      onStart: "Le démarrage du débogage peut d'abord compiler la routine. La compilation peut effectuer un commit implicite et affecter d'autres appelants.",
+      preparationUnavailable: "Impossible de confirmer les informations de débogage. Veuillez vérifier les droits de lecture de l'objet et des métadonnées de débogage.",
     },
     frameSource: {
       back: "Retour à la cible",
@@ -15192,6 +15202,9 @@ export default withEnglishFallback({
       invalidObject: "L'objet est invalide. Examinez ses erreurs de compilation ou compilez-le explicitement.",
       loading: "Chargement des paramètres de la routine…",
       unsupported: "Ce serveur ne prend pas en charge le débogage PL/SQL.",
+      editorDeclaration: "Veuillez sélectionner le nom de la déclaration de la procédure ou de la fonction ; les membres d'un package doivent sélectionner la déclaration au niveau du package.",
+      editorContextChanged: "Le contenu de l'éditeur ne correspond pas à l'objet d'origine. Veuillez rouvrir le code source de l'objet.",
+      finishCurrent: "Veuillez d'abord terminer ou reprendre la session de débogage actuelle.",
     },
     log: {
       empty: "Aucune activité de débogage pour l'instant",
@@ -15303,6 +15316,8 @@ export default withEnglishFallback({
       textValue: "Valeur",
       title: "Déboguer en PL/SQL",
       utcOffset: "Décalage UTC",
+      executionHelp:
+        "Le programme peut écrire des données, valider des transactions ou exécuter des DDL. La fermeture du débogueur ne peut pas annuler les résultats des transactions validées par le programme lui-même ou des transactions autonomes ; si la connexion de contrôle est perdue, le programme peut continuer à s'exécuter.",
     },
     state: {
       finished: "terminé",

@@ -133,6 +133,7 @@ import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { createCapsLockShiftShortcutHandler, needsCapsLockGuard, type CapsLockShiftShortcutBinding } from "@/lib/editor/capsLockShiftShortcut";
 import { trimmedSelectionLayer } from "@/lib/editor/codemirrorTrimmedSelectionLayer";
 import { highlightActiveCursorLineGutter } from "@/lib/editor/codemirrorActiveLineGutter";
+import { compilerErrorGutter, setCompilerErrorLines } from "@/lib/editor/codemirrorCompilerErrors";
 import { editorClipboardLineEndingsExtension } from "@/lib/editor/editorClipboardLineEndings";
 import { applyVimConfig, isVimMappingCommand, loadVimConfig } from "@/lib/editor/vimConfig";
 import { createVimImeGuard } from "@/lib/editor/vimImeGuard";
@@ -172,7 +173,7 @@ import { createQueryEditorImeSyllableSpaceGuard } from "@/lib/editor/queryEditor
 import { isSchemaAware, isSingleDatabase, supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste, supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
+import { launchPlDebugFromEditor } from "@/components/debug/plDebugLaunch";
 import { extractQualifiedIdentifierPartsAt, normalizeLocateCandidate, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveQueryContextCandidateDatabase, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
 import type { SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import * as api from "@/lib/backend/api";
@@ -261,6 +262,13 @@ const editorRef = ref<HTMLDivElement>();
 useQueryEditorLayout(editorRef);
 
 const view = shallowRef<EditorViewType | null>(null);
+watch(
+  [view, () => props.compilerErrorLines],
+  ([editor, lines], [, previous]) => {
+    if (editor && (lines?.length || previous?.length)) editor.dispatch({ effects: setCompilerErrorLines.of(lines ?? []) });
+  },
+  { flush: "post" },
+);
 const contextMenuOpen = ref(false);
 let contextMenuPointerCleanup: (() => void) | null = null;
 
@@ -1543,19 +1551,15 @@ const contextMenuActions: QueryEditorContextMenuActions = {
     const currentView = view.value;
     if (!currentView || !props.connectionId || !props.database) return;
     const selection = currentView.state.selection.main;
-    const selectedText = currentView.state.doc.sliceString(selection.from, selection.to);
-    const connectionTarget = {
+    void launchPlDebugFromEditor({
       connectionId: props.connectionId,
       database: props.database,
       databaseType: effectiveDatabaseTypeForConnection(connectionStore.getConfig(props.connectionId)) ?? props.databaseType,
       schema: props.schema,
-    };
-    if (!selectedText.trim() && props.debugRoutine) {
-      const { schema, name, objectType } = props.debugRoutine;
-      void launchPlDebug({ ...connectionTarget, schema: schema ?? props.schema, objectName: name, objectType });
-      return;
-    }
-    void launchPlDebugAnonymous({ ...connectionTarget, selectedText, documentText: sqlDocumentText(currentView.state.doc) });
+      tabId: props.tabId,
+      selection,
+      documentText: sqlDocumentText(currentView.state.doc),
+    });
   },
   executeFromContextMenu,
   executeAllFromContextMenu,
@@ -2614,6 +2618,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         createQueryEditorLineNumberAlignmentExtension(ViewPlugin),
         currentStatementFrameExtension,
         highlightActiveCursorLineGutter(),
+        compilerErrorGutter,
         keepGuttersAttachedDuringSync(ViewPlugin),
         highlightSpecialChars(),
         initializedRuntime.historyResetComp.of(history()),

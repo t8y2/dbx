@@ -102,6 +102,7 @@ async fn public_lob_request_cancels_while_waiting_for_transaction_connection() {
             "txn".into(),
             TransactionSession {
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: None,
                 connection: connection.clone(),
                 pool_key: "lob".into(),

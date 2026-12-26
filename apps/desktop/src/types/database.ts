@@ -3031,6 +3031,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     | "processlist"
     | "sqlserver-trace"
     | "pl-debug"
+    | "pl-routine"
     | "mysql-dashboard"
     | "postgres-dashboard"
     | "xugu-dashboard"
@@ -3039,6 +3040,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     | "plugin-workbench"
     | "plugin-filesystem"
     | "database-search";
+  routineExecutionTarget?: { connectionId: string; database: string; schema?: string | null; objectType: string; objectName: string; packageName?: string | null };
   pluginWorkbench?: {
     /** Host command that created this tab; distinct commands can share a workbench. */
     commandId?: string;
@@ -3171,10 +3173,13 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
    * 带上对象标识：tab 可能被复用去看另一个对象，那时旧错误必须丢弃，否则会把错误行
    * 指到一份无关的源码上。纯运行期字段，不进落盘白名单。
    */
+  objectSourceEditorRevision?: number;
   objectSourceCompileErrors?: {
     name: string;
     objectType: ObjectSourceKind;
-    messages: { attribute: string; line: number; position: number; text: string }[];
+    editorRevision?: number;
+    executionId?: string;
+    messages: { attribute: string; line: number; position: number; text: string; unlocated?: boolean }[];
   };
   /**
    * 保存对象源码的进行态。保存要先校验、再提交 DDL、最后读回验证，每一步都是一次

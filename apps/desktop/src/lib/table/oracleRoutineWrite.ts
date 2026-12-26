@@ -57,6 +57,7 @@ export class OracleRoutineWriteError extends Error {
     public readonly operationId: string,
     public readonly operation: OracleRoutineOperation | null,
     message: string,
+    public readonly matchesDraft = false,
   ) {
     super(message);
     this.name = "OracleRoutineWriteError";
@@ -67,7 +68,7 @@ export function oracleRoutineOperationVerified(operation: OracleRoutineOperation
   return operation.lifecycle === "terminal" && operation.dispatched && operation.acknowledged && operation.readback?.state === "verified";
 }
 
-export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation): void {
+export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation, matchesDraft = true): void {
   if (oracleRoutineOperationVerified(operation)) return;
   const pending = operation.lifecycle === "running" || operation.lifecycle === "unproven";
   const stateKey = operation.readback?.state === "invalid" ? "objects.routineReadbackInvalid" : operation.readback?.state === "missing" ? "objects.routineReadbackMissing" : operation.readback?.state === "definition-mismatch" ? "objects.routineReadbackMismatch" : null;
@@ -84,7 +85,7 @@ export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation):
   ]
     .filter(Boolean)
     .join("\n");
-  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(pending ? "objects.routineWritePending" : "objects.routineWriteUnverified", { operationId: operation.operationId })}${details ? `\n${details}` : ""}`);
+  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(pending ? "objects.routineWritePending" : "objects.routineWriteUnverified", { operationId: operation.operationId })}${details ? `\n${details}` : ""}`, matchesDraft);
 }
 
 /** Prepare BEFORE production confirmation, execute the exact approved draft
@@ -127,9 +128,10 @@ export async function prepareOracleRoutineSourceSave(input: OracleRoutineSaveInp
           pendingSaves.delete(key);
           await releaseOracleRoutineOperations([pending.operation.operationId]);
         }
-        requireVerifiedOracleRoutine(observed.operation);
+        const matchesDraft = input.sql === pending.input.sql && input.identity.kind === pending.input.identity.kind;
+        requireVerifiedOracleRoutine(observed.operation, matchesDraft);
         // Reconciliation of the previous SQL must never mark a newer draft clean.
-        if (input.sql !== pending.input.sql || input.identity.kind !== pending.input.identity.kind) throw new OracleRoutineWriteError(pending.operation.operationId, observed.operation, i18n.global.t("objects.routineWriteDraftChanged"));
+        if (!matchesDraft) throw new OracleRoutineWriteError(pending.operation.operationId, observed.operation, i18n.global.t("objects.routineWriteDraftChanged"));
         return observed.operation;
       };
     }

@@ -172,6 +172,7 @@ import CloudSyncSelectionDialog from "@/components/editor/CloudSyncSelectionDial
 import DangerConfirmDialog from "./DangerConfirmDialog.vue";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useTheme } from "@/composables/useTheme";
+import { useUiShell, type AppUiShell } from "@/composables/useUiShell";
 import { copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 import { importClipboardApiKeyAfterConfirmation, type AiConfigDeepLinkDraft } from "@/lib/ai/aiConfigDeepLink";
 import { clearDebugLogs as clearStoredDebugLogs, downloadDebugLogs, getDebugLogBundleText } from "@/lib/backend/debugLog";
@@ -503,6 +504,7 @@ const savedSqlStore = useSavedSqlStore();
 const promptTemplateStore = usePromptTemplateStore();
 const tunnelProfileStore = useTunnelProfileStore();
 const { isDark, themeMode, themePalette, activeCustomUiColors, cornerStyle, setThemeMode, setThemePalette, previewThemePalette, clearThemePalettePreview, setCustomUiColors, resetCustomUiColors, setCornerStyle } = useTheme();
+const { uiShell, setUiShell } = useUiShell();
 const { previewUiFontFamily, clearUiFontFamilyPreview } = useUiFontFamilyPreview();
 const APPEARANCE_POINTER_PREVIEW_DELAY_MS = 80;
 const themePaletteOptionPreview = createDelayedPreview<AppThemePalette>(previewThemePalette, APPEARANCE_POINTER_PREVIEW_DELAY_MS);
@@ -612,6 +614,16 @@ const appCornerStyleOptions = computed(() => [
     value: "large" as AppCornerStyle,
     label: t("settings.cornerStyleLarge"),
     previewRadius: "10px",
+  },
+]);
+const appUiShellOptions = computed((): Array<{ value: AppUiShell; label: string }> => [
+  {
+    value: "navicat",
+    label: t("settings.uiShellNavicat"),
+  },
+  {
+    value: "dbx",
+    label: t("settings.uiShellDbx"),
   },
 ]);
 
@@ -10263,6 +10275,31 @@ onUnmounted(() => {
                       {{ option.label }}
                     </Button>
                   </div>
+                </div>
+              </div>
+
+              <Separator />
+
+              <div class="settings-appearance-group" data-ui-shell-settings>
+                <div class="space-y-0.5">
+                  <Label>{{ t("settings.uiShell") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.uiShellDesc") }}</p>
+                </div>
+                <div class="settings-appearance-choice-grid">
+                  <Button
+                    v-for="option in appUiShellOptions"
+                    :key="option.value"
+                    type="button"
+                    variant="outline"
+                    class="settings-choice-card h-auto justify-start border p-3"
+                    :class="uiShell === option.value ? 'dbx-choice-selected' : ''"
+                    :data-ui-shell-option="option.value"
+                    @click="setUiShell(option.value)"
+                  >
+                    <div class="w-full min-w-0 text-left">
+                      <div class="text-sm font-medium">{{ option.label }}</div>
+                    </div>
+                  </Button>
                 </div>
               </div>
 

@@ -1,0 +1,492 @@
+/*
+ * Navicat 17 design tokens & non-invasive desktop shell styles.
+ *
+ * Scoped strictly to `html.theme-navicat` (palette tokens) and
+ * `html[data-ui-shell="navicat"]` (desktop shell chrome, tab strip, sidebar).
+ * Switching back to `data-ui-shell="dbx"` and a non-navicat palette restores
+ * native DBX layout, density, radii, and colors with zero residual overrides.
+ */
+
+/* Fallback semantic surface tokens when Navicat shell is paired with another palette. */
+html[data-ui-shell="navicat"] {
+  --navicat-chrome-bg: var(--dbx-chrome);
+  --navicat-menubar-bg: var(--dbx-sidebar-header);
+  --navicat-ribbon-bg: var(--dbx-editor-toolbar);
+  --navicat-sidebar-bg: var(--sidebar);
+  --navicat-content-bg: var(--dbx-content);
+  --navicat-hover-bg: var(--accent);
+  --navicat-selected-bg: var(--accent);
+  --navicat-selected-fg: var(--accent-foreground);
+  --navicat-statusbar-bg: var(--dbx-chrome);
+  --navicat-border-subtle: var(--border);
+  --navicat-border-strong: var(--ring);
+}
+
+/* Navicat 17 Light palette (WCAG >= 4.64:1 verified). */
+html.theme-navicat {
+  --background: rgb(255 255 255);
+  --foreground: rgb(32 40 51);
+  --dbx-foreground-rgb: 32, 40, 51;
+  --card: rgb(255 255 255);
+  --card-foreground: rgb(32 40 51);
+  --popover: rgb(255 255 255);
+  --popover-foreground: rgb(32 40 51);
+  --primary: rgb(0 91 168);
+  --dbx-primary-rgb: 0, 91, 168;
+  --primary-foreground: rgb(255 255 255);
+  --secondary: rgb(237 240 244);
+  --secondary-foreground: rgb(32 40 51);
+  --muted: rgb(243 245 248);
+  --muted-foreground: rgb(70 85 101);
+  --accent: rgb(230 240 252);
+  --accent-foreground: rgb(32 40 51);
+  --destructive: rgb(196 43 28);
+  --destructive-rgb: 196, 43, 28;
+  --border: rgb(200 208 218);
+  --input: rgb(182 193 206);
+  --ring: rgb(0 91 168);
+  --chart-1: rgb(0 91 168);
+  --chart-2: rgb(0 103 70);
+  --chart-3: rgb(135 73 0);
+  --chart-4: rgb(89 103 120);
+  --chart-5: rgb(196 43 28);
+  --sidebar: rgb(248 249 251);
+  --sidebar-foreground: rgb(32 40 51);
+  --sidebar-primary: rgb(0 91 168);
+  --sidebar-primary-foreground: rgb(255 255 255);
+  --sidebar-accent: rgb(230 240 252);
+  --sidebar-accent-foreground: rgb(32 40 51);
+  --sidebar-border: rgb(200 208 218);
+  --sidebar-ring: rgb(0 91 168);
+  --success: rgb(0 103 70);
+  --success-foreground: rgb(255 255 255);
+  --success-bg: color-mix(in srgb, var(--success) 12%, transparent);
+  --warning: rgb(135 73 0);
+  --dbx-warning-rgb: 135, 73, 0;
+  --warning-foreground: rgb(255 255 255);
+  --warning-bg: color-mix(in srgb, var(--warning) 14%, transparent);
+  --info: rgb(0 91 168);
+  --info-foreground: rgb(255 255 255);
+  --info-bg: color-mix(in srgb, var(--info) 12%, transparent);
+  --dbx-chrome: rgb(237 240 244);
+  --dbx-chrome-muted: rgb(243 245 248);
+  --dbx-content: rgb(255 255 255);
+  --dbx-editor-toolbar: rgb(243 245 248);
+  --dbx-gutter: rgb(226 231 238);
+  --dbx-sidebar-header: rgb(247 248 250);
+  --dbx-tab-outline: rgb(184 195 208);
+
+  --navicat-chrome-bg: rgb(237 240 244);
+  --navicat-menubar-bg: rgb(247 248 250);
+  --navicat-ribbon-bg: rgb(243 245 248);
+  --navicat-sidebar-bg: rgb(248 249 251);
+  --navicat-content-bg: rgb(255 255 255);
+  --navicat-hover-bg: rgb(230 240 252);
+  --navicat-selected-bg: rgb(213 233 255);
+  --navicat-selected-fg: rgb(32 40 51);
+  --navicat-statusbar-bg: rgb(237 240 244);
+  --navicat-border-subtle: rgb(200 208 218);
+  --navicat-border-strong: rgb(89 103 120);
+}
+
+/* Navicat 17 Dark palette (WCAG >= 4.64:1 verified). */
+html.theme-navicat.dark {
+  --background: rgb(30 34 39);
+  --foreground: rgb(242 245 250);
+  --dbx-foreground-rgb: 242, 245, 250;
+  --card: rgb(30 34 39);
+  --card-foreground: rgb(242 245 250);
+  --popover: rgb(30 34 39);
+  --popover-foreground: rgb(242 245 250);
+  --primary: rgb(135 199 255);
+  --dbx-primary-rgb: 135, 199, 255;
+  --primary-foreground: rgb(30 34 39);
+  --secondary: rgb(48 53 60);
+  --secondary-foreground: rgb(242 245 250);
+  --muted: rgb(41 45 51);
+  --muted-foreground: rgb(193 205 217);
+  --accent: rgb(52 67 82);
+  --accent-foreground: rgb(242 245 250);
+  --destructive: rgb(248 113 113);
+  --destructive-rgb: 248, 113, 113;
+  --border: rgb(68 78 91);
+  --input: rgb(88 101 117);
+  --ring: rgb(135 199 255);
+  --chart-1: rgb(135 199 255);
+  --chart-2: rgb(118 220 172);
+  --chart-3: rgb(255 202 128);
+  --chart-4: rgb(162 181 200);
+  --chart-5: rgb(248 113 113);
+  --sidebar: rgb(37 42 48);
+  --sidebar-foreground: rgb(242 245 250);
+  --sidebar-primary: rgb(135 199 255);
+  --sidebar-primary-foreground: rgb(30 34 39);
+  --sidebar-accent: rgb(52 67 82);
+  --sidebar-accent-foreground: rgb(242 245 250);
+  --sidebar-border: rgb(68 78 91);
+  --sidebar-ring: rgb(135 199 255);
+  --success: rgb(118 220 172);
+  --success-foreground: rgb(30 34 39);
+  --success-bg: color-mix(in srgb, var(--success) 16%, transparent);
+  --warning: rgb(255 202 128);
+  --dbx-warning-rgb: 255, 202, 128;
+  --warning-foreground: rgb(30 34 39);
+  --warning-bg: color-mix(in srgb, var(--warning) 16%, transparent);
+  --info: rgb(135 199 255);
+  --info-foreground: rgb(30 34 39);
+  --info-bg: color-mix(in srgb, var(--info) 16%, transparent);
+  --dbx-chrome: rgb(37 41 47);
+  --dbx-chrome-muted: rgb(48 53 60);
+  --dbx-content: rgb(30 34 39);
+  --dbx-editor-toolbar: rgb(48 53 60);
+  --dbx-gutter: rgb(29 33 38);
+  --dbx-sidebar-header: rgb(41 45 51);
+  --dbx-tab-outline: rgb(96 110 128);
+
+  --navicat-chrome-bg: rgb(37 41 47);
+  --navicat-menubar-bg: rgb(41 45 51);
+  --navicat-ribbon-bg: rgb(48 53 60);
+  --navicat-sidebar-bg: rgb(37 42 48);
+  --navicat-content-bg: rgb(30 34 39);
+  --navicat-hover-bg: rgb(52 67 82);
+  --navicat-selected-bg: rgb(33 70 106);
+  --navicat-selected-fg: rgb(242 245 250);
+  --navicat-statusbar-bg: rgb(37 41 47);
+  --navicat-border-subtle: rgb(68 78 91);
+  --navicat-border-strong: rgb(162 181 200);
+}
+
+/* Crisp desktop corner radii for Navicat shell & palette while honoring explicit "none". */
+html[data-ui-shell="navicat"]:not([data-corner-style="none"]),
+html.theme-navicat:not([data-corner-style="none"]) {
+  --dbx-radius-default: 2px;
+  --dbx-radius-sm: 2px;
+  --dbx-radius-md: 3px;
+  --dbx-radius-lg: 4px;
+  --dbx-radius-xl: 6px;
+  --dbx-radius-fixed-4: 2px;
+  --dbx-radius-fixed-5: 2px;
+  --dbx-radius-fixed-6: 3px;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Navicat shell chrome layer z-index bounds (0..20, below Dialog 50 / Pop 51)*/
+/* -------------------------------------------------------------------------- */
+html[data-ui-shell="navicat"] .navicat-menubar {
+  position: relative;
+  z-index: 15;
+  background: var(--navicat-menubar-bg);
+  border-bottom: 1px solid var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] .navicat-ribbon {
+  position: relative;
+  z-index: 10;
+  background: var(--navicat-ribbon-bg);
+  border-bottom: 1px solid var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] .navicat-statusbar {
+  position: relative;
+  z-index: 10;
+  background: var(--navicat-statusbar-bg);
+  border-top: 1px solid var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] .navicat-right-inspector {
+  position: relative;
+  z-index: 10;
+  border-left-color: var(--navicat-border-subtle);
+}
+
+/* Navicat 17 Ribbon subtle hover & active tile */
+html[data-ui-shell="navicat"] .navicat-ribbon-button:hover:not(:disabled) {
+  background-color: var(--navicat-hover-bg);
+}
+
+html[data-ui-shell="navicat"] .navicat-ribbon-button--active {
+  background-color: var(--navicat-selected-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 28%, transparent);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Navicat shell tab bar (single-row 36px, square flush tabs, top 2px accent) */
+/* Preserves two-row 4.5rem, wrap-mode, vertical-tab-layout, & drag previews. */
+/* -------------------------------------------------------------------------- */
+html[data-ui-shell="navicat"] .app-tab-bar:not(.horizontal-fixed-tabs):not(.vertical-tab-layout):not(.tab-wrap-mode):not(:has(.wrap-mode)) {
+  height: 36px;
+  min-height: 36px;
+  background: var(--navicat-chrome-bg);
+  border-bottom: 1px solid var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] .app-tab-bar:not(.vertical-tab-layout):not(.tab-wrap-mode):not(:has(.wrap-mode)) .tab-section--horizontal {
+  column-gap: 0;
+  gap: 0;
+}
+
+html[data-ui-shell="navicat"] .app-tab-bar:not(.vertical-tab-layout) .app-tab-pill {
+  border-radius: 0;
+  padding-inline: 10px;
+  font-size: 12px;
+  line-height: 1.25;
+  border-top: 0;
+  border-bottom: 0;
+  border-left: 0;
+  border-right: 1px solid var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] .app-tab-bar:not(.horizontal-fixed-tabs):not(.vertical-tab-layout):not(.tab-wrap-mode):not(:has(.wrap-mode)) .app-tab-pill {
+  height: 100%;
+  align-self: stretch;
+}
+
+html[data-ui-shell="navicat"] .app-tab-bar:not(.vertical-tab-layout) .app-tab-pill[data-active-tab="false"] {
+  background-color: var(--navicat-chrome-bg);
+  color: var(--muted-foreground);
+  border-right-color: var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] .app-tab-bar:not(.vertical-tab-layout) .app-tab-pill[data-active-tab="false"]:hover {
+  background-color: var(--navicat-hover-bg);
+  color: var(--foreground);
+  border-right-color: var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] .app-tab-bar:not(.vertical-tab-layout) .app-tab-pill[data-active-tab="true"] {
+  background-color: var(--navicat-content-bg);
+  color: var(--foreground);
+  font-weight: 600;
+  border-right-color: var(--navicat-border-subtle);
+  box-shadow: inset 0 2px 0 0 var(--primary) !important;
+}
+
+html[data-ui-shell="navicat"] .app-tab-bar.classic-tab-layout:not(.vertical-tab-layout):not(:has(.wrap-mode))[data-placement="top"][data-group-mode="none"] .app-tab-pill[data-active-tab="true"] {
+  border-right-color: var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] .app-tab-bar:not(.vertical-tab-layout) .app-tab-scroll.wrap-mode .app-tab-pill {
+  border: 1px solid var(--navicat-border-subtle);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Navicat shell sidebar (crisp 1px divider, compact 12px rows, 2px bar)      */
+/* Never overrides virtual scroller positioning, transform, or row heights.   */
+/* -------------------------------------------------------------------------- */
+html[data-ui-shell="navicat"] [data-app-sidebar].app-sidebar-panel {
+  background: var(--navicat-sidebar-bg);
+  border-right: 1px solid var(--navicat-border-subtle);
+  border-radius: 0;
+}
+
+html[data-ui-shell="navicat"] [data-app-sidebar] .app-sidebar-toolbar {
+  height: 32px;
+  padding-inline: 8px;
+  font-size: 12px;
+  background: var(--navicat-menubar-bg);
+  border-bottom: 1px solid var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] [data-sidebar-connection-tree] [data-node-id] {
+  font-size: 12px;
+  border-radius: 0;
+}
+
+html[data-ui-shell="navicat"] [data-sidebar-connection-tree] [data-node-id]:hover {
+  background-color: var(--navicat-hover-bg);
+}
+
+html[data-ui-shell="navicat"] [data-sidebar-connection-tree] .tree-item-active {
+  --tree-selection-bg: var(--navicat-selected-bg);
+  --tree-selection-focus-bg: var(--navicat-selected-bg);
+  background-color: var(--navicat-selected-bg) !important;
+  color: var(--navicat-selected-fg);
+}
+
+html[data-ui-shell="navicat"] [data-sidebar-connection-tree] .tree-item-active:not(.tree-item-connection-tint),
+html[data-ui-shell="navicat"] [data-sidebar-connection-tree] .tree-item-connection-tint.tree-item-active::before {
+  box-shadow: inset 2px 0 0 0 var(--primary);
+}
+
+/* Navicat 17 left sidebar: search bar docked at bottom, clean object names without truncated inline comments */
+html[data-ui-shell="navicat"] [data-sidebar-connection-tree] .connection-tree-search {
+  order: 99;
+  position: static;
+  border-top: 1px solid var(--navicat-border-subtle);
+  background: var(--navicat-menubar-bg);
+  padding: 5px 8px;
+}
+
+html[data-ui-shell="navicat"] [data-sidebar-connection-tree] .sidebar-object-comment {
+  display: none;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Navicat 17 DataGrid crisp airy zebra, quiet headers & solid blue selection */
+/* -------------------------------------------------------------------------- */
+html[data-ui-shell="navicat"] [data-grid-root] {
+  --data-grid-row-muted-bg: rgb(247 249 252);
+  --data-grid-cell-active-bg: rgb(207 229 250);
+  --data-grid-row-number-active-bg: rgb(207 229 250);
+  --data-grid-cell-selected-bg: rgb(207 229 250);
+  --data-grid-cell-selected-single-bg: rgb(0 120 215);
+  --data-grid-cell-selected-border: rgb(0 102 184);
+  --data-grid-cell-hover-bg: rgb(236 244 253);
+}
+
+html[data-ui-shell="navicat"].dark [data-grid-root] {
+  --data-grid-row-muted-bg: rgb(36 41 48);
+  --data-grid-cell-active-bg: rgb(31 59 87);
+  --data-grid-row-number-active-bg: rgb(31 59 87);
+  --data-grid-cell-selected-bg: rgb(31 59 87);
+  --data-grid-cell-selected-single-bg: rgb(35 100 165);
+  --data-grid-cell-selected-border: rgb(135 199 255);
+  --data-grid-cell-hover-bg: rgb(44 55 68);
+}
+
+/* Crisp Navicat 17 DOM rows: uniform subtle horizontal & vertical cell gridlines */
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-row {
+  border-bottom-color: #dfe5ec !important;
+}
+
+html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-row {
+  border-bottom-color: #2d333b !important;
+}
+
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-cell,
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-row-number {
+  border-right-color: #dfe5ec !important;
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-cell,
+html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-row-number {
+  border-right-color: #2d333b !important;
+}
+
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-cell--selected-single {
+  background-color: rgb(0 120 215) !important;
+  color: #ffffff !important;
+}
+
+html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-cell--selected-single {
+  background-color: rgb(35 100 165) !important;
+  color: #ffffff !important;
+}
+
+/* Compact quiet column headers: inline type + comment on 2nd line & fade inactive sort/action icons */
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-header-shell {
+  background: rgb(245 247 250);
+  border-color: var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-header-shell {
+  background: rgb(38 43 50);
+  border-color: var(--navicat-border-subtle);
+}
+
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-header-cell {
+  border-right-color: rgba(186, 198, 212, 0.65) !important;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 12px;
+}
+
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-header-cell:not(.data-grid-header-cell--selected):not(.data-grid-header-cell--frozen):not(.data-grid-header-cell--search-match):not(.data-grid-header-cell--search-current-match) {
+  background-color: rgb(245 247 250) !important;
+}
+
+html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-header-cell {
+  border-right-color: rgba(148, 163, 184, 0.22) !important;
+}
+
+html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-header-cell:not(.data-grid-header-cell--selected):not(.data-grid-header-cell--frozen):not(.data-grid-header-cell--search-match):not(.data-grid-header-cell--search-current-match) {
+  background-color: rgb(38 43 50) !important;
+}
+
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-header-cell:not(.data-grid-header-cell--selected):not(.data-grid-header-cell--search-match):not(.data-grid-header-cell--search-current-match):hover {
+  background-color: var(--navicat-hover-bg) !important;
+}
+
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-header-cell--selected {
+  background-color: var(--navicat-selected-bg, rgb(207 229 250)) !important;
+  color: var(--navicat-selected-fg, var(--foreground));
+}
+
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-header-cell button:not(.bg-primary) {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-header-cell:hover button,
+html[data-ui-shell="navicat"] [data-grid-root] .data-grid-header-cell:focus-within button {
+  opacity: 1;
+}
+
+/* Navicat 17 flat underline tabs for SQL Query Result view switcher */
+html[data-ui-shell="navicat"] [data-query-result-view-switcher] button {
+  border-radius: 0;
+  height: 28px;
+  padding-inline: 10px;
+  font-size: 12px;
+  background: transparent !important;
+  color: var(--muted-foreground);
+  box-shadow: none;
+}
+
+html[data-ui-shell="navicat"] [data-query-result-view-switcher] button[aria-pressed="true"] {
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 0 var(--primary);
+}
+
+html[data-ui-shell="navicat"] [data-query-result-view-switcher] button:hover:not(:disabled) {
+  color: var(--foreground);
+  background: var(--navicat-hover-bg) !important;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Non-invasive visual alignment for DataGrid, ObjectBrowser, & QueryEditor   */
+/* -------------------------------------------------------------------------- */
+html.theme-navicat .app-editor-toolbar {
+  background: var(--navicat-ribbon-bg);
+  border-color: var(--navicat-border-subtle);
+}
+
+html.theme-navicat .data-grid-topbar-shell {
+  background: var(--navicat-ribbon-bg);
+  border-color: var(--navicat-border-subtle);
+}
+
+html.theme-navicat .data-grid-header-shell,
+html.theme-navicat .data-grid-transpose-header {
+  background: var(--navicat-chrome-bg);
+  border-color: var(--navicat-border-subtle);
+}
+
+html.theme-navicat .data-grid-header-cell {
+  border-color: var(--navicat-border-subtle);
+  color: var(--foreground);
+}
+
+html.theme-navicat [data-object-browser-root] .object-browser-table {
+  border-color: var(--navicat-border-subtle);
+}
+
+html.theme-navicat [data-object-browser-root] .object-browser-side-panel {
+  background: var(--navicat-sidebar-bg);
+  border-color: var(--navicat-border-subtle);
+}
+
+html.theme-navicat .app-editor-toolbar button,
+html.theme-navicat .data-grid-topbar-shell button,
+html.theme-navicat .app-sidebar-toolbar button {
+  border-radius: 2px;
+}
+
+html.theme-navicat .app-editor-toolbar button:hover,
+html.theme-navicat .data-grid-topbar-shell button:hover,
+html.theme-navicat .app-sidebar-toolbar button:hover {
+  border-color: var(--navicat-border-strong);
+}

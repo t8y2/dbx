@@ -34,6 +34,8 @@ import {
   MessageSquareText,
 } from "@lucide/vue";
 import { supportsInsertValueHints } from "@/lib/sql/insertValueHints";
+import { useUiShell } from "@/composables/useUiShell";
+import { resolveNavicatText } from "@/components/layout/navicat/navicatToolbarContract";
 import { Button } from "@/components/ui/button";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -147,7 +149,11 @@ const emit = defineEmits<{
   dismissAutoCommitSessionTxnRolledBack: [];
 }>();
 
-const { t } = useI18n();
+const { t, te } = useI18n();
+const { isNavicatShell } = useUiShell();
+function navicatLabel(key: string, fallback: string): string {
+  return resolveNavicatText(t, te, key, fallback);
+}
 const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
@@ -685,9 +691,8 @@ defineExpose({
         <TooltipTrigger as-child>
           <Button
             :variant="activeTab.isExecuting ? 'destructive' : 'ghost'"
-            size="icon"
-            class="h-6 w-6"
-            :class="executeButtonClass"
+            :size="isNavicatShell ? 'sm' : 'icon'"
+            :class="[isNavicatShell ? 'h-6 shrink-0 gap-1 px-2 text-xs font-medium' : 'h-6 w-6', executeButtonClass]"
             :disabled="activeTab.isCancelling || activeTab.isExplaining || (!activeTab.isExecuting && !hasExecutableSql)"
             @mousedown.prevent="onExecutePointerDown"
             @click="onExecuteClick"
@@ -695,6 +700,7 @@ defineExpose({
             <Loader2 v-if="activeTab.isCancelling" class="h-3.5 w-3.5 animate-spin" />
             <Square v-else-if="activeTab.isExecuting" class="h-3.5 w-3.5 fill-current" />
             <Play v-else class="h-3.5 w-3.5" />
+            <span v-if="isNavicatShell">{{ activeTab.isExecuting ? navicatLabel("navicat.stop", "Stop") : navicatLabel("navicat.run", "Run") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ activeTab.isExecuting ? t("toolbar.stopQuery") : executeShortcutTooltip }}</TooltipContent>
@@ -760,14 +766,14 @@ defineExpose({
         <TooltipTrigger as-child>
           <Button
             :variant="activeTab.isExplaining ? 'destructive' : 'ghost'"
-            size="icon"
-            class="h-6 w-6"
-            :class="activeTab.isExplaining ? '' : 'text-violet-600 hover:bg-violet-500/10 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200'"
+            :size="isNavicatShell ? 'sm' : 'icon'"
+            :class="[isNavicatShell ? 'h-6 shrink-0 gap-1 px-1.5 text-xs' : 'h-6 w-6', activeTab.isExplaining ? '' : 'text-violet-600 hover:bg-violet-500/10 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200']"
             :disabled="activeTab.isExecuting || (!activeTab.isExplaining && !hasExecutableSql)"
             @click="activeTab.isExplaining ? emit('cancel') : emit('explain')"
           >
             <Square v-if="activeTab.isExplaining" class="h-3.5 w-3.5 fill-current" />
             <GitBranch v-else class="h-3.5 w-3.5" />
+            <span v-if="isNavicatShell">{{ activeTab.isExplaining ? navicatLabel("navicat.stop", "Stop") : navicatLabel("navicat.explain", "Explain") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ activeTab.isExplaining ? t("toolbar.stopExplain") : explainPlanTooltip }}</TooltipContent>
@@ -808,8 +814,15 @@ defineExpose({
       </Tooltip>
       <Tooltip v-if="showFormatButton">
         <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6 text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300 dark:hover:text-amber-200" :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText" @click="emit('formatSql')">
+          <Button
+            variant="ghost"
+            :size="isNavicatShell ? 'sm' : 'icon'"
+            :class="isNavicatShell ? 'h-6 shrink-0 gap-1 px-1.5 text-xs text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300 dark:hover:text-amber-200' : 'h-6 w-6 text-amber-600 hover:bg-amber-500/10 hover:text-amber-700 dark:text-amber-300 dark:hover:text-amber-200'"
+            :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText"
+            @click="emit('formatSql')"
+          >
             <AlignLeft class="h-3.5 w-3.5" />
+            <span v-if="isNavicatShell">{{ navicatLabel("navicat.beautify", "Beautify") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ formatSqlTooltip }}</TooltipContent>
@@ -931,8 +944,15 @@ defineExpose({
       </Button>
       <Tooltip v-if="!isObjectSourceTab">
         <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6 text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200" :disabled="!canSavePrimary" @click="emit('saveSql', props.activeTab.id)">
+          <Button
+            variant="ghost"
+            :size="isNavicatShell ? 'sm' : 'icon'"
+            :class="isNavicatShell ? 'h-6 shrink-0 gap-1 px-1.5 text-xs text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200' : 'h-6 w-6 text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200'"
+            :disabled="!canSavePrimary"
+            @click="emit('saveSql', props.activeTab.id)"
+          >
             <Save class="h-3.5 w-3.5" />
+            <span v-if="isNavicatShell">{{ navicatLabel("navicat.save", "Save") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ saveTooltip }}</TooltipContent>

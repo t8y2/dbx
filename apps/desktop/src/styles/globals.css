@@ -2849,7 +2849,8 @@ body.dbx-is-resizing .cm-scroller,
   background: var(--dbx-gutter);
 }
 .app-toolbar,
-.app-tab-bar {
+.app-tab-bar,
+.plugin-shortcut-bar--rail {
   border-color: var(--border);
   background: var(--dbx-chrome);
 }

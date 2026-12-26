@@ -9256,7 +9256,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (canOpenDiagram.value) {
       items.push({ sidebarActionId: "diagram.open", label: t("diagram.open"), action: openDiagram, icon: Network });
     }
-    if (isTableNotView.value && !isSqlServerLinkedNode(node) && node.connectionId && node.database && supportsTableDataGenerate(currentDatabaseType())) {
+    if (isTableNotView.value && !isSqlServerLinkedNode(node) && node.connectionId && node.database && supportsTableDataGenerate(currentDatabaseType(), node.catalog)) {
       items.push({ sidebarActionId: "tableToolbox.generateData", label: t("tableToolbox.generateData"), action: openTableDataGenerate, icon: Database });
     }
     if (canOpenTableImport.value) {

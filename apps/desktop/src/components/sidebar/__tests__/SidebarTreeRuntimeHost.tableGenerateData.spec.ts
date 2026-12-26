@@ -44,12 +44,14 @@ describe("SidebarTreeRuntimeHost table generate data menu action", () => {
     });
   });
 
-  it("omits generate data for views, materialized views, and SQL Server linked tables", async () => {
+  it("omits generate data for views, materialized views, SQL Server linked tables, Neo4j, and external catalogs", async () => {
     for (const [dbType, node] of [
       ["postgres", { id: "view-1", type: "view", connectionId: "conn-1", database: "appdb", schema: "public", label: "v_orders" }],
       ["postgres", { id: "mv-1", type: "materialized_view", connectionId: "conn-1", database: "appdb", schema: "public", label: "mv_orders" }],
       ["sqlserver", { id: "linked-1", type: "table", connectionId: "conn-1", database: "appdb", schema: "dbo", linkedServer: "REMOTE_SRV", label: "orders" }],
       ["neo4j", { id: "neo-1", type: "table", connectionId: "conn-1", database: "neo4j", label: "Person" }],
+      ["doris", { id: "doris-ext-1", type: "table", connectionId: "conn-1", catalog: "hive_catalog", database: "ods", label: "orders" }],
+      ["starrocks", { id: "sr-ext-1", type: "table", connectionId: "conn-1", catalog: "iceberg_catalog", database: "ods", label: "orders" }],
     ] as const) {
       const { menu } = await buildTableMenu(dbType, node);
       expect(menu.find((entry) => entry.sidebarActionId === "tableToolbox.generateData")).toBeUndefined();

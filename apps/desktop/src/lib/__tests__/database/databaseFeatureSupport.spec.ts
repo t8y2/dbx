@@ -399,10 +399,14 @@ describe("supportsTableImport", () => {
 });
 
 describe("supportsTableDataGenerate", () => {
-  it("enables SQL table data generation and excludes graph and metrics engines", () => {
+  it("enables SQL table data generation and excludes graph, metrics, and external catalog targets", () => {
     expect(supportsTableDataGenerate("mysql")).toBe(true);
     expect(supportsTableDataGenerate("postgres")).toBe(true);
     expect(supportsTableDataGenerate("sqlserver")).toBe(true);
+    expect(supportsTableDataGenerate("doris")).toBe(true);
+    expect(supportsTableDataGenerate("doris", "   ")).toBe(true);
+    expect(supportsTableDataGenerate("doris", "hive_catalog")).toBe(false);
+    expect(supportsTableDataGenerate("starrocks", "iceberg_catalog")).toBe(false);
     expect(supportsTableDataGenerate("neo4j")).toBe(false);
     expect(supportsTableDataGenerate("nebula")).toBe(false);
     expect(supportsTableDataGenerate("victoriametrics")).toBe(false);

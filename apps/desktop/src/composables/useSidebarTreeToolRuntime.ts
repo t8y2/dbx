@@ -166,7 +166,7 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
 
   function openTableDataGenerate() {
     const node = activeNode.value;
-    if (node.type !== "table" || !node.connectionId || !node.database) return;
+    if (node.type !== "table" || !node.connectionId || !node.database || node.catalog?.trim()) return;
     connectionStore.tableDataGenerateSource = {
       connectionId: node.connectionId,
       database: node.database,

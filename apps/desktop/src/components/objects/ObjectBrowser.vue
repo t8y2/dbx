@@ -1035,7 +1035,7 @@ const canOpenStructureEditor = computed(() => supportsTableStructureEditing(tabl
 const canCreateSchemaIndex = computed(() => supportsSchemaIndexes.value && !connectionIsEffectivelyReadOnly(props.connection));
 const canOpenDiagram = computed(() => !!props.database && supportsSchemaDiagram(effectiveDatabaseType.value));
 const canOpenDataDictionary = computed(() => !!props.database && supportsDataDictionary(effectiveDatabaseType.value));
-const canOpenTableDataGenerate = computed(() => !!props.database && supportsTableDataGenerate(effectiveDatabaseType.value));
+const canOpenTableDataGenerate = computed(() => !!props.database && supportsTableDataGenerate(effectiveDatabaseType.value, props.catalog));
 const canOpenTableImport = computed(() => !!props.database && supportsTableImport(effectiveDatabaseType.value));
 const supportsTruncateTable = computed(() => supportsTableTruncate(effectiveDatabaseType.value));
 const supportsVacuumTable = computed(() => !connectionIsEffectivelyReadOnly(props.connection) && supportsTableVacuum(effectiveDatabaseType.value));

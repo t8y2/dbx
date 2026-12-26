@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
-import { applyParsedConnectionUrl, externalBasePath, normalizeMongoConnectionString, parseConnectionUrl } from "../../apps/desktop/src/lib/connection/connectionUrl.ts";
+import { applyParsedConnectionUrl, externalBasePath, normalizeMongoConnectionString, parseConnectionUrl, resolveMilvusEndpoint } from "../../apps/desktop/src/lib/connection/connectionUrl.ts";
 import { connectionUrlPlaceholder } from "../../apps/desktop/src/lib/connection/connectionPresentation.ts";
 import { h2FileJdbcUrlWithPath } from "../../apps/desktop/src/lib/database/h2Connection.ts";
 
@@ -879,6 +879,30 @@ test("uses the selected Rqlite profile for HTTP and HTTPS URLs", () => {
   const scheme = parseConnectionUrl("rqlite://rqlite.example.com:4001");
   assert.equal(scheme.dbType, "rqlite");
   assert.equal(scheme.ssl, false);
+});
+
+test("Milvus URLs use the HTTP protocol port unless the endpoint specifies another port", () => {
+  for (const endpoint of ["https://demo.serverless.region.cloud.zilliz.com", "https://demo.serverless.region.cloud.zilliz.com:443/"]) {
+    const parsed = parseConnectionUrl(endpoint, "milvus");
+    assert.equal(parsed.port, 443);
+    assert.equal(parsed.ssl, true);
+    assert.deepEqual(resolveMilvusEndpoint(endpoint, 19530, false), { host: parsed.host, port: 443, ssl: true });
+  }
+  assert.equal(parseConnectionUrl("http://milvus.example.com", "milvus").port, 80);
+  assert.equal(parseConnectionUrl("milvus://localhost").port, 19530);
+  assert.deepEqual(resolveMilvusEndpoint("https://cluster.region.vectordb.zillizcloud.com:19530", "", false), { host: "cluster.region.vectordb.zillizcloud.com", port: 19530, ssl: true });
+});
+
+test("Milvus submits a numeric port when clearing the field and preserves explicit ports on reconnect", () => {
+  const host = "demo.serverless.region.cloud.zilliz.com";
+  assert.deepEqual(resolveMilvusEndpoint(host, "", false), { host, port: 443, ssl: true });
+  assert.deepEqual(resolveMilvusEndpoint(host, 19530, false), { host, port: 443, ssl: true });
+  assert.deepEqual(resolveMilvusEndpoint(host, 8443, true), { host, port: 8443, ssl: true });
+  assert.deepEqual(resolveMilvusEndpoint("localhost", "", false), { host: "localhost", port: 19530, ssl: false });
+  assert.deepEqual(resolveMilvusEndpoint("secure.example.com", "", true), { host: "secure.example.com", port: 443, ssl: true });
+  assert.deepEqual(resolveMilvusEndpoint("localhost", 19530, true), { host: "localhost", port: 19530, ssl: true });
+  assert.throws(() => resolveMilvusEndpoint("https://localhost:0", "", false), /Invalid Milvus port/);
+  assert.throws(() => resolveMilvusEndpoint("localhost", 65536, false), /Invalid Milvus port/);
 });
 
 test("uses the URL protocol default port for public Rqlite endpoints", () => {

@@ -498,6 +498,27 @@ function isTidbCloudHost(host: string): boolean {
   return host.toLowerCase().endsWith(".tidbcloud.com");
 }
 
+/** The host field also accepts the HTTPS endpoint copied from Zilliz Cloud. */
+export function resolveMilvusEndpoint(host: string, port: number | string, ssl = false) {
+  host = host.trim();
+  if (/^https?:\/\//i.test(host)) {
+    ({ host, port, ssl } = parseConnectionUrl(host, "milvus"));
+  } else {
+    const defaultPort = SCHEME_PROFILES.milvus.defaultPort;
+    const serverless = /\.serverless\.[^.]+\.cloud\.zilliz\.com$/i.test(host);
+    // Vue sends an empty string when a number input is cleared. A bare
+    // Serverless host also needs to replace the form's initial plaintext port.
+    if (!String(port).trim() || (serverless && !ssl && Number(port) === defaultPort)) {
+      port = ssl || serverless ? 443 : defaultPort;
+    }
+    if (serverless) ssl = true;
+  }
+
+  port = Number(port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Milvus port");
+  return { host, port, ssl };
+}
+
 /**
  * Normalizes a user supplied base path into a prefix that can be appended to
  * a base URL. Mirrors the Rust side (`dbx-drivers` `normalize_base_path`) so
@@ -1028,7 +1049,7 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   }
 
   const isMeilisearch = profile.type === "meilisearch";
-  const usesHttpDefaultPort = isMeilisearch || profile.type === "rqlite";
+  const usesHttpDefaultPort = isMeilisearch || profile.type === "rqlite" || profile.type === "milvus";
   const defaultPort = databendOptions?.defaultPort ?? (isJdbcUrl && scheme === "oceanbase" ? 3306 : usesHttpDefaultPort && scheme === "http" ? 80 : usesHttpDefaultPort && scheme === "https" ? 443 : profile.defaultPort);
   // A Redis URL path is a numeric db index; redis-cli flags salvaged above.
   const pathDatabase = redisPath ? redisPath.database : databaseFromPath(parsed.pathname);

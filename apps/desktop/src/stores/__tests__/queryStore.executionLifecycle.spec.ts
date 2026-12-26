@@ -666,7 +666,12 @@ describe("query execution ownership", () => {
     expect(api.executeQuery).not.toHaveBeenCalled();
   });
 
-  it.each(["xugu", "oracle", "oceanbase-oracle"] as const)("forces a single agent cursor for %s full-result exports without changing grid execution", async (databaseType) => {
+  it.each([
+    { databaseType: "xugu", losesCursor: false },
+    { databaseType: "oracle", losesCursor: false },
+    { databaseType: "oceanbase-oracle", losesCursor: false },
+    { databaseType: "xugu", losesCursor: true },
+  ] as const)("validates a single agent cursor for $databaseType full-result exports (cursor lost: $losesCursor)", async ({ databaseType, losesCursor }) => {
     const { store, id, tab } = setupSql(databaseType);
     const sql = "SELECT id, grp FROM export_rows";
     tab.sql = sql;
@@ -712,14 +717,20 @@ describe("query execution ownership", () => {
       .mockResolvedValueOnce([
         {
           ...emptyResult(),
-          columns: ["id", "grp"],
-          rows: [[3, "a"]],
+          columns: losesCursor ? [] : ["id", "grp"],
+          rows: losesCursor ? [] : [[3, "a"]],
           has_more: false,
           page_has_more: false,
         },
       ]);
 
-    const exported = await store.fetchTabResultForExport(id);
+    const exportResult = store.fetchTabResultForExport(id);
+    if (losesCursor) {
+      await expect(exportResult).rejects.toThrow(i18n.global.t("grid.exportDatabaseIncomplete"));
+      expect(api.closeQuerySession).toHaveBeenCalled();
+      return;
+    }
+    const exported = await exportResult;
     expect(exported?.rows).toEqual([
       [1, "a"],
       [2, "b"],

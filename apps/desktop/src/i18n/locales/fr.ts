@@ -5882,6 +5882,8 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server n'autorise pas la suppression d'une base de données encore utilisée par d'autres sessions. Avant la suppression, ces sessions sont déconnectées de force (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) ; les requêtes en cours d'exécution et les transactions non validées sont annulées.",
     tableNameFilterCopyFrom: "Copier les règles de filtrage existantes",
+    reconnectConnection: "Reconnecter",
+    reconnectConnectionConfirm: "Reconnecter « {name} » ? Cela remplacera la session de base de données actuelle et annulera les transactions non validées ; les onglets de requête ouverts et les brouillons SQL seront conservés.",
   },
   visibleDatabases: {
     title: "Bases de données visibles",

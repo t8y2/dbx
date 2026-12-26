@@ -5963,6 +5963,8 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "O SQL Server não permite excluir um banco de dados que ainda esteja em uso por outras sessões. Antes da exclusão, essas sessões serão desconectadas à força (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); as consultas em execução e as transações não confirmadas nelas serão revertidas.",
     tableNameFilterCopyFrom: "Copiar regras de filtro existentes",
+    reconnectConnection: "Reconectar",
+    reconnectConnectionConfirm: "Reconectar “{name}”? Isso substituirá a sessão atual do banco de dados e reverterá transações não confirmadas; as abas de consulta abertas e os rascunhos SQL serão mantidos.",
   },
   visibleDatabases: {
     title: "Bancos de dados visíveis",

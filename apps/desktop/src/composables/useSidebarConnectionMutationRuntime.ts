@@ -2,6 +2,7 @@ import { computed, ref, type ShallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { connectionErrorMessage, isCancelledConnectionAttempt } from "@/stores/connection/connectionStatus";
 import { useQueryStore } from "@/stores/queryStore";
 import type { TreeNode } from "@/types/database";
 import * as api from "@/lib/backend/api";
@@ -270,6 +271,19 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     }
   }
 
+  async function reconnectConnection(connectionId: string) {
+    const config = connectionStore.getConfig(connectionId);
+    if (!config || !connectionStore.connectedIds.has(connectionId) || connectionStore.connectingIds.has(connectionId)) return;
+    if (!window.confirm(t("contextMenu.reconnectConnectionConfirm", { name: config.name }))) return;
+    try {
+      await connectionStore.reconnectConnection(connectionId);
+      toast(t("connection.connected"), 2000);
+    } catch (error) {
+      if (isCancelledConnectionAttempt(error)) return;
+      toast(t("connection.connectFailed", { message: connectionErrorMessage(error) }), 5000);
+    }
+  }
+
   async function disconnectConnection() {
     const connectionIds = selectedConnectionDisconnectTargets(activeNode.value, selectedTreeNodesInVisibleOrder())
       .filter((target) => connectionStore.connectedIds.has(target.connectionId))
@@ -515,6 +529,7 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     canBackupSqliteDatabase,
     backupSqliteDatabase,
     restoreSqliteDatabase,
+    reconnectConnection,
     disconnectConnection,
     connectionDisconnectMenuLabel,
     canDisconnectConnection,

@@ -6067,6 +6067,8 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "ลบหลังจากบังคับปิดการเชื่อมต่อที่มีอยู่",
     dropDatabaseCloseConnectionsHint: "SQL Server ไม่อนุญาตให้ลบฐานข้อมูลที่ยังถูกใช้งานโดยเซสชันอื่น ก่อนลบ ระบบจะบังคับตัดการเชื่อมต่อเซสชันเหล่านั้น (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) และคิวรีที่กำลังดำเนินการอยู่กับธุรกรรมที่ยังไม่ได้คอมมิตจะถูกย้อนกลับ",
     tableNameFilterCopyFrom: "คัดลอกกฎการกรองที่มีอยู่",
+    reconnectConnection: "เชื่อมต่อใหม่",
+    reconnectConnectionConfirm: "เชื่อมต่อ '{name}' ใหม่? การดำเนินการนี้จะแทนที่เซสชันฐานข้อมูลปัจจุบันและย้อนกลับธุรกรรมที่ยังไม่ได้ยืนยัน แท็บคิวรีที่เปิดอยู่และแบบร่าง SQL จะถูกเก็บไว้",
   },
   visibleDatabases: {
     title: "ฐานข้อมูลที่มองเห็นได้",

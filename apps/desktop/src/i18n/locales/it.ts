@@ -5768,6 +5768,8 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server non consente di eliminare un database ancora occupato da altre sessioni. Prima dell'eliminazione queste sessioni verranno disconnesse forzatamente (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); le query in esecuzione e le transazioni non confermate verranno annullate.",
     tableNameFilterCopyFrom: "Copia regole di filtro esistenti",
+    reconnectConnection: "Riconnetti",
+    reconnectConnectionConfirm: "Riconnettersi a «{name}»? Questa operazione sostituirà la sessione del database corrente ed eseguirà il rollback delle transazioni non commitate; le schede di query aperte e le bozze SQL verranno mantenute.",
   },
   visibleDatabases: {
     title: "Database Visibili",

@@ -5893,6 +5893,8 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server не позволяет удалить базу данных, которая всё ещё используется другими сеансами. Перед удалением эти сеансы будут принудительно отключены (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); выполняемые ими запросы и незафиксированные транзакции будут откатаны.",
     tableNameFilterCopyFrom: "Копировать существующие правила фильтрации",
+    reconnectConnection: "Переподключиться",
+    reconnectConnectionConfirm: "Переподключиться к «{name}»? Это заменит текущий сеанс базы данных и откатит незафиксированные транзакции; открытые вкладки запросов и черновики SQL будут сохранены.",
   },
   visibleDatabases: {
     title: "Видимые базы данных",

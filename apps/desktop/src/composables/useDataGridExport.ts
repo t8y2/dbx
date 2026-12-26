@@ -71,6 +71,7 @@ const FORMAT_META: Record<string, { ext: string; label: string }> = {
   xlsx: { ext: "xlsx", label: "Excel" },
   json: { ext: "json", label: "JSON" },
   markdown: { ext: "md", label: "Markdown" },
+  dbf: { ext: "dbf", label: "DBF (GBK)" },
   html: { ext: "html", label: "HTML" },
   sql: { ext: "sql", label: "SQL" },
   txt: { ext: "txt", label: "Text" },
@@ -183,6 +184,7 @@ export interface UseDataGridExportOptions {
   spatialValues?: ComputedRef<QueryResult["spatial_values"] | undefined>;
   columnTypes: ComputedRef<Array<string | undefined> | undefined>;
   allColumnTypes?: ComputedRef<Array<string | undefined> | undefined>;
+  dbfSourceTypes?: ComputedRef<Array<string | undefined>>;
   whereInput: ComputedRef<string | undefined>;
   orderBy: ComputedRef<string | undefined>;
   exportBatchSize: ComputedRef<number>;
@@ -1308,14 +1310,15 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return exported;
   }
 
-  async function exportLocalSnapshot(format: "csv" | "json" | "xlsx" | "markdown" | "html" | "txt" | "sql", rowIds: number[] | undefined, columnIndexes: number[] | undefined, full: boolean, exportOptions: DataFileExportOptions = {}): Promise<boolean> {
+  async function exportLocalSnapshot(format: "dbf" | "csv" | "json" | "xlsx" | "markdown" | "html" | "txt" | "sql", rowIds: number[] | undefined, columnIndexes: number[] | undefined, full: boolean, exportOptions: DataFileExportOptions = {}): Promise<boolean> {
     const original = options.snapshotResult?.value;
     const originalConnectionId = connectionId.value;
     const originalDatabase = database.value;
     const native = isTauriRuntime();
     if (!native && format !== "csv" && format !== "json") return false;
     const streamedSnapshot = format === "csv" || format === "json";
-    const applyFormatting = format !== "sql";
+    const applyFormatting = format !== "sql" && format !== "dbf";
+    const writeDbf = format === "dbf" ? captureDbfWriter() : undefined;
     if (!original || (full && rowIds === undefined && !hasCompleteLocalResult?.value)) return false;
     const exportAll = full && rowIds === undefined && hasCompleteLocalResult?.value;
     const visibleIndexes = visibleColumnIndexesOption?.value ?? columns.value.map((_, index) => index);
@@ -1489,6 +1492,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             writing = native ? api.exportSnapshotResult(request, outputPath, undefined, true) : api.exportSnapshotResult(request, outputPath, controller.signal);
           } else if (writeWorkbook) writing = writeWorkbook(outputPath, { columns: names, columnTypes: types, columnComments: xlsxComments, rows: selected.rows as CellValue[][] });
           else if (format === "markdown") writing = writeMarkdown(outputPath, names, selected.rows as CellValue[][], exportOptions.transposeMarkdown);
+          else if (writeDbf) writing = writeDbf(outputPath, names, types, selected.rows as CellValue[][]);
           else if (format === "html") writing = api.exportQueryResultHtml(outputPath, title, names, selected.rows as CellValue[][]);
           else {
             controller.signal.throwIfAborted();
@@ -1538,7 +1542,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return true;
   }
 
-  async function exportMemoryDataFile(format: "csv" | "json" | "markdown" | "html" | "txt" | "xlsx" | "sql", rowIds: number[] | undefined, columnIndexes: number[] | undefined, full: boolean, exportOptions: DataFileExportOptions = {}): Promise<boolean> {
+  async function exportMemoryDataFile(format: "dbf" | "csv" | "json" | "markdown" | "html" | "txt" | "xlsx" | "sql", rowIds: number[] | undefined, columnIndexes: number[] | undefined, full: boolean, exportOptions: DataFileExportOptions = {}): Promise<boolean> {
     const original = completeLocalResult?.value ?? options.snapshotResult?.value;
     if (!isTauriRuntime() || !original) return false;
     const needsFullRead = full && rowIds === undefined && !hasCompleteLocalResult?.value;
@@ -1560,13 +1564,14 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const title = currentExportTitle();
     const { xlsx: xlsxOptions, sql: sqlOptions, includeSqlSheet = false } = exportOptions;
     const writeWorkbook = format === "xlsx" ? captureXlsxWriter(includeSqlSheet, xlsxOptions?.autoFilter ?? false, full ? undefined : currentPageExportSql(), !exportOptions.transposeTabular && xlsxHeaderUsesCommentRows(xlsxOptions?.headerMode ?? "name"), xlsxOptions?.bigintAsText) : undefined;
+    const writeDbf = format === "dbf" ? captureDbfWriter() : undefined;
     const meta = FORMAT_META[format]!;
     const fileName = full && (format === "txt" || format === "sql") ? exportFileName(tableMeta.value?.tableName || "export", meta.ext, { preferFallback: true }) : exportFileName(full ? "export" : "export-page", meta.ext, { page: !full });
-    const projectFull = needsFullRead ? captureFullResultProjection(columnIndexes, format !== "sql", xlsxOptions?.headerMode ?? "name", format === "json") : undefined;
+    const projectFull = needsFullRead ? captureFullResultProjection(columnIndexes, format !== "sql" && format !== "dbf", xlsxOptions?.headerMode ?? "name", format === "json") : undefined;
     const sqlContext = format === "sql" ? captureSqlInsertContext() : undefined;
     const selectedSqlColumns = sqlOptions?.selectedColumns?.map((column) => ({ ...column }));
     const excludedColumns = captureSqlExportExcludedColumns();
-    const projected = needsFullRead ? undefined : await resultToExport({ rowIds, columnIndexes }, undefined, full, format !== "sql", xlsxOptions?.headerMode ?? "name", format === "json", undefined, true);
+    const projected = needsFullRead ? undefined : await resultToExport({ rowIds, columnIndexes }, undefined, full, format !== "sql" && format !== "dbf", xlsxOptions?.headerMode ?? "name", format === "json", undefined, true);
     const prepared = projected && exportOptions.transposeTabular ? transposeTabularResult(projected, exportOptions.transposeTabular, xlsxOptions?.headerMode) : projected;
     if (prepared) prepared.rows = prepared.rows.map((row) => row.map((value) => (value !== null && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value)));
     const insertTarget = format === "sql" ? sqlInsertTargetMeta() : undefined;
@@ -1615,6 +1620,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             if (fetched?.execution_error) throw new SnapshotCompletionError(fetched.error?.operationOutcome === "not_started" ? "failed" : "unknown", "Export query failed");
             if (controller.signal.aborted) throw new SnapshotCompletionError("cancelled", "Export cancelled");
             if (!fetched || fetched.large_value_cells?.length) throw new Error("Export source is incomplete");
+            if (format === "dbf" && (fetched.truncated || fetched.has_more)) throw new Error(t("grid.exportDatabaseIncomplete"));
             result = projectFull(fetched);
           } catch (error) {
             if ((error instanceof SnapshotCompletionError && error.status === "unknown") || (reading && !(error instanceof SnapshotCompletionError))) throw error;
@@ -1631,6 +1637,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         else if (format === "csv") await api.exportQueryResultCsv(outputPath, result.columns, result.rows, csvExportMode(settings), csvNullLiteralForExportContext(context.value, settings.csvNullMode), settings.csvWithoutBom);
         else if (format === "json") await api.exportQueryResultJson(outputPath, result.columns, result.rows);
         else if (format === "markdown") await writeMarkdown(outputPath, result.columns, result.rows, exportOptions.transposeMarkdown);
+        else if (writeDbf) await writeDbf(outputPath, result.columns, result.columnTypes, result.rows);
         else if (format === "html") await api.exportQueryResultHtml(outputPath, title, result.columns, result.rows);
         else {
           await writeExportText(outputPath, insertOptions && sqlData ? await formatSqlInsert({ ...insertOptions, ...sqlData, excludeColumns: excludedColumns(sqlData.columns) }) : formatTsv(result.columns, result.rows));
@@ -1889,6 +1896,47 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         }
         const result = await resultToExport({ rowIds, columnIndexes });
         await writeMarkdown(outputPath, result.columns, result.rows, transposeMarkdown);
+        notifyExportSuccess(outputPath);
+      } catch (e: any) {
+        toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
+      }
+    });
+  }
+
+  // Capture only known source columns before a queued export can switch tabs.
+  // A result type with its own precision or a different type after CAST wins.
+  function captureDbfWriter() {
+    const declarations = new Map(allColumns.value.map((name, index) => [name, options.dbfSourceTypes?.value[index]]));
+    return (path: string, names: string[], types: string[], rows: CellValue[][]) => {
+      const dbfTypes = names.map((name, index) => {
+        const type = types[index]?.trim() ?? "";
+        const source = declarations.get(name)?.trim();
+        return source && (!type || source.split("(")[0]!.trim().toLowerCase() === type.toLowerCase()) ? source : type;
+      });
+      return api.exportQueryResultDbf(path, names, dbfTypes, rows);
+    };
+  }
+
+  async function exportDbf(full: boolean) {
+    if (!allowExport("dbf")) return;
+    await runExclusiveExport(async () => {
+      try {
+        if (await exportLocalSnapshot("dbf", undefined, undefined, full)) return;
+        if (await exportMemoryDataFile("dbf", undefined, undefined, full)) return;
+        const writeDbf = captureDbfWriter();
+        const name = exportFileName(full ? "export" : "export-page", "dbf", { page: !full });
+        const isCurrent = captureExportConfirmationSource(true);
+        const outputPath = isTauriRuntime()
+          ? await promptExportSavePath({
+              defaultFileName: name,
+              filters: [{ name: "DBF (GBK)", extensions: ["dbf"] }],
+              preferredPath: useSettingsStore().editorSettings.preferredExportPath,
+            })
+          : name;
+        if (!outputPath || !isCurrent()) return;
+        const result = full && fullExportResult && !hasCompleteLocalResult?.value ? normalizeCompleteLocalResult(await readFullExtractorResult()) : await resultToExport(undefined, undefined, full, false);
+        if (!isCurrent()) throw new Error(t("grid.exportDatabaseIncomplete"));
+        await writeDbf(outputPath, result.columns, result.columnTypes, result.rows);
         notifyExportSuccess(outputPath);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
@@ -3324,6 +3372,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     exportCurrentPageJson,
     exportMarkdown,
     exportCurrentPageMarkdown,
+    exportDbf,
     exportHtml,
     exportCurrentPageHtml,
     exportTxt,

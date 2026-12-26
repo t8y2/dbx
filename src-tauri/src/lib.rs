@@ -3704,6 +3704,7 @@ pub fn run() {
             commands::xlsx_export::export_query_results_xlsx,
             commands::text_export::export_query_result_json,
             commands::text_export::export_query_result_markdown,
+            commands::text_export::export_query_result_dbf,
             commands::text_export::export_query_result_html,
             commands::text_export::export_query_result_text,
             commands::agents::list_installed_agents,

@@ -10876,6 +10876,7 @@ const {
   exportCurrentPageJson,
   exportMarkdown,
   exportCurrentPageMarkdown,
+  exportDbf,
   exportHtml,
   exportCurrentPageHtml,
   exportXlsx,
@@ -10900,6 +10901,12 @@ const {
   allColumns: computed(() => props.result.columns),
   allDisplayItems: displayItems,
   allSourceColumns: computed(() => props.sourceColumns),
+  dbfSourceTypes: computed(() =>
+    props.result.columns.map((_, index) => {
+      const source = props.sourceColumns?.[index];
+      return (source && columnTypeMap.value.get(source)) || (props.queryDisplaySourceColumns?.[index] ? props.resultColumnTypeLabels?.[index] : undefined);
+    }),
+  ),
   visibleColumnIndexes,
   extractorOptions: computed(() => settingsStore.editorSettings.dataGridExtractorOptions),
   smartSingleColumnFormat: computed(() => settingsStore.editorSettings.dataGridSmartSingleColumnFormat),
@@ -11196,6 +11203,11 @@ const pageSizeMenuItems = computed(() =>
 
 const unrestrictedExportMenuItems = computed(() => {
   const hasFullResultExport = !!props.fullExportResult;
+  const dbfItems = (page: boolean) => {
+    if (props.context !== "results" || isTransposeMode.value) return [];
+    const scope = page ? t("grid.exportPageScope") : t(hasFullResultExport ? "grid.exportResultScope" : "grid.exportLoadedScope");
+    return [{ value: page ? "page-dbf" : "dbf", label: `${t("grid.export")} DBF (GBK) · ${scope}` }];
+  };
   const canIncludeSql = props.context === "results" && !!(props.exportSql || props.sql)?.trim();
   const canTransferToDatabase = props.context === "results" && !!props.transferQueryResult;
   const allResultItems =
@@ -11329,6 +11341,7 @@ const unrestrictedExportMenuItems = computed(() => {
       { value: "html", label: t("grid.exportHtml") },
       { value: "sql", label: t("grid.exportSql") },
       { value: "txt", label: t("grid.exportTxt") },
+      ...dbfItems(false),
       ...allResultItems,
       ...selectedRowsItems,
       ...selectedCellsItems,
@@ -11353,6 +11366,7 @@ const unrestrictedExportMenuItems = computed(() => {
     { value: "page-html", label: t("grid.exportCurrentPageHtml") },
     { value: "page-sql", label: t("grid.exportCurrentPageSql") },
     { value: "page-txt", label: t("grid.exportCurrentPageTxt") },
+    ...dbfItems(true),
     {
       value: "csv",
       label: t("grid.exportCurrentResultCsv"),
@@ -11372,6 +11386,7 @@ const unrestrictedExportMenuItems = computed(() => {
     { value: "html", label: t("grid.exportCurrentResultHtml") },
     { value: "sql", label: t("grid.exportCurrentResultSql") },
     { value: "txt", label: t("grid.exportCurrentResultTxt") },
+    ...dbfItems(false),
     ...allResultItems,
     ...selectedRowsItems,
     ...selectedCellsItems,
@@ -11409,6 +11424,8 @@ function selectExportMenuItem(value: string) {
     "page-html": exportCurrentPageHtml,
     "page-sql": exportCurrentPageSql,
     "page-txt": exportCurrentPageTxt,
+    "page-dbf": () => exportDbf(false),
+    dbf: () => exportDbf(true),
     csv: exportCsv,
     xlsx: exportXlsx,
     "xlsx-with-sql": exportXlsxWithSql,

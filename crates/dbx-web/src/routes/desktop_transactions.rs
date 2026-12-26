@@ -40,7 +40,7 @@ fn owner(headers: &HeaderMap) -> Result<String, AppError> {
 
 async fn check(state: &WebState, headers: &HeaderMap, id: &str) -> Result<(), AppError> {
     let token = owner(headers)?;
-    if !state.sessions.read().await.contains(&token) || state.manual_transactions.read().await.get(id) != Some(&token) {
+    if !state.sessions.read().await.contains_key(&token) || state.manual_transactions.read().await.get(id) != Some(&token) {
         return Err(expired());
     }
     Ok(())
@@ -54,7 +54,7 @@ pub async fn revoke_logged_out(state: &WebState) {
         let mut owners = state.manual_transactions.write().await;
         let mut removed = Vec::new();
         owners.retain(|id, token| {
-            if sessions.contains(token) {
+            if sessions.contains_key(token) {
                 return true;
             }
             removed.push(id.clone());
@@ -92,7 +92,7 @@ async fn begin(
     .await
     .map_err(failure)?;
     let sessions = state.sessions.read().await;
-    if !sessions.contains(&token) {
+    if !sessions.contains_key(&token) {
         drop(sessions);
         let _ = query::rollback_manual_transaction(&state.app, &id).await;
         return Err(expired());

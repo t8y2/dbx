@@ -53,6 +53,12 @@ test("canvas text layout reserves hover actions only for right-aligned cells", (
   });
   assert.equal(canvasDataGridActionReservedWidth(false), 28);
   assert.equal(canvasDataGridActionReservedWidth(true), 50);
+  assert.equal(canvasDataGridActionReservedWidth(false, false, false, false, true), 28);
+  assert.equal(canvasDataGridActionReservedWidth(false, true, true, false, true), 72);
+  assert.deepEqual(resolveCanvasCellTextLayout({ drawX: 0, colWidth: 86, dpr: 1, isRightAlign: true, reservedWidth: 50 }), {
+    textAnchorX: 32,
+    maxWidth: 28,
+  });
 });
 
 test("canvas row fill keeps frozen and scrolling regions on the same selection surface", () => {

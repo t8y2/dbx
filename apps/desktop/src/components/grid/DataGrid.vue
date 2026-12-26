@@ -93,6 +93,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
+import DataGridReferencingRowsButton from "@/components/grid/DataGridReferencingRowsButton.vue";
 import DataGridCellDetailPanel from "@/components/grid/DataGridCellDetailPanel.vue";
 import DataGridPagination from "@/components/grid/DataGridPagination.vue";
 import DataGridSearchBar from "@/components/grid/DataGridSearchBar.vue";
@@ -391,6 +392,7 @@ import {
 } from "@/lib/dataGrid/dataGridContextMenu";
 import { clearAllColumnHighlights, clearColumnHighlight, computeColumnHighlightMatchKeys, hasColumnHighlight, isColumnDuplicateHighlightActive, isColumnNullHighlightActive, setColumnDuplicateHighlight, setColumnNullHighlight, type ColumnHighlightRule } from "@/lib/dataGrid/dataGridColumnHighlight";
 import { domCellShowsColumnColor, isDataGridNotNullColumn, resolveDataGridColumnColorFills } from "@/lib/dataGrid/dataGridColumnColor";
+import { postgresReferencingKeysSql, referencingKeys, referencingRowsFilter, referencingTargets, type ReferencingKey, type ReferencingTarget } from "@/lib/dataGrid/dataGridReferencingRows";
 import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationSourceColumns, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import {
   collectForeignKeyDisplayValues,
@@ -551,6 +553,7 @@ const DataGridValueDiffDialog = defineAsyncComponent(() => import("@/components/
 const DataGridMongoJsonPreview = defineAsyncComponent(() => import("@/components/grid/DataGridMongoJsonPreview.vue"));
 const DataGridDetailDialogs = defineAsyncComponent(() => import("@/components/grid/DataGridDetailDialogs.vue"));
 const DataGridBulkEditDialog = defineAsyncComponent(() => import("@/components/grid/DataGridBulkEditDialog.vue"));
+const DataGridReferencingRowsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridReferencingRowsDialog.vue"));
 const DataGridCopyColumnNamesDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCopyColumnNamesDialog.vue"));
 const DataGridInsertRowsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridInsertRowsDialog.vue"));
 const ExportProgressDialog = defineAsyncComponent(() => import("@/components/export/ExportProgressDialog.vue"));
@@ -10385,16 +10388,20 @@ const canvasDetailButtonCell = computed(() => {
   const canQuickDownload = canQuickDownloadCellValue(target.rowIndex, target.col);
   const foreignKey = canvasCellForeignKey(target.rowIndex, target.col);
   const externalUrl = cellExternalUrl(displayItemAt(target.rowIndex)?.data[target.col]);
-  if (!cellDetailButtonEnabled.value && !canQuickDownload && !foreignKey && !externalUrl) return null;
-  const minWidth = canvasDataGridActionOverlayWidth(canQuickDownload, !!foreignKey, cellDetailButtonEnabled.value, !!externalUrl) + 2;
-  if (rect.top < 0 || rect.top > viewportHeight - 1 || visibleRight - visibleLeft < minWidth) return null;
+  const availableWidth = visibleRight - visibleLeft;
+  const actionWidth = (includeReferencing: boolean) => canvasDataGridActionOverlayWidth(canQuickDownload, !!foreignKey, cellDetailButtonEnabled.value, !!externalUrl, includeReferencing);
+  const referencing = availableWidth >= actionWidth(true) + 2 ? referencingHoverAt(target.rowIndex, target.col) : undefined;
+  const width = actionWidth(!!referencing);
+  if (!width || rect.top < 0 || rect.top > viewportHeight - 1 || availableWidth < width + 2) return null;
   return {
     rowIndex: target.rowIndex,
     visibleColIdx,
     actualColIdx: target.col,
     rect,
+    actionWidth: width,
     canQuickDownload,
     foreignKey,
+    referencing,
     externalUrl,
   };
 });
@@ -10402,10 +10409,9 @@ const canvasDetailButtonCell = computed(() => {
 const canvasDetailButtonStyle = computed(() => {
   const cell = canvasDetailButtonCell.value;
   if (!cell) return {};
-  const actionWidth = canvasDataGridActionOverlayWidth(cell.canQuickDownload, !!cell.foreignKey, cellDetailButtonEnabled.value, !!cell.externalUrl);
   const edgeGap = 6;
   return {
-    left: `${Math.max(rowNumberWidth.value, cell.rect.left + cell.rect.width - actionWidth - edgeGap)}px`,
+    left: `${Math.max(rowNumberWidth.value, cell.rect.left + cell.rect.width - cell.actionWidth - edgeGap)}px`,
     top: `${cell.rect.top + cell.rect.height / 2}px`,
   };
 });
@@ -10416,7 +10422,7 @@ const canvasRightAlignedActionCell = computed(() => {
   return {
     rowIndex: cell.rowIndex,
     visibleColIdx: cell.visibleColIdx,
-    reservedWidth: canvasDataGridActionReservedWidth(cell.canQuickDownload, !!cell.foreignKey, cellDetailButtonEnabled.value, !!cell.externalUrl),
+    reservedWidth: canvasDataGridActionReservedWidth(cell.canQuickDownload, !!cell.foreignKey, cellDetailButtonEnabled.value, !!cell.externalUrl, !!cell.referencing),
   };
 });
 
@@ -16028,6 +16034,205 @@ watch(
   },
 );
 
+interface ReferencingSelection {
+  source: string;
+  rowIds: number[];
+  load: () => Promise<ReferencingTarget[]>;
+}
+
+const referencingSelection = shallowRef<ReferencingSelection>();
+let referencingMetadata: Promise<ReferencingKey[]> | undefined;
+const loadedReferencingKeys = shallowRef<ReferencingKey[]>();
+const referencingSource = computed(() => {
+  if (resolvedDatabaseType.value !== "postgres" || !foreignKeyNavigationEnabled.value || props.queryMultiSource) return;
+  const connectionId = props.connectionId;
+  const table = props.tableMeta?.tableName;
+  const schema = props.tableMeta?.schema || props.schema;
+  if (!connectionId || !schema || !table) return;
+  const database = props.database || props.tableMeta?.database || "";
+  const columns = props.result.columns.map((name, index) => resolvedForeignKeySourceColumns.value?.[index] || (props.context === "results" ? undefined : name));
+  return { connectionId, database, schema, table, columns };
+});
+
+const referencingDependencies = [currentForeignKeyTableIdentity, () => props.result, () => props.connectionId && connectionStore.metadataGenerationFor(props.connectionId, props.database)] as const;
+const hasReferencingLoadError = ref(false);
+watch(referencingDependencies, () => {
+  hasReferencingLoadError.value = false;
+  referencingSelection.value = undefined;
+  referencingMetadata = undefined;
+  loadedReferencingKeys.value = undefined;
+});
+
+function isDisplayedReferencingRow(rowId: number) {
+  const index = displayRowIndexById(rowId);
+  return index >= 0 && index < displayRowModel.value.dataLength && transposeIncludesRow(rowId);
+}
+
+function selectedReferencingRowIds(cell: { rowId: number; rowIndex: number; col: number }): number[] {
+  const visibleColumn = visibleColumnIndexes.value.indexOf(cell.col);
+  if (hasRowSelection.value && isRowSelected(cell.rowId)) {
+    return [...selectedRowIds.value];
+  }
+  if (hasColumnSelection.value && selectedColumnIndexes.value.has(visibleColumn)) {
+    return displayRowModel.value.ids();
+  }
+  if (!cellIsSelected(cell.rowIndex, visibleColumn)) return [cell.rowId];
+  if (selectedCellKeys.value.size) {
+    const ids = new Set([cell.rowId]);
+    for (const key of selectedCellKeys.value) {
+      const [row, col] = key.split(":").map(Number);
+      if (visibleColumnIndexes.value[col] !== cell.col) continue;
+      const item = displayItemAt(row);
+      if (item && !item.isDraft) ids.add(item.id);
+    }
+    return [...ids];
+  }
+  const ids = affectedRowIds();
+  return ids.includes(cell.rowId) ? ids : [cell.rowId];
+}
+
+async function loadReferencingKeys() {
+  if (referencingMetadata) return referencingMetadata;
+  const source = referencingSource.value;
+  if (!source) return [];
+  const sql = postgresReferencingKeysSql(source.schema, source.table);
+  const request = api.executeQuery(source.connectionId, source.database, sql, source.schema).then(referencingKeys);
+  referencingMetadata = request;
+  try {
+    const keys = await request;
+    if (referencingMetadata === request) {
+      loadedReferencingKeys.value = keys;
+      hasReferencingLoadError.value = false;
+    }
+    return keys;
+  } catch (error) {
+    if (referencingMetadata === request) {
+      referencingMetadata = undefined;
+      hasReferencingLoadError.value = true;
+    }
+    throw error;
+  }
+}
+
+function referencingCell(rowIndex: number, col: number) {
+  const source = referencingSource.value;
+  const column = source?.columns[col];
+  if (!source || !column) return;
+  const item = displayItemAt(rowIndex);
+  if (!item || item.isDraft || item.data[col] == null) return;
+  return { rowIndex, rowId: item.id, col, data: item.data, source: `${source.schema}.${source.table}.${column}`, columns: source.columns };
+}
+
+type ReferencingCell = NonNullable<ReturnType<typeof referencingCell>>;
+
+function referencingSelectionFor(cell: ReferencingCell): ReferencingSelection {
+  return {
+    source: cell.source,
+    rowIds: selectedReferencingRowIds(cell),
+    load: async () => referencingTargets(await loadReferencingKeys(), cell.columns, cell.col, cell.data),
+  };
+}
+
+const hoveredReferencingCell = computed(() => {
+  const cell = hoveredDetailCell.value;
+  return cell && referencingCell(cell.rowIndex, cell.col);
+});
+
+// Do not retry on every mouse move after a failed catalog read. The retry
+// button opens the same dialog as the context menu, which shows any error.
+watch([() => !!hoveredReferencingCell.value, ...referencingDependencies], async ([hasCell]) => {
+  if (!hasCell || referencingMetadata || hasReferencingLoadError.value) return;
+  try {
+    await loadReferencingKeys();
+  } catch {
+    // loadReferencingKeys exposes a retry only for the current request.
+  }
+});
+
+const referencingHover = computed(() => {
+  const cell = hoveredReferencingCell.value;
+  if (!cell) return;
+  const targets = referencingTargets(loadedReferencingKeys.value ?? [], cell.columns, cell.col, cell.data);
+  if (!targets.length && !hasReferencingLoadError.value) return;
+  return {
+    ...cell,
+    targets,
+    canRetry: hasReferencingLoadError.value,
+    navigate: (target?: ReferencingTarget) => {
+      const selection = referencingSelectionFor(cell);
+      if (target) void openReferencingRows(target, selection);
+      else referencingSelection.value = selection;
+    },
+  };
+});
+
+function referencingHoverAt(rowIndex: number, col: number) {
+  const hover = referencingHover.value;
+  return hover?.rowIndex === rowIndex && hover.col === col ? hover : undefined;
+}
+
+function referencingDomStyleAt(rowIndex: number, col: number) {
+  if (!referencingHoverAt(rowIndex, col)) return;
+  const extraActions = [cellDetailButtonEnabled.value, canQuickDownloadCellValue(rowIndex, col), canOpenCellExternalUrl(rowIndex, col)];
+  // The DOM toolbar uses 20px buttons, 4px gaps and an 8px right inset.
+  return { paddingLeft: "4px", paddingRight: `${8 + 24 * (1 + extraActions.filter(Boolean).length)}px` };
+}
+
+watch([loadedReferencingKeys, hasReferencingLoadError], () => scheduleCanvasDraw());
+
+function contextReferencingRowsMenuItem(): ContextMenuItem | null {
+  const cell = contextCell.value;
+  if (!cell) return null;
+  const target = referencingCell(cell.rowIndex, cell.col);
+  if (!target || target.rowId !== cell.rowId) return null;
+  return {
+    label: t("grid.referencingRows"),
+    icon: Network,
+    action: () => {
+      referencingSelection.value = referencingSelectionFor(target);
+    },
+  };
+}
+
+async function openReferencingRows(target: ReferencingTarget, selection = referencingSelection.value) {
+  const sourceResult = props.result;
+  const dialog = referencingSelection.value;
+  const identity = currentForeignKeyTableIdentity.value;
+  if (!selection || !props.connectionId) return;
+  try {
+    const rowIds = selection.rowIds.filter(isDisplayedReferencingRow);
+    const resolved = await resolveLargeValueCells(rowIds, target.indexes);
+    if (props.result !== sourceResult || currentForeignKeyTableIdentity.value !== identity || referencingSelection.value !== dialog) return;
+    const rows: CellValue[][] = [];
+    for (const id of rowIds) {
+      // A local filter can change while full values are loading.
+      const item = getRowItem(id);
+      if (!item || !transposeIncludesRow(id)) continue;
+      const full = resolved.get(id);
+      rows.push(
+        target.indexes.map((index) => {
+          if (full?.has(index)) return full.get(index) ?? null;
+          if (isLargeValuePreview(item, index) || isPendingDecode(item, index)) throw new Error(t("grid.largeValueRowUnavailable"));
+          return item.data[index];
+        }),
+      );
+    }
+    const whereInput = referencingRowsFilter(target, rows);
+    if (!whereInput) throw new Error(t("common.noResults"));
+    referencingSelection.value = undefined;
+    await openTableTarget({
+      connectionId: props.connectionId,
+      database: props.database || props.tableMeta?.database || "",
+      schema: target.schema,
+      tableName: target.table,
+      columnName: target.columns[0].child,
+      whereInput,
+    });
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error), 5000);
+  }
+}
+
 function contextForeignKeyMenuItem(): ContextMenuItem | null {
   const cell = contextCell.value;
   if (!cell || cell.col < 0) return null;
@@ -17157,6 +17362,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       pluginDecodeItem: pluginDecodeItem(contextCellDetail.value),
       importItem: binaryImportItem(contextCellDetail.value),
       downloadItem: binaryDownloadSubmenu(contextCellDetail.value),
+      referencingRowsItem: contextReferencingRowsMenuItem(),
       foreignKeyItem: contextForeignKeyMenuItem(),
       copySubmenu: copySubmenu(),
       pasteCellItem:
@@ -18016,6 +18222,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         ]"
                         :style="{
                           width: `${getTransposeRecordWidth(cell.recordIndex)}px`,
+                          ...referencingDomStyleAt(cell.recordIndex, cell.valueIndex),
                         }"
                         :title="cell.display"
                         @mousedown="prepareTransposeCellMouseDown(cell.recordIndex, cell.valueIndex)"
@@ -18130,6 +18337,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             >
                               <ExternalLink class="h-3 w-3" />
                             </button>
+                            <DataGridReferencingRowsButton v-if="referencingHover && referencingHoverAt(cell.recordIndex, cell.valueIndex)" :targets="referencingHover.targets" :can-retry="referencingHover.canRetry" @navigate="referencingHover.navigate" />
                             <button
                               v-if="cellDetailButtonEnabled"
                               class="flex h-5 w-5 items-center justify-center rounded bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border hover:text-foreground"
@@ -18883,6 +19091,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         >
                           <ArrowUpRight class="h-3 w-3" />
                         </button>
+                        <DataGridReferencingRowsButton v-if="canvasDetailButtonCell.referencing" :targets="canvasDetailButtonCell.referencing.targets" :can-retry="canvasDetailButtonCell.referencing.canRetry" @navigate="canvasDetailButtonCell.referencing.navigate" />
                         <button
                           v-if="cellDetailButtonEnabled"
                           class="flex h-5 w-5 items-center justify-center rounded bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border hover:text-foreground"
@@ -18962,7 +19171,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           v-for="col in renderedGridColumns"
                           :key="col.actualColIdx"
                           class="data-grid-cell group/cell shrink-0 px-3 py-1 border-r border-border whitespace-nowrap overflow-hidden text-ellipsis relative select-none inline-block items-center tabular-nums"
-                          :style="[renderedColumnStyle(col.visibleColIdx), domCellColumnColorStyle(item, col.actualColIdx, col.visibleColIdx)]"
+                          :style="[renderedColumnStyle(col.visibleColIdx), domCellColumnColorStyle(item, col.actualColIdx, col.visibleColIdx), referencingDomStyleAt(item.displayIndex, col.actualColIdx)]"
                           :class="[
                             gridCellTextColorClass(item, col.actualColIdx, col.visibleColIdx),
                             selectionFrameEdgeClass(item.displayIndex, col.visibleColIdx),
@@ -19123,6 +19332,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               >
                                 <ExternalLink class="h-3 w-3" />
                               </button>
+                              <DataGridReferencingRowsButton v-if="referencingHover && referencingHoverAt(item.displayIndex, col.actualColIdx)" :targets="referencingHover.targets" :can-retry="referencingHover.canRetry" @navigate="referencingHover.navigate" />
                               <button
                                 v-if="cellDetailButtonEnabled"
                                 class="flex h-5 w-5 items-center justify-center rounded bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border hover:text-foreground"
@@ -19836,6 +20046,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       :can-copy="canCopyAdvancedFormat"
       :copy="copyAdvancedFormat"
     />
+    <DataGridReferencingRowsDialog v-if="referencingSelection" :source="referencingSelection.source" :load="referencingSelection.load" @close="referencingSelection = undefined" @select="openReferencingRows" />
     <DataGridCopyColumnNamesDialog v-if="copyColumnNamesDialogMounted" v-model:open="copyColumnNamesDialogOpen" :column-names="copyColumnNamesDialogColumns" :database-type="resolvedDatabaseType" :column-comments="columnCommentMap" @copy="copyText" />
     <GridSnapshotDialog v-model:open="gridSnapshotOpen" :source="gridSnapshotSource" />
     <DataGridFilterModeOrderDialog v-model:open="filterModeOrderDialogOpen" :database-type="resolvedDatabaseType" :options="supportedFilterModeOptions" />

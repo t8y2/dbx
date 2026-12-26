@@ -1,3 +1,4 @@
+import { sqlServerAgentAz as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteAz as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuAz as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
@@ -3171,6 +3172,10 @@ export default withEnglishFallback({
     legacy: "Server tərəfi xəta qaytardı.",
     unknown: "Server tərəfində gözlənilməz xəta baş verdi.",
   },
+  sqlServerCreate: {
+    script: "Skript",
+    secretsOmitted: "Parollar skriptə daxil edilmir",
+  },
   common: {
     fileNotFound: "Fayl mövcud deyil: {path}",
     loading: "Yüklənir...",
@@ -4813,6 +4818,7 @@ export default withEnglishFallback({
     copy: "Kopyala",
     copied: "Kopyalandı",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Serverin idarəetmə paneli",

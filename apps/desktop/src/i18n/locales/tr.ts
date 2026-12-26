@@ -1,3 +1,4 @@
+import { sqlServerAgentTr as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteTr as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuTr as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
@@ -3147,6 +3148,10 @@ export default withEnglishFallback({
     legacy: "Arka uç bir hata döndürdü.",
     unknown: "Beklenmeyen bir arka uç hatası oluştu.",
   },
+  sqlServerCreate: {
+    script: "Betik",
+    secretsOmitted: "Parolalar betiğe dahil edilmez",
+  },
   common: {
     fileNotFound: "Dosya mevcut değil: {path}",
     loading: "Yükleniyor...",
@@ -4785,6 +4790,7 @@ export default withEnglishFallback({
     copy: "Kopyala",
     copied: "Kopyalandı",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Sunucu Panosu",

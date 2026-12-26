@@ -6,8 +6,10 @@ pub use dbx_sql_core::{sql, sqlserver_temporal};
 pub use dbx_sql_data::query_result_sql;
 pub use dbx_types::types;
 
+mod agent_jobs;
 mod entra;
 mod entra_interactive;
 mod sqlserver;
 
+pub use agent_jobs::*;
 pub use sqlserver::*;

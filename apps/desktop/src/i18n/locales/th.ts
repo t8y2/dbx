@@ -1,3 +1,4 @@
+import { sqlServerAgentTh as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteTh as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/th";
@@ -4476,6 +4477,10 @@ export default withEnglishFallback({
     loading: "กำลังเริ่ม DBX…",
     loadFailed: "โหลด DBX ไม่ได้ โปรดลองอีกครั้ง",
   },
+  sqlServerCreate: {
+    script: "สคริปต์",
+    secretsOmitted: "สคริปต์ไม่รวมรหัสผ่าน",
+  },
   common: {
     fileNotFound: "ไม่มีไฟล์: {path}",
     loading: "กำลังโหลด...",
@@ -6519,6 +6524,7 @@ export default withEnglishFallback({
     copy: "คัดลอก",
     copied: "คัดลอกแล้ว",
   },
+  sqlServerAgent,
   sqlServerTrace: {
     title: "Activity Trace ของ SQL Server",
     start: "เริ่มต้น",

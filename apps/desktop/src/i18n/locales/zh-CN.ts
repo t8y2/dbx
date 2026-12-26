@@ -1,3 +1,4 @@
+import { sqlServerAgentZhCN as sqlServerAgent } from "./sqlServerAgentMessages";
 import { redisTransferZhCN as redisTransfer } from "./redisTransfer";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
@@ -4569,6 +4570,10 @@ export default withEnglishFallback({
     loading: "正在启动 DBX…",
     loadFailed: "无法加载 DBX，请重试。",
   },
+  sqlServerCreate: {
+    script: "脚本",
+    secretsOmitted: "脚本中不包含密码",
+  },
   common: {
     x11ClipboardTextTooLarge: "文本超过 X11 剪贴板大小上限，请将数据导出到文件。",
     fileNotFound: "文件不存在：{path}",
@@ -6632,6 +6637,7 @@ export default withEnglishFallback({
     copy: "复制",
     copied: "已复制",
   },
+  sqlServerAgent,
   sqlServerTrace: {
     title: "SQL Server 活动跟踪",
     start: "开始",

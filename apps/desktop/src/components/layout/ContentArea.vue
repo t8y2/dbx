@@ -176,6 +176,7 @@ const MySqlDashboard = defineAsyncComponent(() => import("@/components/admin/MyS
 const PostgresDashboard = defineAsyncComponent(() => import("@/components/admin/PostgresDashboard.vue"));
 const XuguServerDashboard = defineAsyncComponent(() => import("@/components/admin/XuguServerDashboard.vue"));
 const DamengJobAdmin = defineAsyncComponent(() => import("@/components/admin/DamengJobAdmin.vue"));
+const SqlServerAgentJobs = defineAsyncComponent(() => import("@/components/admin/SqlServerAgentJobs.vue"));
 const DatabaseJobAdmin = defineAsyncComponent(() => import("@/components/admin/DatabaseJobAdmin.vue"));
 
 const DamengUserAdmin = defineAsyncComponent(() => import("@/components/admin/DamengUserAdmin.vue"));
@@ -4575,6 +4576,9 @@ defineExpose({
 
     <template v-else-if="activeTab.mode === 'dameng-jobs' && activeConnection">
       <DamengJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />
+    </template>
+    <template v-else-if="activeTab.mode === 'sqlserver-agent-jobs' && activeConnection">
+      <SqlServerAgentJobs :key="activeTab.id" :connection="activeConnection" :target="activeTab.sqlServerAgentTarget" />
     </template>
     <template v-else-if="activeTab.mode === 'database-jobs' && activeConnection">
       <DatabaseJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />

@@ -1,5 +1,6 @@
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
 import { subscribeWebAppEvent } from "./webAppEvents";
+import type { SqlServerAgentHistoryPage, SqlServerAgentHistoryQuery, SqlServerAgentInfo, SqlServerAgentJobDetail, SqlServerAgentJobList, SqlServerAgentRunQuery, SqlServerAgentRunSteps } from "@/lib/sqlserver/sqlServerAgentJobs";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -1363,6 +1364,26 @@ export async function listDorisCatalogs(connectionId: string): Promise<CatalogIn
 
 export async function listDorisCatalogDatabases(connectionId: string, catalog: string): Promise<DatabaseInfo[]> {
   return get(`/api/schema/doris/catalog-databases?${qs({ connection_id: connectionId, catalog })}`);
+}
+
+export async function getSqlServerAgentInfo(connectionId: string): Promise<SqlServerAgentInfo> {
+  return get(`/api/schema/sqlserver/agent-info?${qs({ connection_id: connectionId })}`);
+}
+
+export async function listSqlServerAgentJobs(connectionId: string): Promise<SqlServerAgentJobList> {
+  return get(`/api/schema/sqlserver/agent-jobs?${qs({ connection_id: connectionId })}`);
+}
+
+export async function getSqlServerAgentJob(connectionId: string, jobId: string, historyLimit?: number): Promise<SqlServerAgentJobDetail> {
+  return get(`/api/schema/sqlserver/agent-job?${qs({ connection_id: connectionId, job_id: jobId, history_limit: historyLimit })}`);
+}
+
+export async function listSqlServerAgentHistory(connectionId: string, query: SqlServerAgentHistoryQuery): Promise<SqlServerAgentHistoryPage> {
+  return get(`/api/schema/sqlserver/agent-history?${qs({ connection_id: connectionId, ...query })}`);
+}
+
+export async function getSqlServerAgentRunSteps(connectionId: string, query: SqlServerAgentRunQuery): Promise<SqlServerAgentRunSteps> {
+  return get(`/api/schema/sqlserver/agent-run-steps?${qs({ connection_id: connectionId, ...query })}`);
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

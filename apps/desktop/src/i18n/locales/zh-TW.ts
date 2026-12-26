@@ -1,3 +1,4 @@
+import { sqlServerAgentZhTW as sqlServerAgent } from "./sqlServerAgentMessages";
 import { redisTransferZhTW as redisTransfer } from "./redisTransfer";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
@@ -4174,6 +4175,10 @@ export default withEnglishFallback({
     },
     legacy: "後端回傳了錯誤。",
     unknown: "發生未預期的後端錯誤。",
+  },
+  sqlServerCreate: {
+    script: "指令碼",
+    secretsOmitted: "指令碼中不包含密碼",
   },
   common: {
     x11ClipboardTextTooLarge: "文字超過 X11 剪貼簿大小上限，請將資料匯出至檔案。",
@@ -12344,6 +12349,7 @@ export default withEnglishFallback({
     selectedKeysWriteDenied: "目標連線沒有所選 Key 的寫入權限，未執行任何寫入。",
   },
   consul,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "路徑前綴，例如 /app/",

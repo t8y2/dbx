@@ -170,6 +170,50 @@ pub async fn list_doris_catalog_databases(
 }
 
 #[tauri::command]
+pub async fn get_sqlserver_agent_info(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+) -> Result<db::sqlserver::SqlServerAgentInfo, String> {
+    dbx_core::schema::get_sqlserver_agent_info_core(&state, &connection_id).await
+}
+
+#[tauri::command]
+pub async fn list_sqlserver_agent_jobs(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+) -> Result<db::sqlserver::SqlServerAgentJobList, String> {
+    dbx_core::schema::list_sqlserver_agent_jobs_core(&state, &connection_id).await
+}
+
+#[tauri::command]
+pub async fn get_sqlserver_agent_job(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    job_id: String,
+    history_limit: Option<usize>,
+) -> Result<db::sqlserver::SqlServerAgentJobDetail, String> {
+    dbx_core::schema::get_sqlserver_agent_job_core(&state, &connection_id, &job_id, history_limit).await
+}
+
+#[tauri::command]
+pub async fn list_sqlserver_agent_history(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    query: db::sqlserver::SqlServerAgentHistoryQuery,
+) -> Result<db::sqlserver::SqlServerAgentHistoryPage, String> {
+    dbx_core::schema::list_sqlserver_agent_history_core(&state, &connection_id, &query).await
+}
+
+#[tauri::command]
+pub async fn get_sqlserver_agent_run_steps(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    query: db::sqlserver::SqlServerAgentRunQuery,
+) -> Result<db::sqlserver::SqlServerAgentRunSteps, String> {
+    dbx_core::schema::get_sqlserver_agent_run_steps_core(&state, &connection_id, &query).await
+}
+
+#[tauri::command]
 pub async fn list_sqlserver_linked_servers(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

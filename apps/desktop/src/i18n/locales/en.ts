@@ -1,3 +1,4 @@
+import { sqlServerAgentEn as sqlServerAgent } from "./sqlServerAgentMessages";
 import { redisTransferEn as redisTransfer } from "./redisTransfer";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
@@ -4647,6 +4648,10 @@ export default {
     loading: "Starting DBX…",
     loadFailed: "Unable to load DBX. Please try again.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "Passwords are not included in the script",
+  },
   common: {
     x11ClipboardTextTooLarge: "The text exceeds the X11 clipboard size limit. Export the data to a file instead.",
     fileNotFound: "File does not exist: {path}",
@@ -6725,6 +6730,7 @@ export default {
     copy: "Copy",
     copied: "Copied",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Server Dashboard",

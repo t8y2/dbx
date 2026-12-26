@@ -1,3 +1,4 @@
+import { sqlServerAgentEs as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteEs as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuEs as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogEs as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -4349,6 +4350,10 @@ export default withEnglishFallback({
     loading: "Iniciando DBX…",
     loadFailed: "No se pudo cargar DBX. Inténtelo de nuevo.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "El script no incluye las contraseñas",
+  },
   common: {
     fileNotFound: "El archivo no existe: {path}",
     loading: "Cargando...",
@@ -7755,6 +7760,7 @@ export default withEnglishFallback({
   },
   consul,
   redisGrouping,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "Prefijo de ruta, ej. /app/",

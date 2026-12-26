@@ -47,6 +47,11 @@ mod oracle_type_transport_tests;
 pub mod plugin_metadata;
 #[cfg(test)]
 mod plugin_metadata_tests;
+mod sqlserver_agent;
+pub use sqlserver_agent::{
+    get_sqlserver_agent_info_core, get_sqlserver_agent_job_core, get_sqlserver_agent_run_steps_core,
+    list_sqlserver_agent_history_core, list_sqlserver_agent_jobs_core,
+};
 #[cfg(test)]
 mod sqlserver_temporal_ddl_tests;
 #[cfg(all(test, unix))]

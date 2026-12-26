@@ -23,6 +23,11 @@ define_registry![
     list_sqlserver_linked_server_catalogs,
     list_sqlserver_linked_server_schemas,
     list_sqlserver_linked_server_tables,
+    get_sqlserver_agent_info,
+    list_sqlserver_agent_jobs,
+    get_sqlserver_agent_job,
+    list_sqlserver_agent_history,
+    get_sqlserver_agent_run_steps,
     list_tables,
     list_table_children,
     get_table_comment,
@@ -109,7 +114,7 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 73);
+        assert_eq!(COMMANDS.len(), 78);
         assert!(handles("list_databases"));
         assert!(handles("list_sqlserver_sidebar_databases"));
         assert!(handles("list_doris_partitions"));
@@ -137,6 +142,11 @@ mod tests {
             "build_oracle_type_management_sql",
             "verify_oracle_type_data",
             "prepare_oracle_type_evolution",
+            "get_sqlserver_agent_info",
+            "list_sqlserver_agent_jobs",
+            "get_sqlserver_agent_job",
+            "list_sqlserver_agent_history",
+            "get_sqlserver_agent_run_steps",
         ] {
             assert!(handles(command), "{command}");
         }

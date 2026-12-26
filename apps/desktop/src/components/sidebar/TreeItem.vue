@@ -31,6 +31,7 @@ import {
   Check,
   UsersRound,
   CalendarClock,
+  Activity,
   Gauge,
   ShieldCheck,
   Archive,
@@ -126,6 +127,7 @@ import { useDragSort } from "@/composables/useDragSort";
 import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
+import { sqlServerAgentJobIconColor } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
 
@@ -294,6 +296,14 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
       return { icon: Database, colorClass: "text-orange-500" };
     case "datafile":
       return { icon: FileCode, colorClass: "text-slate-500" };
+    case "sqlserver-agent":
+      return { icon: CalendarClock, colorClass: "text-sky-500" };
+    case "sqlserver-agent-jobs":
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-sky-400" };
+    case "sqlserver-agent-job":
+      return { icon: CalendarClock, colorClass: sqlServerAgentJobIconColor(node) };
+    case "sqlserver-agent-activity":
+      return { icon: Activity, colorClass: "text-sky-500" };
     case "linked-server-root":
       return { icon: Network, colorClass: "text-blue-500" };
     case "linked-server":

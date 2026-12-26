@@ -22,6 +22,7 @@ import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { sanitizeTabPageUiState } from "@/lib/tabs/tabUiState";
 import { mapPersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
 import { flushSqlDocumentBookmarks, markSqlDocumentBookmarksChanged, queueSqlDocumentBookmarks, restoreSqlDocumentBookmarks } from "@/lib/editor/sqlDocumentBookmarks";
+import type { SqlServerAgentPageTarget } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
 import type { DeletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
 import type {
@@ -3975,6 +3976,17 @@ export const useQueryStore = defineStore("query", () => {
       mode: "dameng-jobs",
     };
     return registerOpenTab(tab);
+  }
+
+  function openSqlServerAgentJobs(connectionId: string, target: SqlServerAgentPageTarget = { view: "activity" }) {
+    const sqlServerAgentTarget = { ...target, id: uuid() };
+    const existing = tabs.value.find((tab) => tab.mode === "sqlserver-agent-jobs" && tab.connectionId === connectionId);
+    if (existing) {
+      existing.sqlServerAgentTarget = sqlServerAgentTarget;
+      switchTab(existing.id);
+      return existing.id;
+    }
+    return registerOpenTab({ id: uuid(), title: t("sqlServerAgent.pageTitle"), connectionId, database: "", sql: "", isExecuting: false, isCancelling: false, isExplaining: false, mode: "sqlserver-agent-jobs", sqlServerAgentTarget });
   }
 
   function openDatabaseJobAdmin(connectionId: string, selection?: NativeJobAdminSelection) {
@@ -11328,6 +11340,7 @@ export const useQueryStore = defineStore("query", () => {
     openDamengRoles,
     openDamengJobAdmin,
     openDatabaseJobAdmin,
+    openSqlServerAgentJobs,
     openMqAdmin,
     openMqttAdmin,
     openNacosAdmin,

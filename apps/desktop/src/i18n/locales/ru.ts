@@ -1,3 +1,4 @@
+import { sqlServerAgentRu as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuRu as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogRu as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -4296,6 +4297,10 @@ export default withEnglishFallback({
     legacy: "Бэкенд вернул ошибку.",
     unknown: "Произошла непредвиденная ошибка бэкенда.",
   },
+  sqlServerCreate: {
+    script: "Скрипт",
+    secretsOmitted: "Пароли не включаются в скрипт",
+  },
   common: {
     fileNotFound: "Файл не существует: {path}",
     loading: "Загрузка...",
@@ -6338,6 +6343,7 @@ export default withEnglishFallback({
     copy: "Копировать",
     copied: "Скопировано",
   },
+  sqlServerAgent,
   sqlServerTrace: {
     title: "Трассировка активности SQL Server",
     start: "Запустить",

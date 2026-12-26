@@ -1,3 +1,4 @@
+import { sqlServerAgentKo as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteKo as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuKo as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogKo as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -4149,6 +4150,10 @@ export default withEnglishFallback({
     legacy: "백엔드에서 오류를 반환했습니다.",
     unknown: "예상하지 못한 백엔드 오류가 발생했습니다.",
   },
+  sqlServerCreate: {
+    script: "스크립트",
+    secretsOmitted: "스크립트에 암호가 포함되지 않습니다",
+  },
   common: {
     fileNotFound: "파일이 존재하지 않습니다: {path}",
     loading: "불러오는 중...",
@@ -7509,6 +7514,7 @@ export default withEnglishFallback({
     selectedKeysWriteDenied: "대상 연결에는 선택한 Key에 쓸 권한이 없어 변경 사항이 적용되지 않았습니다.",
   },
   consul,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "경로 접두사, 예: /app/",

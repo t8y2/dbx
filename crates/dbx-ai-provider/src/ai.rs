@@ -1911,6 +1911,41 @@ fn provider_requires_api_key(provider: &AiProvider) -> bool {
     )
 }
 
+fn official_provider_hosts(provider: &AiProvider) -> &'static [&'static str] {
+    match provider {
+        AiProvider::Claude => &["api.anthropic.com"],
+        AiProvider::Openai => &["api.openai.com"],
+        AiProvider::Gemini => &["generativelanguage.googleapis.com"],
+        AiProvider::Deepseek => &["api.deepseek.com"],
+        AiProvider::Kimi => &["api.moonshot.cn", "api.moonshot.ai", "api.kimi.com"],
+        AiProvider::Qwen => &["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"],
+        AiProvider::Zhipu => &["open.bigmodel.cn", "api.z.ai"],
+        AiProvider::MiniMax => &["api.minimax.io", "api.minimaxi.com"],
+        _ => &[],
+    }
+}
+
+/// Built-in cloud providers require an API key when talking to their official
+/// hosts, but users also point them at self-hosted / LAN gateways that require
+/// no authentication. Keep the strict check for official hosts while letting
+/// custom endpoints test and run without an API key (#17136).
+fn config_requires_api_key(config: &AiConfig) -> bool {
+    if !provider_requires_api_key(&config.provider) {
+        return false;
+    }
+    let endpoint = config.endpoint.trim();
+    if endpoint.is_empty() {
+        return true;
+    }
+    let Ok(url) = reqwest::Url::parse(endpoint) else {
+        return true;
+    };
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    official_provider_hosts(&config.provider).iter().any(|official| host.eq_ignore_ascii_case(official))
+}
+
 fn normalized_api_key(config: &AiConfig) -> &str {
     config.api_key.trim()
 }
@@ -1924,7 +1959,7 @@ fn validate_config(config: &AiConfig) -> Result<(), String> {
         return Err("MiniMax currently supports the Chat Completions API style in DBX; select Completions and retry"
             .to_string());
     }
-    if provider_requires_api_key(&config.provider) && config.api_key.trim().is_empty() {
+    if config_requires_api_key(config) && config.api_key.trim().is_empty() {
         return Err("API key is required".to_string());
     }
     if config.endpoint.trim().is_empty() {
@@ -1940,7 +1975,7 @@ fn validate_model_list_config(config: &AiConfig) -> Result<(), String> {
     if is_cli_provider(&config.provider) {
         return Ok(());
     }
-    if provider_requires_api_key(&config.provider) && config.api_key.trim().is_empty() {
+    if config_requires_api_key(config) && config.api_key.trim().is_empty() {
         return Err("API key is required".to_string());
     }
     resolve_model_list_endpoint(config).map(|_| ())
@@ -6904,17 +6939,29 @@ mod tests {
             assert!(maybe_bearer_headers(&config).unwrap().get(AUTHORIZATION).is_none());
         }
 
-        for provider in [
-            AiProvider::Claude,
-            AiProvider::Openai,
-            AiProvider::Gemini,
-            AiProvider::Deepseek,
-            AiProvider::Qwen,
-            AiProvider::MiniMax,
+        for (provider, official_endpoint) in [
+            (AiProvider::Claude, "https://api.anthropic.com/v1/messages"),
+            (AiProvider::Openai, "https://api.openai.com/v1/chat/completions"),
+            (AiProvider::Gemini, "https://generativelanguage.googleapis.com"),
+            (AiProvider::Deepseek, "https://api.deepseek.com/v1"),
+            (AiProvider::Kimi, "https://api.kimi.com/coding/"),
+            (AiProvider::Qwen, "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            (AiProvider::MiniMax, "https://api.minimax.io/v1"),
         ] {
-            let config = AiConfig { max_output_tokens: None, provider, ..base.clone() };
-            assert_eq!(validate_config(&config).unwrap_err(), "API key is required");
-            assert_eq!(validate_model_list_config(&config).unwrap_err(), "API key is required");
+            let official = AiConfig {
+                max_output_tokens: None,
+                provider: provider.clone(),
+                endpoint: official_endpoint.to_string(),
+                ..base.clone()
+            };
+            assert_eq!(validate_config(&official).unwrap_err(), "API key is required");
+            assert_eq!(validate_model_list_config(&official).unwrap_err(), "API key is required");
+
+            // Custom / self-hosted endpoints pointed to by built-in providers must allow keyless access (#17136).
+            let custom = AiConfig { max_output_tokens: None, provider, ..base.clone() };
+            assert!(validate_config(&custom).is_ok());
+            assert!(validate_model_list_config(&custom).is_ok());
+            assert!(maybe_bearer_headers(&custom).unwrap().get(AUTHORIZATION).is_none());
         }
     }
 
@@ -10322,6 +10369,32 @@ mod tests {
             seen[0]
         );
         assert!(result.is_ok(), "the Responses stream must connect: {result:?}");
+    }
+
+    /// Built-in `openai` pointed at a keyless custom / self-hosted endpoint must
+    /// be testable directly during configuration and return OK (#17136).
+    #[tokio::test]
+    async fn test_connection_core_accepts_keyless_custom_openai_endpoint() {
+        let (url, count, _request_lines, server) =
+            spawn_scripted_stream_server(vec![Some(CHAT_STREAM_WITH_TEXT.to_string())]).await;
+        let config: AiConfig = serde_json::from_value(serde_json::json!({
+            "provider": "openai",
+            "apiKey": "",
+            "model": "qwen-local",
+            "endpoint": format!("{url}/v1/chat/completions"),
+            "apiStyle": "completions",
+            "maxRetries": 0,
+        }))
+        .unwrap();
+
+        let result = test_connection_core(&config).await;
+        let requests = count.load(std::sync::atomic::Ordering::SeqCst);
+        server.abort();
+
+        let ok = result.expect("keyless custom OpenAI endpoint must connect when server responds OK");
+        assert!(ok.success);
+        assert!(ok.message.starts_with("OK"), "unexpected message: {}", ok.message);
+        assert_eq!(requests, 1);
     }
 
     /// A dropped connection must be retried and must recover on the next

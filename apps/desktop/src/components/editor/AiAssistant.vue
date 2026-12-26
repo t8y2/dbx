@@ -190,7 +190,7 @@ import {
   selectionContextBudgetError,
   truncateTextAttachmentContent,
 } from "@/lib/ai/aiAttachments";
-import { isAiConfigModelCandidate, isCliProvider } from "@/lib/ai/aiConfigCandidates";
+import { getAiConfigRequiresApiKey, isAiConfigModelCandidate, isCliProvider } from "@/lib/ai/aiConfigCandidates";
 import { deleteConversationWithCancellation, stopAiGenerationWithFallback } from "@/lib/ai/aiConversationLifecycle";
 import { AiGenerationGuard } from "@/lib/ai/aiGenerationGuard";
 import { applyStatusEvent, createGenerationStatus, createStatusTicker, liveAnnouncementText, markCancelling, shouldShowLongRunningHint, statusText, toolLabel, STATUS_IDLE_THRESHOLD_MS, type AiGenerationStatus } from "@/lib/ai/aiGenerationStatus";
@@ -1925,7 +1925,7 @@ const activeFullConfig = computed(() => {
 });
 
 function isModelCandidate(config: AiConfigItem): boolean {
-  return isAiConfigModelCandidate(config, getAiProviderPreset(config.provider, config.endpoint).requiresApiKey, supportsCliProviders);
+  return isAiConfigModelCandidate(config, getAiConfigRequiresApiKey(config.provider, config.endpoint), supportsCliProviders);
 }
 
 // Skill capability belongs to DBX's built-in AI alone (prd 09-30 Req 15a): a CLI

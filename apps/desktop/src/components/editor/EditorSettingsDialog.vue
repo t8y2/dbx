@@ -4751,8 +4751,7 @@ async function refreshAppSupportInfo() {
       ...new Set(
         settingsStore.aiConfigs
           .filter((config) => {
-            const preset = getAiProviderPreset(config.provider, config.endpoint);
-            return config.endpoint.trim() && config.model.trim() && (!preset.requiresApiKey || config.apiKey.trim());
+            return config.endpoint.trim() && config.model.trim() && !isAiConfigMissingRequiredApiKey(config.apiKey, getAiConfigRequiresApiKey(config.provider, config.endpoint));
           })
           .map((config) => getAiProviderPreset(config.provider, config.endpoint).label),
       ),
@@ -8378,7 +8377,18 @@ async function aiSaveConfig() {
     toast(aiHeadersValidationError.value, 3000);
     return;
   }
-  if (isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) {
+    const raw = "[network] Endpoint is required";
+    aiTestResult.value = "error";
+    aiTestError.value = aiTestErrorText(raw);
+    toast(aiTestErrorPresentationOf(raw, (key) => t(key)).summary || "Endpoint is required", 4000);
+    return;
+  }
+  if (!aiIsCliProvider.value && isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    aiTestLatency.value = null;
+    aiTestErrorCopied.value = false;
+    aiTestResult.value = "error";
+    aiTestError.value = t("ai.apiKeyRequired");
     toast(t("ai.apiKeyRequired"), 3000);
     return;
   }
@@ -8602,7 +8612,14 @@ async function aiImportMagpieConfigs() {
 }
 
 async function aiTestConn() {
-  if ((aiRequiresApiKey.value && !aiEditApiKey.value.trim()) || (!aiIsCliProvider.value && !aiEditEndpoint.value.trim())) return;
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) return;
+  if (!aiIsCliProvider.value && isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    aiTestLatency.value = null;
+    aiTestErrorCopied.value = false;
+    aiTestResult.value = "error";
+    aiTestError.value = t("ai.apiKeyRequired");
+    return;
+  }
   if (aiHeadersValidationError.value) {
     aiTestResult.value = "error";
     aiTestError.value = aiHeadersValidationError.value;
@@ -15625,7 +15642,7 @@ LIMIT 100;</pre>
           </template>
           <template v-else>
             <div class="flex min-w-0 flex-1 items-center gap-2">
-              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (aiRequiresApiKey && !aiEditApiKey?.trim()) || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
+              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
                 <Loader2 v-if="aiTesting" class="h-3 w-3 animate-spin mr-1" />
                 {{ t("connection.test") }}
               </Button>

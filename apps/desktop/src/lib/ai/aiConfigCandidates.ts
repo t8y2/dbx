@@ -1,5 +1,5 @@
 import type { AiConfig } from "@/types/ai";
-import { getAiProviderPreset } from "@/stores/settingsStore";
+import { aiConfigRequiresApiKey } from "@/stores/settingsStore";
 
 const CLI_PROVIDERS = new Set<AiConfig["provider"]>(["codex-cli", "claude-code-cli", "opencode-cli", "pi-agent-cli", "cursor-cli", "grok-cli", "codebuddy-cli", "qoder-cli"]);
 
@@ -21,7 +21,7 @@ export function isAiConfigMissingRequiredApiKey(apiKey: string | undefined, requ
 }
 
 export function getAiConfigRequiresApiKey(provider: AiConfig["provider"], endpoint: string): boolean {
-  return getAiProviderPreset(provider, endpoint).requiresApiKey;
+  return aiConfigRequiresApiKey(provider, endpoint);
 }
 
 export function isAiConfigModelCandidate(config: AiConfig, requiresApiKey: boolean, supportsCliProviders = true): boolean {

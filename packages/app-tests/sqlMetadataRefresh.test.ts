@@ -62,3 +62,14 @@ test("data-only SQL does not refresh metadata trees", () => {
   assert.equal(sqlMetadataRefreshScope("TRUNCATE TABLE users;"), "none");
   assert.deepEqual(sqlMetadataRefreshTarget("SELECT * FROM users;"), { scope: "none" });
 });
+
+test("DDL text inside string literals does not invalidate metadata", () => {
+  assert.deepEqual(sqlMetadataRefreshTarget("SELECT 'DROP DATABASE legacy';", { databaseType: "postgres", database: "app" }), { scope: "none" });
+  assert.deepEqual(sqlMetadataRefreshTarget("SELECT 'ALTER TABLE users ADD email text';", { databaseType: "mysql", database: "app" }), { scope: "none" });
+});
+
+test("SQL Server USE selects the effective database for later batch statements", () => {
+  const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
+  assert.deepEqual(sqlMetadataRefreshTarget("USE inventory; ALTER TABLE dbo.products ADD qty int;", context), { scope: "database", database: "inventory", schema: "dbo" });
+  assert.deepEqual(sqlMetadataRefreshTarget("USE inventory\nALTER TABLE dbo.products ADD qty int", context), { scope: "database", database: "inventory", schema: "dbo" });
+});

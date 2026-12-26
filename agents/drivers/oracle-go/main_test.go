@@ -171,28 +171,31 @@ func TestCloseMissingQuerySessionReturnsFalse(t *testing.T) {
 	}
 }
 
-func TestMissingTableReadSessionMethodsReturnEmptyOrFalse(t *testing.T) {
+func TestFetchMissingResultSessionReportsCursorLoss(t *testing.T) {
+	for _, test := range []struct {
+		method  string
+		message string
+	}{
+		{"fetch_query_page", "Query session not found"},
+		{"fetch_table_read_page", "Table read session not found"},
+	} {
+		t.Run(test.method, func(t *testing.T) {
+			server := newServer()
+			request := fmt.Sprintf(`{"jsonrpc":"2.0","id":9,"method":%q,"params":{"sessionId":"missing","pageSize":10}}`, test.method)
+			response, shutdown := server.handleLine(request)
+			if shutdown || response.Error == nil || response.Error.Message != test.message {
+				t.Fatalf("expected a missing cursor error without shutdown, got %+v", response)
+			}
+			data := response.Error.Data
+			if data == nil || data.Stage != "fetch" || data.SessionDisposition != "keep" || data.Category != "protocol" || data.Retryable {
+				t.Fatalf("expected a fetch error that keeps the connection available, got %+v", data)
+			}
+		})
+	}
+}
+
+func TestCloseMissingTableReadSessionReturnsFalse(t *testing.T) {
 	s := newServer()
-
-	fetchResp, shutdown := s.handleLine(`{"jsonrpc":"2.0","id":9,"method":"fetch_table_read_page","params":{"sessionId":"missing","pageSize":10}}`)
-	if shutdown {
-		t.Fatal("fetch_table_read_page should not shut down the server")
-	}
-	if fetchResp.Error != nil {
-		t.Fatalf("unexpected fetch error: %v", fetchResp.Error)
-	}
-	data, err := json.Marshal(fetchResp.Result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var page queryPageResult
-	if err := json.Unmarshal(data, &page); err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Columns) != 0 || len(page.ColumnTypes) != 0 || len(page.Rows) != 0 || page.HasMore || page.SessionID != nil {
-		t.Fatalf("missing table read session should return empty page, got %+v", page)
-	}
-
 	closeResp, shutdown := s.handleLine(`{"jsonrpc":"2.0","id":10,"method":"close_table_read_session","params":{"sessionId":"missing"}}`)
 	if shutdown {
 		t.Fatal("close_table_read_session should not shut down the server")
@@ -570,7 +573,19 @@ func TestGetTableDDLFallbackPreservesQuotedColumnNames(t *testing.T) {
 				"COLUMN_NAME", "DATA_TYPE", "NULLABLE", "DATA_DEFAULT", "IS_PRIMARY_KEY",
 				"COMMENTS", "DATA_PRECISION", "DATA_SCALE", "DATA_LENGTH", "CHAR_LENGTH", "CHAR_USED",
 			},
-			rows: [][]driver.Value{{"FlowId", "VARCHAR2", "N", nil, int64(1), nil, nil, nil, nil, int64(50), "C"}},
+			rows: [][]driver.Value{
+				{"FlowId", "VARCHAR2", "N", nil, int64(1), nil, nil, nil, nil, int64(50), "C"},
+				{"Code", "VARCHAR2", "Y", nil, int64(0), nil, nil, nil, nil, int64(20), "C"},
+			},
+		},
+		{
+			queryContains: "FROM ALL_CONSTRAINTS ac",
+			args:          []driver.Value{schema, table},
+			columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "STATUS", "COLUMN_NAME"},
+			rows: [][]driver.Value{
+				{"SYS_C0012345", "P", "ENABLED", "FlowId"},
+				{"UK_FLOW_CODE", "U", "DISABLED", "Code"},
+			},
 		},
 	})
 	s := newServer()
@@ -582,13 +597,93 @@ func TestGetTableDDLFallbackPreservesQuotedColumnNames(t *testing.T) {
 	}
 	want := `CREATE TABLE "ZTZS_ERP2"."ZGJ_FlowSealTemplate" (
   "FlowId" VARCHAR2(50 CHAR) NOT NULL,
-  PRIMARY KEY ("FlowId")
+  "Code" VARCHAR2(20 CHAR),
+  CONSTRAINT "SYS_C0012345" PRIMARY KEY ("FlowId"),
+  CONSTRAINT "UK_FLOW_CODE" UNIQUE ("Code") DISABLE
 )`
 	if got != want {
 		t.Fatalf("getTableDDL() = %q, want %q", got, want)
 	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetTableDDLFallbackUsesResolvedTableName(t *testing.T) {
+	const schema = "HR"
+	for _, tc := range []struct {
+		name, request, resolved string
+		portable                bool
+		constraintErr           error
+	}{
+		{"upper after miss", "orders", "ORDERS", false, nil},
+		{"portable upper after miss", "orders", "ORDERS", true, nil},
+		{"quoted name wins", "Orders", "Orders", false, nil},
+		{"constraint lookup unavailable", "orders", "ORDERS", false, errors.New("ORA-01031")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var steps []oracleViewSourceQueryStep
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', FALSE", exec: true})
+			}
+			steps = append(steps, oracleViewSourceQueryStep{
+				queryContains: "DBMS_METADATA.GET_DDL",
+				args:          []driver.Value{"TABLE", tc.request, schema},
+				err:           errors.New("ORA-31603"),
+			})
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', TRUE", exec: true})
+			}
+			if tc.request != tc.resolved {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "FROM ALL_TAB_COLUMNS", args: []driver.Value{schema, tc.request}})
+			}
+			identity := []driver.Value{schema, tc.resolved}
+			steps = append(steps, oracleViewSourceQueryStep{
+				queryContains: "FROM ALL_TAB_COLUMNS", args: identity,
+				columns: []string{"COLUMN_NAME", "DATA_TYPE", "NULLABLE", "DATA_DEFAULT", "IS_PRIMARY_KEY",
+					"COMMENTS", "DATA_PRECISION", "DATA_SCALE", "DATA_LENGTH", "CHAR_LENGTH", "CHAR_USED"},
+				rows: [][]driver.Value{{"ID", "NUMBER", "N", nil, int64(1), nil, nil, nil, nil, nil, nil}},
+			}, oracleViewSourceQueryStep{
+				queryContains: "FROM ALL_CONSTRAINTS ac", args: identity, err: tc.constraintErr,
+				columns: []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "STATUS", "COLUMN_NAME"},
+				rows:    [][]driver.Value{{"SYS_C100", "P", "ENABLED", "ID"}},
+			})
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', FALSE", exec: true})
+			}
+			steps = append(steps, oracleViewSourceQueryStep{
+				queryContains: "FROM ALL_INDEXES", args: []driver.Value{schema, tc.resolved, schema, tc.resolved},
+				rows: [][]driver.Value{{"CREATE INDEX IX_ID ON " + quoteIdentifier(tc.resolved) + " (ID)"}},
+			})
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', TRUE", exec: true})
+			}
+			steps = append(steps, oracleViewSourceQueryStep{queryContains: "FROM ALL_TRIGGERS", args: identity},
+				oracleViewSourceQueryStep{queryContains: "FROM ALL_TAB_COMMENTS", args: identity, rows: [][]driver.Value{{"orders"}}},
+				oracleViewSourceQueryStep{queryContains: "FROM ALL_COL_COMMENTS", args: identity})
+			db, scripted := openOracleViewSourceTestDB(t, steps)
+			s := newServer()
+			s.db = db
+			got, err := s.getTableDDLWithOptions(schema, tc.request, "TABLE", tc.portable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			qualified := quoteIdentifier(schema) + "." + quoteIdentifier(tc.resolved)
+			key := `PRIMARY KEY ("ID")`
+			if tc.constraintErr == nil {
+				key = `CONSTRAINT "SYS_C100" ` + key
+			} else if strings.Contains(got, "CONSTRAINT ") {
+				t.Fatalf("expected unnamed primary key, got %s", got)
+			}
+			for _, fragment := range []string{"CREATE TABLE " + qualified, key, "CREATE INDEX IX_ID", "COMMENT ON TABLE " + qualified} {
+				if !strings.Contains(got, fragment) {
+					t.Fatalf("missing %q in %s", fragment, got)
+				}
+			}
+			if scripted.next != len(steps) {
+				t.Fatalf("expected %d queries, got %d", len(steps), scripted.next)
+			}
+		})
 	}
 }
 
@@ -1259,7 +1354,7 @@ func TestListConstraintsDisabledUniqueWithoutIndexMaintainsCompleteMetadata(t *t
 	}
 }
 
-func TestListConstraintsExcludesGeneratedNotNullChecksButKeepsRealChecks(t *testing.T) {
+func TestListConstraintsReportsGeneratedNotNullChecksAsNotNull(t *testing.T) {
 	const schema = "HR"
 	const table = "ORDERS"
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
@@ -1283,15 +1378,62 @@ func TestListConstraintsExcludesGeneratedNotNullChecksButKeepsRealChecks(t *test
 		t.Fatal(err)
 	}
 	for i := range got {
+		if got[i].OracleMetadata == nil || got[i].OracleMetadata.ConstraintType == nil {
+			t.Fatalf("constraint %q lost its Oracle metadata: %#v", got[i].Name, got[i])
+		}
+	}
+	if got[0].OracleMetadata.ConstraintType == nil || *got[0].OracleMetadata.ConstraintType != "C" {
+		t.Fatalf("NOT NULL constraint must keep its raw oracle constraint type C: %#v", got[0].OracleMetadata)
+	}
+	for i := range got {
 		got[i].OracleMetadata = nil // These assertions preserve the legacy display contract.
 	}
 	want := []constraintInfo{
+		{Name: "SYS_C008648", ConstraintType: "NOT NULL", Definition: `"ORDER_CODE" IS NOT NULL`, Columns: []string{"ORDER_CODE"}, RefColumns: []string{}, Enabled: true, Valid: true},
 		{Name: "SYS_C008649", ConstraintType: "CHECK", Definition: `"OPTIONAL_CODE" IS NOT NULL`, Columns: []string{"OPTIONAL_CODE"}, RefColumns: []string{}, Enabled: true, Valid: true},
 		{Name: "CK_REQUIRED_CODE", ConstraintType: "CHECK", Definition: `"REQUIRED_CODE" IS NOT NULL`, Columns: []string{"REQUIRED_CODE"}, RefColumns: []string{}, Enabled: true, Valid: true},
 		{Name: "CK_ORDERS_AMOUNT", ConstraintType: "CHECK", Definition: "AMOUNT > 0", Columns: []string{}, RefColumns: []string{}, Enabled: true, Valid: true},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("listConstraints() = %#v, want %#v (system-generated NOT NULL check must be excluded, real CHECK must survive)", got, want)
+		t.Fatalf("listConstraints() = %#v, want %#v (system-generated NOT NULL check must be reported as NOT NULL, real CHECK must survive)", got, want)
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestListConstraintsOnlyReportsConfirmedSystemNotNullChecksAsNotNull(t *testing.T) {
+	const schema = "HR"
+	const table = "ORDERS"
+	rows := [][]driver.Value{
+		{"SYS_C1", "C", `"Required""Id" IS NOT NULL`, "GENERATED NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, `Required"Id`, int64(1), "N"},
+		{"SYS_C2", "C", `"Required""Id" > 0`, "GENERATED NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, `Required"Id`, int64(1), "N"},
+		{"SYS_C3", "C", `"Other" IS NOT NULL`, "GENERATED NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, `Required"Id`, int64(1), "N"},
+		{"SYS_C4", "C", `"Required""Id" IS NOT NULL`, "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, `Required"Id`, int64(1), "N"},
+	}
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "FROM ALL_CONSTRAINTS ac",
+			args:          []driver.Value{schema, table},
+			columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "SEARCH_CONDITION", "GENERATED", "STATUS", "DEFERRABLE", "DEFERRED", "VALIDATED", "RELY", "INDEX_OWNER", "INDEX_NAME", "COLUMN_NAME", "POSITION", "NULLABLE"},
+			rows:          rows,
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	got, err := s.listConstraints(schema, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"SYS_C1": "NOT NULL", "SYS_C2": "CHECK", "SYS_C3": "CHECK", "SYS_C4": "CHECK"}
+	if len(got) != len(want) {
+		t.Fatalf("listConstraints() returned %d constraints, want %d: %#v", len(got), len(want), got)
+	}
+	for _, item := range got {
+		if want[item.Name] != item.ConstraintType {
+			t.Fatalf("constraint %q type = %q, want %q", item.Name, item.ConstraintType, want[item.Name])
+		}
 	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
@@ -4846,10 +4988,16 @@ func TestExecuteQueryPageKeepsCursorOnReplacementPinnedConnection(t *testing.T) 
 		t.Fatalf("expected all %d scripted steps, ran %d", len(steps), scripted.next)
 	}
 	next, err := s.fetchQueryPage(*result.SessionID, 1)
-	if err != nil || !reflect.DeepEqual(next.Rows, [][]any{{int64(2), "<GEOM_T>"}}) {
+	if err != nil || !next.HasMore || next.SessionID == nil || !reflect.DeepEqual(next.Rows, [][]any{{int64(2), "<GEOM_T>"}}) {
 		t.Fatalf("unexpected second page: %+v, %v", next, err)
 	}
-	s.closeQuerySession(*result.SessionID)
+	last, err := s.fetchQueryPage(*next.SessionID, 1)
+	if err != nil || last.HasMore || last.SessionID != nil || len(last.Rows) != 0 {
+		t.Fatalf("expected normal exhaustion after a full page, got %+v, %v", last, err)
+	}
+	if _, err := s.fetchQueryPage(*result.SessionID, 1); err == nil || err.Error() != "Query session not found" {
+		t.Fatalf("expected an expired cursor after the last page, got %v", err)
+	}
 	if s.statementConn != nil || s.repinnedStatementConn != nil || db.Stats().InUse != 0 {
 		t.Fatalf("paging session leaked its pinned connections: %+v", db.Stats())
 	}

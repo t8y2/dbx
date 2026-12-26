@@ -141,6 +141,27 @@ mod data_grid_extractor_openapi_tests {
     }
 }
 
+// On desktop the GTK shutdown callback waits for the server while WebKit
+// still owns its SSE subscriptions. End those streams on SIGTERM so graceful
+// shutdown can drain normal requests and run database cleanup immediately.
+async fn close_desktop_event_streams(
+    axum::extract::State(shutdown): axum::extract::State<tokio_util::sync::CancellationToken>,
+    response: Response,
+) -> Response {
+    use futures::StreamExt;
+
+    let is_sse = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+    if !is_sse {
+        return response;
+    }
+    response.map(|body| axum::body::Body::from_stream(body.into_data_stream().take_until(shutdown.cancelled_owned())))
+}
+
 fn web_compression_predicate() -> impl Predicate {
     // XLSX exports are already compressed ZIP archives, so gzip would only add CPU overhead.
     DefaultPredicate::new().and(NotForContentType::const_new(XLSX_CONTENT_TYPE))
@@ -653,6 +674,7 @@ async fn serve() -> Result<(), String> {
         password_viewer_enabled,
         password_hash: RwLock::new(password_hash),
         sessions: RwLock::new(HashSet::new()),
+        manual_transactions: Default::default(),
         sse_channels: RwLock::new(HashMap::new()),
         transfer_progress_channels: RwLock::new(HashMap::new()),
         table_import_channels: RwLock::new(HashMap::new()),
@@ -665,6 +687,7 @@ async fn serve() -> Result<(), String> {
         captcha_mode: tokio::sync::RwLock::new(captcha_mode),
         captcha_env_locked,
         export_files: RwLock::new(HashMap::new()),
+        download_jobs: Default::default(),
         ssh_prompts: Arc::new(ssh_prompt::SshPromptHub::new()),
         migration_ready: Arc::new(AtomicBool::new(migration_ready)),
         web_mcp,
@@ -836,6 +859,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/sqlserver/completion-context", get(routes::schema::get_sqlserver_completion_context))
         .route("/schema/doris/catalogs", get(routes::schema::list_doris_catalogs))
         .route("/schema/doris/catalog-databases", get(routes::schema::list_doris_catalog_databases))
+        .route("/schema/sqlserver/sidebar-databases", get(routes::schema::list_sqlserver_sidebar_databases))
         .route("/schema/sqlserver/linked-servers", get(routes::schema::list_sqlserver_linked_servers))
         .route("/schema/sqlserver/linked-server-catalogs", get(routes::schema::list_sqlserver_linked_server_catalogs))
         .route("/schema/sqlserver/linked-server-schemas", get(routes::schema::list_sqlserver_linked_server_schemas))
@@ -843,6 +867,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/sqlserver/column-metadata", get(routes::schema::get_sqlserver_column_metadata))
         .route("/schema/mysql/auto-increment", get(routes::schema::get_mysql_table_auto_increment))
         .route("/schema/schemas", get(routes::schema::list_schemas))
+        .route("/schema/schema-infos", get(routes::schema::list_schema_infos))
         .route("/schema/tables", get(routes::schema::list_tables))
         .route("/schema/table-children", get(routes::schema::list_table_children))
         .route("/schema/table-comment", get(routes::schema::get_table_comment))
@@ -868,9 +893,11 @@ async fn serve() -> Result<(), String> {
             get(routes::schema::get_oracle_type_management_snapshot)
                 .post(routes::schema::read_oracle_type_management_snapshot),
         )
+        .route("/schema/table-metadata-batch", post(routes::schema::get_table_metadata_batch))
         .route("/schema/columns", get(routes::schema::list_columns))
         .route("/plugin/table-metadata", post(routes::schema::get_plugin_table_metadata))
         .route("/schema/all-columns", get(routes::schema::get_all_columns))
+        .route("/schema/schema-diff-metadata", post(routes::schema::get_schema_diff_metadata_batch))
         .route("/schema/data-types", get(routes::schema::list_data_types))
         .route("/schema/indexes", get(routes::schema::list_indexes))
         .route("/schema/reference-key-columns", get(routes::schema::list_reference_key_columns))
@@ -1109,6 +1136,10 @@ async fn serve() -> Result<(), String> {
         .route("/redis/check-json-module", post(routes::redis::check_json_module))
         .route("/redis/set-ttl", post(routes::redis::set_ttl))
         .route("/redis/set-expire-at", post(routes::redis::set_expire_at))
+        .route(
+            "/redis/transfer-keys",
+            post(routes::redis::transfer_keys).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route("/redis/set-keys-ttl", post(routes::redis::set_keys_ttl))
         .route("/redis/set-keys-expire-at", post(routes::redis::set_keys_expire_at))
         .route("/redis/delete-keys", post(routes::redis::delete_keys))
@@ -1442,6 +1473,8 @@ async fn serve() -> Result<(), String> {
             "/saved-sql/{id}",
             get(routes::saved_sql::load_saved_sql_file).delete(routes::saved_sql::delete_saved_sql_file),
         )
+        .route("/saved-sql/files/targets", post(routes::saved_sql::update_saved_sql_targets))
+        .route("/saved-sql/{id}/restore-location", post(routes::saved_sql::restore_saved_sql_file_location))
         .route("/saved-sql/{id}/default-content", post(routes::saved_sql::save_default_query_content))
         .route("/saved-sql/folders", post(routes::saved_sql::save_saved_sql_folder))
         .route("/saved-sql/folders/{id}", delete(routes::saved_sql::delete_saved_sql_folder))
@@ -1495,11 +1528,14 @@ async fn serve() -> Result<(), String> {
         .route("/export/database", post(routes::database_export::start_database_export))
         .route("/export/database/progress/{exportId}", get(routes::database_export::database_export_progress))
         .route("/export/database/cancel", post(routes::database_export::cancel_database_export))
-        .route("/export/database/download/{exportId}", get(routes::database_export::database_export_download))
+        .route("/export/database/download/{exportId}", routes::database_export::download_route())
         // Table export
         .route("/export/table", post(routes::table_export::start_table_export))
         .route("/export/table/progress/{exportId}", get(routes::table_export::table_export_progress))
-        .route("/export/table/download/{exportId}", get(routes::table_export::table_export_download))
+        .route(
+            "/export/table/download/{exportId}",
+            get(routes::table_export::table_export_download).head(routes::export_download::reject_download_head),
+        )
         .route("/export/table/cancel", post(routes::table_export::cancel_table_export))
         // Query result export
         .route("/export/query-result", post(routes::query_result_export::start_query_result_export))
@@ -1509,7 +1545,8 @@ async fn serve() -> Result<(), String> {
         )
         .route(
             "/export/query-result/download/{exportId}",
-            get(routes::query_result_export::query_result_export_download),
+            get(routes::query_result_export::query_result_export_download)
+                .head(routes::export_download::reject_download_head),
         )
         .route("/export/query-result/cancel", post(routes::query_result_export::cancel_query_result_export))
         // SQL file
@@ -1537,6 +1574,7 @@ async fn serve() -> Result<(), String> {
             )),
         )
         .route("/import/preview-source", post(routes::table_import::preview_uploaded_import))
+        .route("/import/create-table-sql", post(routes::table_import::preview_create_table_sql))
         .route("/import/source/release", post(routes::table_import::release_import_source))
         .route("/import/execute", post(routes::table_import::execute_import))
         .route("/import/progress/{importId}", get(routes::table_import::import_progress))
@@ -1651,7 +1689,19 @@ async fn serve() -> Result<(), String> {
     let api =
         api.route("/query/build-duckdb-attach-database-sql", post(routes::query::build_duckdb_attach_database_sql));
 
-    let api = add_mq_routes(api)
+    let server_shutdown = tokio_util::sync::CancellationToken::new();
+    let api = add_mq_routes(api);
+    let api = if !password_disabled
+        && !demo_mode
+        && std::env::var("DBX_KYLIN_DESKTOP").as_deref() == Ok("1")
+        && std::env::var("DBX_BIND_ADDR").as_deref() == Ok("127.0.0.1")
+    {
+        api.merge(routes::desktop_transactions::router())
+            .layer(middleware::map_response_with_state(server_shutdown.clone(), close_desktop_event_streams))
+    } else {
+        api
+    };
+    let api = api
         .layer(middleware::from_fn_with_state(web_state.clone(), migration_gate))
         .layer(middleware::from_fn_with_state(web_state.clone(), demo::demo_mode_gate))
         .layer(middleware::from_fn_with_state(web_state.clone(), auth::auth_middleware))
@@ -1733,7 +1783,6 @@ async fn serve() -> Result<(), String> {
 
     let listener = tokio::net::TcpListener::bind(addr).await.expect("Failed to bind address");
     let shutdown_state = web_state.app.clone();
-    let server_shutdown = tokio_util::sync::CancellationToken::new();
     let server_shutdown_trigger = server_shutdown.clone();
     tokio::spawn(async move {
         #[cfg(unix)]
@@ -1824,6 +1873,29 @@ mod tests {
     use axum::routing::{get, post};
     use axum::Router;
     use tower_http::compression::predicate::Predicate;
+
+    #[tokio::test]
+    async fn desktop_shutdown_ends_idle_event_streams_but_drains_regular_responses() {
+        use futures::{stream, StreamExt};
+        let stop = tokio_util::sync::CancellationToken::new();
+        let events = stream::iter([Ok::<_, std::convert::Infallible>("data: ready\n\n")]).chain(stream::pending());
+        let response = Response::builder()
+            .header(CONTENT_TYPE, "text/event-stream; charset=utf-8")
+            .body(Body::from_stream(events))
+            .unwrap();
+        let mut events = super::close_desktop_event_streams(axum::extract::State(stop.clone()), response)
+            .await
+            .into_body()
+            .into_data_stream();
+        assert_eq!(events.next().await.unwrap().unwrap(), "data: ready\n\n");
+        assert!(futures::poll!(events.next()).is_pending());
+        stop.cancel();
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), events.next()).await.unwrap().is_none());
+
+        let response =
+            super::close_desktop_event_streams(axum::extract::State(stop), Response::new(Body::from("saved"))).await;
+        assert_eq!(axum::body::to_bytes(response.into_body(), 128).await.unwrap(), "saved");
+    }
 
     #[tokio::test]
     async fn migration_http_gate_blocks_business_until_ready_but_allows_cleanup_handler() {

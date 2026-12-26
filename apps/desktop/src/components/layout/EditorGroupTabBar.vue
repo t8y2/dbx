@@ -88,7 +88,7 @@ import TabModeIcon from "@/components/layout/TabModeIcon.vue";
 import ReadOnlySessionControl from "@/components/connection/ReadOnlySessionControl.vue";
 import { EDITOR_TOOLBAR_ACTIONS } from "./editorToolbarActions";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
+import { QUERY_TAB_GROUP_SELECT_EVENT, QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
 import { useTabScroll } from "@/composables/useTabScroll";
@@ -438,6 +438,7 @@ function revealActiveTabAndRail() {
 // new strip has laid out, or it starts scrolled to the first tab (#14416).
 onMounted(() => {
   window.addEventListener(QUERY_TAB_REVEAL_EVENT, onTabRevealRequest);
+  window.addEventListener(QUERY_TAB_GROUP_SELECT_EVENT, onSidebarConnectionClick);
   nextTick(() => requestAnimationFrame(revealActiveTabAndRail));
 });
 
@@ -501,6 +502,7 @@ const tabGroupItems = computed(() => [
 const tabSortItems = computed(() => [
   { value: "manual", label: t("settings.tabSortManual") },
   { value: "created-asc", label: t("settings.tabSortCreated") },
+  { value: "recent-desc", label: t("settings.tabSortRecent") },
   { value: "title-asc", label: t("settings.tabSortTitle") },
 ]);
 const tabPlacementItems = computed(() => [
@@ -536,7 +538,7 @@ function updateTabGroupMode(value: string) {
 }
 
 function updateTabSortMode(value: string) {
-  if (value === "manual" || value === "created-asc" || value === "title-asc") void persistTabPreferences({ tabSortMode: value });
+  if (value === "manual" || value === "created-asc" || value === "recent-desc" || value === "title-asc") void persistTabPreferences({ tabSortMode: value });
 }
 
 function updateTabPlacement(value: string) {
@@ -993,6 +995,7 @@ const databaseTabGroupIdentityDisplaysByLabel = computed(() => {
 function sortDisplayedTabs(tabs: QueryTab[]) {
   const sortMode = settingsStore.editorSettings.tabSortMode;
   const groupMode = settingsStore.editorSettings.tabGroupMode;
+  const recentPositions = sortMode === "recent-desc" ? new Map(queryStore.recentTabIds.map((id, index) => [id, index])) : undefined;
   return tabs
     .map((tab, index) => ({ tab, index }))
     .sort((left, right) => {
@@ -1004,6 +1007,9 @@ function sortDisplayedTabs(tabs: QueryTab[]) {
       if (sortMode === "created-asc") {
         const created = (left.tab.createdAt ?? left.index) - (right.tab.createdAt ?? right.index);
         if (created) return created;
+      } else if (recentPositions) {
+        const recent = (recentPositions.get(right.tab.id) ?? -1) - (recentPositions.get(left.tab.id) ?? -1);
+        if (recent) return recent;
       } else {
         const title = tabTitleText(left.tab).localeCompare(tabTitleText(right.tab), undefined, { sensitivity: "base", numeric: true });
         if (title) return title;
@@ -1486,7 +1492,7 @@ const tabOrganizationItems = computed(() => [
     separatorBefore: index === 0,
     groupLabel: index === 0 ? t("settings.tabGroupRows") : undefined,
   })),
-  ...tabSortItems.value.map((item, index) => ({ ...item, value: `sort:${item.value}`, icon: { manual: ListOrdered, "created-asc": Clock3, "title-asc": ArrowDownAZ }[item.value], separatorBefore: index === 0, groupLabel: index === 0 ? t("settings.tabSort") : undefined })),
+  ...tabSortItems.value.map((item, index) => ({ ...item, value: `sort:${item.value}`, icon: { manual: ListOrdered, "created-asc": Clock3, "recent-desc": Clock3, "title-asc": ArrowDownAZ }[item.value], separatorBefore: index === 0, groupLabel: index === 0 ? t("settings.tabSort") : undefined })),
   ...tabMaxWidthItems.value.map((item, index) => ({ ...item, value: `maxwidth:${item.value}`, icon: item.value === 0 ? Maximize2 : FoldHorizontal, separatorBefore: index === 0, groupLabel: index === 0 ? t("settings.tabMaxWidth") : undefined })),
 ]);
 const selectedTabOrganizationItems = computed(() => [
@@ -1804,6 +1810,15 @@ function closeSpecialPage(surface: SpecialPageSurface) {
   if (surface === "settings") emit("close-settings");
   else if (surface === "driverStore") emit("close-driver-store");
   else emit("close-plugin-center");
+}
+
+function onSidebarConnectionClick(event: Event) {
+  if (!isTwoRowLayout.value || queryStore.focusedGroupId !== props.groupId || specialPageActive.value) return;
+  const mode = settingsStore.editorSettings.tabGroupMode;
+  if (mode !== "connection" && mode !== "sidebar") return;
+  const connectionId = (event as CustomEvent<string>).detail;
+  const group = twoRowGroupItems.value.find((item) => item.key === connectionId);
+  if (group) selectTwoRowGroup(group);
 }
 
 function selectTwoRowGroup(group: TwoRowGroupItem) {
@@ -2341,6 +2356,16 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         onReopen: () => queryStore.reopenClosedTab(),
       }),
     ),
+    ...(toolbar?.openRecentTabs
+      ? [
+          {
+            tabActionId: "recentTabs" as const,
+            label: `${t("tabs.recentTabsTitle")}…`,
+            shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.openRecentTabs ?? ""),
+            action: toolbar.openRecentTabs,
+          },
+        ]
+      : []),
     ...(toolbar?.openRecentTables
       ? [
           {
@@ -2625,6 +2650,7 @@ function handleTabPointerUp(event: PointerEvent) {
 
 onUnmounted(() => {
   window.removeEventListener(QUERY_TAB_REVEAL_EVENT, onTabRevealRequest);
+  window.removeEventListener(QUERY_TAB_GROUP_SELECT_EVENT, onSidebarConnectionClick);
   if (groupTabDrag.sourceGroupId === props.groupId) tabWindowTransfer?.cancel();
   cleanupTabDrag();
   clearSuppressNextTabGroupClickTimer();
@@ -2701,6 +2727,7 @@ watch(
     tabGroupOrderRanks.value,
     settingsStore.editorSettings.tabMaxWidth,
     compactTabTitle.value,
+    settingsStore.editorSettings.duplicateTabTitleMode,
     settingsStore.editorSettings.connectionTabTitleFormat,
     settingsStore.editorSettings.hideProcedureTabSignatures,
     Array.from(collapsedTabGroups.value).sort().join("|"),
@@ -2879,7 +2906,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
               <span v-if="page.badge > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                 {{ page.badge > 99 ? "99+" : page.badge }}
               </span>
-              <button class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="closeSpecialPage(page.surface)">
+              <button class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !page.active }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="closeSpecialPage(page.surface)">
                 <X class="h-3 w-3" />
               </button>
             </div>
@@ -3062,7 +3089,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                             >
                               <Pin class="h-3 w-3 fill-current" aria-hidden="true" />
                             </button>
-                            <button v-if="!isTabBarCollapsed" class="rounded hover:bg-muted-foreground/20 p-0.5 shrink-0" :aria-label="t('contextMenu.closeTab')" :title="t('contextMenu.closeTab')" @pointerdown.stop @click.stop="closeTab(entry.tab)">
+                            <button v-if="!isTabBarCollapsed" class="rounded hover:bg-muted-foreground/20 p-0.5 shrink-0" :class="{ invisible: !isTabActive(entry.tab) }" :aria-label="t('contextMenu.closeTab')" :title="t('contextMenu.closeTab')" @pointerdown.stop @click.stop="closeTab(entry.tab)">
                               <X class="h-3 w-3" />
                             </button>
                             <!-- The collapsed rail has no row width for the label or the trailing
@@ -3109,7 +3136,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                         >
                           <PlugZap class="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
                           <span v-if="!isTabBarCollapsed" class="min-w-0 flex-1 truncate">{{ t("toolbar.pluginCenter") }}</span>
-                          <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-plugin-center')">
+                          <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !specialPageTabs?.pluginCenterActive }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-plugin-center')">
                             <X class="h-3 w-3" />
                           </button>
                         </div>
@@ -3137,7 +3164,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                     >
                       <Settings class="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                       <span v-if="!isTabBarCollapsed" class="min-w-0 flex-1 truncate">{{ t("settings.title") }}</span>
-                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-settings')">
+                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !specialPageTabs?.settingsActive }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-settings')">
                         <X class="h-3 w-3" />
                       </button>
                     </div>
@@ -3165,7 +3192,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                       <span v-if="!isTabBarCollapsed && (specialPageTabs?.driverUpdateCount ?? 0) > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                         {{ (specialPageTabs?.driverUpdateCount ?? 0) > 99 ? "99+" : specialPageTabs?.driverUpdateCount }}
                       </span>
-                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-driver-store')">
+                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !specialPageTabs?.driverStoreActive }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-driver-store')">
                         <X class="h-3 w-3" />
                       </button>
                     </div>

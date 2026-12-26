@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+[ "$(id -u)" != 0 ] && [ -n "${HOME:-}" ] || exit 0
+if command -v xdg-user-dir >/dev/null; then
+    desktop=$(xdg-user-dir DESKTOP)
+elif [ -d "$HOME/桌面" ]; then
+    desktop="$HOME/桌面"
+else
+    desktop="$HOME/Desktop"
+fi
+# XDG returns HOME when the desktop directory is disabled.
+case "$desktop" in /*) ;; *) exit 0 ;; esac
+[ -d "$desktop" ] && [ ! "$desktop" -ef "$HOME" ] || exit 0
+target="$desktop/dbx-kylin.desktop"
+[ ! -e "$target" ] && [ ! -L "$target" ] || exit 0
+# Publish a complete executable copy without replacing a concurrent creation.
+tmp=$(mktemp "$desktop/.dbx-kylin.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cp /usr/share/applications/dbx-kylin.desktop "$tmp"
+chmod 755 "$tmp"
+ln -T "$tmp" "$target"

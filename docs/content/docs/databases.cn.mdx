@@ -164,6 +164,14 @@ RabbitMQ 等服务可能同时有业务端口和管理 API 端口；自定义 AM
 
 DBX 可以解析许多常见 DSN/URL，但不同数据库版本和云厂商参数差异很大。连接测试成功后仍应检查实际数据库、Schema、SSL 和权限范围。
 
+### PolarDB 连接方式
+
+新建连接时选择 **PolarDB**，在 **连接方式** 中选择 **MySQL** 或 **PostgreSQL**。默认使用 MySQL（端口 `3306`，用户名 `root`）。搜索 `PolarDB PG` 并打开 PolarDB 可直接进入 PostgreSQL 模式（端口 `5432`，用户名 `postgres`）。
+
+![PolarDB 连接设置中选中 PostgreSQL 模式，默认端口为 5432](/screenshots/polardb-postgresql.png)
+
+切换模式会保留自定义端口和用户名，并重置驱动专用的 URL 参数。请按实例的实际配置核对连接参数和 TLS 设置，再测试连接。已保存的 PolarDB MySQL 连接可继续使用。
+
 ### Elasticsearch API Key 认证
 
 ![Elasticsearch API Key authentication](/screenshots/elasticsearch-api-key.png)

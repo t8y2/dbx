@@ -102,7 +102,10 @@ export async function buildOceanbaseTableClone(options: DuplicateTableStructureP
     const sql = `ALTER TABLE ${target} ADD PRIMARY KEY (${primaryKey.columns.map(ident).join(", ")});`;
     steps.push({ kind: "primaryKey", name: primaryKey.columns.map(ident).join(", "), sql });
   }
-  const exclusions: OceanbaseTableClone["exclusions"] = constraints.filter((constraint) => constraint.constraint_type !== "PRIMARY KEY").map((constraint) => ({ kind: "constraint", name: constraint.name, type: constraint.constraint_type }));
+  // Confirmed system-generated NOT NULL rows are reported by the agent so the
+  // constraints tab can show them; the column definition (and create-table SQL)
+  // already carries NOT NULL, so they must not appear as omitted constraints.
+  const exclusions: OceanbaseTableClone["exclusions"] = constraints.filter((constraint) => constraint.constraint_type !== "PRIMARY KEY" && constraint.constraint_type !== "NOT NULL").map((constraint) => ({ kind: "constraint", name: constraint.name, type: constraint.constraint_type }));
   if (tableFlags[0]![0] === "YES") exclusions.push({ kind: "partitioning" });
   const uniqueConstraintIndexes = new Set<string>();
   if (constraints.some((constraint) => constraint.constraint_type === "UNIQUE" && !excludedConstraints.some((row) => row[0] === constraint.name && row[1] === "U"))) throw new OceanbaseCloneValidationError("uniqueIndexMetadata");

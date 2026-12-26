@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { ref, onBeforeUnmount, type ShallowRef } from "vue";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { analyzeIntentionActions, prepareExpandWildcardContext, buildExpandWildcardReplacement, type IntentionAction } from "@/lib/editor/sqlIntentionActions";
@@ -62,7 +63,7 @@ export function useQueryEditorIntentions(options: QueryEditorIntentionsOptions) 
 
     switch (action.kind) {
       case "expand_wildcard": {
-        const sql = currentView.state.doc.toString();
+        const sql = sqlDocumentText(currentView.state.doc);
         const cursor = currentView.state.selection.main.head;
         void (async () => {
           try {
@@ -84,7 +85,7 @@ export function useQueryEditorIntentions(options: QueryEditorIntentionsOptions) 
               return result.metadata.columns.map((c) => c.name);
             });
             const v = view.value;
-            if (!v || v.state.doc.toString() !== sql) return;
+            if (!v || sqlDocumentText(v.state.doc) !== sql) return;
             v.dispatch({ changes: { from: ctx.starSpan.start, to: ctx.starSpan.end, insert: replacement } });
           } catch {
             // metadata load failed
@@ -116,7 +117,7 @@ export function useQueryEditorIntentions(options: QueryEditorIntentionsOptions) 
   function handleSqlIntentionActions(currentView: EditorViewType): boolean {
     if (props.readOnly) return false;
     try {
-      const sql = currentView.state.doc.toString();
+      const sql = sqlDocumentText(currentView.state.doc);
       const sel = currentView.state.selection.main;
 
       const actions = analyzeIntentionActions({

@@ -32,6 +32,7 @@ import {
   Play,
   Trash2,
   Settings,
+  Undo2,
   Upload,
   X,
 } from "@lucide/vue";
@@ -44,7 +45,7 @@ import SqlPanelSearch from "@/components/layout/SqlPanelSearch.vue";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import CustomContextMenu, { type ContextMenuItem as CtxMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ConnectionTreeSelect from "@/components/connection/ConnectionTreeSelect.vue";
-import HelpTooltip from "@/components/ui/tooltip/HelpTooltip.vue";
+import SqlLibraryStorageHelp from "./SqlLibraryStorageHelp.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import SqlLibrarySearchSnippet from "@/components/layout/SqlLibrarySearchSnippet.vue";
 import SqlSearchMatchSnippet from "@/components/layout/SqlSearchMatchSnippet.vue";
@@ -194,6 +195,17 @@ function getConnectionLabel(connectionId: string) {
   if (!connectionId) return t("sqlLibrary.unassociated");
   const conn = connectionStore.connections.find((c) => c.id === connectionId);
   return conn?.name || t("sqlLibrary.deletedConnection");
+}
+
+function fileLocationLabel(file: SavedSqlFile) {
+  if (displayMode.value === "folder") return getConnectionLabel(file.connectionId);
+  const connection = connectionStore.getConfig(file.connectionId);
+  if (!connection && !file.database) return getConnectionLabel(file.connectionId);
+  const database = formatDatabaseLabel(connection, file.database, {
+    defaultDatabase: t("editor.defaultDatabase"),
+    noDatabase: t("editor.noDatabase"),
+  });
+  return file.catalog && file.database ? `${file.catalog}.${database}` : database;
 }
 
 function connectionColor(connectionId: string) {
@@ -1161,9 +1173,7 @@ async function executeBatchDelete() {
   const folderIds = Array.from(selectedFolderIds.value);
 
   // Delete files first, then folders
-  for (const fileId of fileIds) {
-    await savedSqlStore.deleteFile(fileId);
-  }
+  await savedSqlStore.deleteFiles(fileIds);
   for (const folderId of folderIds) {
     await savedSqlStore.deleteFolder(folderId);
   }
@@ -1171,6 +1181,16 @@ async function executeBatchDelete() {
   showBatchDeleteConfirm.value = false;
   clearSelection();
   toast(t("sqlLibrary.batchDeleteSuccess", { count: fileIds.length + folderIds.length }), 2000);
+}
+
+async function undoFileOperation() {
+  try {
+    const failures = await savedSqlStore.undoFileOperation();
+    if (failures.length > 0) toast(savedSqlBatchErrorMessage(failures, t), 5000);
+  } catch (error) {
+    console.warn("[DBX][saved-sql:undo:error]", error);
+    toast(t("sqlLibrary.undoFileOperationFailed", { message: savedSqlErrorMessage(error, t) }), 5000);
+  }
 }
 
 async function moveFilesToFolder(fileIds: string[], folderId?: string) {
@@ -1909,11 +1929,14 @@ defineExpose({
     <input v-if="!isTauriRuntime()" ref="directoryInput" type="file" class="hidden" :webkitdirectory="''" multiple @change="importBrowserDirectory" />
     <div class="h-9 flex items-center gap-1 px-2 border-b shrink-0 bg-muted/20">
       <span class="text-[13px] font-medium">{{ t("sqlLibrary.title") }}</span>
-      <HelpTooltip :label="t('sqlLibrary.storageHelp')" side="bottom" :side-offset="4" trigger-class="h-4 w-4" content-class="max-w-[320px] whitespace-pre-line">
-        {{ t("sqlLibrary.storageHelp") }}
-      </HelpTooltip>
+      <SqlLibraryStorageHelp />
       <span v-if="hasSelection" class="text-[12px] text-muted-foreground ml-1">({{ selectedCount }})</span>
       <span class="flex-1" />
+      <LightTooltip :text="t('sqlLibrary.undoFileOperation')" side="bottom" :delay="0" nowrap :disabled="!savedSqlStore.canUndoFileOperation">
+        <Button variant="ghost" size="icon" class="h-5 w-5" :aria-label="t('sqlLibrary.undoFileOperation')" :disabled="!savedSqlStore.canUndoFileOperation" @click="undoFileOperation">
+          <Undo2 class="h-3 w-3" />
+        </Button>
+      </LightTooltip>
       <LightTooltip :text="t('sqlLibrary.collapseAll')" side="bottom" :delay="0" :close-delay="0" nowrap :disabled="!hasAnyFolder()">
         <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="!hasAnyFolder()" @click="collapseAllFolders">
           <ChevronsDownUp class="h-3 w-3" />
@@ -1982,7 +2005,7 @@ defineExpose({
     </div>
 
     <div ref="libraryTree" class="min-h-0 flex-1 overflow-y-auto py-1">
-      <CustomContextMenu :items="contextMenuItems" @close="clearContextTarget">
+      <CustomContextMenu :items="() => contextMenuItems" @close="clearContextTarget">
         <template #default="{ onContextMenu }">
           <div
             class="h-full"
@@ -2110,7 +2133,7 @@ defineExpose({
                   </template>
                   <span v-else class="dbx-sql-library-drag-label min-w-0 flex-1 truncate" :title="fileTitleLabel(row.file)" :style="fileTitleStyle(row.file)">{{ row.file.name }}</span>
                   <span v-if="connectionColor(row.file.connectionId)" data-sql-library-connection-color class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor(row.file.connectionId) }" aria-hidden="true" />
-                  <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="getConnectionLabel(row.file.connectionId)">[{{ getConnectionLabel(row.file.connectionId) }}]</span>
+                  <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="fileLocationLabel(row.file)">[{{ fileLocationLabel(row.file) }}]</span>
                 </div>
                 <SqlSearchMatchSnippet v-if="todoMode" :matches="todoMatchesByFile.get(row.file.id)?.matches ?? []" :total-matches="todoMatchesByFile.get(row.file.id)?.totalMatches ?? 0" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />
                 <SqlLibrarySearchSnippet v-else-if="contentSearchActive" :file="row.file" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />

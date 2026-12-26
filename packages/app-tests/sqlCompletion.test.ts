@@ -1638,6 +1638,77 @@ test("shows column comments in WHERE field completions", () => {
   assert.equal(column?.info, "public.orders.status\nType: varchar\nNullable: no\nComment: Order lifecycle state");
 });
 
+test("PostgreSQL keeps columns and key details separate for Users and users in one schema", () => {
+  const columnsByTable = new Map<string, SqlCompletionColumn[]>([
+    [
+      "public.Users:quoted:s=0:t=1",
+      [
+        { table: "Users", schema: "public", name: "mixed_id" },
+        { table: "Users", schema: "public", name: "id", dataType: "bigint", isPrimaryKey: true },
+      ],
+    ],
+    [
+      "public.users",
+      [
+        { table: "users", schema: "public", name: "lower_id" },
+        { table: "users", schema: "public", name: "id", dataType: "integer" },
+      ],
+    ],
+  ]);
+  const foreignKeysByTable = new Map([["public.users", [{ name: "owner_fk", column: "id", ref_table: "owners", ref_column: "id" }]]]);
+  const insert = 'insert into public."Users" (';
+  const insertItems = buildSqlCompletionItems(insert, insert.length, { databaseType: "postgres", tables: [], columnsByTable });
+  assert.deepEqual(
+    insertItems
+      .filter((item) => item.type === "column")
+      .map((item) => item.label)
+      .sort(),
+    ["id", "mixed_id"],
+  );
+  const expansion = insertItems.find((item) => item.label === "Users.*")?.apply ?? "";
+  assert.match(expansion, /mixed_id/);
+  assert.doesNotMatch(expansion, /lower_id/);
+  const update = "update public.Users set ";
+  const updateItems = buildSqlCompletionItems(update, update.length, { databaseType: "postgres", tables: [], columnsByTable });
+  assert.deepEqual(
+    updateItems
+      .filter((item) => item.type === "column")
+      .map((item) => item.label)
+      .sort(),
+    ["id", "lower_id"],
+  );
+  for (const [from, qualifier, expected, detail] of [
+    ['public."Users" a join public.Users b', "a", "mixed_id", "public.Users  [bigint]  PK"],
+    ['public."Users" a join public.Users b', "b", "lower_id", "public.users  [integer]  FK"],
+    ['"Users" join users', '"Users"', "mixed_id", "public.Users  [bigint]  PK"],
+    ['"Users" join users', "Users", "lower_id", "public.users  [integer]  FK"],
+  ] as const) {
+    const sql = "select * from " + from + " on " + qualifier + ".";
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "postgres", currentSchema: "public", tables: [], columnsByTable, foreignKeysByTable });
+    const columns = items.filter((item) => item.type === "column");
+    assert.deepEqual(columns.map((item) => item.label).sort(), ["id", expected], sql);
+    assert.equal(columns.find((item) => item.label === "id")?.detail, detail, sql);
+  }
+});
+
+test("PostgreSQL JOIN aliases only show columns from their own case-sensitive schema", () => {
+  const columnsByTable = new Map([
+    ["Tenant.users:quoted:s=1:t=0", [{ table: "users", schema: "Tenant", name: "mixed_id" }]],
+    ["tenant.users", [{ table: "users", schema: "tenant", name: "lower_id" }]],
+  ]);
+  for (const [alias, expected] of [
+    ["a", "mixed_id"],
+    ["b", "lower_id"],
+  ] as const) {
+    const sql = 'select * from "Tenant".users a join Tenant.users b on ' + alias + ".";
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "postgres", tables: [], columnsByTable });
+    assert.deepEqual(
+      items.filter((item) => item.type === "column").map((item) => item.label),
+      [expected],
+    );
+  }
+});
+
 test("suggests only fields after numbered table aliases in join conditions", () => {
   const sql = "select * from public.users t1 join public.orders t2 on t1.";
   const items = buildSqlCompletionItems(sql, sql.length, {
@@ -2261,8 +2332,8 @@ test("auto-opens column completion after SELECT and UPDATE column-list keywords"
   assert.equal(shouldAutoOpenSqlCompletion("SELECT ", "SELECT ".length), false);
 });
 
-test("whitespace completion context is limited to projection and SET column slots", () => {
-  const cases: Array<[string, "select-list" | "update-set" | null]> = [
+test("whitespace completion context recognizes clause slots and skips layout edits", () => {
+  const cases: Array<[string, ReturnType<typeof sqlWhitespaceCompletionContext>]> = [
     ["SELECT | FROM public.users", "select-list"],
     ["SELECT DISTINCT | FROM public.users", "select-list"],
     ["SELECT id, | FROM public.users", "select-list"],
@@ -2272,7 +2343,10 @@ test("whitespace completion context is limited to projection and SET column slot
     ["UPDATE public.users SET id = COALESCE(1, | WHERE id = 1", null],
     ["SELECT (SELECT 1 WHERE|) FROM public.users", null],
     ["SELECT CASE WHEN id = 1 AND | END FROM public.users", null],
-    ["SELECT * FROM public.users WHERE |", null],
+    ["SELECT * FROM |", "from"],
+    ["SELECT * FROM public.users WHERE |", "where"],
+    ["SELECT * FROM |  public.users", null],
+    ["SELECT * FROM public.users WHERE |  id = 1", null],
     ["UPDATE users SET id = (SELECT 1), label = COALESCE(1, | NULL)", null],
     ["UPDATE users SET id = CASE WHEN id = 1 THEN 2 ELSE 3 END, | label = 'x'", "update-set"],
     ["SELECT CASE WHEN id = 1 THEN 2 ELSE 3 END, | label FROM users", "select-list"],
@@ -3682,23 +3756,25 @@ test("schema items include apply value with trailing dot", () => {
   assert.equal(shouldChainSqlCompletionAfterAccept({ type: "table", apply: "users" }), false);
 });
 
-test.each([
-  ["Foo", "FooDB"],
-  ["Bar", "BarDB"],
-])("suggests SQL Server database name %s as a chained qualifier", (prefix, database) => {
-  const sql = `select * from ${prefix}`;
-  const items = buildSqlCompletionItems(sql, sql.length, {
-    tables: [],
-    columnsByTable: new Map(),
-    schemas: ["FooDB", "BarDB"],
-    databaseType: "sqlserver",
-    dialect: "sqlserver",
-  });
-  const databaseItem = items.find((item) => item.type === "schema" && item.label === database);
+test("suggests SQL Server database name %s as a chained qualifier", () => {
+  for (const [prefix, database] of [
+    ["Foo", "FooDB"],
+    ["Bar", "BarDB"],
+  ]) {
+    const sql = `select * from ${prefix}`;
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      tables: [],
+      columnsByTable: new Map(),
+      schemas: ["FooDB", "BarDB"],
+      databaseType: "sqlserver",
+      dialect: "sqlserver",
+    });
+    const databaseItem = items.find((item) => item.type === "schema" && item.label === database);
 
-  assert.ok(databaseItem);
-  assert.equal(databaseItem.apply, `${database}.`);
-  assert.equal(shouldChainSqlCompletionAfterAccept(databaseItem), true);
+    assert.ok(databaseItem);
+    assert.equal(databaseItem.apply, `${database}.`);
+    assert.equal(shouldChainSqlCompletionAfterAccept(databaseItem), true);
+  }
 });
 
 test("suggests SQL Server schemas after a database qualifier", () => {
@@ -4982,18 +5058,20 @@ test("Oracle mixed-case table completions preserve case and quotes under identif
   assert.equal(userItem?.apply, '"Users"', "should keep double quotes and original case for mixed-case Oracle table");
 });
 
-test.each(["oracle", "dameng", "db2"] as const)("folding dialect %s still applies identifierCase when quoting is disabled (#12938)", (databaseType) => {
-  const items = buildSqlCompletionItems("select * from u", "select * from u".length, {
-    tables: [{ name: "USERS", type: "table" as const }],
-    columnsByTable: new Map(),
-    databaseType,
-    identifierCase: "lower",
-    quoteIdentifiers: false,
-    autoAliasTables: false,
-  });
-  const userItem = items.find((item) => item.type === "table");
-  assert.equal(userItem?.label, "users", "folding dialects should keep the formatter case setting");
-  assert.equal(userItem?.apply, "users", "folding dialects should emit a safe bare identifier");
+test("folding dialect %s still applies identifierCase when quoting is disabled (#12938)", () => {
+  for (const databaseType of ["oracle", "dameng", "db2"] as const) {
+    const items = buildSqlCompletionItems("select * from u", "select * from u".length, {
+      tables: [{ name: "USERS", type: "table" as const }],
+      columnsByTable: new Map(),
+      databaseType,
+      identifierCase: "lower",
+      quoteIdentifiers: false,
+      autoAliasTables: false,
+    });
+    const userItem = items.find((item) => item.type === "table");
+    assert.equal(userItem?.label, "users", "folding dialects should keep the formatter case setting");
+    assert.equal(userItem?.apply, "users", "folding dialects should emit a safe bare identifier");
+  }
 });
 
 test("schema-qualified table completions follow identifierCase (#11400)", () => {

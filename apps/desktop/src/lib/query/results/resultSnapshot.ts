@@ -22,11 +22,14 @@ export interface TabResultSnapshot extends ResultPayload, LegacyResultSort {
 // or explicitly excluding it from both runtime caches and portable archives.
 type ExcludedResultField =
   | "session_id"
+  | "mysql_source_session_token"
+  | "mysqlSourceClientSessionId"
   | "manual_transaction_session_id"
   | "sourceExecutionId"
   | "appended_from_row_count"
   | "manual_transaction_proven_read_only"
   | "manual_transaction_no_statement"
+  | "manual_transaction_session_ended"
   | "auto_commit_open_transaction"
   | "auto_commit_explicit_transaction_rolled_back"
   | "auto_commit_session_autocommit_rolled_back"
@@ -93,6 +96,7 @@ export function snapshotMetadata(result: SnapshotMetadata): SnapshotMetadata {
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,
+    sourceStatementAmbiguous: result.sourceStatementAmbiguous,
     sourceFrom: result.sourceFrom,
     sourceTo: result.sourceTo,
   } satisfies Record<keyof SnapshotMetadata, unknown>;

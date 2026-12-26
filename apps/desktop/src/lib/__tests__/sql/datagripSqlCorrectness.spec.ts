@@ -16,20 +16,38 @@ function format(sql: string, overrides: Partial<SqlFormatterSettings> = {}): Pro
 }
 
 async function formatMysql(sql: string): Promise<string> {
-  const result = await formatDataGripSql({ sql, dialect: "mysql", dialectOptions: mysql, settings, paramTypes: null });
+  const result = await formatDataGripSql({ sql, dialect: "mysql", dialectOptions: mysql, settings });
   return result.formatted;
 }
 
 async function formatDialect(sql: string, dialect: DataGripDialect, overrides: Partial<SqlFormatterSettings> = {}): Promise<string> {
   const dialectOptions = { mysql, postgres: postgresql, sqlite }[dialect];
   const requestSettings = { ...settings, ...overrides };
-  const result = await formatDataGripSql({ sql, dialect, dialectOptions, settings: requestSettings, paramTypes: null });
-  const again = await formatDataGripSql({ sql: result.formatted, dialect, dialectOptions, settings: requestSettings, paramTypes: null });
+  const result = await formatDataGripSql({ sql, dialect, dialectOptions, settings: requestSettings });
+  const again = await formatDataGripSql({ sql: result.formatted, dialect, dialectOptions, settings: requestSettings });
   expect(again.formatted).toBe(result.formatted);
   return result.formatted;
 }
 
 describe("DataGrip literal and comment preservation", () => {
+  it("keeps PostgreSQL parameters intact alongside casts and JSON operators", async () => {
+    const output = await format("select :userId::int, $1 from events where payload ?| ? and payload ?& :keys;");
+    expect(output).toContain(":userId::int, $1");
+    expect(output).toContain("payload ?| ?");
+    expect(output).toContain("payload ?& :keys");
+  });
+
+  it("distinguishes PostgreSQL subtraction after a parameter from geometric operators", async () => {
+    const output = await format("select ?-x, ?-?, ?-(1), ?-.5, ?- 1, a ?- b, a ?-| b from t");
+    expect(output).toContain("? - x");
+    expect(output).toContain("? - ?");
+    expect(output).toContain("? - (1)");
+    expect(output).toMatch(/\? -\s*\.5/);
+    expect(output).toMatch(/\? -\s*1/);
+    expect(output).toContain("a ?- b");
+    expect(output).toContain("a ?-| b");
+  });
+
   it("keeps dollar-quoted procedure text byte-for-byte", async () => {
     const output = await format("SELECT $msg$BEGIN message END$msg$;");
     expect(output).toContain("$msg$BEGIN message END$msg$");
@@ -145,5 +163,17 @@ describe("DataGrip trigger formatting", () => {
     expect(output).toContain("FROM items");
     expect(output).toContain("WHERE active = 1");
     expect(output).toContain("ORDER BY name;");
+  });
+});
+
+describe("DataGrip formatter named parameters", () => {
+  it("accepts colon placeholders with the default settings", async () => {
+    const result = await formatDataGripSql({
+      sql: "select * from user where id = :id;",
+      dialect: "mysql",
+      dialectOptions: mysql,
+      settings: { ...DEFAULT_SQL_FORMATTER_SETTINGS, keywordCase: "preserve" },
+    });
+    expect(result.formatted).toContain(":id");
   });
 });

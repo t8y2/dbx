@@ -172,6 +172,10 @@ def handle(request):
                     result = {'columns': ['TABLE_NAME', 'COMMENTS'],
                               'rows': rows,
                               'affected_rows': 0, 'execution_time_ms': 0}
+                elif (root / 'statistics-rows.json').exists():
+                    result = {'columns': ['relname', 'nspname', 'estimated_rows', 'total_bytes'],
+                              'rows': json.loads((root / 'statistics-rows.json').read_text()),
+                              'affected_rows': 0, 'execution_time_ms': 0}
                 else:
                     result = {'columns': ['TABLE_NAME', 'OWNER', 'NUM_ROWS', 'TOTAL_BYTES'],
                               'rows': [] if mode == 'empty' else [['EVENTS', 'APP', 12, None if mode == 'fallback' else 4096]],

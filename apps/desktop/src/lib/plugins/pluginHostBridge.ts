@@ -3,6 +3,7 @@ import { permittedPluginUrl } from "./pluginOpenUrl";
 import { requirePluginClipboardImage } from "./pluginClipboardImage";
 import type { PluginAiProvider, PluginAiModel, PluginAiGenerateRequest, PluginAiStreamRequest, PluginAiStreamChunkEvent, PluginAiTask } from "./pluginAiCompletion";
 import type { InstalledPlugin, PluginBinaryEvent, PluginEvent, PluginUiAssetPayload, PluginUiContribution } from "@/types/database";
+import type { AiEffortCapability, AiEffortSelection } from "@/types/ai";
 import { clonePluginData, snapshotPluginWorkbenchContext } from "./pluginData";
 import { MAX_PLUGIN_PLAN_SQL_CHARS, MAX_PLUGIN_PLAN_TIMEOUT_MS, PLUGIN_PLAN_PERMISSION, type PluginPlanCapabilities, type PluginPlanRequest, type PluginPlanResult } from "@/types/pluginPlan";
 import { createPluginAiConversation, type AiPluginConversationRequest } from "@/lib/ai/aiPluginConversation";
@@ -181,6 +182,13 @@ export interface PluginHostBridgeApi {
   listAiModels?(): Promise<PluginAiModel[]>;
   /** Must obtain trusted host consent for every send; never return provider errors or credentials. */
   generateAiText?(pluginName: string, input: PluginAiGenerateRequest): Promise<string>;
+  /**
+   * Resolves the effort capability of one configured API model for `host.ai`.
+   * Returns host metadata only (no credentials or endpoints); a host without
+   * `ai_resolve_model_effort` omits it and keeps the `aiReasoningEffort`
+   * capability flag off.
+   */
+  getAiEffortCapability?(configId: string, model: string): Promise<AiEffortCapability>;
   /**
    * E1 incremental generation: chunks ride `host.ai.generationChunk` events
    * scoped to the request's requestId (the same pattern as
@@ -366,7 +374,7 @@ export class PluginHostBridge {
   private inFlightDataQueries = 0;
   private runtimeAiRecommendations: PluginAiRecommendationUpdate | null | undefined;
   /** Active streamed AI generations of this bridge, by plugin-supplied requestId. */
-  private activeAiStreams = new Set<string>();
+  private activeAiStreams = new Map<string, { cancelled: boolean }>();
 
   /** Bounded audit trail of this session's clipboard read attempts (oldest first). */
   get clipboardAudit(): readonly PluginClipboardAuditEntry[] {
@@ -463,7 +471,7 @@ export class PluginHostBridge {
     this.downloads.clear();
     // Best-effort: a torn-down workbench must not keep a provider stream
     // running with nobody to receive its chunks.
-    for (const requestId of this.activeAiStreams) void this.api.cancelAiGeneration?.(requestId).catch(() => undefined);
+    for (const requestId of this.activeAiStreams.keys()) void this.api.cancelAiGeneration?.(requestId).catch(() => undefined);
     this.activeAiStreams.clear();
     for (const token of this.mediaTokens) void this.api.closeMedia?.(this.plugin.manifest.id, token).catch(() => undefined);
     this.mediaTokens.clear();
@@ -530,6 +538,9 @@ export class PluginHostBridge {
         ai: !!this.api.openAiConversation,
         aiModelDiscovery: !!this.api.listAiProviders && !!this.api.discoverAiModels,
         aiCompletion: !!this.api.listAiModels && !!this.api.generateAiText,
+        // Per-call reasoning effort rides on the completion request; resolving
+        // the model capability is what keeps an unsupported selection loud.
+        aiReasoningEffort: !!this.api.generateAiText && !!this.api.getAiEffortCapability,
         // Streaming generation goes together with per-request cancellation;
         // advertising both or neither keeps the capability honest.
         aiCompletionStream: !!this.api.generateAiTextStream && !!this.api.cancelAiGeneration,
@@ -769,7 +780,17 @@ export class PluginHostBridge {
       // Task presets are a closed host-owned enum: a plugin picks a template,
       // it never writes system text. Unknown values fail loudly.
       const task = input.task === undefined || input.task === null ? undefined : requirePluginAiTask(input.task);
-      return this.api.generateAiText(this.plugin.manifest.name, { configId: input.configId as string, model: input.model as string, prompt: input.prompt as string, ...(task === undefined ? {} : { task }) });
+      const reasoningEffort = input.reasoningEffort === undefined || input.reasoningEffort === null ? undefined : requirePluginAiEffortSelection(input.reasoningEffort);
+      return this.api.generateAiText(this.plugin.manifest.name, { configId: input.configId as string, model: input.model as string, prompt: input.prompt as string, ...(task === undefined ? {} : { task }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }) });
+    }
+    if (method === "host.ai.getEffortCapability") {
+      this.requirePermission("host.ai");
+      if (!this.api.getAiEffortCapability) throw new Error("AI reasoning effort capability is unavailable");
+      const input = requireRecord(params, "AI effort capability request");
+      for (const key of ["configId", "model"] as const) {
+        if (typeof input[key] !== "string" || !input[key].trim() || input[key].length > 256) throw new Error("Invalid AI " + key);
+      }
+      return this.api.getAiEffortCapability(input.configId as string, input.model as string);
     }
     if (method === "host.ai.generateTextStream") {
       this.requirePermission("host.ai");
@@ -783,17 +804,23 @@ export class PluginHostBridge {
       const requestId = requireProtocolName(input.requestId, "AI requestId");
       if (this.activeAiStreams.has(requestId)) throw new Error("Duplicate AI requestId");
       const task = input.task === undefined || input.task === null ? undefined : requirePluginAiTask(input.task);
-      this.activeAiStreams.add(requestId);
+      const reasoningEffort = input.reasoningEffort === undefined || input.reasoningEffort === null ? undefined : requirePluginAiEffortSelection(input.reasoningEffort);
+      const stream = { cancelled: false };
+      this.activeAiStreams.set(requestId, stream);
       try {
         // Same event channel as host.download.progress: incremental chunks are
         // delivered as host.ai.generationChunk events that plugins filter by
         // requestId; the call itself resolves with the full text.
-        return await this.api.generateAiTextStream(this.plugin.manifest.name, { configId: input.configId as string, model: input.model as string, prompt: input.prompt as string, requestId, ...(task === undefined ? {} : { task }) }, (chunk) => {
-          if (!this.activeAiStreams.has(requestId)) return;
-          this.post({ source: HOST_MESSAGE_SOURCE, version: BRIDGE_VERSION, type: "event", method: "host.ai.generationChunk", params: { requestId, delta: chunk.delta, done: chunk.done === true } });
-        });
+        return await this.api.generateAiTextStream(
+          this.plugin.manifest.name,
+          { configId: input.configId as string, model: input.model as string, prompt: input.prompt as string, requestId, ...(task === undefined ? {} : { task }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }) },
+          (chunk) => {
+            if (stream.cancelled || this.activeAiStreams.get(requestId) !== stream) return;
+            this.post({ source: HOST_MESSAGE_SOURCE, version: BRIDGE_VERSION, type: "event", method: "host.ai.generationChunk", params: { requestId, delta: chunk.delta, done: chunk.done === true } });
+          },
+        );
       } finally {
-        this.activeAiStreams.delete(requestId);
+        if (this.activeAiStreams.get(requestId) === stream) this.activeAiStreams.delete(requestId);
       }
     }
     if (method === "host.ai.cancelGeneration") {
@@ -801,11 +828,11 @@ export class PluginHostBridge {
       const requestId = requireProtocolName(input.requestId, "AI requestId");
       // Scoped like host.cancelDownload: a workbench may only cancel the
       // streams it started. Unknown or finished ids answer { cancelled: false }.
-      if (!this.activeAiStreams.has(requestId) || !this.api.cancelAiGeneration) return { cancelled: false };
+      const stream = this.activeAiStreams.get(requestId);
+      if (!stream || stream.cancelled || !this.api.cancelAiGeneration) return { cancelled: false };
       const cancelled = (await this.api.cancelAiGeneration(requestId)) === true;
-      // A confirmed cancel also stops chunk forwarding immediately; the
-      // stream's own settle path becomes a no-op delete.
-      if (cancelled) this.activeAiStreams.delete(requestId);
+      // Keep this ID reserved until the original generation settles.
+      if (cancelled) stream.cancelled = true;
       return { cancelled };
     }
     if (method === "host.ai.openConversation") {
@@ -1539,6 +1566,9 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
         // them by options.requestId via onEvent; the promise resolves with the
         // full text when the stream finishes. Gate on capabilities.aiCompletionStream.
         generateTextStream: (options) => request('host.ai.generateTextStream', options),
+        // Resolves the selected model's effort capability for plugin UIs;
+        // gate on capabilities.aiReasoningEffort.
+        getEffortCapability: (options) => request('host.ai.getEffortCapability', options),
         // Cancels one active streamed generation by its requestId; resolves
         // { cancelled: boolean } and only ever touches this workbench's streams.
         cancelGeneration: (requestId) => request('host.ai.cancelGeneration', { requestId }),
@@ -1806,6 +1836,41 @@ function requireRecord(value: unknown, label: string): Record<string, unknown> {
 function requirePluginAiTask(value: unknown): PluginAiTask {
   if (typeof value !== "string" || !PLUGIN_AI_TASKS.includes(value as PluginAiTask)) throw new Error("Invalid AI task");
   return value as PluginAiTask;
+}
+
+/**
+ * Plugin-supplied reasoning effort, mirroring `AiEffortSelection`: a closed
+ * `kind` set with one optional `value`. Unknown keys and malformed values are
+ * rejected here; strings are trimmed, control-free and bounded to the same 64
+ * characters the backend's `valid_custom_effort` enforces.
+ */
+function requirePluginAiEffortSelection(value: unknown): AiEffortSelection {
+  const input = requireRecord(value, "AI reasoningEffort");
+  if (Object.keys(input).some((key) => key !== "kind" && key !== "value")) throw new Error("Invalid AI reasoningEffort");
+  const kind = input.kind;
+  if (kind === "providerDefault") {
+    if ("value" in input) throw new Error("Invalid AI reasoningEffort");
+    return { kind };
+  }
+  if (kind === "disabled") {
+    if ("value" in input) throw new Error("Invalid AI reasoningEffort");
+    return { kind };
+  }
+  if (kind === "enum" || kind === "text") {
+    if (typeof input.value !== "string") throw new Error("Invalid AI reasoningEffort");
+    const text = input.value.trim();
+    if (!text || [...text].length > 64 || /\p{Cc}/u.test(text)) throw new Error("Invalid AI reasoningEffort");
+    return kind === "enum" ? { kind, value: text } : { kind, value: text };
+  }
+  if (kind === "integer") {
+    if (typeof input.value !== "number" || !Number.isSafeInteger(input.value)) throw new Error("Invalid AI reasoningEffort");
+    return { kind, value: input.value };
+  }
+  if (kind === "boolean") {
+    if (typeof input.value !== "boolean") throw new Error("Invalid AI reasoningEffort");
+    return { kind, value: input.value };
+  }
+  throw new Error("Invalid AI reasoningEffort");
 }
 
 function requireProtocolName(value: unknown, label: string): string {

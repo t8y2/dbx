@@ -3671,6 +3671,7 @@ function keyTypeFilterLabel(type: RedisKeyTypeFilter): string {
   if (type === "all") return t("redis.allKeyTypes");
   if (type === "zset") return t("redis.sortedSetKeyType");
   if (type === "timeseries") return t("redis.timeSeriesKeyType");
+  if (type === "tairhash") return "TairHash";
   if (type === "json") return "JSON";
   return type[0].toUpperCase() + type.slice(1);
 }

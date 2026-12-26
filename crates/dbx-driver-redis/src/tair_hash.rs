@@ -24,12 +24,19 @@ impl TairHash {
     pub(super) async fn page<C: ConnectionLike + Send + Sync + Unpin>(
         self,
         con: &mut C,
-        scope: &RedisOperationScope,
+        scope: Option<&RedisOperationScope>,
         key: &[u8],
         cursor: u64,
         count: usize,
         filter: Option<&str>,
     ) -> Result<(Option<u64>, Vec<RedisHashItem>), String> {
+        // Database-wide value searches only consume the preview. Reserving a session
+        // for every matching key would evict active viewers from the bounded pool.
+        let Some(scope) = scope else {
+            let (_, mut items) = self.scan(con, key, &[], count, filter).await?;
+            items.truncate(budgeted_page_len(&items, count, hash_item_page_bytes));
+            return Ok((None, items));
+        };
         // Cloud cursors are arbitrary field bytes. Only expose the scoped session ID over IPC.
         let kind = RedisCollectionOverflowKind::TairHash(self);
         let mut session = if cursor == 0 {

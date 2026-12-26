@@ -3987,7 +3987,7 @@ where
                 continue;
             }
 
-            let Some(value) = control.wait(get_value(con, key)).await else { break };
+            let Some(value) = control.wait(read_value(con, key, None, STRING_PREVIEW_MAX_BYTES)).await else { break };
             checked += 1;
             let Ok(value) = value else { continue };
             if redis_value_matches_query(&value, query) {
@@ -4036,7 +4036,21 @@ pub async fn get_value_scoped_with_preview_limit<C>(
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
+    read_value(con, key, Some(scope), preview_limit_bytes).await
+}
+
+async fn read_value<C>(
+    con: &mut C,
+    key: &[u8],
+    paging_scope: Option<&RedisOperationScope>,
+    preview_limit_bytes: usize,
+) -> Result<RedisValue, String>
+where
+    C: ConnectionLike + Send + Sync + Unpin,
+{
     validate_value_preview_limit(preview_limit_bytes)?;
+    let default_scope = RedisOperationScope::default();
+    let scope = paging_scope.unwrap_or(&default_scope);
     let redis_type: String = redis::cmd("TYPE").arg(key).query_async(con).await.map_err(|e| e.to_string())?;
 
     // For Streams, fetch metadata and the initial page together after TYPE.
@@ -4115,7 +4129,7 @@ where
         other => match TairHash::from_type(other) {
             Some(tair) => {
                 let total = redis::cmd("EXHLEN").arg(key).query_async(con).await.map_err(|e| e.to_string())?;
-                let (scan_cursor, items) = tair.page(con, scope, key, 0, COLLECTION_PAGE_SIZE, None).await?;
+                let (scan_cursor, items) = tair.page(con, paging_scope, key, 0, COLLECTION_PAGE_SIZE, None).await?;
                 RedisValueData::Hash { items, total, scan_cursor }
             }
             None => RedisValueData::Unknown { redis_type: redis_type.clone() },
@@ -5581,7 +5595,7 @@ where
 {
     let filter_query = filter_query.filter(|query| !query.is_empty());
     if let Some(tair) = TairHash::from_type(key_type) {
-        let (scan_cursor, items) = tair.page(con, scope, key, cursor, count, filter_query).await?;
+        let (scan_cursor, items) = tair.page(con, Some(scope), key, cursor, count, filter_query).await?;
         return Ok(RedisCollectionPage::Hash { items, scan_cursor });
     }
     if cursor >= COLLECTION_OVERFLOW_CURSOR_START && !matches!(key_type, "hash" | "set") {
@@ -9734,6 +9748,35 @@ mod tests {
         let RedisCollectionPage::Hash { items, scan_cursor: None } = page else { panic!() };
         assert_eq!(items[0].value, redis_blob_from_bytes(b"result"));
         assert_eq!(con.commands[1], con.commands[2]);
+    }
+
+    #[tokio::test]
+    async fn tair_hash_value_search_does_not_evict_an_open_viewer_cursor() {
+        let count = super::COLLECTION_OVERFLOW_SESSION_LIMIT;
+        let keys: Vec<_> = (0..count).map(|i| format!("scan:{i}")).collect();
+        let mut replies = vec![
+            hscan_response("next", vec![("first", "value")]),
+            RedisRawValue::Int(count as i64),
+            scan_response("0", keys.iter().map(String::as_str).collect()),
+        ];
+        for _ in &keys {
+            replies.extend([
+                bulk("exhash---"),
+                RedisRawValue::Int(-1),
+                RedisRawValue::Int(201),
+                hscan_response("next", vec![("field", "needle")]),
+            ]);
+        }
+        replies.push(hscan_response("", vec![("next", "last")]));
+        let mut con = FakeRedisConnection::new(replies);
+        let page = super::load_more_collection(&mut con, b"open", "exhash---", 0, 1, None, None).await.unwrap();
+        let RedisCollectionPage::Hash { scan_cursor: Some(cursor), .. } = page else { panic!() };
+
+        let search = super::scan_values_page(&mut con, 0, "*", "needle", false, count).await.unwrap();
+        assert_eq!(search.keys.len(), count);
+        let page = super::load_more_collection(&mut con, b"open", "exhash---", cursor, 1, None, None).await.unwrap();
+        let RedisCollectionPage::Hash { items, scan_cursor: None } = page else { panic!() };
+        assert_eq!(items[0].value, redis_blob_from_bytes(b"last"));
     }
 
     #[tokio::test]

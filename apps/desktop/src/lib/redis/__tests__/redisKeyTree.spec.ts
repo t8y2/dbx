@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { redisKeyPassesNoExpiryFilter } from "@/lib/redis/redisKeyTree";
+import { redisKeyMatchesType, redisKeyPassesNoExpiryFilter } from "@/lib/redis/redisKeyTree";
+
+it.each(["exhash---", "TairHash-"])("finds %s with the TairHash filter and keeps native hashes separate", (type) => {
+  expect(redisKeyMatchesType(type, "tairhash")).toBe(true);
+  expect(redisKeyMatchesType(type, "hash")).toBe(false);
+  expect(redisKeyMatchesType("hash", "tairhash")).toBe(false);
+});
 
 describe("Redis no-expiry filter membership", () => {
   it("keeps a key whose expiry is still unknown", () => {

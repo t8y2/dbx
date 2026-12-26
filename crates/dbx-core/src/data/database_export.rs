@@ -7729,14 +7729,15 @@ fn build_database_export_object_source_sql_unwrapped(
 /// The server writes `` `db`.`table` `` whenever the session's default database is another one.
 /// Kept in a dump, a restore into another database would create the view in, and read from, the
 /// original one. References to other databases stay, as do a table alias that happens to be
-/// spelled like the database and everything inside text literals.
+/// spelled like the database and everything inside text literals. With `ANSI_QUOTES` the server
+/// writes names in double quotes; it always writes text literals in single quotes.
 fn unqualify_mysql_view_ddl(ddl: &str, database: &str) -> String {
     /// End of the quoted run that starts at `start`; a doubled quote belongs to it.
     fn quoted_end(bytes: &[u8], start: usize) -> usize {
         let quote = bytes[start];
         let mut at = start + 1;
         while at < bytes.len() {
-            if bytes[at] == b'\\' && quote != b'`' {
+            if bytes[at] == b'\\' && quote == b'\'' {
                 at += 2;
             } else if bytes[at] != quote {
                 at += 1;
@@ -7750,12 +7751,13 @@ fn unqualify_mysql_view_ddl(ddl: &str, database: &str) -> String {
     }
 
     let bytes = ddl.as_bytes();
-    let own = quote_identifier(database, &DatabaseType::Mysql);
+    let own = [quote_identifier(database, &DatabaseType::Mysql), format!("\"{}\"", database.replace('"', "\"\""))];
     let mut out = String::with_capacity(ddl.len());
     let mut at = 0;
     while at < bytes.len() {
-        if bytes[at] != b'`' {
-            let end = if matches!(bytes[at], b'\'' | b'"') {
+        let quote = bytes[at];
+        if !matches!(quote, b'`' | b'"') {
+            let end = if quote == b'\'' {
                 quoted_end(bytes, at)
             } else {
                 ddl[at..].find(['`', '\'', '"']).map_or(bytes.len(), |next| at + next)
@@ -7767,7 +7769,7 @@ fn unqualify_mysql_view_ddl(ddl: &str, database: &str) -> String {
         let first_end = quoted_end(bytes, at);
         let mut end = first_end;
         let mut parts = 1;
-        while bytes.get(end) == Some(&b'.') && bytes.get(end + 1) == Some(&b'`') {
+        while bytes.get(end) == Some(&b'.') && bytes.get(end + 1) == Some(&quote) {
             end = quoted_end(bytes, end + 1);
             parts += 1;
         }
@@ -7779,7 +7781,8 @@ fn unqualify_mysql_view_ddl(ddl: &str, database: &str) -> String {
             || ["from", "join", "straight_join", "view", "nextval", "lastval", "setval"]
                 .iter()
                 .any(|keyword| word.eq_ignore_ascii_case(keyword));
-        let qualified = ddl[at..first_end] == own && (parts > 2 || parts == 2 && names_an_object);
+        let qualified =
+            own.iter().any(|own| ddl[at..first_end] == *own) && (parts > 2 || parts == 2 && names_an_object);
         out.push_str(&ddl[if qualified { first_end + 1 } else { at }..end]);
         at = end;
     }
@@ -9333,6 +9336,11 @@ mod tests {
             (
                 "CREATE VIEW `shop`.`v` AS select `shop`.`f`(1) AS `é` from `shop`.`t``1`",
                 "CREATE VIEW `v` AS select `f`(1) AS `é` from `t``1`",
+            ),
+            // `ANSI_QUOTES`
+            (
+                r#"CREATE VIEW "shop"."v" AS select "shop"."t"."id" AS "id",'"shop"."t"' AS "x" from "shop"."t" join "crm"."t""#,
+                r#"CREATE VIEW "v" AS select "t"."id" AS "id",'"shop"."t"' AS "x" from "t" join "crm"."t""#,
             ),
         ];
         for (source, expected) in cases {

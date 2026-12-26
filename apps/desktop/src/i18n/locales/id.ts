@@ -809,6 +809,7 @@ export default withEnglishFallback({
     locateSqlFile: "Temukan dalam daftar file SQL",
     locateActiveTab: "Cari di bilah sisi",
     searchSelectedDatabaseOnly: "Hanya cari database yang dipilih",
+    searchExpandedBranchesOnly: "Cari hanya di cabang yang diperluas",
     searchInSelectedDatabase: "Cari {name}",
   },
   savedSql: {

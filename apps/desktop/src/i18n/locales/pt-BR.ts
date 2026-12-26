@@ -1316,6 +1316,7 @@ export default withEnglishFallback({
     importSqlark: "Importar configuração do SQLark",
     searchAllDatabases: "Pesquisar todos os bancos de dados",
     searchSelectedDatabaseOnly: "Pesquisar somente no banco de dados selecionado",
+    searchExpandedBranchesOnly: "Pesquisar apenas nas ramificações expandidas",
     searchInSelectedDatabase: "Pesquisar {name}",
   },
   savedSql: {

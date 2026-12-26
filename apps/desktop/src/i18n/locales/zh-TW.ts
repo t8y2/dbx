@@ -1285,6 +1285,7 @@ export default withEnglishFallback({
     regexSearchTooltip: "使用 JavaScript 正規表示式比對側邊欄名稱、備註與別名。",
     listOptions: "排序與篩選",
     searchSelectedDatabaseOnly: "僅搜尋選取的資料庫",
+    searchExpandedBranchesOnly: "僅搜尋已展開的分支",
     searchInSelectedDatabase: "搜尋 {name}",
     searchAllDatabases: "搜尋所有資料庫",
     searchMatchMode: "搜尋比對",

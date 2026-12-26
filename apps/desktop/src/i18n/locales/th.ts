@@ -1390,6 +1390,7 @@ export default withEnglishFallback({
     importSqlark: "นำเข้าการตั้งค่า SQLark",
     searchAllDatabases: "ค้นหาฐานข้อมูลทั้งหมด",
     searchSelectedDatabaseOnly: "ค้นหาเฉพาะฐานข้อมูลที่เลือก",
+    searchExpandedBranchesOnly: "ค้นหาเฉพาะในสาขาที่ขยายไว้",
     searchInSelectedDatabase: "ค้นหา {name}",
   },
   savedSql: {

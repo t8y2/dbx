@@ -1515,6 +1515,7 @@ export default {
     regexSearchTooltip: "Match sidebar names, comments, and aliases with JavaScript regular expressions.",
     listOptions: "Sort and filter",
     searchSelectedDatabaseOnly: "Search only the selected database",
+    searchExpandedBranchesOnly: "Search expanded branches only",
     searchInSelectedDatabase: "Search {name}",
     searchAllDatabases: "Search all databases",
     searchMatchMode: "Search matching",

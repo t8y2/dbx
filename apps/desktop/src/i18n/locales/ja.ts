@@ -1489,6 +1489,7 @@ export default withEnglishFallback({
     importSqlark: "SQLark 設定をインポート",
     searchAllDatabases: "すべてのデータベースを検索",
     searchSelectedDatabaseOnly: "選択したデータベースのみを検索",
+    searchExpandedBranchesOnly: "展開中のブランチのみ検索",
     searchInSelectedDatabase: "{name} を検索",
   },
   savedSql: {

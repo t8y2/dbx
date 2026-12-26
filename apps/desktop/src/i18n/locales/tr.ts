@@ -610,6 +610,7 @@ export default withEnglishFallback({
     locateSqlFile: "SQL dosya listesinde bul",
     locateActiveTab: "Kenar çubuğunda bul",
     searchSelectedDatabaseOnly: "Yalnızca seçili veritabanında ara",
+    searchExpandedBranchesOnly: "Yalnızca genişletilmiş dallarda ara",
     searchInSelectedDatabase: "{name} içinde ara",
   },
   savedSql: {

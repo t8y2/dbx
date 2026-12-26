@@ -1314,6 +1314,7 @@ export default withEnglishFallback({
     importSqlark: "SQLark 구성 가져오기",
     searchAllDatabases: "모든 데이터베이스 검색",
     searchSelectedDatabaseOnly: "선택한 데이터베이스만 검색",
+    searchExpandedBranchesOnly: "펼쳐진 가지에서만 검색",
     searchInSelectedDatabase: "검색: {name}",
   },
   savedSql: {

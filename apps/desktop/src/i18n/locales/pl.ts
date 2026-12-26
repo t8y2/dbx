@@ -869,6 +869,7 @@ export default withEnglishFallback({
     locateSqlFile: "Znajdź na liście plików SQL",
     locateActiveTab: "Znajdź na pasku bocznym",
     searchSelectedDatabaseOnly: "Przeszukuj tylko wybraną bazę danych",
+    searchExpandedBranchesOnly: "Szukaj tylko w rozwiniętych gałęziach",
     searchInSelectedDatabase: "Szukaj w {name}",
   },
   savedSql: {

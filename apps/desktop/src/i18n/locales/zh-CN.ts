@@ -1449,6 +1449,7 @@ export default withEnglishFallback({
     regexSearchTooltip: "使用 JavaScript 正则表达式匹配侧边栏名称、备注和别名。",
     listOptions: "排序与筛选",
     searchSelectedDatabaseOnly: "仅搜索选中的数据库",
+    searchExpandedBranchesOnly: "仅搜索已展开的分支",
     searchInSelectedDatabase: "搜索 {name}",
     searchAllDatabases: "搜索全部数据库",
     searchMatchMode: "搜索匹配",

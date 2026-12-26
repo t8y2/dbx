@@ -1,4 +1,6 @@
+mod tair_hash;
 mod transfer;
+use tair_hash::TairHash;
 pub use transfer::{transfer_keys, RedisTransfer, RedisTransferResult};
 
 use base64::Engine;
@@ -652,12 +654,14 @@ impl RedisClusterScanSessions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RedisCollectionOverflowKind {
     Hash,
+    TairHash(TairHash),
     Set,
 }
 
 #[derive(Debug, Clone)]
 enum RedisCollectionOverflowItems {
     Hash(Vec<RedisHashItem>),
+    TairHash { next: Vec<u8>, items: Vec<RedisHashItem> },
     Set(Vec<RedisSetItem>),
 }
 
@@ -4108,7 +4112,14 @@ where
             let count: Option<u64> = redis::cmd("PFCOUNT").arg(key).query_async(con).await.ok();
             RedisValueData::HyperLogLog { count }
         }
-        _ => RedisValueData::Unknown { redis_type: redis_type.clone() },
+        other => match TairHash::from_type(other) {
+            Some(tair) => {
+                let total = redis::cmd("EXHLEN").arg(key).query_async(con).await.map_err(|e| e.to_string())?;
+                let (scan_cursor, items) = tair.page(con, scope, key, 0, COLLECTION_PAGE_SIZE, None).await?;
+                RedisValueData::Hash { items, total, scan_cursor }
+            }
+            None => RedisValueData::Unknown { redis_type: redis_type.clone() },
+        },
     };
 
     Ok(RedisValue {
@@ -5568,10 +5579,14 @@ pub async fn load_more_collection_scoped<C>(
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
+    let filter_query = filter_query.filter(|query| !query.is_empty());
+    if let Some(tair) = TairHash::from_type(key_type) {
+        let (scan_cursor, items) = tair.page(con, scope, key, cursor, count, filter_query).await?;
+        return Ok(RedisCollectionPage::Hash { items, scan_cursor });
+    }
     if cursor >= COLLECTION_OVERFLOW_CURSOR_START && !matches!(key_type, "hash" | "set") {
         return Err("Collection cursor belongs to a different collection type".to_string());
     }
-    let filter_query = filter_query.filter(|query| !query.is_empty());
     match key_type {
         "list" => {
             let len: u64 = redis::cmd("LLEN").arg(key).query_async(con).await.unwrap_or(0);
@@ -5981,11 +5996,11 @@ async fn take_hash_overflow_page(
             sessions.reinsert(cursor, session);
             return None;
         }
-        RedisCollectionOverflowItems::Set(_) => return None,
+        _ => return None,
     };
     let has_buffered_items = match &session.items {
         RedisCollectionOverflowItems::Hash(items) => !items.is_empty(),
-        RedisCollectionOverflowItems::Set(_) => false,
+        _ => false,
     };
     let retain_cursor = has_buffered_items || session.followup_cursor != 0;
     let next_cursor = if retain_cursor { cursor } else { session.followup_cursor };
@@ -6017,11 +6032,11 @@ async fn take_set_overflow_page(
             sessions.reinsert(cursor, session);
             return None;
         }
-        RedisCollectionOverflowItems::Hash(_) => return None,
+        _ => return None,
     };
     let has_buffered_items = match &session.items {
         RedisCollectionOverflowItems::Set(items) => !items.is_empty(),
-        RedisCollectionOverflowItems::Hash(_) => false,
+        _ => false,
     };
     let retain_cursor = has_buffered_items || session.followup_cursor != 0;
     let next_cursor = if retain_cursor { cursor } else { session.followup_cursor };
@@ -6336,6 +6351,10 @@ fn parse_scan_hash_entries(
         .parse::<u64>()
         .map_err(|_| "Invalid cursor".to_string())?;
 
+    Ok((cursor, parse_hash_pairs(entries, lowered_query)?))
+}
+
+fn parse_hash_pairs(entries: RedisRawValue, lowered_query: Option<&str>) -> Result<Vec<RedisHashItem>, String> {
     let RedisRawValue::Array(entries) = entries else {
         return Err("Invalid SCAN entries".to_string());
     };
@@ -6354,7 +6373,7 @@ fn parse_scan_hash_entries(
         items.push(RedisHashItem { field, value, field_ttl: None });
     }
 
-    Ok((cursor, items))
+    Ok(items)
 }
 
 fn parse_scan_members(raw: RedisRawValue) -> Result<(u64, Vec<RedisSetItem>), String> {
@@ -9615,6 +9634,130 @@ mod tests {
         assert_eq!(super::budgeted_page_len(&huge, 200, super::hash_item_page_bytes), 1);
 
         assert_eq!(super::budgeted_page_len::<RedisHashItem>(&[], 200, super::hash_item_page_bytes), 0);
+    }
+
+    fn exhscan_command(args: &[&str]) -> String {
+        String::from_utf8(redis::cmd("EXHSCAN").arg(args).get_packed_command()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn tair_hash_viewer_resumes_at_the_next_cloud_field_without_native_hash_commands() {
+        let scope = super::RedisOperationScope { connection_id: "tair".into(), db: 10 };
+        let mut con = FakeRedisConnection::new(vec![
+            bulk("exhash---"),
+            RedisRawValue::Int(60),
+            RedisRawValue::Int(2),
+            hscan_response("0", vec![("first", "one")]),
+            hscan_response("", vec![("0", "two")]),
+        ]);
+        let value = super::get_value_scoped(&mut con, b"key", &scope).await.unwrap();
+        assert_eq!(value.redis_type, "exhash---");
+        assert_eq!(value.ttl, 60);
+        let RedisValueData::Hash { items, total, scan_cursor: Some(cursor) } = value.data else {
+            panic!("expected the first TairHash page, got {:?}", value.data);
+        };
+        assert_eq!(total, 2);
+        assert_eq!(items[0].field, redis_blob_from_bytes(b"first"));
+        assert_eq!(items[0].value, redis_blob_from_bytes(b"one"));
+        assert_eq!(items[0].field_ttl, None);
+        assert_eq!(con.command_count("EXHLEN"), 1);
+        assert_eq!(con.commands[3], exhscan_command(&["key", "^", "xx", "COUNT", "200"]));
+
+        // "0" is a field name in Alibaba Cloud's protocol.
+        let page =
+            super::load_more_collection_scoped(&mut con, b"key", &value.redis_type, cursor, 200, None, None, &scope)
+                .await
+                .unwrap();
+        let RedisCollectionPage::Hash { items, scan_cursor: None } = page else {
+            panic!("expected the final TairHash page");
+        };
+        assert_eq!(items[0].field, redis_blob_from_bytes(b"0"));
+        assert_eq!(items[0].value, redis_blob_from_bytes(b"two"));
+        assert_eq!(con.commands[4], exhscan_command(&["key", ">=", "0", "COUNT", "200"]));
+        assert_eq!(con.command_count("EXHSCAN"), 2);
+        assert_eq!(con.command_count("HTTL"), 0);
+    }
+
+    #[tokio::test]
+    async fn tair_hash_module_uses_numeric_cursors_and_filters_binary_safe_pairs() {
+        let mut con = FakeRedisConnection::new(vec![
+            hscan_response("384", vec![("other", "skip")]),
+            RedisRawValue::Array(vec![
+                bulk("0"),
+                RedisRawValue::Array(vec![RedisRawValue::BulkString(vec![0xff]), bulk("East"), bulk("east"), bulk("")]),
+            ]),
+        ]);
+        let page = super::load_more_collection(&mut con, b"key", "tairhash-", 0, 1, Some("EAST"), None).await.unwrap();
+        let RedisCollectionPage::Hash { items, scan_cursor: Some(cursor) } = page else { panic!() };
+        assert!(items.is_empty());
+        let page =
+            super::load_more_collection(&mut con, b"key", "tairhash-", cursor, 1, Some("EAST"), None).await.unwrap();
+        let RedisCollectionPage::Hash { items, scan_cursor: Some(cursor) } = page else { panic!() };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].field, redis_blob_from_bytes(&[0xff]));
+        assert_eq!(items[0].value, redis_blob_from_bytes(b"East"));
+        let page =
+            super::load_more_collection(&mut con, b"key", "tairhash-", cursor, 1, Some("EAST"), None).await.unwrap();
+        let RedisCollectionPage::Hash { items, scan_cursor: None } = page else { panic!() };
+        assert_eq!(items[0].field, redis_blob_from_bytes(b"east"));
+        assert_eq!(items[0].value, redis_blob_from_bytes(b""));
+        assert_eq!(con.command_count("EXHSCAN"), 2);
+        assert_eq!(con.commands[0], exhscan_command(&["key", "0", "COUNT", "1"]));
+        assert_eq!(con.commands[1], exhscan_command(&["key", "384", "COUNT", "1"]));
+    }
+
+    #[tokio::test]
+    async fn tair_hash_cursor_is_scoped_and_can_retry_a_failed_read() {
+        let scope = super::RedisOperationScope { connection_id: "tair".into(), db: 1 };
+        let other = super::RedisOperationScope { db: 2, ..scope.clone() };
+        let mut con = FakeRedisConnection::with_results(vec![
+            Ok(hscan_response("next", vec![])),
+            Err(noperm("EXHSCAN")),
+            Ok(hscan_response("", vec![("next", "result")])),
+        ]);
+        let page =
+            super::load_more_collection_scoped(&mut con, b"k", "exhash---", 0, 1, None, None, &scope).await.unwrap();
+        let RedisCollectionPage::Hash { scan_cursor: Some(cursor), .. } = page else { panic!() };
+        for (kind, owner) in [("exhash---", &other), ("hash", &scope), ("tairhash-", &scope)] {
+            assert!(super::load_more_collection_scoped(&mut con, b"k", kind, cursor, 1, None, None, owner)
+                .await
+                .is_err());
+        }
+        assert_eq!(con.commands.len(), 1);
+        let error = super::load_more_collection_scoped(&mut con, b"k", "exhash---", cursor, 1, None, None, &scope)
+            .await
+            .unwrap_err();
+        assert!(error.contains("EXHSCAN"));
+        let page = super::load_more_collection_scoped(&mut con, b"k", "exhash---", cursor, 1, None, None, &scope)
+            .await
+            .unwrap();
+        let RedisCollectionPage::Hash { items, scan_cursor: None } = page else { panic!() };
+        assert_eq!(items[0].value, redis_blob_from_bytes(b"result"));
+        assert_eq!(con.commands[1], con.commands[2]);
+    }
+
+    #[tokio::test]
+    async fn tair_hash_getall_fallback_is_limited_to_small_keys_without_scan_support() {
+        let unknown =
+            || redis::parse_redis_value(b"-ERR unknown command 'EXHSCAN'\r\n").unwrap().extract_error().unwrap_err();
+        let mut small = FakeRedisConnection::with_results(vec![
+            Err(unknown()),
+            Ok(RedisRawValue::Int(2)),
+            Ok(RedisRawValue::Array(vec![bulk("a"), bulk("first"), bulk("b"), bulk("second")])),
+        ]);
+        let page =
+            super::load_more_collection(&mut small, b"k", "exhash---", 0, 200, Some("second"), None).await.unwrap();
+        let RedisCollectionPage::Hash { items, scan_cursor: None } = page else { panic!() };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].field, redis_blob_from_bytes(b"b"));
+        assert_eq!(small.command_count("EXHGETALL"), 1);
+
+        for (error, size) in [(unknown(), 201), (noperm("EXHSCAN"), 1)] {
+            let mut con = FakeRedisConnection::with_results(vec![Err(error), Ok(RedisRawValue::Int(size))]);
+            let result = super::load_more_collection(&mut con, b"k", "exhash---", 0, 200, None, None).await;
+            assert!(result.is_err());
+            assert_eq!(con.command_count("EXHGETALL"), 0);
+        }
     }
 
     #[tokio::test]

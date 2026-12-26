@@ -55,7 +55,7 @@ export interface RedisExportSummary {
 }
 
 export interface RedisFullValueFetchers {
-  collectionPage(kind: RedisCollectionPage["kind"], cursor: number, count: number): Promise<RedisCollectionPage>;
+  collectionPage(keyType: string, cursor: number, count: number): Promise<RedisCollectionPage>;
   streamPage(cursor: string | undefined): Promise<RedisStreamPage>;
 }
 
@@ -94,7 +94,8 @@ export function redisPagedItemCount(value: RedisValue): number | undefined {
   }
 }
 
-async function fetchAllCollectionItems<T>(kind: RedisCollectionPage["kind"], fetchers: RedisFullValueFetchers, identity: ((item: T) => string) | undefined, options: RedisFullValueOptions): Promise<T[]> {
+async function fetchAllCollectionItems<T>(value: RedisValue, fetchers: RedisFullValueFetchers, identity: ((item: T) => string) | undefined, options: RedisFullValueOptions): Promise<T[]> {
+  const kind = value.data.kind;
   const maxItems = options.maxItems ?? REDIS_FULL_EXPORT_MAX_ITEMS;
   const items: T[] = [];
   // HSCAN/SSCAN may return an element more than once while the hash table rehashes.
@@ -102,7 +103,8 @@ async function fetchAllCollectionItems<T>(kind: RedisCollectionPage["kind"], fet
   let cursor = 0;
   do {
     throwIfAborted(options.signal);
-    const page = await fetchers.collectionPage(kind, cursor, REDIS_FULL_EXPORT_PAGE_SIZE);
+    // TairHash returns hash rows but must be scanned with its own Redis type.
+    const page = await fetchers.collectionPage(value.redis_type, cursor, REDIS_FULL_EXPORT_PAGE_SIZE);
     throwIfAborted(options.signal);
     if (page.kind !== kind) throw new Error(`Redis key changed from ${kind} to ${page.kind} during export`);
     for (const item of page.items as T[]) {
@@ -145,13 +147,13 @@ export async function fetchFullRedisValue(value: RedisValue, fetchers: RedisFull
   const data = value.data;
   switch (data.kind) {
     case "hash":
-      return { ...value, data: { ...data, items: await fetchAllCollectionItems<RedisHashItem>("hash", fetchers, (item) => item.field.raw_base64, options), scan_cursor: undefined } };
+      return { ...value, data: { ...data, items: await fetchAllCollectionItems<RedisHashItem>(value, fetchers, (item) => item.field.raw_base64, options), scan_cursor: undefined } };
     case "set":
-      return { ...value, data: { ...data, items: await fetchAllCollectionItems<RedisSetItem>("set", fetchers, (item) => item.member.raw_base64, options), scan_cursor: undefined } };
+      return { ...value, data: { ...data, items: await fetchAllCollectionItems<RedisSetItem>(value, fetchers, (item) => item.member.raw_base64, options), scan_cursor: undefined } };
     case "list":
-      return { ...value, data: { ...data, items: await fetchAllCollectionItems<RedisListItem>("list", fetchers, undefined, options), scan_cursor: undefined } };
+      return { ...value, data: { ...data, items: await fetchAllCollectionItems<RedisListItem>(value, fetchers, undefined, options), scan_cursor: undefined } };
     case "zset":
-      return { ...value, data: { ...data, items: await fetchAllCollectionItems<RedisZsetItem>("zset", fetchers, undefined, options), scan_cursor: undefined } };
+      return { ...value, data: { ...data, items: await fetchAllCollectionItems<RedisZsetItem>(value, fetchers, undefined, options), scan_cursor: undefined } };
     case "stream":
       return { ...value, data: { ...data, entries: await fetchAllStreamEntries(fetchers, options), next_cursor: undefined } };
     default:

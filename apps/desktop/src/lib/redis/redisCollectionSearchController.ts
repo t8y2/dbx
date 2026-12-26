@@ -6,6 +6,7 @@ export type RedisCollectionScope = {
   db: number;
   keyRaw: string;
   kind: RedisCollectionPage["kind"];
+  redisType?: string;
   sortDirection?: "asc" | "desc";
 };
 export type RedisCollectionSearchState = {
@@ -90,7 +91,7 @@ export class RedisCollectionSearchController {
   }
 
   private sameScope(left: RedisCollectionScope, right: RedisCollectionScope) {
-    return left.connectionId === right.connectionId && left.db === right.db && left.keyRaw === right.keyRaw && left.kind === right.kind && left.sortDirection === right.sortDirection;
+    return left.connectionId === right.connectionId && left.db === right.db && left.keyRaw === right.keyRaw && left.kind === right.kind && left.redisType === right.redisType && left.sortDirection === right.sortDirection;
   }
 
   stop(reason: "stopped" | "inactive" = "stopped") {

@@ -50,6 +50,7 @@ const connectionId = "temporary-redis";
 const examples = [
   { name: "order-string", type: "string", ttl: -1 },
   { name: "order-hash", type: "hash", ttl: -1 },
+  { name: "order-tair", type: "exhash---", ttl: -1 },
   { name: "order-other", type: "string", ttl: 3600 },
 ];
 const blob = (value: string) => ({ raw_base64: btoa(value), encoding: "utf8" });
@@ -123,8 +124,11 @@ beforeEach(() => {
           key_raw: body.keyRaw,
           redis_type: key.type,
           ttl: key.ttl,
-          data: key.type === "hash" ? { kind: "hash", items: [{ field: blob("region"), value: blob("original") }], total: 1 } : { kind: "string", content: blob("original") },
+          data: key.type === "string" ? { kind: "string", content: blob("original") } : { kind: "hash", items: [{ field: blob("region"), value: blob("original") }], total: 1 },
         });
+      }
+      if (path.endsWith("/redis/load-more") && body.keyType === "exhash---" && body.filter === "east") {
+        return Response.json(body.cursor === 0 ? { kind: "hash", items: [], scan_cursor: 7 } : { kind: "hash", items: [{ field: blob("region"), value: blob("east") }] });
       }
       return Response.json([]);
     }),
@@ -169,6 +173,30 @@ it.each(["string", "hash"] as const)("keeps a %s draft when the result filter hi
   await waitElement(key);
   const restored = kind === "hash" ? await editHashMember() : await waitElement<HTMLTextAreaElement>(detail + " textarea:not([readonly])");
   expect(restored.value).toBe("unsaved draft");
+});
+
+it("searches TairHash fields across pages and opens results without standard hash writes", async () => {
+  await openBrowser();
+  const key = await waitElement(rowSelector("order-tair"));
+  expect(key.textContent).toContain("TairHash");
+  key.click();
+  const viewer = await waitElement(detail);
+  expect((await waitElement(detail + " [data-redis-value-row]")).textContent).toContain("original");
+  expect(viewer.textContent).toContain("TairHash");
+  expect(viewer.querySelector(`[placeholder="${zh.redis.fieldPlaceholder}"]`)).toBeNull();
+  expect(viewer.querySelector(`[aria-label="${zh.redis.copyInsertStatement}"]`)).toBeNull();
+
+  const input = await waitElement<HTMLInputElement>(detail + " [data-redis-collection-search] input");
+  type(input, "east");
+  await nextTick();
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(viewer.querySelector("[data-redis-value-row]")?.textContent).toContain("east"));
+  const result = await waitElement(detail + " [data-redis-value-row]");
+  expect(result.querySelector("[data-redis-copy-value]")).not.toBeNull();
+  result.click();
+  const dialog = await waitElement(member);
+  expect(dialog.textContent).toContain("east");
+  expect(dialog.textContent).not.toContain(zh.redis.editMember);
 });
 
 it("restores the filter for the same submitted search when the tab remounts", async () => {

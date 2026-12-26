@@ -81,6 +81,7 @@ import { decodeJsonUnicodeEscapes, formatJsonSource, mapDisplayToRaw } from "@/l
 import { unixSecondsToCalendarDateTime } from "@/components/ui/date-time-picker/dateTimePicker";
 import { applyRedisExpiryPolicy, type RedisExpiryMode, redisExpiryModeForTtl, validateRedisExpiry } from "@/lib/redis/redisExpiry";
 import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
+import { isTairHashType, redisKeyTypeLabel } from "@/lib/redis/redisKeyMetadata";
 import { redisKeyRawToText, redisKeyTextToDisplay, redisKeyTextToRaw } from "@/lib/redis/redisCommandSession";
 import { formatBytes } from "@/lib/database/serverMetrics";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -496,6 +497,7 @@ async function toggleZsetSort() {
 }
 
 const redisKind = computed(() => data.value?.data.kind ?? "unknown");
+const isTairHash = computed(() => data.value?.data.kind === "hash" && isTairHashType(data.value.redis_type));
 const isStringLikeKind = computed(() => redisKind.value === "string");
 /** kvrocks 的位图类型：取值链路与字符串一致，但不可编辑（SET 会把它变成字符串）。 */
 const isBitmapKind = computed(() => redisKind.value === "bitmap");
@@ -745,7 +747,7 @@ const hasUnsavedRedisDraft = computed(() => hasRetainedStringDraft.value || redi
 const hasMore = computed(() => scanCursor.value != null && scanCursor.value > 0);
 const collectionTotal = computed(() => (data.value ? redisValueCollectionTotal(data.value) : null));
 const hashFieldTtlSupported = computed(() => {
-  if (redisKind.value !== "hash") return false;
+  if (redisKind.value !== "hash" || isTairHash.value) return false;
   return (collectionItems.value as RedisHashItem[]).some((item) => item.field_ttl !== undefined);
 });
 const hashGridStyle = computed(() => ({
@@ -1406,7 +1408,7 @@ function collectionCountLabel(kind: "items" | "fields" | "members", loaded: numb
 const collectionSearchSupported = computed(() => redisKind.value === "hash" || redisKind.value === "list" || redisKind.value === "set" || redisKind.value === "zset");
 
 const collectionSearchController = new RedisCollectionSearchController({
-  fetchPage: ({ scope, cursor, query }) => api.redisLoadMore(scope.connectionId, scope.db, scope.keyRaw, scope.kind, cursor, 200, query || undefined, scope.sortDirection),
+  fetchPage: ({ scope, cursor, query }) => api.redisLoadMore(scope.connectionId, scope.db, scope.keyRaw, scope.redisType ?? scope.kind, cursor, 200, query || undefined, scope.sortDirection),
   changed: (state) => {
     collectionSearchState.value = state;
     activeCollectionSearchQuery.value = state.query;
@@ -1422,7 +1424,7 @@ const collectionSearchController = new RedisCollectionSearchController({
 function collectionScope(): RedisCollectionScope | undefined {
   const kind = redisKind.value;
   if (kind !== "hash" && kind !== "list" && kind !== "set" && kind !== "zset") return;
-  return { connectionId: props.connectionId, db: props.db, keyRaw: props.keyRaw, kind, sortDirection: kind === "zset" ? zsetSortDir.value : undefined };
+  return { connectionId: props.connectionId, db: props.db, keyRaw: props.keyRaw, kind, redisType: data.value?.redis_type, sortDirection: kind === "zset" ? zsetSortDir.value : undefined };
 }
 
 const collectionSearchStatusText = computed(() => {
@@ -2422,6 +2424,7 @@ function copyHashRow(item: RedisHashItem, target: RedisHashRowCopyTarget) {
 }
 
 function selectMember(title: string, value: unknown, context: RedisMemberContext, identity?: string) {
+  if (context.kind === "hash" && isTairHash.value) context = { ...context, canEdit: false };
   const detail = formatRedisMemberDetail(value, { allowJsonText: true });
   selectedMemberTitle.value = title;
   selectedMemberRaw.value = value;
@@ -3354,7 +3357,15 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
           <Button v-if="!stringPluginCodecView" variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="isStringValueTruncated" :title="isStringValueTruncated ? t('redis.largeStringPreviewActionUnavailable') : t('grid.copyValue')" :aria-label="t('grid.copyValue')" @click="copyValue"
             ><Copy class="h-3.5 w-3.5"
           /></Button>
-          <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="isStringValueTruncated" :title="isStringValueTruncated ? t('redis.largeStringPreviewActionUnavailable') : t('redis.copyInsertStatement')" :aria-label="t('redis.copyInsertStatement')" @click="copyInsertStatement"
+          <Button
+            v-if="!isTairHash"
+            variant="ghost"
+            size="icon"
+            class="h-7 w-7 shrink-0"
+            :disabled="isStringValueTruncated"
+            :title="isStringValueTruncated ? t('redis.largeStringPreviewActionUnavailable') : t('redis.copyInsertStatement')"
+            :aria-label="t('redis.copyInsertStatement')"
+            @click="copyInsertStatement"
             ><ClipboardCopy class="h-3.5 w-3.5"
           /></Button>
           <Button
@@ -3373,7 +3384,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
         </div>
 
         <div class="flex min-h-7 flex-wrap items-center gap-2 px-4 pb-1">
-          <Badge variant="secondary" class="dbx-editor-font-family text-xs uppercase">{{ data.redis_type }}</Badge>
+          <Badge variant="secondary" class="dbx-editor-font-family text-xs" :class="{ uppercase: !isTairHash }">{{ redisKeyTypeLabel(data.redis_type) }}</Badge>
           <Badge v-if="metadataSizeLabel" variant="outline" class="text-xs text-muted-foreground"> {{ t("redis.columnSize") }}: {{ metadataSizeLabel }} </Badge>
           <template v-if="!editingTtl">
             <Badge v-if="data.ttl > 0" as="button" type="button" variant="outline" class="text-xs cursor-pointer text-muted-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50" :disabled="savingTtl" :aria-label="t('redis.expiry')" @click="startEditTtl">
@@ -3748,9 +3759,11 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
         <div class="flex items-center gap-2 px-4 py-1.5 border-b shrink-0">
           <span class="text-xs text-muted-foreground shrink-0">{{ collectionCountLabel("fields", hashCollectionRows.length, activeCollectionSearchQuery ? null : collectionTotal) }}</span>
           <span class="flex-1" />
-          <Input v-model="newField" class="h-6 w-24 text-xs" :placeholder="t('redis.fieldPlaceholder')" />
-          <Input v-model="newValue" class="h-6 w-32 text-xs" :placeholder="t('redis.valuePlaceholder')" @keydown.enter="hashSet" />
-          <Button variant="ghost" size="sm" class="h-6 text-xs" @click="hashSet"><Plus class="w-3 h-3 mr-1" />{{ t("redis.setAction") }}</Button>
+          <template v-if="!isTairHash">
+            <Input v-model="newField" class="h-6 w-24 text-xs" :placeholder="t('redis.fieldPlaceholder')" />
+            <Input v-model="newValue" class="h-6 w-32 text-xs" :placeholder="t('redis.valuePlaceholder')" @keydown.enter="hashSet" />
+            <Button variant="ghost" size="sm" class="h-6 text-xs" @click="hashSet"><Plus class="w-3 h-3 mr-1" />{{ t("redis.setAction") }}</Button>
+          </template>
         </div>
         <div class="grid border-b bg-muted/50 shrink-0" :style="hashGridStyle">
           <div class="relative border-r text-xs font-medium text-muted-foreground select-none" role="columnheader" :aria-sort="hashSortBy === 'field' ? (hashSortDir === 'asc' ? 'ascending' : 'descending') : 'none'">
@@ -3817,7 +3830,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
-                <Button variant="ghost" size="icon" class="h-5 w-5 opacity-0 group-hover:opacity-100 text-destructive" :disabled="!canDeleteHashItem(row.value)" @click.stop="requestHashDel(row.value.field)"><Trash2 class="w-3 h-3" /></Button>
+                <Button v-if="!isTairHash" variant="ghost" size="icon" class="h-5 w-5 opacity-0 group-hover:opacity-100 text-destructive" :disabled="!canDeleteHashItem(row.value)" @click.stop="requestHashDel(row.value.field)"><Trash2 class="w-3 h-3" /></Button>
               </div>
             </div>
           </template>

@@ -181,7 +181,7 @@ describe("fetchFullRedisValue", () => {
     expect(source.collectionPage).toHaveBeenCalledTimes(1);
   });
 
-  it("continues through nonempty hash pages that share a buffered cursor", async () => {
+  it.each(["hash", "exhash---", "TairHash-"])("uses the %s type for every hash page that shares a buffered cursor", async (redisType) => {
     const first = { field: blob("f1"), value: blob("v1") };
     const second = { field: blob("f2"), value: blob("v2") };
     const third = { field: blob("f3"), value: blob("v3") };
@@ -190,8 +190,12 @@ describe("fetchFullRedisValue", () => {
       { kind: "hash", items: [second], scan_cursor: 9 },
       { kind: "hash", items: [third] },
     ]);
-    const full = await fetchFullRedisValue(value({ kind: "hash", items: [], total: 3, scan_cursor: 9 }), source);
-    expect(source.collectionPage.mock.calls.map(([, cursor]) => cursor)).toEqual([0, 9, 9]);
+    const full = await fetchFullRedisValue({ ...value({ kind: "hash", items: [], total: 3, scan_cursor: 9 }), redis_type: redisType }, source);
+    expect(source.collectionPage.mock.calls).toEqual([
+      [redisType, 0, 1000],
+      [redisType, 9, 1000],
+      [redisType, 9, 1000],
+    ]);
     expect(full.data).toMatchObject({ kind: "hash", items: [first, second, third], scan_cursor: undefined });
   });
 

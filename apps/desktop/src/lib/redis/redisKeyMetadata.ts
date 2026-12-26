@@ -65,3 +65,12 @@ export function trimRedisMetadataBackfillQueue(queue: Set<string>, limit = REDIS
     queue.delete(oldest);
   }
 }
+
+export function isTairHashType(type: string): boolean {
+  const name = type.toLowerCase();
+  return name === "exhash---" || name === "tairhash-";
+}
+
+export function redisKeyTypeLabel(type = ""): string {
+  return isTairHashType(type) ? "TairHash" : type;
+}

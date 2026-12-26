@@ -46,6 +46,31 @@ END;`);
     expect(formatted).toContain('END;\nALTER TRIGGER "MONDATA"."TRI_AA_AEST" ENABLE;');
   });
 
+  it("preserves all Oracle compound trigger sections and their final delimiter", async () => {
+    const source = `CREATE OR REPLACE TRIGGER APP.TR_COUNT FOR INSERT ON APP.T
+COMPOUND TRIGGER
+BEFORE EACH ROW IS
+BEGIN
+  :NEW.ID := APP.SEQ.NEXTVAL;
+END BEFORE EACH ROW;
+AFTER STATEMENT IS
+BEGIN
+  NULL;
+END AFTER STATEMENT;
+END TR_COUNT;
+/
+ALTER TRIGGER APP.TR_COUNT ENABLE;`;
+    const options = { dialect: "oracle", databaseType: "oracle", includeDatabaseName: false, quoteIdentifiers: true } as const;
+    const formatted = await formatDdlForDisplay(source, options);
+    const trigger = formatted.slice(0, formatted.indexOf("\n/\n"));
+
+    expect(trigger).toContain("END BEFORE EACH ROW;");
+    expect(trigger).toContain("END AFTER STATEMENT;");
+    expect(trigger.split("\n").at(-1)).toBe("END TR_COUNT;");
+    expect(formatted).toMatch(/\n\/\n\n?ALTER TRIGGER TR_COUNT ENABLE;$/);
+    expect(await formatDdlForDisplay(formatted, options)).toBe(formatted);
+  });
+
   it("keeps separate trigger blocks, slash delimiters and cross-schema references intact", async () => {
     const source = `CREATE TABLE APP.T (ID NUMBER);
 CREATE OR REPLACE EDITIONABLE TRIGGER APP.TR1 BEFORE INSERT ON APP.T FOR EACH ROW

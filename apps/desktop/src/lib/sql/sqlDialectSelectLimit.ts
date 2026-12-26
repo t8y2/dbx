@@ -1,4 +1,5 @@
 import type { DatabaseType } from "@/types/database";
+import { sqlKeywordCaseText, type SqlFormatterCase } from "@/lib/sql/sqlFormatterConfig";
 
 /** Default row limit for built-in `sel` snippets. */
 export const DEFAULT_SELECT_ROW_LIMIT = 100;
@@ -34,23 +35,26 @@ export function selectLimitStyleForDatabase(databaseType?: DatabaseType): Select
 /**
  * Build a dialect-aware `SELECT * FROM <table>` with a row limit.
  * `table` is inserted as-is (caller supplies quoting / `${table}` token).
+ * `keywordCase` only re-cases the keyword literals of this generated statement,
+ * so a quick action agrees with the formatter (#17301).
  */
-export function buildSelectStarWithLimitSql(table: string, limit: number, databaseType?: DatabaseType): string {
+export function buildSelectStarWithLimitSql(table: string, limit: number, databaseType?: DatabaseType, keywordCase?: SqlFormatterCase): string {
   const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : DEFAULT_SELECT_ROW_LIMIT;
   const style = selectLimitStyleForDatabase(databaseType);
+  const keyword = (value: string) => sqlKeywordCaseText(value, keywordCase);
   switch (style) {
     case "top":
-      return `SELECT TOP ${safeLimit} *\nFROM ${table}`;
+      return `${keyword("SELECT")} ${keyword("TOP")} ${safeLimit} *\n${keyword("FROM")} ${table}`;
     case "first":
-      return `SELECT FIRST ${safeLimit} *\nFROM ${table}`;
+      return `${keyword("SELECT")} ${keyword("FIRST")} ${safeLimit} *\n${keyword("FROM")} ${table}`;
     case "fetch-first":
-      return `SELECT *\nFROM ${table}\nFETCH FIRST ${safeLimit} ROWS ONLY`;
+      return `${keyword("SELECT")} *\n${keyword("FROM")} ${table}\n${keyword("FETCH FIRST")} ${safeLimit} ${keyword("ROWS ONLY")}`;
     case "rows":
-      return `SELECT *\nFROM ${table}\nROWS ${safeLimit}`;
+      return `${keyword("SELECT")} *\n${keyword("FROM")} ${table}\n${keyword("ROWS")} ${safeLimit}`;
     case "rownum":
-      return `SELECT *\nFROM ${table}\nWHERE ROWNUM <= ${safeLimit}`;
+      return `${keyword("SELECT")} *\n${keyword("FROM")} ${table}\n${keyword("WHERE")} ROWNUM <= ${safeLimit}`;
     case "limit":
-      return `SELECT *\nFROM ${table}\nLIMIT ${safeLimit}`;
+      return `${keyword("SELECT")} *\n${keyword("FROM")} ${table}\n${keyword("LIMIT")} ${safeLimit}`;
   }
 }
 

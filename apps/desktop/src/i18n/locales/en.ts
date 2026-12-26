@@ -4426,6 +4426,7 @@ export default {
     paginationFailed: "Could not load more rows. The rows already loaded are still available. {message}",
     paginationSessionLost: "The query result session is no longer available. Run the query again to load more rows.",
     paginationDisconnected: "The database connection was lost. Reconnect and run the query again to load more rows.",
+    queryCanceled: "Query canceled",
     saveErrorTitle: "Failed to Save Changes",
     saveCompleted: "Changes saved; the result was refreshed.",
     dataUnavailable: "Table data needs to be reloaded.",

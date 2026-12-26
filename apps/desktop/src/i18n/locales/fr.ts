@@ -4100,6 +4100,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Correspond au motif LIKE",
     filterBuilderNotLikePattern: "Ne correspond pas au motif LIKE",
     appendNextPage: "Ajouter la page suivante",
+    queryCanceled: "Requête annulée",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",

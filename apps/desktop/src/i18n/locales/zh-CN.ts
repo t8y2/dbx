@@ -4350,6 +4350,7 @@ export default withEnglishFallback({
     paginationFailed: "无法继续加载。已保留加载完成的数据。{message}",
     paginationSessionLost: "查询结果会话已失效。请重新执行查询以加载更多数据。",
     paginationDisconnected: "数据库连接已断开。请重新连接并执行查询以加载更多数据。",
+    queryCanceled: "查询已取消",
     saveErrorTitle: "数据修改保存失败",
     saveCompleted: "更改已保存，结果已刷新。",
     dataUnavailable: "表数据需要重新加载。",

@@ -951,25 +951,43 @@ async fn sentinel_master_client(
     let masters = sentinel_masters(nodes, certificates.as_ref()).await.map_err(|error| error.to_string())?;
     for master in masters {
         let Some(endpoint) = sentinel_eligible_master(&master, service_name) else { continue };
-        let client = build_redis_client(
-            connection_info(
-                &endpoint.host,
-                endpoint.port,
-                config.ssl,
-                config.redis_tls_insecure(),
-                &config.username,
-                &config.password,
-                0,
-            )?,
-            certificates.as_ref(),
-        )
-        .map_err(|error| error.to_string())?;
-        let mut con = client
-            .get_multiplexed_async_connection_with_config(&redis_async_connection_config())
-            .await
+        let mut auth_error = None;
+        for auth in redis_auth_candidates(&config.username, &config.password) {
+            let client = build_redis_client(
+                connection_info(
+                    &endpoint.host,
+                    endpoint.port,
+                    config.ssl,
+                    config.redis_tls_insecure(),
+                    &auth.username,
+                    &auth.password,
+                    0,
+                )?,
+                certificates.as_ref(),
+            )
             .map_err(|error| error.to_string())?;
-        if sentinel_is_master(&mut con).await.map_err(|error| error.to_string())? {
-            return Ok(client);
+            let mut con =
+                match client.get_multiplexed_async_connection_with_config(&redis_async_connection_config()).await {
+                    Ok(con) => {
+                        auth_error = None;
+                        con
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        if is_redis_auth_error(&message) {
+                            auth_error = Some(message);
+                            continue;
+                        }
+                        return Err(message);
+                    }
+                };
+            if sentinel_is_master(&mut con).await.map_err(|error| error.to_string())? {
+                return Ok(client);
+            }
+            break;
+        }
+        if let Some(error) = auth_error {
+            return Err(error);
         }
     }
     Err(format!("Master '{service_name}' not found among healthy Sentinel masters"))
@@ -1492,6 +1510,9 @@ fn redis_auth_candidates(username: &str, password: &str) -> Vec<RedisAuthCandida
     let password = password.trim();
     let mut candidates = vec![RedisAuthCandidate { username: username.to_string(), password: password.to_string() }];
     if !username.is_empty() && !password.is_empty() {
+        // Aliyun Tair/Redis 5.0 custom accounts send a single-argument AUTH password in
+        // "<user>:<password>" form; keep the "<user>@<password>" fallback for other proxies.
+        candidates.push(RedisAuthCandidate { username: String::new(), password: format!("{username}:{password}") });
         candidates.push(RedisAuthCandidate { username: String::new(), password: format!("{username}@{password}") });
     }
     candidates
@@ -1503,7 +1524,10 @@ fn redis_database_index(config: &ConnectionConfig) -> i64 {
 
 fn is_redis_auth_error(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
-    error.contains("auth") || error.contains("wrongpass") || error.contains("invalid username-password")
+    error.contains("auth")
+        || error.contains("wrongpass")
+        || error.contains("invalid username-password")
+        || error.contains("invalid password")
 }
 
 /// True when the server rejected a command because the account may not run it, rather than because
@@ -8633,6 +8657,31 @@ mod tests {
         server.abort();
     }
 
+    async fn read_redis_command<R>(reader: &mut R) -> Option<Vec<Vec<u8>>>
+    where
+        R: tokio::io::AsyncBufRead + Unpin,
+    {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+            return None;
+        }
+        let count: usize = line.trim().strip_prefix('*')?.parse().ok()?;
+        let mut args = Vec::with_capacity(count);
+        for _ in 0..count {
+            line.clear();
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                return None;
+            }
+            let len: usize = line.trim().strip_prefix('$')?.parse().ok()?;
+            let mut arg = vec![0; len + 2];
+            reader.read_exact(&mut arg).await.ok()?;
+            arg.truncate(len);
+            args.push(arg);
+        }
+        Some(args)
+    }
+
     struct SentinelMockReply {
         command: &'static str,
         response: Vec<u8>,
@@ -8649,7 +8698,7 @@ mod tests {
         auth: Option<(&str, &str)>,
         scripts: Vec<Vec<SentinelMockReply>>,
     ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::io::{AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let auth = auth.map(|(username, password)| {
@@ -8663,19 +8712,7 @@ mod tests {
                 let mut script = VecDeque::from(script);
                 let mut authenticated = auth.is_none();
                 while !script.is_empty() {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).await.unwrap();
-                    let count: usize = line.trim().strip_prefix('*').unwrap().parse().unwrap();
-                    let mut args = Vec::new();
-                    for _ in 0..count {
-                        line.clear();
-                        reader.read_line(&mut line).await.unwrap();
-                        let len: usize = line.trim().strip_prefix('$').unwrap().parse().unwrap();
-                        let mut arg = vec![0; len + 2];
-                        reader.read_exact(&mut arg).await.unwrap();
-                        arg.truncate(len);
-                        args.push(arg);
-                    }
+                    let args = read_redis_command(&mut reader).await.expect("sentinel mock expected a command");
                     match args[0].as_slice() {
                         b"AUTH" => {
                             assert_eq!(Some(&args), auth.as_ref());
@@ -8740,6 +8777,105 @@ mod tests {
         super::connect_sentinel_with_timeout(&config, Duration::from_secs(5)).await.unwrap();
         sentinel_server.await.unwrap();
         master_server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sentinel_master_connection_uses_legacy_auth_fallback() {
+        let master_role = &b"*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n"[..];
+        let replica_role = &b"*5\r\n$5\r\nslave\r\n$9\r\n127.0.0.1\r\n:6379\r\n$9\r\nconnected\r\n:0\r\n"[..];
+        for (acl_reply, role_reply, want_master) in [
+            (&b"-WRONGPASS invalid username-password pair\r\n"[..], master_role, true),
+            (&b"-ERR wrong number of arguments for 'auth' command\r\n"[..], master_role, true),
+            (&b"-WRONGPASS invalid username-password pair\r\n"[..], replica_role, false),
+        ] {
+            use tokio::io::{AsyncWriteExt, BufReader};
+
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let master = listener.local_addr().unwrap();
+            let acl_reply = acl_reply.to_vec();
+            let role_reply = role_reply.to_vec();
+            let attempts = std::sync::Arc::new(StdMutex::new(Vec::new()));
+            let seen = attempts.clone();
+            let master_server = tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let seen = seen.clone();
+                    let acl_reply = acl_reply.clone();
+                    let role_reply = role_reply.clone();
+                    tokio::spawn(async move {
+                        let (reader, mut writer) = stream.into_split();
+                        let mut reader = BufReader::new(reader);
+                        let mut authenticated = false;
+                        loop {
+                            let Some(args) = read_redis_command(&mut reader).await else { break };
+                            let command = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
+                            if command == "AUTH" {
+                                let joined = args[1..]
+                                    .iter()
+                                    .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                seen.lock().unwrap_or_else(|error| error.into_inner()).push(joined.clone());
+                                let reply: &[u8] = match joined.as_str() {
+                                    "wc:secret" => {
+                                        authenticated = true;
+                                        b"+OK\r\n"
+                                    }
+                                    "wc secret" => acl_reply.as_slice(),
+                                    _ => b"-WRONGPASS invalid username-password pair\r\n",
+                                };
+                                if writer.write_all(reply).await.is_err() {
+                                    return;
+                                }
+                            } else if !authenticated {
+                                if writer.write_all(b"-NOAUTH Authentication required.\r\n").await.is_err() {
+                                    return;
+                                }
+                            } else if command == "ROLE" {
+                                if writer.write_all(role_reply.as_slice()).await.is_err() {
+                                    return;
+                                }
+                            } else if command == "PING" {
+                                if writer.write_all(b"+PONG\r\n").await.is_err() {
+                                    return;
+                                }
+                            } else if writer.write_all(b"+OK\r\n").await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            let (sentinel, sentinel_server) = sentinel_mock(
+                None,
+                vec![vec![SentinelMockReply::immediate("SENTINEL", &sentinel_masters_response(master.port()))]],
+            )
+            .await;
+            let mut config = redis_test_connection_config();
+            config.redis_sentinel_nodes = sentinel.to_string();
+            config.redis_sentinel_master = "dbx1271master".to_string();
+            config.username = "wc".to_string();
+            config.password = "secret".to_string();
+            let result = super::connect_sentinel_with_timeout(&config, Duration::from_secs(5)).await;
+            sentinel_server.await.unwrap();
+            master_server.abort();
+            if want_master {
+                assert!(
+                    result.is_ok(),
+                    "sentinel connect failed: {:?}; auth attempts = {:?}",
+                    result.as_ref().err(),
+                    attempts.lock().unwrap_or_else(|error| error.into_inner())
+                );
+            } else {
+                let error = match result {
+                    Err(error) => error,
+                    Ok(_) => panic!("a replica was accepted as the Sentinel master"),
+                };
+                assert!(error.contains("not found among healthy Sentinel masters"), "{error}");
+            }
+            let attempts = attempts.lock().unwrap_or_else(|error| error.into_inner());
+            assert!(attempts.iter().any(|attempt| attempt == "wc secret"), "{attempts:?}");
+            assert!(attempts.iter().any(|attempt| attempt == "wc:secret"), "{attempts:?}");
+        }
     }
 
     #[tokio::test]
@@ -13277,16 +13413,18 @@ mod tests {
         let ping_failure = "Redis ping failed: NOPERM User noping has no permissions to run the 'ping' command";
         assert!(!is_redis_auth_error(ping_failure));
         assert!(is_redis_auth_error("Redis connection failed: WRONGPASS invalid username-password pair"));
+        assert!(is_redis_auth_error("Redis connection failed: ERR invalid password"));
     }
 
     #[test]
-    fn redis_auth_candidates_try_username_at_password_fallback() {
+    fn redis_auth_candidates_try_legacy_cloud_password_fallbacks() {
         let candidates = redis_auth_candidates("app-user", "secret");
 
         assert_eq!(
             candidates,
             vec![
                 RedisAuthCandidate { username: "app-user".to_string(), password: "secret".to_string() },
+                RedisAuthCandidate { username: String::new(), password: "app-user:secret".to_string() },
                 RedisAuthCandidate { username: String::new(), password: "app-user@secret".to_string() },
             ]
         );
@@ -13308,14 +13446,71 @@ mod tests {
         config.url_params = Some("tls_insecure=true".to_string());
         let infos = standalone_connection_infos(&config, "cache.example.com", 6380).unwrap();
 
-        assert_eq!(infos.len(), 2);
+        assert_eq!(infos.len(), 3);
         assert!(matches!(infos[0].addr(), ConnectionAddr::TcpTls { port: 6380, insecure: true, .. }));
         assert_eq!(infos[0].redis_settings().username(), Some("app-user"));
         assert_eq!(infos[0].redis_settings().password(), Some("secret"));
         assert_eq!(infos[0].redis_settings().db(), 4);
         assert_eq!(infos[1].redis_settings().username(), None);
-        assert_eq!(infos[1].redis_settings().password(), Some("app-user@secret"));
+        assert_eq!(infos[1].redis_settings().password(), Some("app-user:secret"));
         assert_eq!(infos[1].redis_settings().db(), 4);
+        assert_eq!(infos[2].redis_settings().username(), None);
+        assert_eq!(infos[2].redis_settings().password(), Some("app-user@secret"));
+        assert_eq!(infos[2].redis_settings().db(), 4);
+    }
+
+    #[tokio::test]
+    async fn standalone_connect_uses_aliyun_user_password_fallback() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let attempts = std::sync::Arc::new(StdMutex::new(Vec::new()));
+        let seen = attempts.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let (reader, mut writer) = stream.into_split();
+                    let mut reader = BufReader::new(reader);
+                    loop {
+                        let Some(args) = read_redis_command(&mut reader).await else { break };
+                        let command = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
+                        if command == "AUTH" {
+                            let fields: Vec<String> =
+                                args[1..].iter().map(|arg| String::from_utf8_lossy(arg).into_owned()).collect();
+                            let joined = fields.join(" ");
+                            seen.lock().unwrap_or_else(|error| error.into_inner()).push(joined.clone());
+                            let reply: &[u8] = if joined == "wc:secret" {
+                                b"+OK\r\n"
+                            } else {
+                                b"-WRONGPASS invalid username-password pair\r\n"
+                            };
+                            if writer.write_all(reply).await.is_err() {
+                                return;
+                            }
+                        } else if command == "PING" {
+                            if writer.write_all(b"+PONG\r\n").await.is_err() {
+                                return;
+                            }
+                        } else if writer.write_all(b"+OK\r\n").await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        let mut config = redis_test_connection_config();
+        config.username = "wc".to_string();
+        config.password = "secret".to_string();
+        let result = super::connect_standalone(&config, "127.0.0.1", address.port(), Duration::from_secs(3)).await;
+        server.abort();
+        assert!(
+            result.is_ok(),
+            "connect failed: {:?}; auth attempts = {:?}",
+            result.as_ref().err(),
+            attempts.lock().unwrap_or_else(|error| error.into_inner())
+        );
     }
 
     #[test]

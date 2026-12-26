@@ -50,6 +50,14 @@ describe("read-only write unlock", () => {
     expect(sqlLooksLikeMutation('FROM orders SELECT "comment"; DELETE FROM "orders"', "duckdb")).toBe(true);
   });
 
+  it("scans DuckDB list elements without hiding writes after the list", () => {
+    expect(sqlLooksLikeMutation('FROM orders SELECT ["comment", "name"]', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('FROM orders SELECT [["delete"], ["update"]][1]', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation("WITH src AS (SELECT ['drop', 'a;b'] AS tags) SELECT tags[1] FROM src", "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('FROM orders SELECT ["into"] INTO archive', "duckdb")).toBe(true);
+    expect(sqlLooksLikeMutation('FROM orders SELECT ["name"]; DELETE FROM orders', "duckdb")).toBe(true);
+  });
+
   it("allows DuckDB reads and reports blocked operations even with a stale unlock", async () => {
     const connection = { id: "analytics", db_type: "duckdb" as const, read_only: true };
     const store = useReadOnlyUnlockStore();

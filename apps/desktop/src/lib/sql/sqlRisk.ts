@@ -317,7 +317,8 @@ export function sqlSafetyText(sql: string, dialect?: DatabaseType | string): str
       continue;
     }
 
-    if (char === '"' || char === "`" || char === "[") {
+    // DuckDB brackets delimit list expressions and subscripts, so scan their contents normally.
+    if (char === '"' || char === "`" || (char === "[" && dialect !== "duckdb")) {
       const close = char === "[" ? "]" : char;
       const end = readQuotedEnd(sql, index, char, close, mysqlLexer);
       // Keep DuckDB query identifiers opaque so names like "comment" and "into" cannot act as keywords.

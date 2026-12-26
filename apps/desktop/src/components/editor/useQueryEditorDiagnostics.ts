@@ -12,6 +12,7 @@ import { isGraphQueryDatabase } from "@/lib/graph/graphQueryProfiles";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { matchingStatementCache, executableStatementRangeCacheForDoc, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
+import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import { editorRootSelection } from "@/lib/editor/queryEditorNativeSelection";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { mergeSqlSemanticReferenceAnalysis } from "@/lib/sql/semantic/references";
@@ -520,7 +521,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     }
 
     if (!prepared && props.databaseType !== "sqlserver") {
-      runtime.executableStatementRangeCache = executableStatementRangeCacheForDoc(runtime.executableStatementRangeCache, currentView.state.doc, props.databaseType, sqlStatementParameterOptions());
+      runtime.executableStatementRangeCache = executableStatementRangeCacheForDoc(runtime.executableStatementRangeCache, currentView.state.doc, props.databaseType, sqlStatementParameterOptions(), undefined, currentView.state.facet(sqlRegionDialect));
     }
     const diagnosticRanges = prepared?.diagnosticRanges ?? sqlSemanticDiagnosticRangesForViewport(sql, visibleRanges, props.databaseType, props.databaseType === "sqlserver" ? undefined : runtime.executableStatementRangeCache?.ranges, sqlStatementParameterOptions());
     const duplicates = prepared?.duplicateColumns ?? duplicateResultColumns(diagnosticRanges, { databaseType: props.databaseType, dialect: sqlBehaviorDialect(), parameterOptions: sqlStatementParameterOptions() });
@@ -706,7 +707,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     if (!sql.trim()) return [];
 
     if (props.databaseType !== "sqlserver") {
-      runtime.executableStatementRangeCache = executableStatementRangeCacheForDoc(runtime.executableStatementRangeCache, doc, props.databaseType, sqlStatementParameterOptions());
+      runtime.executableStatementRangeCache = executableStatementRangeCacheForDoc(runtime.executableStatementRangeCache, doc, props.databaseType, sqlStatementParameterOptions(), undefined, currentView.state.facet(sqlRegionDialect));
     }
     const ranges = sqlSemanticDiagnosticRangesForViewport(sql, [{ from: 0, to: sql.length }], props.databaseType, props.databaseType === "sqlserver" ? undefined : runtime.executableStatementRangeCache?.ranges, sqlStatementParameterOptions(), MAX_SQL_UNKNOWN_OBJECT_STATEMENTS);
     if (ranges.length === 0) return [];

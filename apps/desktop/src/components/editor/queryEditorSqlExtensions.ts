@@ -3,14 +3,15 @@ import type { CompletionContext } from "@codemirror/autocomplete";
 import { syntaxParserRunning, syntaxTreeAvailable } from "@codemirror/language";
 import { type QueryCompletionOption } from "./useQueryEditorBatchSelection";
 import { firstStatementStartingAfter, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
-import { executableStatementRangeCacheForDoc, statementGutterStartIndexHasStartAt } from "@/lib/sql/executableStatementRangeCache";
+import { executableStatementRangeCacheForDoc, statementGutterCodeBlockAt, statementGutterStartIndexHasStartAt } from "@/lib/sql/executableStatementRangeCache";
+import { createCodeBlockDecorationsExtension } from "@/lib/editor/codemirrorCodeBlockDecorations";
 import { createDeferredEditorTask } from "@/lib/editor/deferredEditorTask";
 import { currentStatementFrameRangeTo } from "@/lib/sql/currentStatementFrame";
 import { expandToBoundedSqlStatementWindow } from "@/lib/sql/insertValueHints";
 import { createSqlSignatureTooltipDom } from "@/lib/editor/sqlSignatureTooltip";
 import { buildSqlProcedureSignatureHelp, getSqlFunctionSignatureHelp } from "@/lib/sql/sqlCompletion";
 import { shellLineCommentTheme, sqlSemanticHighlightTheme } from "@/lib/editor/editorThemes";
-import { createStatementGutterMarkerDom } from "@/lib/editor/codemirrorStatementGutter";
+import { createStatementGutterMarkerDom, type StatementGutterMarkerKind } from "@/lib/editor/codemirrorStatementGutter";
 import { compareSqlCompletions } from "@/lib/editor/sqlCompletionPresentation";
 import { currentStatementFrameLayer } from "@/lib/editor/codemirrorCurrentStatementFrameLayer";
 import { createSqlAliasHighlights } from "@/lib/editor/codemirrorSqlAliasHighlights";
@@ -239,6 +240,8 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     constructor(
       readonly canExecute: boolean,
       readonly marker?: StatementExecutionMarker,
+      readonly kind: StatementGutterMarkerKind = "statement",
+      readonly codeBlockName = "",
     ) {
       super();
     }
@@ -247,6 +250,8 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       return (
         other instanceof StatementGutterMarker &&
         other.canExecute === this.canExecute &&
+        other.kind === this.kind &&
+        other.codeBlockName === this.codeBlockName &&
         other.marker?.status === this.marker?.status &&
         other.marker?.successCount === this.marker?.successCount &&
         other.marker?.errorCount === this.marker?.errorCount &&
@@ -255,9 +260,11 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     }
 
     toDOM() {
+      const executeLabel = this.kind === "code-block" ? (this.codeBlockName ? t("editor.codeBlock.executeNamed", { name: this.codeBlockName }) : t("editor.codeBlock.execute")) : t("editor.contextMenu.executeCurrent");
       return createStatementGutterMarkerDom({
         canExecute: this.canExecute,
-        executeLabel: t("editor.contextMenu.executeCurrent"),
+        executeLabel,
+        kind: this.kind,
         status: this.marker?.status,
         statusLabel: this.marker ? statementExecutionMarkerTitle(this.marker) : undefined,
       });
@@ -306,8 +313,17 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             // ChangeSet while typing) instead of a full-document re-parse per
             // keystroke. The click handler still resolves the exact range on
             // demand, so display-level approximation never affects execution.
-            const canExecute = showRunButtons && statementGutterStartIndexHasStartAt(statementBoundariesForState(currentView.state).startsIndex, line.from);
-            return canExecute || executionMarker ? new StatementGutterMarker(canExecute, executionMarker) : null;
+            if (showRunButtons) {
+              const startsIndex = statementBoundariesForState(currentView.state).startsIndex;
+              const codeBlock = statementGutterCodeBlockAt(startsIndex, line.from);
+              if (codeBlock) {
+                return new StatementGutterMarker(true, executionMarker, "code-block", codeBlock.name);
+              }
+              if (statementGutterStartIndexHasStartAt(startsIndex, line.from)) {
+                return new StatementGutterMarker(true, executionMarker, "statement");
+              }
+            }
+            return executionMarker ? new StatementGutterMarker(false, executionMarker) : null;
           },
           lineMarkerChange(update) {
             // Redraw once the debounced full rebuild has landed.
@@ -780,7 +796,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
         let range = currentExecutableStatementRange(view);
         if (!range) {
           const cursorLine = view.state.doc.lineAt(cursorPos);
-          cache.value = executableStatementRangeCacheForDoc(cache.value, view.state.doc, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), sqlStatementParameterOptions());
+          cache.value = executableStatementRangeCacheForDoc(cache.value, view.state.doc, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), sqlStatementParameterOptions(), undefined, view.state.facet(sqlRegionDialect));
           // Find ranges that overlap the cursor line, then expand to include
           // adjacent ranges (handles parser fragments from edge cases like
           // ultra-long comments splitting a statement).
@@ -841,7 +857,20 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       },
       { decorations: (v) => v.decorations },
     );
-    return { currentStatementFrameExtension, activeLineHighlighter };
+    const codeBlockDecorationsExtension = createCodeBlockDecorationsExtension({
+      EditorView,
+      ViewPlugin,
+      Decoration,
+      getCodeBlocks: (state) => {
+        statementBoundariesForState(state);
+        return cache.value?.doc === state.doc ? cache.value.codeBlocks : [];
+      },
+      shouldRefresh(update) {
+        const refreshEffect = codeMirrorRuntime.statementBoundariesRefreshEffect;
+        return !!refreshEffect && update.transactions.some((transaction) => transaction.effects.some((effect) => effect.is(refreshEffect)));
+      },
+    });
+    return { currentStatementFrameExtension, activeLineHighlighter, codeBlockDecorationsExtension };
   }
   return {
     createViewDecorations,

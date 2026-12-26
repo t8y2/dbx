@@ -1826,6 +1826,10 @@ export default withEnglishFallback({
       deleteEmptyLines: "Boş satırları sil",
       selectAll: "Tümünü seç",
       executeAllWithoutTimeout: "Tümünü çalıştır (bu kez istemci tarafında zaman sınırı yok)",
+      executeCodeBlock: "Kod bloğunu çalıştır",
+      executeCodeBlockNamed: "Kod bloğunu çalıştır: {name}",
+      defineCodeBlock: "Kod bloğu olarak tanımla",
+      removeCodeBlock: "Kod bloğunu kaldır",
     },
     delimitedList: {
       title: "Ayırıcılı Listeye Dönüştür",
@@ -1886,6 +1890,12 @@ export default withEnglishFallback({
       allCommands: "Tüm komutlar",
     },
     scriptExecutionNoTimeout: "Betik yürütülmeye başlandı; istemci tarafında zaman aşımı ayarlanmadı. Gerekirse iptal etmek için «Durdur» düğmesine tıklayın.",
+    codeBlock: {
+      execute: "Kod bloğunu çalıştır",
+      executeNamed: "Kod bloğunu çalıştır: {name}",
+      defaultName: "Kod bloğu",
+      invalidSelection: "Lütfen başlangıç ve bitiş konumları değişmez değerlerin ve yorumların dışında olan satırları seçin; mevcut bir kod bloğunun yalnızca tek tarafındaki sınırı aşmaktan kaçının.",
+    },
   },
   tabs: {
     sql: "SQL",

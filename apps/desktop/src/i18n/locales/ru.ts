@@ -2637,6 +2637,10 @@ export default withEnglishFallback({
       executeScriptFromHere: "Выполнить SQL-скрипт отсюда",
       compareWithClipboard: "Сравнить с буфером обмена",
       executeAllWithoutTimeout: "Выполнить все (на этот раз без клиентского тайм-аута)",
+      executeCodeBlock: "Выполнить блок кода",
+      executeCodeBlockNamed: "Выполнить блок кода: {name}",
+      defineCodeBlock: "Определить как блок кода",
+      removeCodeBlock: "Удалить блок кода",
     },
     delimitedList: {
       title: "Преобразовать в список с разделителями",
@@ -2725,6 +2729,12 @@ export default withEnglishFallback({
       clipboardEmpty: "Буфер обмена пуст.",
     },
     scriptExecutionNoTimeout: "Выполнение скрипта началось, клиентский тайм-аут не задан; при необходимости нажмите «Стоп», чтобы отменить",
+    codeBlock: {
+      execute: "Выполнить блок кода",
+      executeNamed: "Выполнить блок кода: {name}",
+      defaultName: "Блок кода",
+      invalidSelection: "Выберите строки, начальная и конечная позиции которых находятся вне литералов и комментариев, и не пересекайте только одну границу существующего блока кода.",
+    },
   },
   tabs: {
     sql: "SQL",

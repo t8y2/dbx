@@ -3558,8 +3558,13 @@ export async function pickPluginLocalFolder(pluginId: string, sessionId: string,
 }
 
 /** Recently granted project folders as opaque ids plus masked labels; paths stay in the host. */
-export async function recentPluginLocalFolders(pluginId: string): Promise<Array<{ id: string; name: string; label: string }>> {
+export async function recentPluginLocalFolders(pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>> {
   return invoke("plugin_file_recent_folders", { pluginId });
+}
+
+/** Revoke one saved folder grant, releasing live handles opened through it. */
+export async function forgetPluginLocalFolderGrant(pluginId: string, reference: string): Promise<boolean> {
+  return invoke("plugin_file_forget_folder_grant", { pluginId, reference });
 }
 
 /** Reopen a previously granted folder by opaque id without a dialog; the host re-validates the grant. */

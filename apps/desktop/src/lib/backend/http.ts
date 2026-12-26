@@ -6404,8 +6404,12 @@ export async function writePluginLocalFolderBinary(_pluginId: string, _folderHan
   throw new Error("Plugin folder writing is not available in the web backend");
 }
 
-export async function recentPluginLocalFolders(_pluginId: string): Promise<Array<{ id: string; name: string; label: string }>> {
+export async function recentPluginLocalFolders(_pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>> {
   return [];
+}
+
+export async function forgetPluginLocalFolderGrant(_pluginId: string, _reference: string): Promise<boolean> {
+  return false;
 }
 
 export async function openPluginLocalFolderByRef(_pluginId: string, _reference: string, _sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {

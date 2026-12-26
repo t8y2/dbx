@@ -1338,3 +1338,7 @@ export const mqttDeleteMessage = forward("mqttDeleteMessage");
 
 export const migrationPrepareCredentialReset = forward("migrationPrepareCredentialReset");
 export const migrationResetCredentials = forward("migrationResetCredentials");
+
+// Plugin folder grants
+export const recentPluginLocalFolders = forward("recentPluginLocalFolders");
+export const forgetPluginLocalFolderGrant = forward("forgetPluginLocalFolderGrant");

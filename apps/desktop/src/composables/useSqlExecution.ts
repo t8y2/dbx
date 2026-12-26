@@ -859,7 +859,9 @@ export function useSqlExecution(deps: {
           connectionStore.invalidateCompletionTableCache(currentTab.connectionId, currentTab.database, tableName, currentTab.schema);
         }
       }
-      await refreshMetadataAfterSqlExecution(connectionStore, currentTab.connectionId, currentTab.database, sql, currentTab.schema);
+      await refreshMetadataAfterSqlExecution(connectionStore, currentTab.connectionId, currentTab.database, sql, currentTab.schema, {
+        databaseType: effectiveDatabaseTypeForConnection(executionConnection),
+      });
     }
     return {
       status: "started",
@@ -1167,7 +1169,9 @@ export function useSqlExecution(deps: {
               connectionStore.invalidateCompletionTableCache(executionTab.connectionId, executionTab.database, tableName, executionTab.schema);
             }
           }
-          await refreshMetadataAfterSqlExecution(connectionStore, executionTab.connectionId, executionTab.database, sql, executionTab.schema);
+          await refreshMetadataAfterSqlExecution(connectionStore, executionTab.connectionId, executionTab.database, sql, executionTab.schema, {
+            databaseType: effectiveDatabaseTypeForConnection(connection),
+          });
         }
       };
       if (input.manualTransaction && success) {

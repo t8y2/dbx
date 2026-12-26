@@ -198,12 +198,17 @@ fn open_sqlite_handle(
         attempts
     };
     let mut unlock_error: Option<String> = None;
+    let is_wal = is_network_path(path) && sqlite_file_uses_wal_journal(path);
 
     for attempt in cipher_attempts {
-        let conn = open_sqlite_connection(path, create_if_missing)?;
+        let conn = open_sqlite_connection(path, create_if_missing, is_wal)?;
         if let Err(err) = apply_sqlite_cipher_key(&conn, cipher_key.as_deref(), attempt) {
             unlock_error = Some(err);
             continue;
+        }
+        if should_probe_network_wal(path, is_wal) {
+            // WAL shared memory may not be opened until the first schema read.
+            probe_sqlite_schema(&conn).map_err(|error| sqlite_open_error(path, is_wal, &error))?;
         }
         conn.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
         load_sqlite_extensions(&conn, &extensions)?;
@@ -224,7 +229,7 @@ enum SqliteCipherAttempt {
     Rc4Legacy(i64),
 }
 
-fn open_sqlite_connection(path: &str, create_if_missing: bool) -> Result<Connection, String> {
+fn open_sqlite_connection(path: &str, create_if_missing: bool, is_wal: bool) -> Result<Connection, String> {
     if is_memory_database_path(path) {
         return Connection::open_in_memory().map_err(|e| format!("SQLite connection failed: {e}"));
     }
@@ -235,11 +240,40 @@ fn open_sqlite_connection(path: &str, create_if_missing: bool) -> Result<Connect
     }
     if is_network_path(path) {
         flags |= OpenFlags::SQLITE_OPEN_URI;
-        Connection::open_with_flags(sqlite_network_path_uri(path), flags)
-            .map_err(|e| format!("SQLite connection failed: {e}"))
+        let uri = sqlite_network_path_uri_with_journal(path, is_wal);
+        Connection::open_with_flags(&uri, flags).map_err(|error| sqlite_open_error(path, is_wal, &error))
     } else {
-        Connection::open_with_flags(path, flags).map_err(|e| format!("SQLite connection failed: {e}"))
+        Connection::open_with_flags(path, flags).map_err(|error| format!("SQLite connection failed: {error}"))
     }
+}
+
+fn probe_sqlite_schema(conn: &Connection) -> rusqlite::Result<()> {
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0)).map(|_| ())
+}
+
+/// SQLite WAL needs shared-memory locking that WSL's 9p share does not provide,
+/// so schema reads report `database is locked`. Refuse the connection with
+/// actionable guidance; an automatic `immutable=1` fallback is unsafe because
+/// WSL writers can change the file after open.
+fn should_probe_network_wal(path: &str, is_wal: bool) -> bool {
+    is_wal && is_wsl_network_path(path)
+}
+
+fn sqlite_open_error(path: &str, is_wal: bool, error: &rusqlite::Error) -> String {
+    use rusqlite::ffi::{SQLITE_IOERR_SHMLOCK, SQLITE_IOERR_SHMMAP, SQLITE_IOERR_SHMOPEN, SQLITE_IOERR_SHMSIZE};
+
+    let lacks_wal_locking = matches!(
+        error,
+        rusqlite::Error::SqliteFailure(inner, _)
+            if matches!(inner.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                || matches!(inner.extended_code, SQLITE_IOERR_SHMOPEN | SQLITE_IOERR_SHMSIZE | SQLITE_IOERR_SHMLOCK | SQLITE_IOERR_SHMMAP)
+    );
+    if should_probe_network_wal(path, is_wal) && lacks_wal_locking {
+        return format!(
+            "SQLite connection failed: {error}. WAL databases on WSL UNC shares need shared-memory locking. Use SQLite's backup API to copy the database to a local path, switch it to journal_mode=DELETE from WSL, or append ?immutable=1 only if the file is guaranteed to stay unchanged while connected."
+        );
+    }
+    format!("SQLite connection failed: {error}")
 }
 
 fn sqlite_cipher_key(cipher_key: &str) -> Option<String> {
@@ -585,13 +619,21 @@ fn ensure_parent_dir(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn is_wsl_network_path(path: &str) -> bool {
+    let normalized = sqlite_input_path(path).replace('/', "\\");
+    let Some(rest) = normalized.strip_prefix("\\\\") else {
+        return false;
+    };
+    let host = rest.split('\\').next().unwrap_or("");
+    host.eq_ignore_ascii_case("wsl.localhost") || host.eq_ignore_ascii_case("wsl$")
+}
+
 fn is_network_path(path: &str) -> bool {
     let normalized = path.replace('/', "\\");
     let is_verbatim_unc = normalized.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("\\\\?\\UNC\\"));
     is_verbatim_unc
         || (normalized.starts_with("\\\\") && !normalized.starts_with("\\\\?\\"))
-        || normalized.contains("wsl.localhost")
-        || normalized.contains("wsl$")
+        || is_wsl_network_path(path)
 }
 
 /// `\\?\UNC\server\share` (or the `/`-separated spelling, as produced by
@@ -609,20 +651,59 @@ fn restore_plain_unc_path(path: &str) -> String {
     format!("\\\\{share}")
 }
 
+fn sqlite_input_path(path: &str) -> String {
+    let restored = restore_plain_unc_path(path);
+    let path_and_query = restored.split('#').next().unwrap_or(restored.as_str());
+    path_and_query.split('?').next().unwrap_or(path_and_query).to_string()
+}
+
+/// SQLite marks the database header with file format version 2 in both bytes
+/// 18 and 19 while the database is in WAL mode.
+fn sqlite_file_uses_wal_journal(path: &str) -> bool {
+    let file_path = sqlite_input_path(path);
+    let Ok(mut file) = std::fs::File::open(file_path) else {
+        return false;
+    };
+    let mut header = [0_u8; 20];
+    if file.read_exact(&mut header).is_err() {
+        return false;
+    }
+    header[..16] == SQLITE_DATABASE_HEADER[..] && header[18] == 2 && header[19] == 2
+}
+
+#[cfg(test)]
 fn sqlite_network_path_uri(path: &str) -> String {
+    sqlite_network_path_uri_with_journal(path, sqlite_file_uses_wal_journal(path))
+}
+
+fn sqlite_network_path_uri_with_journal(path: &str, is_wal: bool) -> String {
+    if is_wal {
+        // WAL requires shared-memory locking and fails to open with `nolock=1`.
+        sqlite_network_path_uri_with_defaults(path, &[])
+    } else {
+        // UNC/WSL shares may not support SQLite byte-range locks reliably. Use
+        // the cross-platform URI flag; unix-nolock is unavailable on Windows.
+        sqlite_network_path_uri_with_defaults(path, &[("nolock", "1")])
+    }
+}
+
+fn sqlite_network_path_uri_with_defaults(path: &str, defaults: &[(&str, &str)]) -> String {
     let restored = restore_plain_unc_path(path);
     let path = restored.as_str();
     let (path_and_query, fragment) =
         path.split_once('#').map_or((path, None), |(prefix, suffix)| (prefix, Some(suffix)));
     let (file_path, query) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
     let mut query = query.to_string();
-    if !sqlite_uri_query_has_param(&query, "nolock") {
+    for (name, value) in defaults {
+        if sqlite_uri_query_has_param(&query, name) {
+            continue;
+        }
         if !query.is_empty() {
             query.push('&');
         }
-        // UNC/WSL shares may not support SQLite byte-range locks reliably. Use
-        // the cross-platform URI flag; unix-nolock is unavailable on Windows.
-        query.push_str("nolock=1");
+        query.push_str(name);
+        query.push('=');
+        query.push_str(value);
     }
 
     let mut uri = format!("file:{file_path}");
@@ -637,11 +718,15 @@ fn sqlite_network_path_uri(path: &str) -> String {
     uri
 }
 
-fn sqlite_uri_query_has_param(query: &str, name: &str) -> bool {
-    query.split('&').any(|part| {
-        let key = part.split_once('=').map_or(part, |(key, _)| key);
-        key.eq_ignore_ascii_case(name)
+fn sqlite_uri_query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query.split('&').find_map(|part| {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        key.eq_ignore_ascii_case(name).then_some(value)
     })
+}
+
+fn sqlite_uri_query_has_param(query: &str, name: &str) -> bool {
+    sqlite_uri_query_param(query, name).is_some()
 }
 
 pub fn is_memory_database_path(path: &str) -> bool {
@@ -1026,6 +1111,124 @@ mod tests {
             sqlite_network_path_uri(r"\\?\UNC\server\share\dbx.db?mode=ro"),
             r"file:\\server\share\dbx.db?mode=ro&nolock=1"
         );
+    }
+
+    fn sqlite_header_fixture(directory: &tempfile::TempDir, name: &str, write_version: u8, read_version: u8) -> String {
+        let path = directory.path().join(name);
+        let mut bytes = vec![0_u8; 128];
+        bytes[..16].copy_from_slice(SQLITE_DATABASE_HEADER);
+        bytes[18] = write_version;
+        bytes[19] = read_version;
+        std::fs::write(&path, bytes).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn sqlite_network_path_uri_skips_nolock_for_wal_databases() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = sqlite_header_fixture(&directory, "wal.db", 2, 2);
+
+        assert!(sqlite_file_uses_wal_journal(&path));
+        assert_eq!(sqlite_network_path_uri(&path), format!("file:{path}"));
+        assert_eq!(sqlite_network_path_uri(&format!("{path}?cache=shared")), format!("file:{path}?cache=shared"));
+        assert_eq!(
+            sqlite_network_path_uri(&format!("{path}?nolock=1&cache=shared")),
+            format!("file:{path}?nolock=1&cache=shared")
+        );
+    }
+
+    #[test]
+    fn sqlite_network_path_uri_keeps_nolock_for_rollback_journal_databases() {
+        let directory = tempfile::tempdir().unwrap();
+        let rollback = sqlite_header_fixture(&directory, "rollback.db", 1, 1);
+        assert!(!sqlite_file_uses_wal_journal(&rollback));
+        assert_eq!(sqlite_network_path_uri(&rollback), format!("file:{rollback}?nolock=1"));
+
+        let junk_path = directory.path().join("not-sqlite.db");
+        std::fs::write(&junk_path, b"not a database").unwrap();
+        let junk = junk_path.to_string_lossy().into_owned();
+        assert!(!sqlite_file_uses_wal_journal(&junk));
+        assert_eq!(sqlite_network_path_uri(&junk), format!("file:{junk}?nolock=1"));
+
+        let missing = directory.path().join("missing.db").to_string_lossy().into_owned();
+        assert!(!sqlite_file_uses_wal_journal(&missing));
+        assert_eq!(sqlite_network_path_uri(&missing), format!("file:{missing}?nolock=1"));
+    }
+
+    #[test]
+    fn wsl_network_path_matches_only_unc_host() {
+        assert!(is_wsl_network_path(r"\\wsl.localhost\Ubuntu\home\app\wal.db"));
+        assert!(is_wsl_network_path(r"\\WSL$\Ubuntu\home\app\wal.db"));
+        assert!(is_wsl_network_path(r"\\?\UNC\wsl.localhost\Ubuntu\home\app\wal.db"));
+        assert!(is_wsl_network_path(r"//wsl.localhost/Ubuntu/home/app/wal.db"));
+        assert!(is_wsl_network_path(r"\\wsl.localhost\Ubuntu\home\app\wal.db?mode=ro"));
+        assert!(is_wsl_network_path(r"\\wsl.localhost\Ubuntu\home\app\wal.db#frag"));
+
+        assert!(!is_wsl_network_path(r"\\server\share\wsl.localhost\wal.db"));
+        assert!(!is_wsl_network_path(r"\\server\share\dir\wsl$\wal.db"));
+        assert!(!is_wsl_network_path(r"C:\data\wsl.localhost\wal.db"));
+        assert!(!is_wsl_network_path(r"\\localhost\C$\wsl.localhost\wal.db"));
+        assert!(!is_wsl_network_path(r"\\server\share\wal.db?dir=wsl.localhost"));
+        assert!(!is_wsl_network_path("/home/app/wsl.localhost/wal.db"));
+    }
+
+    #[test]
+    fn wal_network_probe_is_limited_to_wsl_wal_paths() {
+        let wsl = r"\\wsl.localhost\Ubuntu\home\app\wal.db";
+        assert!(should_probe_network_wal(wsl, true));
+        assert!(!should_probe_network_wal(wsl, false));
+        assert!(!should_probe_network_wal(r"\\server\share\wal.db", true));
+        assert!(!should_probe_network_wal(r"\\server\share\wsl.localhost\wal.db", true));
+        assert!(!should_probe_network_wal(r"C:\wsl.localhost\wal.db", true));
+    }
+
+    #[test]
+    fn wal_open_guidance_is_limited_to_lock_and_shared_memory_errors() {
+        let path = "//wsl.localhost/Ubuntu/home/app/wal.db";
+        for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_IOERR_SHMMAP] {
+            let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+            assert!(sqlite_open_error(path, true, &error).contains("backup API"));
+            assert!(!sqlite_open_error(path, false, &error).contains("backup API"));
+        }
+        let corrupt = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT), None);
+        assert_eq!(sqlite_open_error(path, true, &corrupt), format!("SQLite connection failed: {corrupt}"));
+    }
+
+    #[test]
+    fn wal_database_opens_without_nolock_and_preserves_explicit_immutable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("wal.db").to_string_lossy().into_owned();
+        {
+            let conn = Connection::open(&path).unwrap();
+            let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)).unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            conn.execute_batch(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items VALUES (1, 'alpha');",
+            )
+            .unwrap();
+        }
+        assert!(sqlite_file_uses_wal_journal(&path));
+
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_URI;
+        let uri = sqlite_network_path_uri_with_journal(&path, true);
+        let conn = Connection::open_with_flags(&uri, flags).unwrap();
+        conn.execute("INSERT INTO items VALUES (2, 'beta')", []).unwrap();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM items", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 2);
+        drop(conn);
+
+        let immutable_uri = sqlite_network_path_uri_with_journal(&format!("{path}?immutable=1"), true);
+        assert_eq!(immutable_uri, format!("file:{path}?immutable=1"));
+        let conn = Connection::open_with_flags(&immutable_uri, flags).unwrap();
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM items ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(names, vec!["alpha", "beta"]);
+        assert!(conn.execute("INSERT INTO items VALUES (3, 'gamma')", []).is_err());
     }
 
     #[cfg(target_os = "windows")]

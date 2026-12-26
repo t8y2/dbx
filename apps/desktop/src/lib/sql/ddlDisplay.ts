@@ -3,6 +3,7 @@ import { tokenIsIdentifier, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } 
 import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { formatSqlForDisplay, sqlFormatDialectForDbType, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { DEFAULT_SQL_FORMATTER_SETTINGS, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
+import { routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
 import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { compactDdlSql } from "@/lib/sql/ddlCompact";
 import { formatStarRocksDdlForDisplay, formatStarRocksViewForDisplay } from "@/lib/sql/starrocksDdlDisplay";
@@ -227,11 +228,29 @@ interface DdlNameTarget {
 }
 
 /** Every qualified name a DDL statement addresses, in source order. */
-function collectDdlStatementNameTargets(tokens: readonly SqlSemanticToken[], from: number, to: number, out: DdlNameTarget[]): void {
+function collectDdlStatementNameTargets(tokens: readonly SqlSemanticToken[], from: number, to: number, out: DdlNameTarget[], dialect: SqlFormatDialect): void {
+  const plsql = dialect === "oracle" || dialect === "dameng";
   let index = from;
-  while (index < to && tokens[index]!.kind === "comment") index += 1;
+  // SQL*Plus may put a standalone slash between END; and ALTER TRIGGER.
+  while (index < to && (tokens[index]!.kind === "comment" || (plsql && tokens[index]!.text === "/"))) index += 1;
   const head = tokens[index];
   if (!head || head.kind !== "word") return;
+
+  if (plsql) {
+    const keywordIndex = head.normalized === "alter" ? index + 1 : routineDefinitionPosition(tokens, index);
+    if (tokens[keywordIndex]?.normalized === "trigger") {
+      const parts = readDdlQualifiedName(tokens, keywordIndex + 1, to);
+      if (!parts) return;
+      out.push({ parts, keep: 1, qualifiable: false });
+      // A trigger can belong to a different schema than its target table.
+      if (head.normalized === "create" && parts.length === 2) {
+        const on = findDdlKeyword(tokens, parts[1]! + 1, to, "on");
+        const table = on < 0 ? undefined : readDdlQualifiedName(tokens, on + 1, to);
+        if (table?.length === 2 && tokens[table[0]!]!.normalized === tokens[parts[0]!]!.normalized) out.push({ parts: table, keep: 1, qualifiable: false });
+      }
+      return;
+    }
+  }
 
   if (head.normalized === "create") {
     let cursor = index + 1;
@@ -308,16 +327,10 @@ function ddlStatementNameTargets(sql: string, dialect: SqlFormatDialect): { targ
   for (let index = 0; index <= tokens.length; index += 1) {
     const token = tokens[index];
     if (token && !(token.kind === "punctuation" && token.text === ";" && token.depth === 0)) continue;
-    collectDdlStatementNameTargets(tokens, statementStart, index, targets);
+    collectDdlStatementNameTargets(tokens, statementStart, index, targets, dialect);
     statementStart = index + 1;
   }
   return { targets, tokens };
-}
-
-function collectDdlStatementQualifierRemovals(tokens: readonly SqlSemanticToken[], from: number, to: number, out: DdlSpan[]): void {
-  const targets: DdlNameTarget[] = [];
-  collectDdlStatementNameTargets(tokens, from, to, targets);
-  for (const target of targets) collectDdlQualifierRemoval(tokens, target.parts, target.keep, out);
 }
 
 function applyDdlSpans(sql: string, spans: readonly { start: number; end: number; text?: string }[]): string {
@@ -390,17 +403,11 @@ export function applyDdlDatabaseQualifier(sql: string, dialect: SqlFormatDialect
   }
 
   if (!dropsSchemaQualifier(databaseType, includeDatabaseName, catalog)) return sql;
-  const tokens = tokenizeSqlSemantic(sql, dialect === "sqlserver" ? "sqlserver" : dialect);
-  if (tokens.some((token) => token.closed === false)) return sql;
+  const parsed = ddlStatementNameTargets(sql, dialect);
+  if (!parsed) return sql;
 
   const removals: DdlSpan[] = [];
-  let statementStart = 0;
-  for (let index = 0; index <= tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token && !(token.kind === "punctuation" && token.text === ";" && token.depth === 0)) continue;
-    collectDdlStatementQualifierRemovals(tokens, statementStart, index, removals);
-    statementStart = index + 1;
-  }
+  for (const target of parsed.targets) collectDdlQualifierRemoval(parsed.tokens, target.parts, target.keep, removals);
   if (removals.length === 0) return sql;
 
   return applyDdlSpans(sql, removals);

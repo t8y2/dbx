@@ -253,11 +253,12 @@ fn resolve_requested_export_columns(
 }
 
 /// A data-grid SQL export must resolve column metadata from the table when the
-/// result-set types cannot drive the INSERT-omission rules: MySQL (generated
-/// column extras) and SQL Server (TDS reports `rowversion` as `varbinary`,
-/// never as `timestamp`).
+/// result-set types cannot drive the INSERT-omission rules: MySQL and
+/// PostgreSQL (generated column extras), and SQL Server (TDS reports
+/// `rowversion` as `varbinary`, never as `timestamp`).
 fn requested_sql_export_needs_column_metadata(database_type: DatabaseType, format: &str) -> bool {
-    matches!(database_type, DatabaseType::Mysql | DatabaseType::SqlServer) && format.eq_ignore_ascii_case("sql")
+    matches!(database_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::SqlServer)
+        && format.eq_ignore_ascii_case("sql")
 }
 
 fn ensure_sql_insert_export_types_supported(format: &str, column_types: &[Option<String>]) -> Result<(), String> {
@@ -312,8 +313,8 @@ fn resolve_requested_export_column_types(
                 .cloned()
                 .flatten()
                 .filter(|column_type| !column_type.trim().is_empty());
-            let metadata_type =
-                table_columns_by_name.get(&requested.to_ascii_lowercase()).map(|column| column.data_type.clone());
+            let metadata_type = find_table_column(database_type, table_columns, &table_columns_by_name, requested)
+                .map(|column| column.data_type.clone());
             if database_type == DatabaseType::SqlServer {
                 metadata_type.filter(|column_type| !column_type.trim().is_empty()).or(requested_type)
             } else {
@@ -331,7 +332,23 @@ fn table_columns_by_name(table_columns: &[crate::db::ColumnInfo]) -> HashMap<Str
     by_name
 }
 
+fn find_table_column<'a>(
+    database_type: DatabaseType,
+    table_columns: &'a [crate::db::ColumnInfo],
+    table_columns_by_lower: &HashMap<String, &'a crate::db::ColumnInfo>,
+    requested: &str,
+) -> Option<&'a crate::db::ColumnInfo> {
+    if let Some(column) = table_columns.iter().find(|column| column.name == requested) {
+        return Some(column);
+    }
+    if matches!(database_type, DatabaseType::Postgres | DatabaseType::Redshift) {
+        return None;
+    }
+    table_columns_by_lower.get(&requested.to_ascii_lowercase()).copied()
+}
+
 fn resolve_requested_export_column_extras(
+    database_type: DatabaseType,
     requested_columns: &[String],
     table_columns: &[crate::db::ColumnInfo],
 ) -> Vec<Option<String>> {
@@ -339,7 +356,8 @@ fn resolve_requested_export_column_extras(
     requested_columns
         .iter()
         .map(|requested| {
-            table_columns_by_name.get(&requested.to_ascii_lowercase()).and_then(|column| column.extra.clone())
+            find_table_column(database_type, table_columns, &table_columns_by_name, requested)
+                .and_then(|column| column.extra.clone())
         })
         .collect()
 }
@@ -1880,7 +1898,7 @@ async fn export_table_data_core_inner(
             .await?;
             (
                 resolve_requested_export_column_types(db_type, &col_names, &requested_column_types, &table_columns),
-                resolve_requested_export_column_extras(&col_names, &table_columns),
+                resolve_requested_export_column_extras(db_type, &col_names, &table_columns),
             )
         } else {
             (
@@ -4743,7 +4761,8 @@ mod tests {
         for format in ["csv", "json", "xlsx"] {
             assert!(!requested_sql_export_needs_column_metadata(DatabaseType::Mysql, format));
         }
-        assert!(!requested_sql_export_needs_column_metadata(DatabaseType::Postgres, "sql"));
+        assert!(requested_sql_export_needs_column_metadata(DatabaseType::Postgres, "sql"));
+        assert!(!requested_sql_export_needs_column_metadata(DatabaseType::Postgres, "csv"));
         assert!(!requested_sql_export_needs_column_metadata(DatabaseType::SqlServer, "csv"));
         assert_eq!(
             resolve_requested_export_column_types(
@@ -4755,8 +4774,30 @@ mod tests {
             vec![Some("geometry".to_string()), Some("bigint".to_string()), None]
         );
         assert_eq!(
-            resolve_requested_export_column_extras(&requested_columns, &table_columns),
+            resolve_requested_export_column_extras(DatabaseType::Mysql, &requested_columns, &table_columns),
             vec![Some("VIRTUAL GENERATED".to_string()), Some("auto_increment".to_string()), None]
+        );
+
+        let postgres_columns = vec![
+            crate::db::ColumnInfo {
+                name: "search_vector".to_string(),
+                data_type: "tsvector".to_string(),
+                ..Default::default()
+            },
+            crate::db::ColumnInfo {
+                name: "SEARCH_VECTOR".to_string(),
+                data_type: "tsvector".to_string(),
+                extra: Some("generated always as (to_tsvector('simple', 'x')) stored".to_string()),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            resolve_requested_export_column_extras(
+                DatabaseType::Postgres,
+                &["search_vector".to_string(), "SEARCH_VECTOR".to_string()],
+                &postgres_columns,
+            ),
+            vec![None, Some("generated always as (to_tsvector('simple', 'x')) stored".to_string())]
         );
 
         // SQL Server: result-set types report `rowversion` as `varbinary`, so the
@@ -4787,7 +4828,7 @@ mod tests {
             vec![Some("int".to_string()), Some("timestamp".to_string()), Some("int".to_string())]
         );
         assert_eq!(
-            resolve_requested_export_column_extras(&sqlserver_requested, &sqlserver_columns),
+            resolve_requested_export_column_extras(DatabaseType::SqlServer, &sqlserver_requested, &sqlserver_columns),
             vec![None, None, Some("computed".to_string())]
         );
     }

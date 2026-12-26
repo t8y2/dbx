@@ -351,6 +351,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "formatter-on-logical-newline", category: "formatter", titleKey: "settings.sqlFormatterOnLogicalOperatorNewline", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-expression-logical-newline", category: "formatter", titleKey: "settings.sqlFormatterExpressionLogicalOperatorNewline", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-newline-before-join-on", category: "formatter", titleKey: "settings.sqlFormatterNewlineBeforeJoinOn", targetId: "formatter", route: { formatterMode: "form" } },
+  { id: "formatter-align-joins-with-from", category: "formatter", titleKey: "settings.sqlFormatterAlignJoinsWithFrom", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-collapse-short-statements", category: "formatter", titleKey: "settings.sqlFormatterCollapseShortStatements", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-preview", category: "formatter", titleKey: "settings.sqlFormatterPreview", targetId: "formatter", route: { formatterMode: "form" }, keywordKeys: ["settings.sqlFormatterPreviewDialect", "settings.sqlFormatterPreviewSource"] },
   { id: "appearance-language", category: "appearance", titleKey: "settings.languageTitle", targetId: "appearance" },

@@ -734,6 +734,7 @@ pub async fn execute_multi(
                 page_size: req.page_size,
                 row_offset: req.row_offset,
                 max_result_bytes: req.max_result_bytes,
+                agent_export_page_bytes: None,
                 result_key_columns: req.result_key_columns,
                 table_data_preview: req.table_data_preview,
                 catalog: req.catalog,
@@ -2049,9 +2050,11 @@ mod tests {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_session_ended: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
+            mysql_source_session_token: None,
         };
 
         let response = execute_multi_response(vec![result], 17).unwrap();

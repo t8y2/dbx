@@ -17,10 +17,21 @@ describe("database export schema selection", () => {
 
   it.each([
     { dialect: "MySQL", uri: "jdbc:mysql://db.example.com:3306/app", selected: "app" },
-    { dialect: "Presto", uri: "jdbc:presto://coordinator.example.com:8080/hive", selected: "" },
-    { dialect: "unknown", uri: "jdbc:example://db.example.com:9000/app", selected: "" },
-  ])("selects the expected schema for an empty $dialect JDBC response", ({ uri, selected }) => {
-    expect(selectDatabaseExportSchema([], "", "app", { db_type: "jdbc", connection_string: uri })).toBe(selected);
+    { dialect: "MySQL DNS SRV", uri: " JDBC:MYSQL+SRV:replication://db.example.com/app ", selected: "app" },
+    { dialect: "MariaDB", uri: "jdbc:mariadb://db.example.com/app", selected: "app" },
+    { dialect: "StarRocks", uri: "jdbc:starrocks://db.example.com/app", selected: "app" },
+    { dialect: "TDengine", uri: "jdbc:TAOS-RS://db.example.com/app", selected: "app" },
+    { dialect: "SQLite", uri: "jdbc:sqlite:app.db", selected: "app" },
+    { dialect: "Presto with a MySQL proxy hostname", uri: "jdbc:presto://mysql-proxy:8080/hive", selected: "" },
+    { dialect: "unknown with a MySQL name in its URL", uri: "jdbc:example://db.example.com:9000/mysql?label=mysql", selected: "" },
+    { dialect: "unknown with a MySQL label", uri: "jdbc:example://db.example.com:9000/app", driverLabel: "mysql", selected: "" },
+    { dialect: "MySQL configured for schemas", uri: "jdbc:mysql://db.example.com/app?databaseTerm=SCHEMA", selected: "" },
+    { dialect: "MariaDB configured for schemas", uri: "jdbc:mariadb://db.example.com/app?useCatalogTerm=schema", selected: "" },
+    { dialect: "MySQL with separate schema properties", uri: "jdbc:mysql://db.example.com/app", params: " ;?databaseTerm=SCHEMA ", selected: "" },
+    { dialect: "MariaDB with a separate namespace override", uri: "jdbc:mariadb://db.example.com/app?useCatalogTerm=schema", params: "useCatalogTerm=catalog", selected: "app" },
+    { dialect: "MySQL with a Web credential placeholder", uri: "__DBX_SAVED_CREDENTIAL__:connection_string:test", driverLabel: "MySQL", selected: "" },
+  ])("selects the expected schema for an empty $dialect JDBC response", ({ uri, params, driverLabel, selected }) => {
+    expect(selectDatabaseExportSchema([], "", "app", { db_type: "jdbc", connection_string: uri, url_params: params, driver_label: driverLabel })).toBe(selected);
   });
 
   it.each([

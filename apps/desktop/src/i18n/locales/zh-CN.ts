@@ -2465,6 +2465,8 @@ export default withEnglishFallback({
     sshKeyPath: "密钥路径",
     sshKeyPassphrase: "密钥密码",
     sshKeyPassphrasePlaceholder: "密钥未加密则留空",
+    sshKeyPathPlaceholder: "留空时尝试自动选择",
+    sshKeyPathAutomatic: "连接时自动使用 {path}",
     sshKeyPathBrowse: "浏览",
     sshExposeLan: "允许局域网访问隧道",
     sshLocalPort: "本地端口",

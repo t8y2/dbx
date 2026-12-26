@@ -1508,6 +1508,10 @@ export async function listSshConfigHosts(): Promise<SshConfigHostEntry[]> {
   return invoke("list_ssh_config_hosts");
 }
 
+export async function getDefaultSshIdentityFile(): Promise<string | null> {
+  return invoke("get_default_ssh_identity_file");
+}
+
 export async function listLocalSshKeys(): Promise<LocalSshKey[]> {
   return invoke("list_local_ssh_keys");
 }

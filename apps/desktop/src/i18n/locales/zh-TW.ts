@@ -1918,6 +1918,8 @@ export default withEnglishFallback({
     sshKeyPath: "金鑰路徑",
     sshKeyPassphrase: "金鑰密碼",
     sshKeyPassphrasePlaceholder: "金鑰未加密則留空",
+    sshKeyPathPlaceholder: "留空時嘗試自動選擇",
+    sshKeyPathAutomatic: "連線時自動使用 {path}",
     sshKeyPathBrowse: "瀏覽",
     sshExposeLan: "允許區域網路存取隧道",
     sshLocalPort: "本機埠",

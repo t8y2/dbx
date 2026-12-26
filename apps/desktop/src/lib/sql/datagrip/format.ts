@@ -1,5 +1,6 @@
 import type { DialectOptions } from "sql-formatter/dist/esm/dialect.js";
 import { sqlFormatterOptions, type SqlFormatterSettings } from "../sqlFormatterConfig";
+import { postgresParameterDialect } from "../postgresParameterDialect";
 import { parseDataGripAst } from "./ast";
 import { buildDataGripBlockTree, countDataGripBlocks } from "./blocks";
 import { printDataGripBlockTree } from "./printer";
@@ -31,7 +32,8 @@ export async function formatDataGripSql(request: DataGripFormatRequest): Promise
   // the DataGrip engine must parse with the same parameter rules instead of the
   // raw null/partial settings value, which rejected ":id" placeholders.
   const paramTypes = sqlFormatterOptions(request.settings, request.dialect).paramTypes;
-  const ast = await parseDataGripAst(request.sql, request.dialectOptions, paramTypes);
+  const dialect = request.dialect === "postgres" ? postgresParameterDialect(request.dialectOptions, request.settings.paramTypes?.positional) : request.dialectOptions;
+  const ast = await parseDataGripAst(request.sql, dialect, paramTypes);
   if (ast.nodeCount > MAX_DATAGRIP_AST_NODES) throw new DataGripFormatBudgetError(`DataGrip formatting is limited to ${MAX_DATAGRIP_AST_NODES} AST nodes per request.`);
   const settings = resolveDataGripLayoutSettings(request.dialect, request.settings);
   const tree = buildDataGripBlockTree(ast.statements, settings);

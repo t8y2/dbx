@@ -10178,6 +10178,10 @@ export default withEnglishFallback({
     templateDelete: "Удалить шаблон",
     previewCreateTableSql: "Предпросмотр SQL создания таблицы",
     copyCreateTableSql: "Копировать SQL",
+    previewImportWriteSql: "Предпросмотр SQL импорта",
+    copyImportWriteSql: "Копировать SQL",
+    openImportWriteSql: "Открыть в новом запросе",
+    importWriteSqlSample: "Показаны только первые {rows} строк для примера. Сгенерированные значения полей могут отличаться от фактического импорта. Операторы очистки отображаются как комментарии.",
   },
   dataGenerate: {
     title: "Генерация данных",

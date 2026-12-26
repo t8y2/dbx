@@ -7947,6 +7947,10 @@ export default withEnglishFallback({
     editorTargetVerifyFailed: "Gagal memverifikasi tabel target: {message}",
     previewCreateTableSql: "Pratinjau SQL Pembuatan Tabel",
     copyCreateTableSql: "Salin SQL",
+    previewImportWriteSql: "Pratinjau SQL Impor",
+    copyImportWriteSql: "Salin SQL",
+    openImportWriteSql: "Buka di kueri baru",
+    importWriteSqlSample: "Hanya contoh {rows} baris pertama. Nilai kolom yang dihasilkan mungkin berbeda dari impor sebenarnya. Pernyataan kosong ditampilkan sebagai komentar.",
   },
   dataGenerate: {
     title: "Pembuatan Data",

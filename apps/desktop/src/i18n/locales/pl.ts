@@ -7983,6 +7983,10 @@ export default withEnglishFallback({
     editorTargetVerifyFailed: "Nie udało się zweryfikować tabeli docelowej: {message}",
     previewCreateTableSql: "Podgląd SQL tworzenia tabeli",
     copyCreateTableSql: "Kopiuj SQL",
+    previewImportWriteSql: "Podgląd importu SQL",
+    copyImportWriteSql: "Kopiuj SQL",
+    openImportWriteSql: "Otwórz w nowym zapytaniu",
+    importWriteSqlSample: "Tylko przykładowe pierwsze {rows} wierszy. Wygenerowane wartości pól mogą różnić się od rzeczywistego importu. Puste instrukcje są wyświetlane jako komentarze.",
   },
   dataGenerate: {
     title: "Aktualizacja zabezpieczeń danych",

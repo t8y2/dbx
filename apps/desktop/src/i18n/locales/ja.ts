@@ -9080,6 +9080,10 @@ export default withEnglishFallback({
     templateDelete: "テンプレートを削除",
     previewCreateTableSql: "テーブル作成SQLをプレビュー",
     copyCreateTableSql: "SQLをコピー",
+    previewImportWriteSql: "インポート SQL をプレビュー",
+    copyImportWriteSql: "SQL をコピー",
+    openImportWriteSql: "新しいクエリで開く",
+    importWriteSqlSample: "最初の {rows} 行のみを例示しています。生成されたフィールドの値は実際のインポートと異なる場合があります。クリアされたステートメントはコメントとして表示されます。",
   },
   dataGenerate: {
     title: "データ生成",

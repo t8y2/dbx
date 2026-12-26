@@ -7258,6 +7258,10 @@ export default withEnglishFallback({
     editorTargetVerifyFailed: "Hədəf cədvəl təsdiqlənmədi: {message}",
     previewCreateTableSql: "Cədvəl yaratma SQL-ni önizlə",
     copyCreateTableSql: "SQL-i kopyala",
+    previewImportWriteSql: "İdxal SQL-ini önizlə",
+    copyImportWriteSql: "SQL-i kopyala",
+    openImportWriteSql: "Yeni sorğuda aç",
+    importWriteSqlSample: "Yalnız ilk {rows} sətir nümunə kimi göstərilir. Yaradılan sahələrin dəyərləri faktiki idxaldan fərqli ola bilər. TRUNCATE ifadəsi şərh kimi göstərilir.",
   },
   dataGenerate: {
     title: "Məlumatların yaradılması",

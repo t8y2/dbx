@@ -8700,6 +8700,10 @@ export default withEnglishFallback({
     templateDelete: "Elimina modello",
     previewCreateTableSql: "Anteprima SQL di creazione tabella",
     copyCreateTableSql: "Copia SQL",
+    previewImportWriteSql: "Anteprima SQL di importazione",
+    copyImportWriteSql: "Copia SQL",
+    openImportWriteSql: "Apri in una nuova query",
+    importWriteSqlSample: "Solo le prime {rows} righe come esempio. I valori dei campi generati potrebbero differire dall'importazione effettiva. Le istruzioni di svuotamento vengono mostrate come commenti.",
   },
   dataGenerate: {
     title: "Generazione dati",

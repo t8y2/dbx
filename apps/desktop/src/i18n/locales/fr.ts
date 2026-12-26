@@ -9215,6 +9215,10 @@ export default withEnglishFallback({
     valueSource: "Source de la valeur",
     previewCreateTableSql: "Prévisualiser le SQL de création de table",
     copyCreateTableSql: "Copier le SQL",
+    previewImportWriteSql: "Prévisualiser l'import SQL",
+    copyImportWriteSql: "Copier le SQL",
+    openImportWriteSql: "Ouvrir dans une nouvelle requête",
+    importWriteSqlSample: "Seules les {rows} premières lignes sont présentées à titre d'exemple. Les valeurs des champs générés peuvent différer de l'import réel. Les instructions de vidage sont affichées en commentaires.",
   },
   dataGenerate: {
     title: "Génération de données",

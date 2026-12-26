@@ -9023,6 +9023,10 @@ export default withEnglishFallback({
     templateDelete: "Excluir modelo",
     previewCreateTableSql: "Pré-visualizar SQL de criação de tabela",
     copyCreateTableSql: "Copiar SQL",
+    previewImportWriteSql: "Pré-visualizar SQL de importação",
+    copyImportWriteSql: "Copiar SQL",
+    openImportWriteSql: "Abrir em nova consulta",
+    importWriteSqlSample: "Apenas as primeiras {rows} linhas são usadas como exemplo. Os valores das colunas geradas podem diferir da importação real. As instruções de limpeza são exibidas como comentários.",
   },
   dataGenerate: {
     title: "Geração de dados",

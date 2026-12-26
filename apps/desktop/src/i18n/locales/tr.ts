@@ -7142,6 +7142,10 @@ export default withEnglishFallback({
     editorTargetVerifyFailed: "Hedef tablo doğrulanamadı: {message}",
     previewCreateTableSql: "Tablo oluşturma SQL'ini önizle",
     copyCreateTableSql: "SQL'i kopyala",
+    previewImportWriteSql: "İçe Aktarma SQL'ini Önizle",
+    copyImportWriteSql: "SQL'i Kopyala",
+    openImportWriteSql: "Yeni Sorguda Aç",
+    importWriteSqlSample: "Yalnızca ilk {rows} satır örnek olarak gösterilir. Oluşturulan alanların değerleri gerçek içe aktarmadan farklı olabilir. Temizleme ifadeleri yorum olarak gösterilir.",
   },
   dataGenerate: {
     title: "Veri Üretimi",

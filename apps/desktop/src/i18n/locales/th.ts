@@ -10516,6 +10516,10 @@ export default withEnglishFallback({
     templateDelete: "ลบเทมเพลต",
     previewCreateTableSql: "ดูตัวอย่าง SQL สร้างตาราง",
     copyCreateTableSql: "คัดลอก SQL",
+    previewImportWriteSql: "ดูตัวอย่าง SQL ที่นำเข้า",
+    copyImportWriteSql: "คัดลอก SQL",
+    openImportWriteSql: "เปิดในคิวรีใหม่",
+    importWriteSqlSample: "ใช้ตัวอย่างเพียง {rows} แถวแรก ค่าของฟิลด์ที่สร้างขึ้นอาจแตกต่างจากการนำเข้าจริง คำสั่งล้างข้อมูลจะแสดงเป็นคอมเมนต์",
   },
   dataGenerate: {
     title: "การสร้างข้อมูล",

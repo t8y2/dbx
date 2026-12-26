@@ -5249,9 +5249,9 @@ fn postgres_completion_sequences_sql() -> &'static str {
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      WHERE ($1::pg_catalog.text IS NOT NULL AND n.nspname = $1 \
             OR $1::pg_catalog.text IS NULL AND pg_catalog.pg_table_is_visible(c.oid)) \
-       AND c.relkind = 'S' \
+       AND c.relkind IN ('S','L','z','Z') \
        AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') \
-       AND CASE WHEN c.relkind = 'S' \
+       AND CASE WHEN c.relkind IN ('S','L','z','Z') \
                 THEN pg_catalog.has_sequence_privilege(c.oid, 'USAGE, SELECT, UPDATE') \
                 ELSE FALSE END \
        AND ($2 = '%%' OR CASE WHEN $3 THEN c.relname LIKE $2 ESCAPE '~' \
@@ -7919,7 +7919,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        CASE c.relkind \
          WHEN 'v' THEN 'VIEW' \
          WHEN 'm' THEN 'MATERIALIZED_VIEW' \
-         WHEN 'S' THEN 'SEQUENCE' WHEN 'z' THEN 'SEQUENCE' WHEN 'Z' THEN 'SEQUENCE' \
+         WHEN 'S' THEN 'SEQUENCE' WHEN 'L' THEN 'SEQUENCE' WHEN 'z' THEN 'SEQUENCE' WHEN 'Z' THEN 'SEQUENCE' \
          ELSE 'TABLE' \
        END AS object_type, \
        obj_description(c.oid) AS object_comment, \
@@ -7932,7 +7932,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        CASE WHEN pc.relkind = 'p' THEN pn.nspname ELSE NULL END AS parent_schema, \
        CASE WHEN pc.relkind = 'p' THEN pc.relname ELSE NULL END AS parent_name, \
        NULL::pg_catalog.text AS signature, \
-       CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
+       CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'L' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid \
@@ -7941,14 +7941,14 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
      LEFT JOIN pg_stat_file( \
        CASE WHEN c.relkind IN ('r','m','f','p') THEN pg_relation_filepath(c.oid) END, true \
      ) stat ON true \
-     WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S','z','Z')";
+     WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S','L','z','Z')";
     }
 
     "SELECT c.relname AS object_name, \
        CASE c.relkind \
          WHEN 'v' THEN 'VIEW' \
          WHEN 'm' THEN 'MATERIALIZED_VIEW' \
-         WHEN 'S' THEN 'SEQUENCE' WHEN 'z' THEN 'SEQUENCE' WHEN 'Z' THEN 'SEQUENCE' \
+         WHEN 'S' THEN 'SEQUENCE' WHEN 'L' THEN 'SEQUENCE' WHEN 'z' THEN 'SEQUENCE' WHEN 'Z' THEN 'SEQUENCE' \
          ELSE 'TABLE' \
        END AS object_type, \
        obj_description(c.oid) AS object_comment, \
@@ -7957,13 +7957,13 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        CASE WHEN pc.relkind = 'p' THEN pn.nspname ELSE NULL END AS parent_schema, \
        CASE WHEN pc.relkind = 'p' THEN pc.relname ELSE NULL END AS parent_name, \
        NULL::pg_catalog.text AS signature, \
-       CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
+       CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'L' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid \
      LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
      LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
-     WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S','z','Z')"
+     WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S','L','z','Z')"
 }
 
 fn list_object_routines_sql(include_timestamps: bool, has_proc_prokind: bool, has_proc_prosp: bool) -> &'static str {
@@ -12411,13 +12411,18 @@ fn postgres_sequences_sql() -> &'static str {
 }
 
 fn opengauss_sequences_sql() -> &'static str {
+    // openGauss stores a separately created `LARGE SEQUENCE` (2^127 - 1 range)
+    // as relkind `L` (or `Z` for shared relations), and
+    // `information_schema.sequences` reports the same `int16` storage width for
+    // both categories, so the category has to come from `pg_class.relkind`.
     "SELECT s.sequence_name, \
       COALESCE(s.data_type::text, 'bigint'), \
       COALESCE(s.start_value::text, '1'), \
       COALESCE(s.minimum_value::text, '1'), \
       COALESCE(s.maximum_value::text, '9223372036854775807'), \
       COALESCE(s.increment::text, '1'), \
-      COALESCE(s.cycle_option::text, 'NO') \
+      COALESCE(s.cycle_option::text, 'NO'), \
+      CASE WHEN c.relkind IN ('L','Z') THEN 'YES' ELSE 'NO' END \
      FROM information_schema.sequences s \
      JOIN pg_namespace n ON n.nspname = s.sequence_schema \
      JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = s.sequence_name \
@@ -12511,6 +12516,9 @@ async fn list_sequences_with_sql(
                 max_value,
                 increment: pg_row_try_string(row, 5),
                 cycle: pg_row_try_string(row, 6) == "YES",
+                // Column 7 is present only on the openGauss metadata query; a
+                // row without it reads as an ordinary sequence.
+                large: pg_row_try_string(row, 7) == "YES",
                 last_value: None,
             }
         })
@@ -12568,6 +12576,7 @@ pub async fn list_sequences(pool: &Pool, schema: &str, with_last_values: bool) -
                 max_value,
                 increment: pg_row_try_string(row, 5),
                 cycle: pg_row_try_string(row, 6) == "YES",
+                large: false,
                 last_value: None,
             }
         })
@@ -18361,6 +18370,7 @@ cat >&3"#,
         assert!(sql.contains("information_schema.sequences"));
         assert!(sql.contains("s.sequence_schema = $1"));
         assert!(sql.contains("c.relkind IN ('S','L','z','Z')"));
+        assert!(sql.contains("CASE WHEN c.relkind IN ('L','Z') THEN 'YES' ELSE 'NO' END"));
         assert!(sql.contains("sequence_name"));
         assert!(sql.contains("start_value"));
         assert!(sql.contains("minimum_value"));
@@ -18433,6 +18443,7 @@ cat >&3"#,
         assert_eq!(demo_seq.start_value, "5");
         assert_eq!(demo_seq.increment, "1");
         assert!(!demo_seq.cycle);
+        assert!(!demo_seq.large);
     }
 
     /// PostgreSQL 9.4 only exposes the one-argument `pg_stat_file`, has no
@@ -20850,10 +20861,10 @@ cat >&3"#,
         assert!(!postgres_completion_routines_sql(false).contains("p.prokind"));
         assert!(postgres_completion_routines_sql(false).contains("'FUNCTION'::text"));
         assert!(postgres_completion_routines_sql(false).contains("ORDER BY p.proname LIMIT $3"));
-        assert!(postgres_completion_sequences_sql().contains("c.relkind = 'S'"));
+        assert!(postgres_completion_sequences_sql().contains("c.relkind IN ('S','L','z','Z')"));
         assert!(postgres_completion_sequences_sql().contains("has_schema_privilege(n.oid, 'USAGE')"));
         assert!(postgres_completion_sequences_sql().contains("pg_catalog.pg_table_is_visible(c.oid)"));
-        assert!(postgres_completion_sequences_sql().contains("CASE WHEN c.relkind = 'S'"));
+        assert!(postgres_completion_sequences_sql().contains("CASE WHEN c.relkind IN ('S','L','z','Z')"));
         assert!(postgres_completion_sequences_sql()
             .contains("THEN pg_catalog.has_sequence_privilege(c.oid, 'USAGE, SELECT, UPDATE')"));
         assert!(postgres_completion_sequences_sql().contains("CASE WHEN $3 THEN c.relname LIKE $2 ESCAPE '~'"));

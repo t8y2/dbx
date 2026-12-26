@@ -179,13 +179,15 @@ pub struct DdlDialectProfile {
     /// Whether `CREATE SEQUENCE` accepts `IF NOT EXISTS` (PostgreSQL 9.5+).
     /// openGauss 3.0 rejects the clause, so the family stays on the plain form.
     pub sequence_supports_if_not_exists: bool,
-    /// `CREATE SEQUENCE {name}{as_clause} START WITH {start_value} … {cycle};`
+    /// `CREATE {large_keyword}SEQUENCE {name}{as_clause} START WITH {start_value} … {cycle};`
     /// `{as_clause}` is ` AS <data type>` or empty, depending on
-    /// [`Self::sequence_supports_as_clause`].
+    /// [`Self::sequence_supports_as_clause`]. `{large_keyword}` is `LARGE ` for an
+    /// openGauss large sequence and empty for an ordinary one, so the same template
+    /// renders both categories without changing the ordinary DDL.
     pub sequence_create_template: Option<&'static str>,
-    /// `ALTER SEQUENCE {name}{as_clause} START WITH {start_value} … {cycle};`
+    /// `ALTER {large_keyword}SEQUENCE {name}{as_clause} START WITH {start_value} … {cycle};`
     pub sequence_alter_template: Option<&'static str>,
-    /// `DROP SEQUENCE {name}{cascade};`
+    /// `DROP {large_keyword}SEQUENCE {name}{cascade};`
     pub sequence_drop_template: Option<&'static str>,
     /// `DROP RULE IF EXISTS {rule_name} ON {table_name};`
     pub rule_drop_template: Option<&'static str>,
@@ -273,10 +275,10 @@ impl DdlDialectProfile {
 const FN_CREATE: &str = "{create_kw} {name} {definition};";
 const FN_DROP: &str = "DROP FUNCTION IF EXISTS {name}{cascade};";
 const SEQ_CREATE: &str =
-    "CREATE SEQUENCE {name}{as_clause} START WITH {start_value} INCREMENT BY {increment} MINVALUE {min_value} MAXVALUE {max_value} {cycle};";
+    "CREATE {large_keyword}SEQUENCE {name}{as_clause} START WITH {start_value} INCREMENT BY {increment} MINVALUE {min_value} MAXVALUE {max_value} {cycle};";
 const SEQ_ALTER: &str =
-    "ALTER SEQUENCE {name}{as_clause} START WITH {start_value} INCREMENT BY {increment} MINVALUE {min_value} MAXVALUE {max_value} {cycle};";
-const SEQ_DROP: &str = "DROP SEQUENCE {name}{cascade};";
+    "ALTER {large_keyword}SEQUENCE {name}{as_clause} START WITH {start_value} INCREMENT BY {increment} MINVALUE {min_value} MAXVALUE {max_value} {cycle};";
+const SEQ_DROP: &str = "DROP {large_keyword}SEQUENCE {name}{cascade};";
 const SQLSERVER_FN_DROP: &str = "DROP FUNCTION {name};";
 const SQLSERVER_SEQ_ALTER: &str =
     "ALTER SEQUENCE {name} RESTART WITH {start_value} INCREMENT BY {increment} MINVALUE {min_value} MAXVALUE {max_value} {cycle};";
@@ -1031,9 +1033,36 @@ mod tests {
         let p = profile_for(DatabaseType::OpenGauss);
         assert!(!p.sequence_supports_as_clause);
         assert!(!p.sequence_supports_if_not_exists);
-        // The type slot stays in the template so the caller can fill it in.
-        assert!(p.sequence_create_template.unwrap().contains("CREATE SEQUENCE {name}{as_clause}"));
-        assert!(p.sequence_alter_template.unwrap().contains("ALTER SEQUENCE {name}{as_clause}"));
+        // The type slot stays in the template so the caller can fill it in, and
+        // `{large_keyword}` renders empty for ordinary sequences.
+        assert!(p.sequence_create_template.unwrap().contains("CREATE {large_keyword}SEQUENCE {name}{as_clause}"));
+        assert!(p.sequence_alter_template.unwrap().contains("ALTER {large_keyword}SEQUENCE {name}{as_clause}"));
+        assert!(p.sequence_drop_template.unwrap().contains("DROP {large_keyword}SEQUENCE {name}{cascade}"));
+        // Ordinary sequences rendered with an empty keyword keep the exact
+        // pre-#17006 statement text.
+        assert_eq!(
+            DdlDialectProfile::render_template(
+                p.sequence_create_template.unwrap(),
+                &[
+                    ("large_keyword", ""),
+                    ("name", "\"public\".\"s\""),
+                    ("as_clause", ""),
+                    ("start_value", "1"),
+                    ("increment", "1"),
+                    ("min_value", "1"),
+                    ("max_value", "9223372036854775807"),
+                    ("cycle", "NO CYCLE"),
+                ],
+            ),
+            "CREATE SEQUENCE \"public\".\"s\" START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 NO CYCLE;"
+        );
+        assert_eq!(
+            DdlDialectProfile::render_template(
+                p.sequence_drop_template.unwrap(),
+                &[("large_keyword", "LARGE "), ("name", "\"public\".\"s\""), ("cascade", " CASCADE")],
+            ),
+            "DROP LARGE SEQUENCE \"public\".\"s\" CASCADE;"
+        );
         // Other PostgreSQL-family targets keep the typed form.
         for db in [
             DatabaseType::Postgres,

@@ -1304,6 +1304,8 @@ pub struct SequenceInfo {
     pub max_value: String,
     pub increment: String,
     pub cycle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub large: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_value: Option<String>,
 }

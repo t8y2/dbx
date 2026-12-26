@@ -684,18 +684,36 @@ export function getOperationLabel(operationType: DiffOperationType): string {
   }
 }
 
+/**
+ * `SequenceInfo` is snake_case in the UI and camelCase in Rust's serde
+ * contract (`#[serde(rename_all = "camelCase")]`), so a diff that came straight
+ * off the wire carries `startValue` / `maxValue` while a UI-constructed or
+ * test object carries `start_value`. Read both spellings; prefer the wire
+ * field when present so the preview matches what the backend reported.
+ */
+function sequenceField(seq: SequenceInfo, snake: "data_type" | "start_value" | "min_value" | "max_value" | "last_value", camel: string): string | null | undefined {
+  const raw = seq as unknown as Record<string, string | null | undefined>;
+  return raw[camel] ?? raw[snake];
+}
+
 function buildSequenceDdl(seq: SequenceInfo): string {
-  const parts = [`CREATE SEQUENCE ${seq.name}`];
-  if (seq.data_type) parts.push(`    AS ${seq.data_type}`);
-  if (seq.start_value != null) parts.push(`    START WITH ${seq.start_value}`);
+  const dataType = sequenceField(seq, "data_type", "dataType");
+  const startValue = sequenceField(seq, "start_value", "startValue");
+  const minValue = sequenceField(seq, "min_value", "minValue");
+  const maxValue = sequenceField(seq, "max_value", "maxValue");
+  const lastValue = sequenceField(seq, "last_value", "lastValue");
+  const parts = [`CREATE ${seq.large ? "LARGE " : ""}SEQUENCE ${seq.name}`];
+  // openGauss rejects `AS <type>` and a large sequence has no `AS` operand.
+  if (dataType && !seq.large) parts.push(`    AS ${dataType}`);
+  if (startValue != null) parts.push(`    START WITH ${startValue}`);
   if (seq.increment != null) parts.push(`    INCREMENT BY ${seq.increment}`);
-  if (seq.min_value != null) parts.push(`    MINVALUE ${seq.min_value}`);
-  if (seq.max_value != null) parts.push(`    MAXVALUE ${seq.max_value}`);
+  if (minValue != null) parts.push(`    MINVALUE ${minValue}`);
+  if (maxValue != null) parts.push(`    MAXVALUE ${maxValue}`);
   else parts.push(`    NO MAXVALUE`);
   parts.push(`    ${seq.cycle ? "" : "NO "}CYCLE`);
   parts.push(`;`);
-  if (seq.last_value != null) {
-    parts.push(`SELECT setval('${seq.name}', ${seq.last_value});`);
+  if (lastValue != null) {
+    parts.push(`SELECT setval('${seq.name}', ${lastValue});`);
   }
   return parts.join("\n");
 }

@@ -189,6 +189,7 @@ fn sequence_infos_from_query_result(result: db::QueryResult) -> Vec<db::Sequence
                 max_value: query_result_cell_string(&row, 4).unwrap_or_else(|| "9223372036854775807".to_string()),
                 increment: query_result_cell_string(&row, 5).unwrap_or_else(|| "1".to_string()),
                 cycle: query_result_cell_string(&row, 6).is_some_and(|value| value.eq_ignore_ascii_case("YES")),
+                large: false,
                 last_value: None,
             })
         })

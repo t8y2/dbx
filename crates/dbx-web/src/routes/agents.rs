@@ -14,9 +14,10 @@ use dbx_core::agent_service::{
     uninstall_agent_driver, uninstall_agent_jre, upgrade_all_agent_drivers_claimed, AgentProgressEvent,
     OfflineImportPlan,
 };
+use dbx_core::connection::AgentUpdateBlocker;
 use dbx_core::driver_runtime::DriverRuntimeSummary;
 use futures::Stream;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast;
 
@@ -47,13 +48,6 @@ pub struct AgentOperationRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AgentUpdateBlockersRequest {
     pub db_types: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentUpdateBlocker {
-    pub db_type: String,
-    pub label: String,
-    pub connections: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -233,7 +227,7 @@ pub async fn check_agent_update_blockers(
     State(state): State<Arc<WebState>>,
     Json(req): Json<AgentUpdateBlockersRequest>,
 ) -> Result<Json<Vec<AgentUpdateBlocker>>, AppError> {
-    Ok(Json(agent_update_blockers(&state.app, &req.db_types).await))
+    Ok(Json(state.app.agent_update_blockers(&req.db_types).await))
 }
 
 pub async fn uninstall_agent(
@@ -295,12 +289,17 @@ pub async fn import_agents_from_zip(
     std::fs::create_dir_all(&tmp_dir).map_err(|err| AppError::from(err.to_string()))?;
 
     let mut operation_id = uuid::Uuid::new_v4().to_string();
+    let mut include_blockers = false;
     while let Some(field) = multipart.next_field().await.map_err(|err| AppError::from(err.to_string()))? {
         if field.name() == Some("operationId") {
             let candidate = field.text().await.map_err(|err| AppError::from(err.to_string()))?;
             if !candidate.is_empty() {
                 operation_id = candidate;
             }
+            continue;
+        }
+        if field.name() == Some("includeBlockers") {
+            include_blockers = field.text().await.map_err(|err| AppError::from(err.to_string()))? == "true";
             continue;
         }
         if field.name() != Some("file") {
@@ -323,7 +322,13 @@ pub async fn import_agents_from_zip(
             drop(upload);
 
             let plan = inspect_offline_package(&package_path).map_err(AppError::from)?;
-            ensure_no_offline_import_blockers(&state.app, &plan).await.map_err(AppError::from)?;
+            let blockers = prepare_offline_import(&state.app, &plan).await;
+            if !blockers.is_empty() {
+                if !include_blockers {
+                    return Err(AppError::from(AgentUpdateBlocker::format_error(blockers)));
+                }
+                return Ok(serde_json::json!({ "count": 0, "jreCount": 0, "failures": [], "blockers": blockers }));
+            }
             let import_result = import_agents_from_package_core(&state.app.agent_manager, &package_path, |event| {
                 send_progress_event(&tx, event.with_operation_id(&operation_id))
             })
@@ -340,18 +345,16 @@ pub async fn import_agents_from_zip(
             .await
             .map_err(|err| AppError::internal(err.to_string()))?;
             import.map_err(AppError::from)?;
-            Ok::<_, AppError>(import_result)
+            send_progress_event(&tx, AgentProgressEvent::step("done").with_operation_id(&operation_id));
+            Ok::<_, AppError>(serde_json::json!({
+                "count": import_result.drivers_installed.len() as u32,
+                "jreCount": import_result.jre_installed.len(),
+                "failures": import_result.failures,
+            }))
         }
         .await;
         let _ = std::fs::remove_file(&package_path);
-
-        let result = result?;
-        send_progress_event(&tx, AgentProgressEvent::step("done").with_operation_id(&operation_id));
-        return Ok(Json(serde_json::json!({
-            "count": result.drivers_installed.len() as u32,
-            "jreCount": result.jre_installed.len(),
-            "failures": result.failures,
-        })));
+        return result.map(Json);
     }
 
     Err(AppError::from("No file uploaded".to_string()))
@@ -454,16 +457,7 @@ async fn ensure_no_agent_update_blockers(
     if blockers.is_empty() {
         return Ok(());
     }
-    let labels = blockers
-        .into_iter()
-        .flat_map(|blocker| if blocker.connections.is_empty() { vec![blocker.label] } else { blocker.connections })
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(format!("Close these database connections before updating drivers: {labels}"))
-}
-
-async fn agent_update_blockers(state: &dbx_core::connection::AppState, db_types: &[String]) -> Vec<AgentUpdateBlocker> {
-    update_blockers_from_connections(state.active_agent_connection_driver_connections().await, db_types)
+    Err(AgentUpdateBlocker::format_error(blockers))
 }
 
 fn update_blockers_from_connections(
@@ -481,6 +475,7 @@ fn update_blockers_from_connections(
             label: dbx_core::agent_catalog::label_for_key(&db_type).unwrap_or(&db_type).to_string(),
             db_type,
             connections,
+            connection_ids: Vec::new(),
         })
         .collect::<Vec<_>>();
     blockers.sort_by(|left, right| left.label.cmp(&right.label));
@@ -498,10 +493,10 @@ fn offline_package_extension(file_name: &str) -> Option<&'static str> {
     }
 }
 
-async fn ensure_no_offline_import_blockers(
+async fn prepare_offline_import(
     state: &dbx_core::connection::AppState,
     plan: &OfflineImportPlan,
-) -> Result<(), String> {
+) -> Vec<AgentUpdateBlocker> {
     let mut driver_keys = plan.driver_keys.clone();
     if plan.includes_jre {
         // Replacing a managed JRE affects every running Java Agent, so include
@@ -511,7 +506,7 @@ async fn ensure_no_offline_import_blockers(
         driver_keys.sort();
         driver_keys.dedup();
     }
-    ensure_no_agent_update_blockers(state, &driver_keys).await
+    state.prepare_agent_update_blockers(&driver_keys).await
 }
 
 #[cfg(test)]

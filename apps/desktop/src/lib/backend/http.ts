@@ -1175,12 +1175,13 @@ export async function invalidateAgentRegistryCache(): Promise<void> {
   await post("/api/agents/invalidate-registry-cache", {});
 }
 
-export async function importAgentsFromZip(fileOrPath: string | File, operationId?: string): Promise<AgentOfflineImportResult> {
+export async function importAgentsFromZip(fileOrPath: string | File, operationId?: string, includeBlockers?: boolean): Promise<AgentOfflineImportResult> {
   if (typeof fileOrPath === "string") {
     throw new Error("Offline package import in web mode requires a File object, not a file path");
   }
   const formData = new FormData();
   if (operationId) formData.append("operationId", operationId);
+  if (includeBlockers) formData.append("includeBlockers", "true");
   formData.append("file", fileOrPath);
   const res = await fetch(apiUrl("/api/agents/import-offline"), {
     method: "POST",
@@ -1188,7 +1189,7 @@ export async function importAgentsFromZip(fileOrPath: string | File, operationId
   });
   if (!res.ok) throw await backendResponseError(res);
   const result: AgentOfflineImportResult = await res.json();
-  return { count: result.count, jreCount: result.jreCount ?? 0, failures: result.failures ?? [] };
+  return { count: result.count, jreCount: result.jreCount ?? 0, failures: result.failures ?? [], ...(result.blockers?.length ? { blockers: result.blockers } : {}) };
 }
 
 export async function previewAgentOfflineExport(): Promise<AgentOfflineExportPreview> {

@@ -2013,6 +2013,26 @@ fn json_trimmed_string(settings: &serde_json::Value, key: &str) -> Option<String
     (!text.is_empty()).then(|| text.to_string())
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AgentUpdateBlocker {
+    pub db_type: String,
+    pub label: String,
+    pub connections: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub connection_ids: Vec<String>,
+}
+
+impl AgentUpdateBlocker {
+    pub fn format_error(blockers: Vec<Self>) -> String {
+        let labels = blockers
+            .into_iter()
+            .flat_map(|blocker| if blocker.connections.is_empty() { vec![blocker.label] } else { blocker.connections })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Close these database connections before updating drivers: {labels}")
+    }
+}
+
 impl AppState {
     pub fn shared_resource_budget(&self, name: &str, capacity: usize) -> Result<Arc<Semaphore>, String> {
         if capacity == 0 {
@@ -7428,72 +7448,106 @@ impl AppState {
         Ok(closed)
     }
 
-    pub async fn active_agent_connection_driver_connections(&self) -> HashMap<String, Vec<String>> {
+    async fn active_agent_connection_driver_targets(&self) -> HashMap<String, BTreeMap<String, String>> {
         let configs = self.configs.read().await;
         let connections = self.connection_pools_snapshot().await;
-        let mut connections_by_key: HashMap<String, Vec<String>> = HashMap::new();
+        let mut connections_by_key: HashMap<String, BTreeMap<String, String>> = HashMap::new();
 
         for (pool_key, pool) in connections.iter() {
             #[cfg(feature = "duckdb-sidecar")]
-            if matches!(pool, PoolKind::DuckDbWorker(_)) {
-                if let Some(config) = config_for_pool_key(pool_key, &configs) {
-                    let driver_key =
-                        crate::agent_catalog::agent_key(&DatabaseType::DuckDb, config.driver_profile.as_deref())
-                            .unwrap_or("duckdb");
-                    connections_by_key.entry(driver_key.to_string()).or_default().push(config.name.clone());
-                }
-                continue;
-            }
-            if !matches!(pool, PoolKind::Agent(_)) {
+            let is_duckdb_worker = matches!(pool, PoolKind::DuckDbWorker(_));
+            #[cfg(not(feature = "duckdb-sidecar"))]
+            let is_duckdb_worker = false;
+            if !matches!(pool, PoolKind::Agent(_)) && !is_duckdb_worker {
                 continue;
             }
             let Some(config) = config_for_pool_key(pool_key, &configs) else {
                 continue;
             };
-            if let Some(agent_key) = crate::agent_manager::AgentManager::db_type_to_agent_key(
-                &config.db_type,
-                config.driver_profile.as_deref(),
-            ) {
-                connections_by_key.entry(agent_key.to_string()).or_default().push(config.name.clone());
+            let agent_key = if is_duckdb_worker {
+                Some(
+                    crate::agent_catalog::agent_key(&DatabaseType::DuckDb, config.driver_profile.as_deref())
+                        .unwrap_or("duckdb"),
+                )
+            } else {
+                crate::agent_manager::AgentManager::db_type_to_agent_key(
+                    &config.db_type,
+                    config.driver_profile.as_deref(),
+                )
+            };
+            if let Some(agent_key) = agent_key {
+                connections_by_key
+                    .entry(agent_key.to_string())
+                    .or_default()
+                    .insert(config.id.clone(), config.name.clone());
             }
         }
 
-        for names in connections_by_key.values_mut() {
-            names.sort();
-            names.dedup();
-        }
         connections_by_key
     }
 
-    pub async fn active_agent_connection_driver_keys(&self) -> HashSet<String> {
-        self.active_agent_connection_driver_connections().await.into_keys().collect()
-    }
-
-    pub async fn prepare_agent_driver_updates(&self, driver_keys: &[String]) -> HashMap<String, Vec<String>> {
-        let candidates = driver_keys.iter().cloned().collect::<HashSet<_>>();
-        if candidates.is_empty() {
-            return HashMap::new();
-        }
-
-        let blockers = self
-            .active_agent_connection_driver_connections()
+    pub async fn active_agent_connection_driver_connections(&self) -> HashMap<String, Vec<String>> {
+        self.active_agent_connection_driver_targets()
             .await
             .into_iter()
-            .filter(|(key, _)| candidates.contains(key))
-            .collect::<HashMap<_, _>>();
+            .map(|(key, targets)| {
+                let mut names = targets.into_values().collect::<Vec<_>>();
+                names.sort();
+                names.dedup();
+                (key, names)
+            })
+            .collect()
+    }
+
+    pub async fn active_agent_connection_driver_keys(&self) -> HashSet<String> {
+        self.active_agent_connection_driver_targets().await.into_keys().collect()
+    }
+
+    pub async fn agent_update_blockers(&self, driver_keys: &[String]) -> Vec<AgentUpdateBlocker> {
+        let candidates = driver_keys.iter().map(String::as_str).collect::<HashSet<_>>();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let mut blockers = self
+            .active_agent_connection_driver_targets()
+            .await
+            .into_iter()
+            .filter(|(key, _)| candidates.contains(key.as_str()))
+            .map(|(db_type, targets)| {
+                let (connection_ids, mut connections): (Vec<_>, Vec<_>) = targets.into_iter().unzip();
+                connections.sort();
+                connections.dedup();
+                AgentUpdateBlocker {
+                    label: crate::agent_catalog::label_for_key(&db_type).unwrap_or(&db_type).to_string(),
+                    db_type,
+                    connections,
+                    connection_ids,
+                }
+            })
+            .collect::<Vec<_>>();
+        blockers.sort_by(|left, right| left.label.cmp(&right.label));
+        blockers
+    }
+
+    pub async fn prepare_agent_update_blockers(&self, driver_keys: &[String]) -> Vec<AgentUpdateBlocker> {
+        let blockers = self.agent_update_blockers(driver_keys).await;
         if !blockers.is_empty() {
             return blockers;
         }
 
-        for key in &candidates {
+        for key in driver_keys.iter().collect::<HashSet<_>>() {
             self.agent_manager.stop_daemon_by_key(key).await;
         }
 
         // A connection may have started while idle runtimes were stopping.
-        self.active_agent_connection_driver_connections()
+        self.agent_update_blockers(driver_keys).await
+    }
+
+    pub async fn prepare_agent_driver_updates(&self, driver_keys: &[String]) -> HashMap<String, Vec<String>> {
+        self.prepare_agent_update_blockers(driver_keys)
             .await
             .into_iter()
-            .filter(|(key, _)| candidates.contains(key))
+            .map(|blocker| (blocker.db_type, blocker.connections))
             .collect()
     }
 

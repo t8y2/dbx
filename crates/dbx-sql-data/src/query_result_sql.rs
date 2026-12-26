@@ -50,7 +50,7 @@ pub struct QueryPaginationExecutionPlanOptions {
     /// Force the first page onto an Agent result session for callers that must
     /// keep every page on one stable result set. This is intentionally separate
     /// from the interactive grid's normal server-side pagination policy.
-    #[serde(skip)]
+    #[serde(default)]
     pub force_agent_cursor: bool,
     /// Optional optimizer hint injected into the generated count (`dbx_count`)
     /// and page (`dbx_page`) statements — e.g. GaussDB `/*+ set(query_dop N) */`
@@ -7805,6 +7805,42 @@ WHERE u.id = picked.id;
         assert_eq!(offset_jump.page_limit, Some(500));
         assert_eq!(offset_jump.page_offset, Some(500));
         assert!(offset_jump.use_agent_result_session);
+    }
+
+    #[test]
+    fn xugu_force_agent_cursor_deserializes_from_frontend_options() {
+        let options: QueryPaginationExecutionPlanOptions = serde_json::from_value(serde_json::json!({
+            "sql": "SELECT * FROM events",
+            "queryBaseSql": "SELECT * FROM events",
+            "databaseType": "xugu",
+            "pagination": { "limit": 100, "offset": 0 },
+            "useAgentCursor": true,
+            "firstPageUsesActualSql": true,
+            "forceAgentCursor": true
+        }))
+        .expect("deserialize forceAgentCursor");
+
+        let plan = build_query_pagination_execution_plan(options);
+        assert_eq!(plan.sql_to_execute, "SELECT * FROM events");
+        assert!(plan.page_sql.is_none());
+        assert_eq!(plan.page_limit, Some(100));
+        assert_eq!(plan.page_offset, Some(0));
+        assert!(plan.use_agent_result_session);
+
+        // Omitting forceAgentCursor keeps interactive grid pagination on LIMIT/OFFSET.
+        let default_options: QueryPaginationExecutionPlanOptions = serde_json::from_value(serde_json::json!({
+            "sql": "SELECT * FROM events",
+            "queryBaseSql": "SELECT * FROM events",
+            "databaseType": "xugu",
+            "pagination": { "limit": 100, "offset": 0 },
+            "useAgentCursor": true,
+            "firstPageUsesActualSql": true
+        }))
+        .expect("deserialize without forceAgentCursor");
+
+        let default_plan = build_query_pagination_execution_plan(default_options);
+        assert!(!default_plan.use_agent_result_session);
+        assert!(default_plan.page_sql.is_some());
     }
 
     #[test]

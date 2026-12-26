@@ -10861,6 +10861,7 @@ export const useQueryStore = defineStore("query", () => {
           pagination: { limit: effectivePageLimit, offset, sessionId },
           useAgentCursor,
           firstPageUsesActualSql: true,
+          ...(effectiveDbType === "xugu" && useAgentCursor ? { forceAgentCursor: true } : {}),
           executionHint: effectiveDbType === "gaussdb" ? gaussdbCountQueryDopHint(conn) : undefined,
           ...(conn?.database_info?.productVersion ? { serverVersion: conn.database_info.productVersion } : {}),
           ...(conn?.database_info?.serverComment ? { serverComment: conn.database_info.serverComment } : {}),

@@ -112,6 +112,35 @@ describe("Explain Plan Summary export", () => {
     expect(mocks.saveBinary).toHaveBeenCalledWith("explain-plan-oracle.png", png, "png");
   });
 
+  it("keeps a SQL Server clustered index seek named correctly in SVG and PNG exports", async () => {
+    const plan: ParsedExplainPlan = {
+      databaseType: "sqlserver",
+      raw: "showplan",
+      nodes: [
+        {
+          id: "1",
+          title: "Clustered Index Seek on dbo.dtb_proProduct",
+          nodeType: "Clustered Index Seek",
+          relation: "dbo.dtb_proProduct",
+          index: "PK_dtb_proProduct",
+          cost: "0.0032831",
+          rows: "1",
+          details: [],
+          children: [],
+        },
+      ],
+    };
+
+    expect(await saveExplainPlanExport(plan, "svg", columns, "Estimated time", "Explain Plan · SQL Server", diagramLabels)).toBe(true);
+    const svg = mocks.saveText.mock.calls[0][1] as string;
+    expect(svg).toContain("Clustered Index Seek");
+    expect(svg).not.toContain("Index Scan");
+
+    expect(await saveExplainPlanExport(plan, "png", columns, "Estimated time", "Explain Plan · SQL Server", diagramLabels)).toBe(true);
+    expect(mocks.raster).toHaveBeenCalledWith(svg, 2);
+    expect(mocks.saveBinary).toHaveBeenCalledWith("explain-plan-sqlserver.png", expect.any(Blob), "png");
+  });
+
   it("does not report a saved SVG when its save dialog is canceled", async () => {
     mocks.saveText.mockResolvedValueOnce(false);
     expect(await saveExplainPlanExport(fixture(), "svg", columns, "Estimated time", "Explain Plan", diagramLabels)).toBe(false);

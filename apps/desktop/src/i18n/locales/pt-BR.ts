@@ -4186,6 +4186,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Corresponde ao padrão LIKE",
     filterBuilderNotLikePattern: "Não corresponde ao padrão LIKE",
     appendNextPage: "Adicionar próxima página",
+    copyExtractorMultiColumnFormat: "Formato de múltiplas colunas da cópia inteligente",
   },
   exportProgress: {
     recoveryTitle: "Excluir a exportação cuja conclusão não foi confirmada?",

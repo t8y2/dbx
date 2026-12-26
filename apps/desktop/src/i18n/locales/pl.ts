@@ -3404,6 +3404,7 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Wyniki przekroczyły limit wczytywania, więc pobrano tylko pierwsze {count} wierszy. Liczba wierszy na stronę stronicuje tylko załadowane dane; skróć zakres czasu lub dodaj filtry.",
     cut: "Wytnij",
     appendNextPage: "Dodaj następną stronę",
+    copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",

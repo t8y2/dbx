@@ -4316,6 +4316,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "ตรงกับรูปแบบ LIKE",
     filterBuilderNotLikePattern: "ไม่ตรงกับรูปแบบ LIKE",
     appendNextPage: "ต่อท้ายหน้าถัดไป",
+    copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

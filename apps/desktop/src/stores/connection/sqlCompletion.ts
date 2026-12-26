@@ -330,9 +330,24 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
 
   // Schema names reaching the store are physical metadata names. PostgreSQL
   // can supply a mixed-case schema without any quotes in the original SQL.
-  function columnCacheContext(databaseType: DatabaseType | undefined, schema?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }) {
-    if (databaseType === "postgres" && schema && schema !== schema.toLowerCase()) return { ...context, schemaQuoted: true };
-    return context;
+  function columnCacheContext(databaseType: DatabaseType | undefined, table: string, schema?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }) {
+    if (databaseType !== "postgres") return context;
+    const tableQuoted = context?.tableQuoted ?? table !== table.toLowerCase();
+    const schemaQuoted = context?.schemaQuoted || (!!schema && schema !== schema.toLowerCase());
+    return { tableQuoted, schemaQuoted };
+  }
+
+  // Older snapshots recorded the requested name even when the driver returned
+  // a different relation. Only PostgreSQL column snapshots need a new fingerprint.
+  function columnFingerprint(connectionId: string): string {
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    return fingerprint && effectiveDatabaseTypeForConnection(getConfig(connectionId)) === "postgres" ? "pg-identity-v1:" + fingerprint : fingerprint;
+  }
+
+  function matchesPostgresRelation(actual: string | undefined, requested: string | undefined, quoted: boolean | undefined, upperFolding: boolean): boolean {
+    if (actual == null || actual === requested) return true;
+    // OpenTenBase can fold bare SQL names to uppercase. Never relax a quoted name.
+    return upperFolding && quoted === false && requested != null && requested === requested.toLowerCase() && actual === requested.toUpperCase();
   }
 
   function completionColumnsKey(connectionId: string, database: string, table: string, schema?: string, catalog?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): string {
@@ -349,7 +364,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       return `${connectionId}:${database}:${catalog ?? ""}:${normalizedSchema}:${normalizedTable}`;
     }
     const baseKey = `${completionTableScopeKey(connectionId, database, schema, catalog, effectiveDbType === "postgres")}:${table.toLowerCase()}`;
-    context = columnCacheContext(effectiveDbType, schema, context);
+    context = columnCacheContext(effectiveDbType, table, schema, context);
     if (effectiveDbType !== "postgres" || (!context?.tableQuoted && !context?.schemaQuoted)) return baseKey;
     const quotedSchema = context.schemaQuoted ? encodeURIComponent(schema ?? "") : "";
     const quotedTable = context.tableQuoted ? encodeURIComponent(table) : "";
@@ -420,7 +435,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     mongoCompletionCollectionsRevalidation.clear();
     mongoCompletionFieldsRevalidation.clear();
     mongoCompletionIndexesRevalidation.clear();
-    const scope = completionColumnsPersistScope(connectionId, tableName, schema, columnCacheContext(databaseType, schema));
+    const scope = completionColumnsPersistScope(connectionId, tableName, schema, columnCacheContext(databaseType, tableName, schema));
     const persistedPrefixes = new Set([completionColumnsCacheKeyPrefix(connectionId, database, scope.table, scope.schema, catalog), completionColumnsCacheKeyPrefix(connectionId, database, tableName, schema, catalog)]);
     for (const persistedPrefix of persistedPrefixes) {
       for (const key of persistedCompletionColumnsInFlight.keys()) {
@@ -584,7 +599,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   async function loadPersistedCompletionColumns(connectionId: string, database: string, table: string, schema?: string, catalog?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): Promise<SqlCompletionColumn[]> {
     const local = lookupLocalCompletionColumns(connectionId, database, table, schema, catalog, context);
     if (local.length > 0) return local;
-    context = columnCacheContext(effectiveDatabaseTypeForConnection(getConfig(connectionId)), schema, context);
+    context = columnCacheContext(effectiveDatabaseTypeForConnection(getConfig(connectionId)), table, schema, context);
     const scope = completionColumnsPersistScope(connectionId, table, schema, context);
     const cacheKey = completionColumnsCacheKey(connectionId, database, scope.table, scope.schema, catalog, context);
     const existing = persistedCompletionColumnsInFlight.get(cacheKey);
@@ -594,7 +609,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const payload = await loadSchemaCacheOptional<unknown>(cacheKey);
       if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
       const decoded = decodeCompletionColumnsCache(payload);
-      const fingerprint = completionConnectionFingerprint(connectionId);
+      const fingerprint = columnFingerprint(connectionId);
       if (!decoded || !fingerprint || decoded.connectionFingerprint !== fingerprint || decoded.columns.length === 0) return [];
       // Older snapshots could contain mixed-case columns under a folded schema key.
       if (effectiveDatabaseTypeForConnection(getConfig(connectionId)) === "postgres" && decoded.columns.some((column) => column.schema != null && column.schema !== scope.schema)) return [];
@@ -609,9 +624,9 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
 
   function savePersistedCompletionColumns(connectionId: string, database: string, table: string, schema: string | undefined, catalog: string | undefined, columns: readonly SqlCompletionColumn[], context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): void {
     if (columns.length === 0 || columns.length > COMPLETION_COLUMNS_PERSIST_MAX) return;
-    const fingerprint = completionConnectionFingerprint(connectionId);
+    const fingerprint = columnFingerprint(connectionId);
     if (!fingerprint) return;
-    context = columnCacheContext(effectiveDatabaseTypeForConnection(getConfig(connectionId)), schema, context);
+    context = columnCacheContext(effectiveDatabaseTypeForConnection(getConfig(connectionId)), table, schema, context);
     const scope = completionColumnsPersistScope(connectionId, table, schema, context);
     const cacheKey = completionColumnsCacheKey(connectionId, database, scope.table, scope.schema, catalog, context);
     saveSchemaCacheOptional(cacheKey, encodeCompletionColumnsCache(fingerprint, scope.table, scope.schema, catalog, columns));
@@ -1250,7 +1265,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     if (normalizedPrefix.length < 2) return [];
     const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
     if (databaseType !== "postgres" && databaseType !== "mysql") return [];
-    const completionTable = table;
+    const completionTable = databaseType === "postgres" && context?.tableQuoted === false ? table.toLowerCase() : table;
     const completionSchema = schema?.trim() || (databaseType === "mysql" ? database : undefined);
     const cacheKey = completionColumnPrefixKey(connectionId, database, completionTable, completionSchema, normalizedPrefix, catalog, context);
     // Prefer a complete/full column list; it is authoritative and cheap to
@@ -1325,7 +1340,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
           },
           requestRevision,
         );
-        const columns = completionAssistantColumns(response.candidates, completionTable, completionSchema, databaseType === "postgres" ? { ...context, schemaQuoted: true } : context);
+        const columns = completionAssistantColumns(response.candidates, completionTable, completionSchema, databaseType === "postgres" ? { tableQuoted: true, schemaQuoted: true } : context);
         if ((!columns.length || (!fullColumns.length && !resolveSchema)) && requestRevision === completionCacheRevision(connectionId, database)) {
           indexCompletionColumnPrefix(connectionId, database, completionTable, completionSchema, normalizedPrefix, columns, !response.incomplete, catalog, context);
         }
@@ -2140,7 +2155,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const damengIdentifiers = effectiveDbType === "dameng" ? damengCompletionColumnIdentifiers(config, table, schema, context) : undefined;
     const oracleIdentifier = effectiveDbType === "oracle" || effectiveDbType === "oceanbase-oracle";
     const uppercaseUnquotedIdentifier = oracleIdentifier || effectiveDbType === "saphana";
-    const completionTable = damengIdentifiers?.table ?? (uppercaseUnquotedIdentifier && context?.tableQuoted === false ? table.toUpperCase() : table);
+    const completionTable = damengIdentifiers?.table ?? (effectiveDbType === "postgres" && context?.tableQuoted === false ? table.toLowerCase() : uppercaseUnquotedIdentifier && context?.tableQuoted === false ? table.toUpperCase() : table);
     const normalizedSchema = schema?.trim();
     // DB2 defaults CURRENT SCHEMA to the session's authorization ID.
     const loginSchema = effectiveDbType === "db2" ? config?.username?.trim() || undefined : undefined;
@@ -2193,6 +2208,14 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
             : await tableReads.getColumns(connectionId, database, querySchema, completionTable, catalog, usesCurrentSchema ? context?.clientSessionId : undefined);
           if (requestRevision !== completionCacheRevision(connectionId, database)) return "stale";
           if (columns.length === 0) return "empty";
+          if (effectiveDbType === "postgres") {
+            const upperFolding = config?.driver_profile?.toLowerCase() === "opentenbase";
+            if (columns.some((column) => !matchesPostgresRelation(column.resolved_schema, completionSchema, context?.schemaQuoted, upperFolding) || !matchesPostgresRelation(column.resolved_table, completionTable, context?.tableQuoted, upperFolding))) {
+              // Never project the driver's fallback relation onto the requested name.
+              if (options.requireComplete) throw new Error("PostgreSQL metadata resolved to a different relation");
+              return [];
+            }
+          }
           completionColumnsCache.value[cacheKey] = columns;
           loadedFromRemote = true;
           evictOldestCacheEntries(completionColumnsCache.value, COMPLETION_COLUMN_CACHE_MAX);

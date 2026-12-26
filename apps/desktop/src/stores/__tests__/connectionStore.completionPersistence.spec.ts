@@ -186,6 +186,53 @@ describe("connectionStore completion persistence", () => {
     expect(await store.listCompletionTables(config.id, "app", "users", 20)).toMatchObject([{ schema: "Tenant" }]);
   });
 
+  it("rejects fallback relations before populating PostgreSQL full, prefix and persisted caches", async () => {
+    const { store, config, fingerprint } = await storeWithConnection("postgres");
+    const key = completionColumnsCacheKey(config.id, "app", "users", "tenant");
+    // A previous version could save a fallback result with the requested schema stamped on it.
+    persisted.set(key, encodeCompletionColumnsCache(fingerprint, "users", "tenant", undefined, [{ name: "wrong", table: "users", schema: "tenant" }]));
+    getColumns.mockResolvedValueOnce([{ name: "id_wrong", resolved_schema: "Tenant", resolved_table: "users" }]).mockResolvedValueOnce([{ name: "id_wrong", resolved_schema: "tenant", resolved_table: "Users" }]);
+    await expect(store.listCompletionColumnsByPrefix(config.id, "app", "users", "tenant", "id")).resolves.toEqual([]);
+    await expect(store.listCompletionColumns(config.id, "app", "users", "tenant")).resolves.toEqual([]);
+    expect(getColumns).toHaveBeenCalledTimes(2);
+    expect(store.lookupLocalCompletionColumns(config.id, "app", "users", "tenant")).toEqual([]);
+    expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", "tenant", "id")).toEqual([]);
+    expect(saveSchemaCache).not.toHaveBeenCalled();
+    getColumns.mockResolvedValueOnce([{ name: "id", resolved_schema: "tenant", resolved_table: "users" }]);
+    await expect(store.listCompletionColumns(config.id, "app", "Users", "tenant", { tableQuoted: false })).resolves.toMatchObject([{ name: "id", table: "users" }]);
+    expect(getColumns.mock.calls[2]?.[3]).toBe("users");
+    expect(store.lookupLocalCompletionColumns(config.id, "app", "Users", "tenant")).toEqual([]);
+    await vi.waitFor(() => expect(decodeCompletionColumnsCache(persisted.get(key))?.columns[0]?.name).toBe("id"));
+  });
+
+  it("does not overwrite verified PostgreSQL columns with another schema during refresh", async () => {
+    const { store, config } = await storeWithConnection("postgres");
+    getColumns.mockResolvedValueOnce([{ name: "id", data_type: "integer" }]).mockResolvedValueOnce([{ name: "id_wrong", resolved_schema: "tenant", resolved_table: "users" }]);
+    const prefix = await store.listCompletionColumnsByPrefix(config.id, "app", "users", "Tenant", "id");
+    await expect(store.listCompletionColumns(config.id, "app", "users", "Tenant", { schemaQuoted: true }, undefined, { forceRefresh: true })).resolves.toEqual([]);
+    expect(prefix).toMatchObject([{ name: "id", schema: "Tenant" }]);
+    expect(store.lookupLocalCompletionColumns(config.id, "app", "users", "Tenant")).toEqual(prefix);
+    expect(saveSchemaCache).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps OpenTenBase uppercase folding confined to unquoted references", async () => {
+    const { store, config } = await storeWithConnection("postgres");
+    store.connections = [{ ...config, driver_profile: "opentenbase" }];
+    getColumns.mockResolvedValue([{ name: "ID", resolved_schema: "TENANT", resolved_table: "USERS" }]);
+    await expect(store.listCompletionColumns(config.id, "app", "users", "tenant", { tableQuoted: false, schemaQuoted: false })).resolves.toMatchObject([{ name: "ID" }]);
+    await expect(store.listCompletionColumns(config.id, "app", "users", "tenant", { tableQuoted: false, schemaQuoted: true })).resolves.toEqual([]);
+    await expect(store.listCompletionColumns(config.id, "app", "users", "tenant", { tableQuoted: true, schemaQuoted: false })).resolves.toEqual([]);
+  });
+
+  it("distinguishes failed and truncated search_path lookups from confirmed absence", async () => {
+    const { store, config } = await storeWithConnection("postgres");
+    const lookup = () => store.listCompletionTables(config.id, "app", "users", 20, undefined, false, undefined, undefined, { requireComplete: true });
+    completionAssistantSearch.mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce({ candidates: [], incomplete: true, fallback_used: false });
+    await expect(lookup()).rejects.toThrow("timeout");
+    await expect(lookup()).rejects.toThrow("incomplete");
+    await expect(lookup()).resolves.toEqual([]);
+  });
+
   it("isolates physical PostgreSQL schemas across snapshots, full loads and in-place prefix refreshes", async () => {
     const { store, config, fingerprint } = await storeWithConnection("postgres");
     const lowerKey = completionColumnsCacheKey(config.id, "app", "users", "tenant");

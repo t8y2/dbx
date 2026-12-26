@@ -387,7 +387,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       }
       try {
         const match = await metadata.findExactSemanticDiagnosticTable(table, scope);
-        if (!match) missingTables.add(tableReferenceKey(table));
+        if (!match) missingTables.add(tableReferenceKey(table, props.databaseType));
         if (match?.schema && !table.schema && props.databaseType === "postgres") {
           const resolved = { ...table, schema: match.schema, schemaQuoted: match.schema !== match.schema.toLowerCase() };
           enriched.push(resolved);
@@ -426,7 +426,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
           await metadata.ensureColumnsForTable(table, undefined, scope);
         } catch (error) {
           if (metadata.isMissingTableMetadataError(error)) {
-            missingTables.add(tableReferenceKey(table));
+            missingTables.add(tableReferenceKey(table, props.databaseType));
           }
         }
       }),

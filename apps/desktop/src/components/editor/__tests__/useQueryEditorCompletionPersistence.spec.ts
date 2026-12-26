@@ -69,6 +69,15 @@ describe("QueryEditor completion persistence", () => {
     expect(metadata.getCachedColumnsForTable(lower)?.[0]?.name).toBe("lower_id");
   });
 
+  it("propagates a failed PostgreSQL search_path lookup to the diagnostic error handler", async () => {
+    const { metadata, store } = createHarness({ schema: undefined });
+    const table = { name: "users", span: { start_line: 1, end_line: 1, start_column: 1, end_column: 5 } };
+    store.listCompletionTables.mockRejectedValueOnce(new Error("timeout"));
+    await expect(metadata.findExactSemanticDiagnosticTable(table)).rejects.toThrow("timeout");
+    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "demo", "users", expect.any(Number), undefined, false, undefined, undefined, expect.objectContaining({ requireComplete: true }));
+    await expect(metadata.findExactSemanticDiagnosticTable(table)).resolves.toBeNull();
+  });
+
   it("uses search_path instead of an unrelated cached schema when retrying star expansion", async () => {
     const { metadata, store } = createHarness({ schema: undefined });
     store.lookupLocalCompletionTables.mockReturnValue([{ name: "users", schema: "tenant" }]);

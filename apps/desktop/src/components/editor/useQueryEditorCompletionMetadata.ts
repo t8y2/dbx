@@ -531,8 +531,10 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     const generation = completionCacheGeneration;
     const remoteMatches = await connectionStore.listCompletionTables(props.connectionId, target.database, table.name, MAX_COMPLETION_TABLES, target.schema, false, scope?.schema ?? props.schema, target.catalog, {
       verifySchemaMetadata: !!target.schema,
+      // Only a complete search_path lookup can establish absence.
+      ...(props.databaseType === "postgres" && !target.schema ? { requireComplete: true } : {}),
     });
-    if (generation !== completionCacheGeneration || cache.value.invalidated.value) return null;
+    if (generation !== completionCacheGeneration || cache.value.invalidated.value) throw new Error("Stale diagnostic table lookup");
     cache.value.cachedTables = mergeCompletionTables(cache.value.cachedTables, remoteMatches);
     return remoteMatches.find(matchesReference) ?? null;
   }

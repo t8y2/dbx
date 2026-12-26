@@ -322,7 +322,7 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
 
   for (const table of tables) {
     if (isSqlVirtualTableReference(table, schema.databaseType)) continue;
-    if (!schema.missingTables?.has(tableReferenceKey(table))) continue;
+    if (!schema.missingTables?.has(tableReferenceKey(table, schema.databaseType))) continue;
     diagnostics.push({
       span: trimSqlTextSpanWhitespace(schema.sql, table.span),
       message: `Unknown table ${displayTableName(table)}`,
@@ -349,7 +349,7 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
     if (!table) {
       if (!isMissingSqlServerJoinColumn(column, tables, schema, scope)) continue;
     } else {
-      if (schema.missingTables?.has(tableReferenceKey(table)) || (schema.databaseType === "sqlserver" && isSqlVirtualTableReference(table, schema.databaseType))) continue;
+      if (schema.missingTables?.has(tableReferenceKey(table, schema.databaseType)) || (schema.databaseType === "sqlserver" && isSqlVirtualTableReference(table, schema.databaseType))) continue;
       const columns = columnsForTable(table, schema);
       if (!columns) continue;
 
@@ -438,7 +438,7 @@ function isMissingSqlServerJoinColumn(column: SqlColumnReference, tables: SqlTab
   if (sources.length < 2) return false;
   const name = normalizeName(column.name);
   return sources.every((table) => {
-    if (isSqlVirtualTableReference(table, schema.databaseType) || schema.missingTables?.has(tableReferenceKey(table))) return false;
+    if (isSqlVirtualTableReference(table, schema.databaseType) || schema.missingTables?.has(tableReferenceKey(table, schema.databaseType))) return false;
     const key = displayTableName(table);
     const columns = schema.columnsByTable.get(key) ?? schema.columnsByTable.get(normalizeName(key));
     return !!columns?.length && columns.every((item) => normalizeName(item.name) !== name);
@@ -857,7 +857,12 @@ function rangesIntersect(left: SqlSemanticDiagnosticVisibleRange, right: SqlSema
   return left.from < right.to && right.from < left.to;
 }
 
-export function tableReferenceKey(table: Pick<SqlTableReference, "name" | "database" | "schema">): string {
+export function tableReferenceKey(table: Pick<SqlTableReference, "name" | "database" | "schema"> & { schemaQuoted?: boolean; nameQuoted?: boolean }, databaseType?: DatabaseType): string {
+  if (databaseType === "postgres") {
+    const schema = postgresCompletionSchema(table);
+    const name = table.nameQuoted ? table.name : table.name.toLowerCase();
+    return schema ? JSON.stringify([table.database ?? null, schema, name]) : name;
+  }
   return normalizeName(table.schema ? `${table.database ? `${table.database}.` : ""}${table.schema}.${table.name}` : table.name);
 }
 

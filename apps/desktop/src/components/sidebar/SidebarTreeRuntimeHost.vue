@@ -207,6 +207,7 @@ import {
   sidebarTablePointerDoubleClickPolicy,
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
+  rowOpensObjectBrowser,
 } from "@/lib/sidebar/treeNodeClick";
 import { customTypeCapabilities, supportsOracleFamilyTypeManagement, supportsTypeObjectSource, supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
@@ -2059,9 +2060,7 @@ function onDoubleClick(event: MouseEvent) {
   // mode, but field and index rows have an explicit editor action.
   if (action === "none") return;
   const requestId = beginNavigationRequest();
-  if (action === "open-database-browser") {
-    void openDatabaseBrowser();
-  } else if (action === "open-object-browser") {
+  if (action === "open-object-browser") {
     void openObjectBrowser(false, false, true);
   } else if (action === "open-object-browser-and-expand") {
     void openObjectBrowser(false, false, true);
@@ -2306,8 +2305,8 @@ async function confirmDeleteSavedSqlFile() {
   releaseActiveNodeReference([node.id]);
 }
 
-async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, focusSearch = false, filterOverride?: import("@/types/database").ObjectBrowserFilter) {
-  const node = activeNode.value;
+async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, focusSearch = false, filterOverride?: import("@/types/database").ObjectBrowserFilter, nodeOverride?: TreeNode) {
+  const node = nodeOverride ?? activeNode.value;
   if (!node.connectionId) return;
   try {
     await connectionStore.ensureConnected(node.connectionId);
@@ -2341,6 +2340,18 @@ async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean
     toastConnectFailed(node.connectionId, e);
     openDriverStoreForInstallError(e?.message || String(e));
   }
+}
+
+// 行内按钮/键盘 Enter：为指定节点打开浏览入口，不依赖当前激活行。
+// 连接行打开该连接的数据库浏览器；库行与对象分组行（表/视图/存储过程/函数/触发器/事件）直接跳到对应分类。
+function openObjectBrowserForNode(node: TreeNode, focusSearch = false) {
+  if (node.type === "connection") {
+    if (!canOpenConnectionDatabaseBrowser.value) return;
+    void openDatabaseBrowser(node);
+    return;
+  }
+  const filter = objectBrowserFilterForGroupNode(node.type, node.tableName);
+  void openObjectBrowser(false, false, focusSearch, filter, node);
 }
 
 function isSchemaIndexNode(node: TreeNode): boolean {
@@ -2392,8 +2403,7 @@ function openMysqlEventCreateEditor() {
   void openObjectBrowser(false, "create");
 }
 
-async function openDatabaseBrowser() {
-  const node = activeNode.value;
+async function openDatabaseBrowser(node: TreeNode = activeNode.value) {
   if (node.type !== "connection" || !node.connectionId) return;
   try {
     await connectionStore.ensureConnected(node.connectionId);
@@ -10214,6 +10224,14 @@ function handleRowDoubleClick(node: TreeNode, event: MouseEvent) {
 function handleRowKeydown(node: TreeNode, event: KeyboardEvent) {
   beginNavigationRequest();
   activateRuntimeNode(node);
+  // Enter：键盘等价于该行的行内「浏览对象」按钮，直接按行定位库与分类，
+  // 不受「激活时浏览对象」设置影响，也不用先开右键菜单。库级行没有这个按钮，Enter 不拦截。
+  if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && rowOpensObjectBrowser(node.type, node.tableName)) {
+    event.preventDefault();
+    event.stopPropagation();
+    openObjectBrowserForNode(node, true);
+    return;
+  }
   onKeydown(event);
 }
 
@@ -10262,6 +10280,7 @@ defineExpose({
   handleRowKeydown,
   openPrimaryVisibleFilter,
   openDataInNewTab,
+  openObjectBrowserForNode,
   openDdlForSelection,
   openStructureEditorForSelection,
   createTableForSelection,

@@ -17,6 +17,7 @@ import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows } from "@/
 import { supportsConnectionLevelSqlExecution } from "@/lib/connection/connectionLevelDatabaseBootstrap";
 import { classifySqlActivityKind } from "@/lib/history/historyActivityKind";
 import { sqlTableDdlInvalidationNames } from "@/lib/sql/sqlMetadataRefresh";
+import { completionInvalidationNamesAfterSql } from "@/lib/sql/sessionTempTableLifecycle";
 import { refreshMetadataAfterSqlExecution } from "@/lib/metadata/sqlExecutionMetadataRefresh";
 import { defaultViewForResult, statementRunsWithoutResultGrid } from "@/lib/query/queryResultDefaultView";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
@@ -829,7 +830,14 @@ export function useSqlExecution(deps: {
     });
     if (success) {
       if (currentTab.database) {
-        for (const tableName of sqlTableDdlInvalidationNames(sql)) {
+        const transactionStillOpen = currentTab.autoCommit === false ? Boolean(currentTab.txnSessionId) : currentTab.autoCommitOpenTransaction === true;
+        for (const tableName of completionInvalidationNamesAfterSql({
+          connectionId: currentTab.connectionId,
+          clientSessionId: currentTab.id,
+          sql,
+          ddlNames: sqlTableDdlInvalidationNames(sql),
+          transactionStillOpen,
+        })) {
           connectionStore.invalidateCompletionTableCache(currentTab.connectionId, currentTab.database, tableName, currentTab.schema);
         }
       }
@@ -1128,7 +1136,15 @@ export function useSqlExecution(deps: {
         });
         if (success) {
           if (executionTab.database) {
-            for (const tableName of sqlTableDdlInvalidationNames(sql)) {
+            const latestTab = queryStore.getExecutionTab(executionTabId) ?? executionTab;
+            const transactionStillOpen = latestTab.autoCommit === false ? Boolean(latestTab.txnSessionId) : latestTab.autoCommitOpenTransaction === true;
+            for (const tableName of completionInvalidationNamesAfterSql({
+              connectionId: executionTab.connectionId,
+              clientSessionId: executionTab.id,
+              sql,
+              ddlNames: sqlTableDdlInvalidationNames(sql),
+              transactionStillOpen,
+            })) {
               connectionStore.invalidateCompletionTableCache(executionTab.connectionId, executionTab.database, tableName, executionTab.schema);
             }
           }

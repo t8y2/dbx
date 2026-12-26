@@ -994,7 +994,8 @@ public final class DbxJdbcPlugin {
                 connection,
                 database,
                 metadataText(params, "schema", exactIdentity),
-                metadataText(params, "table", exactIdentity), exactIdentity
+                metadataText(params, "table", exactIdentity), exactIdentity,
+                params.path("session_objects").asBoolean(false)
             );
             case "getExplainInfo" -> getExplainInfo(
                 connection,
@@ -3892,10 +3893,14 @@ public final class DbxJdbcPlugin {
     }
 
     private static JsonNode getColumns(JsonNode connection, String database, String schema, String table) throws SQLException {
-        return getColumns(connection, database, schema, table, false);
+        return getColumns(connection, database, schema, table, false, false);
     }
 
     private static JsonNode getColumns(JsonNode connection, String database, String schema, String table, boolean exactIdentity) throws SQLException {
+        return getColumns(connection, database, schema, table, exactIdentity, false);
+    }
+
+    private static JsonNode getColumns(JsonNode connection, String database, String schema, String table, boolean exactIdentity, boolean sessionObjects) throws SQLException {
         ArrayNode result = MAPPER.createArrayNode();
         Connection conn = openConnection(connection);
         if (driverQuirks(connection).useOracleMetadata()) {
@@ -3914,6 +3919,12 @@ public final class DbxJdbcPlugin {
         JdbcDriverQuirks quirks = driverQuirks(connection);
         String catalog = metadataCatalog(database, quirks);
         String schemaPattern = resolveSchemaPattern(meta, database, schema, quirks);
+        if (sessionObjects && quirks.useCatalogFallbackSql()) {
+            mergeShowFullColumnMetadata(conn, result, schemaPattern, table);
+            if (!result.isEmpty()) {
+                return result;
+            }
+        }
         JdbcMetadataIdentity identity = appendColumns(result, meta, catalog, schemaPattern, table);
         if (result.isEmpty() && isSybaseConnection(connection) && schemaPattern != null) {
             identity = appendColumns(result, meta, catalog, null, table);

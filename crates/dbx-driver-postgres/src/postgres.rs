@@ -9932,6 +9932,7 @@ macro_rules! postgres_relation_oid_lookup_sql {
           WHERE r.relname = $2 \
             AND (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 \
                       THEN pg_catalog.pg_table_is_visible(r.oid) \
+                      WHEN lower($1) = 'pg_temp' THEN rn.oid = pg_catalog.pg_my_temp_schema() \
                       ELSE rn.nspname = $1 END) \
           LIMIT 1)"
     };
@@ -10245,6 +10246,7 @@ fn postgres_relation_case_insensitive_sql() -> &'static str {
      WHERE c.relkind IN ('r','p','f','v','m') \
        AND lower(c.relname) = lower($2) \
        AND (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN pg_catalog.pg_table_is_visible(c.oid) \
+                 WHEN lower($1) = 'pg_temp' THEN n.oid = pg_catalog.pg_my_temp_schema() \
                  ELSE lower(n.nspname) = lower($1) END) \
        AND 1 = (SELECT count(*) FROM pg_catalog.pg_class c2 \
                 JOIN pg_catalog.pg_namespace n2 ON n2.oid = c2.relnamespace \
@@ -17615,6 +17617,7 @@ cat >&3"#,
             assert!(sql.contains("a.attrelid = (SELECT r.oid"), "{sql}");
             assert!(sql.contains("CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0"), "{sql}");
             assert!(sql.contains("THEN pg_catalog.pg_table_is_visible(r.oid)"), "{sql}");
+            assert!(sql.contains("WHEN lower($1) = 'pg_temp' THEN rn.oid = pg_catalog.pg_my_temp_schema()"), "{sql}");
             assert!(sql.contains("ELSE rn.nspname = $1 END"), "{sql}");
             assert!(!sql.contains("information_schema.columns"));
         }
@@ -17622,6 +17625,7 @@ cat >&3"#,
             assert!(sql.contains("t.oid = (SELECT r.oid"), "{sql}");
             assert!(sql.contains("CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0"), "{sql}");
             assert!(sql.contains("THEN pg_catalog.pg_table_is_visible(r.oid)"), "{sql}");
+            assert!(sql.contains("WHEN lower($1) = 'pg_temp' THEN rn.oid = pg_catalog.pg_my_temp_schema()"), "{sql}");
             assert!(sql.contains("ELSE rn.nspname = $1 END"), "{sql}");
         }
         assert!(

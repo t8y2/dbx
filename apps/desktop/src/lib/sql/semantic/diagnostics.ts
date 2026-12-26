@@ -820,7 +820,7 @@ function columnsForTable(table: SqlTableReference & { nameQuoted?: boolean; sche
   }
   const scopedColumns = [...columnsByTable].filter(([key]) => matchesOceanBaseCompletionCacheKey(key, table, currentSchema));
   if (scopedColumns.length > 0) return scopedColumns.length === 1 ? scopedColumns[0]![1] : null;
-  const keys = table.schema ? [table.database ? `${table.database}.${table.schema}.${table.name}` : undefined, `${table.schema}.${table.name}`, table.name].filter((key): key is string => !!key) : [table.name, ...keysWithTableName(columnsByTable, table.name)];
+  const keys = table.unqualified || !table.schema ? [table.name, ...keysWithTableName(columnsByTable, table.name)] : [table.database ? `${table.database}.${table.schema}.${table.name}` : undefined, `${table.schema}.${table.name}`].filter((key): key is string => !!key);
   for (const key of keys) {
     const normalizedKey = normalizeName(key);
     const columns = columnsByTable.get(key) ?? columnsByTable.get(normalizedKey);

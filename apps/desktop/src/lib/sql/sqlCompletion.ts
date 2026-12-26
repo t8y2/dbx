@@ -1959,6 +1959,8 @@ export interface SqlCompletionReferencedTable {
   database?: string;
   schema?: string;
   schemaQuoted?: boolean;
+  /** True when SQL used an unqualified name, even if metadata later filled in a catalog schema. */
+  unqualified?: boolean;
   alias?: string;
   aliasSql?: string;
   columns?: string[];
@@ -3678,6 +3680,7 @@ function scopedQueryCompletionReferences(sql: string, cursor: number, references
           database: source.metadataTarget?.database,
           schema: source.qualifierParts[source.qualifierParts.length - 1],
           schemaQuoted: !!source.qualifiedName?.parts[source.qualifiedName.parts.length - 2]?.quote,
+          unqualified: !source.qualifierParts.length,
           alias: source.alias,
           aliasSql: source.aliasSpan ? sql.slice(source.aliasSpan.start, source.aliasSpan.end) : existing?.aliasSql,
           columns: unresolvedProjection ? undefined : columns?.length ? columns : (cte?.columns ?? (existing?.kind !== "cte" ? existing?.columns : undefined)),
@@ -5304,6 +5307,7 @@ function extractReferencedTables(sql: string, databaseType?: DatabaseType, onAli
       database: omittedSqlServerSchema ? unquotedRawParts[unquotedRawParts.length - 3] || undefined : parts.length >= 3 ? parts[parts.length - 3] : undefined,
       schema: omittedSqlServerSchema ? SQLSERVER_DEFAULT_SCHEMA : parts.length >= 2 ? parts[parts.length - 2] : undefined,
       schemaQuoted: omittedSqlServerSchema ? undefined : parts.length >= 2 ? isQuotedIdentifier(rawParts[rawParts.length - 2]) : undefined,
+      ...(!omittedSqlServerSchema && parts.length < 2 ? { unqualified: true } : {}),
       alias: cleanAlias,
       aliasSql,
     };
@@ -8149,9 +8153,10 @@ function foreignKeysForReferencedTable(table: SqlCompletionReferencedTable, fore
 // the editor scope, so an unqualified `users` is cached as `public.users`. Resolve it the way the
 // database would: the current schema first, before falling back to the bare name.
 function referencedTableMetadataKeys(table: SqlCompletionReferencedTable, currentSchema?: string): string[] {
+  if (table.unqualified) return [table.name];
   const schema = table.schema ?? currentSchema;
   if (!schema) return [table.name];
-  const keys = [table.database ? `${table.database}.${schema}.${table.name}` : undefined, `${schema}.${table.name}`, table.name];
+  const keys = [table.database ? `${table.database}.${schema}.${table.name}` : undefined, `${schema}.${table.name}`];
   return keys.filter((key): key is string => !!key);
 }
 
@@ -8166,6 +8171,7 @@ function lookupUnambiguousTableMetadata<T>(table: SqlCompletionReferencedTable, 
     const owner = foreignKeyOwnerFromKey(key);
     if (normalizeIdentifierPart(owner.name) !== targetName) continue;
     const ownerSchema = owner.schema ? normalizeIdentifierPart(owner.schema) : undefined;
+    if (tableSchema && !table.unqualified && !ownerSchema) continue;
     if (tableSchema && ownerSchema && ownerSchema !== tableSchema) continue;
     if (match === undefined) {
       match = value;

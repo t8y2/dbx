@@ -10342,7 +10342,41 @@ pub async fn get_session_object_columns_core(
     };
 
     if let PoolKind::Sqlite(sqlite_pool) = pool {
-        return db::sqlite::get_columns_including_temp(&sqlite_pool, schema, table).await.map(deduplicate_column_infos);
+        return db::sqlite::get_columns_preferring_temp(&sqlite_pool, schema, table)
+            .await
+            .map(deduplicate_column_infos);
+    }
+
+    if let PoolKind::Mysql(mysql_pool, mode) = &pool {
+        if *mode != MysqlMode::OceanBaseOracle {
+            let effective_db = mysql_table_metadata_catalog(database, schema);
+            match db::mysql::get_columns_show(mysql_pool, effective_db, table).await {
+                Ok(columns) if !columns.is_empty() => return Ok(deduplicate_column_infos(columns)),
+                Ok(_) | Err(_) => {}
+            }
+        }
+    }
+
+    if let PoolKind::ExternalDriver { config, session, .. } = &pool {
+        if is_mysql_external_driver_config(config) {
+            match session
+                .invoke_with_timeout::<Vec<db::ColumnInfo>>(
+                    "getColumns",
+                    serde_json::json!({
+                        "connection": config.as_ref(),
+                        "database": database,
+                        "schema": schema,
+                        "table": table,
+                        "session_objects": true,
+                    }),
+                    agent_metadata_timeout(Some(config.as_ref())),
+                )
+                .await
+            {
+                Ok(columns) if !columns.is_empty() => return Ok(deduplicate_column_infos(columns)),
+                Ok(_) | Err(_) => {}
+            }
+        }
     }
 
     get_columns_core_for_existing_pool(state, connection_id, database, schema, table, &pool_key).await

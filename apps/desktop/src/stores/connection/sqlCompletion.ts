@@ -19,7 +19,7 @@ import type {
 } from "@/types/database";
 import type { SqlCompletionColumn, SqlCompletionForeignKey, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { usesOracleCurrentSchemaCompletion, isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
-import { isMissingTableMetadataError, isSqlServerTempTableName, sessionObjectCacheSuffix, sessionObjectQuerySchema, supportsSessionObjectColumns, type SqlCompletionColumnContext } from "@/lib/sql/sessionObjectCompletion";
+import { isMissingTableMetadataError, sessionObjectCacheSuffix, sessionObjectQuerySchema, sessionTempLookupVisible, sessionTempResolution, supportsSessionObjectColumns, type SqlCompletionColumnContext } from "@/lib/sql/sessionObjectCompletion";
 import { mergeSqlObjectNavigationType, sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
 import * as api from "@/lib/backend/api";
 import { invalidateSchemaOptionsCache } from "@/lib/database/schemaOptionsCache";
@@ -355,6 +355,14 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   function sessionObjectColumnContext(context?: SqlCompletionColumnContext): SqlCompletionColumnContext | undefined {
     if (!context?.clientSessionId) return context;
     return { ...context, sessionObject: true };
+  }
+
+  function sessionCacheColumnContext(context: SqlCompletionColumnContext | undefined, databaseType?: string): SqlCompletionColumnContext | undefined {
+    if (!context) return context;
+    // MySQL temp tables hide the permanent table for both qualified and
+    // unqualified names, so those lookups share one session cache entry.
+    if (databaseType === "mysql") return { ...context, unqualified: true };
+    return context;
   }
 
   function completionForeignKeysKey(connectionId: string, database: string, table: string, schema?: string, catalog?: string): string {
@@ -1195,16 +1203,20 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return result;
   }
 
-  function prefersSessionCompletionColumns(table: string, context?: SqlCompletionColumnContext, databaseType?: string): boolean {
-    return Boolean(context?.clientSessionId && (context.unqualified === true || (databaseType === "sqlserver" && isSqlServerTempTableName(table))));
+  function prefersSessionCompletionColumns(table: string, context?: SqlCompletionColumnContext, databaseType?: string, schema?: string): boolean {
+    return Boolean(context?.clientSessionId && sessionTempLookupVisible(databaseType, table, schema, context.unqualified));
   }
 
   function lookupLocalCompletionColumns(connectionId: string, database: string, table: string, schema?: string, catalog?: string, context?: SqlCompletionColumnContext): SqlCompletionColumn[] {
     const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
-    const sessionContext = prefersSessionCompletionColumns(table, context, databaseType) ? sessionObjectColumnContext(context) : undefined;
+    const resolution = sessionTempResolution(databaseType, table, schema, context?.unqualified);
+    const sessionContext = prefersSessionCompletionColumns(table, context, databaseType, schema) ? sessionObjectColumnContext(sessionCacheColumnContext(context, databaseType)) : undefined;
     if (sessionContext?.sessionObject) {
       const sessionColumns = completionColumnIndex.get(completionColumnsKey(connectionId, database, table, schema, catalog, sessionContext))?.columns ?? [];
       if (sessionColumns.length > 0) return sessionColumns;
+      // Session-first misses must reload instead of returning a same-named
+      // permanent table that a qualified lookup already cached.
+      if (resolution === "session-first") return [];
     }
     return completionColumnIndex.get(completionColumnsKey(connectionId, database, table, schema, catalog, context))?.columns ?? [];
   }
@@ -1212,10 +1224,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   function completionColumnPrefixEntry(connectionId: string, database: string, table: string, schema: string | undefined, prefix: string, catalog?: string, context?: SqlCompletionColumnContext): { columns: SqlCompletionColumn[]; complete: boolean } | undefined {
     const normalizedPrefix = prefix.trim().toLowerCase();
     const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
-    const sessionContext = prefersSessionCompletionColumns(table, context, databaseType) ? sessionObjectColumnContext(context) : undefined;
+    const resolution = sessionTempResolution(databaseType, table, schema, context?.unqualified);
+    const sessionContext = prefersSessionCompletionColumns(table, context, databaseType, schema) ? sessionObjectColumnContext(sessionCacheColumnContext(context, databaseType)) : undefined;
     if (sessionContext?.sessionObject) {
       const sessionExact = completionColumnPrefixIndex.get(completionColumnPrefixKey(connectionId, database, table, schema, normalizedPrefix, catalog, sessionContext));
       if (sessionExact) return sessionExact;
+      if (resolution === "session-first") return undefined;
     }
     const exact = completionColumnPrefixIndex.get(completionColumnPrefixKey(connectionId, database, table, schema, normalizedPrefix, catalog, context));
     if (exact) return exact;
@@ -1255,7 +1269,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     if (databaseType !== "postgres" && databaseType !== "mysql") return [];
     const completionTable = table;
     const completionSchema = schema?.trim() || (databaseType === "mysql" ? database : undefined);
-    if (context?.unqualified === true && context.clientSessionId && supportsSessionObjectColumns(databaseType)) {
+    if (context?.clientSessionId && sessionTempLookupVisible(databaseType, table, schema, context.unqualified)) {
       const columns = await listCompletionColumns(connectionId, database, table, schema, context, catalog);
       const needle = normalizedPrefix.toLowerCase();
       return columns.filter((column) => column.name.toLowerCase().startsWith(needle) || Boolean(column.comment?.toLowerCase().startsWith(needle)));
@@ -2126,14 +2140,16 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const sessionCacheScope = usesCurrentSchema && context?.clientSessionId ? `:${context.clientSessionId}:${context.version ?? 0}` : "";
     const currentSchema = effectiveDbType === "oceanbase-oracle" && usesCurrentSchema ? context?.currentSchema : undefined;
     const contextCacheScope = currentSchema ? `:current=${JSON.stringify(currentSchema)}` : "";
-    const preferSessionFirst = Boolean(canLoadSessionObjects && context?.clientSessionId && (context.unqualified === true || (effectiveDbType === "sqlserver" && isSqlServerTempTableName(completionTable))));
-    const sessionContext = canLoadSessionObjects ? sessionObjectColumnContext(context) : undefined;
+    const tempResolution = sessionTempResolution(effectiveDbType, completionTable, completionSchema, context?.unqualified);
+    const sessionVisible = Boolean(canLoadSessionObjects && tempResolution !== "catalog");
+    const preferSessionFirst = Boolean(sessionVisible && tempResolution === "session-first");
+    const sessionContext = sessionVisible ? sessionObjectColumnContext(sessionCacheColumnContext(context, effectiveDbType)) : undefined;
     const cacheKey = `${completionColumnsKey(connectionId, database, completionTable, completionSchema, catalog, context)}${sessionCacheScope}${contextCacheScope}${options.requireComplete ? ":complete" : ""}`;
-    const sessionCacheKey = preferSessionFirst && sessionContext ? `${completionColumnsKey(connectionId, database, completionTable, completionSchema, catalog, sessionContext)}${sessionCacheScope}${contextCacheScope}${options.requireComplete ? ":complete" : ""}` : undefined;
+    const sessionCacheKey = sessionContext ? `${completionColumnsKey(connectionId, database, completionTable, completionSchema, catalog, sessionContext)}${sessionCacheScope}${contextCacheScope}${options.requireComplete ? ":complete" : ""}` : undefined;
     let loadedFromRemote = false;
     const sessionCacheHit = Boolean(sessionCacheKey && completionColumnsCache.value[sessionCacheKey]);
     const catalogCacheHit = Boolean(completionColumnsCache.value[cacheKey]);
-    if (!(preferSessionFirst ? sessionCacheHit : sessionCacheHit || catalogCacheHit) || options.forceRefresh) {
+    if (!(preferSessionFirst ? sessionCacheHit : catalogCacheHit) || options.forceRefresh) {
       if (!preferSessionFirst && !options.forceRefresh && !options.requireComplete && !usesCurrentSchema) {
         // A persisted list is enough to render the popup. Do not touch the
         // network (or require a live connection) for metadata we already have.
@@ -2152,7 +2168,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         async () => {
           if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return "skipped";
           if (options.activateConnection !== false) await ensureConnected(connectionId);
-          const preferSessionObjects = preferSessionFirst || (canLoadSessionObjects && (effectiveDbType === "sqlserver" ? isSqlServerTempTableName(completionTable) : false));
+          const preferSessionObjects = preferSessionFirst;
           // The completion assistant limits wide tables to 500 candidates, so a
           // forced/revalidating fetch uses the canonical column query instead.
           if (!preferSessionObjects && !options.requireComplete && !options.forceRefresh && !usesCurrentSchema && !catalog) {
@@ -2199,7 +2215,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
             }
           };
           const loadSessionColumns = async () => {
-            const sessionSchema = sessionObjectQuerySchema(effectiveDbType, querySchema, context?.unqualified);
+            const sessionSchema = sessionObjectQuerySchema(effectiveDbType, completionSchema ?? querySchema, context?.unqualified);
             try {
               return await tableReads.getColumns(connectionId, database, sessionSchema, completionTable, catalog, context!.clientSessionId, undefined, undefined, true);
             } catch (error) {
@@ -2222,7 +2238,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
             columns = await loadCatalogColumns();
           }
           if (requestRevision !== completionCacheRevision(connectionId, database)) return "stale";
-          if (!preferSessionObjects && columns.length === 0 && canLoadSessionObjects && context?.clientSessionId) {
+          if (!preferSessionObjects && columns.length === 0 && sessionVisible && context?.clientSessionId) {
             columns = await loadSessionColumns();
             if (requestRevision !== completionCacheRevision(connectionId, database)) return "stale";
             if (columns.length === 0) {
@@ -2240,6 +2256,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
             if (catalogError) throw catalogError;
             return "empty";
           }
+          // Session-first lookups that miss the temp table still need a session
+          // cache entry. Otherwise the next local lookup would have to reuse
+          // catalog columns loaded for a qualified permanent name.
+          if (preferSessionFirst && sessionCacheKey) {
+            completionColumnsCache.value[sessionCacheKey] = columns;
+          }
           completionColumnsCache.value[cacheKey] = columns;
           loadedFromRemote = true;
           evictOldestCacheEntries(completionColumnsCache.value, COMPLETION_COLUMN_CACHE_MAX);
@@ -2247,7 +2269,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         },
         { scope: completionLimiterScope(connectionId, database), kind: "columns" },
       );
-      const loadedKey = preferSessionFirst && sessionCacheKey && completionColumnsCache.value[sessionCacheKey] ? sessionCacheKey : cacheKey;
+      const loadedKey = sessionVisible && sessionCacheKey && completionColumnsCache.value[sessionCacheKey] ? sessionCacheKey : cacheKey;
       if (!completionColumnsCache.value[loadedKey]) {
         if (outcome === "stale" && options.activateConnection !== false && !options.forceRefresh) {
           return listCompletionColumns(connectionId, database, table, schema, context, catalog, options);
@@ -2257,7 +2279,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       }
     }
 
-    const resolvedCacheKey = preferSessionFirst && sessionCacheKey && completionColumnsCache.value[sessionCacheKey] ? sessionCacheKey : cacheKey;
+    const resolvedCacheKey = sessionVisible && sessionCacheKey && completionColumnsCache.value[sessionCacheKey] && (preferSessionFirst || !completionColumnsCache.value[cacheKey]) ? sessionCacheKey : cacheKey;
     const resolvedContext = resolvedCacheKey === sessionCacheKey ? sessionContext : context;
     const raw = completionColumnsCache.value[resolvedCacheKey];
     const projection = projectedColumns.get(raw);

@@ -141,6 +141,49 @@ export function sqlTableDdlInvalidationNames(sql: string): string[] {
   return names;
 }
 
+function statementHasOnCommitDrop(statement: string): boolean {
+  const tokens = tokenizeSqlSemantic(statement, "generic").filter((token) => token.kind !== "comment");
+  for (let index = 0; index < tokens.length - 2; index++) {
+    if (tokens[index]?.normalized === "on" && tokens[index + 1]?.normalized === "commit" && tokens[index + 2]?.normalized === "drop") return true;
+  }
+  return false;
+}
+
+/** Temporary tables that PostgreSQL drops when the current transaction ends. */
+export function sqlOnCommitDropTableNames(sql: string): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const statement of splitSqlMetadataStatements(sql)) {
+    if (!isTemporaryObjectDdl(statement) || !statementHasOnCommitDrop(statement)) continue;
+    const table = tableNameFromDdlStatement(statement);
+    if (!table) continue;
+    const key = table.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(table);
+  }
+  return names;
+}
+
+export function sqlTransactionBoundary(statement: string): { action: "begin" | "commit" | "rollback"; open: boolean } | undefined {
+  const tokens = tokenizeSqlSemantic(statement, "generic").filter((token) => token.kind !== "comment");
+  const command = tokens.map((token) => token.normalized).join(" ");
+  if (/^(?:begin|start transaction)(?: |$)/.test(command)) return { action: "begin", open: true };
+  if (/^rollback\s+to\b/.test(command)) return undefined;
+  const match = /^(commit|end|rollback|abort)(?: (?:work|transaction))?(?: and (chain|no chain))?$/.exec(command);
+  if (!match) return undefined;
+  return { action: match[1] === "commit" || match[1] === "end" ? "commit" : "rollback", open: match[2] === "chain" };
+}
+
+export function sqlTransactionEndKind(sql: string): "commit" | "rollback" | undefined {
+  let kind: "commit" | "rollback" | undefined;
+  for (const statement of splitSqlMetadataStatements(sql)) {
+    const boundary = sqlTransactionBoundary(statement);
+    if (boundary?.action === "commit" || boundary?.action === "rollback") kind = boundary.action;
+  }
+  return kind;
+}
+
 export function sqlMetadataRefreshTarget(sql: string, activeSchema?: string): SqlMetadataRefreshTarget {
   const statements = splitSqlMetadataStatements(sql);
   if (statements.some((stmt) => DATABASE_DDL_RE.test(stmt))) return { scope: "connection" };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createIndexTable, sqlMetadataRefreshTarget, sqlTableDdlInvalidationNames } from "@/lib/sql/sqlMetadataRefresh";
+import { createIndexTable, sqlMetadataRefreshTarget, sqlOnCommitDropTableNames, sqlTableDdlInvalidationNames, sqlTransactionEndKind } from "@/lib/sql/sqlMetadataRefresh";
 
 describe("sqlMetadataRefreshTarget", () => {
   it.each([
@@ -57,6 +57,16 @@ describe("sqlTableDdlInvalidationNames", () => {
     expect(sqlTableDdlInvalidationNames("DROP TABLE schema.")).toEqual([]);
     expect(sqlTableDdlInvalidationNames('DROP TABLE "schema".')).toEqual([]);
     expect(sqlTableDdlInvalidationNames('DROP TABLE "schema."')).toEqual(["schema."]);
+  });
+
+  it("extracts PostgreSQL ON COMMIT DROP temp tables and transaction endings", () => {
+    expect(sqlOnCommitDropTableNames("CREATE TEMP TABLE events (id int) ON COMMIT DROP;")).toEqual(["events"]);
+    expect(sqlOnCommitDropTableNames("CREATE TEMPORARY TABLE keep_rows (id int) ON COMMIT DELETE ROWS;")).toEqual([]);
+    expect(sqlOnCommitDropTableNames('CREATE TEMP TABLE "tmp.stage" (id int) ON COMMIT DROP;')).toEqual(["tmp.stage"]);
+    expect(sqlTransactionEndKind("BEGIN; CREATE TEMP TABLE events (id int) ON COMMIT DROP;")).toBeUndefined();
+    expect(sqlTransactionEndKind("COMMIT;")).toBe("commit");
+    expect(sqlTransactionEndKind("ROLLBACK;")).toBe("rollback");
+    expect(sqlTransactionEndKind("ROLLBACK TO SAVEPOINT s1;")).toBeUndefined();
   });
 });
 

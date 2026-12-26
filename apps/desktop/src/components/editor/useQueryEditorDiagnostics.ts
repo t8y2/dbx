@@ -386,18 +386,19 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
         continue;
       }
       try {
-        const match = await metadata.findExactSemanticDiagnosticTable(table, scope);
+        const lookupTable = !table.schema && table.unqualified !== false ? { ...table, unqualified: true } : table;
+        const match = await metadata.findExactSemanticDiagnosticTable(lookupTable, scope);
         if (!match) {
           // Catalog listings hide session temp tables. If this tab can load
           // their columns, the table exists for diagnostics.
           try {
-            const columns = await metadata.ensureColumnsForTable(table, undefined, scope);
+            const columns = await metadata.ensureColumnsForTable(lookupTable, undefined, scope);
             if (columns.length === 0) missingTables.add(tableReferenceKey(table));
           } catch (error) {
             if (metadata.isMissingTableMetadataError(error)) missingTables.add(tableReferenceKey(table));
           }
         }
-        enriched.push(match?.schema ? { ...table, schema: match.schema, ...(props.databaseType === "oracle" && !table.schema ? { schemaQuoted: true } : {}) } : table);
+        enriched.push(match?.schema ? { ...lookupTable, schema: match.schema, ...(!table.schema ? { unqualified: true } : {}), ...(props.databaseType === "oracle" && !table.schema ? { schemaQuoted: true } : {}) } : lookupTable);
       } catch {
         enriched.push(table);
       }

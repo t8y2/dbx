@@ -2289,6 +2289,8 @@ export interface SqlTableReference {
   alias?: string | null;
   span: SqlTextSpan;
   scope_id?: number;
+  /** True when SQL used an unqualified name, even if metadata later filled in a catalog schema. */
+  unqualified?: boolean;
 }
 
 export interface SqlColumnReference {

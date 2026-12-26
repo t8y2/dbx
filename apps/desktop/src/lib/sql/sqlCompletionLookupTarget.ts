@@ -309,7 +309,9 @@ export function resolveSqlCompletionTableLookupTarget(options: {
     };
   }
 
-  const qualifierIsDatabase = options.supportsDatabaseQualifier && !!qualifier && completionContext.suggestTables && !completionContext.insertTable;
+  // SQLite `main.table` / `temp.table` / attached names are schema namespaces on
+  // the current connection, not other database files.
+  const qualifierIsDatabase = options.supportsDatabaseQualifier && options.databaseType !== "sqlite" && !!qualifier && completionContext.suggestTables && !completionContext.insertTable;
 
   if (qualifierIsDatabase) {
     // MySQL-compatible engines, including OceanBase MySQL mode, use

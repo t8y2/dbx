@@ -45,6 +45,25 @@ describe("sqlCompletionLookupTarget", () => {
     expect(getSqlCompletionContext(sql, sql.length, { databaseType }).qualifierParts).toEqual(["Adventureworks2025", "Public"]);
   });
 
+  it("treats SQLite main.table completion as a schema lookup", () => {
+    const target = resolveSqlCompletionTableLookupTarget({
+      databaseType: "sqlite",
+      currentDatabase: "main",
+      supportsDatabaseQualifier: true,
+      completionContext: {
+        qualifier: "main",
+        prefix: "ev",
+        suggestTables: true,
+      },
+    });
+
+    expect(target).toEqual({
+      database: "main",
+      schema: "main",
+      filter: "ev",
+    });
+  });
+
   it("treats qualified table completion as a database lookup for MySQL-compatible engines", () => {
     const target = resolveSqlCompletionTableLookupTarget({
       currentDatabase: "default_db",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { isMissingTableMetadataError, isSqlServerTempTableName, overlaySessionCompletionColumns, sessionObjectCacheSuffix, sessionObjectQuerySchema, supportsSessionObjectColumns } from "@/lib/sql/sessionObjectCompletion";
+import { isMissingTableMetadataError, isSqlServerTempTableName, overlaySessionCompletionColumns, sessionObjectCacheSuffix, sessionObjectQuerySchema, sessionTempResolution, supportsSessionObjectColumns } from "@/lib/sql/sessionObjectCompletion";
+import { completionInvalidationNamesAfterSql, pendingOnCommitDropTableNames } from "@/lib/sql/sessionTempTableLifecycle";
 
 describe("sessionObjectCompletion", () => {
   it("limits session-object column reads to engines with session temp tables", () => {
@@ -18,7 +19,8 @@ describe("sessionObjectCompletion", () => {
   });
 
   it("scopes session-object cache keys by tab session", () => {
-    expect(sessionObjectCacheSuffix({ clientSessionId: "tab-1", sessionObject: true })).toBe(":session:tab-1");
+    expect(sessionObjectCacheSuffix({ clientSessionId: "tab-1", sessionObject: true })).toBe(":session:tab-1:unqualified");
+    expect(sessionObjectCacheSuffix({ clientSessionId: "tab-1", sessionObject: true, unqualified: false })).toBe(":session:tab-1:qualified");
     expect(sessionObjectCacheSuffix({ clientSessionId: "tab-1" })).toBe("");
   });
 
@@ -26,6 +28,25 @@ describe("sessionObjectCompletion", () => {
     expect(sessionObjectQuerySchema("postgres", "public", true)).toBe("");
     expect(sessionObjectQuerySchema("postgres", "analytics", false)).toBe("analytics");
     expect(sessionObjectQuerySchema("mysql", "app", true)).toBe("app");
+    expect(sessionObjectQuerySchema("sqlite", "main", true)).toBe("");
+    expect(sessionObjectQuerySchema("sqlite", "main", false)).toBe("main");
+    expect(sessionObjectQuerySchema("postgres", "pg_temp", false)).toBe("pg_temp");
+    expect(sessionObjectQuerySchema("sqlite", "temp", false)).toBe("temp");
+  });
+
+  it("keeps qualification in temp-table resolution for PostgreSQL and SQLite, but not MySQL", () => {
+    expect(sessionTempResolution("postgres", "events", "public", true)).toBe("session-first");
+    expect(sessionTempResolution("postgres", "events", "public", false)).toBe("catalog");
+    expect(sessionTempResolution("postgres", "events", "pg_temp", false)).toBe("session-first");
+    expect(sessionTempResolution("sqlite", "events", "main", true)).toBe("session-first");
+    expect(sessionTempResolution("sqlite", "events", "main", false)).toBe("catalog");
+    expect(sessionTempResolution("sqlite", "events", "temp", false)).toBe("session-first");
+    expect(sessionTempResolution("sqlite", "events", "", true)).toBe("session-first");
+    expect(sessionTempResolution("sqlite", "events", undefined, true)).toBe("session-first");
+    expect(sessionTempResolution("sqlite", "events", "", false)).toBe("catalog");
+    expect(sessionTempResolution("sqlite", "events", undefined, false)).toBe("catalog");
+    expect(sessionTempResolution("mysql", "events", "app", true)).toBe("session-first");
+    expect(sessionTempResolution("mysql", "events", "app", false)).toBe("session-first");
   });
 
   it("recognizes missing-table metadata errors and ignores timeouts", () => {
@@ -37,12 +58,76 @@ describe("sessionObjectCompletion", () => {
   it("overlays this tab's session columns onto the shared diagnostic keys", () => {
     const columnsByTable = new Map<string, { name: string }[]>([
       ["perm_orders", [{ name: "id" }]],
-      ["tmp_live:session:tab-1", [{ name: "amount" }]],
-      ["tmp_live:session:tab-2", [{ name: "other" }]],
+      ["tmp_live:unqualified:session:tab-1", [{ name: "amount" }]],
+      ["tmp_live:unqualified:quoted:s=0:t=1:session:tab-1", [{ name: "quoted" }]],
+      ["tmp_live:session:tab-2:unqualified", [{ name: "other" }]],
     ]);
     const overlay = overlaySessionCompletionColumns(columnsByTable, "tab-1");
-    expect(overlay.get("tmp_live")).toEqual([{ name: "amount" }]);
+    expect(overlay.get("tmp_live")).toEqual([{ name: "quoted" }]);
     expect(overlay.get("perm_orders")).toEqual([{ name: "id" }]);
     expect(columnsByTable.has("tmp_live")).toBe(false);
+  });
+});
+
+describe("sessionTempTableLifecycle", () => {
+  it("keeps ON COMMIT DROP tables until the transaction ends", () => {
+    expect(
+      completionInvalidationNamesAfterSql({
+        connectionId: "pg-1",
+        clientSessionId: "tab-1",
+        sql: "CREATE TEMP TABLE events (temp_id int) ON COMMIT DROP;",
+        ddlNames: ["events"],
+        transactionStillOpen: true,
+      }),
+    ).toEqual(["events"]);
+    expect(pendingOnCommitDropTableNames("pg-1", "tab-1")).toEqual(["events"]);
+    expect(
+      completionInvalidationNamesAfterSql({
+        connectionId: "pg-1",
+        clientSessionId: "tab-1",
+        sql: "COMMIT;",
+        ddlNames: [],
+        transactionStillOpen: false,
+      }),
+    ).toEqual(["events"]);
+    expect(pendingOnCommitDropTableNames("pg-1", "tab-1")).toEqual([]);
+    completionInvalidationNamesAfterSql({
+      connectionId: "pg-1",
+      clientSessionId: "tab-3",
+      sql: "BEGIN;",
+      ddlNames: [],
+      transactionStillOpen: false,
+    });
+    completionInvalidationNamesAfterSql({
+      connectionId: "pg-1",
+      clientSessionId: "tab-3",
+      sql: "CREATE TEMP TABLE events (temp_id int) ON COMMIT DROP;",
+      ddlNames: ["events"],
+      transactionStillOpen: false,
+    });
+    expect(pendingOnCommitDropTableNames("pg-1", "tab-3")).toEqual(["events"]);
+    expect(
+      completionInvalidationNamesAfterSql({
+        connectionId: "pg-1",
+        clientSessionId: "tab-3",
+        sql: "ROLLBACK TO SAVEPOINT s1;",
+        ddlNames: [],
+        transactionStillOpen: true,
+      }),
+    ).toEqual(["events"]);
+    expect(pendingOnCommitDropTableNames("pg-1", "tab-3")).toEqual([]);
+  });
+
+  it("drops autocommit ON COMMIT DROP tables as soon as the statement finishes", () => {
+    expect(
+      completionInvalidationNamesAfterSql({
+        connectionId: "pg-1",
+        clientSessionId: "tab-2",
+        sql: "CREATE TEMP TABLE drop_now (id int) ON COMMIT DROP;",
+        ddlNames: ["drop_now"],
+        transactionStillOpen: false,
+      }),
+    ).toEqual(["drop_now"]);
+    expect(pendingOnCommitDropTableNames("pg-1", "tab-2")).toEqual([]);
   });
 });

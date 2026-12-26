@@ -455,7 +455,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           return {
             ...rt,
             name: cached.name,
-            ...(!rt.schema && cached.schema ? { schema: cached.schema } : {}),
+            ...(!rt.schema && cached.schema ? { schema: cached.schema, unqualified: true } : {}),
             ...(cached.type ? { type: cached.type } : {}),
             metadataMatched: true,
           };

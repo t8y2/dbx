@@ -5,6 +5,7 @@ import type { Ref } from "vue";
 import type { QueryTab } from "@/types/database";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
+import { takeOnCommitDropTables } from "@/lib/sql/sessionTempTableLifecycle";
 import { normalizeBackendError, formatError } from "@/lib/backend/errorUtils";
 import i18n from "@/i18n";
 
@@ -32,6 +33,14 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
 
   function isSqlServerTransactionTab(tab: QueryTab): boolean {
     return tab.txnSessionId?.startsWith("sqlserver-txn-") === true || useConnectionStore().getConfig(tab.connectionId)?.db_type === "sqlserver";
+  }
+
+  function invalidateOnCommitDropTables(tab: QueryTab, kind: "commit" | "rollback" = "commit") {
+    if (!tab.database) return;
+    const connectionStore = useConnectionStore();
+    for (const tableName of takeOnCommitDropTables(tab.connectionId, tab.id, kind)) {
+      connectionStore.invalidateCompletionTableCache(tab.connectionId, tab.database, tableName, tab.schema);
+    }
   }
 
   function reportSqlServerTransactionError(tab: QueryTab, error: unknown) {
@@ -234,6 +243,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
           await api.commitManualTransaction(sessionId);
           if (tab.txnSessionId === sessionId) {
             flushTransactionIndexRefresh(tab);
+            invalidateOnCommitDropTables(tab);
             clearManualTransactionSession(tab);
             if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
           }
@@ -268,7 +278,10 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     void (async () => {
       try {
         await api.commitManualTransaction(sessionId);
-        if (tab.txnSessionId === sessionId) flushTransactionIndexRefresh(tab);
+        if (tab.txnSessionId === sessionId) {
+          flushTransactionIndexRefresh(tab);
+          invalidateOnCommitDropTables(tab);
+        }
       } finally {
         // A mode or target switch may have started a replacement transaction.
         if (tab.txnSessionId === sessionId) clearManualTransactionSession(tab);
@@ -305,6 +318,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
           if (tab.txnSessionId !== sessionId) return;
           await api.rollbackManualTransaction(sessionId);
           if (tab.txnSessionId === sessionId) {
+            invalidateOnCommitDropTables(tab, "rollback");
             clearManualTransactionSession(tab);
             if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
           }
@@ -328,6 +342,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     // start a new transaction while this rollback is still in flight.
     clearManualTransactionSession(tab);
     await api.rollbackManualTransaction(sessionId);
+    invalidateOnCommitDropTables(tab, "rollback");
   }
 
   function pendingTransactionEnd(tab: QueryTab): Promise<void> | undefined {

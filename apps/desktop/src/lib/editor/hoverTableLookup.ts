@@ -61,7 +61,9 @@ export function resolveHoverTableLookupTarget(input: ResolveHoverTableLookupTarg
       schema = parts[parts.length - 2];
       schemaFromQualifier = true;
     } else {
-      if (input.databaseType && !isSchemaAware(input.databaseType) && !isSingleDatabase(input.databaseType)) {
+      if (input.databaseType === "sqlite") {
+        schema = parts[0];
+      } else if (input.databaseType && !isSchemaAware(input.databaseType) && !isSingleDatabase(input.databaseType)) {
         database = parts[0]!;
         schema = undefined;
       } else {

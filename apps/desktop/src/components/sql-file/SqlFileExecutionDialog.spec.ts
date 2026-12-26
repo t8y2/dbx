@@ -34,6 +34,8 @@ function openDialog(config: Partial<ConnectionConfig>, prefillSchema?: string) {
   app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false }));
   const instance = app.mount(document.createElement("div"));
   type DialogState = {
+    connectionId: string;
+    databaseOptions: string[];
     schemaOptions: string[];
     targetSchema: string;
     targetNamespace: string;
@@ -65,6 +67,51 @@ it.each([false, true])("does not restore a hidden Oracle owner or substitute a d
   ]);
   const state = openDialog({ db_type: "oracle", default_schema: "APP", schema_visibility: { migrate_legacy: false, databases: { app: { APP: false, OTHER: otherVisible } } } }, "APP");
   await vi.waitFor(() => expect(state.targetNamespace).toBe(""));
+});
+
+it.each([
+  { visible: true, overlap: false },
+  { visible: true, overlap: true },
+  { visible: false, overlap: true },
+])("revalidates the original Oracle owner when switching back ($visible, $overlap)", async ({ visible, overlap }) => {
+  const owners = overlap ? ["APP", "SHARED"] : ["APP"];
+  const names = owners.map((name) => ({ name, comment: null }));
+  const schemas = vi.mocked(api.listSchemaInfos);
+  schemas.mockResolvedValueOnce(names);
+  schemas.mockResolvedValueOnce([{ name: "SHARED", comment: null }]);
+  const state = openDialog({ db_type: "oracle", schema_visibility: { migrate_legacy: false, databases: { app: { APP: visible } } } }, "APP");
+  const store = useConnectionStore();
+  store.connections.push({ ...store.connections[0], id: "second", name: "Second", default_schema: "SHARED" });
+  const expected = visible ? "APP" : "";
+  await vi.waitFor(() => expect(state.databaseOptions).toEqual(visible ? owners : ["SHARED"]));
+  expect(state.targetNamespace).toBe(expected);
+  state.connectionId = "second";
+  await vi.waitFor(() => expect(state.targetNamespace).toBe("SHARED"));
+  state.connectionId = "pg";
+  await vi.waitFor(() => expect(state.targetNamespace).toBe(expected));
+});
+
+it("keeps a hidden prefill empty when neither connection has a selection", async () => {
+  const schemas = vi.mocked(api.listSchemaInfos);
+  schemas.mockResolvedValueOnce([
+    { name: "APP", comment: null },
+    { name: "SHARED", comment: null },
+  ]);
+  schemas.mockResolvedValueOnce([
+    { name: "FIRST", comment: null },
+    { name: "SECOND", comment: null },
+  ]);
+  const state = openDialog({ db_type: "oracle", schema_visibility: { migrate_legacy: false, databases: { app: { APP: false } } } }, "APP");
+  const store = useConnectionStore();
+  store.connections.push({ ...store.connections[0], id: "second", name: "Second" });
+  await vi.waitFor(() => expect(state.databaseOptions).toEqual(["SHARED"]));
+  expect(state.targetNamespace).toBe("");
+  state.connectionId = "second";
+  await vi.waitFor(() => expect(state.databaseOptions).toEqual(["FIRST", "SECOND"]));
+  expect(state.targetNamespace).toBe("");
+  state.connectionId = "pg";
+  await vi.waitFor(() => expect(state.databaseOptions).toEqual(["SHARED"]));
+  expect(state.targetNamespace).toBe("");
 });
 
 it("rechecks remembered schemas when two SQL files use the same connection and database", async () => {

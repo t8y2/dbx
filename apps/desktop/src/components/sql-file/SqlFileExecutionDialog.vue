@@ -544,19 +544,20 @@ function chooseNamespace(names: string[], id: string) {
   const connection = store.getConfig(id);
   const optionsAreSchemas = namespaceOptionsAreSchemas(connection);
   const preferred = preferredTarget.value?.connectionId === id ? preferredTarget.value : undefined;
-  const preferredNamespace = preferred ? (optionsAreSchemas ? preferred.schema : preferred.database) : optionsAreSchemas ? (id === props.prefillConnectionId ? props.prefillSchema : undefined) : props.prefillDatabase;
+  const prefilledSchema = id === props.prefillConnectionId ? props.prefillSchema : undefined;
+  const preferredNamespace = optionsAreSchemas ? preferred?.schema || prefilledSchema : (preferred?.database ?? props.prefillDatabase);
+  // On a connection switch the current selection can still belong to the
+  // previous connection, even when both expose an owner with the same name.
+  if (optionsAreSchemas && preferredNamespace) return names.includes(preferredNamespace) ? preferredNamespace : "";
   const configuredNamespace = optionsAreSchemas ? (connection?.default_schema ?? "") : (connection?.database ?? "");
   const currentNamespace = targetNamespace.value.trim();
   if (currentNamespace && connectionId.value === id && names.includes(currentNamespace)) return currentNamespace;
-  // Do not silently redirect an Oracle file to another owner when its saved
-  // owner is hidden, even if only one other schema remains visible.
-  if (optionsAreSchemas && (preferredNamespace || !names.length)) return "";
   if (names.length > 0) {
     if (preferredNamespace && names.includes(preferredNamespace)) return preferredNamespace;
     if (configuredNamespace && names.includes(configuredNamespace)) return configuredNamespace;
     return names.length === 1 ? names[0] : "";
   }
-  return preferredNamespace ?? configuredNamespace;
+  return optionsAreSchemas ? "" : (preferredNamespace ?? configuredNamespace);
 }
 
 watch(targetNamespace, (namespace) => {

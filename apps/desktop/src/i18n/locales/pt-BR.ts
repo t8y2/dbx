@@ -4186,6 +4186,10 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Corresponde ao padrão LIKE",
     filterBuilderNotLikePattern: "Não corresponde ao padrão LIKE",
     appendNextPage: "Adicionar próxima página",
+    postgresTablePrivileges: "Privilégios da tabela",
+    postgresTablePrivilegesChooseRole: "Selecionar função",
+    postgresTablePrivilegesDirect: "Concessões diretas visíveis",
+    postgresTablePrivilegesReview: "Confirme as alterações de privilégios que serão aplicadas à tabela atual.",
   },
   exportProgress: {
     recoveryTitle: "Excluir a exportação cuja conclusão não foi confirmada?",

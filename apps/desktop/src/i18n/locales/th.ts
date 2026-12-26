@@ -4316,6 +4316,10 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "ตรงกับรูปแบบ LIKE",
     filterBuilderNotLikePattern: "ไม่ตรงกับรูปแบบ LIKE",
     appendNextPage: "ต่อท้ายหน้าถัดไป",
+    postgresTablePrivileges: "สิทธิ์ของตาราง",
+    postgresTablePrivilegesChooseRole: "เลือกบทบาท",
+    postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
+    postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

@@ -4139,6 +4139,10 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Соответствует шаблону LIKE",
     filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
     appendNextPage: "Добавить следующую страницу",
+    postgresTablePrivileges: "Привилегии таблицы",
+    postgresTablePrivilegesChooseRole: "Выберите роль",
+    postgresTablePrivilegesDirect: "Видимые прямые предоставления прав",
+    postgresTablePrivilegesReview: "Подтвердите изменения привилегий, которые будут применены к текущей таблице.",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

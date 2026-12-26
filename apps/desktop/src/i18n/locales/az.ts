@@ -3032,6 +3032,10 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Nəticələr yükləmə limitini aşdığı üçün yalnız ilk {count} sətir yükləndi. Səhifə üzrə sətir sayı yalnız yüklənmiş məlumatları səhifələyir; tam nəticəni əldə etmək üçün vaxt aralığını qısaldın və ya süzgəclər əlavə edin.",
     cut: "Kəs",
     appendNextPage: "Növbəti səhifəni əlavə et",
+    postgresTablePrivileges: "Cədvəl imtiyazları",
+    postgresTablePrivilegesChooseRole: "Rol seçin",
+    postgresTablePrivilegesDirect: "Görünən birbaşa icazələr",
+    postgresTablePrivilegesReview: "Cari cədvələ tətbiq ediləcək icazə dəyişikliklərini təsdiqləyin.",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",

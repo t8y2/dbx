@@ -3025,6 +3025,10 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Sonuçlar yükleme sınırını aştı, bu yüzden yalnızca ilk {count} satır yüklendi. Sayfa başına satır yalnızca yüklenen veriyi sayfalar; eksiksiz bir sonuç için zaman aralığını daraltın veya filtre ekleyin.",
     cut: "Kes",
     appendNextPage: "Sonraki sayfayı ekle",
+    postgresTablePrivileges: "Tablo ayrıcalıkları",
+    postgresTablePrivilegesChooseRole: "Rol seçin",
+    postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
+    postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

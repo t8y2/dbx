@@ -4009,6 +4009,10 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "LIKE 패턴과 일치",
     filterBuilderNotLikePattern: "LIKE 패턴과 일치하지 않음",
     appendNextPage: "다음 페이지 추가",
+    postgresTablePrivileges: "테이블 권한",
+    postgresTablePrivilegesChooseRole: "역할 선택",
+    postgresTablePrivilegesDirect: "표시되는 직접 권한 부여",
+    postgresTablePrivilegesReview: "현재 테이블에 적용할 권한 변경 사항을 확인하세요.",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",

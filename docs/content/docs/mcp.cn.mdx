@@ -243,6 +243,8 @@ Nacos 的用户、角色、命名空间增删改等管理工具，以及 Consul 
 
 `dbx_list_connections` 和 `dbx://connections` 会返回已保存的连接备注，不受侧边栏显示开关影响。可访问该连接的 MCP 客户端也能看到备注，请勿在备注中保存密码或其他敏感信息。
 
+当 `db_type` 为 `plugin` 时，清单会显示已保存的 `plugin_id`、`plugin_connection_provider` 和 `plugin_connection_type`（若可用）。这些字段来自连接配置，列出连接无需启动插件。工具可用性仍取决于插件声明和当前授权。多个连接同时可见时，使用清单中的连接 ID 选择目标。同名或未指定目标且存在多个候选时，DBX 会要求提供 ID。
+
 `dbx_execute_query` 返回行数：
 
 - `max_rows`：取值 1–1000，默认 100。越界值会被夹取到范围内，而不是报错。仅对 SQL 连接生效——MongoDB shell 命令始终最多返回 100 行，路由到批量执行器的多语句脚本每条语句最多返回 100 行。

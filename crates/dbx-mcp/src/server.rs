@@ -6935,72 +6935,59 @@ impl DbxMcpServer {
             ensure_access(&connection)?;
             return Ok(resolved_connection(policy, connection, group_paths.get(id)));
         }
-        if self.scope.group_scope_enabled() {
-            let name = selector.connection_name.as_deref().map(str::trim).filter(|name| !name.is_empty());
-            let mut candidates = connections.into_iter().filter(|connection| {
-                name.is_none_or(|name| connection.name.eq_ignore_ascii_case(name))
-                    && (!self.scope.connection_scope_enabled() || self.scope.matches(connection))
-                    && self.scope.matches_group(group_paths.get(&connection.id))
-                    && policy_allows_connection(&policy, group_paths.get(&connection.id), connection)
-                    && ensure_access(connection).is_ok()
-            });
-            let Some(connection) = candidates.next() else {
-                return Err(tool_error("CONNECTION_OUT_OF_SCOPE", "No matching connection in this MCP group scope."));
-            };
-            if candidates.next().is_some() {
-                return Err(tool_error("AMBIGUOUS_CONNECTION", "Select one connection by connection_id."));
-            }
-            let path = group_paths.get(&connection.id);
-            return Ok(resolved_connection(policy, connection, path));
-        }
-        if self.scope.connection_scope_enabled() {
-            let connection = connections
-                .into_iter()
-                .find(|connection| self.scope.matches(connection))
-                .ok_or_else(|| tool_error("CONNECTION_NOT_FOUND", "Scoped DBX connection was not found."))?;
-            if let Some(name) = selector.connection_name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
-                if name != connection.name && name != connection.id {
-                    return Err(tool_error(
-                        "CONNECTION_OUT_OF_SCOPE",
-                        format!("Connection \"{name}\" is outside this DBX AI session scope."),
-                    ));
-                }
-            }
-            if !policy_allows_connection(&policy, group_paths.get(&connection.id), &connection) {
-                return Err(tool_error(
-                    "CONNECTION_OUT_OF_SCOPE",
-                    "The DBX AI session scope is outside the global MCP connection allowlist.",
-                ));
-            }
-            ensure_access(&connection)?;
-            let path = group_paths.get(&connection.id);
-            return Ok(resolved_connection(policy, connection, path));
-        }
-        let Some(name) = selector.connection_name.as_deref().map(str::trim).filter(|name| !name.is_empty()) else {
+        let connection_scoped = self.scope.connection_scope_enabled();
+        let group_scoped = self.scope.group_scope_enabled();
+        let name = selector.connection_name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+        if !connection_scoped && !group_scoped && name.is_none() {
             return Err(tool_error("CONNECTION_NOT_FOUND", "Either connection_id or connection_name is required."));
-        };
-        let matching =
-            connections.into_iter().filter(|connection| connection.name.eq_ignore_ascii_case(name)).collect::<Vec<_>>();
-        let allowed = matching
-            .iter()
-            .filter(|connection| policy_allows_connection(&policy, group_paths.get(&connection.id), connection))
-            .cloned()
+        }
+        // Apply the same scope and visibility gates as discovery before
+        // resolving ambiguity. Storage order must never select a provider.
+        let mut candidates = connections
+            .into_iter()
+            .filter(|connection| self.scope.matches_group(group_paths.get(&connection.id)))
+            .filter(|connection| !connection_scoped || self.scope.matches(connection))
+            .filter(|connection| {
+                name.is_none_or(|name| {
+                    connection.name.eq_ignore_ascii_case(name)
+                        || (connection_scoped && !group_scoped && name == connection.id)
+                })
+            })
             .collect::<Vec<_>>();
-        match allowed.as_slice() {
-            [] if matching.is_empty() => {
-                Err(tool_error("CONNECTION_NOT_FOUND", format!("Connection \"{name}\" not found.")))
+        if candidates.is_empty() && !group_scoped {
+            return Err(match name {
+                Some(_) if connection_scoped => {
+                    tool_error("CONNECTION_OUT_OF_SCOPE", "Connection is outside this DBX AI session scope.")
+                }
+                Some(name) => tool_error("CONNECTION_NOT_FOUND", format!("Connection \"{name}\" not found.")),
+                None => tool_error("CONNECTION_NOT_FOUND", "Scoped DBX connection was not found."),
+            });
+        }
+        candidates.retain(|connection| policy_allows_connection(&policy, group_paths.get(&connection.id), connection));
+        // Group sessions only report visible targets. For a single explicitly
+        // scoped connection preserve the specific access error.
+        if group_scoped || candidates.len() > 1 {
+            candidates.retain(|connection| ensure_access(connection).is_ok());
+        }
+        match candidates.as_slice() {
+            [] if group_scoped => {
+                Err(tool_error("CONNECTION_OUT_OF_SCOPE", "No matching connection in this MCP group scope."))
             }
-            [] => Err(tool_error(
-                "CONNECTION_OUT_OF_SCOPE",
-                format!("Connection \"{name}\" is not allowed by DBX MCP settings."),
-            )),
+            [] => Err(tool_error("CONNECTION_OUT_OF_SCOPE", "Connection is not allowed by DBX MCP settings.")),
             [connection] => {
                 ensure_access(connection)?;
                 Ok(resolved_connection(policy, connection.clone(), group_paths.get(&connection.id)))
             }
-            _ => Err(tool_error("AMBIGUOUS_CONNECTION", ambiguous_connections(name, &allowed))),
+            _ => Err(tool_error(
+                "AMBIGUOUS_CONNECTION",
+                match name {
+                    Some(name) if !group_scoped => ambiguous_connections(name, &candidates),
+                    _ => "Multiple connections are in scope. Specify connection_id.".to_string(),
+                },
+            )),
         }
     }
+
     /// Saved plugin connections the global MCP policy (and a scoped CLI/AI
     /// session) allows, grouped per owning plugin. Used both to decorate the
     /// exposed plugin tools with a connection selector and to bind calls.
@@ -11072,6 +11059,100 @@ mod tests {
         assert_eq!(allowed["example.alpha"], vec![("one".to_string(), "shared".to_string())]);
         assert_eq!(allowed["example.beta"], vec![("two".to_string(), "shared".to_string())]);
         assert!(!allowed.contains_key("example.private"));
+    }
+
+    #[tokio::test]
+    async fn scoped_connection_selection_matches_all_visible_ids_before_resolving_ambiguity() {
+        use dbx_core::mcp_access::{McpAccessPolicy, McpAccessRule, McpRuleTarget};
+
+        let mut access = McpAccessPolicy { default_access: McpAccessLevel::Read, ..Default::default() };
+        access.rules.insert(
+            McpRuleTarget::Connection { id: "hidden".into() },
+            McpAccessRule { access: Some(McpAccessLevel::None), ..Default::default() },
+        );
+        let backend = Arc::new(FakeBackend {
+            connections: vec![
+                plugin_connection("bus", "Events", "example.bus"),
+                connection("hidden", "Cache", "redis", "0"),
+                connection("cache", "Cache", "redis", "5"),
+                plugin_connection("other", "Events", "example.other"),
+                connection("excluded", "Cache", "redis", "1"),
+            ],
+            access_policy: Some(access),
+            ..Default::default()
+        });
+        let scope = McpScope {
+            connection_ids: vec!["bus".into(), "cache".into(), "other".into(), "hidden".into()],
+            ..Default::default()
+        };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+        let named = |name: &str| ConnectionSelector { connection_name: Some(name.into()), connection_id: None };
+        let resolved = server.resolve_connection(&named("Cache")).await.unwrap();
+        assert_eq!(resolved.connection.id, "cache");
+        assert_eq!(server.resolve_redis_database(None, &resolved).unwrap(), 5);
+        for ambiguous in [named("Events"), ConnectionSelector { connection_name: None, connection_id: None }] {
+            let error = server.resolve_connection(&ambiguous).await.err().expect("ambiguous connection");
+            assert!(result_text(&error).contains("AMBIGUOUS_CONNECTION"));
+            assert!(!result_text(&error).contains("hidden"));
+        }
+        let denied = server.resolve_connection(&selector("excluded")).await.err().expect("scope rejection");
+        assert!(result_text(&denied).contains("CONNECTION_OUT_OF_SCOPE"));
+        let mismatch = server
+            .execute_redis_command(Parameters(ExecuteRedisCommandRequest {
+                selector: selector("bus"),
+                command: "DBSIZE".into(),
+                db: Some(5),
+            }))
+            .await;
+        assert!(result_text(&mismatch).contains("INVALID_CONNECTION_TYPE"));
+        assert!(result_text(&mismatch).contains("example.bus"));
+        assert!(backend.plugin_tool_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn duplicate_names_intersect_group_membership_connection_ids_and_read_access() {
+        use dbx_core::mcp_access::{McpAccessPolicy, McpAccessRule, McpRuleTarget};
+
+        let mut access = McpAccessPolicy { default_access: McpAccessLevel::Read, ..Default::default() };
+        access.rules.insert(
+            McpRuleTarget::Connection { id: "denied".into() },
+            McpAccessRule { access: Some(McpAccessLevel::None), ..Default::default() },
+        );
+        let backend = Arc::new(FakeBackend {
+            connections: vec![
+                connection("elsewhere", "Cache", "redis", "1"),
+                connection("denied", "Cache", "redis", "2"),
+                connection("excluded", "Cache", "redis", "3"),
+                connection("allowed", "Cache", "redis", "5"),
+            ],
+            group_details: HashMap::from([
+                ("elsewhere".into(), project_path("b1", "B")),
+                ("denied".into(), project_path("a1", "A")),
+                ("excluded".into(), project_path("a1", "A")),
+                ("allowed".into(), project_path("a1", "A")),
+            ]),
+            access_policy: Some(access),
+            ..Default::default()
+        });
+        let mut scope = McpScope {
+            connection_ids: vec!["elsewhere".into(), "denied".into(), "allowed".into()],
+            group_ids: Some(vec!["a1".into()]),
+            ..Default::default()
+        };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope.clone(), false);
+        let by_name = ConnectionSelector { connection_name: Some("cache".into()), connection_id: None };
+        assert_eq!(server.resolve_connection(&by_name).await.unwrap().connection.id, "allowed");
+        let listed = server.load_scoped_connections().await.unwrap();
+        assert_eq!(listed.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["allowed"]);
+        for id in ["elsewhere", "denied", "excluded"] {
+            assert!(server.resolve_connection(&selector(id)).await.is_err());
+        }
+        scope.connection_ids.push("excluded".into());
+        let server = DbxMcpServer::with_runtime_options(backend, scope, false);
+        let error = server.resolve_connection(&by_name).await.err().expect("two visible names");
+        let message = result_text(&error);
+        assert!(message.contains("AMBIGUOUS_CONNECTION"));
+        assert!(!message.contains("elsewhere") && !message.contains("denied"));
     }
 
     #[tokio::test]

@@ -243,6 +243,8 @@ Nacos user, role, and namespace administration, and Consul ACL and Intentions ad
 
 `dbx_list_connections` and `dbx://connections` include saved connection notes regardless of the sidebar display setting. Notes are visible to MCP clients that can access the connection; do not store passwords or other secrets in notes.
 
+When `db_type` is `plugin`, the list includes the saved `plugin_id`, `plugin_connection_provider` and `plugin_connection_type` when available. Listing reads these fields without starting a plugin. Tool availability still depends on plugin declarations and grants. Use the connection ID to select a target when names overlap. A multi-connection scope requires an explicit selector when several connections are visible.
+
 `dbx_execute_query` row controls:
 
 - `max_rows`: 1–1000, defaults to 100. Out-of-range values are clamped, not rejected. It applies to SQL connections only — MongoDB shell commands always return at most 100 rows, and multi-statement scripts routed to the batch executor return at most 100 rows per statement.

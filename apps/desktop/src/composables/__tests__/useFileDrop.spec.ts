@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, reactive, ref } from "vue";
 import type { TreeNode } from "@/types/database";
+import { buildDatabaseTreeNodes } from "@/lib/database/databaseTree";
 import { ExternalSqlFileTooLargeError } from "@/lib/sql/sqlFileOpen";
 import { useFileDrop } from "../useFileDrop";
 
@@ -97,6 +98,15 @@ describe("SQL file drops", () => {
     expect(api.readExternalSqlFileSnapshot).toHaveBeenCalledWith("mongo.js", expect.any(Number));
   });
 
+  it("keeps a pending sidebar batch intact when a second drop arrives in the same tick", async () => {
+    const [db] = buildDatabaseTreeNodes("target", [{ name: "db" }]);
+    store.treeNodes = [{ id: "target", type: "connection", label: "Target", connectionId: "target", children: [db!] }];
+    await Promise.all([drop(), drop(["second.sql"])]);
+    expect(store.sqlFileSource).toEqual({ connectionId: "target", database: "db", droppedPaths: [path] });
+    expect(api.readExternalSqlFileSnapshot).toHaveBeenCalledExactlyOnceWith("second.sql", expect.any(Number));
+    expect(query.openExternalSqlFile).toHaveBeenCalledOnce();
+  });
+
   it("keeps plugin and assistant claims ahead of the sidebar", async () => {
     document.addEventListener("dbx:tauri-file-drop", (event) => event.preventDefault(), { once: true });
     await drop();
@@ -143,14 +153,28 @@ describe("SQL file drops", () => {
     expect(api.previewSqlFile).not.toHaveBeenCalled();
   });
 
-  async function mountExecutionDialog(paths: string[]) {
+  async function mountExecutionDialog(paths: string[], prefillSchema?: string) {
     const { default: Dialog } = await import("@/components/sql-file/SqlFileExecutionDialog.vue");
     const open = ref(true);
-    const app = createApp(() => h(Dialog, { open: open.value, prefillConnectionId: "target", prefillDatabase: "db", prefillDroppedPaths: paths }));
+    const app = createApp(() => h(Dialog, { open: open.value, prefillConnectionId: "target", prefillDatabase: "db", prefillSchema, prefillDroppedPaths: paths }));
     const root = document.body.appendChild(document.createElement("div"));
     app.mount(root);
     return { app, open, root };
   }
+
+  it.each(["absent", "unavailable"])("blocks execution instead of falling back to the default schema when the dropped schema is %s", async (reason) => {
+    if (reason === "absent") api.listSchemas.mockResolvedValueOnce(["public"]);
+    else api.listSchemas.mockRejectedValueOnce(new Error("schema lookup failed"));
+    const { app, root } = await mountExecutionDialog([path], "sales");
+    try {
+      await vi.waitFor(() => expect(api.listSchemas).toHaveBeenCalledWith("target", "db", true));
+      await nextTick();
+      expect(root.querySelector<HTMLButtonElement>("footer button:last-child")?.disabled).toBe(true);
+      expect(api.executeSqlFiles).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
 
   it("stops requesting previews when the user closes a batch during the first preview", async () => {
     const gate = Promise.withResolvers<Awaited<ReturnType<typeof api.previewSqlFile>>>();
@@ -220,6 +244,10 @@ describe("SQL file drops", () => {
         ["second.sql", "auto"],
       ]);
       expect(api.listSchemas).toHaveBeenCalledWith("target", "db", true);
+      await drop(["subsequent.sql"]);
+      expect(dialogs!.sqlFilePrefillDroppedPaths.value).toEqual([path, "second.sql"]);
+      expect(api.readExternalSqlFileSnapshot).toHaveBeenCalledExactlyOnceWith("subsequent.sql", expect.any(Number));
+      expect(api.previewSqlFile).toHaveBeenCalledTimes(2);
       dialogs!.showSqlFileDialog.value = false;
       await nextTick();
       expect(dialogs!.sqlFilePrefillDroppedPaths.value).toBeUndefined();

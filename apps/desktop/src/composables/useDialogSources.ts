@@ -172,6 +172,10 @@ export function openDataGenerateSession(sessionId: string, target: { connectionI
   showTableDataGenerateDialog.value = true;
 }
 
+export function isSqlFileDialogOpen() {
+  return showSqlFileDialog.value;
+}
+
 export function useDialogSources() {
   const { t } = useI18n();
   const connectionStore = useConnectionStore();

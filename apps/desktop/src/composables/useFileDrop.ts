@@ -6,6 +6,7 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import { useLargeSqlFileStreamingFallback } from "@/composables/useLargeSqlFileFallback";
+import { isSqlFileDialogOpen } from "@/composables/useDialogSources";
 import * as api from "@/lib/backend/api";
 import type { ConnectionConfig, ExternalSqlFileVersion, TreeNode } from "@/types/database";
 import { detectDatabaseFileType } from "@/lib/database/databaseFileDetection";
@@ -43,6 +44,12 @@ export function useFileDrop() {
   const { toast } = useToast();
   const { openInStreamingExecutorOnTooLarge } = useLargeSqlFileStreamingFallback();
 
+  // The dialog consumes its source only on open. A second event can arrive
+  // before Vue consumes the first source or while the preview is loading.
+  function executorOccupied() {
+    return !!connectionStore.sqlFileSource || isSqlFileDialogOpen() || connectionStore.sqlFileExecutionBusy;
+  }
+
   function routeSidebarSqlFiles(paths: string[], position?: { x: number; y: number }): string[] {
     const droppedPaths = paths.filter(isSqlFilePath);
     if (!droppedPaths.length || !position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return paths;
@@ -61,8 +68,8 @@ export function useFileDrop() {
     const config = connectionStore.getConfig(node.connectionId);
     if (!config || !supportsSqlFileExecution(config.db_type)) return paths;
     if (node.schema && !isSchemaAware(config.db_type) && !connectionUsesConnectionRootSchemaMode(config)) return paths;
-    if (connectionStore.sqlFileExecutionBusy) {
-      toast(t("welcome.fileOpenFailed", { name: t("sqlFile.title"), message: t("sqlFile.status.running") }), { persistent: true });
+    if (executorOccupied()) {
+      if (connectionStore.sqlFileExecutionBusy) toast(t("welcome.fileOpenFailed", { name: t("sqlFile.title"), message: t("sqlFile.status.running") }), { persistent: true });
       return paths;
     }
 
@@ -137,7 +144,7 @@ export function useFileDrop() {
               const snapshot = await api.readExternalSqlFileSnapshot(path, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb));
               await openDroppedSqlFile(name, snapshot.content, path, snapshot.version, snapshot.encoding);
             } catch (e: any) {
-              if (connectionStore.sqlFileExecutionBusy || !openInStreamingExecutorOnTooLarge(path, e)) {
+              if (executorOccupied() || !openInStreamingExecutorOnTooLarge(path, e)) {
                 toast(t("toolbar.sqlOpenFailed", { message: externalSqlFileOpenErrorMessage(e, (key, params) => t(key, params)) }), 5000);
               }
             }

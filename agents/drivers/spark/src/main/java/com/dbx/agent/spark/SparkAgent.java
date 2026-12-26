@@ -62,9 +62,7 @@ public final class SparkAgent extends AbstractJdbcAgent {
     }
 
     private static QueryPageOptions withSmallFetchSize(QueryPageOptions options) {
-        return new QueryPageOptions(
-            options.getPageSize(), 50, options.getMaxRows(), options.getTimeoutSecs()
-        );
+        return options.withFetchSize(50);
     }
 
     @Override

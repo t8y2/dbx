@@ -7,6 +7,7 @@ import type { AppThemeMode } from "@/lib/app/appTheme";
 import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { notifySavedSqlLibraryChanged } from "@/lib/savedSql/savedSqlLibraryEvents";
 import { Channel, Resource } from "@tauri-apps/api/core";
 import { SnapshotCompletionError, unwrapSnapshotCompletion } from "@/lib/export/snapshotCompletion";
@@ -2020,6 +2021,10 @@ export async function listDatabases(connectionId: string): Promise<DatabaseInfo[
   return invoke("list_databases", { connectionId });
 }
 
+export async function listSqlServerSidebarDatabases(connectionId: string): Promise<DatabaseInfo[] | null> {
+  return invoke("list_sqlserver_sidebar_databases", { connectionId });
+}
+
 export async function listDatabaseMetadata(connectionId: string): Promise<DatabaseInfo[]> {
   return invoke("list_database_metadata", { connectionId });
 }
@@ -2624,6 +2629,7 @@ export async function executeInManualTransaction(
   boundStatements?: BlobBoundStatement[],
   deferLobs?: boolean,
   reportCompilationErrors?: boolean,
+  preservePartialResults?: boolean,
 ): Promise<QueryResult[]> {
   return invokeBackend("execute_in_manual_transaction", {
     txnSessionId,
@@ -2640,6 +2646,7 @@ export async function executeInManualTransaction(
     boundStatements,
     deferLobs,
     reportCompilationErrors,
+    preservePartialResults,
   });
 }
 
@@ -3849,8 +3856,8 @@ export async function deleteSavedSqlFolder(id: string): Promise<void> {
   await notifySavedSqlLibraryChanged();
 }
 
-export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile> {
-  const saved = await invoke<SavedSqlFile>("save_saved_sql_file", { file });
+export async function saveSavedSqlFile(file: SavedSqlFile, restore = false): Promise<SavedSqlFile> {
+  const saved = await invoke<SavedSqlFile>("save_saved_sql_file", restore ? { file, restore } : { file });
   await notifySavedSqlLibraryChanged();
   return saved;
 }
@@ -3866,8 +3873,14 @@ export async function saveDefaultQueryContent(id: string, sql: string, updatedAt
   await notifySavedSqlLibraryChanged();
 }
 
-export async function deleteSavedSqlFile(id: string): Promise<void> {
-  await invoke("delete_saved_sql_file", { id });
+export async function deleteSavedSqlFile(id: string, undoSnapshot = false): Promise<SavedSqlFile | null> {
+  const file = await invoke<SavedSqlFile | null>("delete_saved_sql_file", undoSnapshot ? { id, undoSnapshot } : { id });
+  await notifySavedSqlLibraryChanged();
+  return file;
+}
+
+export async function restoreSavedSqlFileLocation(id: string, fromFolderId: string | undefined, toFolderId: string | undefined, orderIndex: number): Promise<void> {
+  await invoke("restore_saved_sql_file_location", { id, fromFolderId, toFolderId, orderIndex });
   await notifySavedSqlLibraryChanged();
 }
 
@@ -3976,6 +3989,7 @@ export interface UpdateDownloadProgress {
 export type UpdateDownloadState = { state: "idle" | "installing" } | { state: "downloading"; attempt_id: string; version: string; progress: UpdateDownloadProgress | null } | { state: "ready"; update: DownloadedUpdate };
 
 export interface McpServerStatus {
+  windows_native_platform?: "win32-x64" | "win32-arm64" | null;
   installed: boolean;
   installation_source: "native" | "homebrew" | "npm" | null;
   npm_available: boolean;
@@ -4010,12 +4024,12 @@ export async function authorizeMcpKeychain(): Promise<string> {
   return invoke("authorize_mcp_keychain");
 }
 
-export async function installMcpServer(): Promise<string> {
-  return invoke("install_mcp_server");
+export async function installMcpServer(targetVersion?: string): Promise<string> {
+  return invoke("install_mcp_server", targetVersion ? { targetVersion } : undefined);
 }
 
-export async function installNativeMcpServer(): Promise<string> {
-  return invoke("install_native_mcp_server");
+export async function installNativeMcpServer(targetVersion?: string): Promise<string> {
+  return invoke("install_native_mcp_server", targetVersion ? { targetVersion } : undefined);
 }
 
 export async function uninstallMcpServer(): Promise<string> {
@@ -7212,6 +7226,7 @@ export interface QueryResultExportRequest {
   clientSessionId?: string;
   /** MySQL source session, borrowed while streaming without transferring ownership. */
   sourceClientSessionId?: string;
+  sourceClientSessionToken?: string;
   /** Open manual transaction to read through, so the export sees its uncommitted changes. */
   txnSessionId?: string;
   executionId?: string;
@@ -7240,7 +7255,13 @@ export interface QueryResultExportRequest {
   primaryKeys?: string[];
 }
 
+const activeTableExports = new Map<string, { started: Promise<boolean>; cancelRequested: boolean }>();
+
 export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void, reportCompletion = false): Promise<TableExportProgress> {
+  if (activeTableExports.has(request.exportId)) throw new BackendErrorException("A table export with this ID is already running");
+  let finishStarting: (accepted: boolean) => void = () => {};
+  const operation = { started: new Promise<boolean>((resolve) => (finishStarting = resolve)), cancelRequested: false };
+  activeTableExports.set(request.exportId, operation);
   let unlisten: UnlistenFn | undefined;
   let invoked = false;
   let settled = false;
@@ -7259,22 +7280,40 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
     callback();
   };
 
+  let accepted = false;
   try {
-    unlisten = await listen<TableExportProgress>("table-export-progress", (event) => {
-      if (event.payload.exportId !== request.exportId) return;
-      onProgress(event.payload);
-      if (event.payload.status === "Unknown") {
-        finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
-      } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
-        if (event.payload.status === "Error") {
-          finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
-        } else {
-          finish(() => resolveTerminal(event.payload));
-        }
+    try {
+      unlisten = await listen<TableExportProgress>(
+        "table-export-progress",
+        (event) => {
+          if (event.payload.exportId !== request.exportId) return;
+          onProgress(event.payload);
+          if (event.payload.status === "Unknown") {
+            finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
+          } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
+            if (event.payload.status === "Error") {
+              finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
+            } else {
+              finish(() => resolveTerminal(event.payload));
+            }
+          }
+        },
+        { target: { kind: "WebviewWindow", label: getCurrentWebviewWindow().label } },
+      );
+      if (operation.cancelRequested) {
+        const cancelled: TableExportProgress = { exportId: request.exportId, tableName: request.tableName, rowsExported: 0, totalRows: null, status: "Cancelled" };
+        finish(() => {
+          onProgress(cancelled);
+          resolveTerminal(cancelled);
+        });
+      } else {
+        invoked = true;
+        await invoke("start_table_export", { request });
+        accepted = true;
       }
-    });
-    invoked = true;
-    await invoke("start_table_export", { request });
+    } finally {
+      finishStarting(accepted);
+    }
     return await terminalProgress;
   } catch (error) {
     if (!settled) {
@@ -7285,10 +7324,18 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
       throw new SnapshotCompletionError("failed", error instanceof Error ? error.message : String(error));
     }
     throw error instanceof BackendErrorException ? error : new BackendErrorException(error);
+  } finally {
+    activeTableExports.delete(request.exportId);
   }
 }
 
 export async function cancelTableExport(exportId: string): Promise<void> {
+  // The native side only accepts cancellation for an active task. Let this
+  // window finish registering its invocation before forwarding an early click.
+  const operation = activeTableExports.get(exportId);
+  if (!operation) return;
+  operation.cancelRequested = true;
+  if (!(await operation.started)) return;
   return invoke("cancel_table_export", { exportId });
 }
 

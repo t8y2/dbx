@@ -1,8 +1,8 @@
 import { computed, ref } from "vue";
 import * as api from "@/lib/backend/api";
-import { currentLocale } from "@/i18n";
+import i18n, { currentLocale } from "@/i18n";
 import { buildMarketplacePluginListings, markPluginRequiresNewerDbx, parsePluginIncompatibility, pluginSourceChange, type MarketplacePluginListing } from "@/lib/plugins/pluginMarketplace";
-import { mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
+import { mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isUpdatePreviewMockEnabled, previewDriverUpdates, previewJdbcUpdate, previewMcpUpdate, previewPluginUpdates } from "@/lib/updates/updatePreviewMock";
 import type { ComponentUpdateCategory } from "@/lib/updates/componentUpdateOrchestration";
@@ -52,6 +52,7 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
   const settingsStore = useSettingsStore();
   const drivers = ref<AgentDriverInfo[]>([]);
   const jdbcPluginStatus = ref<JdbcPluginStatus | null>(null);
+  const mcpInstallError = ref("");
   const mcpStatus = ref<McpServerStatus | null>(null);
   const pluginListings = ref<MarketplacePluginListing[]>([]);
   const loading = ref(false);
@@ -196,7 +197,9 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
       result.mcp = true;
       return;
     }
-    await api.installMcpServer();
+    const target = mcpStatus.value?.installation_source === "native" ? windowsMcpTarget(mcpStatus.value) : undefined;
+    if (target) await api.installMcpServer(target);
+    else await api.installMcpServer();
     result.mcp = true;
   }
 
@@ -250,7 +253,9 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
       else if (category === "mcp") await updateMcp(result);
       else await updatePlugins(result);
     } catch (error) {
-      result.failed.push(`${categoryLabel(category)}: ${error instanceof Error ? error.message : String(error)}`);
+      const message = error instanceof Error ? error.message : String(error);
+      if (category === "mcp" && mcpStatus.value?.windows_native_platform && mcpStatus.value.installation_source === "native") mcpInstallError.value = message;
+      result.failed.push(`${categoryLabel(category)}: ${message}`);
     }
   }
 
@@ -267,8 +272,15 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
       await refresh();
       const initialCheckError = lastError.value;
       if (initialCheckError) result.failed.push(initialCheckError);
+      const target = mcpStatus.value?.installation_source === "native" ? windowsMcpTarget(mcpStatus.value) : undefined;
+      if (categories.includes("mcp")) mcpInstallError.value = "";
       for (const category of categories) await runCategory(category, result);
-      await refresh();
+      await refresh({ force: Boolean(target && result.mcp) });
+      if (target && result.mcp && !verifiedNativeTarget(mcpStatus.value, target)) {
+        result.mcp = false;
+        mcpInstallError.value = `MCP: ${i18n.global.t("settings.mcpVersionMismatch", { target, actual: mcpStatus.value?.current_version ?? i18n.global.t("settings.mcpVersionUnknown") })}`;
+        result.failed.push(mcpInstallError.value);
+      }
       if (lastError.value && lastError.value !== initialCheckError) result.failed.push(lastError.value);
       return result;
     })();
@@ -307,6 +319,7 @@ export function useComponentUpdates(options: { isDesktop: boolean }) {
     driverUpdates,
     jdbcPluginStatus,
     mcpStatus,
+    mcpInstallError,
     pluginListings,
     pluginUpdates,
     loading,

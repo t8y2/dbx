@@ -191,7 +191,7 @@ impl DuckDbExportSnapshot {
     pub(super) async fn write_parquet(
         &self,
         state: &AppState,
-        file_path: &str,
+        file_path: &std::path::Path,
         cancel_token: CancellationToken,
     ) -> Result<u64, String> {
         let path = std::path::absolute(file_path).map_err(|error| format!("Invalid Parquet export path: {error}"))?;

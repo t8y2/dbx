@@ -2597,13 +2597,22 @@ fn writable_transfer_columns(
 }
 
 /// PostgreSQL `GENERATED ALWAYS AS (...) STORED/VIRTUAL` columns are computed by the
-/// target and cannot be inserted into. Identity columns (`GENERATED ALWAYS AS IDENTITY`)
+/// engine and cannot be inserted into. Identity columns (`GENERATED ALWAYS AS IDENTITY`)
 /// declare no expression and stay writable with `OVERRIDING SYSTEM VALUE`.
+pub(crate) fn is_postgres_generated_column_extra(extra: Option<&str>) -> bool {
+    extra.is_some_and(|value| {
+        let mut parts = value.split_whitespace();
+        parts.next().is_some_and(|part| part.eq_ignore_ascii_case("generated"))
+            && parts.next().is_some_and(|part| part.eq_ignore_ascii_case("always"))
+            && parts.next().is_some_and(|part| {
+                part.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("as("))
+                    || (part.eq_ignore_ascii_case("as") && parts.next().is_some_and(|next| next.starts_with('(')))
+            })
+    })
+}
+
 fn is_postgres_generated_column(column: &db::ColumnInfo) -> bool {
-    column
-        .extra
-        .as_deref()
-        .is_some_and(|extra| extra.trim_start().to_ascii_lowercase().starts_with("generated always as ("))
+    is_postgres_generated_column_extra(column.extra.as_deref())
 }
 
 fn mysql_generated_only_transfer(

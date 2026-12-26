@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
   getTableOwner: vi.fn(),
   updateEditorSettings: vi.fn(),
   loadObjectDdl: vi.fn(),
-  invalidateObjectDdl: vi.fn(),
+  invalidateObjectDdlCache: vi.fn(),
   loadObjectMetadataFacet: vi.fn(),
   invalidateObjectMetadataCache: vi.fn(),
   invalidateTableMetadataCache: vi.fn(),
@@ -273,7 +273,7 @@ vi.mock("@/lib/sql/sqlFormatter", () => ({
 vi.mock("@/lib/editor/editorThemes", () => ({ loadEditorTheme: vi.fn(async () => []), editorFontTheme: vi.fn(() => []) }));
 vi.mock("@/lib/metadata/objectDdlCache", () => ({
   loadObjectDdl: mocks.loadObjectDdl,
-  invalidateObjectDdl: mocks.invalidateObjectDdl,
+  invalidateObjectDdlCache: mocks.invalidateObjectDdlCache,
 }));
 vi.mock("@/lib/metadata/objectMetadataCache", () => ({ loadObjectMetadataFacet: mocks.loadObjectMetadataFacet, invalidateObjectMetadataCache: mocks.invalidateObjectMetadataCache }));
 vi.mock("@/lib/metadata/tableMetadataCache", () => ({ invalidateTableMetadataCache: mocks.invalidateTableMetadataCache }));
@@ -522,6 +522,8 @@ describe("mysqlPartition structure editor", () => {
     expect(mocks.applyMysqlPartitionChange).toHaveBeenCalledTimes(1);
     expect(mocks.executeBatch).not.toHaveBeenCalled();
     expect(mocks.history).toHaveBeenCalledTimes(1);
+    expect(mocks.invalidateObjectDdlCache).toHaveBeenCalledTimes(1);
+    expect(mocks.invalidateObjectDdlCache).toHaveBeenCalledWith(expect.objectContaining({ connectionId: target.connectionId, database: target.database, tableName: target.table }));
     expect(mocks.loadPartitions).toHaveBeenCalledTimes(1);
     expect(mocks.getMysqlPartitionDesign).toHaveBeenCalledTimes(2);
   });

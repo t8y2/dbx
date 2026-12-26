@@ -130,7 +130,7 @@ import { buildSqlShortcutExecutionSql, enabledSqlShortcutActions, resolveSqlShor
 import { resolveSqlShortcutTableToken } from "@/lib/sql/sqlShortcutTableTarget";
 import { normalizeShortcutSettings, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
-import { createCapsLockShiftShortcutHandler, needsCapsLockShiftGuard, type CapsLockShiftShortcutBinding } from "@/lib/editor/capsLockShiftShortcut";
+import { createCapsLockShiftShortcutHandler, needsCapsLockGuard, type CapsLockShiftShortcutBinding } from "@/lib/editor/capsLockShiftShortcut";
 import { trimmedSelectionLayer } from "@/lib/editor/codemirrorTrimmedSelectionLayer";
 import { highlightActiveCursorLineGutter } from "@/lib/editor/codemirrorActiveLineGutter";
 import { editorClipboardLineEndingsExtension } from "@/lib/editor/editorClipboardLineEndings";
@@ -142,7 +142,7 @@ import type { ShortcutActionId } from "@/lib/editor/shortcutRegistry";
 
 import { selectionMatchOccurrences } from "@/lib/editor/codemirrorSelectionMatches";
 
-import { createInsertValueHintsExtension, requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
+import { createInsertValueHintsExtension, refreshInsertValueHintsEffect, requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
 import { foldedRanges } from "@codemirror/language";
 import type { SavedSqlEditorFold } from "@/lib/app/savedSqlEditorPosition";
 import { createConsistentFoldGutter } from "@/lib/editor/codemirrorFoldGutter";
@@ -695,14 +695,13 @@ const { resolveSqlHoverTooltip } = useQueryEditorHover({
   semanticCompletionEnabled: SEMANTIC_SQL_COMPLETION_ENABLED,
   maxCompletionTables: MAX_COMPLETION_TABLES,
 });
-const pointerInteractions = useQueryEditorPointer({ props, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
+const pointerInteractions = useQueryEditorPointer({ props, getInputHandler: () => codeMirrorRuntime.editorViewModule?.EditorView.inputHandler, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
 const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag, endNativeSelectionDrag } = pointerInteractions;
 const tableDrop = useQueryEditorTableDrop({ props, view, editorRef, settingsStore });
 const { hasDroppedTableReference, insertDroppedTableReference, queryEditorDropCaret, queryEditorDropCaretStyle, showQueryEditorDropCaretAt, hideQueryEditorDropCaret, registerTableReferenceDropListener, unregisterTableReferenceDropListener } = tableDrop;
 const objectNavigation = useQueryEditorObjectNavigation({
   props,
   view,
-  editorRef,
   settingsStore,
   connectionStore,
   metadata: completionMetadata,
@@ -714,7 +713,7 @@ const objectNavigation = useQueryEditorObjectNavigation({
   endNativeSelectionDrag,
   emit,
 });
-const { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown } = objectNavigation;
+const { clearTableNavigationHover, updateTableNavigationHover, isObjectNavigationContextMenu, onEditorMouseDown } = objectNavigation;
 
 const zoomCommitScheduler = createEditorZoomCommitScheduler((fontSize) => {
   if (settingsStore.editorSettings.fontSize === fontSize) return;
@@ -1280,6 +1279,23 @@ async function requestPreviewChanges(stackSql?: string) {
   }
 }
 
+function revealShortPastedDocument(editor: EditorViewType) {
+  documentState.cancelEditorViewportRestore();
+  const { doc, selection } = editor.state;
+  editor.requestMeasure({
+    key: revealShortPastedDocument,
+    read: (current) => {
+      if (view.value !== current || current.state.doc !== doc || !current.state.selection.eq(selection)) return false;
+      // scrollPastEnd leaves enough bottom padding to hide the first rows even when all the SQL fits.
+      const documentHeight = current.contentHeight - current.documentPadding.bottom;
+      return documentHeight <= current.scrollDOM.clientHeight * current.scaleY;
+    },
+    write: (fits, current) => {
+      if (fits) current.scrollDOM.scrollTop = 0;
+    },
+  });
+}
+
 // See queryEditorPasteCaretResync.ts for why this nudge is needed (WebKit-only caret bug).
 function resyncCaretAfterPaste(view: EditorViewType) {
   const EditorSelection = codeMirrorRuntime.codeMirrorEditorSelection;
@@ -1332,6 +1348,7 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
   const insertedText = normalizeQueryEditorPasteText(eventText);
   const insertedFrom = selection.from;
   const insertedTo = insertedFrom + insertedText.length;
+  const replacedDocument = insertedFrom === 0 && selection.to === currentView.state.doc.length;
   const pasteStartedAt = Date.now();
   currentView.dispatch({
     changes: { from: selection.from, to: selection.to, insert: insertedText },
@@ -1341,6 +1358,8 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
     annotations: Transaction.time.of(pasteStartedAt),
     userEvent: LARGE_PASTE_HISTORY_USER_EVENT,
   });
+  const { doc: pastedDoc, selection: pastedSelection } = currentView.state;
+  if (replacedDocument) revealShortPastedDocument(currentView);
 
   void readTextFromClipboard()
     .then((nativeText) => {
@@ -1349,6 +1368,8 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
       if (currentView.state.doc.sliceString(insertedFrom, insertedTo) !== insertedText) return;
       const currentSelection = currentView.state.selection.main;
       const selectionRemainedAtPasteEnd = currentSelection.empty && currentSelection.head === insertedTo;
+      // A fast suffix invalidates the pending measurement of the prefix. Respect intervening edits and cursor movement.
+      const remeasure = replacedDocument && currentView.state.doc === pastedDoc && currentView.state.selection.eq(pastedSelection);
       currentView.dispatch({
         changes: { from: insertedTo, insert: suffix },
         ...(selectionRemainedAtPasteEnd ? { selection: { anchor: insertedTo + suffix.length } } : {}),
@@ -1356,6 +1377,7 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
         annotations: Transaction.time.of(pasteStartedAt),
         userEvent: LARGE_PASTE_HISTORY_USER_EVENT,
       });
+      if (remeasure) revealShortPastedDocument(currentView);
     })
     .catch(() => {});
   return true;
@@ -1624,7 +1646,8 @@ function runSqlShortcutAction(action: ReturnType<typeof enabledSqlShortcutAction
     selected = resolveSqlShortcutTableToken(line.text, { from: localHead, to: localHead, empty: true, head: localHead }, resolveSqlDialectId(sqlCompletionDialectOptions()));
   }
   if (!selected) return false;
-  const sql = buildSqlShortcutExecutionSql(action, selected, props.databaseType);
+  // Generated keywords must agree with the formatter's keyword case (#17301).
+  const sql = buildSqlShortcutExecutionSql(action, selected, props.databaseType, settingsStore.editorSettings.sqlFormatter.keywordCase);
   emitExecutionRequest(sql);
   return true;
 }
@@ -1640,13 +1663,13 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
   const capsLockShiftBindings: CapsLockShiftShortcutBinding[] = [];
   const binding = (shortcut: string, run: (view: EditorViewType) => boolean, preventDefault = true) => {
     if (!shortcut) return [];
-    if (needsCapsLockShiftGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault });
+    if (needsCapsLockGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault });
     return [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault, run }];
   };
   // 大小写类快捷键用 `KeyBinding.any` 按物理键位匹配，而 `any` 只在 keymap 名字探测全部失败后才运行：
   // Caps Lock 开启时 Alt+Shift+U 会先被 Alt-u 抢走，所以它们也要进 Caps Lock 处理器。
   const selectionCaseBindings = (shortcut: string, run: (view: EditorViewType) => boolean) => {
-    if (shortcut && needsCapsLockShiftGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault: true });
+    if (shortcut && needsCapsLockGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault: true });
     return createQueryEditorSelectionCaseShortcutBindings(shortcut, run);
   };
   // Keep the shortcut on the shared execution-mode path (selection priority + configured cursor/all target),
@@ -1754,6 +1777,9 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           key: "Space",
           run: toggleSelectedBatchColumnSelection,
         },
+        // Let an explicit completion key win against edit commands while the
+        // list is open. A declined or pending list leaves the normal key action.
+        ...createQueryEditorCompletionShortcutBindings(shortcuts.acceptCompletion, (view) => acceptCompletionOrNextSnippetField(view, true)),
         ...binding(shortcuts.find, openSearch),
         ...binding(shortcuts.gotoLine, openGotoLine),
         ...binding(shortcuts.goToLastEditLocation, (currentView) => lastEditLocations?.goBack(currentView) ?? false),
@@ -2104,6 +2130,7 @@ async function expandSelectStar(target = selectStarExpansionTarget.value) {
   const expansion = buildSelectStarExpansion(target.context, columnsByReference, props.dialect, target.qualifierSql, props.databaseType, {
     autoAliasTables: settingsStore.editorSettings.autoAliasTables,
     qualifyColumnCompletions: settingsStore.editorSettings.qualifyColumnCompletions,
+    quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
   });
   if (!expansion) {
     toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
@@ -2601,7 +2628,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         createSqlBlockFoldService(() => props.databaseType, statementBoundaries.foldRangeForState),
         drawSelection(),
         editorClipboardLineEndingsExtension(EditorView),
-        trimmedSelectionLayer(),
+        trimmedSelectionLayer((update) => update.transactions.some((transaction) => transaction.effects.some((effect) => effect.is(refreshInsertValueHintsEffect)))),
         selectionMatchOccurrences(),
         dropCursor(),
         props.readOnly ? [] : scrollPastEnd(),
@@ -2684,6 +2711,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         }),
         initializedRuntime.previewRangeComp.of(sqlExtensions.buildPreviewRangeExtension()),
         sqlExtensions.buildResultSourceRangeExtension(),
+        objectNavigation.buildNavigationHoverExtension(),
         Prec.highest(
           keymap.of([
             { key: "'", run: handleSqlSingleQuote },
@@ -2768,6 +2796,8 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
               }
             }
             if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) {
+              const previousSelection = update.startState.selection.main;
+              if (previousSelection.from === 0 && previousSelection.to === update.startState.doc.length) revealShortPastedDocument(update.view);
               resyncCaretAfterPaste(update.view);
             }
           }
@@ -3624,6 +3654,10 @@ defineExpose({
           :style="{ [SQL_EDITOR_LINE_HEIGHT_CSS_VAR]: settingsStore.editorSettings.sqlLineHeight }"
           @contextmenu="
             (e: MouseEvent) => {
+              if (isObjectNavigationContextMenu(e)) {
+                e.preventDefault();
+                return;
+              }
               if (view) {
                 syncContextMenuStateAtEvent(view, e);
                 dismissHoverTooltip();
@@ -3727,9 +3761,10 @@ defineExpose({
   box-shadow: inset 0 0 0 1px currentColor;
 }
 
-.query-editor--table-navigation-hover :deep(.cm-content),
-.query-editor--table-navigation-hover :deep(.cm-line) {
+:deep(.cm-db-object-navigation-hover) {
+  background-color: var(--dbx-editor-selection-background, rgb(148 163 184 / 38%));
   cursor: pointer;
+  text-decoration: underline;
 }
 
 :deep(.cm-db-execution-preview) {

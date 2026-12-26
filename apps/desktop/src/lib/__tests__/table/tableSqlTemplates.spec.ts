@@ -191,6 +191,11 @@ describe("buildTableInsertTemplate rowCount", () => {
     expect(sql).toBe(["INSERT INTO /* child_table_name */ USING meters", "TAGS ('location_value')", "VALUES (NOW, 1);", "", "INSERT INTO /* child_table_name */ USING meters", "TAGS ('location_value')", "VALUES (NOW, 2);"].join("\n"));
   });
 
+  it("qualifies both the child placeholder and the stable without stripping backticks", () => {
+    const sql = buildTableInsertTemplate({ databaseType: "tdengine", database: "a`b", tableName: "meter`s", tableType: "STABLE", includeDatabaseName: false });
+    expect(sql).toContain("INSERT INTO `a``b`./* child_table_name */ USING `a``b`.`meter``s`");
+  });
+
   it("clamps oversized rowCount to the max", () => {
     const columns = [column({ name: "id", data_type: "int" })];
     const sql = buildTableInsertTemplate({ databaseType: "mysql", tableName: "t", columns, rowCount: 5000 });
@@ -234,6 +239,24 @@ describe("buildTableInsertTemplate rowCount", () => {
     const values = [...sql.matchAll(/VALUES \('([^']*)'\);/g)];
     expect(values[0]![1]).toBe("1");
     expect(values[1]![1]).toBe("2");
+  });
+
+  it("includes regular postgres tsvector columns and omits generated ones", () => {
+    const sql = buildTableInsertTemplate({
+      databaseType: "postgres",
+      schema: "public",
+      tableName: "articles",
+      columns: [
+        column({ name: "id", data_type: "integer" }),
+        column({ name: "search_vector", data_type: "tsvector", is_nullable: false }),
+        column({
+          name: "generated_vector",
+          data_type: "tsvector",
+          extra: "generated always as (to_tsvector('simple', 'x')) stored",
+        }),
+      ],
+    });
+    expect(sql).toBe('INSERT INTO "public"."articles" ("id", "search_vector")\nVALUES (0, \'\'::tsvector);');
   });
 });
 

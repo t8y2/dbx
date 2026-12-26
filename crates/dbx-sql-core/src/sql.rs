@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sqlparser::dialect::OracleDialect;
+use sqlparser::dialect::{Dialect, OracleDialect, SQLiteDialect};
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::models::connection::DatabaseType;
@@ -216,6 +216,9 @@ struct SqlDialectProfile {
     supports_postgres_dollar_quoted_routines: bool,
     supports_hana_script_blocks: bool,
     supports_firebird_routine_blocks: bool,
+    /// SQLite `CREATE TRIGGER ... BEGIN ...; END;`: the body's semicolons do not
+    /// end the statement.
+    supports_sqlite_trigger_blocks: bool,
     /// Whether DB2 SQL PL routines embed their body in the DDL text
     /// (`CREATE [OR REPLACE] PROCEDURE|FUNCTION|TRIGGER ... BEGIN ... END`), so every
     /// internal `;` stays inside the statement (see [`starts_with_db2_routine_block`]).
@@ -255,6 +258,7 @@ impl Default for SqlDialectProfile {
             supports_postgres_dollar_quoted_routines: false,
             supports_hana_script_blocks: false,
             supports_firebird_routine_blocks: false,
+            supports_sqlite_trigger_blocks: false,
             supports_db2_routine_blocks: false,
             supports_go_batch_separator: false,
             keeps_sqlserver_module_batch_at_cursor: false,
@@ -344,6 +348,18 @@ impl SqlDialectProfile {
 
         if matches!(db_type, DatabaseType::Jdbc | DatabaseType::Hive) {
             return Self { supports_oracle_style_routine_bodies: true, ..Self::default() };
+        }
+
+        if matches!(
+            db_type,
+            DatabaseType::Sqlite | DatabaseType::Rqlite | DatabaseType::Turso | DatabaseType::CloudflareD1
+        ) {
+            // SQLite strings have no backslash escapes: '\' is a one-character literal.
+            return Self {
+                supports_backslash_escaped_quotes: false,
+                supports_sqlite_trigger_blocks: true,
+                ..Self::default()
+            };
         }
 
         if matches!(db_type, DatabaseType::InfluxDb3) {
@@ -437,6 +453,18 @@ impl SqlDialectProfile {
             keeps_sqlserver_module_batch_at_cursor: true,
             keeps_sqlserver_control_flow_batches: true,
             supports_nested_block_comments: true,
+            // T-SQL escapes a quote only by doubling it (`'it''s'`); a backslash
+            // is an ordinary character, so `'C:\temp\'` is a complete string.
+            supports_backslash_escaped_quotes: false,
+            ..Self::default()
+        }
+    }
+
+    /// The `;` split inside one SQL Server batch for "run statement at cursor".
+    /// It keeps the generic rules, but T-SQL strings have no backslash escapes.
+    fn sql_server_batch_statements() -> Self {
+        Self {
+            supports_backslash_escaped_quotes: Self::sql_server().supports_backslash_escaped_quotes,
             ..Self::default()
         }
     }
@@ -1115,6 +1143,13 @@ impl SqlStatementSplitter {
                         if firebird_routine_block_is_complete(&self.buffer) {
                             self.push_current_statement(&mut statements);
                         }
+                    } else if self.options.profile.supports_sqlite_trigger_blocks
+                        && starts_with_sqlite_trigger_block(&self.buffer)
+                    {
+                        self.buffer.push(ch);
+                        if sqlite_trigger_block_is_complete(&self.buffer) {
+                            self.push_current_statement(&mut statements);
+                        }
                     } else if self.db2_block.keeps_block_together(self.options, &self.buffer) {
                         self.buffer.push(ch);
                         if self.db2_block.is_complete(&self.buffer) {
@@ -1751,6 +1786,9 @@ fn split_statement_range_at_blank_lines(
     if options.profile.supports_firebird_routine_blocks && starts_with_firebird_routine_block(&statement.text) {
         return vec![statement.clone()];
     }
+    if options.profile.supports_sqlite_trigger_blocks && starts_with_sqlite_trigger_block(&statement.text) {
+        return vec![statement.clone()];
+    }
     if options.profile.supports_db2_routine_blocks && starts_with_db2_routine_block(&statement.text) {
         return vec![statement.clone()];
     }
@@ -2142,32 +2180,36 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
             }
             if ch == '\n' {
                 let line_start = sql[..i].rfind('\n').map_or(0, |pos| pos + 1);
-                let line = sql[line_start..i].trim();
-                if options.profile.supports_slash_line_block_delimiter && line == "/" {
-                    push_statement_range(&mut ranges, sql, start, line_start, options);
-                    start = i + ch.len_utf8();
-                    postgres_dollar_quoted_routine = false;
-                    i = start;
-                    continue;
-                }
-                if let Some(new_delimiter) = options
-                    .profile
-                    .supports_custom_delimiter_commands
-                    .then(|| {
-                        parse_delimiter_command(line)
-                            .filter(|_| !has_executable_sql_with_options(&sql[start..line_start], options))
-                    })
-                    .flatten()
-                {
-                    let before = sql[start..line_start].trim();
-                    if has_executable_sql_with_options(before, options) {
+                // If an earlier delimiter on this same line already advanced `start` past `line_start`,
+                // this line cannot act as a standalone block/delimiter directive and slicing `start..line_start` would panic.
+                if line_start >= start {
+                    let line = sql[line_start..i].trim();
+                    if options.profile.supports_slash_line_block_delimiter && line == "/" {
                         push_statement_range(&mut ranges, sql, start, line_start, options);
+                        start = i + ch.len_utf8();
+                        postgres_dollar_quoted_routine = false;
+                        i = start;
+                        continue;
                     }
-                    custom_delimiter = if new_delimiter == ";" { None } else { Some(new_delimiter.to_string()) };
-                    start = i + ch.len_utf8();
-                    postgres_dollar_quoted_routine = false;
-                    i = start;
-                    continue;
+                    if let Some(new_delimiter) = options
+                        .profile
+                        .supports_custom_delimiter_commands
+                        .then(|| {
+                            parse_delimiter_command(line)
+                                .filter(|_| !has_executable_sql_with_options(&sql[start..line_start], options))
+                        })
+                        .flatten()
+                    {
+                        let before = sql[start..line_start].trim();
+                        if has_executable_sql_with_options(before, options) {
+                            push_statement_range(&mut ranges, sql, start, line_start, options);
+                        }
+                        custom_delimiter = if new_delimiter == ";" { None } else { Some(new_delimiter.to_string()) };
+                        start = i + ch.len_utf8();
+                        postgres_dollar_quoted_routine = false;
+                        i = start;
+                        continue;
+                    }
                 }
             }
         }
@@ -2246,6 +2288,14 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                         && starts_with_firebird_routine_block(&sql[start..i])
                     {
                         if !firebird_routine_block_is_complete(&sql[start..i + ch.len_utf8()]) {
+                            i += ch.len_utf8();
+                            continue;
+                        }
+                        push_statement_range(&mut ranges, sql, start, i + ch.len_utf8(), options);
+                    } else if options.profile.supports_sqlite_trigger_blocks
+                        && starts_with_sqlite_trigger_block(&sql[start..i])
+                    {
+                        if !sqlite_trigger_block_is_complete(&sql[start..i + ch.len_utf8()]) {
                             i += ch.len_utf8();
                             continue;
                         }
@@ -2524,7 +2574,11 @@ fn find_sqlserver_statement_at_cursor(sql: &str, cursor_pos: usize) -> String {
                 return statement;
             }
             let relative_cursor = sql[..cursor].encode_utf16().count() - sql[..batch.start].encode_utf16().count();
-            return find_statement_at_cursor_with_options(&batch.text, relative_cursor, SqlParsingOptions::default());
+            return find_statement_at_cursor_with_options(
+                &batch.text,
+                relative_cursor,
+                SqlParsingOptions::from_profile(SqlDialectProfile::sql_server_batch_statements()),
+            );
         }
 
         if cursor < batch.start {
@@ -2539,7 +2593,7 @@ fn find_sqlserver_statement_at_cursor(sql: &str, cursor_pos: usize) -> String {
                 return find_statement_at_cursor_with_options(
                     &prev.text,
                     relative_cursor,
-                    SqlParsingOptions::default(),
+                    SqlParsingOptions::from_profile(SqlDialectProfile::sql_server_batch_statements()),
                 );
             }
             return batch.text.clone();
@@ -2647,13 +2701,37 @@ fn sqlserver_top_level_tokens(sql: &str) -> Vec<SqlServerTopLevelToken<'_>> {
 
 /// `tokens[index]` opens a real block (`BEGIN ... END`, `BEGIN TRY`,
 /// `BEGIN CATCH`) rather than a transaction or conversation, which has no
-/// matching `END`.
+/// matching `END`. Empty statements after `BEGIN` are skipped before the
+/// decision: T-SQL accepts `BEGIN ; ... ; END`, and the TypeScript block
+/// scanner ignores `;` the same way. With no significant token after `BEGIN`
+/// (`... AS BEGIN`, `IF @x = 1 BEGIN` mid-typing), the block body has not
+/// arrived yet, so a block is considered open.
 fn sqlserver_begins_block(tokens: &[SqlServerTopLevelToken<'_>], index: usize) -> bool {
-    let Some(next) = tokens.get(index + 1) else {
+    let mut cursor = index + 1;
+    while let Some(next) = tokens.get(cursor) {
+        if next.text == ";" {
+            cursor += 1;
+            continue;
+        }
+        return !["TRANSACTION", "TRAN", "DISTRIBUTED", "DIALOG", "CONVERSATION"]
+            .iter()
+            .any(|keyword| next.is_word(keyword));
+    }
+    true
+}
+
+/// Strict variant for a batch's first token: `BEGIN` must be followed by a
+/// word token (not `;`, not EOF) that does not name a transaction or
+/// conversation. `BEGIN; SELECT 1; END;` stays a transaction split per
+/// statement, matching the TypeScript `opensSqlServerTopLevelBlock`.
+fn sqlserver_starts_block_batch(tokens: &[SqlServerTopLevelToken<'_>]) -> bool {
+    let Some(second) = tokens.get(1) else {
         return false;
     };
-    next.text != ";"
-        && !["TRANSACTION", "TRAN", "DISTRIBUTED", "DIALOG", "CONVERSATION"].iter().any(|keyword| next.is_word(keyword))
+    second.text != ";"
+        && !["TRANSACTION", "TRAN", "DISTRIBUTED", "DIALOG", "CONVERSATION"]
+            .iter()
+            .any(|keyword| second.is_word(keyword))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2699,7 +2777,18 @@ fn sqlserver_top_level_blocks(sql: &str) -> Vec<SqlServerControlFlowBlock> {
             continue;
         }
         if token.is_word("BEGIN") {
-            if !sqlserver_begins_block(&tokens, index) {
+            // A statement-leading `BEGIN;` is a transaction (`BEGIN;\nSELECT 1;`
+            // splits per statement, as the batch-start check also decides). A
+            // `BEGIN` inside a statement (`IF @x = 1 BEGIN; ...`, a module body
+            // `... AS BEGIN ; ...`) opens a block even when empty statements
+            // follow it.
+            let statement_leading = index == 0 || tokens.get(index - 1).is_some_and(|prev| prev.text == ";");
+            let opens_block = if statement_leading {
+                sqlserver_starts_block_batch(&tokens[index..])
+            } else {
+                sqlserver_begins_block(&tokens, index)
+            };
+            if !opens_block {
                 continue;
             }
             let frame = match pending_try.take() {
@@ -2813,7 +2902,7 @@ fn starts_with_sqlserver_control_flow_batch(sql: &str) -> bool {
             && tokens.iter().any(|token| token.is_word("BEGIN"))
             && tokens.iter().any(|token| token.is_word("END"));
     }
-    first.is_word("BEGIN") && sqlserver_begins_block(&tokens, 0) && tokens.iter().any(|token| token.is_word("END"))
+    first.is_word("BEGIN") && sqlserver_starts_block_batch(&tokens) && tokens.iter().any(|token| token.is_word("END"))
 }
 
 pub fn starts_with_sqlserver_module_ddl(sql: &str) -> bool {
@@ -4418,7 +4507,7 @@ fn keeps_sqlserver_control_flow_batch(options: SqlParsingOptions, statement_head
     if first.is_word("IF") || first.is_word("WHILE") {
         return true;
     }
-    if first.is_word("BEGIN") && sqlserver_begins_block(&tokens, 0) {
+    if first.is_word("BEGIN") && sqlserver_starts_block_batch(&tokens) {
         return true;
     }
     keeps_sqlserver_module_batch(options, statement_head)
@@ -4766,43 +4855,66 @@ impl FirebirdRoutineBlock {
     }
 
     fn is_complete(&self) -> bool {
-        if !self.starts_block() {
-            return false;
-        }
-
-        let mut block_depth = 0usize;
-        let mut case_depth = 0usize;
-        let mut saw_begin = false;
-
-        for (index, token) in self.tokens.iter().enumerate() {
-            if token.is_word("BEGIN") {
-                if previous_adjacent_word(&self.tokens, index).is_some_and(|previous| previous == "END") {
-                    continue;
-                }
-                block_depth += 1;
-                saw_begin = true;
-                continue;
-            }
-            if token.is_word("CASE") {
-                if previous_adjacent_word(&self.tokens, index).is_none_or(|previous| previous != "END") {
-                    case_depth += 1;
-                }
-                continue;
-            }
-            if token.is_word("END") {
-                if case_depth > 0 {
-                    case_depth -= 1;
-                } else {
-                    block_depth = block_depth.saturating_sub(1);
-                }
-            }
-        }
-
-        saw_begin
-            && block_depth == 0
-            && case_depth == 0
-            && self.tokens.last().is_some_and(OraclePlSqlToken::is_semicolon)
+        self.starts_block() && begin_end_block_is_closed(&self.tokens)
     }
+}
+
+/// Whether a `BEGIN ... END` body (with `CASE ... END` expressions inside it)
+/// has closed and the statement ends with `;`.
+fn begin_end_block_is_closed(tokens: &[OraclePlSqlToken]) -> bool {
+    let mut block_depth = 0usize;
+    let mut case_depth = 0usize;
+    let mut saw_begin = false;
+
+    for (index, token) in tokens.iter().enumerate() {
+        if token.is_word("BEGIN") {
+            if previous_adjacent_word(tokens, index).is_some_and(|previous| previous == "END") {
+                continue;
+            }
+            block_depth += 1;
+            saw_begin = true;
+            continue;
+        }
+        if token.is_word("CASE") {
+            if previous_adjacent_word(tokens, index).is_none_or(|previous| previous != "END") {
+                case_depth += 1;
+            }
+            continue;
+        }
+        if token.is_word("END") {
+            if case_depth > 0 {
+                case_depth -= 1;
+            } else {
+                block_depth = block_depth.saturating_sub(1);
+            }
+        }
+    }
+
+    saw_begin && block_depth == 0 && case_depth == 0 && tokens.last().is_some_and(OraclePlSqlToken::is_semicolon)
+}
+
+/// SQLite `CREATE [TEMP | TEMPORARY] TRIGGER ...`; its body is `BEGIN ... END`.
+fn starts_with_sqlite_trigger_block(sql: &str) -> bool {
+    let tokens = oracle_plsql_tokens(sql);
+    let mut words = tokens.iter().take(3).map(OraclePlSqlToken::as_word);
+    if words.next().flatten() != Some("CREATE") {
+        return false;
+    }
+    match words.next().flatten() {
+        Some("TRIGGER") => true,
+        Some("TEMP" | "TEMPORARY") => words.next().flatten() == Some("TRIGGER"),
+        _ => false,
+    }
+}
+
+fn sqlite_trigger_block_is_complete(sql: &str) -> bool {
+    // SQLite's sqlite3_complete() requires the token suffix "; END ;" for triggers.
+    // A WHEN expression can end with CASE ... END immediately before the body's BEGIN.
+    let tokens = plsql_tokens_for_dialect(&SQLiteDialect {}, sql).unwrap_or_else(|| oracle_plsql_tokens(sql));
+    matches!(
+        tokens.as_slice(),
+        [.., OraclePlSqlToken::Semicolon, end, OraclePlSqlToken::Semicolon] if end.is_word("END")
+    )
 }
 
 /// DB2 SQL PL routines embed the body in the DDL text itself
@@ -5475,22 +5587,22 @@ fn push_other_token(tokens: &mut Vec<OraclePlSqlToken>) {
 }
 
 fn oracle_plsql_tokens(sql: &str) -> Vec<OraclePlSqlToken> {
-    let dialect = OracleDialect {};
-    if let Ok(tokens) = Tokenizer::new(&dialect, sql).tokenize() {
-        let mut out = Vec::new();
-        for token in tokens {
-            if let Some(mapped) = OraclePlSqlToken::from_sqlparser_token(token) {
-                if mapped == OraclePlSqlToken::Other {
-                    push_other_token(&mut out);
-                } else {
-                    out.push(mapped);
-                }
+    plsql_tokens_for_dialect(&OracleDialect {}, sql).unwrap_or_else(|| oracle_plsql_tokens_fallback(sql))
+}
+
+fn plsql_tokens_for_dialect(dialect: &dyn Dialect, sql: &str) -> Option<Vec<OraclePlSqlToken>> {
+    let tokens = Tokenizer::new(dialect, sql).tokenize().ok()?;
+    let mut out = Vec::new();
+    for token in tokens {
+        if let Some(mapped) = OraclePlSqlToken::from_sqlparser_token(token) {
+            if mapped == OraclePlSqlToken::Other {
+                push_other_token(&mut out);
+            } else {
+                out.push(mapped);
             }
         }
-        return out;
     }
-
-    oracle_plsql_tokens_fallback(sql)
+    Some(out)
 }
 
 fn oracle_plsql_tokens_fallback(sql: &str) -> Vec<OraclePlSqlToken> {
@@ -6177,6 +6289,48 @@ END PKG1;"#;
         assert_eq!(
             split_sql_statements_for_database(sql, DatabaseType::Postgres),
             vec![r#"SELECT 'dir\'"#, "DELETE FROM users"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_plain_string_ends_before_a_trailing_backslash() {
+        // T-SQL escapes a quote only by doubling it, so `ESCAPE '\'` and
+        // `'C:\exports\'` are complete strings.
+        let sql = "SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\';\nUPDATE settings SET export_dir = 'C:\\exports\\', note = 'x;y' WHERE id = 1;";
+        let expected = vec![
+            r#"SELECT * FROM products WHERE code LIKE 'A\_%' ESCAPE '\'"#,
+            r#"UPDATE settings SET export_dir = 'C:\exports\', note = 'x;y' WHERE id = 1"#,
+        ];
+
+        assert_eq!(split_sql_statements_for_database(sql, DatabaseType::SqlServer), expected);
+
+        let mut splitter =
+            SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::SqlServer));
+        let mut streamed = splitter.push_chunk(sql);
+        streamed.extend(splitter.finish());
+        assert_eq!(streamed, expected);
+
+        for (marker, statement) in [("ESCAPE", expected[0]), ("export_dir", expected[1])] {
+            let cursor = sql[..sql.find(marker).unwrap()].encode_utf16().count();
+            assert_eq!(
+                find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer),
+                statement,
+                "cursor on {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlserver_go_batches_split_after_a_string_with_a_trailing_backslash() {
+        let sql = "SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\'\nGO\nCREATE VIEW v AS SELECT 'C:\\exports\\' AS dir\nGO\nSELECT 1";
+
+        assert_eq!(
+            super::split_sql_batches(sql),
+            vec![
+                r#"SELECT * FROM products WHERE code LIKE 'A\_%' ESCAPE '\'"#,
+                r#"CREATE VIEW v AS SELECT 'C:\exports\' AS dir"#,
+                "SELECT 1",
+            ]
         );
     }
 
@@ -7616,6 +7770,91 @@ SELECT 2 FROM RDB$DATABASE;";
     }
 
     #[test]
+    fn sqlite_split_keeps_trigger_block_together() {
+        let trigger = "CREATE TRIGGER orders_audit AFTER INSERT ON orders\nBEGIN\n  INSERT INTO audit VALUES (NEW.id, CASE WHEN NEW.total > 100 THEN 'big' ELSE 'small' END);\n  UPDATE stats SET n = n + 1;\nEND;";
+        let sql = format!("CREATE TABLE orders(id INTEGER PRIMARY KEY, total REAL);\n{trigger}\nINSERT INTO orders(total) VALUES (9.5);");
+
+        assert_eq!(
+            split_sql_statements_for_database(&sql, DatabaseType::Sqlite),
+            vec![
+                "CREATE TABLE orders(id INTEGER PRIMARY KEY, total REAL)",
+                trigger,
+                "INSERT INTO orders(total) VALUES (9.5)"
+            ]
+        );
+        let cursor = sql.find("UPDATE stats").unwrap();
+        assert_eq!(find_statement_at_cursor_for_database(&sql, cursor, DatabaseType::Sqlite), trigger);
+    }
+
+    #[test]
+    fn sqlite_trigger_when_case_is_followed_by_the_body_and_a_separate_statement() {
+        let trigger = "CREATE TRIGGER t AFTER INSERT ON a WHEN CASE WHEN NEW.x > 0 THEN 1 ELSE 0 END BEGIN\n  INSERT INTO b VALUES (CASE WHEN NEW.x = 1 THEN 0 ELSE NEW.x END);\n  UPDATE c SET n = n + 1; /* body */ END;";
+        let sql = format!("{trigger} SELECT 1;");
+        for db in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            assert_eq!(split_sql_statements_for_database(&sql, db), vec![trigger, "SELECT 1"]);
+            assert_eq!(find_statement_at_cursor_for_database(&sql, sql.find("UPDATE c").unwrap(), db), trigger);
+        }
+    }
+
+    #[test]
+    fn sqlite_split_keeps_trigger_with_quoted_begin_end_identifiers_together() {
+        for name in ["[END]", "`END`", "\"END\"", "[BEGIN]", "`BEGIN`"] {
+            let trigger =
+                format!("CREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO {name} VALUES (1); DELETE FROM b; END;");
+            let sql = format!("{trigger} SELECT 1;");
+            assert_eq!(
+                split_sql_statements_for_database(&sql, DatabaseType::Sqlite),
+                vec![trigger.as_str(), "SELECT 1"],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlite_split_keeps_temp_trigger_block_together() {
+        let sql = "CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM c; END; SELECT 1;";
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::Sqlite),
+            vec!["CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM c; END;", "SELECT 1"]
+        );
+    }
+
+    #[test]
+    fn sqlite_backslash_is_a_literal_character_in_strings() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "SELECT replace(path, '\\', '/') FROM files; DELETE FROM files WHERE path = 'tmp';",
+                &["SELECT replace(path, '\\', '/') FROM files", "DELETE FROM files WHERE path = 'tmp'"],
+            ),
+            ("SELECT '\\'; SELECT 2;", &["SELECT '\\'", "SELECT 2"]),
+            ("SELECT 'C:\\dir\\'; SELECT 2;", &["SELECT 'C:\\dir\\'", "SELECT 2"]),
+            (
+                "SELECT * FROM t WHERE name LIKE 'A\\_%' ESCAPE '\\'; SELECT 1;",
+                &["SELECT * FROM t WHERE name LIKE 'A\\_%' ESCAPE '\\'", "SELECT 1"],
+            ),
+            ("SELECT 'a\\\\'; SELECT 2;", &["SELECT 'a\\\\'", "SELECT 2"]),
+            ("SELECT 'it''s'; SELECT 2;", &["SELECT 'it''s'", "SELECT 2"]),
+            ("SELECT \"a\\\"; SELECT 2;", &["SELECT \"a\\\"", "SELECT 2"]),
+        ];
+        for db in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            for (sql, expected) in cases {
+                assert_eq!(split_sql_statements_for_database(sql, db), *expected, "{db:?}: {sql}");
+            }
+            let sql = "SELECT '\\'; DELETE FROM files;";
+            assert_eq!(
+                find_statement_at_cursor_for_database(sql, sql.find("DELETE").unwrap(), db),
+                "DELETE FROM files"
+            );
+        }
+
+        let mysql = "SELECT 'it\\'s; ok'; SELECT 2;";
+        assert_eq!(
+            split_sql_statements_for_database(mysql, DatabaseType::Mysql),
+            vec!["SELECT 'it\\'s; ok'", "SELECT 2"]
+        );
+    }
+
+    #[test]
     fn firebird_split_keeps_procedure_with_declarations_together() {
         let sql = "\
 CREATE OR ALTER PROCEDURE SP_GET_USER (USER_ID INT)
@@ -7637,6 +7876,17 @@ SELECT 1 FROM RDB$DATABASE;";
                 "CREATE OR ALTER PROCEDURE SP_GET_USER (USER_ID INT)\nRETURNS (USERNAME VARCHAR(50), TOTAL_AMOUNT NUMERIC(18, 2))\nAS\nDECLARE VARIABLE V_TEMP NUMERIC(18, 2);\nDECLARE VARIABLE V_STATUS INT;\nBEGIN\n  SELECT FIRST 1 NAME FROM USERS WHERE ID = :USER_ID INTO :USERNAME;\n  V_TEMP = 100.50;\n  TOTAL_AMOUNT = :V_TEMP;\n  SUSPEND;\nEND;",
                 "SELECT 1 FROM RDB$DATABASE"
             ]
+        );
+    }
+
+    #[test]
+    fn firebird_split_keeps_if_for_while_bodies_together() {
+        let procedure = "CREATE OR ALTER PROCEDURE SP_FLAGS\nRETURNS (N INT)\nAS\nDECLARE VARIABLE I INT = 0;\nBEGIN\n  IF (I = 0) THEN\n  BEGIN\n    N = 1;\n  END\n  ELSE\n    N = 2;\n  FOR SELECT ID FROM USERS INTO :N DO\n  BEGIN\n    SUSPEND;\n  END\n  WHILE (I < 3) DO\n  BEGIN\n    I = I + 1;\n  END\nEND;";
+        let sql = format!("{procedure}\nSELECT 1 FROM RDB$DATABASE;");
+
+        assert_eq!(
+            split_sql_statements_for_database(&sql, DatabaseType::Firebird),
+            vec![procedure, "SELECT 1 FROM RDB$DATABASE"]
         );
     }
 
@@ -9642,6 +9892,27 @@ END CATCH";
         );
     }
 
+    #[test]
+    fn sqlserver_current_statement_still_splits_bare_semicolon_begin_transaction() {
+        // #17411: `BEGIN;` at a statement boundary stays a transaction, the
+        // same as the splitter decides, so cursor lookup returns the statement
+        // under the cursor rather than the whole batch.
+        let sql = "BEGIN;\nSELECT 1;\nCOMMIT;";
+        let cursor = sql[..sql.find("SELECT 1").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer), "SELECT 1");
+
+        let sql = "BEGIN\n;SELECT 1;\nEND";
+        let cursor = sql[..sql.find("SELECT 1").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer), "SELECT 1");
+    }
+
+    #[test]
+    fn sqlserver_current_statement_keeps_a_module_body_whose_begin_is_followed_by_semicolons() {
+        let sql = "CREATE PROCEDURE p AS\nbegin\n\t;exec('select 1')\n;end;";
+        let cursor = sql[..sql.find("exec").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer), sql);
+    }
+
     // #13051: the reported script begins with `SET XACT_ABORT ON;`, so the batch
     // does not start with the block. The statement at the cursor is still found
     // by the enclosing top-level BEGIN TRY ... END CATCH block instead of being
@@ -9965,6 +10236,56 @@ END";
     }
 
     #[test]
+    fn sqlserver_statement_splitter_keeps_a_module_body_whose_begin_is_followed_by_semicolons() {
+        // #17411: T-SQL accepts empty statements right after the module body's
+        // BEGIN (`AS begin ; exec(...) ; end;`). The first `;` must not end the
+        // batch: the body's BEGIN is still the block opener.
+        let sql = "CREATE PROCEDURE v5.APrcGetGridDataNav_Demo(\"@nManID\" int, \"@sUserID\" varchar)\nAS \nbegin\t\n\t;exec('select 1')\n;end;";
+
+        assert_eq!(split_sql_statements_for_database(sql, DatabaseType::SqlServer), vec![sql.to_string()]);
+        assert_eq!(
+            super::sql_execution_plan_for_database_with_compatibility(sql, DatabaseType::Kingbase, Some("sqlserver"))
+                .statements,
+            vec![sql.to_string()]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_a_module_batch_ending_before_a_following_statement() {
+        let sql = "CREATE PROCEDURE p AS\nbegin\n\t;exec('select 1')\n;end;\nSELECT 999;";
+
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["CREATE PROCEDURE p AS\nbegin\n\t;exec('select 1')\n;end;", "SELECT 999"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_begin_after_semicolon_as_block_inside_if_batch() {
+        let sql = "IF @x = 1 BEGIN;\nSELECT 1;\nEND\nSELECT 999;";
+
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["IF @x = 1 BEGIN;\nSELECT 1;\nEND", "SELECT 999"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_still_splits_a_transaction_begin_with_a_semicolon() {
+        // `BEGIN;` at the start of a batch is a transaction, not a block: the
+        // TypeScript `opensSqlServerTopLevelBlock` reads its next word token
+        // strictly and sees none. Keep the two splitters in agreement.
+        for sql in ["BEGIN;", "BEGIN;\nSELECT 1;", "BEGIN;\nSELECT 1;\nCOMMIT;"] {
+            let expected = sql
+                .trim_end_matches(';')
+                .split(";\n")
+                .map(|part| part.trim().trim_end_matches(';').to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(split_sql_statements_for_database(sql, DatabaseType::SqlServer), expected, "{sql}");
+        }
+    }
+
+    #[test]
     fn sqlserver_statement_splitter_splits_a_same_line_statement_after_a_batch() {
         let sql = "CREATE PROCEDURE p AS BEGIN SELECT 1; END; SELECT 999;";
 
@@ -10157,6 +10478,35 @@ delimiter ;";
             ranges.iter().map(|range| range.text.as_str()).collect::<Vec<_>>(),
             vec!["select COUNT(1) FROM your_table", "select COUNT(1) FROM your_table;"]
         );
+    }
+
+    #[test]
+    fn delimiter_reset_after_unterminated_statement_does_not_panic_in_statement_ranges() {
+        let sql = "SELECT 1\nDELIMITER ;\nSELECT 2;";
+        let ranges =
+            split_sql_statement_ranges_with_options(sql, SqlParsingOptions::for_database_type(DatabaseType::Mysql));
+        assert_eq!(
+            ranges.iter().map(|range| range.text.as_str()).collect::<Vec<_>>(),
+            vec!["SELECT 1\nDELIMITER", "SELECT 2"]
+        );
+
+        // With default options (where `#` is not treated as a line comment), `DELIMITER $$`
+        // after `#` comments does not activate a custom delimiter, so the `;` on `DELIMITER ;`
+        // advances `start` past `line_start` before the trailing `\n` is processed.
+        let hash_comment_script = "\
+# comment
+DELIMITER $$
+
+CREATE PROCEDURE test_proc()
+BEGIN
+    SELECT 1;
+END$$
+
+DELIMITER ;
+CALL test_proc();
+DROP PROCEDURE IF EXISTS test_proc;";
+        let cursor = hash_comment_script[..hash_comment_script.find("CALL test_proc").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor(hash_comment_script, cursor), "CALL test_proc()");
     }
 
     #[test]

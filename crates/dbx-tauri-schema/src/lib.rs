@@ -12,6 +12,7 @@ macro_rules! define_registry {
 
 define_registry![
     list_databases,
+    list_sqlserver_sidebar_databases,
     list_database_metadata,
     list_database_storage,
     list_xugu_tablespaces,
@@ -58,6 +59,7 @@ define_registry![
     list_reference_keys,
     list_foreign_keys,
     list_foreign_keys_for_database,
+    load_schema_diff_metadata,
     list_triggers,
     list_constraints,
     list_partitions,
@@ -108,13 +110,15 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 72);
+        assert_eq!(COMMANDS.len(), 74);
         assert!(handles("list_databases"));
+        assert!(handles("list_sqlserver_sidebar_databases"));
         assert!(handles("list_doris_partitions"));
         assert!(handles("get_mysql_partition_design"));
         assert!(!handles("apply_mysql_partition_change"));
         assert!(handles("list_table_children"));
         assert!(handles("get_table_metadata_batch"));
+        assert!(handles("load_schema_diff_metadata"));
         assert!(handles("load_schema_diff_routines"));
         assert!(handles("prepare_oracle_routine_save"));
         assert!(handles("prepare_oracle_routine_plan"));

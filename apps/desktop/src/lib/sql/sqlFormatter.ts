@@ -6,6 +6,7 @@ import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter"
 import { indentRoutineBlocks, protectOracleRoutineComments } from "@/lib/sql/routineBlockLayout";
 import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import { collectSqlDatabaseLinkRanges } from "@/lib/sql/sqlDatabaseLinks";
+import { postgresParameterDialect } from "@/lib/sql/postgresParameterDialect";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 export type SqlFormatDialect = "mysql" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "clickhouse" | "dameng" | "duckdb" | "tdengine" | "cypher" | "generic";
@@ -793,7 +794,13 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   const emptyLineMode = normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode !== "inherit" ? normalizedSettings.emptyLineMode : normalizedSettings.preserveEmptyLines ? "preserve" : "remove";
   const linesBetweenQueries =
     normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "remove" ? 0 : normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "single" && normalizedSettings.linesBetweenQueries === 2 ? 1 : normalizedSettings.linesBetweenQueries;
-  const options = sqlFormatterOptions({ ...normalizedSettings, linesBetweenQueries });
+  const settingsForLayout = { ...normalizedSettings, linesBetweenQueries };
+  const options = sqlFormatterOptions(settingsForLayout, dialect);
+  const postgresFallback = () => ({
+    language: "postgresql",
+    dialectOptions: postgresParameterDialect(sqlFormatter.postgresql, normalizedSettings.paramTypes?.positional),
+    cfg: sqlFormatterOptions(settingsForLayout, "postgres"),
+  });
   const routineComments = dialect === "oracle" ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
   // The external formatter reindents multiline block comments and drops CRs.
   // Preserve affected comments until all formatting and layout passes finish.
@@ -831,7 +838,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
         : dialect === "oracle"
           ? resolveOracleExtendedDialect(sqlFormatter)
           : dialect === "postgres"
-            ? resolvePostgresMergeDialect(sqlFormatter)
+            ? postgresParameterDialect(resolvePostgresMergeDialect(sqlFormatter), normalizedSettings.paramTypes?.positional)
             : undefined;
   const formatWithFallback = (input: string): string => {
     try {
@@ -846,7 +853,8 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       // that tolerates most of these, before surfacing the failure.
       if (language !== "postgresql") {
         try {
-          return format(input, { language: "postgresql", ...options });
+          const fallback = postgresFallback();
+          return formatDialect(input, { dialect: fallback.dialectOptions, ...fallback.cfg });
         } catch {
           // fall through to the original error below
         }
@@ -906,7 +914,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       const primary = await formatSqlTabularRightFirstKeyword({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
       if (primary !== null) return primary;
       if (language !== "postgresql") {
-        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
+        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, ...postgresFallback(), options: layoutOptions });
         if (pgFallback !== null) return pgFallback;
       }
       return formatWithFallback(input);
@@ -915,7 +923,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       const primary = await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
       if (primary !== null) return primary;
       if (normalizedSettings.layoutStyle === "clauseNewline" && language !== "postgresql") {
-        const pgFallback = await formatSqlLayout({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
+        const pgFallback = await formatSqlLayout({ sql: input, ...postgresFallback(), options: layoutOptions });
         if (pgFallback !== null) return pgFallback;
       }
     }

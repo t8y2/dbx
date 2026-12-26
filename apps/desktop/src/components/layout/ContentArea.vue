@@ -223,6 +223,7 @@ import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection, isMaxComputeJdbcConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import { supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { chartableColumnIndexes } from "@/lib/dataGrid/chartData";
+import { elasticsearchDocumentHitsFromBody } from "@/lib/elasticsearch/elasticsearchDocumentHits";
 import { elasticsearchJsonResponseForResult } from "@/lib/elasticsearch/elasticsearchJsonResponse";
 import { elasticsearchProfileBodyForResult, parseElasticsearchProfile } from "@/lib/elasticsearch/elasticsearchProfile";
 import * as api from "@/lib/backend/api";
@@ -1034,14 +1035,38 @@ const canShowProfile = computed(() => {
   const body = activeElasticsearchProfileBody.value;
   return body !== null && parseElasticsearchProfile(body) !== null;
 });
-/** Toggle between the _source table and the raw JSON panel for Elasticsearch REST results. */
-const showElasticsearchRawJson = ref(false);
+/**
+ * Elasticsearch results that carry documents can be read three ways: the
+ * Kibana-style document split view (default), the _source table, and the raw
+ * JSON response. Other databases never take part in this switch.
+ */
+type ElasticsearchResultView = "documents" | "table" | "json" | "raw";
+const elasticsearchResultView = ref<ElasticsearchResultView>("documents");
+const showElasticsearchRawJson = computed(() => elasticsearchResultView.value === "json" || elasticsearchResultView.value === "raw");
 watch(
   () => props.activeTab.result?.elasticsearch_raw_body,
   () => {
-    showElasticsearchRawJson.value = false;
+    // Every new response starts on the document view, like Kibana does.
+    elasticsearchResultView.value = "documents";
   },
 );
+/** Search hits backing the split view; empty for every non-Elasticsearch result. */
+const activeElasticsearchDocuments = computed(() => {
+  if (activeEffectiveDatabaseType.value !== "elasticsearch" && activeEffectiveDatabaseType.value !== "easysearch") return [];
+  return elasticsearchDocumentHitsFromBody(props.activeTab.result?.elasticsearch_raw_body);
+});
+/**
+ * Kibana-style split view. Both gates must hold — an Elasticsearch-family
+ * connection AND documents in the result — so relational results keep going
+ * straight to DataGrid with no behavioural change.
+ */
+const hasElasticsearchDocumentView = computed(() => activeElasticsearchDocuments.value.length > 0);
+/** Panel view for the raw-body result; the panel's own switch writes back through update:view. */
+const elasticsearchPanelView = computed<"raw" | "json" | "document">(() => (elasticsearchResultView.value === "raw" ? "raw" : elasticsearchResultView.value === "json" ? "json" : "document"));
+function onElasticsearchPanelViewChange(view: "raw" | "json" | "document") {
+  elasticsearchResultView.value = view === "document" ? "documents" : view;
+}
+const showElasticsearchDocumentSplit = computed(() => elasticsearchResultView.value === "documents" && hasElasticsearchDocumentView.value && !activeElasticsearchJsonResponse.value);
 const resultArchiveExporting = ref(false);
 const queryResultTransferOpen = ref(false);
 const queryResultTransferSourceTabId = ref<string>();
@@ -1384,7 +1409,8 @@ function copyActiveResult(isWorkspaceValid: () => boolean = () => true): boolean
   const isValid = () => request === gridCopyRequest && isWorkspaceValid() && props.activeTab.id === tabId && props.activeTab.result === result && props.activeTab.resultViewGeneration === generation && props.activeOutputView === "result";
   pendingGridCopy.value = { isValid, started: false };
   if (!props.resultOnly) resultsPaneOpen.value = true;
-  showElasticsearchRawJson.value = false;
+  // 复制结果表格 = 切到 table 视图；showElasticsearchRawJson 由 elasticsearchResultView 派生（computed 只读）
+  elasticsearchResultView.value = "table";
   selectOutputView(tabId, "result");
   return true;
 }
@@ -1427,7 +1453,8 @@ function focusResultGrid(): boolean {
   if (props.editorOnly || !hasFocusableQueryResult(props.activeTab) || activeElasticsearchJsonResponse.value || redisResultViewMode.value !== "grid") return false;
   pendingGridFocus.value = { tabId: props.activeTab.id, result: props.activeTab.result!, source: document.activeElement };
   if (!props.resultOnly) resultsPaneOpen.value = true;
-  showElasticsearchRawJson.value = false;
+  // 聚焦结果表格 = 切到 table 视图；showElasticsearchRawJson 由 elasticsearchResultView 派生（computed 只读）
+  elasticsearchResultView.value = "table";
   selectOutputView(props.activeTab.id, "result");
   return true;
 }
@@ -2066,7 +2093,7 @@ function refreshData(): boolean {
     reloadUnavailableDataTab();
     return true;
   }
-  if (activeElasticsearchJsonResponse.value) {
+  if (activeElasticsearchJsonResponse.value || showElasticsearchDocumentSplit.value || showElasticsearchRawJson.value) {
     // Match DataGrid's toolbar refresh intent so multi-result runs are
     // refreshed as a group instead of replacing them with the active result.
     emit("reload", props.activeTab.id, activeResultSql.value, undefined, undefined, undefined, undefined, undefined, "refresh");
@@ -2969,7 +2996,7 @@ defineExpose({
                 />
               </template>
               <div class="ml-auto flex shrink-0 items-center gap-1">
-                <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson && dataGridRef">
+                <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson && !showElasticsearchDocumentSplit && dataGridRef">
                   <DataGridCopyFormatControl
                     toolbar
                     :compact="resultToolbarTier >= 1 || hideToolbarLabels"
@@ -2979,7 +3006,7 @@ defineExpose({
                     @select="dataGridRef?.setDefaultCopyPreference($event)"
                   />
                 </template>
-                <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson">
+                <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson && !showElasticsearchDocumentSplit">
                   <DataGridColumnLayoutPopover :grid="dataGridRef" trigger-class="px-1.5" :compact="resultToolbarTier >= 2 || hideToolbarLabels" />
                   <LightTooltip v-if="dataGridRef?.goToColumnToolbarCapability?.visible" :text="dataGridRef.goToColumnToolbarCapability.tooltip ?? dataGridRef.goToColumnToolbarCapability.label" side="bottom" nowrap>
                     <Button
@@ -3012,7 +3039,7 @@ defineExpose({
                     </Button>
                   </LightTooltip>
                 </template>
-                <Popover v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse" v-model:open="dataGridViewOptionsOpen">
+                <Popover v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchDocumentSplit" v-model:open="dataGridViewOptionsOpen">
                   <PopoverTrigger as-child>
                     <Button variant="ghost" size="icon" class="h-6 w-7 shrink-0 text-foreground hover:bg-accent" :title="t('grid.viewOptions')" :aria-label="t('grid.viewOptions')">
                       <Wrench class="h-4 w-4" />
@@ -3533,8 +3560,34 @@ defineExpose({
             <QueryMessagesView v-else-if="activeOutputView === 'messages'" class="flex-1 min-h-0" :messages="resultMessages" />
 
             <template v-else>
-              <ElasticsearchJsonResponsePanel v-if="activeElasticsearchJsonResponse" ref="elasticsearchJsonResponsePanelRef" class="flex-1 min-h-0" :status="activeElasticsearchJsonResponse.status" :body="activeElasticsearchJsonResponse.body" />
-              <ElasticsearchJsonResponsePanel v-else-if="showElasticsearchRawJson && activeElasticsearchRawBody" ref="elasticsearchJsonResponsePanelRef" class="flex-1 min-h-0" :status="200" :body="activeElasticsearchRawBody" can-show-table @show-table="showElasticsearchRawJson = false" />
+              <ElasticsearchJsonResponsePanel
+                v-if="activeElasticsearchJsonResponse"
+                ref="elasticsearchJsonResponsePanelRef"
+                class="flex-1 min-h-0"
+                :status="activeElasticsearchJsonResponse.status"
+                :body="activeElasticsearchJsonResponse.body"
+                :loading="activeResultIsLoading"
+                :can-paginate="!!activeTab.resultPageSql && !activeTab.isExecuting"
+                :page-offset="activeTab.resultPageOffset ?? 0"
+                :page-limit="activeTab.resultPageLimit ?? 0"
+                @paginate="(offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => emit('paginate', activeTab.id, offset, limit, whereInput, orderBy, appendResult)"
+              />
+              <ElasticsearchJsonResponsePanel
+                v-else-if="activeElasticsearchRawBody && (showElasticsearchDocumentSplit || showElasticsearchRawJson)"
+                ref="elasticsearchJsonResponsePanelRef"
+                class="flex-1 min-h-0"
+                :status="200"
+                :body="activeElasticsearchRawBody"
+                :view="elasticsearchPanelView"
+                :loading="activeResultIsLoading"
+                :can-paginate="!!activeTab.resultPageSql && !activeTab.isExecuting"
+                :page-offset="activeTab.resultPageOffset ?? 0"
+                :page-limit="activeTab.resultPageLimit ?? 0"
+                can-show-table
+                @update:view="onElasticsearchPanelViewChange"
+                @show-table="elasticsearchResultView = 'table'"
+                @paginate="(offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => emit('paginate', activeTab.id, offset, limit, whereInput, orderBy, appendResult)"
+              />
               <DataGrid
                 v-else-if="activeTab.result && hasTabularResult && (!activeTab.isExecuting || !isQueryExecutionErrorResult(activeTab.result))"
                 ref="dataGridRef"
@@ -3648,14 +3701,46 @@ defineExpose({
                     @select-view="selectOutputView(activeTab.id, $event)"
                     @select-result-mode="setRedisResultViewMode"
                   />
-                  <template v-if="activeElasticsearchRawBody">
+                  <template v-if="hasElasticsearchDocumentView">
+                    <div class="mx-1 h-4 w-px shrink-0 bg-border" />
+                    <div class="inline-flex h-6 shrink-0 items-center rounded-md border bg-muted/40 p-0.5" role="group" :aria-label="t('esResult.viewSwitch')">
+                      <button
+                        type="button"
+                        class="h-5 rounded-[3px] px-2 text-xs leading-none transition-colors"
+                        :class="elasticsearchResultView === 'documents' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                        :aria-pressed="elasticsearchResultView === 'documents'"
+                        @click="elasticsearchResultView = 'documents'"
+                      >
+                        {{ t("esResult.documentsTab") }}
+                      </button>
+                      <button
+                        type="button"
+                        class="h-5 rounded-[3px] px-2 text-xs leading-none transition-colors"
+                        :class="elasticsearchResultView === 'table' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                        :aria-pressed="elasticsearchResultView === 'table'"
+                        @click="elasticsearchResultView = 'table'"
+                      >
+                        {{ t("tabs.tableData") }}
+                      </button>
+                      <button
+                        type="button"
+                        class="h-5 rounded-[3px] px-2 text-xs leading-none transition-colors"
+                        :class="elasticsearchResultView === 'json' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                        :aria-pressed="elasticsearchResultView === 'json'"
+                        @click="elasticsearchResultView = 'json'"
+                      >
+                        {{ t("redis.jsonView") }}
+                      </button>
+                    </div>
+                  </template>
+                  <template v-else-if="activeElasticsearchRawBody">
                     <div class="mx-1 h-4 w-px bg-border" />
                     <button
                       type="button"
                       class="inline-flex h-5 shrink-0 items-center rounded-sm border border-transparent px-2 text-xs leading-none transition-colors"
                       :class="showElasticsearchRawJson ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:text-foreground'"
                       :aria-pressed="showElasticsearchRawJson"
-                      @click="showElasticsearchRawJson = !showElasticsearchRawJson"
+                      @click="elasticsearchResultView = showElasticsearchRawJson ? 'table' : 'json'"
                     >
                       {{ showElasticsearchRawJson ? t("tabs.tableData") : t("redis.jsonView") }}
                     </button>

@@ -11742,6 +11742,7 @@ export default withEnglishFallback({
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
+    shortcutGoToObjectDefinition: "개체 정의로 이동",
     mcpWindowsNative: "데스크톱에서 직접 설치하며 PowerShell이나 CMD가 필요 없습니다.",
     mcpManualCommands: "수동 설치 명령(복사만)",
     mcpCmdUnavailable: "CMD는 Windows x64만 지원하므로 먼저 안정적인 버전 번호를 가져와야 합니다.",

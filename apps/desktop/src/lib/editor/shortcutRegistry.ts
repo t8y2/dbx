@@ -103,6 +103,7 @@ export type ShortcutActionId =
   | "find"
   | "gotoLine"
   | "goToLastEditLocation"
+  | "goToObjectDefinition"
   | "replace"
   | "refreshData"
   | "toggleResultsPane"
@@ -814,6 +815,13 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutGoToLastEditLocation",
     scope: "editor",
     defaultShortcut: "Shift+Mod+Backspace",
+  },
+  {
+    id: "goToObjectDefinition",
+    labelKey: "settings.shortcutGoToObjectDefinition",
+    scope: "editor",
+    // F12 opens DevTools in WebView2 before the editor receives the event.
+    defaultShortcut: "Mod+Alt+O",
   },
   {
     id: "replace",

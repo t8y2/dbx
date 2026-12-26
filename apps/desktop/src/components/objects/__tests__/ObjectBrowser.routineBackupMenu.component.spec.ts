@@ -73,7 +73,9 @@ vi.mock("@/components/ui/CustomContextMenu.vue", () => ({
     setup(props, { slots }) {
       return () =>
         slots.default?.({
-          onContextMenu: () => {
+          onContextMenu: (event?: MouseEvent) => {
+            event?.preventDefault();
+            event?.stopPropagation();
             const items = typeof props.items === "function" ? props.items() : props.items;
             mocks.lastMenuLabels = items.map((item: { label?: string }) => item.label ?? "");
             items.find((item: { label?: string }) => item.label === mocks.contextMenuAction)?.action?.();

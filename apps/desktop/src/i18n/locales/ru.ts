@@ -13241,6 +13241,8 @@ export default withEnglishFallback({
     mcpManualCommands: "Команда ручной установки (только копирование)",
     mcpCmdUnavailable: "CMD поддерживается только в Windows x64; сначала нужно получить номер стабильной версии.",
     mcpVersionMismatch: "Не удалось проверить MCP {target}, обнаружено {actual}. Обновите страницу и повторите попытку.",
+    notifyBackgroundCompletion: "Системные уведомления о фоновых задачах",
+    notifyBackgroundCompletionDescription: "Когда окно не в фокусе, после успешного завершения запроса или ручного экспорта длительностью не менее 10 секунд отправлять системное уведомление.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

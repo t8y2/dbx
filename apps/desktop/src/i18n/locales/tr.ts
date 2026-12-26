@@ -9917,6 +9917,8 @@ export default withEnglishFallback({
     mcpManualCommands: "Manuel kurulum komutu (yalnızca kopyala)",
     mcpCmdUnavailable: "CMD yalnızca Windows x64'ü destekler; önce kararlı bir sürüm numarası alınmalıdır.",
     mcpVersionMismatch: "MCP {target} doğrulanamıyor, {actual} algılandı. Lütfen yenileyip tekrar deneyin.",
+    notifyBackgroundCompletion: "Arka plan görevi sistem bildirimi",
+    notifyBackgroundCompletionDescription: "Pencere odaklanmadığında, en az 10 saniye süren bir sorgu veya manuel dışa aktarma başarıyla tamamlandığında sistem bildirimi gönder.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

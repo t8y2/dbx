@@ -10854,6 +10854,8 @@ export default withEnglishFallback({
     mcpManualCommands: "Perintah instalasi manual (hanya salin)",
     mcpCmdUnavailable: "CMD hanya mendukung Windows x64, perlu memperoleh nomor versi stabil terlebih dahulu.",
     mcpVersionMismatch: "Tidak dapat memverifikasi MCP {target}, terdeteksi {actual}. Silakan segarkan lalu coba lagi.",
+    notifyBackgroundCompletion: "Notifikasi sistem tugas latar belakang",
+    notifyBackgroundCompletionDescription: "Saat jendela tidak fokus, kirim notifikasi sistem setelah kueri atau ekspor manual yang memakan waktu minimal 10 detik berhasil.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

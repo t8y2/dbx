@@ -10023,6 +10023,8 @@ export default withEnglishFallback({
     mcpManualCommands: "Əl ilə quraşdırma əmri (yalnız kopyalayın)",
     mcpCmdUnavailable: "CMD yalnız Windows x64 dəstəkləyir, əvvəlcə sabit versiya nömrəsi əldə edilməlidir.",
     mcpVersionMismatch: "MCP {target} yoxlanıla bilmədi, {actual} aşkar edildi. Yeniləyib yenidən cəhd edin.",
+    notifyBackgroundCompletion: "Fon tapşırıqlarının sistem bildirişi",
+    notifyBackgroundCompletionDescription: "Pəncərə fokusda olmadıqda, ən azı 10 saniyə çəkən sorğu və ya əl ilə ixrac uğurla tamamlandıqda sistem bildirişi göndərilir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

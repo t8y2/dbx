@@ -186,23 +186,27 @@ async fn live_mysql_to_dameng_structure_preview_keeps_secondary_indexes() {
     let tables = indexes.map(|op| op.target_table.as_deref()).collect::<Vec<_>>();
     assert_eq!(tables, [Some("NEW_ORDERS"), Some("NEW_ORDERS")], "{}", structure.sql);
     let sql = &structure.sql;
+    let statements =
+        sql.lines().filter(|line| line.starts_with("CREATE ") || line.starts_with("ALTER ")).collect::<Vec<_>>();
+    let [create, plain, unique, rename] = statements.as_slice() else { panic!("{sql}") };
+    let stage = create.strip_prefix("CREATE TABLE ").unwrap().strip_suffix(" (").unwrap();
+    assert!(stage.starts_with("\"DBX_STAGE_"), "{sql}");
+    assert!(plain.starts_with("CREATE INDEX \"IX_NEW_ORDERS_idx_status_"), "{sql}");
+    assert!(plain.ends_with(&format!(" ON {stage} (\"STATUS\");")), "{sql}");
+    assert!(unique.starts_with("CREATE UNIQUE INDEX \"IX_NEW_ORDERS_uk_tenant_order_"), "{sql}");
+    assert!(unique.ends_with(&format!(" ON {stage} (\"TENANT_ID\", \"ORDER_NO\");")), "{sql}");
+    assert_eq!(*rename, format!("ALTER TABLE {stage} RENAME TO \"NEW_ORDERS\";"));
+
+    // Execution generates fresh staging and index names. Inspect the keys on the published table.
     let installed = execute_on_pool(
         &state,
         &target_pool,
-        "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='NEW_ORDERS' AND sql IS NOT NULL",
+        "SELECT idx.\"unique\", col.name FROM pragma_index_list('NEW_ORDERS') AS idx \
+         JOIN pragma_index_info(idx.name) AS col WHERE idx.origin = 'c' ORDER BY idx.\"unique\", col.seqno",
     )
     .await
     .unwrap();
-    assert_eq!(installed.rows.len(), 2);
-    for row in &installed.rows {
-        assert!(sql.contains(row[0].as_str().unwrap()), "{sql}");
-    }
-    assert!(sql.lines().any(|line| line.starts_with("CREATE INDEX ") && line.contains("(\"STATUS\")")), "{sql}");
-    assert!(
-        sql.lines()
-            .any(|line| line.starts_with("CREATE UNIQUE INDEX ") && line.contains("(\"TENANT_ID\", \"ORDER_NO\")")),
-        "{sql}"
-    );
+    assert_eq!(json!(installed.rows), json!([[0, "STATUS"], [1, "TENANT_ID"], [1, "ORDER_NO"]]));
 }
 
 #[test]

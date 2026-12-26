@@ -1,10 +1,77 @@
 //! MySQL secondary indexes for newly created Dameng tables.
 use super::{
-    db, ddl_plan::PreparedIndex, execute_read_on_pool_with_max_rows, json_value_u64, qualified_table, quote_identifier,
-    transfer_column_identifier, AppState, DatabaseType, TransferRequest,
+    db, execute_on_pool, execute_read_on_pool_with_max_rows, is_cancelled, json_value_u64, qualified_table,
+    quote_identifier, rebuild_drop_table_sql, rebuild_rename_table_sql, transfer_column_identifier, AppState,
+    DatabaseType, TransferRequest,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone)]
+pub(super) struct PreparedIndex {
+    pub name: String,
+    pub ddl: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct StagedTable {
+    pub name: String,
+    pub indexes: Vec<PreparedIndex>,
+    pub publish_sql: String,
+}
+
+impl StagedTable {
+    // Dameng DDL can commit implicitly. Only the final RENAME makes the fully
+    // indexed table visible under the name other transfers resolve.
+    pub(super) async fn create(
+        &self,
+        state: &AppState,
+        request: &TransferRequest,
+        pool: &str,
+        ddl: &str,
+    ) -> Result<(), String> {
+        if is_cancelled(&request.transfer_id).await {
+            return Err("Cancelled".to_string());
+        }
+        // A failed CREATE never grants ownership, even for a name collision.
+        execute_on_pool(state, pool, ddl)
+            .await
+            .map_err(|e| format!("Failed to create staging table '{}': {e}", self.name))?;
+        self.publish(state, request, pool).await
+    }
+
+    async fn publish(&self, state: &AppState, request: &TransferRequest, pool: &str) -> Result<(), String> {
+        let result = async {
+            for index in &self.indexes {
+                if is_cancelled(&request.transfer_id).await {
+                    return Err("Cancelled".to_string());
+                }
+                execute_on_pool(state, pool, &index.ddl)
+                    .await
+                    .map_err(|e| format!("Failed to create index '{}': {e}", index.name))?;
+            }
+            if is_cancelled(&request.transfer_id).await {
+                return Err("Cancelled".to_string());
+            }
+            execute_on_pool(state, pool, &self.publish_sql)
+                .await
+                .map_err(|e| format!("Failed to publish table from '{}': {e}", self.name))?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = &result {
+            // Even if the RENAME outcome is unknown, never drop the final name.
+            let drop_sql = rebuild_drop_table_sql(DatabaseType::Dameng, &request.target_schema, &self.name, None);
+            if let Err(cleanup) = execute_on_pool(state, pool, &drop_sql).await {
+                log::warn!("[transfer] failed to drop staging table '{}': {cleanup}", self.name);
+                if error != "Cancelled" {
+                    return Err(format!("{error}; failed to drop staging table '{}': {cleanup}", self.name));
+                }
+            }
+        }
+        result
+    }
+}
 
 pub(super) async fn prepare_indexes(
     state: &AppState,
@@ -13,7 +80,7 @@ pub(super) async fn prepare_indexes(
     table: &str,
     target_table: &str,
     columns: &[db::ColumnInfo],
-) -> Result<Vec<PreparedIndex>, String> {
+) -> Result<Option<StagedTable>, String> {
     // SHOW INDEX includes the per-part prefix length and direction, which the
     // general IndexInfo projection does not retain for MySQL.
     let mut sql = format!("SHOW INDEX FROM {}", quote_identifier(table, &DatabaseType::Mysql));
@@ -28,11 +95,11 @@ pub(super) async fn prepare_indexes(
 }
 
 // Names are table-local in MySQL and schema-wide in Dameng. Keep the readable
-// stem and disambiguate even when two long names truncate at the same byte.
-fn target_index_name(table: &str, index: &str) -> String {
+// stem, but isolate concurrent attempts and retries after interrupted cleanup.
+fn target_index_name(table: &str, index: &str, stage: &str) -> String {
     const MAX_BYTES: usize = 128;
     let stem = format!("IX_{table}_{index}");
-    let digest = format!("{:x}", Sha256::digest(format!("{table}\0{index}")));
+    let digest = format!("{:x}", Sha256::digest(format!("{table}\0{index}\0{stage}")));
     let end = stem.floor_char_boundary(MAX_BYTES - 13);
     format!("{}_{}", &stem[..end], &digest[..12])
 }
@@ -47,7 +114,7 @@ fn plan_indexes(
     target_table: &str,
     columns: &[db::ColumnInfo],
     result: &db::QueryResult,
-) -> Result<Vec<PreparedIndex>, String> {
+) -> Result<Option<StagedTable>, String> {
     if result.truncated || result.has_more {
         return Err("incomplete SHOW INDEX result".into());
     }
@@ -113,20 +180,27 @@ fn plan_indexes(
         }
     }
 
-    let table = qualified_table(target_table, &request.target_schema, &DatabaseType::Dameng, None);
-    indexes
+    if indexes.is_empty() {
+        return Ok(None);
+    }
+    let stage = format!("DBX_STAGE_{}", uuid::Uuid::new_v4().simple());
+    let table = qualified_table(&stage, &request.target_schema, &DatabaseType::Dameng, None);
+    let indexes = indexes
         .into_iter()
         .map(|(source_name, index)| {
             if !index.parts.keys().copied().eq(1..=index.parts.len() as u64) {
                 return Err(format!("incomplete column list for index '{source_name}'"));
             }
-            let name = target_index_name(target_table, source_name);
-            let ident = quote_identifier(&name, &DatabaseType::Dameng);
+            let name = target_index_name(target_table, source_name, &stage);
+            let ident = qualified_table(&name, &request.target_schema, &DatabaseType::Dameng, None);
             let unique = if index.unique { "UNIQUE " } else { "" };
             let parts = index.parts.into_values().collect::<Vec<_>>().join(", ");
             Ok(PreparedIndex { name, ddl: format!("CREATE {unique}INDEX {ident} ON {table} ({parts})") })
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    let publish_sql =
+        rebuild_rename_table_sql(DatabaseType::Dameng, &request.target_schema, &stage, target_table, None)?;
+    Ok(Some(StagedTable { name: stage, indexes, publish_sql }))
 }
 
 #[cfg(test)]
@@ -169,22 +243,29 @@ mod tests {
 
     #[test]
     fn preserves_uniqueness_order_and_mapped_target_identifiers() {
-        let indexes = plan_indexes(&request(), "ORDER_LOG", &columns(), &metadata()).unwrap();
+        let stage = plan_indexes(&request(), "ORDER_LOG", &columns(), &metadata()).unwrap().unwrap();
+        let table = format!(r#""SALES"."{}""#, stage.name);
+        let indexes = stage.indexes;
         assert_eq!(indexes.len(), 2);
-        assert!(indexes[0].ddl.starts_with("CREATE INDEX "));
-        assert!(indexes[0].ddl.ends_with(r#" ON "SALES"."ORDER_LOG" ("STATUS")"#));
-        assert!(indexes[1].ddl.starts_with("CREATE UNIQUE INDEX "));
-        assert!(indexes[1].ddl.ends_with(r#" ON "SALES"."ORDER_LOG" ("TENANT", "ORDER_NO" DESC)"#));
+        assert!(indexes[0].ddl.starts_with(r#"CREATE INDEX "SALES"."IX_ORDER_LOG_idx_status_"#));
+        assert!(indexes[0].ddl.ends_with(&format!(r#" ON {table} ("STATUS")"#)));
+        assert!(indexes[1].ddl.starts_with(r#"CREATE UNIQUE INDEX "SALES"."IX_ORDER_LOG_uk_order_"#));
+        assert!(indexes[1].ddl.ends_with(&format!(r#" ON {table} ("TENANT", "ORDER_NO" DESC)"#)));
+        assert_eq!(stage.publish_sql, format!(r#"ALTER TABLE {table} RENAME TO "ORDER_LOG";"#));
+
+        let mut primary_only = metadata();
+        primary_only.rows.truncate(1);
+        assert!(plan_indexes(&request(), "ORDER_LOG", &columns(), &primary_only).unwrap().is_none());
     }
 
     #[test]
     fn schema_wide_names_are_stable_even_when_truncated() {
         let long = "订单".repeat(23);
-        let name = target_index_name(&long, "idx_status");
+        let name = target_index_name(&long, "idx_status", "a");
         assert!(name.len() <= 128);
-        assert_eq!(name, target_index_name(&long, "idx_status"));
-        assert_ne!(name, target_index_name(&long, "idx_status2"));
-        assert_ne!(target_index_name("orders", "idx_status"), target_index_name("archive", "idx_status"));
+        assert_eq!(name, target_index_name(&long, "idx_status", "a"));
+        assert_ne!(name, target_index_name(&long, "idx_status2", "a"));
+        assert_ne!(name, target_index_name(&long, "idx_status", "b"));
     }
 
     #[test]
@@ -208,21 +289,88 @@ mod tests {
         assert!(plan_indexes(&request(), "orders", &columns(), &result).is_err());
     }
 
-    #[test]
-    fn index_statements_enforce_the_composite_key_and_allow_repeated_non_unique_values() {
+    fn create_sql(stage: &StagedTable) -> String {
+        format!(r#"CREATE TABLE "{}" (id INT PRIMARY KEY, order_no INT, tenant INT, status INT)"#, stage.name)
+    }
+
+    // SQLite accepts this subset of Dameng DDL. Use the real transfer executor
+    // so that a statement failure exercises the same cleanup as a live driver.
+    async fn target() -> (tempfile::TempDir, AppState, String, TransferRequest) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
         let mut request = request();
         request.target_schema.clear();
+        let config = serde_json::from_value(json!({
+            "id": "dst", "name": "dst", "db_type": DatabaseType::Sqlite,
+            "host": ":memory:", "port": 0, "username": "", "password": ""
+        }))
+        .unwrap();
+        state.configs.write().await.insert(request.target_connection_id.clone(), config);
+        let pool = state.get_or_create_pool(&request.target_connection_id, None).await.unwrap();
+        (dir, state, pool, request)
+    }
+
+    #[tokio::test]
+    async fn second_index_failure_leaves_no_target_and_retry_enforces_uniqueness() {
+        let (_dir, state, pool, request) = target().await;
         let mut result = metadata();
         result.rows[2][0] = json!("status\"idx");
-        let indexes = plan_indexes(&request, "orders", &columns(), &result).unwrap();
-        // This subset of the rendered SQL is shared by SQLite and Dameng.
-        let db = rusqlite::Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE orders (id INT PRIMARY KEY, order_no INT, tenant INT, status INT)").unwrap();
-        for index in indexes {
-            db.execute_batch(&index.ddl).unwrap();
-        }
-        db.execute_batch("INSERT INTO orders VALUES (1, 10, 1, 0), (2, 10, 2, 0), (3, 11, 1, 0)").unwrap();
-        let err = db.execute_batch("INSERT INTO orders VALUES (4, 10, 1, 1)").unwrap_err();
-        assert_eq!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::ConstraintViolation));
+        let mut first = plan_indexes(&request, "orders", &columns(), &result).unwrap().unwrap();
+        first.indexes[1].ddl = first.indexes[0].ddl.clone();
+        let err = first.create(&state, &request, &pool, &create_sql(&first)).await.unwrap_err();
+        assert!(err.contains(&first.indexes[1].name), "{err}");
+        let tables = execute_on_pool(&state, &pool, "SELECT name FROM sqlite_master WHERE type='table'").await.unwrap();
+        assert!(tables.rows.is_empty(), "{:?}", tables.rows);
+
+        let retry = plan_indexes(&request, "orders", &columns(), &result).unwrap().unwrap();
+        retry.create(&state, &request, &pool, &create_sql(&retry)).await.unwrap();
+        execute_on_pool(&state, &pool, "INSERT INTO orders VALUES (1, 10, 1, 0), (2, 10, 2, 0), (3, 11, 1, 0)")
+            .await
+            .unwrap();
+        let err = execute_on_pool(&state, &pool, "INSERT INTO orders VALUES (4, 10, 1, 1)").await.unwrap_err();
+        assert!(err.contains("UNIQUE"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn competing_publication_never_drops_the_winners_rows() {
+        let (_dir, state, pool, request) = target().await;
+        let mut first = plan_indexes(&request, "orders", &columns(), &metadata()).unwrap().unwrap();
+        let other = plan_indexes(&request, "orders", &columns(), &metadata()).unwrap().unwrap();
+        execute_on_pool(&state, &pool, &create_sql(&first)).await.unwrap();
+        execute_on_pool(&state, &pool, &first.indexes.remove(0).ddl).await.unwrap();
+        // Pause the first transfer between its ordinary and unique indexes.
+        assert!(execute_on_pool(&state, &pool, "SELECT id FROM orders").await.is_err());
+        other.create(&state, &request, &pool, &create_sql(&other)).await.unwrap();
+        execute_on_pool(&state, &pool, "INSERT INTO orders VALUES (1, 10, 1, 0)").await.unwrap();
+        let err = first.publish(&state, &request, &pool).await.unwrap_err();
+        assert!(err.contains("Failed to publish"), "{err}");
+        assert!(execute_on_pool(&state, &pool, &format!("SELECT id FROM {}", first.name)).await.is_err());
+        assert_eq!(execute_on_pool(&state, &pool, "SELECT id FROM orders").await.unwrap().rows, vec![vec![json!(1)]]);
+    }
+
+    #[tokio::test]
+    async fn cancellation_before_publish_only_removes_the_stage() {
+        let (_dir, state, pool, mut request) = target().await;
+        request.transfer_id = uuid::Uuid::new_v4().to_string();
+        let stage = plan_indexes(&request, "orders", &columns(), &metadata()).unwrap().unwrap();
+        execute_on_pool(&state, &pool, &create_sql(&stage)).await.unwrap();
+        super::super::set_cancelled(&request.transfer_id).await;
+        let result = stage.publish(&state, &request, &pool).await;
+        super::super::clear_cancelled(&request.transfer_id).await;
+        assert_eq!(result.unwrap_err(), "Cancelled");
+        let tables = execute_on_pool(&state, &pool, "SELECT name FROM sqlite_master WHERE type='table'").await.unwrap();
+        assert!(tables.rows.is_empty(), "{:?}", tables.rows);
+    }
+
+    #[tokio::test]
+    async fn failed_create_does_not_clean_up_an_unowned_table() {
+        let (_dir, state, pool, request) = target().await;
+        let stage = plan_indexes(&request, "orders", &columns(), &metadata()).unwrap().unwrap();
+        let ddl = create_sql(&stage);
+        execute_on_pool(&state, &pool, &ddl).await.unwrap();
+        let err = stage.create(&state, &request, &pool, &ddl).await.unwrap_err();
+        assert!(err.contains("Failed to create staging table"), "{err}");
+        execute_on_pool(&state, &pool, &format!("SELECT id FROM {}", stage.name)).await.unwrap();
     }
 }

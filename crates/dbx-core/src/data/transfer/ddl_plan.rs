@@ -1,10 +1,8 @@
 //! Prepare target CREATE TABLE, secondary indexes and deferred foreign keys without executing DDL.
 //!
-//! The transfer pass and the structure-only SQL preview share this planning helper, so both
-//! always agree on the DDL that will run and the names it will use. Nothing here executes
-//! DDL: execution stays with `execute_transfer_create_table_ddl_on_pool` and the caller. The
-//! preview is still a plan, not a frozen script — the transfer pass re-reads source and
-//! target metadata (and re-runs its fail-closed checks) when it starts.
+//! The transfer pass and the structure-only SQL preview share this planning helper.
+//! Staging names are unique per attempt. Execution re-reads source and target metadata
+//! and repeats the fail-closed checks before applying the plan.
 
 use super::*;
 
@@ -13,17 +11,11 @@ fn xugu_table_ddl_is_unavailable(sql: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct PreparedIndex {
-    pub name: String,
-    pub ddl: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PreparedTableDdl {
     pub ddl: String,
     pub reused_source_ddl: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) secondary_indexes: Vec<PreparedIndex>,
+    #[serde(skip)]
+    pub(super) staged_table: Option<mysql_dameng::StagedTable>,
     pub deferred_fk_alters: Vec<String>,
     pub deferred_fk_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,10 +67,10 @@ pub(super) async fn prepare_table_ddl(
         None
     };
     let rebuild = request.drop_target_before_create;
-    let secondary_indexes = if matches!((source_db_type, target_db_type), (DatabaseType::Mysql, DatabaseType::Dameng)) {
+    let staged_table = if matches!((source_db_type, target_db_type), (DatabaseType::Mysql, DatabaseType::Dameng)) {
         mysql_dameng::prepare_indexes(state, request, source_pool_key, table, target_table, columns).await?
     } else {
-        Vec::new()
+        None
     };
     // Every column reference below (CREATE TABLE, keys) uses the target-side names.
     let target_columns = request.target_columns(columns);
@@ -329,7 +321,7 @@ pub(super) async fn prepare_table_ddl(
     } else {
         generate_create_table_ddl_with_source_profile(
             columns,
-            target_table,
+            staged_table.as_ref().map_or(target_table, |stage| stage.name.as_str()),
             &request.source_schema,
             &request.target_schema,
             target_db_type,
@@ -386,7 +378,7 @@ pub(super) async fn prepare_table_ddl(
     Ok(PreparedTableDdl {
         ddl,
         reused_source_ddl,
-        secondary_indexes,
+        staged_table,
         deferred_fk_alters,
         deferred_fk_names,
         source_evidence,

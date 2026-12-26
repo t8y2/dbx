@@ -65,7 +65,7 @@ export function graphCompletionScope(tokens: GraphQueryToken[], { databaseType, 
         expectsOperand = true;
         continue;
       }
-      const wildcard = word === "*" && operand;
+      const wildcard: boolean = word === "*" && operand;
       expectsOperand = previous?.text !== "." && !wildcard && (BEFORE_OPERAND.has(word) || (!operand && INFIX_WORDS.has(word)) || /^[+*/%^<>=!~&|-]+$/.test(word));
     }
     if (token.kind === "string") continue;

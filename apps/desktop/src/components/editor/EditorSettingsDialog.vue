@@ -358,7 +358,7 @@ import { initialMcpCapabilityBrowserState, type McpCapabilityNavigator } from "@
 import type { McpAccessPolicy, McpToolCatalog, McpToolCatalogToolset, PluginMcpView } from "@/types/mcpCatalog";
 import { pluginMcpContribution } from "@/lib/plugins/pluginMcpMark";
 import { openMcpCallHistory } from "@/lib/mcp/mcpCallHistory";
-import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
+import { getPlatform, isMacOS, isWindows, supportsBackgroundSystemNotifications } from "@/lib/backend/platform";
 import { combineDataTypeForDatabase, dataTypeLengthInputValue, getDataTypeOptions, getDefaultLengthForType, isDataTypeLengthDisabled, splitDataType } from "@/lib/table/tableStructureEditorState";
 import { useToast } from "@/composables/useToast";
 import type { ConnectionConfig, InstalledPlugin, DatabaseType, SqlShortcutAction, SqlSnippet } from "@/types/database";
@@ -868,6 +868,7 @@ const editShowExecutionTargetPicker = ref(settingsStore.editorSettings.showExecu
 const editShowStatementRunButtons = ref(settingsStore.editorSettings.showStatementRunButtons);
 const editLocateCursorOnGutterExecute = ref(settingsStore.editorSettings.locateCursorOnGutterExecute);
 const editNotifySlowQueryCompletion = ref(settingsStore.editorSettings.notifySlowQueryCompletion);
+const editNotifyBackgroundCompletion = ref(settingsStore.editorSettings.notifyBackgroundCompletion);
 const editShowLineNumbers = ref(settingsStore.editorSettings.showLineNumbers);
 const editShowCurrentStatementFrame = ref(settingsStore.editorSettings.showCurrentStatementFrame);
 const editShowInsertValueHints = ref(settingsStore.editorSettings.showInsertValueHints);
@@ -1488,6 +1489,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     showStatementRunButtons: editShowStatementRunButtons.value,
     locateCursorOnGutterExecute: editLocateCursorOnGutterExecute.value,
     notifySlowQueryCompletion: editNotifySlowQueryCompletion.value,
+    notifyBackgroundCompletion: editNotifyBackgroundCompletion.value,
     showLineNumbers: editShowLineNumbers.value,
     showCurrentStatementFrame: editShowCurrentStatementFrame.value,
     showInsertValueHints: editShowInsertValueHints.value,
@@ -2376,6 +2378,7 @@ function syncEditorSettingsDraftFromStore() {
   editShowStatementRunButtons.value = settingsStore.editorSettings.showStatementRunButtons;
   editLocateCursorOnGutterExecute.value = settingsStore.editorSettings.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = settingsStore.editorSettings.notifySlowQueryCompletion;
+  editNotifyBackgroundCompletion.value = settingsStore.editorSettings.notifyBackgroundCompletion;
   editShowLineNumbers.value = settingsStore.editorSettings.showLineNumbers;
   editShowCurrentStatementFrame.value = settingsStore.editorSettings.showCurrentStatementFrame;
   editShowInsertValueHints.value = settingsStore.editorSettings.showInsertValueHints;
@@ -2601,6 +2604,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   showStatementRunButtons: editShowStatementRunButtons,
   locateCursorOnGutterExecute: editLocateCursorOnGutterExecute,
   notifySlowQueryCompletion: editNotifySlowQueryCompletion,
+  notifyBackgroundCompletion: editNotifyBackgroundCompletion,
   showLineNumbers: editShowLineNumbers,
   showCurrentStatementFrame: editShowCurrentStatementFrame,
   showInsertValueHints: editShowInsertValueHints,
@@ -3306,6 +3310,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
     editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
     editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
+    editNotifyBackgroundCompletion.value = DEFAULT_EDITOR_SETTINGS.notifyBackgroundCompletion;
     editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
     editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
     editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
@@ -3558,6 +3563,7 @@ function resetAllDefaults() {
   editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
   editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
   editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
+  editNotifyBackgroundCompletion.value = DEFAULT_EDITOR_SETTINGS.notifyBackgroundCompletion;
   editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
   editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
   editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
@@ -9318,6 +9324,17 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="editor-notify-slow-query-completion" v-model="editNotifySlowQueryCompletion" class="mt-0.5" />
+                </div>
+                <div
+                  v-if="!isWeb && supportsBackgroundSystemNotifications()"
+                  data-settings-search-id="editor-notify-background-completion"
+                  :class="['settings-item flex items-start justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('editor-notify-background-completion')]"
+                >
+                  <div class="space-y-0.5">
+                    <Label for="notify-background-completion">{{ t("settings.notifyBackgroundCompletion") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.notifyBackgroundCompletionDescription") }}</p>
+                  </div>
+                  <Switch id="notify-background-completion" v-model="editNotifyBackgroundCompletion" class="mt-0.5" />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

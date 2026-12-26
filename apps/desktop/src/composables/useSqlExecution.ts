@@ -13,6 +13,7 @@ import { supportsConnectionScopedQueryExecution } from "@/lib/database/databaseF
 import { supportsTransaction } from "@/lib/database/databaseFeatureSupport";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { notifyBackgroundCompletion } from "@/lib/app/backgroundCompletionNotifications";
 import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { supportsConnectionLevelSqlExecution } from "@/lib/connection/connectionLevelDatabaseBootstrap";
 import { classifySqlActivityKind } from "@/lib/history/historyActivityKind";
@@ -826,10 +827,13 @@ export function useSqlExecution(deps: {
     const failure = firstQueryExecutionError(currentTab);
     const success = !failure;
     const executionTimeMs = resultExecutionTimeMs(currentTab, elapsed);
-    if (settingsStore.editorSettings.notifySlowQueryCompletion && success && producedResult && currentTab.mode === "query" && executionTimeMs >= SLOW_QUERY_MS && !document.hasFocus()) {
-      const message = t("grid.querySuccess");
-      toast(message, { persistent: true });
-      void requestQueryAttention(message);
+    if (success && producedResult && currentTab.mode === "query" && executionTimeMs >= SLOW_QUERY_MS && !document.hasFocus()) {
+      void notifyBackgroundCompletion("query");
+      if (settingsStore.editorSettings.notifySlowQueryCompletion) {
+        const message = t("grid.querySuccess");
+        toast(message, { persistent: true });
+        void requestQueryAttention(message);
+      }
     }
     historyStore.add({
       connection_id: currentTab.connectionId,

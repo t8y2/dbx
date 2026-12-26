@@ -8,8 +8,8 @@ name: Beta Retry Watchdog
 
 on:
   schedule:
-    # Every 90 minutes, offset from the 18:20 UTC nightly beta build.
-    - cron: "50 * * * *"
+    # Nightly beta window only (18:20 UTC build): three wakeups instead of 24/day.
+    - cron: "50 19,21,23 * * *"
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,7 @@ concurrency:
 
 jobs:
   retry:
+    if: github.repository == 't8y2/dbx'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

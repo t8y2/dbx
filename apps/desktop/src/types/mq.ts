@@ -69,6 +69,8 @@ export interface MqAdminConfig {
   systemKind: MqSystemKind;
   adminUrl: string;
   auth?: MqAuth;
+  /** RabbitMQ only. Omit to share AMQP credentials with the management API. */
+  managementAuth?: { username: string; password: string };
   tlsSkipVerify?: boolean;
   tls?: KafkaTlsConfig;
   pinnedVersion?: string;
@@ -145,12 +147,16 @@ export interface TopicRef {
   topic: string;
   persistent: boolean;
   partitioned?: boolean;
+  /** Kafka replication factor for topic creation. */
+  replicationFactor?: number;
   /** RocketMQ create hint: NORMAL / DELAY / FIFO / TRANSACTION */
   messageType?: string;
   brokerName?: string;
   readQueueNums?: number;
   writeQueueNums?: number;
   perm?: number;
+  /** Optional Kafka topic configuration overrides at creation time. */
+  kafkaConfigs?: Record<string, string>;
 }
 
 export type RocketMqTopicMessageType = "NORMAL" | "DELAY" | "FIFO" | "TRANSACTION" | "UNSPECIFIED" | "RETRY" | "DLQ" | "SYSTEM";

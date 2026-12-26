@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{BufWriter, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,9 +23,9 @@ use crate::csv_export::{
 use crate::data_grid_sql::DataGridPrimaryKeyMode;
 pub use crate::database_export::ExportStatus;
 use crate::database_export::{
-    build_export_insert_statements_excluding_with_dialect, is_export_cancelled, is_internal_export_column,
-    sql_export_excluded_primary_keys, BuildExportInsertStatementsOptions, SqlExportProjection, SqlInsertDialect,
-    SqlInsertMode,
+    build_export_insert_statements_excluding_with_dialect, export_data_identifier, export_data_table,
+    is_export_cancelled_now, is_internal_export_column, sql_export_excluded_primary_keys,
+    BuildExportInsertStatementsOptions, SqlExportProjection, SqlInsertDialect, SqlInsertMode,
 };
 use crate::db::agent_driver::AgentTableReadStartParams;
 use crate::models::connection::DatabaseType;
@@ -122,6 +123,14 @@ pub struct TableExportRequest {
     /// 保留）解析后传入；仅影响生成的 INSERT 目标，读取/游标 SQL 不受影响（issue #10771）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omit_database_qualifier: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableExportInvocation {
+    #[serde(flatten)]
+    pub request: TableExportRequest,
+    pub xlsx_font_family: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -390,6 +399,13 @@ struct TableExportSqlContext<'a> {
     schema: Option<&'a str>,
 }
 
+fn table_export_schema(database_type: DatabaseType, request: &TableExportRequest) -> Option<&str> {
+    if database_type == DatabaseType::Tdengine {
+        return crate::sql_dialect::tdengine_table_database(Some(&request.database), request.schema.as_deref());
+    }
+    request.schema.as_deref()
+}
+
 fn table_export_sql_context<'a>(database_type: DatabaseType, schema: Option<&'a str>) -> TableExportSqlContext<'a> {
     // GBase8s selects from the active database and rejects the owner-qualified
     // names produced for other connection types.
@@ -559,7 +575,7 @@ fn table_cursor_sql(
     column_types: &[Option<String>],
     primary_keys: &[String],
 ) -> String {
-    let full_table = crate::sql_dialect::table_data_qualified_table_name(
+    let full_table = export_data_table(
         Some(sql_context.database_type),
         sql_context.schema,
         &request.table_name,
@@ -570,11 +586,7 @@ fn table_cursor_sql(
             col_names
                 .iter()
                 .map(|column| {
-                    crate::sql_dialect::quote_table_data_identifier(
-                        Some(sql_context.database_type),
-                        column,
-                        request.identifier_quote.as_deref(),
-                    )
+                    export_data_identifier(Some(sql_context.database_type), column, request.identifier_quote.as_deref())
                 })
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -597,7 +609,7 @@ fn table_cursor_sql(
                         .map(|column| {
                             format!(
                                 "{} ASC",
-                                crate::sql_dialect::quote_table_data_identifier(
+                                export_data_identifier(
                                     Some(sql_context.database_type),
                                     column,
                                     request.identifier_quote.as_deref(),
@@ -1032,9 +1044,46 @@ async fn close_table_export_cursor_if_open(
     }
 }
 
-async fn start_export_cancel_watcher(export_id: String, cancelled: Arc<AtomicBool>, token: CancellationToken) {
+#[derive(Clone, Default)]
+pub struct TableExportCancellation {
+    cancelled: Arc<AtomicBool>,
+    token: CancellationToken,
+    legacy_export_id: Option<String>,
+}
+
+impl TableExportCancellation {
+    fn for_legacy_export(export_id: &str) -> Self {
+        Self { legacy_export_id: Some(export_id.to_owned()), ..Self::default() }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.token.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst) || self.legacy_export_id.as_deref().is_some_and(is_export_cancelled_now)
+    }
+
+    fn ensure_active(&self) -> Result<(), String> {
+        if self.is_cancelled() || self.token.is_cancelled() {
+            return Err(crate::query::canceled_error());
+        }
+        Ok(())
+    }
+
+    pub fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+}
+
+pub(crate) async fn start_export_cancel_watcher(
+    export_id: String,
+    cancelled: Arc<AtomicBool>,
+    token: CancellationToken,
+) {
     loop {
-        if is_export_cancelled(&export_id).await {
+        if is_export_cancelled_now(&export_id) {
             cancelled.store(true, Ordering::SeqCst);
             token.cancel();
             break;
@@ -1043,7 +1092,7 @@ async fn start_export_cancel_watcher(export_id: String, cancelled: Arc<AtomicBoo
     }
 }
 
-async fn stream_native_table_rows(
+pub(crate) async fn stream_native_table_rows(
     state: &AppState,
     pool_key: &str,
     db_type: &DatabaseType,
@@ -1053,9 +1102,23 @@ async fn stream_native_table_rows(
     cancel_token: CancellationToken,
     on_row: impl FnMut(&[Value]) -> Result<(), String>,
 ) -> Result<bool, String> {
-    let pool_handle = state.pool_handle(pool_key).await;
-    match pool_handle.as_ref() {
-        Some(PoolKind::Mysql(pool, mode)) => {
+    let Some(pool_handle) = state.pool_handle(pool_key).await else {
+        return Ok(false);
+    };
+    stream_native_table_rows_on_pool(&pool_handle, db_type, sql, row_limit, cancelled, cancel_token, on_row).await
+}
+
+pub(crate) async fn stream_native_table_rows_on_pool(
+    pool_handle: &PoolKind,
+    db_type: &DatabaseType,
+    sql: &str,
+    row_limit: Option<usize>,
+    cancelled: &AtomicBool,
+    cancel_token: CancellationToken,
+    on_row: impl FnMut(&[Value]) -> Result<(), String>,
+) -> Result<bool, String> {
+    match pool_handle {
+        PoolKind::Mysql(pool, mode) => {
             let pool = pool.clone();
             let bare = *mode == MysqlMode::Bare;
             crate::db::mysql::stream_query_rows(
@@ -1070,12 +1133,12 @@ async fn stream_native_table_rows(
             .await?;
             Ok(true)
         }
-        Some(PoolKind::Postgres(pool)) => {
+        PoolKind::Postgres(pool) => {
             let pool = pool.clone();
             crate::db::postgres::stream_query_rows(&pool, sql, row_limit, cancelled, on_row).await?;
             Ok(true)
         }
-        Some(PoolKind::SqlServer(client)) => {
+        PoolKind::SqlServer(client) => {
             let client = client.clone();
             let mut on_row = on_row;
             let mut client = client.lock().await;
@@ -1160,23 +1223,26 @@ fn write_sql_export_statements(
 /// SQL 导出 INSERT 目标的 schema 参数：`omitDatabaseQualifier`（前端已按「生成 SQL 时
 /// 包含数据库名」设置与引擎规则解析）为 true 时省略库/模式限定，其余情况保持原行为
 /// （issue #10771）。读取/游标 SQL 仍使用完整限定名。
-fn export_insert_target_schema(request: &TableExportRequest) -> Option<String> {
+fn export_insert_target_schema(request: &TableExportRequest, database_type: DatabaseType) -> Option<String> {
     if request.omit_database_qualifier == Some(true) {
         None
     } else {
-        request.schema.clone()
+        table_export_schema(database_type, request).map(str::to_owned)
     }
 }
 
-fn create_table_export_sql_writer(request: &TableExportRequest) -> Result<TableExportSqlWriter, String> {
+fn create_table_export_sql_writer(
+    request: &TableExportRequest,
+    output_path: &Path,
+) -> Result<TableExportSqlWriter, String> {
     if let Some(max_mb) = request.split_max_mb {
-        let zip_path = std::path::Path::new(&request.file_path);
-        let stem = zip_path.file_stem().and_then(|stem| stem.to_str()).unwrap_or(&request.table_name);
-        let writer = crate::export_split_zip::SplitZipExportWriter::create(zip_path, max_mb, stem, "sql")?;
+        let stem =
+            Path::new(&request.file_path).file_stem().and_then(|stem| stem.to_str()).unwrap_or(&request.table_name);
+        let writer = crate::export_split_zip::SplitZipExportWriter::create(output_path, max_mb, stem, "sql")?;
         return Ok(TableExportSqlWriter::SplitZip(Box::new(writer)));
     }
     Ok(TableExportSqlWriter::Plain(BufWriter::new(
-        std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
+        std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?,
     )))
 }
 
@@ -1185,6 +1251,7 @@ async fn try_export_native_table_stream(
     state: &AppState,
     pool_key: &str,
     request: &TableExportRequest,
+    output_path: &Path,
     db_type: &DatabaseType,
     sql_context: &TableExportSqlContext<'_>,
     col_names: &[String],
@@ -1196,18 +1263,42 @@ async fn try_export_native_table_stream(
     row_limit: Option<usize>,
     batch_size: usize,
     on_progress: &impl Fn(TableExportProgress),
-    cancelled: Arc<AtomicBool>,
-    cancel_token: CancellationToken,
+    cancellation: &TableExportCancellation,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     let sql = table_cursor_sql(request, sql_context, query_col_names, column_types, primary_keys);
+    let cancelled = cancellation.cancelled.as_ref();
+    let cancel_token = &cancellation.token;
     let mut rows_exported = 0_u64;
-    let progress_interval = batch_size.max(1) as u64;
+    let mut last_progress_rows = 0;
+    let mut last_progress_at = std::time::Instant::now();
+    let emit_running = |rows_exported| {
+        on_progress(TableExportProgress {
+            export_id: request.export_id.clone(),
+            table_name: request.table_name.clone(),
+            rows_exported,
+            total_rows,
+            status: ExportStatus::Running,
+            error_message: None,
+        });
+    };
+    let mut report_progress = |rows_exported| {
+        if crate::query_result_export::should_emit_stream_progress(
+            rows_exported,
+            last_progress_rows,
+            batch_size as u64,
+            last_progress_at.elapsed(),
+        ) {
+            emit_running(rows_exported);
+            last_progress_rows = rows_exported;
+            last_progress_at = std::time::Instant::now();
+        }
+    };
 
     let stream_result = match request.format.to_lowercase().as_str() {
         "csv" => {
-            let mut file = BufWriter::new(
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
-            );
+            let mut file =
+                BufWriter::new(std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?);
             if !request.csv_without_bom {
                 file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
             }
@@ -1227,7 +1318,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     let formatted = crate::temporal_format::format_temporal_export_row_cow(
@@ -1244,16 +1335,7 @@ async fn try_export_native_table_stream(
                         csv_null_literal(&request.null_literal),
                     )?;
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1264,9 +1346,8 @@ async fn try_export_native_table_stream(
             result
         }
         "txt" => {
-            let mut file = BufWriter::new(
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
-            );
+            let mut file =
+                BufWriter::new(std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?);
             let header = format_tsv(col_names, &[]);
             let header = header.strip_suffix('\n').unwrap_or(&header);
             file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write TXT: {e}"))?;
@@ -1278,7 +1359,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     let formatted = crate::temporal_format::format_temporal_export_row_cow(
@@ -1295,16 +1376,7 @@ async fn try_export_native_table_stream(
                         csv_null_literal(&request.null_literal),
                     )?;
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1318,7 +1390,7 @@ async fn try_export_native_table_stream(
             let xlsx_column_types = export_column_types(request, column_types);
             let column_comments: Vec<Option<String>> = request.column_comments.clone().unwrap_or_default();
             let xlsx_file =
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
+                std::fs::File::create(output_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
             let mut writer = start_streaming_xlsx_workbook_with_options(
                 BufWriter::new(xlsx_file),
                 Some(&request.table_name),
@@ -1338,7 +1410,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     let formatted = crate::temporal_format::format_temporal_export_row_cow(
@@ -1348,16 +1420,7 @@ async fn try_export_native_table_stream(
                     );
                     writer.write_row(formatted.as_ref()).map_err(|e| format!("Failed to write XLSX row: {e}"))?;
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1371,16 +1434,15 @@ async fn try_export_native_table_stream(
                     status: ExportStatus::Writing,
                     error_message: None,
                 });
-                let mut xlsx_buf =
-                    finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+                let mut xlsx_buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+                    .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
                 xlsx_buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
             }
             result
         }
         "json" => {
-            let mut file = BufWriter::new(
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
-            );
+            let mut file =
+                BufWriter::new(std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?);
             file.write_all(b"[\n").map_err(|e| format!("Failed to write JSON: {e}"))?;
             let mut is_first_row = true;
             let result = stream_native_table_rows(
@@ -1389,7 +1451,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     if !is_first_row {
@@ -1403,16 +1465,7 @@ async fn try_export_native_table_stream(
                     write_json_row_object(&mut file, col_names, formatted.as_ref())?;
                     is_first_row = false;
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1424,9 +1477,8 @@ async fn try_export_native_table_stream(
             result
         }
         "markdown" | "md" => {
-            let mut file = BufWriter::new(
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
-            );
+            let mut file =
+                BufWriter::new(std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?);
             file.write_all(format_markdown_header(col_names).as_bytes())
                 .map_err(|e| format!("Failed to write Markdown: {e}"))?;
             let mut wrote_rows = false;
@@ -1436,7 +1488,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     let formatted = crate::temporal_format::format_temporal_export_row(
@@ -1454,16 +1506,7 @@ async fn try_export_native_table_stream(
                         wrote_rows = true;
                     }
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1475,7 +1518,7 @@ async fn try_export_native_table_stream(
             result
         }
         "sql" => {
-            let mut file = create_table_export_sql_writer(request)?;
+            let mut file = create_table_export_sql_writer(request, output_path)?;
             let projection = SqlExportProjection::resolve(col_names, request.selected_columns.as_deref())?;
             let mut pending_rows: Vec<Vec<Value>> = Vec::new();
             let mut wrote_statements = false;
@@ -1488,7 +1531,7 @@ async fn try_export_native_table_stream(
                         projection.project_insert_options(BuildExportInsertStatementsOptions {
                             database_type: Some(*db_type),
                             identifier_quote: request.identifier_quote.clone(),
-                            schema: export_insert_target_schema(request),
+                            schema: export_insert_target_schema(request, *db_type),
                             table_name: Some(request.table_name.clone()),
                             qualified_table_name: None,
                             columns: col_names.to_vec(),
@@ -1521,7 +1564,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     pending_rows.push(row.to_vec());
@@ -1529,16 +1572,7 @@ async fn try_export_native_table_stream(
                         flush_pending(&mut file, &mut pending_rows)?;
                     }
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1558,15 +1592,8 @@ async fn try_export_native_table_stream(
     match stream_result {
         Ok(false) => Ok(false),
         Ok(true) => {
-            if !rows_exported.is_multiple_of(progress_interval) {
-                on_progress(TableExportProgress {
-                    export_id: request.export_id.clone(),
-                    table_name: request.table_name.clone(),
-                    rows_exported,
-                    total_rows,
-                    status: ExportStatus::Running,
-                    error_message: None,
-                });
+            if rows_exported > last_progress_rows {
+                emit_running(rows_exported);
             }
             on_progress(TableExportProgress {
                 export_id: request.export_id.clone(),
@@ -1578,7 +1605,7 @@ async fn try_export_native_table_stream(
             });
             Ok(true)
         }
-        Err(error) if cancelled.load(Ordering::SeqCst) || error == crate::query::canceled_error() => {
+        Err(error) if cancellation.is_cancelled() || error == crate::query::canceled_error() => {
             on_progress(TableExportProgress {
                 export_id: request.export_id.clone(),
                 table_name: request.table_name.clone(),
@@ -1606,7 +1633,17 @@ pub async fn export_table_data_core(
     request: &TableExportRequest,
     on_progress: impl Fn(TableExportProgress),
 ) -> Result<(), String> {
-    export_table_data_with_cleanup(state, request, on_progress, false).await.result
+    export_table_data_with_cleanup(
+        state,
+        request,
+        Path::new(&request.file_path),
+        TableExportCancellation::for_legacy_export(&request.export_id),
+        on_progress,
+        false,
+        None,
+    )
+    .await
+    .result
 }
 
 pub struct ExportCompletion {
@@ -1619,24 +1656,52 @@ pub async fn export_table_data_core_with_completion(
     request: &TableExportRequest,
     on_progress: impl Fn(TableExportProgress),
 ) -> ExportCompletion {
-    export_table_data_with_cleanup(state, request, on_progress, true).await
+    export_table_data_with_cleanup(
+        state,
+        request,
+        Path::new(&request.file_path),
+        TableExportCancellation::for_legacy_export(&request.export_id),
+        on_progress,
+        true,
+        None,
+    )
+    .await
 }
 
-async fn export_table_data_with_cleanup(
+/// Exports to a caller-owned staging file. The user-facing destination in the
+/// request still supplies names for formats such as split SQL ZIP archives.
+pub async fn export_table_data_to_path_with_completion(
     state: &AppState,
     request: &TableExportRequest,
+    output_path: &Path,
+    cancellation: TableExportCancellation,
+    on_progress: impl Fn(TableExportProgress),
+    xlsx_font_family: Option<&str>,
+) -> ExportCompletion {
+    export_table_data_with_cleanup(state, request, output_path, cancellation, on_progress, true, xlsx_font_family).await
+}
+
+pub async fn export_table_data_with_cleanup(
+    state: &AppState,
+    request: &TableExportRequest,
+    output_path: &Path,
+    cancellation: TableExportCancellation,
     on_progress: impl Fn(TableExportProgress),
     report_completion: bool,
+    xlsx_font_family: Option<&str>,
 ) -> ExportCompletion {
     if let Err(error) =
         crate::query::mysql_data_charset_policy::check_export(state, &request.connection_id, &request.format).await
     {
         return ExportCompletion { result: Err(error), cleanup: Ok(()) };
     }
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let cancel_token = CancellationToken::new();
-    let cancel_watcher =
-        tokio::spawn(start_export_cancel_watcher(request.export_id.clone(), cancelled.clone(), cancel_token.clone()));
+    let cancel_watcher = cancellation.legacy_export_id.as_ref().map(|export_id| {
+        tokio::spawn(start_export_cancel_watcher(
+            export_id.clone(),
+            cancellation.cancelled.clone(),
+            cancellation.token(),
+        ))
+    });
     let last_rows_exported = std::sync::atomic::AtomicU64::new(0);
     let tracked_progress = |progress: TableExportProgress| {
         last_rows_exported.store(progress.rows_exported, Ordering::SeqCst);
@@ -1647,14 +1712,17 @@ async fn export_table_data_with_cleanup(
     let result = export_table_data_core_inner(
         state,
         request,
+        output_path,
         &tracked_progress,
-        cancelled.clone(),
-        cancel_token.clone(),
+        &cancellation,
         &cleanup_error,
         &mut duckdb_snapshot,
+        xlsx_font_family,
     )
     .await;
-    cancel_watcher.abort();
+    if let Some(cancel_watcher) = cancel_watcher {
+        cancel_watcher.abort();
+    }
     let snapshot_cleanup = if let Some(snapshot) = duckdb_snapshot {
         if report_completion {
             snapshot.close_with_completion(state).await
@@ -1687,7 +1755,7 @@ async fn export_table_data_with_cleanup(
         }
     }
     let result = match result {
-        Err(error) if cancelled.load(Ordering::SeqCst) || error == crate::query::canceled_error() => {
+        Err(error) if cancellation.is_cancelled() || error == crate::query::canceled_error() => {
             on_progress(TableExportProgress {
                 export_id: request.export_id.clone(),
                 table_name: request.table_name.clone(),
@@ -1703,30 +1771,87 @@ async fn export_table_data_with_cleanup(
     ExportCompletion { result, cleanup }
 }
 
+fn table_export_request_for_pool<'a>(
+    request: &'a TableExportRequest,
+    pool_quote: Option<String>,
+    columns: &[String],
+) -> Result<Cow<'a, TableExportRequest>, String> {
+    let Some(quote) = pool_quote else {
+        return Ok(Cow::Borrowed(request));
+    };
+    if Some(&quote) == request.identifier_quote.as_ref() {
+        return Ok(Cow::Borrowed(request));
+    }
+    // Replacing a stale cached quote while leaving opaque filter/sort SQL
+    // untouched can turn `"Status" = 'active'` into a string comparison in
+    // openGauss B mode and silently export zero rows. For A/default -> B,
+    // fail closed only when a double-quoted token in identifier position
+    // matches a real column of this table so manual B-mode string literals
+    // such as `status = "active"` are never falsely blocked; for B -> A,
+    // any code-position backtick is always a syntax error and fails closed.
+    let assumed_quote = request.identifier_quote.as_deref().unwrap_or("\"");
+    if let (Some(conflicting), Some(target)) =
+        (assumed_quote.as_bytes().first().copied(), quote.as_bytes().first().copied())
+    {
+        if conflicting != target {
+            for (clause_name, clause) in
+                [("filter", request.where_input.as_deref()), ("sort", request.order_by.as_deref())]
+            {
+                let has_conflict = clause.is_some_and(|sql| {
+                    if sql.trim().is_empty() {
+                        return false;
+                    }
+                    if conflicting == b'"' && target == b'`' {
+                        crate::transfer::opengauss::sql_has_conflicting_double_quoted_column(sql, columns)
+                    } else {
+                        crate::transfer::opengauss::sql_contains_conflicting_quote(sql, conflicting, target)
+                    }
+                });
+                if has_conflict {
+                    return Err(format!(
+                        "Table export {clause_name} clause contains {assumed_quote} column quotes that conflict with the selected database's {quote} identifier quote; use {quote} quotes for identifiers before exporting"
+                    ));
+                }
+            }
+        }
+    }
+    let mut resolved = request.clone();
+    resolved.identifier_quote = Some(quote);
+    Ok(Cow::Owned(resolved))
+}
+
 async fn export_table_data_core_inner(
     state: &AppState,
     request: &TableExportRequest,
+    output_path: &Path,
     on_progress: &impl Fn(TableExportProgress),
-    cancelled: Arc<AtomicBool>,
-    cancel_token: CancellationToken,
+    cancellation: &TableExportCancellation,
     cleanup_error: &std::sync::Mutex<Option<String>>,
     duckdb_snapshot: &mut Option<DuckDbExportSnapshot>,
+    xlsx_font_family: Option<&str>,
 ) -> Result<(), String> {
+    let cancel_token = &cancellation.token;
+    cancellation.ensure_active()?;
     // 1. Get database type
     let db_type = {
         let configs = state.configs.read().await;
         let config = configs
             .get(&request.connection_id)
             .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
-        config.db_type
+        super::table_read_dialect(config)
     };
-    let sql_context = table_export_sql_context(db_type, request.schema.as_deref());
 
     // 2. Get pool
     let client_session_id = table_export_client_session_id(&request.export_id);
     let pool_key = state
         .get_or_create_pool_for_session(&request.connection_id, Some(&request.database), Some(&client_session_id))
         .await?;
+    let pool_quote = tokio::select! {
+        biased;
+        _ = cancel_token.cancelled() => return Err(crate::query::canceled_error()),
+        result = crate::transfer::opengauss_pool_identifier_quote(state, &request.connection_id, &pool_key, &db_type) => result?,
+    };
+    let sql_context = table_export_sql_context(db_type, table_export_schema(db_type, request));
 
     // 3. Resolve columns. Data grid exports can provide columns/primary keys
     // directly, which avoids expensive metadata round-trips on JDBC drivers.
@@ -1815,6 +1940,72 @@ async fn export_table_data_core_inner(
         }
     }
 
+    // First validate against the projected/known columns with zero extra metadata
+    // round trips. If that passes on an A/default -> B quote override for a
+    // column-subset export whose filter/sort still contains a double-quoted token
+    // in identifier position, load the full table column list (falling back to a
+    // zero-row query when catalog metadata is empty, and failing closed if no
+    // usable column list is returned) so omitted columns (e.g. exporting only
+    // `id` with `"Status" <> 'inactive'`) are still caught before B mode
+    // evaluates them as constant string comparisons.
+    let mut resolved = table_export_request_for_pool(request, pool_quote.clone(), &col_names)?;
+    if pool_quote.as_deref() == Some("`")
+        && request.identifier_quote.as_deref() != Some("`")
+        && requested_columns.is_some()
+        && [request.where_input.as_deref(), request.order_by.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|sql| !sql.trim().is_empty() && crate::transfer::opengauss::sql_has_double_quoted_identifier(sql))
+    {
+        cancellation.ensure_active()?;
+        let fetched_columns = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => return Err(crate::query::canceled_error()),
+            result = crate::schema::get_columns_core_for_session(
+                state,
+                &request.connection_id,
+                &request.database,
+                request.schema.as_deref().unwrap_or(""),
+                &request.table_name,
+                Some(&client_session_id),
+            ) => result?,
+        };
+        let mut table_column_names: Vec<String> = fetched_columns.into_iter().map(|column| column.name).collect();
+        if table_column_names.is_empty() {
+            cancellation.ensure_active()?;
+            let qualified = crate::transfer::qualified_table_with_explicit_quote(
+                &request.table_name,
+                sql_context.schema.unwrap_or(""),
+                &db_type,
+                None,
+                Some("`"),
+            );
+            let probe_sql = format!("SELECT * FROM {qualified} WHERE 1 = 0");
+            let probe_result = tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => return Err(crate::query::canceled_error()),
+                result = execute_read_on_pool(state, &pool_key, &probe_sql) => result,
+            };
+            if let Ok(result) = probe_result {
+                table_column_names = result.columns;
+            }
+        }
+        if table_column_names.is_empty() {
+            return Err(
+                "Table export filter/sort validation could not resolve full table columns for openGauss B mode; use ` quotes for identifiers before exporting"
+                    .to_string(),
+            );
+        }
+        let mut all_columns = col_names.clone();
+        for name in table_column_names {
+            if !all_columns.iter().any(|existing| existing == &name) {
+                all_columns.push(name);
+            }
+        }
+        resolved = table_export_request_for_pool(request, pool_quote, &all_columns)?;
+    }
+    cancellation.ensure_active()?;
+    let request = resolved.as_ref();
     let sql_projection = if request.format.eq_ignore_ascii_case("sql") {
         Some(SqlExportProjection::resolve(&col_names, request.selected_columns.as_deref())?)
     } else {
@@ -1876,6 +2067,8 @@ async fn export_table_data_core_inner(
         }
     };
 
+    cancellation.ensure_active()?;
+
     // 7. Emit initial Running progress
     on_progress(TableExportProgress {
         export_id: request.export_id.clone(),
@@ -1890,6 +2083,7 @@ async fn export_table_data_core_inner(
         state,
         &pool_key,
         request,
+        output_path,
         &db_type,
         &sql_context,
         &col_names,
@@ -1900,9 +2094,9 @@ async fn export_table_data_core_inner(
         total_rows,
         row_limit,
         request.batch_size.unwrap_or(DEFAULT_BATCH_SIZE).max(1),
-        &on_progress,
-        cancelled,
-        cancel_token.clone(),
+        on_progress,
+        cancellation,
+        xlsx_font_family,
     )
     .await?
     {
@@ -1935,12 +2129,14 @@ async fn export_table_data_core_inner(
         snapshot.materialize(state, &sql, row_limit, Some(cancel_token.clone())).await?;
     }
 
+    cancellation.ensure_active()?;
+
     // 8. Create output file
     let mut file = if request.format.eq_ignore_ascii_case("sql") {
-        create_table_export_sql_writer(request)?
+        create_table_export_sql_writer(request, output_path)?
     } else {
         TableExportSqlWriter::Plain(BufWriter::new(
-            std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
+            std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?,
         ))
     };
     let mut text_buffer = String::new();
@@ -1966,7 +2162,7 @@ async fn export_table_data_core_inner(
 
             loop {
                 // Check cancellation between batches
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2069,7 +2265,7 @@ async fn export_table_data_core_inner(
             file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write TXT: {e}"))?;
 
             loop {
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2170,7 +2366,7 @@ async fn export_table_data_core_inner(
             // instead of cloning the outer BufWriter's handle.  This avoids
             // sharing a file descriptor between two independent buffers.
             let xlsx_file =
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
+                std::fs::File::create(output_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
             let mut writer = start_streaming_xlsx_workbook_with_options(
                 BufWriter::new(xlsx_file),
                 Some(&request.table_name),
@@ -2187,7 +2383,7 @@ async fn export_table_data_core_inner(
 
             loop {
                 // Check cancellation between batches
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2277,8 +2473,8 @@ async fn export_table_data_core_inner(
             // Explicitly flush the XLSX writer's BufWriter so IO errors
             // (e.g. disk-full) are surfaced rather than silently swallowed
             // by Drop.
-            let mut xlsx_buf =
-                finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+            let mut xlsx_buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+                .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
             xlsx_buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
         }
         "json" => {
@@ -2286,7 +2482,7 @@ async fn export_table_data_core_inner(
             let mut is_first_row = true;
 
             loop {
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2374,7 +2570,7 @@ async fn export_table_data_core_inner(
             let mut wrote_rows = false;
 
             loop {
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2462,7 +2658,7 @@ async fn export_table_data_core_inner(
             let projection = sql_projection.as_ref().ok_or_else(|| "Missing SQL export projection".to_string())?;
 
             loop {
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2510,7 +2706,7 @@ async fn export_table_data_core_inner(
                     projection.project_insert_options(BuildExportInsertStatementsOptions {
                         database_type: Some(db_type),
                         identifier_quote: request.identifier_quote.clone(),
-                        schema: export_insert_target_schema(request),
+                        schema: export_insert_target_schema(request, db_type),
                         table_name: Some(request.table_name.clone()),
                         qualified_table_name: None,
                         columns: col_names.clone(),
@@ -2587,7 +2783,9 @@ async fn export_table_data_core_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database_export::{build_export_insert_statements, clear_export_cancelled, set_export_cancelled};
+    use crate::database_export::{
+        build_export_insert_statements, clear_export_cancelled, is_export_cancelled, set_export_cancelled,
+    };
     use crate::models::connection::ConnectionConfig;
     #[cfg(unix)]
     use crate::plugins::{
@@ -2598,6 +2796,34 @@ mod tests {
     use std::io::Read;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn staged_table_sql_zip_uses_the_destination_name_for_its_parts() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("selected-name.zip");
+        std::fs::write(&destination, b"previous export").unwrap();
+        let request: TableExportRequest = serde_json::from_value(json!({
+            "exportId": "staged-sql-zip",
+            "connectionId": "fixture",
+            "database": "main",
+            "tableName": "source",
+            "filePath": destination,
+            "format": "sql",
+            "splitMaxMb": crate::export_split_zip::MIN_SPLIT_PART_MAX_MB,
+        }))
+        .unwrap();
+        let target = crate::query_result_export::StagedExportTarget::new(&request.file_path).unwrap();
+        let mut writer = create_table_export_sql_writer(&request, target.path()).unwrap();
+        writer.write_sql_unit(b"INSERT INTO source VALUES (1);\n").unwrap();
+        writer.finish("source.sql").unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"previous export");
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(target.path()).unwrap()).unwrap();
+        let mut sql = String::new();
+        archive.by_name("selected-name-part-1.sql").unwrap().read_to_string(&mut sql).unwrap();
+        assert_eq!(sql, "INSERT INTO source VALUES (1);\n");
+        drop(archive);
+        target.discard().unwrap();
+    }
 
     #[test]
     fn sql_export_primary_key_modes_keep_manual_keys_or_exclude_all_keys() {
@@ -2749,6 +2975,49 @@ mod tests {
 
         assert_eq!(sql_parts, vec![format!("{statement}\n"), statement]);
         assert!(sql_parts.iter().all(|part| part.len() <= 1024 * 1024));
+    }
+
+    #[test]
+    fn tdengine_jdbc_table_export_qualifies_reads_counts_and_inserts_without_schema() {
+        let config: ConnectionConfig = serde_json::from_value(json!({
+            "id":"conn", "name":"export", "db_type":"jdbc", "host":"localhost", "port":6041,
+            "username":"", "password":"", "database":"", "jdbc_driver_class":"com.taosdata.jdbc.ws.WebSocketDriver"
+        }))
+        .unwrap();
+        let request: TableExportRequest = serde_json::from_value(json!({
+            "exportId":"export", "connectionId":"conn", "database":"metrics", "tableName":"meters",
+            "filePath":"meters.sql", "format":"sql"
+        }))
+        .unwrap();
+        let dialect = crate::data::table_read_dialect(&config);
+        assert_eq!(dialect, DatabaseType::Tdengine);
+        let context = table_export_sql_context(dialect, table_export_schema(dialect, &request));
+        let columns = vec!["ts".to_string()];
+        for sql in [
+            table_cursor_sql(&request, &context, &columns, &[], &columns),
+            table_page_sql(&request, &context, &columns, &[], &columns, false, &[], 100, 100),
+            table_page_sql(&request, &context, &columns, &[], &columns, true, &[json!(1)], 0, 100),
+            count_sql_with_where_and_identifier_quote("meters", context.schema.unwrap(), &dialect, None, None, None),
+        ] {
+            assert!(sql.contains("FROM `metrics`.`meters`"), "{sql}");
+        }
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(dialect),
+            identifier_quote: None,
+            schema: export_insert_target_schema(&request, dialect),
+            table_name: Some(request.table_name),
+            qualified_table_name: None,
+            columns,
+            column_types: vec![Some("TIMESTAMP".into())],
+            column_extras: Vec::new(),
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: vec![vec![json!(1)]],
+            batch_size: Some(100),
+            preserve_original_language: false,
+        })
+        .unwrap();
+        assert!(statements[0].starts_with("INSERT INTO `metrics`.`meters`"), "{statements:?}");
     }
 
     #[test]
@@ -3619,6 +3888,526 @@ mod tests {
     }
 
     #[test]
+    fn opengauss_table_export_prefers_the_selected_database_quote() {
+        let request: TableExportRequest = serde_json::from_value(json!({
+            "exportId": "export-1", "connectionId": "conn-1", "database": "other",
+            "schema": "My Schema", "tableName": "Order.Items", "identifierQuote": "\"",
+            "filePath": "orders.sql", "format": "sql"
+        }))
+        .unwrap();
+        let context = table_export_sql_context(DatabaseType::OpenGauss, request.schema.as_deref());
+        let cols = vec!["a`b".to_string()];
+        let select = |pool_quote| {
+            let resolved = table_export_request_for_pool(&request, pool_quote, &cols).unwrap();
+            table_cursor_sql(&resolved, &context, &cols, &[], &[])
+        };
+        assert_eq!(select(Some("`".into())), "SELECT `a``b` FROM `My Schema`.`Order.Items`");
+        assert_eq!(select(None), r#"SELECT "a`b" FROM "My Schema"."Order.Items""#);
+        let mut raw = table_export_request_for_pool(&request, Some("`".into()), &cols).unwrap().into_owned();
+        raw.table_name = "`t`".into();
+        assert_eq!(
+            table_cursor_sql(&raw, &context, &["\"id\"".into()], &[], &["`x`".into()]),
+            r#"SELECT `"id"` FROM `My Schema`.```t``` ORDER BY ```x``` ASC"#
+        );
+    }
+
+    #[test]
+    fn opengauss_table_export_rejects_conflicting_clause_quotes_across_modes() {
+        let cols = vec!["id".to_string(), "Status".to_string(), "status".to_string()];
+        let base = |quote: Option<&str>, where_input: Option<&str>, order_by: Option<&str>| -> TableExportRequest {
+            serde_json::from_value(json!({
+                "exportId": "export-mode", "connectionId": "conn-1", "database": "b_db",
+                "schema": "public", "tableName": "orders", "identifierQuote": quote,
+                "whereInput": where_input, "orderBy": order_by,
+                "filePath": "orders.csv", "format": "csv"
+            }))
+            .unwrap()
+        };
+
+        // Switching A -> B (or omitted default -> B) with double-quoted column filter/sort must fail closed
+        // instead of silently treating `"Status"` as a B-mode string literal and exporting zero rows.
+        for quote in [Some("\""), None] {
+            for stale_where in [r#""Status" = 'active'"#, r#"'active' = "Status""#, r#"10 < "id""#] {
+                let err = table_export_request_for_pool(&base(quote, Some(stale_where), None), Some("`".into()), &cols)
+                    .unwrap_err();
+                assert!(err.contains("filter"), "{stale_where}: {err}");
+            }
+            let err =
+                table_export_request_for_pool(&base(quote, None, Some(r#""Status" DESC"#)), Some("`".into()), &cols)
+                    .unwrap_err();
+            assert!(err.contains("sort"), "{err}");
+
+            // Valid manual B-mode filters using double-quoted string literals must NOT be falsely rejected,
+            // even when the desktop omits identifierQuote (PG openGauss profile) or sends the default DB's `"`.
+            for manual_where in [
+                r#"status = "active""#,
+                r#"status != "active""#,
+                r#"status = "status""#,
+                r#"status IN ("active", "pending")"#,
+            ] {
+                let req = base(quote, Some(manual_where), None);
+                let resolved = table_export_request_for_pool(&req, Some("`".into()), &cols).unwrap();
+                assert_eq!(resolved.identifier_quote.as_deref(), Some("`"));
+                assert_eq!(resolved.where_input.as_deref(), Some(manual_where));
+            }
+        }
+
+        // Switching B -> A with backtick-quoted filter/sort also fails closed.
+        let err = table_export_request_for_pool(
+            &base(Some("`"), Some("`Status` = 'active'"), None),
+            Some("\"".into()),
+            &cols,
+        )
+        .unwrap_err();
+        assert!(err.contains("filter"), "{err}");
+        let err = table_export_request_for_pool(&base(Some("`"), None, Some("`Status` ASC")), Some("\"".into()), &cols)
+            .unwrap_err();
+        assert!(err.contains("sort"), "{err}");
+
+        // Clauses without conflicting quotes (unquoted identifiers, literals containing `"`,
+        // or target-quoted identifiers) succeed across modes.
+        let safe = base(Some("\""), Some(r#"`a"b` = 'a"b' -- "Status""#), Some("id DESC"));
+        let resolved = table_export_request_for_pool(&safe, Some("`".into()), &cols).unwrap();
+        assert_eq!(resolved.identifier_quote.as_deref(), Some("`"));
+        assert_eq!(resolved.where_input.as_deref(), Some(r#"`a"b` = 'a"b' -- "Status""#));
+
+        // Matching B-mode request preserves manual B-mode double-quoted string literals untouched.
+        let manual_b = base(Some("`"), Some(r#"`Status` = "active""#), Some("`Status` ASC"));
+        let resolved = table_export_request_for_pool(&manual_b, Some("`".into()), &cols).unwrap();
+        assert_eq!(resolved.identifier_quote.as_deref(), Some("`"));
+        assert_eq!(resolved.where_input.as_deref(), Some(r#"`Status` = "active""#));
+    }
+
+    #[tokio::test]
+    async fn opengauss_b_table_export_aborts_before_query_or_file_when_filter_quote_conflicts() {
+        let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server(|sql| {
+            if sql.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else if sql.trim().eq_ignore_ascii_case("SELECT 1") {
+                Ok(vec![vec!["1".into()]])
+            } else {
+                Err(("42601", "data query should not run when filter quotes conflict"))
+            }
+        })
+        .await;
+
+        let dir = std::env::temp_dir().join(format!("dbx-table-export-mode-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-export",
+            "name": "openGauss B export",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = crate::db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let export_id = "export-conflict-test";
+        let session_id = table_export_client_session_id(export_id);
+        state.configs.write().await.insert(config.id.clone(), config);
+        let pool_key = state.session_pool_key_for_test("og-export", Some("b_db"), &session_id).await;
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key, PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let output_path = dir.join("orders.csv");
+        let request: TableExportRequest = serde_json::from_value(json!({
+            "exportId": export_id,
+            "connectionId": "og-export",
+            "database": "b_db",
+            "schema": "public",
+            "tableName": "orders",
+            "identifierQuote": "\"",
+            "columns": ["id", "Status"],
+            "whereInput": "\"Status\" = 'active'",
+            "filePath": output_path.to_string_lossy(),
+            "format": "csv"
+        }))
+        .unwrap();
+
+        let err = export_table_data_core(&state, &request, |_| {}).await.unwrap_err();
+        assert!(err.contains("filter"), "{err}");
+        assert!(!output_path.exists(), "conflicting filter must fail before creating export file");
+
+        drop(state);
+        let queries = server.await.unwrap();
+        assert!(queries.iter().any(|sql| sql.contains("datcompatibility")), "{queries:?}");
+        assert!(
+            !queries.iter().any(|sql| sql.contains("orders")),
+            "unexpected query after quote mismatch: {queries:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn opengauss_b_table_export_validates_omitted_filter_columns_before_query_or_file() {
+        let dir = std::env::temp_dir().join(format!("dbx-table-export-omitted-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let output_path = dir.join("orders_subset.csv");
+
+        for (idx, stale_where) in
+            [r#""Status" <> 'inactive'"#, r#"('inactive') <> "Status""#, r#"'inactive' /* note */ <> "Status""#]
+                .into_iter()
+                .enumerate()
+        {
+            let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server(|sql| {
+                if sql.contains("datcompatibility") {
+                    Ok(vec![vec!["B".into()]])
+                } else if sql.contains("pg_attribute") || sql.contains("information_schema.columns") {
+                    Ok(vec![vec!["id".into(), "integer".into()], vec!["Status".into(), "text".into()]])
+                } else if sql.trim().eq_ignore_ascii_case("SELECT 1") {
+                    Ok(vec![vec!["1".into()]])
+                } else {
+                    Err(("42601", "data query should not run when omitted filter column conflicts"))
+                }
+            })
+            .await;
+
+            let conn_id = format!("og-export-omitted-{idx}");
+            let export_id = format!("export-omitted-col-conflict-{idx}");
+            let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+                "id": conn_id,
+                "name": "openGauss B export omitted",
+                "db_type": "opengauss",
+                "host": "127.0.0.1",
+                "port": port,
+                "username": "postgres",
+                "password": "",
+                "database": "b_db"
+            }))
+            .unwrap();
+            let pool = crate::db::postgres::connect(
+                &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let session_id = table_export_client_session_id(&export_id);
+            state.configs.write().await.insert(config.id.clone(), config);
+            let pool_key = state.session_pool_key_for_test(&conn_id, Some("b_db"), &session_id).await;
+            state
+                .update_connection_pools(|pools| {
+                    pools.insert(pool_key, PoolKind::Postgres(pool));
+                })
+                .await;
+
+            let request: TableExportRequest = serde_json::from_value(json!({
+                "exportId": export_id,
+                "connectionId": conn_id,
+                "database": "b_db",
+                "schema": "public",
+                "tableName": "orders",
+                "identifierQuote": "\"",
+                "columns": ["id"],
+                "whereInput": stale_where,
+                "filePath": output_path.to_string_lossy(),
+                "format": "csv"
+            }))
+            .unwrap();
+
+            let err = export_table_data_core(&state, &request, |_| {}).await.unwrap_err();
+            assert!(err.contains("filter"), "{stale_where}: {err}");
+            assert!(!output_path.exists(), "conflicting omitted column filter must fail before creating file");
+
+            let queries = server.await.unwrap();
+            assert!(
+                queries.iter().any(|sql| sql.contains("pg_attribute") || sql.contains("information_schema.columns")),
+                "expected full table column lookup for {stale_where}: {queries:?}"
+            );
+            assert!(
+                !queries
+                    .iter()
+                    .any(|sql| sql.contains("FROM `public`.`orders`") || sql.contains("FROM \"public\".\"orders\"")),
+                "data query must not run after omitted filter column conflict for {stale_where}: {queries:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn opengauss_b_table_export_allows_in_list_literals_matching_omitted_column_names() {
+        let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server(|sql| {
+            if sql.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else if sql.contains("pg_attribute") || sql.contains("information_schema.columns") {
+                Ok(vec![
+                    vec!["id".into(), "integer".into()],
+                    vec!["channel".into(), "text".into()],
+                    vec!["email".into(), "text".into()],
+                ])
+            } else if sql.contains("COUNT(*)") {
+                Ok(vec![vec!["1".into()]])
+            } else if sql.contains("FROM `public`.`orders`") {
+                if sql.contains("OFFSET 1") {
+                    Ok(vec![])
+                } else {
+                    Ok(vec![vec!["42".into()]])
+                }
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+
+        let dir = std::env::temp_dir().join(format!("dbx-table-export-inlist-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-export-inlist",
+            "name": "openGauss B export IN list",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = crate::db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let export_id = "export-inlist-valid";
+        let session_id = table_export_client_session_id(export_id);
+        state.configs.write().await.insert(config.id.clone(), config);
+        let pool_key = state.session_pool_key_for_test("og-export-inlist", Some("b_db"), &session_id).await;
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key, PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let output_path = dir.join("orders_inlist.csv");
+        let request: TableExportRequest = serde_json::from_value(json!({
+            "exportId": export_id,
+            "connectionId": "og-export-inlist",
+            "database": "b_db",
+            "schema": "public",
+            "tableName": "orders",
+            "columns": ["id"],
+            "whereInput": "`channel` IN (\"email\", \"sms\")",
+            "skipCount": true,
+            "filePath": output_path.to_string_lossy(),
+            "format": "csv",
+            "csvWithoutBom": true
+        }))
+        .unwrap();
+
+        export_table_data_core(&state, &request, |_| {})
+            .await
+            .expect("valid B-mode IN list literal matching omitted column name must succeed");
+        let csv = std::fs::read_to_string(&output_path).unwrap();
+        assert!(csv.contains("42"), "{csv}");
+
+        drop(state);
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn opengauss_b_table_export_cancellation_during_delayed_metadata_preserves_existing_file() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_srv = entered.clone();
+        let release_srv = release.clone();
+        let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server_async(move |sql| {
+            let entered = entered_srv.clone();
+            let release = release_srv.clone();
+            async move {
+                if sql.contains("datcompatibility") {
+                    Ok(vec![vec!["B".into()]])
+                } else if sql.contains("pg_attribute") || sql.contains("information_schema.columns") {
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok(vec![vec!["id".into(), "integer".into()]])
+                } else {
+                    Ok(vec![vec!["1".into()]])
+                }
+            }
+        })
+        .await;
+
+        let dir = std::env::temp_dir().join(format!("dbx-table-export-cancel-meta-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new(storage));
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-export-cancel",
+            "name": "openGauss B export cancel",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = crate::db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let export_id = format!("export-cancel-meta-{}", uuid::Uuid::new_v4());
+        let session_id = table_export_client_session_id(&export_id);
+        state.configs.write().await.insert(config.id.clone(), config);
+        let pool_key = state.session_pool_key_for_test("og-export-cancel", Some("b_db"), &session_id).await;
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key, PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let output_path = dir.join("existing.csv");
+        let sentinel = "id,name\n1,must-not-truncate\n";
+        std::fs::write(&output_path, sentinel).unwrap();
+
+        let request: TableExportRequest = serde_json::from_value(json!({
+            "exportId": export_id,
+            "connectionId": "og-export-cancel",
+            "database": "b_db",
+            "schema": "public",
+            "tableName": "orders",
+            "identifierQuote": "\"",
+            "columns": ["id"],
+            "whereInput": "\"Status\" <> 'inactive'",
+            "filePath": output_path.to_string_lossy(),
+            "format": "csv"
+        }))
+        .unwrap();
+
+        let state_run = state.clone();
+        let saw_cancelled = Arc::new(AtomicBool::new(false));
+        let saw_cancelled_cb = saw_cancelled.clone();
+        let handle = tokio::spawn(async move {
+            export_table_data_core(&state_run, &request, move |progress| {
+                if matches!(progress.status, ExportStatus::Cancelled) {
+                    saw_cancelled_cb.store(true, Ordering::SeqCst);
+                }
+            })
+            .await
+        });
+
+        entered.notified().await;
+        set_export_cancelled(&export_id).await;
+        let result = tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("export must return promptly after cancellation during metadata lookup")
+            .unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        assert!(saw_cancelled.load(Ordering::SeqCst), "expected Cancelled progress status");
+        assert_eq!(
+            std::fs::read_to_string(&output_path).unwrap(),
+            sentinel,
+            "cancelling during delayed metadata lookup must not truncate existing CSV file"
+        );
+
+        clear_export_cancelled(&export_id).await;
+        release.notify_one();
+        drop(state);
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn opengauss_b_table_export_empty_metadata_fails_closed_before_exporting_all_rows() {
+        let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server(|sql| {
+            if sql.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else if sql.contains("pg_attribute")
+                || sql.contains("information_schema.columns")
+                || sql.contains("pg_catalog.pg_class")
+            {
+                Ok(vec![])
+            } else if sql.contains("WHERE 1 = 0") {
+                Err(("42P01", "relation lookup unavailable"))
+            } else if sql.trim().eq_ignore_ascii_case("SELECT 1") {
+                Ok(vec![vec!["1".into()]])
+            } else {
+                Err(("42601", "data query must not run when metadata is empty"))
+            }
+        })
+        .await;
+
+        let dir = std::env::temp_dir().join(format!("dbx-table-export-empty-meta-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-export-empty-meta",
+            "name": "openGauss B export empty metadata",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = crate::db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let export_id = "export-empty-meta";
+        let session_id = table_export_client_session_id(export_id);
+        state.configs.write().await.insert(config.id.clone(), config);
+        let pool_key = state.session_pool_key_for_test("og-export-empty-meta", Some("b_db"), &session_id).await;
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key, PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let output_path = dir.join("orders_empty_meta.csv");
+        let request: TableExportRequest = serde_json::from_value(json!({
+            "exportId": export_id,
+            "connectionId": "og-export-empty-meta",
+            "database": "b_db",
+            "schema": "public",
+            "tableName": "orders",
+            "identifierQuote": "\"",
+            "columns": ["id"],
+            "whereInput": "\"Status\" <> 'inactive'",
+            "filePath": output_path.to_string_lossy(),
+            "format": "csv"
+        }))
+        .unwrap();
+
+        let err = export_table_data_core(&state, &request, |_| {}).await.unwrap_err();
+        assert!(err.contains("could not resolve full table columns"), "{err}");
+        assert!(!output_path.exists(), "empty metadata must fail closed before creating file");
+
+        drop(state);
+        let queries = server.await.unwrap();
+        assert!(queries.iter().any(|sql| sql.contains("WHERE 1 = 0")), "{queries:?}");
+        assert!(
+            !queries.iter().any(|sql| sql.contains("COUNT(*)") || sql.contains("SELECT `id`")),
+            "data/count query must not run when metadata is empty: {queries:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn gaussdb_m_table_export_uses_backticks_across_all_query_paths() {
         let request = TableExportRequest {
             export_id: "export-gaussdb-m".to_string(),
@@ -3847,12 +4636,12 @@ mod tests {
         };
 
         // Default / explicit false: keep the existing qualified target.
-        assert_eq!(export_insert_target_schema(&request), Some("warehouse".to_string()));
+        assert_eq!(export_insert_target_schema(&request, DatabaseType::Mysql), Some("warehouse".to_string()));
         request.omit_database_qualifier = Some(false);
-        assert_eq!(export_insert_target_schema(&request), Some("warehouse".to_string()));
+        assert_eq!(export_insert_target_schema(&request, DatabaseType::Mysql), Some("warehouse".to_string()));
         // Opt-in: the INSERT target drops the database/schema qualifier.
         request.omit_database_qualifier = Some(true);
-        assert_eq!(export_insert_target_schema(&request), None);
+        assert_eq!(export_insert_target_schema(&request, DatabaseType::Mysql), None);
     }
 
     #[test]
@@ -3898,7 +4687,7 @@ mod tests {
             build_export_insert_statements(BuildExportInsertStatementsOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: request.identifier_quote.clone(),
-                schema: export_insert_target_schema(request),
+                schema: export_insert_target_schema(request, DatabaseType::Mysql),
                 table_name: Some(request.table_name.clone()),
                 qualified_table_name: None,
                 columns: vec!["id".to_string()],

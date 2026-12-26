@@ -5,6 +5,8 @@ import { formatDataGripSqlUsingWorker } from "@/lib/sql/sqlFormatterWorker";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
 import { indentRoutineBlocks, protectOracleRoutineComments } from "@/lib/sql/routineBlockLayout";
 import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
+import { collectSqlDatabaseLinkRanges } from "@/lib/sql/sqlDatabaseLinks";
+import { postgresParameterDialect } from "@/lib/sql/postgresParameterDialect";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 export type SqlFormatDialect = "mysql" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "clickhouse" | "dameng" | "duckdb" | "tdengine" | "cypher" | "generic";
@@ -449,6 +451,44 @@ function restoreDuckDbPrefixAliasSeparators(sql: string, marker: string | null):
   return marker ? sql.split(marker).join(":") : sql;
 }
 
+interface SqlDatabaseLinkMarker {
+  marker: string;
+  original: string;
+}
+
+// sql-formatter's default named-parameter markers include "@" (for SQL Server
+// variables), so an Oracle/Dameng database-link suffix such as @BDS is
+// tokenized as a named parameter and printed with a separating space:
+// `TABLE @BDS`. The link suffix is part of the object name; mask it as an
+// identifier while formatting and restore the original text verbatim.
+function protectSqlDatabaseLinks(sql: string, dialect: SqlFormatDialect): { sql: string; markers: SqlDatabaseLinkMarker[] } {
+  const databaseType = dialect === "oracle" ? "oracle" : dialect === "dameng" ? "dameng" : undefined;
+  if (!databaseType) return { sql, markers: [] };
+  const ranges = collectSqlDatabaseLinkRanges(sql, databaseType);
+  if (ranges.length === 0) return { sql, markers: [] };
+
+  let namespace = 0;
+  while (sql.includes(`__DBX_SQL_DBLINK_${namespace}_`)) namespace += 1;
+
+  const markers: SqlDatabaseLinkMarker[] = [];
+  let protectedSql = "";
+  let previousEnd = 0;
+  for (const range of ranges) {
+    const marker = `__DBX_SQL_DBLINK_${namespace}_${markers.length}__`;
+    markers.push({ marker, original: sql.slice(range.start, range.end) });
+    protectedSql += sql.slice(previousEnd, range.start) + marker;
+    previousEnd = range.end;
+  }
+  protectedSql += sql.slice(previousEnd);
+  return { sql: protectedSql, markers };
+}
+
+function restoreSqlDatabaseLinks(sql: string, markers: readonly SqlDatabaseLinkMarker[]): string {
+  if (markers.length === 0) return sql;
+  const originalByMarker = new Map(markers.map(({ marker, original }) => [marker.toLowerCase(), original]));
+  return sql.replace(new RegExp(`\\s*(?:${markers.map(({ marker }) => marker).join("|")})`, "gi"), (match) => originalByMarker.get(match.trim().toLowerCase()) ?? match);
+}
+
 // MySQL scripts wrap routine bodies in a client-side `DELIMITER <token>` directive.
 // The token is not SQL: sql-formatter reads `$$` as the start of a string literal and
 // swallows the rest of the script into it, which then collapses routine indentation,
@@ -754,7 +794,13 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   const emptyLineMode = normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode !== "inherit" ? normalizedSettings.emptyLineMode : normalizedSettings.preserveEmptyLines ? "preserve" : "remove";
   const linesBetweenQueries =
     normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "remove" ? 0 : normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "single" && normalizedSettings.linesBetweenQueries === 2 ? 1 : normalizedSettings.linesBetweenQueries;
-  const options = sqlFormatterOptions({ ...normalizedSettings, linesBetweenQueries });
+  const settingsForLayout = { ...normalizedSettings, linesBetweenQueries };
+  const options = sqlFormatterOptions(settingsForLayout, dialect);
+  const postgresFallback = () => ({
+    language: "postgresql",
+    dialectOptions: postgresParameterDialect(sqlFormatter.postgresql, normalizedSettings.paramTypes?.positional),
+    cfg: sqlFormatterOptions(settingsForLayout, "postgres"),
+  });
   const routineComments = dialect === "oracle" ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
   // The external formatter reindents multiline block comments and drops CRs.
   // Preserve affected comments until all formatting and layout passes finish.
@@ -769,6 +815,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   // parsed by either grammar, so mask them before formatting and restore them
   // in finalizeFormattedSql below.
   const partitionValuesProtection = protectDorisPartitionValues(protectedInput.sql, dialect);
+  const databaseLinkProtection = protectSqlDatabaseLinks(partitionValuesProtection.sql, dialect);
   const formatterOptions =
     language === "postgresql"
       ? {
@@ -791,7 +838,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
         : dialect === "oracle"
           ? resolveOracleExtendedDialect(sqlFormatter)
           : dialect === "postgres"
-            ? resolvePostgresMergeDialect(sqlFormatter)
+            ? postgresParameterDialect(resolvePostgresMergeDialect(sqlFormatter), normalizedSettings.paramTypes?.positional)
             : undefined;
   const formatWithFallback = (input: string): string => {
     try {
@@ -806,7 +853,8 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       // that tolerates most of these, before surfacing the failure.
       if (language !== "postgresql") {
         try {
-          return format(input, { language: "postgresql", ...options });
+          const fallback = postgresFallback();
+          return formatDialect(input, { dialect: fallback.dialectOptions, ...fallback.cfg });
         } catch {
           // fall through to the original error below
         }
@@ -824,7 +872,8 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     const restoredDuckDbAliases = restoreDuckDbPrefixAliasSeparators(formatted, protectedInput.marker);
     const restoredDelimiterBlocks = restoreMysqlDelimiterBlocks(restoredDuckDbAliases, delimiterBlocksProtection.blocks, delimiterBlocksProtection.namespace);
     const restoredPartitionValues = restoreDorisPartitionValues(restoredDelimiterBlocks, partitionValuesProtection.values, partitionValuesProtection.namespace);
-    const laidOut = appliedCustomRules ? normalizeLikeOperatorCase(restoredPartitionValues, normalizedSettings, dialect) : applySqlFormatterLayout(restoredPartitionValues, normalizedSettings, dialect);
+    const restoredDatabaseLinks = restoreSqlDatabaseLinks(restoredPartitionValues, databaseLinkProtection.markers);
+    const laidOut = appliedCustomRules ? normalizeLikeOperatorCase(restoredDatabaseLinks, normalizedSettings, dialect) : applySqlFormatterLayout(restoredDatabaseLinks, normalizedSettings, dialect);
     const restored = emptyLineProtection ? restoreProtectedEmptyLines(laidOut, emptyLineProtection.markers) : laidOut;
     return commentProtection.markers.size ? restored.replace(/\/\*[+!]?__DBX_PRESERVE_BLOCK_COMMENT_\d+_\d+__\*\//g, (marker) => commentProtection.markers.get(marker) ?? marker) : restored;
   };
@@ -865,7 +914,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       const primary = await formatSqlTabularRightFirstKeyword({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
       if (primary !== null) return primary;
       if (language !== "postgresql") {
-        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
+        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, ...postgresFallback(), options: layoutOptions });
         if (pgFallback !== null) return pgFallback;
       }
       return formatWithFallback(input);
@@ -874,7 +923,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       const primary = await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
       if (primary !== null) return primary;
       if (normalizedSettings.layoutStyle === "clauseNewline" && language !== "postgresql") {
-        const pgFallback = await formatSqlLayout({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
+        const pgFallback = await formatSqlLayout({ sql: input, ...postgresFallback(), options: layoutOptions });
         if (pgFallback !== null) return pgFallback;
       }
     }
@@ -890,9 +939,9 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   };
 
   try {
-    return applyRoutineBlockLayout(finalizeFormattedSql(await formatOnce(partitionValuesProtection.sql)));
+    return applyRoutineBlockLayout(finalizeFormattedSql(await formatOnce(databaseLinkProtection.sql)));
   } catch (err) {
-    const trailingDot = dialect === "dameng" ? splitTrailingStandaloneDot(partitionValuesProtection.sql) : null;
+    const trailingDot = dialect === "dameng" ? splitTrailingStandaloneDot(databaseLinkProtection.sql) : null;
     if (!trailingDot) throw err;
 
     try {

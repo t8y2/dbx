@@ -14,6 +14,13 @@ export interface SqlExecutionSnapshot {
   selectionTo: number;
   /** selectionFrom/To bound the ranges, but selectedSql is not a single document slice. */
   disjointSelection?: true;
+  /**
+   * selectedSql was explicitly selected by the user in the editor rather than
+   * resolved as an execution target (cursor statement / picker / whole script).
+   * Result naming must then only read comments inside the selection, never the
+   * comment line above it in the document (#17237).
+   */
+  manualSelection?: true;
   syntaxDialect?: SqlStatementSyntaxDialect;
   editorViewportRequestId?: number;
   /** This run must not be stopped by the client-side query deadline. */
@@ -75,6 +82,35 @@ export function executionCandidateForMode(candidates: SqlExecutionCandidate[], m
   const candidate = candidates.find((item) => item.supportedKinds.includes("all"));
   if (candidate || !options.executeAllOnBlankLine) return candidate ?? null;
   return null;
+}
+
+export interface SqlSelectionRange {
+  from: number;
+  to: number;
+}
+
+export interface SqlSelectionExecution {
+  sql: string;
+  from: number;
+  to: number;
+  disjointSelection?: true;
+}
+
+/**
+ * SQL a manual selection submits, or null when only carets are present.
+ * Ranges arrive in document order; disjoint ranges are joined with a newline so
+ * the statements still share one session (for example MySQL `SET @var`), the
+ * multi-range semantics established for #16633.
+ */
+export function resolveSelectionExecutionSql(fullSql: string, ranges: ReadonlyArray<SqlSelectionRange>): SqlSelectionExecution | null {
+  const selected = ranges.filter((range) => range.to > range.from);
+  if (selected.length === 0) return null;
+  return {
+    sql: selected.map((range) => fullSql.slice(range.from, range.to)).join("\n"),
+    from: selected[0]!.from,
+    to: selected[selected.length - 1]!.to,
+    ...(selected.length > 1 ? { disjointSelection: true as const } : {}),
+  };
 }
 
 export function resolveExecutableSql(fullSql: string, selectedSql: string, options?: { mode?: ExecuteMode; cursorPos?: number }): string {

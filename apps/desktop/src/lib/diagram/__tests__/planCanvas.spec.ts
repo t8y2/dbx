@@ -244,4 +244,12 @@ describe("formatPlanRows", () => {
     expect(formatPlanRows(1_200_000)).toBe("1.2M");
     expect(formatPlanRows(1_000_000)).toBe("1M");
   });
+
+  it("moves to the next unit when rounding reaches it", () => {
+    expect(formatPlanRows(999.6)).toBe("1K");
+    expect(formatPlanRows(999_949)).toBe("999.9K");
+    expect(formatPlanRows(999_950)).toBe("1M");
+    expect(formatPlanRows(999_999)).toBe("1M");
+    expect(formatPlanRows(-999_950)).toBe("-1M");
+  });
 });

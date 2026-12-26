@@ -571,3 +571,31 @@ describe("buildSqlSemanticDiagnostics Caché/IRIS arrow property references (#15
     ]);
   });
 });
+
+describe("SQL Server unqualified join columns", () => {
+  const analysis: SqlReferenceAnalysis = {
+    scopes: [{ id: 0, direct_table_sources_only: true }],
+    tables: [
+      { name: "a", scope_id: 0, span: span(21, 21) },
+      { name: "b", scope_id: 0, span: span(28, 28) },
+    ],
+    columns: [{ name: "missing", scope_id: 0, span: span(8, 14) }],
+  };
+
+  function diagnose(source: SqlReferenceAnalysis, secondColumn?: string) {
+    const columnsByTable = new Map([["a", [{ name: "id", table: "a" }]]]);
+    if (secondColumn) columnsByTable.set("b", [{ name: secondColumn, table: "b" }]);
+    return buildSqlSemanticDiagnostics(source, { databaseType: "sqlserver", tables: [], columnsByTable }).map((item) => item.message);
+  }
+
+  it("requires complete metadata and checks every source", () => {
+    expect(diagnose(analysis, "id")).toEqual(["Unknown column missing"]);
+    expect(diagnose(analysis)).toEqual([]);
+    expect(diagnose(analysis, "missing")).toEqual([]);
+  });
+
+  it("does not infer a missing column across derived tables or correlated scopes", () => {
+    expect(diagnose({ ...analysis, scopes: [{ id: 0, direct_table_sources_only: false }] }, "id")).toEqual([]);
+    expect(diagnose({ ...analysis, scopes: [{ id: 0, direct_table_sources_only: true, parent_id: 1 }] }, "id")).toEqual([]);
+  });
+});

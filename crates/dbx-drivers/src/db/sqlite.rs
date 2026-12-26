@@ -1573,6 +1573,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn query_results_report_declared_and_inferred_column_types() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(&pool, "CREATE TABLE t (id INTEGER PRIMARY KEY, price DECIMAL(10,2), note, day date)")
+            .await
+            .expect("create");
+
+        // Declared types are known without any row; a column without one stays unknown.
+        let empty = execute_query(&pool, "SELECT * FROM t").await.expect("query empty table");
+        assert_eq!(empty.column_types, ["INTEGER", "DECIMAL(10,2)", "", "date"]);
+
+        execute_query(&pool, "INSERT INTO t VALUES (1, 2.5, NULL, NULL), (2, 3, 'text', NULL)").await.expect("insert");
+        let result = execute_query(
+            &pool,
+            "SELECT id, price, note, count(*) OVER () AS n, 1.5 AS r, x'00' AS b, NULL AS unknown FROM t ORDER BY id",
+        )
+        .await
+        .expect("query rows");
+        assert_eq!(result.columns.len(), result.column_types.len());
+        // `note` has no declared type and is NULL in the first row, so the second row decides.
+        assert_eq!(result.column_types, ["INTEGER", "DECIMAL(10,2)", "TEXT", "INTEGER", "REAL", "BLOB", ""]);
+    }
+
+    #[tokio::test]
     async fn get_columns_marks_integer_primary_key_as_autoincrement() {
         let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
         execute_query(&pool, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL)").await.expect("create");
@@ -3372,6 +3395,7 @@ fn execute_query_blocking_with_foreign_key_policy(
             let columns = stmt.column_names().iter().map(|name| name.to_string()).collect::<Vec<_>>();
             let column_decl_types =
                 stmt.columns().iter().map(|column| column.decl_type().map(str::to_string)).collect::<Vec<_>>();
+            let mut inferred_types: Vec<Option<&'static str>> = vec![None; columns.len()];
             let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
             let mut result_rows = Vec::new();
 
@@ -3381,10 +3405,17 @@ fn execute_query_blocking_with_foreign_key_policy(
                 }
                 let mut values = Vec::with_capacity(columns.len());
                 for i in 0..columns.len() {
-                    values.push(value_ref_to_json(
-                        row.get_ref(i).map_err(|e| e.to_string())?,
-                        column_decl_types.get(i).and_then(Option::as_deref),
-                    ));
+                    let val_ref = row.get_ref(i).map_err(|e| e.to_string())?;
+                    if inferred_types[i].is_none() {
+                        inferred_types[i] = match val_ref {
+                            ValueRef::Null => None,
+                            ValueRef::Integer(_) => Some("INTEGER"),
+                            ValueRef::Real(_) => Some("REAL"),
+                            ValueRef::Text(_) => Some("TEXT"),
+                            ValueRef::Blob(_) => Some("BLOB"),
+                        };
+                    }
+                    values.push(value_ref_to_json(val_ref, column_decl_types.get(i).and_then(Option::as_deref)));
                 }
                 result_rows.push(values);
                 if result_rows.len() > row_limit {
@@ -3397,9 +3428,20 @@ fn execute_query_blocking_with_foreign_key_policy(
                 result_rows.truncate(row_limit);
             }
 
+            let column_types = column_decl_types
+                .into_iter()
+                .enumerate()
+                .map(|(i, decl)| {
+                    decl.map(|d| d.trim().to_string())
+                        .filter(|d| !d.is_empty())
+                        .or_else(|| inferred_types.get(i).copied().flatten().map(str::to_string))
+                        .unwrap_or_default()
+                })
+                .collect();
+
             QueryResult {
                 columns,
-                column_types: Vec::new(),
+                column_types,
                 deferred_large_value_cells: Vec::new(),
                 column_sortables: vec![],
                 spatial_columns: vec![],

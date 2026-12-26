@@ -132,6 +132,10 @@ pub struct AiAgentStreamRequest {
     pub confirmed_database: Option<String>,
     #[serde(default)]
     pub confirmed_schema: Option<String>,
+    /// Per-run web search opt-in from the composer toggle. The backend still
+    /// requires stored web search config to be enabled and valid.
+    #[serde(default)]
+    pub web_search_enabled: bool,
 }
 
 fn default_agent_mode() -> String {
@@ -166,6 +170,32 @@ pub async fn save_ai_config(
 pub async fn load_ai_config(State(state): State<Arc<WebState>>) -> Result<Json<Option<AiConfig>>, AppError> {
     let config = state.app.storage.load_ai_config().await.map_err(AppError::from)?;
     Ok(Json(config))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveWebSearchConfigRequest {
+    pub config: dbx_core::web_search::WebSearchConfig,
+}
+
+pub async fn load_web_search_config(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<dbx_core::web_search::WebSearchConfig>, AppError> {
+    state.app.storage.load_web_search_config().await.map(Json).map_err(AppError::from)
+}
+
+pub async fn load_web_search_status(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<dbx_core::web_search::WebSearchStatus>, AppError> {
+    state.app.storage.load_web_search_status().await.map(Json).map_err(AppError::from)
+}
+
+pub async fn save_web_search_config(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<SaveWebSearchConfigRequest>,
+) -> Result<Json<()>, AppError> {
+    state.app.storage.save_web_search_config(&body.config).await.map_err(AppError::from)?;
+    Ok(Json(()))
 }
 
 pub async fn save_ai_provider_config(
@@ -554,6 +584,23 @@ pub async fn ai_agent_stream(
         allow_write_sql.unwrap_or(false),
         confirmed_write_sql,
     );
+    let web_search = if body.web_search_enabled {
+        match state.app.storage.load_web_search_config().await {
+            Ok(web_config) => match dbx_core::web_search::WebSearchService::new(&web_config) {
+                Ok(service) => Some(Arc::new(service)),
+                Err(error) => {
+                    log::warn!("Web search requested but unavailable: {error}");
+                    None
+                }
+            },
+            Err(error) => {
+                log::warn!("Failed to load web search settings: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let agent_ctx = AgentLoopContext {
         state: state.app.clone(),
         connection_id: body.connection_id,
@@ -575,6 +622,7 @@ pub async fn ai_agent_stream(
         // never exposes (prd 09-30-skill-listing-use-skill, Requirement 16).
         // A future caller cannot opt in by adding a JSON key.
         allow_skills: false,
+        web_search,
     };
 
     let sid = session_id.clone();

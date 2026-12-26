@@ -2661,6 +2661,7 @@ export async function aiAgentStream(
   selectedDatabases?: string[],
   allowSkills = false,
   pluginConnectionIds: string[] = [],
+  webSearchEnabled = false,
 ): Promise<string> {
   const res = await fetch(apiUrl("/api/ai/agent-stream"), {
     method: "POST",
@@ -2683,6 +2684,7 @@ export async function aiAgentStream(
       // exposed to it (there is no request field on that route either).
       allowSkills,
       pluginConnectionIds,
+      webSearchEnabled,
     }),
     signal,
   });
@@ -2732,6 +2734,18 @@ export async function aiAgentStream(
 
 export async function saveAiConfig(config: AiConfig): Promise<void> {
   return post("/api/ai/config", { config });
+}
+
+export async function loadWebSearchConfig(): Promise<import("@/types/ai").WebSearchConfig> {
+  return get("/api/ai/web-search-config");
+}
+
+export async function loadWebSearchStatus(): Promise<import("@/types/ai").WebSearchStatus> {
+  return get("/api/ai/web-search-status");
+}
+
+export async function saveWebSearchConfig(config: import("@/types/ai").WebSearchConfig): Promise<void> {
+  return post("/api/ai/web-search-config", { config });
 }
 
 export async function saveAiProviderConfig(provider: string, config: AiConfig): Promise<void> {

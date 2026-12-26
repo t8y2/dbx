@@ -503,6 +503,7 @@ export function appendQueryResultSegment(previous: QueryResult, segment: QueryRe
     spatial_columns: spatial_columns.length > 0 ? spatial_columns : undefined,
     spatial_values: appendParallelValues(previous.spatial_values, segment.spatial_values),
     large_value_cells: appendLargeValueCells(previous.large_value_cells, segment.large_value_cells, previous.rows.length, appendedRowCount),
+    raw_blob_cells: previous.raw_blob_cells && segment.raw_blob_cells ? (appendIndexedResultCells(previous.raw_blob_cells, segment.raw_blob_cells, previous.rows.length, appendedRowCount) ?? []) : undefined,
     raw_key_cells: appendIndexedResultCells(previous.raw_key_cells, segment.raw_key_cells, previous.rows.length, appendedRowCount),
     large_value_context: segment.large_value_context ?? previous.large_value_context,
     large_value_refs: [

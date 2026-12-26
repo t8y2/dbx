@@ -1909,6 +1909,7 @@ fn raw_response_result(status: u16, body: String, start: Instant, truncated: boo
         column_sortables: Vec::new(),
         spatial_columns: Vec::new(),
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: Vec::new(),
         rows: vec![vec![Value::Number(status.into()), Value::String(body)]],
         affected_rows: 0,

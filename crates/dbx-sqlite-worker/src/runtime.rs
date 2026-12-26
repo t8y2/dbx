@@ -7,9 +7,11 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::protocol::{WorkerBody, WorkerOp, WorkerRequest, WorkerResponse};
+use crate::protocol::{
+    SqliteBlobLocatorBudget, WorkerBody, WorkerOp, WorkerRequest, WorkerResponse,
+    MAX_SQLITE_BLOB_LOCATOR_BYTES as MAX_BLOB_BYTES,
+};
 
-const MAX_BLOB_BYTES: usize = 512 * 1024;
 const MAX_RESPONSE_JSON_BYTES: usize = 8 * 1024 * 1024;
 
 pub fn run_stdio() -> Result<(), String> {
@@ -89,7 +91,7 @@ fn query(conn: &Connection, sql: &str, max_rows: usize) -> WorkerBody {
         query_statement(conn, trimmed, max_rows)
     } else {
         match conn.execute_batch(trimmed) {
-            Ok(()) => WorkerBody::query(Vec::new(), Vec::new(), Vec::new(), conn.changes(), false),
+            Ok(()) => WorkerBody::query(Vec::new(), Vec::new(), Vec::new(), Some(Vec::new()), conn.changes(), false),
             Err(error) => WorkerBody::err(error.to_string()),
         }
     }
@@ -144,7 +146,9 @@ fn query_statement(conn: &Connection, sql: &str, max_rows: usize) -> WorkerBody 
             let column_count = stmt.column_count();
             if column_count == 0 {
                 return match stmt.execute([]) {
-                    Ok(changed) => WorkerBody::query(Vec::new(), Vec::new(), Vec::new(), changed as u64, false),
+                    Ok(changed) => {
+                        WorkerBody::query(Vec::new(), Vec::new(), Vec::new(), Some(Vec::new()), changed as u64, false)
+                    }
                     Err(error) => WorkerBody::err(error.to_string()),
                 };
             }
@@ -154,6 +158,8 @@ fn query_statement(conn: &Connection, sql: &str, max_rows: usize) -> WorkerBody 
             let column_types =
                 column_decl_types.iter().map(|decl| decl.clone().unwrap_or_default()).collect::<Vec<_>>();
             let mut rows = Vec::new();
+            let mut blob_cells = Vec::new();
+            let mut locator_budget = SqliteBlobLocatorBudget::default();
             let mut truncated = false;
             let mut encoded_bytes = 0usize;
             match stmt.query([]) {
@@ -168,28 +174,41 @@ fn query_statement(conn: &Connection, sql: &str, max_rows: usize) -> WorkerBody 
                         break;
                     }
                     let mut values = Vec::with_capacity(columns.len());
+                    let mut row_blob_cells = Vec::new();
                     for index in 0..columns.len() {
                         match row.get_ref(index) {
                             Ok(value) => {
                                 let (json, blob_truncated) =
                                     value_to_json(value, column_decl_types.get(index).and_then(Option::as_deref));
                                 truncated |= blob_truncated;
+                                if let rusqlite::types::ValueRef::Blob(bytes) = value {
+                                    if let Some(cell) = locator_budget.admit(rows.len(), index, bytes, hex_encode) {
+                                        row_blob_cells.push(cell);
+                                    }
+                                }
                                 values.push(json);
                             }
                             Err(error) => return WorkerBody::err(error.to_string()),
                         }
                     }
-                    let row_size = serde_json::to_vec(&values).map(|encoded| encoded.len()).unwrap_or(0);
+                    let blob_size = if row_blob_cells.is_empty() {
+                        0
+                    } else {
+                        serde_json::to_vec(&row_blob_cells).map(|encoded| encoded.len()).unwrap_or(0)
+                    };
+                    let row_size = serde_json::to_vec(&values).map(|encoded| encoded.len()).unwrap_or(0) + blob_size;
                     if !rows.is_empty() && encoded_bytes + row_size > MAX_RESPONSE_JSON_BYTES {
                         truncated = true;
                         break;
                     }
                     encoded_bytes += row_size;
                     rows.push(values);
+                    blob_cells.extend(row_blob_cells);
                 },
                 Err(error) => return WorkerBody::err(error.to_string()),
             }
-            WorkerBody::query(columns, column_types, rows, 0, truncated)
+            let blob_cells = (!locator_budget.exhausted()).then_some(blob_cells);
+            WorkerBody::query(columns, column_types, rows, blob_cells, 0, truncated)
         }
         Err(error) => WorkerBody::err(error.to_string()),
     }
@@ -261,6 +280,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::SqliteBlobCell;
     use crate::protocol::WorkerRequest;
 
     #[test]
@@ -405,12 +425,19 @@ mod tests {
             WorkerRequest { id: 2, op: WorkerOp::Query { sql: "SELECT bin, note FROM t".into(), max_rows: Some(10) } },
         );
         match select.body {
-            WorkerBody::Ok { rows, column_types, truncated, .. } => {
+            WorkerBody::Ok { rows, column_types, blob_cells, truncated, .. } => {
                 assert_eq!(column_types.as_deref(), Some(["BLOB".to_string(), "TEXT".to_string()].as_slice()));
                 assert_eq!(truncated, Some(false));
                 let rows = rows.expect("rows");
                 assert_eq!(rows[0][0], json!("0x0001ab"));
                 assert_eq!(rows[0][1], json!("hi"));
+                assert_eq!(
+                    blob_cells,
+                    Some(vec![
+                        SqliteBlobCell { row_index: 0, column_index: 0, hex: Some("0001ab".into()) },
+                        SqliteBlobCell { row_index: 0, column_index: 1, hex: Some("6869".into()) },
+                    ])
+                );
             }
             WorkerBody::Err { error } => panic!("{error}"),
         }
@@ -429,6 +456,59 @@ mod tests {
         match query(&conn, "SELECT json_extract(value, '$.id') FROM t ORDER BY rowid", 10) {
             WorkerBody::Err { error } => assert!(error.contains("malformed JSON"), "{error}"),
             response => panic!("expected query error, got {response:?}"),
+        }
+    }
+
+    #[test]
+    fn blob_locator_metadata_excludes_text_and_rejects_truncated_bytes() {
+        let conn = Connection::open_in_memory().unwrap();
+        match query(&conn, "SELECT '0x00abff' UNION ALL SELECT X'00ABFF' UNION ALL SELECT zeroblob(524289)", 10) {
+            WorkerBody::Ok { rows, blob_cells, truncated, .. } => {
+                let rows = rows.unwrap();
+                assert_eq!(rows[0], rows[1]);
+                assert_eq!(truncated, Some(true));
+                assert_eq!(
+                    blob_cells,
+                    Some(vec![
+                        SqliteBlobCell { row_index: 1, column_index: 0, hex: Some("00abff".into()) },
+                        SqliteBlobCell { row_index: 2, column_index: 0, hex: None },
+                    ])
+                );
+            }
+            WorkerBody::Err { error } => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn blob_locator_budget_keeps_hex_then_markers_within_the_total() {
+        let conn = Connection::open_in_memory().unwrap();
+        let max_hex = 2 * MAX_BLOB_BYTES;
+        let sql = "SELECT zeroblob(524288) UNION ALL SELECT zeroblob(524288) UNION ALL SELECT zeroblob(524288) \
+                   UNION ALL SELECT zeroblob(524288) UNION ALL SELECT x'ff'";
+        match query(&conn, sql, 10) {
+            WorkerBody::Ok { blob_cells, truncated, .. } => {
+                assert_eq!(truncated, Some(false));
+                let cells = blob_cells.expect("locators");
+                let hex_lens: Vec<_> = cells.iter().map(|cell| cell.hex.as_ref().map(String::len)).collect();
+                assert_eq!(hex_lens, vec![Some(max_hex), Some(max_hex), Some(max_hex), None, Some(2)]);
+                let encoded = serde_json::to_vec(&cells).unwrap().len();
+                assert!(encoded <= crate::protocol::MAX_SQLITE_BLOB_LOCATOR_TOTAL_BYTES, "{encoded}");
+            }
+            WorkerBody::Err { error } => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn blob_locator_budget_drops_the_whole_list_once_markers_no_longer_fit() {
+        let conn = Connection::open_in_memory().unwrap();
+        let sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100000) \
+                   SELECT zeroblob(0) FROM c";
+        match query(&conn, sql, 100_000) {
+            WorkerBody::Ok { rows, blob_cells, .. } => {
+                assert_eq!(rows.unwrap().len(), 100_000);
+                assert_eq!(blob_cells, None);
+            }
+            WorkerBody::Err { error } => panic!("{error}"),
         }
     }
 

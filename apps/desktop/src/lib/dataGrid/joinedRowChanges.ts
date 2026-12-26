@@ -1,5 +1,5 @@
 import type { CellValue } from "./cellValue";
-import type { DataGridSaveStatementOptions, DataGridTableMeta } from "./dataGridSql";
+import type { DataGridSaveStatementOptions, DataGridTableMeta, GridCellValue } from "./dataGridSql";
 
 export interface JoinedSaveTarget {
   tableMeta: DataGridTableMeta;
@@ -10,7 +10,7 @@ export interface JoinedSaveTarget {
 export function joinedSaveOptions(
   targets: JoinedSaveTarget[],
   options: Pick<DataGridSaveStatementOptions, "databaseType" | "serverVersion" | "identifierQuote" | "columns" | "includeDatabaseName"> & {
-    rows: CellValue[][];
+    rows: GridCellValue[][];
     dirtyRows: Map<number, Map<number, CellValue>>;
     newRows: CellValue[][];
     deletedRows: Set<number>;
@@ -51,7 +51,7 @@ export interface JoinedRowChange {
 }
 
 /** Route each edited cell to its physical row, coalescing repeated JOIN rows. */
-export function joinedRowChanges(sources: JoinedWriteSource[], rows: CellValue[][], dirtyRows: Map<number, Map<number, CellValue>>): JoinedRowChange[] {
+export function joinedRowChanges(sources: JoinedWriteSource[], rows: GridCellValue[][], dirtyRows: Map<number, Map<number, CellValue>>): JoinedRowChange[] {
   const updates = new Map<string, JoinedRowChange>();
   for (const [rowIndex, changes] of dirtyRows) {
     const row = rows[rowIndex];

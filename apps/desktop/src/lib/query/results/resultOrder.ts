@@ -35,9 +35,9 @@ function inverse(order: readonly number[]): number[] {
 }
 
 function reorder(result: QueryResult, indexes: number[], sort?: QueryResult["local_sort"]): QueryResult {
-  const { large_value_cells, raw_key_cells, neo4j_node_cells, graph_data } = result;
+  const { large_value_cells, raw_key_cells, raw_blob_cells, neo4j_node_cells, graph_data } = result;
   // One shared inverse for all sparse cell lists, allocated only if needed.
-  const positions = large_value_cells?.length || raw_key_cells?.length || neo4j_node_cells?.length || graph_data?.cells.length ? inverse(indexes) : [];
+  const positions = large_value_cells?.length || raw_key_cells?.length || raw_blob_cells?.length || neo4j_node_cells?.length || graph_data?.cells.length ? inverse(indexes) : [];
   const remap = <T extends { row_index: number }>(cells?: T[]) => cells?.map((cell) => ({ ...cell, row_index: positions[cell.row_index] }));
   const parallel = <T>(values?: T[]) => values && indexes.map((index) => values[index]);
   return {
@@ -49,6 +49,7 @@ function reorder(result: QueryResult, indexes: number[], sort?: QueryResult["loc
     spatial_values: parallel(result.spatial_values),
     large_value_cells: remap(large_value_cells),
     raw_key_cells: remap(raw_key_cells),
+    raw_blob_cells: remap(raw_blob_cells),
     neo4j_node_cells: remap(neo4j_node_cells),
     graph_data: graph_data && { ...graph_data, cells: graph_data.cells.map((cell) => ({ ...cell, row: positions[cell.row] })) },
   };
@@ -65,6 +66,7 @@ function legacySource(result: QueryResult, tab: QueryTab): QueryResult {
     ...result,
     rows: hydrated?.rows ?? rows,
     large_value_cells: hydrated ? hydrated.large_value_cells : tab.resultLocalSortOriginalLargeValueCells,
+    raw_blob_cells: hydrated?.raw_blob_cells,
     raw_key_cells: tab.resultLocalSortOriginalRawKeyCells,
     mongo_documents: tab.resultLocalSortOriginalMongoDocuments,
     mongo_copy_documents: tab.resultLocalSortOriginalMongoCopyDocuments,

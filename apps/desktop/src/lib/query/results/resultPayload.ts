@@ -27,6 +27,7 @@ export function markQueryResultRowsRaw(result: QueryResult): QueryResult {
   if (result.neo4j_node_cells) markRaw(result.neo4j_node_cells);
   if (result.large_value_cells) markRaw(result.large_value_cells);
   if (result.raw_key_cells) markRaw(result.raw_key_cells);
+  if (result.raw_blob_cells) markRaw(result.raw_blob_cells);
   if (result.mongo_documents) markRaw(result.mongo_documents);
   if (result.mongo_copy_documents) markRaw(result.mongo_copy_documents);
   return result;
@@ -68,6 +69,7 @@ export function releaseResultObjectPayload(result: QueryResult): void {
   result.mongo_copy_documents = undefined;
   result.large_value_cells = undefined;
   result.raw_key_cells = undefined;
+  result.raw_blob_cells = undefined;
   result.elasticsearch_raw_body = undefined;
   result.redis_console_output = undefined;
   result.messages = undefined;

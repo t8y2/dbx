@@ -10203,6 +10203,10 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Drayver saxlama yerinin köçürülməsi uğursuz oldu: {error}",
     driverStoreDirDialogTitle: "{target} qovluğunu seçin",
     driverStoreDirSuccess: "{target} dəyişdirildi, yenidən başladılır…",
+    disconnectRequiredTitle: "Sürücüdən istifadə edən bağlantıların ayrılması tələb olunur",
+    disconnectRequiredDescription: "Davam etməzdən əvvəl aşağıdakı bağlantıları ayırın. Ayırma icra olunan əməliyyatları və təsdiqlənməmiş tranzaksiyaları dayandıracaq; əvvəlcə dəyişiklikləri yadda saxlayın.",
+    disconnectAndContinue: "Bağlantıları ayır və davam et",
+    disconnectUnsavedChanges: "Əlaqəli tablarda hələ də yadda saxlanmamış dəyişikliklər var. Əvvəlcə yadda saxlayın, sonra sürücü əməliyyatını təkrar edin.",
   },
   databaseExport: {
     title: "Verilənlər bazasını ixrac et",

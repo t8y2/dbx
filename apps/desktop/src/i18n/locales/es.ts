@@ -12102,6 +12102,10 @@ export default withEnglishFallback({
     upgradeAllCancelled: "Actualización masiva cancelada ({count} controladores interrumpidos)",
     cancelInstall: "Cancelar instalación",
     cancelUpgradeAll: "Cancelar actualización masiva",
+    disconnectRequiredTitle: "Es necesario desconectar la conexión que está usando el controlador",
+    disconnectRequiredDescription: "Debe desconectar las siguientes conexiones antes de continuar. Al desconectar se finalizarán las operaciones en curso y las transacciones no confirmadas; guarde los cambios primero.",
+    disconnectAndContinue: "Desconectar y continuar",
+    disconnectUnsavedChanges: "Las pestañas asociadas aún tienen cambios sin guardar. Guarde primero y vuelva a intentar la operación del controlador.",
   },
   databaseExport: {
     title: "Exportar base de datos",

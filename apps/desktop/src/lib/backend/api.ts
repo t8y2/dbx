@@ -183,9 +183,9 @@ export const uninstallAgent = forward("uninstallAgent");
 export const getAgentJavaRuntimeConfig = forward("getAgentJavaRuntimeConfig");
 export const setAgentJavaRuntimeConfig = forward("setAgentJavaRuntimeConfig");
 export const invalidateAgentRegistryCache = forward("invalidateAgentRegistryCache");
-export async function importAgentsFromZip(fileOrPath: string | File, operationId?: string) {
+export async function importAgentsFromZip(fileOrPath: string | File, operationId?: string, includeBlockers?: boolean) {
   const backend = await getBackend();
-  return backend.importAgentsFromZip(fileOrPath, operationId);
+  return backend.importAgentsFromZip(fileOrPath, operationId, includeBlockers);
 }
 export const previewAgentOfflineExport = forward("previewAgentOfflineExport");
 export const exportAgentsOffline = forward("exportAgentsOffline");
@@ -1140,6 +1140,7 @@ export type {
   AgentOfflineExportResult,
   AgentOfflineImportFailure,
   AgentOfflineImportResult,
+  AgentUpdateBlocker,
   DriverStoreUsage,
   DriverStoreUsageItem,
   DriverRuntimeHealth,

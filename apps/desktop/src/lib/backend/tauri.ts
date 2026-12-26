@@ -304,6 +304,7 @@ export interface AgentUpdateBlocker {
   db_type: string;
   label: string;
   connections: string[];
+  connection_ids?: string[];
 }
 
 export type AgentOfflineArtifactKind = "jar" | "native";
@@ -334,6 +335,8 @@ export interface AgentOfflineExportResult {
 }
 
 export interface AgentOfflineImportResult {
+  /** The package was inspected but installation has not started. */
+  blockers?: AgentUpdateBlocker[];
   count: number;
   jreCount: number;
   /** Items the package could not install; the rest of the import still ran. */
@@ -3797,11 +3800,11 @@ export async function invalidateAgentRegistryCache(): Promise<void> {
   return invoke("invalidate_agent_registry_cache");
 }
 
-export async function importAgentsFromZip(path: string | File, operationId?: string): Promise<AgentOfflineImportResult> {
+export async function importAgentsFromZip(path: string | File, operationId?: string, includeBlockers?: boolean): Promise<AgentOfflineImportResult> {
   if (typeof path !== "string") {
     throw new Error("Desktop offline package import requires a local file path");
   }
-  return invoke("import_agents_from_zip", { path, operationId });
+  return invoke("import_agents_from_zip", { path, operationId, ...(includeBlockers ? { includeBlockers } : {}) });
 }
 
 export async function previewAgentOfflineExport(): Promise<AgentOfflineExportPreview> {

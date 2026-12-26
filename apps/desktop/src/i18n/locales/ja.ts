@@ -12240,6 +12240,10 @@ export default withEnglishFallback({
     upgradeAllCancelled: "一括アップグレードはキャンセルされました（{count} 個のドライバーが中止されました）",
     cancelInstall: "インストールをキャンセル",
     cancelUpgradeAll: "一括アップグレードをキャンセル",
+    disconnectRequiredTitle: "ドライバーを使用している接続を切断する必要があります",
+    disconnectRequiredDescription: "続行する前に以下の接続を切断する必要があります。切断すると実行中の操作と未コミットのトランザクションが終了するため、先に変更を保存してください。",
+    disconnectAndContinue: "接続を切断して続行",
+    disconnectUnsavedChanges: "関連するタブに未保存の変更があります。先に保存してから、ドライバー操作を再試行してください。",
   },
   databaseExport: {
     runInBackground: "バックグラウンドで実行",

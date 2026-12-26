@@ -13421,6 +13421,10 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Миграция хранилища драйверов не удалась: {error}",
     driverStoreDirDialogTitle: "Выберите {target}",
     driverStoreDirSuccess: "{target} изменён, перезапуск…",
+    disconnectRequiredTitle: "Необходимо отключить подключения, использующие драйвер",
+    disconnectRequiredDescription: "Перед продолжением необходимо отключить следующие подключения. Отключение завершит выполняемые операции и незафиксированные транзакции, поэтому сначала сохраните изменения.",
+    disconnectAndContinue: "Отключить подключения и продолжить",
+    disconnectUnsavedChanges: "В связанных вкладках есть несохранённые изменения. Сохраните их, затем повторите операцию с драйвером.",
   },
   databaseExport: {
     title: "Экспорт базы данных",

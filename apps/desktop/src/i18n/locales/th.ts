@@ -13777,6 +13777,10 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "ย้าย Driver Store ล้มเหลว: {error}",
     driverStoreDirDialogTitle: "เลือก {target}",
     driverStoreDirSuccess: "เปลี่ยน {target} แล้ว กำลังรีสตาร์ต…",
+    disconnectRequiredTitle: "ต้องตัดการเชื่อมต่อที่กำลังใช้งานไดรเวอร์อยู่",
+    disconnectRequiredDescription: "ต้องตัดการเชื่อมต่อต่อไปนี้ก่อนดำเนินการต่อ การตัดการเชื่อมต่อจะยุติการทำงานที่กำลังดำเนินอยู่และธุรกรรมที่ยังไม่ได้ยืนยัน กรุณาบันทึกการเปลี่ยนแปลงก่อน",
+    disconnectAndContinue: "ตัดการเชื่อมต่อและดำเนินการต่อ",
+    disconnectUnsavedChanges: "แท็บที่เกี่ยวข้องยังมีการเปลี่ยนแปลงที่ยังไม่ได้บันทึก กรุณาบันทึกก่อน แล้วลองดำเนินการกับไดรเวอร์อีกครั้ง",
   },
   databaseExport: {
     title: "ส่งออกฐานข้อมูล",

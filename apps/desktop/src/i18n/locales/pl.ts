@@ -11097,6 +11097,10 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Migracja magazynu sterowników nie powiodła się: {error}",
     driverStoreDirDialogTitle: "Wybierz {target}",
     driverStoreDirSuccess: "Zmieniono {target}, ponowne uruchamianie…",
+    disconnectRequiredTitle: "Wymagane rozłączenie połączeń korzystających ze sterownika",
+    disconnectRequiredDescription: "Przed kontynuowaniem należy rozłączyć następujące połączenia. Rozłączenie zakończy wykonywane operacje i niezatwierdzone transakcje; najpierw zapisz zmiany.",
+    disconnectAndContinue: "Rozłącz i kontynuuj",
+    disconnectUnsavedChanges: "Powiązane karty zawierają niezapisane zmiany. Najpierw zapisz je, a następnie ponów operację sterownika.",
   },
   databaseExport: {
     title: "Eksportuj bazę danych",

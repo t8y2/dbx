@@ -3,6 +3,7 @@ import { ref, reactive, onMounted, onUnmounted, computed, watch, nextTick } from
 import { useI18n } from "vue-i18n";
 import { Activity, ExternalLink, Cpu, FolderOpen, FolderSync, MemoryStick, Search, Square, Trash2, Download, RotateCcw, Loader2, RefreshCw, Check, FileArchive, FileUp, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -19,7 +20,7 @@ import { uuid } from "@/lib/common/utils";
 import { countAvailableDriverUpdates } from "@/lib/connection/agentDriverUpdateBadge";
 import type { JdbcDriverInfo, JdbcLocalBundleInfo, JdbcMavenBundleInfo, JdbcPluginStatus } from "@/types/database";
 import * as api from "@/lib/backend/api";
-import type { AgentDriverInfo, AgentOfflineExportPreview, AgentOfflineImportResult, DriverRuntimeInfo, DriverRuntimeSummary, DriverStoreUsage, JavaRuntimeConfig } from "@/lib/backend/api";
+import type { AgentDriverInfo, AgentOfflineExportPreview, AgentOfflineImportResult, AgentUpdateBlocker, DriverRuntimeInfo, DriverRuntimeSummary, DriverStoreUsage, JavaRuntimeConfig } from "@/lib/backend/api";
 import { formatRuntimeBytes, formatRuntimeCpu, formatRuntimeUptime, runtimeHealthClass, runtimeStatusClass, runtimeStatusDotClass } from "@/lib/connection/driverRuntimePresentation";
 import {
   addDriverInstallQueue,
@@ -44,6 +45,10 @@ import { DRIVER_CATEGORIES, getCategoryForAgentDriver, assertAgentDriverCategori
 import { hasAnyUpdatableDriverMatching, countInstalledDrivers, countAvailableDrivers, partitionDriversByInstallStatus, upgradeAllDriverTypes, upgradeAllMatchesFullUpdateSet, type DriverInstallStatusFilter } from "@/lib/connection/driverListFilter";
 import { COMPONENT_DRIVER_UPDATES_CHANGED_EVENT, notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { updateBlockerLabels } from "@/lib/updates/componentUpdateOrchestration";
+import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
+import { appendDebugLog } from "@/lib/backend/debugLog";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { useQueryStore } from "@/stores/queryStore";
 
 const { t } = useI18n();
 const { toast } = useToast();
@@ -56,8 +61,74 @@ function backendError(e: unknown): string {
   return translateBackendError(t, message);
 }
 
-function driverUpdateBlockedMessage(blockers: Awaited<ReturnType<typeof api.checkAgentUpdateBlockers>>): string {
-  return updateBlockerLabels(blockers).join(", ");
+function toastDriverUpdateBlocked(blockers: AgentUpdateBlocker[]) {
+  toast(t("driverStore.driverUpdateBlocked", { labels: updateBlockerLabels(blockers).join(", ") }));
+}
+
+let driverStoreUnmounted = false;
+const disconnectPrompt = ref<{ names: string[]; resolve: (confirmed: boolean) => void } | null>(null);
+
+function finishDriverDisconnectPrompt(confirmed: boolean) {
+  const prompt = disconnectPrompt.value;
+  disconnectPrompt.value = null;
+  prompt?.resolve(confirmed);
+}
+
+async function confirmDriverDisconnect(blockers: AgentUpdateBlocker[]): Promise<boolean> {
+  if (driverStoreUnmounted || disconnectPrompt.value) return false;
+  if (!blockers.length) return true;
+
+  const connectionStore = useConnectionStore();
+  const queryStore = useQueryStore();
+  const ids = new Set(blockers.flatMap((blocker) => blocker.connection_ids ?? []));
+  const configs = [...ids].map((id) => connectionStore.getConfig(id));
+  // Older Web servers return connection names only. Names are not unique, so
+  // the interactive path requires canonical IDs from this blocker snapshot.
+  if (blockers.some((blocker) => !blocker.connection_ids?.length) || configs.some((config) => !config)) {
+    toastDriverUpdateBlocked(blockers);
+    return false;
+  }
+  const approvedConfigs = configs.flatMap((config) => (config ? [[config.id, connectionConfigFingerprint(config)] as const] : []));
+  const confirmed = await new Promise<boolean>((resolve) => {
+    disconnectPrompt.value = { names: configs.flatMap((config) => (config ? [config.name] : [])), resolve };
+  });
+  if (!confirmed) return false;
+
+  const driverKeys = blockers.map((blocker) => blocker.db_type);
+  const currentBlockers = await api.checkAgentUpdateBlockers(driverKeys);
+  const currentIds = new Set(currentBlockers.flatMap((blocker) => blocker.connection_ids ?? []));
+  if (currentBlockers.some((blocker) => !blocker.connection_ids?.length) || [...currentIds].some((id) => !ids.has(id))) {
+    toastDriverUpdateBlocked(currentBlockers);
+    return false;
+  }
+  const targets = approvedConfigs.filter(([id]) => currentIds.has(id));
+  if (
+    targets.some(([id, fingerprint]) => {
+      const config = connectionStore.getConfig(id);
+      return !config || connectionConfigFingerprint(config) !== fingerprint;
+    })
+  ) {
+    toastDriverUpdateBlocked(currentBlockers);
+    return false;
+  }
+  if (queryStore.tabs.some((tab) => !!tab.connectionId && currentIds.has(tab.connectionId) && (queryStore.isTabUnsavedForWindowClose(tab) || (tab.pendingDataChangeCount ?? 0) > 0 || tab.hasPendingDataEditorDraft || tab.hasPendingNestedDraft))) {
+    toast(t("driverStore.disconnectUnsavedChanges"), 5000);
+    return false;
+  }
+
+  if (driverStoreUnmounted) return false;
+  appendDebugLog("info", "[DriverStore] Disconnecting connections before driver operation", { driverKeys, count: targets.length });
+  for (const [id, fingerprint] of targets) {
+    if (driverStoreUnmounted) return false;
+    await connectionStore.disconnect(id, { expectedConfigFingerprint: fingerprint });
+  }
+  const remaining = await api.checkAgentUpdateBlockers(driverKeys);
+  if (remaining.length) {
+    toastDriverUpdateBlocked(remaining);
+    return false;
+  }
+  appendDebugLog("info", "[DriverStore] Driver connections released", { driverKeys, count: targets.length });
+  return !driverStoreUnmounted;
 }
 
 const props = withDefaults(
@@ -504,10 +575,7 @@ async function runDriverInstall(dbType: string) {
       return;
     }
     const blockers = await api.checkAgentUpdateBlockers([dbType]);
-    if (blockers.length > 0) {
-      toast(t("driverStore.driverUpdateBlocked", { labels: driverUpdateBlockedMessage(blockers) }));
-      return;
-    }
+    if (!(await confirmDriverDisconnect(blockers))) return;
     const operationId = uuid();
     activeAgentOperationId.value = operationId;
     cancellableAgentInstallDbType.value = dbType;
@@ -548,10 +616,7 @@ async function upgradeAll() {
     const updatableDbTypes = upgradeAllDriverTypes(builtinDriverRows.value, driverStatusFilter.value);
     if (updatableDbTypes.length === 0) return;
     const blockers = await api.checkAgentUpdateBlockers(updatableDbTypes);
-    if (blockers.length > 0) {
-      toast(t("driverStore.driverUpdateBlocked", { labels: driverUpdateBlockedMessage(blockers) }));
-      return;
-    }
+    if (!(await confirmDriverDisconnect(blockers))) return;
     // Do not expose Cancel until the backend operation has registered its token.
     // Otherwise a cancel during this client-side blocker check is silently lost.
     upgradingAll.value = true;
@@ -623,10 +688,7 @@ async function uninstallDriver(dbType: string) {
       return;
     }
     const blockers = await api.checkAgentUpdateBlockers([dbType]);
-    if (blockers.length > 0) {
-      toast(t("driverStore.driverUpdateBlocked", { labels: driverUpdateBlockedMessage(blockers) }));
-      return;
-    }
+    if (!(await confirmDriverDisconnect(blockers))) return;
     await api.uninstallAgent(dbType);
     notifyComponentUpdatesChanged();
     await refreshAgents();
@@ -719,12 +781,14 @@ async function importOfflineZip() {
     });
     selected = typeof path === "string" ? path : null;
   }
-  if (!selected) return;
+  if (!selected || agentExportImportBlocked.value) return;
   importingZip.value = true;
   activeAgentOperationId.value = uuid();
   resetAgentInstallProgress();
   try {
-    const result = await api.importAgentsFromZip(selected, activeAgentOperationId.value);
+    const imported = await api.importAgentsFromZip(selected, activeAgentOperationId.value, true);
+    const result = await completeOfflinePackageImport(selected, imported);
+    if (!result) return;
     notifyComponentUpdatesChanged();
     await Promise.all([refreshAgents(), loadJdbcDrivers(), loadJdbcPluginStatus()]);
     toastOfflineImportResult(result);
@@ -735,6 +799,18 @@ async function importOfflineZip() {
     activeAgentOperationId.value = null;
     resetAgentInstallProgress();
   }
+}
+
+async function completeOfflinePackageImport(file: string | File, result: AgentOfflineImportResult): Promise<AgentOfflineImportResult | undefined> {
+  const operationId = activeAgentOperationId.value ?? undefined;
+  if (!result.blockers?.length) return result;
+  if (!(await confirmDriverDisconnect(result.blockers))) return;
+  const retried = await api.importAgentsFromZip(file, operationId, true);
+  if (retried.blockers?.length) {
+    toastDriverUpdateBlocked(retried.blockers);
+    return;
+  }
+  return retried;
 }
 
 // An offline package keeps importing after one item fails (a blocked JRE
@@ -775,21 +851,21 @@ async function importDriverFile(driver: AgentDriverInfo) {
       webFile = await chooseWebFile(webDriverImportAccept(requiresJavaRuntime, isWindows));
       if (!webFile || agentPackageBusy.value) return;
     }
-    const blockers = await api.checkAgentUpdateBlockers([dbType]);
-    if (blockers.length > 0) {
-      toast(t("driverStore.driverUpdateBlocked", { labels: driverUpdateBlockedMessage(blockers) }));
-      return;
-    }
   } catch (e: any) {
     toast(t("driverStore.driverImportFailed", { label, error: backendError(e) }));
     return;
   }
   const installSelectedFile = async (selected: string | File) => {
-    if (isOfflineDriverPackage(selected)) {
+    const packageImport = isOfflineDriverPackage(selected);
+    const blockers = packageImport ? [] : await api.checkAgentUpdateBlockers([dbType]);
+    if (!(await confirmDriverDisconnect(blockers))) return;
+    if (packageImport) {
       activeAgentOperationId.value = uuid();
       resetAgentInstallProgress();
       try {
-        const result = await api.importAgentsFromZip(selected, activeAgentOperationId.value);
+        const imported = await api.importAgentsFromZip(selected, activeAgentOperationId.value, true);
+        const result = await completeOfflinePackageImport(selected, imported);
+        if (!result) return;
         notifyComponentUpdatesChanged();
         await Promise.all([refreshAgents(), loadJdbcDrivers(), loadJdbcPluginStatus()]);
         toastOfflineImportResult(result);
@@ -805,6 +881,7 @@ async function importDriverFile(driver: AgentDriverInfo) {
     }
   };
   const runSelectedFileImport = async (selected: string | File) => {
+    if (agentPackageBusy.value) return;
     importingDriver.value = dbType;
     try {
       await installSelectedFile(selected);
@@ -1486,6 +1563,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  driverStoreUnmounted = true;
+  finishDriverDisconnectPrompt(false);
   driverPicker.cancel();
   window.removeEventListener(COMPONENT_DRIVER_UPDATES_CHANGED_EVENT, handleComponentDriverUpdatesChanged);
   unlisten?.();
@@ -1503,6 +1582,21 @@ watch(driverStoreTab, (tab) => {
 
 <template>
   <div class="driver-store-view h-full flex flex-col">
+    <Dialog :open="!!disconnectPrompt" @update:open="(open) => !open && finishDriverDisconnectPrompt(false)">
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{{ t("driverStore.disconnectRequiredTitle") }}</DialogTitle>
+          <DialogDescription>{{ t("driverStore.disconnectRequiredDescription") }}</DialogDescription>
+        </DialogHeader>
+        <ul class="max-h-36 list-disc space-y-1 overflow-auto break-words ps-5">
+          <li v-for="(name, index) in disconnectPrompt?.names" :key="index">{{ name }}</li>
+        </ul>
+        <DialogFooter>
+          <Button variant="outline" @click="finishDriverDisconnectPrompt(false)">{{ t("common.cancel") }}</Button>
+          <Button @click="finishDriverDisconnectPrompt(true)">{{ t("driverStore.disconnectAndContinue") }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <div class="driver-store-scroll flex-1 min-h-0">
       <div class="driver-store-container max-w-4xl mx-auto px-6 py-6">
         <Tabs v-model="driverStoreTab" default-value="agent" class="driver-store-tabs-root">

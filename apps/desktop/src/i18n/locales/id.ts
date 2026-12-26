@@ -11034,6 +11034,10 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Migrasi penyimpanan driver gagal: {error}",
     driverStoreDirDialogTitle: "Pilih {target}",
     driverStoreDirSuccess: "{target} diubah, memulai ulang…",
+    disconnectRequiredTitle: "Koneksi yang menggunakan driver perlu diputus",
+    disconnectRequiredDescription: "Koneksi berikut perlu diputus sebelum melanjutkan. Memutuskan koneksi akan mengakhiri operasi yang sedang berjalan dan transaksi yang belum dikomit; simpan perubahan terlebih dahulu.",
+    disconnectAndContinue: "Putuskan koneksi dan lanjutkan",
+    disconnectUnsavedChanges: "Tab terkait masih memiliki perubahan yang belum disimpan. Simpan terlebih dahulu, lalu coba lagi operasi driver.",
   },
   databaseExport: {
     title: "Ekspor Database",

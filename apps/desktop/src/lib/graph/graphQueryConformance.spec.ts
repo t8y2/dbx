@@ -69,6 +69,14 @@ describe.each(graphQueryDatabases)("%s graph completion conformance", (type) => 
     expect(context("MATCH (n:Person) RETURN n UNION RETURN n.", type).variables).toEqual([]);
   });
 
+  it("keeps non-reserved names through WITH without consuming a following LIMIT", () => {
+    const profile = graphQueryProfile(type);
+    for (const name of profile.keywords.filter((word) => !profile.reservedWords.includes(word))) {
+      const source = `MATCH ()-[${name}:Knows]->() WITH ${name} AS edgeRef LIMIT 1 RETURN edgeRef.`;
+      expect(context(source, type).objects, name).toEqual(["Knows"]);
+    }
+  });
+
   it("resolves labels, arrows and property-map keys", () => {
     expect(context("MATCH (n:", type).mode).toBe("label");
     expect(context("MATCH ()-[r:", type).mode).toBe("relationship");

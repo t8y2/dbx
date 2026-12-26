@@ -31,6 +31,28 @@ describe("NebulaGraph nGQL completion profile", () => {
     expect(getGraphCompletionContext(source, source.length, "nebula").objects).toEqual(["follow"]);
   });
 
+  it("distinguishes the pipeline operator from an edge or output called offset", () => {
+    const source = "MATCH ()-[offset:follow]->() RETURN offset.degree";
+    const context = getGraphCompletionContext(source, source.lastIndexOf("off") + 3, "nebula");
+    expect(buildGraphCompletionItems(context, "nebula")[0]).toMatchObject({ type: "variable", apply: "offset" });
+    const pipeline = 'GO FROM "1" OVER follow YIELD dst(edge) AS offset | ';
+    expect(items(pipeline + "off")[0]).toMatchObject({ type: "keyword", label: "OFFSET" });
+    expect(items(pipeline + "YIELD $-.off")[0]).toMatchObject({ type: "column", apply: "offset" });
+    expect(items("RETURN reduce(x = 0, y IN [1] | off")).toEqual([]);
+  });
+
+  it("preserves pipeline columns through sorting and pagination until the next projection", () => {
+    const source = 'GO FROM "1" OVER follow YIELD dst(edge) AS offset | ORDER BY $-.offset | OFFSET 1 LIMIT 2 | ';
+    expect(items(source + "YIELD $-.of")[0]).toMatchObject({ type: "column", apply: "offset" });
+    expect(items(source + "YIELD $-.offset AS next | YIELD $-.").map((item) => item.label)).toEqual(["next"]);
+  });
+
+  it("keeps the original pipeline column when editing a shared prefix", () => {
+    const source = 'GO FROM "1" OVER follow YIELD edge AS other, dst(edge) AS offset | YIELD $-.offset';
+    const context = getGraphCompletionContext(source, source.lastIndexOf("offset") + 1, "nebula");
+    expect(buildGraphCompletionItems(context, "nebula")[0]).toMatchObject({ type: "column", apply: "offset" });
+  });
+
   it("keeps tags, edges, comma-separated traversals and spaces separate", () => {
     expect(items("MATCH (n:").map((item) => item.label)).toEqual(["player", "TAG"]);
     expect(items('GO FROM "1" OVER ').map((item) => item.label)).toEqual(["follow", "serve"]);

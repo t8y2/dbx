@@ -43,6 +43,7 @@ export function graphCompletionScope(tokens: GraphQueryToken[], reservedWords: r
   let clause = "";
   let projection: { kind: string; start: number } | undefined;
   let pipelineFields: string[] = [];
+  let stageStart = 0;
   const stack: Array<{ delimiter: string; kind?: "node" | "relationship" | "properties"; objects: string[] }> = [];
 
   // Use the native lexer's complete tokens; punctuation inside strings/comments never changes scope.
@@ -51,7 +52,9 @@ export function graphCompletionScope(tokens: GraphQueryToken[], reservedWords: r
     if (token.kind === "string" || token.kind === "comment") continue;
     const word = token.text.toUpperCase();
     const previous = tokens[index - 1];
-    if (stack.length === 0 && previous?.text !== "." && token.kind === "keyword" && CLAUSES.has(word)) {
+    // In "WITH limit AS x LIMIT 1" only the second LIMIT starts a clause.
+    const projectionName = projection && (index === projection.start || [",", "AS", "DISTINCT"].includes(previous?.text.toUpperCase() ?? "")) && !reservedWords.includes(word);
+    if (stack.length === 0 && !projectionName && previous?.text !== "." && token.kind === "keyword" && CLAUSES.has(word)) {
       if (projection) {
         const projected = projections(tokens.slice(projection.start, index), bindings);
         if (projection.kind === "WITH") bindings = projected;
@@ -66,9 +69,12 @@ export function graphCompletionScope(tokens: GraphQueryToken[], reservedWords: r
       if (name) bindings.set(name, emptyBinding());
     }
     if (stack.length === 0 && token.text === "|") {
-      const projected = projection ? projections(tokens.slice(projection.start, index), bindings) : new Map<string, GraphCompletionBinding>();
-      pipelineFields = [...projected.keys()];
-      bindings = projected;
+      // Sorting and pagination change the rows but keep the input columns.
+      const stage = tokens[stageStart]?.text.toUpperCase();
+      if (projection) bindings = projections(tokens.slice(projection.start, index), bindings);
+      else if (!stageStart || !["ORDER", "OFFSET", "LIMIT"].includes(stage ?? "")) bindings.clear();
+      pipelineFields = [...bindings.keys()];
+      stageStart = index + 1;
       projection = undefined;
       clause = "";
     }
@@ -105,5 +111,5 @@ export function graphCompletionScope(tokens: GraphQueryToken[], reservedWords: r
   }
   const tail = tokens[tokens.length - 1]?.text;
   const frame = stack[stack.length - 1];
-  return { bindings, pipelineFields, propertyMapObjects: frame?.kind === "properties" && ["{", ","].includes(tail ?? "") ? frame.objects : undefined };
+  return { bindings, pipelineFields, atPipelineStart: !frame && tail === "|", propertyMapObjects: frame?.kind === "properties" && ["{", ","].includes(tail ?? "") ? frame.objects : undefined };
 }

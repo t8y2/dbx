@@ -34,6 +34,32 @@ MAVEN_URL = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/
 MAVEN_SHA512 = "a555254d6b53d267965a3404ecb14e53c3827c09c3b94b5678835887ab404556bfaf78dcfe03ba76fa2508649dca8531c74bca4d5846513522404d48e8c4ac8b"
 ZK_PATH = "org/apache/zookeeper/zookeeper/3.4.10/zookeeper-3.4.10.jar"
 STAMP = (1980, 1, 1, 0, 0, 0)
+# Shade rewrites constant pools. Pin the *post-Shade* bridge, API and NOP
+# classes, not the unmodified input JARs or the presence of a POM alone.
+LOGGING_SHA256 = "79bbabb84cfec7f5f9cb2d8fa6f6cb882278f686eb617d0a37c2cece4f3d74fa"
+# https://github.com/qos-ch/slf4j/blob/v_1.7.36/LICENSE.txt
+SLF4J_LICENSE = b"""Copyright (c) 2004-2022 QOS.ch Sarl (Switzerland)
+All rights reserved.
+
+Permission is hereby granted, free  of charge, to any person obtaining
+a  copy  of this  software  and  associated  documentation files  (the
+"Software"), to  deal in  the Software without  restriction, including
+without limitation  the rights to  use, copy, modify,  merge, publish,
+distribute,  sublicense, and/or sell  copies of  the Software,  and to
+permit persons to whom the Software  is furnished to do so, subject to
+the following conditions:
+
+The  above  copyright  notice  and  this permission  notice  shall  be
+included in all copies or substantial portions of the Software.
+
+THE  SOFTWARE IS  PROVIDED  "AS  IS", WITHOUT  WARRANTY  OF ANY  KIND,
+EXPRESS OR  IMPLIED, INCLUDING  BUT NOT LIMITED  TO THE  WARRANTIES OF
+MERCHANTABILITY,    FITNESS    FOR    A   PARTICULAR    PURPOSE    AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE,  ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+"""
 
 
 def json_bytes(value):
@@ -105,6 +131,27 @@ def patch_source(source):
     if content.count(before) != 1:
         raise ValueError("Unexpected Phoenix source: Shade version patch must match exactly once")
     pom.write_text(content.replace(before, after))
+
+
+def patch_client(source):
+    # Keep the historical reactor's compile classpath intact. Change only the
+    # final client, where both the implementation and reverse binding must go.
+    pom = source / "phoenix-client/pom.xml"
+    content = pom.read_text()
+    exclude = "                  <exclude>xom:xom</exclude>"
+    start = "  <dependencies>\n    <!-- Depend on all other internal projects -->"
+    if content.count(exclude) != 1 or content.count(start) != 1 or "log4j-over-slf4j" in content:
+        raise ValueError("Unexpected Phoenix client POM for logging patch")
+    content = content.replace(exclude, exclude + """
+                  <exclude>log4j:log4j</exclude>
+                  <exclude>org.slf4j:slf4j-log4j12</exclude>""")
+    dependencies = "".join(f"""    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>{name}</artifactId>
+      <version>1.7.36</version>
+    </dependency>
+""" for name in ("slf4j-api", "log4j-over-slf4j", "slf4j-nop"))
+    pom.write_text(content.replace(start, "  <dependencies>\n" + dependencies + "    <!-- Depend on all other internal projects -->"))
 
 
 def load_lock():
@@ -220,6 +267,44 @@ def catalog_candidate(archive, checksum, artifacts):
     return {"format_version": 1, "runtimes": [row]}
 
 
+def inspect_client(path):
+    logging = hashlib.sha256()
+    components = []
+    with zipfile.ZipFile(path) as jar:
+        for name in sorted(jar.namelist()):
+            if name.endswith(".jar") or name.startswith(("META-INF/maven/log4j/", "META-INF/maven/org.slf4j/slf4j-log4j12/")):
+                raise ValueError("Unexpected nested JAR or legacy logging metadata: " + name)
+            if name.endswith(".class") and ("/log4j/" in name or "org/slf4j/" in name):
+                logging.update(name.encode() + b"\0" + hashlib.sha256(jar.read(name)).digest())
+            if re.fullmatch(r"META-INF/maven/[^/]+/[^/]+/pom\.properties", name):
+                version = re.search(rb"(?m)^version=([^\r\n]+)", jar.read(name))
+                if not version:
+                    raise ValueError("Missing embedded version: " + name)
+                components.append(":".join(name.split("/")[2:4] + [version[1].decode("ascii")]))
+    if logging.hexdigest() != LOGGING_SHA256:
+        raise ValueError("Unexpected shaded logging classes; review the bridge, API and binding")
+    return components
+
+
+def client_inputs(log):
+    # The Pig build runs a separate Shade execution; do not mix its inputs
+    # with those of the actual client or pretend the Maven lock is an SBOM.
+    marker = "--- shade:3.0.0:shade (default) @ phoenix-client ---"
+    text = log.read_text()
+    if text.count(marker) != 1:
+        raise ValueError("Missing or ambiguous Phoenix client Shade execution")
+    inputs = sorted(re.findall(r"^\[INFO\] Including (\S+) in the shaded jar\.$", text.split(marker)[1], re.M))
+    check_logging_inputs(inputs)
+    return inputs
+
+
+def check_logging_inputs(inputs):
+    logging = [x for x in inputs if x.startswith(("log4j:", "org.slf4j:"))]
+    expected = [f"org.slf4j:{name}:jar:1.7.36" for name in ("log4j-over-slf4j", "slf4j-api", "slf4j-nop")]
+    if logging != expected:
+        raise ValueError("Unexpected Phoenix client Shade inputs")
+
+
 def package(phoenix, zookeeper, output):
     output.mkdir(parents=True, exist_ok=False)
     lock = load_lock()
@@ -227,12 +312,14 @@ def package(phoenix, zookeeper, output):
     verify(zookeeper, zk_entry["sha256"], zk_entry["size"])
     normalized = output / PHOENIX_NAME
     normalization = normalize_jar(phoenix, normalized)
+    inspect_client(normalized)
     artifacts = [artifact(normalized, "app.dbx.compat", "phoenix-hbase-2.0", VERSION), artifact(zookeeper, "org.apache.zookeeper", "zookeeper", "3.4.10")]
     descriptor = {"format_version": 1, "id": RUNTIME_ID, "version": VERSION, "bundles": [{"id": BUNDLE_ID, "coordinate": COORDINATE}]}
     manifest = {"id": BUNDLE_ID, "coordinate": COORDINATE, "scope": "runtime", "repositories": [], "installed_at": "1980-01-01T00:00:00Z", "path": ".", "artifacts": artifacts}
-    provenance = {"id": RUNTIME_ID, "version": VERSION, "publisher": "DBX compatibility build; not an Apache release", "source_url": SOURCE_URL, "source_sha256": SOURCE_SHA256, "patch": "maven-shade-plugin 2.4.3 -> 3.0.0", "repository_lock_sha256": digest(ROOT / "repository-lock.json"), "normalization": "Sorted stored ZIP entries at 1980-01-01; removed outer Built-By/Build-Jdk/Created-By and Phoenix pom.properties comments; canonicalized generated test-only mrapp-generated-classpath to locked relative paths; class bytes preserved", "license": "Apache-2.0; bundled dependency notices retained inside JARs", "build_jdk": "Zulu 1.8.0_512-b09", "maven": "3.9.9"}
+    provenance = {"id": RUNTIME_ID, "version": VERSION, "publisher": "DBX compatibility build; not an Apache release", "source_url": SOURCE_URL, "source_sha256": SOURCE_SHA256, "patch": "maven-shade-plugin 2.4.3 -> 3.0.0; replace Log4j 1.x and slf4j-log4j12 with log4j-over-slf4j, slf4j-api and slf4j-nop 1.7.36 in phoenix-client", "repository_lock_sha256": digest(ROOT / "repository-lock.json"), "normalization": "Sorted stored ZIP entries at 1980-01-01; removed outer Built-By/Build-Jdk/Created-By and Phoenix pom.properties comments; canonicalized generated test-only mrapp-generated-classpath to locked relative paths; class bytes preserved", "license": "Apache-2.0; bundled dependency notices retained inside JARs", "build_jdk": "Zulu 1.8.0_512-b09", "maven": "3.9.9"}
     prefix = "jdbc/maven/" + BUNDLE_ID + "/"
     entries = {"compatibility.json": json_bytes(descriptor), prefix + "manifest.json": json_bytes(manifest), prefix + "jars/" + normalized.name: normalized.read_bytes(), prefix + "jars/" + zookeeper.name: zookeeper.read_bytes(), "provenance.json": json_bytes(provenance)}
+    entries["licenses/slf4j/LICENSE.txt"] = SLF4J_LICENSE
     for component, path in [("phoenix", phoenix), ("zookeeper", zookeeper)]:
         with zipfile.ZipFile(path) as jar:
             notices = [n for n in jar.namelist() if PurePosixPath(n).name.upper() in ("LICENSE", "NOTICE", "LICENSE.TXT", "NOTICE.TXT")]
@@ -261,6 +348,10 @@ def verify_release(dist, approved_sha256):
 
     jars = []
     with zipfile.ZipFile(archive) as bundle:
+        if bundle.read("licenses/slf4j/LICENSE.txt") != SLF4J_LICENSE:
+            raise ValueError("Missing or changed SLF4J license")
+        with bundle.open(f"jdbc/maven/{BUNDLE_ID}/jars/{PHOENIX_NAME}") as client:
+            components = inspect_client(client)
         for name in (PHOENIX_NAME, PurePosixPath(ZK_PATH).name):
             entry = bundle.getinfo(f"jdbc/maven/{BUNDLE_ID}/jars/{name}")
             with bundle.open(entry) as stream:
@@ -273,10 +364,12 @@ def verify_release(dist, approved_sha256):
     verify(dist / "repository-lock.json", lock_sha256)
     verify(dist / SOURCE_ARCHIVE, SOURCE_SHA256)
     provenance = json.loads((dist / "build-provenance.json").read_text())
+    check_logging_inputs(provenance.get("client_shade_inputs", []))
     expected = {
         "source_sha256": SOURCE_SHA256,
         "repository_lock_sha256": lock_sha256,
         "normalized_jar_sha256": jars[0]["sha256"],
+        "embedded_maven_components": components,
     }
     if any(provenance.get(key) != value for key, value in expected.items()):
         raise ValueError("Build provenance does not match the source, lock and Phoenix JAR")
@@ -294,9 +387,12 @@ def build(args):
     extract_source(work / "source.tar.gz", work)
     extract_source(work / "maven.tar.gz", work)
     source = work / "apache-phoenix-5.0.0-HBase-2.0-src"
-    original_pom = (source / "pom.xml").read_text()
-    patch_source(source)
-    patch_text = "".join(difflib.unified_diff(original_pom.splitlines(True), (source / "pom.xml").read_text().splitlines(True), fromfile="a/pom.xml", tofile="b/pom.xml"))
+    patch_text = ""
+    for name, patch in (("pom.xml", patch_source), ("phoenix-client/pom.xml", patch_client)):
+        pom = source / name
+        original = pom.read_text().splitlines(True)
+        patch(source)
+        patch_text += "".join(difflib.unified_diff(original, pom.read_text().splitlines(True), fromfile="a/" + name, tofile="b/" + name))
     repository = work / "m2"
     prepare_repository(repository, args.repository_seed)
     settings = work / "settings.xml"
@@ -308,7 +404,14 @@ def build(args):
     verify_repository(repository)
     raw = source / "phoenix-client/target" / PHOENIX_NAME
     row = package(raw, repository / ZK_PATH, work / "dist")
-    (work / "dist/build-provenance.json").write_bytes(json_bytes({"java_version": version, "command": command, "raw_jar_sha256": digest(raw), "normalized_jar_sha256": row["artifacts"][0]["sha256"], "source_sha256": SOURCE_SHA256, "repository_lock_sha256": digest(ROOT / "repository-lock.json"), "test_scope": "Phoenix full tests skipped; requires separate runtime and DBX E2E verification"}))
+    (work / "dist/build-provenance.json").write_bytes(json_bytes({
+        "java_version": version, "command": command, "raw_jar_sha256": digest(raw),
+        "normalized_jar_sha256": row["artifacts"][0]["sha256"], "source_sha256": SOURCE_SHA256,
+        "repository_lock_sha256": digest(ROOT / "repository-lock.json"),
+        "client_shade_inputs": client_inputs(work / "build.log"),
+        "embedded_maven_components": inspect_client(work / "dist" / PHOENIX_NAME),
+        "test_scope": "Phoenix full tests skipped; requires separate runtime and DBX E2E verification",
+    }))
     (work / "dist/shade-3.0.0.patch").write_text(patch_text)
     shutil.copyfile(work / "source.tar.gz", work / "dist" / SOURCE_ARCHIVE)
     for name in ("build.py", "repository-lock.json", "README.md"):

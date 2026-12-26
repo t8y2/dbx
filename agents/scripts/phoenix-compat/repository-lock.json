@@ -8954,6 +8954,16 @@
       "sha256": "342c7be45fb7e844251179a2afca90ac3e71bd1bf4f6d467bd099715afbc8dc9"
     },
     {
+      "path": "org/slf4j/log4j-over-slf4j/1.7.36/log4j-over-slf4j-1.7.36.jar",
+      "size": 23715,
+      "sha256": "0a7e032bf5bcdd5b2bf8bf2e5cf02c5646f2aa6fee66933b8150dbe84e651e8a"
+    },
+    {
+      "path": "org/slf4j/log4j-over-slf4j/1.7.36/log4j-over-slf4j-1.7.36.pom",
+      "size": 1130,
+      "sha256": "fb309c5dd2021cc364cc37fe88a1bbc36e4f8c1503a8fd4accc3011f2b630758"
+    },
+    {
       "path": "org/slf4j/slf4j-api/1.5.6/slf4j-api-1.5.6.jar",
       "size": 22338,
       "sha256": "b96864a2ad8c005d62351a500d72d2545b3bcb3e30564a64b0c467c935de8303"
@@ -8972,6 +8982,16 @@
       "path": "org/slf4j/slf4j-api/1.6.4/slf4j-api-1.6.4.pom",
       "size": 2689,
       "sha256": "d40df2ad523e8ff7461eedd5a0e7c21e8f05f0e8f9983387b3588538a5564540"
+    },
+    {
+      "path": "org/slf4j/slf4j-api/1.7.36/slf4j-api-1.7.36.jar",
+      "size": 41125,
+      "sha256": "d3ef575e3e4979678dc01bf1dcce51021493b4d11fb7f1be8ad982877c16a1c0"
+    },
+    {
+      "path": "org/slf4j/slf4j-api/1.7.36/slf4j-api-1.7.36.pom",
+      "size": 2743,
+      "sha256": "fb046a9c229437928bb11c2d27c8b5d773eb8a25e60cbd253d985210dedc2684"
     },
     {
       "path": "org/slf4j/slf4j-api/1.7.5/slf4j-api-1.7.5.jar",
@@ -9019,6 +9039,16 @@
       "sha256": "90292fcf0e6b5b4a3b2fcaf2bd0d04676e21f19389c9dea4b0be99f883a41d4a"
     },
     {
+      "path": "org/slf4j/slf4j-nop/1.7.36/slf4j-nop-1.7.36.jar",
+      "size": 3946,
+      "sha256": "c214958b07816cb4412b30c7bdbd4308ffdc6ba2a83767b8f3a9229cbd9274d6"
+    },
+    {
+      "path": "org/slf4j/slf4j-nop/1.7.36/slf4j-nop-1.7.36.pom",
+      "size": 790,
+      "sha256": "20a0f7c060020d75fef4470ae6948661d418ebd5ea4549c68abedf20ee86cb65"
+    },
+    {
       "path": "org/slf4j/slf4j-parent/1.5.6/slf4j-parent-1.5.6.pom",
       "size": 7920,
       "sha256": "b9d17d6f915b389c7dd77f170d6fcc77f1c7d6c7362fefb146043d8412defddd"
@@ -9042,6 +9072,11 @@
       "path": "org/slf4j/slf4j-parent/1.7.25/slf4j-parent-1.7.25.pom",
       "size": 13509,
       "sha256": "18f5c52120db036e88d6136f8839c832d074bdda95c756c6f429249d2db54ac6"
+    },
+    {
+      "path": "org/slf4j/slf4j-parent/1.7.36/slf4j-parent-1.7.36.pom",
+      "size": 14093,
+      "sha256": "bb388d37fbcdd3cde64c3cede21838693218dc451f04040c5df360a78ed7e812"
     },
     {
       "path": "org/slf4j/slf4j-parent/1.7.5/slf4j-parent-1.7.5.pom",

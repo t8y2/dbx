@@ -86,7 +86,48 @@ class CompatibilityBuildTests(unittest.TestCase):
         self.assertEqual(len(lock["metadata"]), 2)
         self.assertTrue(any("3.0.1-b12" in x["content"] for x in lock["metadata"]))
 
-    def test_release_gate_rejects_changed_bytes(self):
+    def test_logging_patch_and_client_execution_are_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pom = root / "phoenix-client/pom.xml"
+            pom.parent.mkdir()
+            pom.write_text("                  <exclude>xom:xom</exclude>\n  <dependencies>\n    <!-- Depend on all other internal projects -->")
+            build.patch_client(root)
+            for coordinate in ("log4j:log4j", "org.slf4j:slf4j-log4j12"):
+                self.assertIn(f"<exclude>{coordinate}</exclude>", pom.read_text())
+            with self.assertRaises(ValueError):
+                build.patch_client(root)
+            log = root / "build.log"
+            old = "[INFO] Including log4j:log4j:jar:1.2.17 in the shaded jar.\n"
+            marker = "[INFO] --- shade:3.0.0:shade (default) @ phoenix-client ---\n"
+            entries = "".join(f"[INFO] Including org.slf4j:{name}:jar:1.7.36 in the shaded jar.\n"
+                              for name in ("slf4j-api", "slf4j-nop", "log4j-over-slf4j"))
+            log.write_text(old + marker + entries)
+            self.assertEqual(len(build.client_inputs(log)), 3)
+            for text in (entries, marker * 2 + entries, marker + entries + old,
+                         marker + entries.replace("slf4j-nop", "slf4j-log4j12")):
+                log.write_text(text)
+                with self.assertRaises(ValueError):
+                    build.client_inputs(log)
+
+    def test_logging_fingerprint_rejects_implementation_or_altered_bridge(self):
+        name = "org/apache/log4j/Logger.class"
+        digest = build.hashlib.sha256(name.encode() + b"\0" + build.hashlib.sha256(b"bridge").digest()).hexdigest()
+        with patch.object(build, "LOGGING_SHA256", digest):
+            for changes in ({}, {name: b"replacement"}, {"org/apache/log4j/Hierarchy.class": b"extra"},
+                            {"org/slf4j/impl/StaticLoggerBinder.class": b"reverse"}, {"nested.jar": b"nested"}):
+                jar = io.BytesIO()
+                with zipfile.ZipFile(jar, "w") as archive:
+                    for path, content in {name: b"bridge", **changes}.items():
+                        archive.writestr(path, content)
+                if changes:
+                    with self.assertRaises(ValueError):
+                        build.inspect_client(jar)
+                else:
+                    self.assertEqual(build.inspect_client(jar), [])
+
+    @patch.object(build, "inspect_client", return_value=[])
+    def test_release_gate_rejects_changed_bytes(self, inspect):
         with tempfile.TemporaryDirectory() as directory:
             dist = Path(directory)
             archive = dist / build.ZIP_NAME
@@ -95,7 +136,9 @@ class CompatibilityBuildTests(unittest.TestCase):
                 Path(build.ZK_PATH).name: b"locked ZooKeeper JAR",
             }
             prefix = f"jdbc/maven/{build.BUNDLE_ID}/jars/"
-            build.write_zip(archive, {prefix + name: content for name, content in jars.items()})
+            entries = {prefix + name: content for name, content in jars.items()}
+            entries["licenses/slf4j/LICENSE.txt"] = build.SLF4J_LICENSE
+            build.write_zip(archive, entries)
             checksum = build.digest(archive)
             artifacts = [
                 {"file_name": name, "size": len(content), "sha256": build.digest_stream(io.BytesIO(content))}
@@ -112,11 +155,14 @@ class CompatibilityBuildTests(unittest.TestCase):
                 "source_sha256": source_sha256,
                 "repository_lock_sha256": build.digest(dist / "repository-lock.json"),
                 "normalized_jar_sha256": artifacts[0]["sha256"],
+                "embedded_maven_components": [],
+                "client_shade_inputs": [f"org.slf4j:{name}:jar:1.7.36" for name in ("log4j-over-slf4j", "slf4j-api", "slf4j-nop")],
             }
             (dist / "build-provenance.json").write_bytes(build.json_bytes(provenance))
 
             with patch.object(build, "SOURCE_SHA256", source_sha256):
                 build.verify_release(dist, checksum)
+                inspect.assert_called_once()
                 with self.assertRaisesRegex(ValueError, "Checksum"):
                     build.verify_release(dist, "0" * 64)
 

@@ -203,6 +203,31 @@ describe("connectionStore completion persistence", () => {
     expect(persisted.size).toBe(0);
   });
 
+  it("does not restore old completion metadata while a prefix deletion is pending", async () => {
+    const { store, config, fingerprint } = await storeWithConnection();
+    const cacheKey = completionTablesCacheKey(config.id, "app");
+    persisted.set(cacheKey, { version: 1, capturedAt: Date.now(), connectionFingerprint: fingerprint, complete: true, tables: [{ name: "old_table" }] });
+    let allowDelete!: () => void;
+    const deletionGate = new Promise<void>((resolve) => {
+      allowDelete = resolve;
+    });
+    deleteSchemaCachePrefix.mockImplementationOnce(async () => {
+      await deletionGate;
+      persisted.delete(cacheKey);
+    });
+
+    store.invalidateCompletionCache(config.id, "app");
+    expect(await store.loadPersistedCompletionTables(config.id, "app")).toBeNull();
+    expect(loadSchemaCache).not.toHaveBeenCalled();
+    expect(store.lookupLocalCompletionTables(config.id, "app", "old")).toEqual([]);
+    expect(persisted.has(cacheKey)).toBe(true);
+
+    store.savePersistedCompletionTables(config.id, "app", undefined, undefined, [{ name: "new_table", type: "table" }], true);
+    expect(saveSchemaCache).not.toHaveBeenCalled();
+    allowDelete();
+    await vi.waitFor(() => expect(persisted.get(cacheKey)).toMatchObject({ tables: [{ name: "new_table" }] }));
+  });
+
   it("serves persisted Mongo fields and indexes immediately, then revalidates once", async () => {
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();

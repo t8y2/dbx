@@ -5654,6 +5654,7 @@ const {
   conditionalUpdateExecution,
   coerceCellValue,
   canEditColumn,
+  clonedColumnClearPredicate,
   resetGridVerticalScroll,
   getResetScrollAfterResult,
   clearResetScrollAfterResult,
@@ -11709,14 +11710,16 @@ interface PasteAsNewRowsContext {
   operation: ReturnType<typeof dataGridResultLifecycle.beginOperation>;
   lifecycle: number;
   columnIndexes: number[];
+  fromSelectedColumn: boolean;
 }
 
-function beginPasteAsNewRowsContext(): PasteAsNewRowsContext {
+function beginPasteAsNewRowsContext(startPosition?: number): PasteAsNewRowsContext {
   return {
     operation: dataGridResultLifecycle.beginOperation(),
     lifecycle: gridClipboardLifecycle,
     // Capture the column mapping with the result, before the asynchronous read.
-    columnIndexes: [...visibleColumnIndexes.value],
+    columnIndexes: visibleColumnIndexes.value.slice(startPosition),
+    fromSelectedColumn: startPosition !== undefined,
   };
 }
 
@@ -11734,9 +11737,9 @@ watch(
   },
 );
 
-async function pasteClipboardAsNewRows() {
+async function pasteClipboardAsNewRows(startPosition?: number) {
   if (!canInsertRows.value || isSaving.value || isConditionalUpdateActive.value) return;
-  const context = beginPasteAsNewRowsContext();
+  const context = beginPasteAsNewRowsContext(startPosition);
   if (!canReadClipboardText()) {
     pendingPasteAsNewRows.value = context;
     toast(t("grid.pasteAsNewRowsAwaitingPaste"), 8000);
@@ -11766,6 +11769,22 @@ async function pasteTextAsNewRows(text: string, context: PasteAsNewRowsContext) 
       if (options.signal?.aborted || options.isCurrent?.() === false) return undefined;
       const rows = insertPaste?.rows ?? (await parseDataGridClipboardInBatches(text, options, limits, clipboardNullText.value));
       if (!rows) return undefined;
+      if (context.fromSelectedColumn) {
+        if (insertPaste?.columnNames?.length) {
+          toast(t("grid.pasteNamedInsertHint", { action: t("grid.pasteAsNewRows") }), 5000);
+          return undefined;
+        }
+        const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
+        if (width > columnIndexes.length) {
+          toast(t("grid.pasteColumnOverflow"), 5000);
+          return undefined;
+        }
+        const clearsOnInsert = clonedColumnClearPredicate();
+        if (columnIndexes.slice(0, width).some((index) => !canEditColumn(index) || clearsOnInsert(index))) {
+          toast(t("grid.batchAppendPasteReadonlyColumn"), 5000);
+          return undefined;
+        }
+      }
       return appendPastedRowsAsNewRowsInBatches(rows, columnIndexes, insertPaste?.columnNames, options);
     });
     if (!result || (!result.ok && result.reason === "cancelled")) return;
@@ -17009,7 +17028,25 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
   const canHideIdenticalColumns = identicalColumnIndexes.length > 0;
   const identicalColumnCount = identicalColumnIndexes.length;
 
+  const headerStartPosition = contextHeaderVisibleColIdx.value;
+  const headerColumnIndex = contextHeaderColumnIndex.value;
+  const pasteFromHeader: ContextMenuItem[] =
+    canInsertRows.value && headerStartPosition !== null && headerColumnIndex !== null && canEditColumn(headerColumnIndex) && !clonedColumnClearPredicate()(headerColumnIndex)
+      ? [
+          {
+            label: t("grid.pasteNewRowsFromColumn"),
+            icon: ClipboardPaste,
+            disabled: isSaving.value,
+            action: () => {
+              gridRef.value?.focus({ preventScroll: true });
+              void pasteClipboardAsNewRows(headerStartPosition);
+            },
+          },
+        ]
+      : [];
+
   return createDataGridContextMenuItems(
+    pasteFromHeader,
     createDataGridColumnContextMenuItems({
       headerColumn: !!contextHeaderColumn.value,
       contextColumn: !!contextColumn.value,

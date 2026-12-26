@@ -345,6 +345,8 @@ pub struct DataGridExtractRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_meta: Option<DataGridTableMeta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_table_name: Option<String>,

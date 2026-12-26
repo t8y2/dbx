@@ -21,6 +21,21 @@ function metadata(): QueryMetadataPatch {
 }
 
 describe("batch result INSERT requests", () => {
+  it("keeps the Kingbase mode and bit type when projecting batch INSERT columns", () => {
+    const result: QueryResult = { columns: ["id", "flag"], hidden_column_indexes: [0], column_types: ["int", "bit"], rows: [[7, "1"]], sourceStatement: "SELECT * FROM menus" };
+    const meta = { ...metadata(), querySourceColumns: ["id", "flag"] };
+    const request = batchResultInsertRequest(result, meta, "kingbase", '"', options, "sqlserver");
+    expect(request?.compatibilityMode).toBe("sqlserver");
+    expect(request?.columns[0]).toMatchObject({ sourceIndex: 0, sourceName: "flag", dataType: "bit" });
+    expect(request?.rows).toEqual([["1"]]);
+    expect(batchResultInsertRequest(result, meta, "mysql", "`", options, "sqlserver")?.compatibilityMode).toBeUndefined();
+    expect(batchResultInsertRequest(result, meta, "kingbase", '"', options, "pg")?.columns[0]?.dataType).toBeUndefined();
+    for (const type of ["BIT", "pg_catalog.bit", "sys.bit"]) {
+      result.column_types = ["int", type];
+      expect(batchResultInsertRequest(result, meta, "kingbase", '"', options, "sqlserver")?.columns[0]?.dataType).toBe(type);
+    }
+  });
+
   it("derives SELECT * columns from table metadata", () => {
     const result: QueryResult = {
       columns: ["id", "name"],

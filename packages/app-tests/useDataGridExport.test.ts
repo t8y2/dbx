@@ -113,6 +113,7 @@ function buildExportHarness(
     tableMeta?: DataGridTableMeta;
     sourceColumns?: Array<string | undefined>;
     databaseType?: DatabaseType;
+    compatibilityMode?: Parameters<typeof useDataGridExport>[0]["compatibilityMode"];
     context?: "results" | "table-data";
     extractorOptions?: DataGridExtractorOptions;
     sql?: string;
@@ -178,6 +179,7 @@ function buildExportHarness(
     pageSql: computed(() => options.pageSql),
     tableMeta: computed(() => options.tableMeta),
     databaseType: computed(() => options.databaseType ?? "postgres"),
+    compatibilityMode: options.compatibilityMode,
     connectionId: computed(() => "conn-1"),
     database: computed(() => "db"),
     context: computed(() => options.context ?? "results"),
@@ -458,6 +460,32 @@ test("file export marks the request as file output without changing copy request
   } finally {
     capture.restore();
   }
+});
+
+test("Kingbase SQL copy reads the current connection mode without leaking it to non-SQL extractors", async () => {
+  const mode = ref<string | undefined>("sqlserver");
+  const { composable } = buildExportHarness({
+    databaseType: "kingbase",
+    compatibilityMode: computed(() => mode.value),
+    context: "table-data",
+    tableMeta: { tableName: "flags", primaryKeys: ["id"] },
+    columns: ["id", "flag"],
+    columnTypes: ["int", "bit"],
+    rows: [[7, false]],
+    selectedRowIds: new Set([1]),
+  });
+  apiMock.extractDataGridSelection.mockResolvedValue({ text: "copied", rowCount: 1, columnCount: 2, warnings: [] });
+  await composable.copyWithExtractor("sql-inserts");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, "sqlserver");
+  mode.value = "pg";
+  await composable.copyWithExtractor("sql-updates");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, "pg");
+  await composable.copyWithExtractor("json");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, undefined);
+  mode.value = undefined;
+  await composable.copyWithExtractor("sql-inserts");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, undefined);
+  assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 4);
 });
 
 test("default data grid export file names use sanitized base names and compact local timestamps", () => {

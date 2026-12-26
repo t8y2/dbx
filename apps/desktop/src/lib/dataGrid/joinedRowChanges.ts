@@ -9,7 +9,7 @@ export interface JoinedSaveTarget {
 /** Feed per-source changes through the existing SQL builder, including undo SQL. */
 export function joinedSaveOptions(
   targets: JoinedSaveTarget[],
-  options: Pick<DataGridSaveStatementOptions, "databaseType" | "serverVersion" | "identifierQuote" | "columns" | "includeDatabaseName"> & {
+  options: Pick<DataGridSaveStatementOptions, "databaseType" | "serverVersion" | "identifierQuote" | "compatibilityMode" | "columns" | "includeDatabaseName"> & {
     rows: CellValue[][];
     dirtyRows: Map<number, Map<number, CellValue>>;
     newRows: CellValue[][];
@@ -26,6 +26,7 @@ export function joinedSaveOptions(
     databaseType: options.databaseType,
     serverVersion: options.serverVersion,
     identifierQuote: options.identifierQuote,
+    compatibilityMode: options.compatibilityMode,
     columns: options.columns,
     tableMeta: targets[update.sourceIndex]!.tableMeta,
     sourceColumns: targets[update.sourceIndex]!.sourceColumns,

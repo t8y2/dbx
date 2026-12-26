@@ -1006,6 +1006,7 @@ const resolvedConnectionConfig = computed(() => connectionStore.getConfig(props.
 const compatibilityReadOnly = computed(() => mysqlDataCharsetEnabled(resolvedConnectionConfig.value));
 const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value);
 const resolvedDatabaseType = computed(() => props.databaseType ?? effectiveDatabaseTypeForConnection(resolvedConnectionConfig.value));
+const gridCompatibilityMode = computed(() => (resolvedDatabaseType.value === "kingbase" ? resolvedConnectionConfig.value?.database_info?.compatibilityMode : undefined));
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
 const tableDependencyTarget = computed(() => {
   const metadata = props.tableMeta;
@@ -1639,6 +1640,7 @@ async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promi
     (await buildDataGridContextFilterCondition({
       databaseType: resolvedDatabaseType.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      compatibilityMode: gridCompatibilityMode.value,
       columnName: rule.columnName,
       columnInfo,
       mode: rule.mode,
@@ -1875,6 +1877,7 @@ const localColumnFilterRuntime = useDataGridColumnFilters({
   whereFilterInput,
   getConnectionConfig: () => (props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined),
   getIdentifierQuote: () => connectionStore.connectionIdentifierQuote?.(props.connectionId),
+  getCompatibilityMode: () => gridCompatibilityMode.value,
   getGlobalQueryTimeoutSecs: () => settingsStore.editorSettings.globalQueryTimeoutSecs,
   // Let the shared local-filter chip, funnel and clear path cover the
   // in-memory result-cell filters too (#13419).
@@ -2075,6 +2078,7 @@ async function buildStructuredWhereFromRules(rules: StructuredFilterRule[]): Pro
         const options = {
           databaseType: resolvedDatabaseType.value,
           identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+          compatibilityMode: gridCompatibilityMode.value,
           columnName: rule.columnName,
           columnInfo,
           mode: rule.mode,
@@ -5418,6 +5422,7 @@ async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolea
       const condition = await buildDataGridContextFilterCondition({
         databaseType: resolvedDatabaseType.value,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId),
+        compatibilityMode: resolvedDatabaseType.value === "kingbase" ? connectionStore.getConfig(connectionId)?.database_info?.compatibilityMode : undefined,
         columnName,
         columnInfo: tableMeta.columns.find((column) => column.name.toLocaleLowerCase() === columnName.toLocaleLowerCase()),
         mode: value === null ? "is-null" : "equals",
@@ -8768,6 +8773,7 @@ async function prefetchDetailSqlCondition() {
     const condition = await buildDataGridContextFilterCondition({
       databaseType: resolvedDatabaseType.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      compatibilityMode: gridCompatibilityMode.value,
       columnName: detail.column,
       columnInfo: filterColumnInfoForGridColumn(detail.colIndex, detail.column),
       mode: "equals",
@@ -9095,6 +9101,7 @@ async function contextFilterCondition(target: ContextFilterTarget, mode: FilterM
   const condition = await buildDataGridContextFilterCondition({
     databaseType: resolvedDatabaseType.value,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+    compatibilityMode: gridCompatibilityMode.value,
     columnName,
     columnInfo: target.columnInfo,
     mode,
@@ -10919,8 +10926,9 @@ const {
   hasUniqueQueryInsertTarget: computed(() => props.hasUniqueQueryInsertTarget === true),
   copyInsertTargetLabel: computed(() => props.tableMeta?.tableName ?? props.customSaveHandler?.targetLabel),
   mongoUpdateTarget: computed(() => props.mongoUpdateTarget),
-  databaseType: computed(() => props.databaseType),
+  databaseType: resolvedDatabaseType,
   identifierQuote: computed(() => connectionStore.connectionIdentifierQuote(props.connectionId)),
+  compatibilityMode: gridCompatibilityMode,
   connectionId: computed(() => props.connectionId),
   database: computed(() => props.executionDatabase ?? props.database),
   context: computed(() => props.context),
@@ -15808,6 +15816,7 @@ async function loadForeignKeyDisplayLabels() {
           const whereInput = await buildColumnValuesFilterCondition({
             databaseType: resolvedDatabaseType.value,
             identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+            compatibilityMode: gridCompatibilityMode.value,
             columnName: config.refColumn,
             columnInfo: refColumnInfo,
             values: batch,
@@ -15820,6 +15829,7 @@ async function loadForeignKeyDisplayLabels() {
             const filterCondition = await buildDataGridContextFilterCondition({
               databaseType: resolvedDatabaseType.value,
               identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+              compatibilityMode: gridCompatibilityMode.value,
               columnName: filter.column,
               mode: filter.mode,
               value: !filterModeNeedsValue(filter.mode) || filterModeUsesList(filter.mode) ? null : parseFilterValue(filter.value ?? "", filterColumnInfo, resolvedDatabaseType.value),
@@ -15944,6 +15954,7 @@ async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number)
       buildColumnValueFilterCondition({
         databaseType: resolvedDatabaseType.value,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+        compatibilityMode: gridCompatibilityMode.value,
         columnName: foreignKey.ref_column,
         columnInfo: props.tableMeta?.columns.find((column) => column.name.toLowerCase() === foreignKey.column.toLowerCase()),
         rawValue: String(value),

@@ -2127,6 +2127,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   function saveStatementOptions(snapshot = snapshotPendingSaveChanges()) {
     if (!tableMeta.value) return null;
     const meta = tableMeta.value;
+    const databaseInfo = connectionStore.getConfig(connectionId.value ?? "")?.database_info;
     // Older Spark agents expose the partition rule only through DESCRIBE's comment.
     const saveMeta =
       resolvedDatabaseType.value === "spark"
@@ -2139,7 +2140,8 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         : meta;
     return {
       databaseType: resolvedDatabaseType.value,
-      serverVersion: connectionStore.getConfig(connectionId.value ?? "")?.database_info?.productVersion,
+      serverVersion: databaseInfo?.productVersion,
+      compatibilityMode: resolvedDatabaseType.value === "kingbase" ? databaseInfo?.compatibilityMode : undefined,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId.value),
       tableMeta: saveMeta,
       columns: result.value.columns,

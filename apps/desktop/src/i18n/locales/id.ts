@@ -1801,6 +1801,7 @@ export default withEnglishFallback({
     docsNotesPath: "File catatan",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "Lokasi penyimpanan catatan dokumentasi. Biarkan kosong untuk menyimpannya di direktori data aplikasi, atau arahkan ke file di repositori Anda untuk meninjau dokumentasi skema di pull request.",
+    duckdbReadOnly: "Koneksi DuckDB hanya baca tidak dapat dibuka sementara untuk menulis. Nonaktifkan mode hanya baca dan hubungkan kembali.",
     readOnlyBadge: "Read-only",
     proxy: "Proxy",
     proxyType: "Tipe Proxy",

@@ -2414,6 +2414,7 @@ export default withEnglishFallback({
     docsNotesPath: "ไฟล์หมายเหตุ",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "ตำแหน่งจัดเก็บหมายเหตุเอกสาร เว้นว่างเพื่อเก็บไว้ในไดเรกทอรีข้อมูลแอป หรือชี้ไปยังไฟล์ใน Repository เพื่อทบทวนเอกสาร Schema ใน Pull Request",
+    duckdbReadOnly: "ไม่สามารถปลดล็อกการเชื่อมต่อ DuckDB แบบอ่านอย่างเดียวชั่วคราวได้ หากต้องการเขียน ให้ปิดโหมดอ่านอย่างเดียวแล้วเชื่อมต่อใหม่",
     readOnlyBadge: "อ่านอย่างเดียว",
     proxy: "Proxy",
     proxyType: "ชนิด Proxy",

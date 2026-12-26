@@ -26,7 +26,7 @@ const unlocked = computed(() => !compatibilityReadOnly.value && !nativeReadOnly.
 const remainingLabel = computed(() => formatWriteUnlockRemaining(remainingMs.value));
 const tooltip = computed(() => {
   if (compatibilityReadOnly.value) return t("connection.mysqlDataCharsetReadOnly");
-  if (nativeReadOnly.value) return t("connection.readOnlyBadge");
+  if (nativeReadOnly.value) return t("connection.duckdbReadOnly");
   if (unlocked.value) return `${t("readOnlyUnlock.unlockedBadge")} · ${t("readOnlyUnlock.remaining", { time: remainingLabel.value })}`;
   return t("connection.readOnlyBadge");
 });

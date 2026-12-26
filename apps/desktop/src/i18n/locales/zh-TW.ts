@@ -1963,6 +1963,7 @@ export default withEnglishFallback({
     keepaliveInterval: "保持連線間隔（秒）",
     readOnly: "唯讀模式",
     readOnlyHint: "阻止所有寫入操作（INSERT、UPDATE、DELETE 等）",
+    duckdbReadOnly: "DuckDB 唯讀連線不支援暫時解鎖。如需寫入，請關閉唯讀模式並重新連線。",
     readOnlyBadge: "唯讀",
     proxy: "代理伺服器",
     proxyType: "代理伺服器類型",

@@ -61,21 +61,26 @@ export interface ReadOnlyWriteAccessOptions {
   treatAsMutation?: boolean;
 }
 
+export function writeBlockedMessageKey(connection: ReadOnlyWriteAccessOptions["connection"]) {
+  if (mysqlDataCharsetEnabled(connection)) return "connection.mysqlDataCharsetWriteBlocked";
+  if (isNativeReadOnlyConnection(connection)) return "connection.duckdbReadOnly";
+  return undefined;
+}
+
 export async function ensureReadOnlyWriteAccess(options: ReadOnlyWriteAccessOptions): Promise<boolean> {
   const connection = options.connection;
-  if (mysqlDataCharsetEnabled(connection)) {
+  const blockedMessage = writeBlockedMessageKey(connection);
+  if (blockedMessage) {
     if (options.treatAsMutation !== true && !sqlLooksLikeMutation(options.sql, connection?.db_type)) return true;
     const { default: i18n } = await import("@/i18n");
-    useToast().toast(i18n.global.t("connection.mysqlDataCharsetWriteBlocked"), 5000);
+    useToast().toast(i18n.global.t(blockedMessage), 5000);
     return false;
   }
   if (!connection?.read_only) return true;
   if (!connection.id) return false;
-  const isMutation = options.treatAsMutation === true || sqlLooksLikeMutation(options.sql, connection.db_type);
-  if (isNativeReadOnlyConnection(connection)) return !isMutation;
   const store = unlockStoreOrNull();
   if (store?.isUnlocked(connection.id)) return true;
-  if (!isMutation) return true;
+  if (options.treatAsMutation !== true && !sqlLooksLikeMutation(options.sql, connection.db_type)) return true;
   if (!store) return false;
   return store.requestUnlock({
     connectionId: connection.id,

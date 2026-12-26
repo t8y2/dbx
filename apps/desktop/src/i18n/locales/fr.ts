@@ -2168,6 +2168,7 @@ export default withEnglishFallback({
     docsNotesPath: "Fichier de notes",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "Emplacement de stockage des notes de documentation. Laissez vide pour les conserver dans le répertoire de données de l'application, ou indiquez un fichier de votre dépôt pour relire la documentation du schéma dans les pull requests.",
+    duckdbReadOnly: "Le déverrouillage temporaire est indisponible pour les connexions DuckDB en lecture seule. Pour écrire, désactivez ce mode et reconnectez-vous.",
     readOnlyBadge: "Lecture seule",
     proxy: "Proxy",
     proxyType: "Type de proxy",

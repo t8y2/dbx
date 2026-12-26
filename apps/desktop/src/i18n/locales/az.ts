@@ -1540,6 +1540,7 @@ export default withEnglishFallback({
     docsNotesPath: "Qeydlər faylı",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "Sənədləşdirmə qeydlərinin saxlandığı yer. Onları tətbiqin məlumat qovluğunda saxlamaq üçün boş buraxın və ya dəyişiklik sorğularında sxem sənədlərini nəzərdən keçirmək üçün repozitoriyanızdakı faylı göstərin.",
+    duckdbReadOnly: "DuckDB bağlantısında yalnız oxuma rejimini müvəqqəti açmaq olmur. Yazmaq üçün bu rejimi söndürün və yenidən qoşulun.",
     readOnlyBadge: "Yalnız oxuma",
     proxy: "Proksi",
     proxyType: "Proksi növü",

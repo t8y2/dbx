@@ -1973,6 +1973,7 @@ export default withEnglishFallback({
     readOnly: "Sola lettura",
     readOnlyHint: "Blocca tutte le operazioni di scrittura (INSERT, UPDATE, DELETE, ecc.)",
     readOnlyExplanation: "La modalità di sola lettura blocca direttamente le scritture su questa connessione. Devi sbloccare temporaneamente le scritture prima di modificare i dati.",
+    duckdbReadOnly: "Le connessioni DuckDB in sola lettura non consentono lo sblocco temporaneo. Per scrivere, disattiva la modalità di sola lettura e riconnettiti.",
     readOnlyBadge: "Sola lettura",
     proxy: "Proxy",
     proxyType: "Tipo Proxy",

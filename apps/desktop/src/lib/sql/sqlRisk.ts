@@ -171,7 +171,7 @@ export function classifySqlStatementRisk(sql: string, options: SqlRiskOptions = 
   if (dynamodbRisk) return dynamodbRisk;
   const searchEngineRisk = searchEngineAssessment(sql, options.dialect, { elasticsearch: classifyElasticsearchRequestRisk, solr: classifySolrRequestRisk, couchdb: classifyCouchDbRequestRisk });
   if (searchEngineRisk) return searchEngineRisk;
-  return classifyTokens(tokenizeSqlForRisk(sql));
+  return classifyTokens(tokenizeSqlForRisk(sql), options.dialect);
 }
 
 /**
@@ -340,10 +340,15 @@ export function tokenizeSqlForRisk(sql: string): SqlRiskToken[] {
   return tokens;
 }
 
-function classifyTokens(tokens: SqlRiskToken[]): SqlRiskStatementAssessment {
+function classifyTokens(tokens: SqlRiskToken[], dialect?: string): SqlRiskStatementAssessment {
   const useful = trimWrappingParentheses(tokens);
   const firstKeyword = useful.find((token) => /^[a-z_]/i.test(token.text))?.normalized;
   if (!firstKeyword) return { risk: "unknown" };
+
+  // DuckDB accepts FROM-first queries. Keep embedded writes and SELECT INTO guarded.
+  if (dialect === "duckdb" && useful[0]?.normalized === "from") {
+    return { risk: hasTopLevelSelectInto(useful) ? "write" : (highestRiskInTokens(useful) ?? "read"), firstKeyword };
+  }
 
   if (READ_KEYWORDS.has(firstKeyword)) {
     return { risk: firstKeyword === "select" && hasTopLevelSelectInto(useful) ? "write" : "read", firstKeyword };

@@ -2584,6 +2584,7 @@ export default withEnglishFallback({
     docsNotesPath: "笔记文件",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "文档笔记的存储位置。留空则保存在应用数据目录中；指向仓库中的文件后，即可在 Pull Request 中审阅 Schema 文档。",
+    duckdbReadOnly: "DuckDB 只读连接不支持临时解锁。如需写入，请关闭只读模式并重新连接。",
     readOnlyBadge: "只读",
     proxy: "代理",
     proxyType: "代理类型",

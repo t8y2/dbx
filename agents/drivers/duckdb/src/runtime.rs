@@ -36,7 +36,7 @@ impl DuckDbWorkerSession {
                 // instead of parsing the SQL, so ATTACH without an alias,
                 // dynamic statements, and extension-specific syntax all count.
                 let before = duckdb_catalog_list(&locked)?;
-                crate::connection::run_init_script(&locked, script)?;
+                crate::connection::run_init_script(&locked, script, read_only)?;
                 for name in duckdb_catalog_list(&locked)? {
                     if !before.iter().any(|existing| existing.eq_ignore_ascii_case(&name))
                         && !attached_names.iter().any(|attached| attached.eq_ignore_ascii_case(&name))

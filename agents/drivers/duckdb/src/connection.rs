@@ -59,13 +59,18 @@ pub fn connect_path(path: &str, read_only: bool) -> Result<Arc<DuckDbConnection>
 
 /// Runs a connection init script statement-by-statement so a failure can
 /// point at the offending statement instead of the whole batch.
-pub fn run_init_script(con: &duckdb::Connection, script: &str) -> Result<(), String> {
+pub fn run_init_script(con: &duckdb::Connection, script: &str, read_only: bool) -> Result<(), String> {
     for (index, statement) in crate::sql::split_sql_statements(script).iter().enumerate() {
         if crate::sql::strip_leading_comments(statement).is_empty() {
             continue;
         }
-        con.execute_batch(statement)
-            .map_err(|e| format!("Connection init script statement {} failed: {e}", index + 1))?;
+        let sql = if read_only {
+            crate::sql::read_only_init_statement(statement)
+                .map_err(|e| format!("Connection init script statement {} failed: {e}", index + 1))?
+        } else {
+            std::borrow::Cow::Borrowed(statement.as_str())
+        };
+        con.execute_batch(&sql).map_err(|e| format!("Connection init script statement {} failed: {e}", index + 1))?;
     }
     Ok(())
 }
@@ -189,11 +194,31 @@ mod tests {
     }
 
     #[test]
+    fn read_only_init_attaches_existing_files_without_creating_or_writing() {
+        let path = std::env::temp_dir().join(format!("dbx-init-{}.duckdb", uuid::Uuid::new_v4()));
+        let script = format!(
+            "SET preserve_insertion_order=false; ATTACH '{}' AS archive -- setup",
+            path.to_string_lossy().replace('\'', "''")
+        );
+        let con = duckdb::Connection::open_in_memory().unwrap();
+        let error = run_init_script(&con, &script, true).unwrap_err();
+        assert!(error.contains("statement 2"), "{error}");
+        assert!(!path.exists());
+        duckdb::Connection::open(&path).unwrap().execute_batch("CREATE TABLE items AS SELECT 42 AS id").unwrap();
+        run_init_script(&con, &script, true).unwrap();
+        let id: i32 = con.query_row("SELECT id FROM archive.items", [], |row| row.get(0)).unwrap();
+        assert_eq!(id, 42);
+        con.execute_batch("INSERT INTO archive.items VALUES (7)").unwrap_err();
+        drop(con);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn run_init_script_executes_duckdb_escape_strings() {
         let con = connect_path(":memory:", false).expect("connect in-memory DuckDB");
         let locked = con.lock().expect("lock connection");
 
-        run_init_script(&locked, r#"CREATE TABLE probe AS SELECT E'it\'s;ok' AS value; SELECT 2;"#)
+        run_init_script(&locked, r#"CREATE TABLE probe AS SELECT E'it\'s;ok' AS value; SELECT 2;"#, false)
             .expect("run init script");
         let value: String = locked.query_row("SELECT value FROM probe", [], |row| row.get(0)).expect("select value");
 

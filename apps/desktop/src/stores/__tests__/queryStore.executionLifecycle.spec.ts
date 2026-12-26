@@ -10,6 +10,10 @@ import { buildTabResultSnapshot } from "@/lib/query/results/resultSnapshot";
 import { firstCompilerErrorPosition } from "@/lib/query/routineCompilation";
 import { useQueryStore } from "../queryStore";
 import { useConnectionStore } from "../connectionStore";
+import { resultRunItems } from "@/lib/tabs/tabPresentation";
+import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
+import { createTabWindowTransfer } from "@/lib/tabs/tabWindowTransfer";
+import * as cache from "@/lib/tabs/tabResultCache";
 
 vi.mock("@/lib/diagram/explainPlan", async (load) => ({ ...(await load<typeof import("@/lib/diagram/explainPlan")>()), buildExplainSql: vi.fn() }));
 vi.mock("@/lib/backend/api", async (load) => ({
@@ -71,6 +75,168 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  async function startNewResultTab(autoSave = false) {
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { store, id, tab } = setupSql();
+    useConnectionStore().connections[0]!.query_timeout_secs = 30;
+    const result = (n: number) => ({ ...emptyResult(), columns: ["n"], rows: [[n]] });
+    tab.resultAutoSave = autoSave;
+    tab.result = result(1);
+    tab.resultBaseSql = "SELECT 1 AS n";
+    const pending = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const running = store.executeTabSql(id, "SELECT 2 AS n", { openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    return { store, id, tab, result, pending, running };
+  }
+
+  it.each([false, true])("opens the requested result tab before its rows arrive (auto-save %s)", async (autoSave) => {
+    const { store, id, tab, result, pending, running } = await startNewResultTab(autoSave);
+    const [previous, active] = resultRunItems(tab);
+    expect(previous?.active).toBe(false);
+    expect(active).toMatchObject({ active: true, pending: true, sequence: 2 });
+    expect(tab.resultRuns).toHaveLength(1);
+    expect(tab.result).toBeUndefined();
+    expect(await store.setActiveResultRun(id, previous!.id)).toBe(true);
+    expect(tab.result?.rows).toEqual([[1]]);
+    expect(await store.setActiveResultRun(id, active!.id)).toBe(true);
+    expect(tab.result).toBeUndefined();
+    pending.resolve([result(2)]);
+    await running;
+    expect(tab.activeResultRunId).toBe(active!.id);
+    expect(resultRunItems(tab).some((run) => run.pending)).toBe(false);
+    expect(tab.resultRuns?.map((run) => run.result?.rows)).toEqual([[[1]], [[2]]]);
+  });
+
+  it("keeps receiving batch progress after switching back to the pending result tab", async () => {
+    const { store, id, tab } = setupSql();
+    tab.result = { ...emptyResult(), columns: ["n"], rows: [[1]] };
+    tab.resultBaseSql = "SELECT 1 AS n";
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    const execute = vi.spyOn(api, "executeMultiWithProgress").mockReturnValueOnce(pending.promise);
+    const running = store.executeTabSql(id, "SELECT 2; SELECT 3", { openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const [previous, active] = resultRunItems(tab);
+    expect(await store.setActiveResultRun(id, previous!.id)).toBe(true);
+    expect(await store.setActiveResultRun(id, active!.id)).toBe(true);
+    expect(tab.batchSqlExecution?.completed).toBe(0);
+    const onProgress = execute.mock.calls[0]![3];
+    onProgress({ executionId: tab.executionId!, statementIndex: 0, completed: 1, total: 2, success: true, executionTimeMs: 10, affectedRows: 0 });
+    expect(tab.batchSqlExecution?.completed).toBe(1);
+    expect(tab.batchSqlExecution?.items[1]?.status).toBe("running");
+
+    pending.resolve([emptyResult(), emptyResult()]);
+    await running;
+  });
+
+  it("uses the pending tab for an execution error without overwriting the previous result", async () => {
+    const { tab, pending, running } = await startNewResultTab();
+    const active = resultRunItems(tab)[1]!;
+    pending.reject(new Error("query failed"));
+    await running;
+    expect(tab.activeResultRunId).toBe(active.id);
+    expect(tab.result?.execution_error).toBe(true);
+    expect(tab.resultRuns?.[0]?.result?.rows).toEqual([[1]]);
+    expect(resultRunItems(tab)).toHaveLength(2);
+  });
+
+  it("drops the pending tab on cancellation and ignores a late response", async () => {
+    const { store, id, tab, result, pending, running } = await startNewResultTab();
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    await store.cancelTabExecution(id);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(api.cancelQuery).toHaveBeenCalledOnce();
+    expect(resultRunItems(tab)).toMatchObject([{ active: true, sequence: 1 }]);
+    pending.resolve([result(2)]);
+    await running;
+    expect(tab.result?.rows).toEqual([[1]]);
+    expect(resultRunItems(tab)).toHaveLength(1);
+  });
+
+  it("shows the first result tab immediately and leaves no empty tab after a target switch", async () => {
+    const { store, id, tab } = setupSql();
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const running = store.executeCurrentSql("SELECT 1", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resultRunItems(tab)).toMatchObject([{ active: true, pending: true, sequence: 1 }]);
+    store.updateConnection(id, "other", "db");
+    pending.resolve([emptyResult()]);
+    await running;
+    expect(resultRunItems(tab)).toEqual([]);
+  });
+
+  async function startWithSecondResultSelected() {
+    const { store, id, tab, result, pending, running } = await startNewResultTab(true);
+    pending.resolve([result(2)]);
+    await running;
+    const selected = tab.activeResultRunId!;
+    expect(tab.resultRuns?.[1]?.id).toBe(selected);
+    const next = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(next.promise);
+    const request = store.executeTabSql(id, "SELECT 3 AS n", { openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resultRunItems(tab)[2]).toMatchObject({ active: true, pending: true });
+    return {
+      store,
+      id,
+      tab,
+      selected,
+      finish: async () => {
+        next.resolve([result(3)]);
+        await request;
+      },
+    };
+  }
+
+  it.each(["database", "connection"])("restores the selected run without publishing old rows on a %s switch", async (target) => {
+    const { store, id, tab, selected, finish } = await startWithSecondResultSelected();
+    if (target === "database") store.updateDatabase(id, "other");
+    else store.updateConnection(id, "other", "other");
+    await finish();
+    expect(tab.result).toBeUndefined();
+    expect(tab.activeResultRunId).toBe(selected);
+    expect(resultRunItems(tab).map((run) => run.active)).toEqual([false, true]);
+  });
+
+  it("persists the last selected result while a new result is pending", async () => {
+    const { tab, selected, finish } = await startWithSecondResultSelected();
+    const saved = serializeOpenTabs([tab]);
+    await finish();
+    const restored = restoreOpenTabsPayload({ tabs: saved, activeTabId: tab.id }).tabs[0]!;
+    expect(restored.activeResultRunId).toBe(selected);
+    expect(restored.resultRuns).toHaveLength(2);
+  });
+
+  it("transfers the last selected result to a window that cannot resume the request", async () => {
+    const { tab, selected, finish } = await startWithSecondResultSelected();
+    const transfer = createTabWindowTransfer(tab, "main");
+    await finish();
+    const destination = useQueryStore(createPinia());
+    destination.importTransferredTab(transfer.tab, transfer.liveTab);
+    const imported = destination.getExecutionTab(tab.id)!;
+    expect(imported.activeResultRunId).toBe(selected);
+    expect(imported.result?.rows).toEqual([[2]]);
+    expect(imported.pendingResultRun).toBeUndefined();
+  });
+
+  it("keeps the previous rows available for cancellation after revisiting another result", async () => {
+    const { store, id, tab, selected, finish } = await startWithSecondResultSelected();
+    vi.mocked(cache.writeTabResultSnapshot).mockResolvedValue(true);
+    const [first, , pending] = resultRunItems(tab);
+    await store.setActiveResultRun(id, first!.id);
+    await vi.advanceTimersByTimeAsync(0);
+    await store.setActiveResultRun(id, pending!.id);
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    await store.cancelTabExecution(id);
+    await vi.advanceTimersByTimeAsync(2100);
+    await finish();
+    expect(tab.activeResultRunId).toBe(selected);
+    expect(tab.result?.rows).toEqual([[2]]);
+  });
+
   it.each(["jdbc:odps:https://example.test/api?project=reporting", "jdbc:h2:mem:reporting"])("captures MaxCompute setup for result export on %s", async (connectionString) => {
     const connections = useConnectionStore();
     connections.connections.push({ id: "original", name: "JDBC", db_type: "jdbc", host: "", port: 0, username: "", password: "", connection_string: connectionString });

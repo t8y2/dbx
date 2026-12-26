@@ -77,6 +77,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     tab.isCancelling = false;
     tab.executionId = undefined;
     tab.executingResultRunId = undefined;
+    tab.pendingResultRun = undefined;
     tab.queryExecutionStartedAt = undefined;
   }
 
@@ -94,6 +95,13 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
       if (settleTimer !== undefined) clearTimeout(settleTimer);
       if (active.get(tab) !== run) return;
       active.delete(tab);
+      if (tab.pendingResultRun?.id === executionId) {
+        // Target changes clear the old grid. Retain its selection without
+        // publishing a previous connection's rows under the new target.
+        const previous = tab.pendingResultRun.previousRunId;
+        if (!tab.activeResultRunId && !tab.result && previous && tab.resultRuns?.some((item) => item.id === previous)) tab.activeResultRunId = previous;
+        tab.pendingResultRun = undefined;
+      }
       if (pendingResultRunPreparations.get(tab) === executionId) pendingResultRunPreparations.delete(tab);
       pendingResultRunRestores.delete(executionId);
       clearLiveBatchSqlExecution(tab, executionId);

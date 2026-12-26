@@ -1,4 +1,4 @@
-import { cloneBatchSqlExecution, touchResult, clearResultRuns, activeResultRunOwnsDisplayedResult, projectResultRun } from "@/lib/query/results/resultRun";
+import { cloneBatchSqlExecution, touchResult, clearResultRuns, activeResultRunOwnsDisplayedResult, projectResultRun, nextResultRunSequence } from "@/lib/query/results/resultRun";
 import { clearResultNavigationState, publishResultGeneration, applyLocalSortView, type ResultPublicationOrigin } from "@/lib/query/results/resultViewState";
 import { markQueryResultRowsRaw, markQueryResultsRowsRaw, assignDisplayedResult, releaseTabResultObjectPayloads } from "@/lib/query/results/resultPayload";
 import { createResultLifecycle } from "@/lib/query/results/resultLifecycle";
@@ -294,6 +294,7 @@ function snapshotClosedTab(tab: QueryTab): QueryTab {
     queryExecutionStartedAt: undefined,
     executionId: undefined,
     executingResultRunId: undefined,
+    pendingResultRun: undefined,
     isExplaining: false,
     explainExecutionId: undefined,
     txnSessionId: undefined,
@@ -1965,6 +1966,7 @@ export const useQueryStore = defineStore("query", () => {
     const worker = reactive<QueryTab>({
       ...source,
       id,
+      pendingResultRun: undefined,
       connectionId: target.connectionId,
       catalog: target.catalog,
       database: target.database,
@@ -2164,7 +2166,7 @@ export const useQueryStore = defineStore("query", () => {
     multiDbExecutionWorkers,
     closeResultSession,
     pendingResultRunRestores,
-    transferResultCount: (from, to, generation) => transferResultCount(from, to, generation),
+    transferResultCount: (from, to, generation, run) => transferResultCount(from, to, generation, run),
     isVisible: (id) => id === activeTabId.value || groups.value.some((group) => group.activeTabId === id),
   });
 
@@ -2232,7 +2234,13 @@ export const useQueryStore = defineStore("query", () => {
     // Window transfer should preserve the current editor/result state instead of
     // reducing the tab to the restart-safe persisted representation.
     if (liveTab?.id === tab.id) {
+      const savedRunId = tab.activeResultRunId;
       Object.assign(tab, liveTab);
+      if (liveTab.pendingResultRun && !liveTab.activeResultRunId) {
+        const previous = tab.resultRuns?.find((run) => run.id === savedRunId);
+        if (previous) projectResultRun(tab, previous);
+      }
+      tab.pendingResultRun = undefined;
       tab.isExecuting = false;
       tab.isCancelling = false;
       tab.queryExecutionStartedAt = undefined;
@@ -8056,7 +8064,7 @@ export const useQueryStore = defineStore("query", () => {
     // the active result run in place even when auto-keep is enabled, otherwise
     // every refresh/auto-refresh tick would add a result tab (issue #13043).
     const refreshActiveResultRun = tab.mode === "query" && options?.refreshActiveResultRun === true && !!tab.activeResultRunId;
-    const captureAutoSavedResultRun = tab.mode === "query" && tab.resultAutoSave === true && !refreshActiveResultRun && (!!tab.activeResultRunId || (!!tab.result && !isQueryExecutionErrorResult(tab.result)));
+    const captureAutoSavedResultRun = !openInNewResultTab && tab.mode === "query" && tab.resultAutoSave === true && !refreshActiveResultRun && (!!tab.activeResultRunId || (!!tab.result && !isQueryExecutionErrorResult(tab.result)));
     let captureResultRun = openInNewResultTab || captureAutoSavedResultRun;
     let resultRunToRestore: string | undefined;
     let reuseResultRun = false;
@@ -8206,6 +8214,10 @@ export const useQueryStore = defineStore("query", () => {
     }
     if (captureResultRun && tab.activeResultRunId) {
       pendingResultRunRestores.set(executionId, tab.activeResultRunId);
+    }
+    if (openInNewResultTab) {
+      const sequence = nextResultRunSequence(tab);
+      tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId };
     }
     if (batchResume) {
       tab.batchSqlExecution = prepareBatchSqlRecovery(batchResume.batch, executionId, batchResume.startStatementIndex);
@@ -8375,6 +8387,7 @@ export const useQueryStore = defineStore("query", () => {
             : undefined;
         tab.batchSqlExecution = statementExecution && (tab.autoCommit !== false || statementExecution.total === 1) ? statementExecution : undefined;
         if (tab.batchSqlExecution) liveBatchSqlExecutions.set(tab, tab.batchSqlExecution);
+        if (tab.pendingResultRun) tab.pendingResultRun.batchSqlExecution = tab.batchSqlExecution;
       }
       queryExecutionLog("info", "previous-session-close:start", { traceId, elapsed: elapsed() });
       await previousResultSessionClose;

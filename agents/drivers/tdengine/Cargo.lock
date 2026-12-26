@@ -1114,7 +1114,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 [[package]]
 name = "mdsn"
 version = "0.2.25"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=f49c37185987a3f5a893a02d04fe5db662a79c37#f49c37185987a3f5a893a02d04fe5db662a79c37"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
 dependencies = [
  "itertools",
  "lazy_static",
@@ -1674,9 +1674,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.43"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0283386ce02abc0151e1761d08802dfe86c173b0b494af5cbc086574e453da06"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "once_cell",
  "ring",
@@ -1709,9 +1709,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.13"
+version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
  "ring",
  "rustls-pki-types",
@@ -1731,11 +1731,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
-name = "scc"
-version = "2.4.0"
+name = "saa"
+version = "5.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46e6f046b7fef48e2660c57ed794263155d713de679057f2d0c169bfc6e756cc"
+checksum = "adae75aa9216df2690b738cee0fa407d525b027e789eb545e656e9719593b836"
+
+[[package]]
+name = "scc"
+version = "3.9.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0fe5d19bbaf51efb574382660134222aae37c9038fe4644ba78f22b2f209131"
 dependencies = [
+ "saa",
  "sdd",
 ]
 
@@ -1780,9 +1787,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdd"
-version = "3.0.10"
+version = "4.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "490dcfcbfef26be6800d11870ff2df8774fa6e86d047e3e8c8a76b25655e41ca"
+checksum = "a7be8d42faa815a856139cb8c0f636cfbf4ac19009e0e5da9a878f8c384848d1"
 
 [[package]]
 name = "security-framework"
@@ -2057,7 +2064,7 @@ dependencies = [
 [[package]]
 name = "taos"
 version = "0.12.4"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=f49c37185987a3f5a893a02d04fe5db662a79c37#f49c37185987a3f5a893a02d04fe5db662a79c37"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2072,7 +2079,7 @@ dependencies = [
 [[package]]
 name = "taos-error"
 version = "0.12.4"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=f49c37185987a3f5a893a02d04fe5db662a79c37#f49c37185987a3f5a893a02d04fe5db662a79c37"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
 dependencies = [
  "anyhow",
  "derive_more",
@@ -2085,7 +2092,7 @@ dependencies = [
 [[package]]
 name = "taos-query"
 version = "0.12.4"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=f49c37185987a3f5a893a02d04fe5db662a79c37#f49c37185987a3f5a893a02d04fe5db662a79c37"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2128,7 +2135,7 @@ dependencies = [
 [[package]]
 name = "taos-ws"
 version = "0.12.4"
-source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=f49c37185987a3f5a893a02d04fe5db662a79c37#f49c37185987a3f5a893a02d04fe5db662a79c37"
+source = "git+https://github.com/taosdata/taos-connector-rust.git?rev=679da85d07785ac20c94316cc747e771e9dc3386#679da85d07785ac20c94316cc747e771e9dc3386"
 dependencies = [
  "anyhow",
  "async-trait",

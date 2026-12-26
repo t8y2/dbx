@@ -2194,9 +2194,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         );
     }
     if insert_columns.is_empty() {
-        // Only fail when the exclusion itself removed the last insertable column;
-        // emptiness caused by other omission rules (e.g. generated columns) keeps
-        // the silent empty result.
+        // Explicitly excluding every writable column remains an error.
         let had_insertable_without_exclusion = options.columns.iter().enumerate().any(|(index, column)| {
             let column_type = export_column_type(&options.column_types, index, options.database_type, &spatial_columns);
             is_export_insert_column(
@@ -2208,6 +2206,11 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         });
         if had_insertable_without_exclusion {
             return Err("No insertable columns remain after excluding columns from the export.".to_string());
+        }
+        if options.database_type == Some(DatabaseType::Postgres)
+            && options.column_extras.iter().any(|extra| is_postgres_generated_column_extra(extra.as_deref()))
+        {
+            return Ok(vec![format!("INSERT INTO {table} DEFAULT VALUES;"); options.rows.len()]);
         }
         return Ok(Vec::new());
     }
@@ -4242,15 +4245,15 @@ fn write_database_export_rows_with_mode<W: Write>(
         })
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    if insert_indices.is_empty() {
+    if insert_indices.is_empty() && *db_type != DatabaseType::Postgres {
         return Ok(());
     }
     let filtered_columns;
     let filtered_column_types;
     let filtered_column_extras;
     let filtered_rows;
-    let (insert_columns, insert_column_types, insert_column_extras, insert_rows) = if insert_indices.len()
-        == columns.len()
+    let (insert_columns, insert_column_types, insert_column_extras, insert_rows) = if insert_indices.is_empty()
+        || insert_indices.len() == columns.len()
     {
         (columns, column_types, column_extras, rows)
     } else {
@@ -12371,6 +12374,28 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         assert_eq!(
             String::from_utf8(exported).unwrap(),
             "INSERT INTO \"public\".\"articles\" (\"id\", \"title\") OVERRIDING SYSTEM VALUE VALUES (1, 'Hello');\n"
+        );
+    }
+
+    #[test]
+    fn postgres_generated_only_table_preserves_every_row_in_sql_dump() {
+        let mut exported = Vec::new();
+        write_database_export_rows(
+            &mut exported,
+            &[vec![json!(1)], vec![json!(1)]],
+            &["computed".to_string()],
+            &[Some("integer".to_string())],
+            &[Some("generated always as (1) stored".to_string())],
+            "generated_only",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Source,
+        )
+        .unwrap();
+
+        assert_eq!(
+            String::from_utf8(exported).unwrap(),
+            "INSERT INTO \"public\".\"generated_only\" DEFAULT VALUES;\n".repeat(2)
         );
     }
 

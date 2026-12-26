@@ -4941,9 +4941,9 @@ pub fn is_grid_insert_omitted_column(
 ) -> bool {
     is_synthetic_row_id(database_type, name)
         || is_sqlserver_rowversion_column(database_type, column_info)
-        || (!include_computed_columns
-            && (is_non_identity_generated_column(column_info)
-                || is_sqlserver_computed_column(database_type, column_info)))
+        || ((!include_computed_columns || database_type == Some(DatabaseType::Postgres))
+            && is_non_identity_generated_column(column_info))
+        || (!include_computed_columns && is_sqlserver_computed_column(database_type, column_info))
 }
 
 fn is_grid_update_omitted_column(
@@ -8630,7 +8630,7 @@ mod tests {
             source_columns: None,
             rows: vec![vec![json!(1), json!("Hello"), json!("'hello':1A")]],
             primary_key_mode: DataGridPrimaryKeyMode::Include,
-            include_computed_columns: false,
+            include_computed_columns: true,
             include_database_name: true,
             insert_mode: DataGridCopyInsertMode::Merged,
             spatial_columns: None,

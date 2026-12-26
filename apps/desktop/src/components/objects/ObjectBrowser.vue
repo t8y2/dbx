@@ -7,7 +7,6 @@ import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineChangeSql, parseMysqlTableEn
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { OBJECT_BROWSER_COMPACT_WIDTHS, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
-import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import DatabaseActionsMenu from "@/components/objects/DatabaseActionsMenu.vue";
@@ -236,7 +235,7 @@ import { getTableMutationHistoryStoreOrNull, recordTableMutationHistory } from "
 import QueryEditor from "@/components/editor/QueryEditor.vue";
 import MySqlEventEditor from "@/components/objects/MySqlEventEditor.vue";
 import { sqlFormatDialectForDbType, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
-import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
+import { applyDdlDatabaseQualifier, applyTableDdlPreviewPreferences, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { isCancelSearchShortcut } from "@/lib/editor/keyboardShortcuts";
 import { parseSlashDelimitedRegexQuery } from "@/lib/common/searchPattern";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
@@ -516,7 +515,7 @@ const rawTableDdlContent = ref("");
 // #16698: this panel owns its DDL switches; the editor settings only seed them.
 const ddlPreferences = ref<DdlTextPreferences>(props.initialDdlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
 watch(ddlPreferences, (preferences) => emit("ddlPreferencesChange", preferences));
-const tableDdlContent = computed(() => applyDdlTextPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value));
+const tableDdlContent = computed(() => applyTableDdlPreviewPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value));
 const tableDdlLoading = ref(false);
 const tableDdlLoaded = ref(false);
 let tableDdlRequestId = 0;

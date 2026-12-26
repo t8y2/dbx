@@ -5,6 +5,8 @@ import { formatSqlForDisplay, sqlFormatDialectForDbType, type SqlFormatDialect }
 import { DEFAULT_SQL_FORMATTER_SETTINGS, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
 import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
+import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { compactDdlSql } from "@/lib/sql/ddlCompact";
 import { formatStarRocksDdlForDisplay, formatStarRocksViewForDisplay } from "@/lib/sql/starrocksDdlDisplay";
 import { dropsSchemaQualifier, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
@@ -553,6 +555,37 @@ function alignColumnAttribute(lines: string[], columns: DdlColumnAlignment[], at
     if (position === undefined || position >= target) return;
     lines[lineIndex] = `${lines[lineIndex]!.slice(0, position)}${" ".repeat(target - position)}${lines[lineIndex]!.slice(position)}`;
   });
+}
+
+// Oracle 返回的首列可能紧跟左括号，且后面带有独立索引和注释。预览只调整列名两侧的空白，保留原始语句
+export function applyTableDdlPreviewPreferences(ddl: string, databaseType: DatabaseType | undefined, preferences: DdlTextPreferences): string {
+  const sql = applyDdlTextPreferences(ddl, databaseType, preferences);
+  if (preferences.compactDdlSql || (databaseType !== "oracle" && databaseType !== "oceanbase-oracle")) return sql;
+
+  const tokens = tokenizeSqlSemantic(sql, "oracle");
+  const body = findCreateTableBody(tokens);
+  if (!body) return sql;
+
+  const columns: { start: number; name: string; end: number }[] = [];
+  for (const [index, token] of tokens.entries()) {
+    if (token.span.start >= body.end) break;
+    if (token.span.end < body.start || (token.span.end !== body.start && !(token.depth === 1 && token.text === ","))) continue;
+    const name = tokens[index + 1];
+    const type = tokens[index + 2];
+    if (!tokenIsIdentifier(name) || !tokenIsIdentifier(type) || TABLE_CONSTRAINT_NAMES.has(name.normalized)) continue;
+    if (!/^\s*$/.test(sql.slice(token.span.end, name.span.start)) || !/^[ \t]+$/.test(sql.slice(name.span.end, type.span.start))) continue;
+    columns.push({ start: token.span.end, name: name.text, end: type.span.start });
+  }
+  if (columns.length < 2) return sql;
+
+  const newline = sql.includes("\r\n") ? "\r\n" : "\n";
+  const indent = sql.slice(0, body.start - 1).match(/(?:^|[\r\n])([ \t]*)$/)?.[1] ?? "";
+  // 等宽排版中按两格估算汉字宽度，只调整列名后的空格。
+  const widths = columns.map(({ name }) => name.replace(/\p{Script=Han}/gu, "  ").length);
+  const width = Math.max(...widths) + 2;
+  const spans = columns.map(({ start, name, end }, index) => ({ start, end, text: newline + indent + "  " + name + " ".repeat(width - widths[index]!) }));
+  if (!/[\r\n]\s*$/.test(sql.slice(body.start, body.end))) spans.push({ start: body.end, end: body.end, text: newline + indent });
+  return applyDdlSpans(sql, spans);
 }
 
 export function alignDdlColumnDefinitions(sql: string, dialect: SqlFormatDialect): string {

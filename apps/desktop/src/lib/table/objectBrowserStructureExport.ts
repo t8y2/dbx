@@ -1,6 +1,7 @@
 import * as api from "@/lib/backend/api";
 import { buildSingleDdlExportFileContent } from "@/lib/export/ddlExport";
-import { applyDdlTextPreferences, shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
+import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
+import { shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
 import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import type { DatabaseType, ObjectSourceKind } from "@/types/database";
@@ -18,5 +19,5 @@ export async function objectBrowserStructureExport(row: Pick<ObjectBrowserRow, "
   const portable = shouldExportPortableDdl(databaseType, isTable, preferences.includeDdlStorage);
   const indexOptions: [boolean?, boolean?, string?] = supportsDdlStoragePreference(databaseType) && isTable && preferences.separateDdlIndexes ? [undefined, true, owner] : [];
   const ddl = await api.getTableDdl(connectionId, database, owner || database, row.name, tableDdlObjectType(row.type), catalog, portable, ...indexOptions);
-  return buildSingleDdlExportFileContent(applyDdlTextPreferences(ddl, databaseType, preferences));
+  return buildSingleDdlExportFileContent(applyTableDdlPreviewPreferences(ddl, databaseType, preferences));
 }

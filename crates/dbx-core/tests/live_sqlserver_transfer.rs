@@ -41,6 +41,7 @@ fn live_sqlserver_config(id: &str, database: &str) -> ConnectionConfig {
         write_timeout_secs: 0,
         idle_timeout_secs: 60,
         manual_transaction_timeout_secs: 300,
+        mysql_connection_limit: 0,
         idle_disconnect_secs: 0,
         keepalive_interval_secs: 0,
         ssl: false,
@@ -199,6 +200,8 @@ async fn live_sqlserver_transfer_rebuild_releases_constraint_and_index_names() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -364,6 +367,8 @@ async fn live_sqlserver_transfer_overwrite_handles_existing_identity_target() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 1,
     };
@@ -485,6 +490,8 @@ async fn live_sqlserver_keyset_pagination_copies_every_row() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 3,
     };
@@ -610,6 +617,8 @@ async fn live_sqlserver_progress_read_survives_total_duration_beyond_timeout() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10000,
     };
@@ -733,6 +742,8 @@ async fn live_sqlserver_keyset_uniqueidentifier_datetime2_composite_key() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 3,
     };
@@ -849,6 +860,8 @@ async fn live_sqlserver_transfer_new_identity_target_keeps_explicit_identity_val
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 1,
     };
@@ -1102,6 +1115,8 @@ async fn live_sqlserver_transfer_overwrite_replaces_tables_linked_by_foreign_key
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 1000,
     };

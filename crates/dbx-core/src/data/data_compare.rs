@@ -12,8 +12,8 @@ use crate::query::{execute_sql_statement_with_options, QueryExecutionOptions};
 use crate::schema::get_columns_core;
 use crate::sql_dialect::{
     build_count_table_sql, build_iris_table_select_sql, firebird_rows_clause, pagination_strategy,
-    qualified_table_name, quote_iris_identifier, quote_table_identifier, table_data_qualified_table_name,
-    uses_single_row_insert_statements, PaginationContext, TablePaginationStrategy,
+    qualified_table_name, quote_iris_identifier, quote_table_identifier, row_limit_clause, sqlserver_select_top_clause,
+    table_data_qualified_table_name, uses_single_row_insert_statements, PaginationContext, TablePaginationStrategy,
 };
 use crate::transfer::{
     generate_comment_ddl, generate_create_table_ddl, is_identity_column_extra,
@@ -373,14 +373,27 @@ pub fn prepare_data_compare(options: DataComparePreparationOptions) -> Result<Da
     Ok(DataComparePreparation { result, sync_statements: sync_plan.sync_statements, sync_sql: sync_plan.sync_sql })
 }
 
+// Count, sampling and row queries receive only a schema. TDengine uses the
+// selected database as that namespace, including when the sidebar has no schema.
+fn compare_table_schema(database_type: DatabaseType, database: &str, schema: String) -> String {
+    if database_type == DatabaseType::Tdengine {
+        return crate::sql_dialect::tdengine_table_database(Some(database), Some(&schema))
+            .unwrap_or_default()
+            .to_owned();
+    }
+    schema
+}
+
 pub async fn prepare_data_compare_from_tables(
     state: &AppState,
-    options: DataCompareFromTablesOptions,
+    mut options: DataCompareFromTablesOptions,
 ) -> Result<DataCompareFromTablesPreparation, String> {
     let source_database_type = connection_database_type(state, &options.source_connection_id).await?;
     let target_database_type = connection_database_type(state, &options.target_connection_id).await?;
     ensure_data_compare_supported(source_database_type, "source")?;
     ensure_data_compare_supported(target_database_type, "target")?;
+    options.source_schema = compare_table_schema(source_database_type, &options.source_database, options.source_schema);
+    options.target_schema = compare_table_schema(target_database_type, &options.target_database, options.target_schema);
     let fetch_batch_size = options.fetch_batch_size.unwrap_or(DEFAULT_FETCH_BATCH_SIZE).max(1);
 
     let source_count_sql =
@@ -570,12 +583,14 @@ pub async fn prepare_data_compare_from_tables(
 
 pub async fn prepare_data_compare_missing_target(
     state: &AppState,
-    options: DataCompareMissingTargetOptions,
+    mut options: DataCompareMissingTargetOptions,
 ) -> Result<DataCompareFromTablesPreparation, String> {
     let source_database_type = connection_database_type(state, &options.source_connection_id).await?;
     let target_database_type = connection_database_type(state, &options.target_connection_id).await?;
     ensure_data_compare_supported(source_database_type, "source")?;
     ensure_data_compare_supported(target_database_type, "target")?;
+    options.source_schema = compare_table_schema(source_database_type, &options.source_database, options.source_schema);
+    options.target_schema = compare_table_schema(target_database_type, &options.target_database, options.target_schema);
     let fetch_batch_size = options.fetch_batch_size.unwrap_or(DEFAULT_FETCH_BATCH_SIZE).max(1);
     let source_columns = get_columns_core(
         state,
@@ -1250,7 +1265,7 @@ async fn connection_database_type(state: &AppState, connection_id: &str) -> Resu
         .read()
         .await
         .get(connection_id)
-        .map(|config| config.db_type)
+        .map(super::table_read_dialect)
         .ok_or_else(|| format!("Connection config not found: {connection_id}"))
 }
 
@@ -1342,6 +1357,13 @@ fn build_data_compare_select_sql(
             let offset_sql = if offset > 0 { format!(" OFFSET {offset} ROWS") } else { String::new() };
             format!("SELECT {select_columns} FROM {table}{order_by}{offset_sql} FETCH FIRST {row_limit} ROWS ONLY")
         }
+        // Trino/PrestoDB clause order: `OFFSET` precedes the row limit, and
+        // `FETCH FIRST` is missing from PrestoDB releases older than 0.280
+        // (#16800).
+        TablePaginationStrategy::OffsetLimit => {
+            let offset_sql = if offset > 0 { format!(" OFFSET {offset}") } else { String::new() };
+            format!("SELECT {select_columns} FROM {table}{order_by}{offset_sql} LIMIT {row_limit}")
+        }
         TablePaginationStrategy::Rownum => build_rownum_data_compare_select_sql(
             database_type,
             &table,
@@ -1353,7 +1375,10 @@ fn build_data_compare_select_sql(
         ),
         TablePaginationStrategy::SqlServerTop => {
             if offset == 0 {
-                return format!("SELECT TOP ({row_limit}) {select_columns} FROM {table}{order_by}");
+                return format!(
+                    "SELECT {} {select_columns} FROM {table}{order_by}",
+                    sqlserver_select_top_clause(row_limit)
+                );
             }
             let page_alias = quote_table_identifier(Some(DatabaseType::SqlServer), "dbx_page");
             let row_number_alias = quote_table_identifier(Some(DatabaseType::SqlServer), "__dbx_row_num");
@@ -1650,9 +1675,15 @@ fn build_keyset_data_compare_select_sql(
         .unwrap_or_default();
 
     if database_type == DatabaseType::SqlServer {
-        format!("SELECT TOP ({row_limit}) {select_columns} FROM {table}{where_sql} ORDER BY {order_by}")
+        format!(
+            "SELECT {} {select_columns} FROM {table}{where_sql} ORDER BY {order_by}",
+            sqlserver_select_top_clause(row_limit)
+        )
     } else {
-        format!("SELECT {select_columns} FROM {table}{where_sql} ORDER BY {order_by} LIMIT {row_limit};")
+        format!(
+            "SELECT {select_columns} FROM {table}{where_sql} ORDER BY {order_by} {};",
+            row_limit_clause(Some(database_type), row_limit, None)
+        )
     }
 }
 
@@ -1898,7 +1929,7 @@ fn build_limited_sampling_select_sql(
         }
         TablePaginationStrategy::SqlServerTop => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
-            format!("SELECT TOP ({row_limit}) {select_columns} FROM {table}{order}")
+            format!("SELECT {} {select_columns} FROM {table}{order}", sqlserver_select_top_clause(row_limit))
         }
         TablePaginationStrategy::InformixFirst => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
@@ -1906,7 +1937,10 @@ fn build_limited_sampling_select_sql(
         }
         _ => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
-            format!("SELECT {select_columns} FROM {table}{order} LIMIT {row_limit}")
+            format!(
+                "SELECT {select_columns} FROM {table}{order} {}",
+                row_limit_clause(Some(database_type), row_limit, None)
+            )
         }
     }
 }
@@ -1985,7 +2019,10 @@ fn build_sampling_select_sql(
                 format!("SELECT {select_columns} FROM {table} TABLESAMPLE SYSTEM (1) LIMIT {sample_size}")
             }
             DatabaseType::SqlServer => {
-                format!("SELECT TOP ({sample_size}) {select_columns} FROM {table} TABLESAMPLE ({sample_size} ROWS)")
+                format!(
+                    "SELECT {} {select_columns} FROM {table} TABLESAMPLE ({sample_size} ROWS)",
+                    sqlserver_select_top_clause(sample_size)
+                )
             }
             DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::Goldendb => {
                 format!("SELECT {select_columns} FROM {table} ORDER BY RAND() LIMIT {sample_size}")
@@ -2010,14 +2047,20 @@ fn build_sampling_select_sql(
             }
             _ => {
                 if key_columns.is_empty() {
-                    format!("SELECT {select_columns} FROM {table} LIMIT {sample_size}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} {}",
+                        row_limit_clause(Some(database_type), sample_size, None)
+                    )
                 } else {
                     let order_by = key_columns
                         .iter()
                         .map(|column| format!("{} ASC", quote_table_identifier(Some(database_type), column)))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!("SELECT {select_columns} FROM {table} ORDER BY {order_by} LIMIT {sample_size}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} ORDER BY {order_by} {}",
+                        row_limit_clause(Some(database_type), sample_size, None)
+                    )
                 }
             }
         },
@@ -2075,7 +2118,8 @@ fn build_sampling_select_sql(
                 }
                 DatabaseType::SqlServer => {
                     format!(
-                        "SELECT TOP ({random_count}) {select_columns} FROM {table} TABLESAMPLE ({random_count} ROWS)"
+                        "SELECT {} {select_columns} FROM {table} TABLESAMPLE ({random_count} ROWS)",
+                        sqlserver_select_top_clause(random_count)
                     )
                 }
                 DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::Goldendb => {
@@ -2106,7 +2150,10 @@ fn build_sampling_select_sql(
                     format!("SELECT FIRST {random_count} {select_columns} FROM {table} ORDER BY RAND()")
                 }
                 _ => {
-                    format!("SELECT {select_columns} FROM {table} LIMIT {random_count}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} {}",
+                        row_limit_clause(Some(database_type), random_count, None)
+                    )
                 }
             };
             let head =
@@ -3774,7 +3821,7 @@ mod tests {
         let keys = vec!["id".to_string()];
         assert_eq!(
             build_keyset_data_compare_select_sql(DatabaseType::SqlServer, "dbo", "users", &columns, &keys, 500, None),
-            "SELECT TOP (500) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
+            "SELECT TOP 500 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
         );
         let boundary = keyset_boundary_literals(DatabaseType::SqlServer, &[json!(42), json!("x")], &[0]).unwrap();
         assert_eq!(
@@ -3787,7 +3834,7 @@ mod tests {
                 500,
                 Some(&boundary)
             ),
-            "SELECT TOP (500) [id], [name] FROM [dbo].[users] WHERE [id] > 42 ORDER BY [id] ASC"
+            "SELECT TOP 500 [id], [name] FROM [dbo].[users] WHERE [id] > 42 ORDER BY [id] ASC"
         );
     }
 
@@ -3799,7 +3846,7 @@ mod tests {
         let mssql = keyset_boundary_literals(DatabaseType::SqlServer, &row, &[0, 1]).unwrap();
         assert_eq!(
             build_keyset_data_compare_select_sql(DatabaseType::SqlServer, "dbo", "t", &columns, &keys, 10, Some(&mssql)),
-            "SELECT TOP (10) [a], [b], [v] FROM [dbo].[t] WHERE ([a] > 1) OR ([a] = 1 AND [b] > N'o''k') ORDER BY [a] ASC, [b] ASC"
+            "SELECT TOP 10 [a], [b], [v] FROM [dbo].[t] WHERE ([a] > 1) OR ([a] = 1 AND [b] > N'o''k') ORDER BY [a] ASC, [b] ASC"
         );
         let pg = keyset_boundary_literals(DatabaseType::Postgres, &row, &[0, 1]).unwrap();
         assert_eq!(
@@ -3824,6 +3871,31 @@ mod tests {
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[Value::Null], &[0]), None);
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[json!({"a": 1})], &[0]), None);
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[json!(1)], &[3]), None);
+    }
+
+    #[tokio::test]
+    async fn tdengine_jdbc_comparison_uses_the_selected_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("state.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "compare", "name": "compare", "db_type": "jdbc", "driver_profile": "tdengine",
+            "host": "localhost", "port": 6041, "username": "", "password": "", "database": ""
+        }))
+        .unwrap();
+        state.configs.write().await.insert(config.id.clone(), config);
+        let dialect = connection_database_type(&state, "compare").await.unwrap();
+        assert_eq!(dialect, DatabaseType::Tdengine);
+        ensure_data_compare_supported(dialect, "source").unwrap();
+        let schema = compare_table_schema(dialect, "metrics", String::new());
+        for sql in [
+            build_count_table_sql(Some(dialect), Some(&schema), "meters"),
+            build_data_compare_select_sql(dialect, &schema, "meters", &[], &[], 20, 0),
+            build_sampling_select_sql(dialect, &schema, "meters", &[], &[], &SamplingStrategy::Hybrid, 20),
+        ] {
+            assert!(sql.contains("FROM `metrics`.`meters`"), "{sql}");
+        }
+        assert_eq!(compare_table_schema(DatabaseType::Postgres, "metrics", "public".into()), "public");
     }
 
     #[test]
@@ -3854,7 +3926,7 @@ mod tests {
                 50,
                 0,
             ),
-            "SELECT TOP (50) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
+            "SELECT TOP 50 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
         );
     }
 
@@ -4117,11 +4189,10 @@ mod tests {
         );
 
         assert!(sql.contains("TABLESAMPLE (5 ROWS)"));
+        assert!(sql
+            .contains("SELECT TOP 2 [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] ASC, [tenant_id] ASC"));
         assert!(sql.contains(
-            "SELECT TOP (2) [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] ASC, [tenant_id] ASC"
-        ));
-        assert!(sql.contains(
-            "SELECT TOP (3) [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] DESC, [tenant_id] DESC"
+            "SELECT TOP 3 [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] DESC, [tenant_id] DESC"
         ));
         assert!(!sql.contains(" LIMIT "));
     }

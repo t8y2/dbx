@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
 import { createDatabaseCollationOptionsForCharset, parseCreateDatabaseCharsetMetadata, type CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import { MYSQL_CHARACTER_SETS_SQL, MYSQL_COLLATIONS_SQL, mysqlTableCharsetChangeSql, mysqlTableCharsetFromCollation, mysqlTableCollationBelongsToCharset } from "@/lib/table/mysqlTableCollation";
@@ -7,6 +8,7 @@ import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { OBJECT_BROWSER_COMPACT_WIDTHS, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import DatabaseActionsMenu from "@/components/objects/DatabaseActionsMenu.vue";
 import FirebirdObjectManager from "@/components/objects/FirebirdObjectManager.vue";
@@ -18,7 +20,7 @@ import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
-import { computed, createApp, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
+import { computed, createApp, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import {
@@ -62,6 +64,7 @@ import {
   Play,
   Package,
   PanelRight,
+  Plus,
   RefreshCw,
   RotateCcw,
   Scissors,
@@ -125,7 +128,16 @@ import type {
 } from "@/types/database";
 import { isSchemaAware, supportsTableVacuum, supportsTransfer } from "@/lib/database/databaseCapabilities";
 import { supportsAiAssistantContext, supportsDataDictionary, supportsSchemaDiagram, supportsTableImport, supportsTableStructureEditing, supportsTableTruncate } from "@/lib/database/databaseFeatureSupport";
-import { codeMirrorSqlDialect, connectionObjectTreeNodeSchema, connectionTableSqlSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import {
+  codeMirrorSqlDialect,
+  connectionObjectTreeNodeSchema,
+  connectionTableSqlSchema,
+  connectionUsesDatabaseObjectTreeMode,
+  effectiveDatabaseTypeForConnection,
+  objectListSchemaForConnection,
+  quoteFoldingDatabaseTypeForConnection,
+  tableStructureDatabaseTypeForConnection,
+} from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { getTableMetadataCapabilities, type TableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { findTableStatistics } from "@/lib/dataGrid/tableInfoOverview";
@@ -150,6 +162,7 @@ import type { DuplicateTableStructurePlan } from "@/lib/database/dbAdminSql";
 import { executeOceanbaseTableClone, executeOceanbaseTableCloneData, oceanbaseCloneDataPreparationError, OceanbaseTableCloneError, type OceanbaseTableClone } from "@/lib/database/oceanbaseTableClone";
 import { useOceanbaseCloneDialog } from "@/composables/useOceanbaseCloneDialog";
 import { useToast } from "@/composables/useToast";
+import { editorTableImportFailureMessage, verifyEditorTableImportTarget, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import { buildExecutableObjectSourceStatements, buildRoutineRenameObjectSourceStatements, prepareObjectSourceSave, objectSourceSaveSuccessMessage, formatObjectSourceSaveError, supportsSourceBackedRoutineRename } from "@/lib/table/objectSourceEditor";
 import ObjectSourceSqlPreview from "@/components/objects/ObjectSourceSqlPreview.vue";
 import { inspectExactOracleTriggerSource } from "@/lib/table/objectSourceLoad";
@@ -168,6 +181,7 @@ import {
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
 import OracleTriggerStatus from "@/components/objects/OracleTriggerStatus.vue";
 import ObjectSourceDialog from "@/components/objects/ObjectSourceDialog.vue";
+import SundbSequenceDialog from "@/components/objects/SundbSequenceDialog.vue";
 import PostgresSequenceDialog from "@/components/objects/PostgresSequenceDialog.vue";
 import { assertSourceIdentity, beginSourceSave, captureSourceIdentity, freezeSourceIdentities, renewSourceIdentity, type SourceIdentitySnapshot } from "@/lib/table/objectSourceIdentity";
 import { buildRenameObjectSql, supportsObjectRename } from "@/lib/table/objectRenameSql";
@@ -204,9 +218,12 @@ import {
   type PasteTableMode,
   type TableClipboardContext,
 } from "@/lib/table/tableClipboard";
-import { buildSingleDdlExportFileContent } from "@/lib/export/ddlExport";
+import { objectBrowserStructureExport, tableDdlObjectType } from "@/lib/table/objectBrowserStructureExport";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
-import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
+import { buildReplayableObjectSourceSql, objectSourceExportFileName, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
+import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
+import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
+import { fetchTableDataForExport, skipMySqlViewExportCount } from "@/lib/table/tableDataExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinnedItems";
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
@@ -226,6 +243,7 @@ import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutio
 import { exactOracleTriggerMetadata, oracleTriggerObjectReadOptions, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { tablePageRowAnchorKey } from "@/lib/table/tableTree";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
 import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
@@ -287,6 +305,7 @@ import { oracleCompileUnsupportedReason, oracleInvalidObjectSourceKind } from "@
 import { eventEditorInstanceKey, resolveInitialEventEditorRequest } from "@/lib/table/eventEditorRequest";
 import { createLocateTabMenuItem } from "@/lib/tabs/tabMenu";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { popupTriggerKeepsFocusOnMousedown } from "@/lib/common/popupTriggerFocus";
 
 type ObjectFilter = ObjectBrowserFilter;
 type ObjectBrowserColumnKey = "select" | "name" | "type" | "engine" | "estimatedRows" | "totalBytes" | "autoIncrement" | "characterSet" | "collation" | "created_at" | "updated_at" | "comment";
@@ -307,6 +326,8 @@ const props = defineProps<{
   initialViewRequestId?: number;
   selectedObjectFilter?: ObjectFilter;
   initialSearchQuery?: string;
+  /** Per-tab DDL switches; the editor settings only seed them when the tab has none. */
+  initialDdlPreferences?: DdlTextPreferences;
   viewport?: ObjectBrowserViewport;
   propertyRequest?: QueryTab["objectPropertiesRequest"];
 }>();
@@ -317,6 +338,7 @@ const emit = defineEmits<{
   schemaChange: [schema: string | undefined];
   viewportChange: [viewport: ObjectBrowserViewport];
   searchChange: [query: string];
+  ddlPreferencesChange: [preferences: DdlTextPreferences];
   filterChange: [filter: ObjectFilter];
   indexRequestConsumed: [kind: "create" | "view"];
   addToAi: [tables: Array<{ name: string; schema?: string }>];
@@ -341,35 +363,40 @@ const refreshTooltip = computed(() => {
 const firebirdManagerOpen = ref(false);
 const schemas = ref<string[]>([]);
 const selectedSchema = ref<string | undefined>(props.schema);
-const postgresSequenceOpen = ref(false);
-type PostgresSequenceTarget = { connectionId: string; database: string; schema: string; name: string; catalog?: string; browserSchema?: string };
-const postgresSequenceTarget = shallowRef<PostgresSequenceTarget>();
-function postgresSequenceTargetForRow(row: ObjectBrowserRow): PostgresSequenceTarget | undefined {
+const sequenceOpen = ref(false);
+type SequenceTarget = { dbType: "postgres" | "sundb"; connectionId: string; database: string; schema: string; name: string; catalog?: string; browserSchema?: string };
+const sequenceTargetState = shallowRef<SequenceTarget>();
+function sequenceTargetForRow(row: ObjectBrowserRow): SequenceTarget | undefined {
+  if (props.connection.db_type === "sundb" && row.type === "SEQUENCE" && (row.schema || selectedSchema.value)) {
+    return { dbType: "sundb", connectionId: props.connection.id, database: props.database, schema: row.schema || selectedSchema.value!, name: row.name, catalog: props.catalog, browserSchema: selectedSchema.value };
+  }
   const identity = row.postgresSequenceIdentity;
   const schema = identity?.schema ?? selectedSchema.value;
   if (props.connection.db_type !== "postgres" || row.type !== "SEQUENCE" || !identity || !schema) return;
-  return { connectionId: props.connection.id, database: props.database, schema, name: identity.name, catalog: props.catalog, browserSchema: selectedSchema.value };
+  return { dbType: "postgres", connectionId: props.connection.id, database: props.database, schema, name: identity.name, catalog: props.catalog, browserSchema: selectedSchema.value };
 }
-function openPostgresSequence(target: PostgresSequenceTarget | undefined) {
-  if (!target || props.connection.db_type !== "postgres" || target.connectionId !== props.connection.id || target.database !== props.database || target.catalog !== props.catalog || target.browserSchema !== selectedSchema.value) return;
-  postgresSequenceTarget.value = target;
-  postgresSequenceOpen.value = true;
+const sequenceDdl = ref(false);
+function openSequence(target: SequenceTarget | undefined, ddl = false) {
+  if (!target || target.dbType !== props.connection.db_type || target.connectionId !== props.connection.id || target.database !== props.database || target.catalog !== props.catalog || target.browserSchema !== selectedSchema.value) return;
+  sequenceDdl.value = ddl;
+  sequenceTargetState.value = target;
+  sequenceOpen.value = true;
 }
 watch(
   [() => props.connection.id, () => props.connection.db_type, () => props.database, () => props.catalog, selectedSchema],
   () => {
-    postgresSequenceOpen.value = false;
+    sequenceOpen.value = false;
   },
   { flush: "sync" },
 );
-watch(postgresSequenceOpen, (open) => {
-  if (!open) postgresSequenceTarget.value = undefined;
+watch(sequenceOpen, (open) => {
+  if (!open) sequenceTargetState.value = undefined;
 });
 onDeactivated(() => {
-  postgresSequenceOpen.value = false;
+  sequenceOpen.value = false;
 });
-async function refreshPostgresSequence() {
-  const target = postgresSequenceTarget.value;
+async function refreshSequence() {
+  const target = sequenceTargetState.value;
   if (!target) return;
   const scope = { connectionId: target.connectionId, database: target.database, schema: target.schema, tableName: target.name };
   try {
@@ -486,7 +513,10 @@ const tableColumns = ref<ColumnInfo[]>([]);
 const tableColumnsLoading = ref(false);
 const tableColumnsLoaded = ref(false);
 const rawTableDdlContent = ref("");
-const tableDdlContent = computed(() => applyDdlTextPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, settingsStore.editorSettings));
+// #16698: this panel owns its DDL switches; the editor settings only seed them.
+const ddlPreferences = ref<DdlTextPreferences>(props.initialDdlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+watch(ddlPreferences, (preferences) => emit("ddlPreferencesChange", preferences));
+const tableDdlContent = computed(() => applyDdlTextPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value));
 const tableDdlLoading = ref(false);
 const tableDdlLoaded = ref(false);
 let tableDdlRequestId = 0;
@@ -563,6 +593,9 @@ const sidePanelGuard = createSidePanelRequestGuard();
 const sidePanelRef = ref<InstanceType<typeof CustomTypeInfoPanel> | null>(null);
 const tableMetadataCapabilities = computed<TableMetadataCapabilities>(() => getTableMetadataCapabilities(effectiveDatabaseType.value, { connectionType: props.connection.db_type, exactIdentity: sidePanelRow.value?.type === "INDEX" }));
 const effectiveDatabaseType = computed(() => effectiveDatabaseTypeForConnection(props.connection) ?? props.connection.db_type);
+// Kingbase compatibility modes fold identifiers like their mode dialect;
+// DDL quote stripping must follow that folding (#17260).
+const ddlQuoteFoldingDialect = computed<SqlFormatDialect>(() => sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(props.connection) ?? effectiveDatabaseType.value));
 const sourceSection = ref<ObjectDetailsSection>("source");
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
 const propertyFocus = ref<NonNullable<QueryTab["objectPropertiesRequest"]>["focusObject"]>();
@@ -1751,6 +1784,10 @@ function executeRowAction(row: ObjectBrowserRow, action: ObjectBrowserRowAction)
       emit("openTable", { tableName: row.name, schema: row.schema, tableType: objectBrowserOpenTableType(row), catalog: props.catalog, comment: row.comment });
       break;
     case "open-source":
+      if (row.type === "SEQUENCE" && props.connection.db_type === "sundb" && (row.schema || selectedSchema.value)) {
+        openSequence(sequenceTargetForRow(row));
+        break;
+      }
       void (row.type === "EVENT" ? openEventEditor(row) : openSource(row));
       break;
     case "open-source-tab":
@@ -1768,6 +1805,12 @@ function selectTableRangeFromAnchor(row: ObjectBrowserRow) {
   const anchorId = objectBrowserTableSelectionAnchor(filteredRows.value, tableSelectionAnchorId.value, row.id);
   tableSelectionAnchorId.value = anchorId;
   setSelectedTableIds(new Set(objectBrowserTableSelectionRange(filteredRows.value, anchorId, row.id)));
+}
+
+function onObjectRowMousedown(event: MouseEvent) {
+  // macOS WebKit moves focus to the row / tab panel on a trigger press and the
+  // resulting focus-outside dismisses the picker the click just opened (#16262).
+  if (popupTriggerKeepsFocusOnMousedown(event)) event.preventDefault();
 }
 
 function onRowClick(row: ObjectBrowserRow, event: MouseEvent) {
@@ -2188,7 +2231,7 @@ async function fetchTableDdl(force = settingsStore.editorSettings.refreshDdlOnOp
   const epoch = sidePanelGuard.capture();
   const requestId = ++tableDdlRequestId;
   const request = tableMetadataRequest(row);
-  if (effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") request.separateIndexes = settingsStore.editorSettings.separateDdlIndexes;
+  if (effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") request.separateIndexes = ddlPreferences.value.separateDdlIndexes;
   tableDdlLoading.value = true;
   let loadedSuccessfully = false;
   try {
@@ -2196,7 +2239,7 @@ async function fetchTableDdl(force = settingsStore.editorSettings.refreshDdlOnOp
     if (sidePanelGuard.isStale(epoch) || requestId !== tableDdlRequestId) return;
     const formatDialect = sqlFormatDialectForDbType(effectiveDatabaseType.value);
     const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, effectiveDatabaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.database, props.catalog);
-    rawTableDdlContent.value = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, formatDialect);
+    rawTableDdlContent.value = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, ddlQuoteFoldingDialect.value);
     loadedSuccessfully = true;
   } catch (e: any) {
     if (sidePanelGuard.isStale(epoch) || requestId !== tableDdlRequestId) return;
@@ -2210,7 +2253,7 @@ async function fetchTableDdl(force = settingsStore.editorSettings.refreshDdlOnOp
 }
 
 watch(
-  () => settingsStore.editorSettings.separateDdlIndexes,
+  () => ddlPreferences.value.separateDdlIndexes,
   () => {
     if (effectiveDatabaseType.value !== "oracle" && effectiveDatabaseType.value !== "oceanbase-oracle") return;
     tableDdlRequestId++;
@@ -3538,15 +3581,29 @@ async function confirmDrop() {
       target: row.name,
     }).catch((err) => console.warn("[DBX] failed to record drop history", err));
     successRecorded = true;
-    const successKey = row.type === "VIEW" ? "contextMenu.dropViewSuccess" : row.type === "PROCEDURE" ? "contextMenu.dropProcedureSuccess" : row.type === "FUNCTION" ? "contextMenu.dropFunctionSuccess" : row.type === "EVENT" ? "contextMenu.dropEventSuccess" : "contextMenu.dropTableSuccess";
+    const successKey =
+      row.type === "TABLE"
+        ? "contextMenu.dropTableSuccess"
+        : row.type === "VIEW" || row.type === "MATERIALIZED_VIEW"
+          ? "contextMenu.dropViewSuccess"
+          : row.type === "PROCEDURE"
+            ? "contextMenu.dropProcedureSuccess"
+            : row.type === "FUNCTION"
+              ? "contextMenu.dropFunctionSuccess"
+              : row.type === "EVENT"
+                ? "contextMenu.dropEventSuccess"
+                : "contextMenu.dropTableChildObjectSuccess";
     toast(t(successKey, { name: row.name }));
-    const cacheSchema = row.schema || selectedSchema.value || props.database;
+    const dropSchema = row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value);
+    const cacheSchema = dropSchema || props.database;
     await Promise.all([invalidateObjectMetadataCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name }), invalidateObjectDdl({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name })]);
     invalidateObjectBrowserRowsCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema });
+    if (sourceRow.value?.id === row.id) closeSource();
     closeDroppedTableObjectTabsForRow(row);
     removePinnedObjectBrowserRows([row]);
     await reload();
-    await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, row.schema || selectedSchema.value);
+    if (props.catalog) await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, dropSchema, props.catalog);
+    else await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, dropSchema);
   } catch (e: any) {
     if (executedSql && !successRecorded) {
       await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
@@ -3577,8 +3634,8 @@ async function buildDropSqlForRow(row: ObjectBrowserRow, options?: { cascade?: b
   return buildDropObjectSql({
     databaseType: effectiveDatabaseType.value,
     objectType: row.type,
-    schema: row.schema || selectedSchema.value,
-    name: row.name,
+    schema: row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value),
+    name: row.postgresSequenceIdentity?.name ?? row.name,
     signature: row.signature,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
   });
@@ -3614,24 +3671,25 @@ async function refreshDropPreviewSql() {
 function dropConfirmTitle(): string {
   if (!dropTarget.value) return "";
   const type = dropTarget.value.type;
+  if (type === "TABLE") return t("contextMenu.confirmDropTableTitle");
   if (type === "TRIGGER") return t("contextMenu.confirmDropTriggerTitle");
   if (type === "VIEW" || type === "MATERIALIZED_VIEW") return t("contextMenu.confirmDropViewTitle");
   if (type === "PROCEDURE") return t("contextMenu.confirmDropProcedureTitle");
   if (type === "FUNCTION") return t("contextMenu.confirmDropFunctionTitle");
   if (type === "EVENT") return t("contextMenu.confirmDropEventTitle");
-  return t("contextMenu.confirmDropTableTitle");
+  return t("contextMenu.confirmDropObjectTitle");
 }
 
 function dropConfirmMessage(): string {
   if (!dropTarget.value) return "";
   const name = dropTarget.value.name;
   const type = dropTarget.value.type;
-  if (type === "TRIGGER") return t("contextMenu.confirmDropObjectMessage", { name });
+  if (type === "TABLE") return t("contextMenu.confirmDropTableMessage", { name });
   if (type === "VIEW" || type === "MATERIALIZED_VIEW") return t("contextMenu.confirmDropViewMessage", { name });
   if (type === "PROCEDURE") return t("contextMenu.confirmDropProcedureMessage", { name });
   if (type === "FUNCTION") return t("contextMenu.confirmDropFunctionMessage", { name });
   if (type === "EVENT") return t("contextMenu.confirmDropEventMessage", { name });
-  return t("contextMenu.confirmDropTableMessage", { name });
+  return t("contextMenu.confirmDropObjectMessage", { name });
 }
 
 function closeSource() {
@@ -3823,6 +3881,32 @@ function openTableImport(row: ObjectBrowserRow) {
     schema: row.schema || selectedSchema.value,
     tableName: row.name,
   };
+}
+
+let objectBrowserTableImportRequestSeq = 0;
+
+async function openTableImportTarget(target: SqlObjectNavigationTarget, origin?: SqlImportTableOriginContext) {
+  const requestId = ++objectBrowserTableImportRequestSeq;
+  const capturedOrigin: SqlImportTableOriginContext = origin ?? {
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: selectedSchema.value,
+    catalog: props.catalog,
+  };
+  const result = await verifyEditorTableImportTarget({
+    target,
+    origin: capturedOrigin,
+    validateOrigin: () => props.connection.id === capturedOrigin.connectionId && props.database === capturedOrigin.database && (selectedSchema.value || "") === (capturedOrigin.schema || "") && (props.catalog || "") === (capturedOrigin.catalog || ""),
+    getConnection: (connectionId) => (connectionId === props.connection.id ? props.connection : connectionStore.getConfig(connectionId)),
+    ensureConnected: (connectionId) => connectionStore.ensureConnected(connectionId),
+    listTables: (connectionId, database, schema, filter, catalog) => (catalog ? api.listTables(connectionId, database, schema, filter, undefined, undefined, undefined, catalog) : api.listTables(connectionId, database, schema, filter)),
+  });
+  if (requestId !== objectBrowserTableImportRequestSeq) return;
+  if (!result.ok) {
+    toast(editorTableImportFailureMessage(result, t, target.name), 4000);
+    return;
+  }
+  connectionStore.tableImportSource = result.target;
 }
 
 function openDataCompare(row: ObjectBrowserRow) {
@@ -4148,15 +4232,28 @@ async function confirmBatchDropTables() {
       target: targets.map((t) => t.name).join(", "),
     }).catch((err) => console.warn("[DBX] failed to record batch drop history", err));
 
+    const tablesOnly = hasSelectedTablesOnly.value;
     for (const row of result.succeeded) closeDroppedTableObjectTabsForRow(row);
     if (result.succeeded.length > 0) {
+      if (sourceRow.value && result.succeeded.some((row) => row.id === sourceRow.value?.id)) closeSource();
+      const cacheSchemas = [...new Set(result.succeeded.map((row) => row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value || props.database)))];
+      await Promise.all(
+        result.succeeded.flatMap((row) => {
+          const cacheSchema = row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value || props.database);
+          return [invalidateObjectMetadataCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name }), invalidateObjectDdl({ connectionId: props.connection.id, database: props.database, schema: cacheSchema, tableName: row.name })];
+        }),
+      );
+      for (const cacheSchema of cacheSchemas) {
+        invalidateObjectBrowserRowsCache({ connectionId: props.connection.id, database: props.database, schema: cacheSchema });
+      }
       removePinnedObjectBrowserRows(result.succeeded);
       await reload();
-      await connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, selectedSchema.value);
+      const treeSchemas = [...new Set(result.succeeded.map((row) => row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value)))];
+      await Promise.all(treeSchemas.map((schema) => (props.catalog ? connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema, props.catalog) : connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema))));
     }
 
     if (result.failed) throw result.failed;
-    toast(hasSelectedTablesOnly.value ? t("objects.batchDropSuccess", { count: result.succeeded.length }) : t("contextMenu.batchDropSuccess", { count: result.succeeded.length }));
+    toast(tablesOnly ? t("objects.batchDropSuccess", { count: result.succeeded.length }) : t("contextMenu.batchDropSuccess", { count: result.succeeded.length }));
   } catch (e: any) {
     if (!batchDropRecorded && batchSql) {
       await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
@@ -4360,19 +4457,11 @@ async function confirmBatchEmptyTables() {
 
 async function exportStructure(row: ObjectBrowserRow) {
   try {
-    const schema = row.schema || selectedSchema.value || props.database;
-    const indexOptions: [boolean?, boolean?, string?] =
-      (effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && row.type === "TABLE" && settingsStore.editorSettings.separateDdlIndexes ? [undefined, true, row.schema || selectedSchema.value || undefined] : [];
-    const ddl = await api.getTableDdl(props.connection.id, props.database, schema, row.name, tableDdlObjectType(row.type), props.catalog, true, ...indexOptions);
-    await saveFileContent(buildSingleDdlExportFileContent(applyDdlTextPreferences(ddl, effectiveDatabaseType.value, settingsStore.editorSettings)), `${row.name}.sql`, "SQL", "sql");
+    const content = await objectBrowserStructureExport(row, { connectionId: props.connection.id, database: props.database, selectedSchema: selectedSchema.value, catalog: props.catalog, databaseType: effectiveDatabaseType.value }, ddlPreferences.value);
+    await saveFileContent(content, `${row.name}.sql`, "SQL", "sql");
   } catch (e: any) {
     console.error("Export structure failed:", e);
   }
-}
-
-function tableDdlObjectType(type: ObjectBrowserRow["type"]): ObjectSourceKind | undefined {
-  if (type === "VIEW" || type === "MATERIALIZED_VIEW") return type;
-  return undefined;
 }
 
 async function exportDataLegacy(row: ObjectBrowserRow, format: "json") {
@@ -4386,6 +4475,8 @@ async function exportDataLegacy(row: ObjectBrowserRow, format: "json") {
     const clientSessionId = useAgentCursor ? `table-export:${generateDatabaseExportId()}` : undefined;
     const result = await fetchTableDataForExport({
       databaseType: exportDatabaseType,
+      pageSize: settingsStore.editorSettings.exportBatchSize,
+      rowLimit: settingsStore.editorSettings.exportRowLimitEnabled ? settingsStore.editorSettings.exportRowLimit : null,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId),
       schema,
       tableName: row.name,
@@ -4490,6 +4581,7 @@ function captureTableDataExport(row: ObjectBrowserRow) {
     catalog: props.catalog,
     schema: row.schema || selectedSchema.value,
     tableName: row.name,
+    tableType: row.type,
     databaseType: effectiveDatabaseType.value,
     identifierQuote: connectionStore.connectionIdentifierQuote(props.connection.id),
     settings: { ...settingsStore.editorSettings },
@@ -4583,6 +4675,8 @@ async function exportTableData(
         const clientSessionId = useAgentCursor ? `table-export:${generateDatabaseExportId()}` : undefined;
         const result = await fetchTableDataForExport({
           databaseType,
+          pageSize: settings.exportBatchSize,
+          rowLimit: settings.exportRowLimitEnabled ? settings.exportRowLimit : null,
           identifierQuote,
           schema,
           tableName,
@@ -4608,7 +4702,7 @@ async function exportTableData(
         if (native && task) task.canCancel = false;
         if (format === "json") await read(() => api.exportQueryResultJson(filePath, result.columns, result.rows));
         else if (format === "csv") {
-          await read(() => api.exportQueryResultCsv(filePath, result.columns, result.rows, settings.csvQuoteMode, csvNullLiteralForMode(settings.csvNullMode), settings.csvWithoutBom));
+          await read(() => api.exportQueryResultCsv(filePath, result.columns, result.rows, csvExportMode(settings), csvNullLiteralForMode(settings.csvNullMode), settings.csvWithoutBom));
         } else {
           const comments = result.columns.map((name) => columnInfos?.find((column) => column.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.comment);
           const headerOverrides = buildXlsxHeaderOverrides(result.columns, comments, headerMode);
@@ -4677,7 +4771,7 @@ async function exportTableData(
               omitDatabaseQualifier: dropsSchemaQualifier(databaseType, settings.generateSqlIncludeDatabaseName, catalog),
             }
           : {}),
-        csvQuoteMode: settings.csvQuoteMode,
+        csvQuoteMode: csvExportMode(settings),
         nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
         columns,
         ...(format === "xlsx" && bigintAsText && columnInfos && { columnTypes: columnInfos.map((column) => column.data_type) }),
@@ -4686,7 +4780,7 @@ async function exportTableData(
         ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         batchSize: settings.exportBatchSize,
-        skipCount: format === "sql",
+        skipCount: format === "sql" || skipMySqlViewExportCount(databaseType, captured.tableType),
         rowLimit,
       };
 
@@ -4963,7 +5057,7 @@ async function fetchAllObjectRowsForCopy(): Promise<ObjectBrowserRow[]> {
     packages: ["PACKAGE", "PACKAGE_BODY"],
     types: ["TYPE", "TYPE_BODY"],
   };
-  const queryTypes = copySupportsSchemaIndexes && copyObjectFilter === "all" ? sidebarObjectKindsForDatabase(copyEffectiveDatabaseType).filter((type) => type !== "INDEX") : undefined;
+  const queryTypes = (copySupportsSchemaIndexes || copyEffectiveDatabaseType === "sundb") && copyObjectFilter === "all" ? sidebarObjectKindsForDatabase(copyEffectiveDatabaseType).filter((type) => type !== "INDEX") : undefined;
   const requestedTypes = queryTypes ?? objectTypes[copyObjectFilter];
   const filter = copySearch || undefined;
   const readOptions = oracleTriggerObjectReadOptions(copyConnection, requestedTypes, copyCatalog);
@@ -5742,6 +5836,8 @@ async function copyName(row: ObjectBrowserRow) {
   }
 }
 
+const toolbarActions = inject(EDITOR_TOOLBAR_ACTIONS, null);
+
 async function copySource() {
   if (!sourceContent.value) return;
   try {
@@ -5750,6 +5846,54 @@ async function copySource() {
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
   }
+}
+
+function buildSourcePanelExportPayload(): ObjectSourceSavePayload | undefined {
+  const row = sourceRow.value;
+  const sql = sourceEditing.value ? sourceDraft.value : sourceContent.value;
+  if (!row || !sql.trim()) return undefined;
+  return {
+    connectionId: props.connection.id,
+    database: props.database,
+    catalog: props.catalog,
+    schema: row.schema || selectedSchema.value || props.database,
+    name: row.name,
+    objectType: row.type as ObjectSourceKind,
+    signature: row.signature ?? undefined,
+    sql,
+    databaseType: effectiveDatabaseType.value,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
+  };
+}
+
+async function saveSourcePanelToLocal() {
+  const payload = buildSourcePanelExportPayload();
+  if (!payload) return;
+  const replayableSql = buildReplayableObjectSourceSql({
+    databaseType: payload.databaseType,
+    objectType: payload.objectType,
+    schema: payload.schema,
+    name: payload.name,
+    source: payload.sql,
+    identifierQuote: payload.identifierQuote,
+  });
+  if (!replayableSql.trim()) return;
+  try {
+    const result = await saveObjectSourceToLocalFile({
+      connectionId: payload.connectionId,
+      fileName: objectSourceExportFileName(payload.name, payload.objectType),
+      sql: replayableSql,
+    });
+    if (result === "saved") toast(t("savedSql.saved"), 2000);
+  } catch (e: any) {
+    toast(t("toolbar.sqlSaveFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+function saveSourcePanelToLibrary() {
+  const payload = buildSourcePanelExportPayload();
+  if (!payload) return;
+  toolbarActions?.saveObjectSourcePayloadToLibrary?.(payload);
 }
 
 function editSource() {
@@ -6227,7 +6371,7 @@ async function loadObjectPage(append: boolean, options?: { preserveExistingRows?
   const filter = search.value.trim();
   const typeFilter = objectFilter.value;
   const exactIdentity = exactIndexList.value;
-  const queryTypes = supportsSchemaIndexes.value && typeFilter === "all" ? sidebarObjectKindsForDatabase(effectiveDatabaseType.value).filter((type) => type !== "INDEX") : undefined;
+  const queryTypes = (supportsSchemaIndexes.value || effectiveDatabaseType.value === "sundb") && typeFilter === "all" ? sidebarObjectKindsForDatabase(effectiveDatabaseType.value).filter((type) => type !== "INDEX") : undefined;
   const objectTypes: Partial<Record<ObjectFilter, (SidebarObjectKind | "EVENT")[]>> = {
     tables: ["TABLE"],
     views: ["VIEW"],
@@ -6308,7 +6452,7 @@ async function loadObjectPage(append: boolean, options?: { preserveExistingRows?
 async function loadSqlObjectBrowserRows(request: ObjectBrowserRowsLoadHandle, details = false) {
   // Schema indexes use their dedicated exact, server-paged filter. Mixing an
   // unbounded exact subset into the legacy all view defeats both contracts.
-  const types = supportsSchemaIndexes.value ? sidebarObjectKindsForDatabase(effectiveDatabaseType.value).filter((type) => type !== "INDEX") : undefined;
+  const types = supportsSchemaIndexes.value || effectiveDatabaseType.value === "sundb" ? sidebarObjectKindsForDatabase(effectiveDatabaseType.value).filter((type) => type !== "INDEX") : undefined;
   const readOptions = usesLightweightMysqlBrowser(props.connection) ? { lightweight: !details } : oracleTriggerObjectReadOptions(props.connection, types, request.scope.catalog);
   const readKey = JSON.stringify([createObjectBrowserRowsCacheWriteToken(request.scope), types, readOptions]);
   const objects: ObjectInfo[] = await shareObjectBrowserRead(readKey, () => {
@@ -6843,6 +6987,28 @@ watch(
   { immediate: true },
 );
 
+const workspaceContextMenu = ref<InstanceType<typeof CustomContextMenu>>();
+
+function objectWorkspaceMenuItems(): ContextMenuItem[] {
+  const items: ContextMenuItem[] = [{ label: t("grid.refresh"), action: refresh, icon: RefreshCw, disabled: loadingObjects.value }];
+  const schema = selectedSchema.value;
+  const type = tableStructureDatabaseType.value;
+  if ((objectFilter.value === "tables" || objectFilter.value === "all") && !connectionIsEffectivelyReadOnly(props.connection) && hasTableStructureDatabaseContext(type, props.database, schema) && getTableStructureCapabilities(type, props.connection.db_type).createTable) {
+    items.push({
+      label: t("contextMenu.createTable"),
+      icon: Plus,
+      action: () => queryStore.openTableStructure(props.connection.id, props.database, schema, "", undefined, undefined, props.catalog),
+    });
+  }
+  return items;
+}
+
+function onObjectWorkspaceContextMenu(event: MouseEvent) {
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest(".object-browser-scroller, .object-browser-grid-wrapper, [data-object-workspace-empty]") || target.closest("input, textarea, button, [contenteditable]")) return;
+  workspaceContextMenu.value?.onContextMenu(event);
+}
+
 // ---- CustomContextMenu helpers ----
 watch(() => props.propertyRequest?.requestId, openRequestedProperties, { immediate: true, flush: "post" });
 
@@ -7132,13 +7298,29 @@ function getEventMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 }
 
 function getPackageMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
-  const sequenceTarget = postgresSequenceTargetForRow(item);
+  const sequenceTarget = sequenceTargetForRow(item);
+  const useBatchActions = supportsBatchTableActions.value && isSelectedBatchTableContext(item);
   return [
-    ...(props.connection.db_type === "postgres" && item.type === "SEQUENCE" ? [{ label: t("postgresSequence.title"), action: () => openPostgresSequence(sequenceTarget), icon: PencilLine, disabled: !sequenceTarget }] : []),
+    ...((props.connection.db_type === "postgres" || props.connection.db_type === "sundb") && item.type === "SEQUENCE" ? [{ label: t("postgresSequence.title"), action: () => openSequence(sequenceTarget), icon: PencilLine, disabled: !sequenceTarget }] : []),
     ...((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (item.type === "PACKAGE" || item.type === "PACKAGE_BODY") ? [{ label: t("objects.packageSaveAsTitle"), action: () => requestPackageSaveAs(item), icon: CopyPlus }] : []),
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
-    { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
-    { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
+    ...(sequenceTarget && props.connection.db_type === "sundb"
+      ? [{ label: t("contextMenu.viewSource"), action: () => openSequence(sequenceTarget, true), icon: Code2 }]
+      : [
+          { sidebarActionId: "contextMenu.editObject" as const, label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
+          { sidebarActionId: "contextMenu.viewSource" as const, label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
+        ]),
+    ...(item.type === "SEQUENCE"
+      ? [
+          { label: "", separator: true },
+          {
+            label: useBatchActions ? selectedBatchTableCountLabel("batchDrop") : t("contextMenu.dropObject"),
+            action: useBatchActions ? requestBatchDropTables : () => requestDrop(item),
+            icon: Trash2,
+            variant: "destructive" as const,
+          },
+        ]
+      : []),
     { label: "", separator: true },
     { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
   ];
@@ -7254,7 +7436,25 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     @confirm="cloneDialog.confirm"
   />
   <FirebirdObjectManager v-if="effectiveDatabaseType === 'firebird'" v-model:open="firebirdManagerOpen" :connection-id="connection.id" :database="database" />
-  <PostgresSequenceDialog v-if="postgresSequenceTarget" v-model:open="postgresSequenceOpen" :connection-id="postgresSequenceTarget.connectionId" :database="postgresSequenceTarget.database" :schema="postgresSequenceTarget.schema" :name="postgresSequenceTarget.name" @saved="refreshPostgresSequence" />
+  <SundbSequenceDialog
+    v-if="sequenceTargetState && props.connection.db_type === 'sundb'"
+    v-model:open="sequenceOpen"
+    :connection-id="sequenceTargetState.connectionId"
+    :database="sequenceTargetState.database"
+    :schema="sequenceTargetState.schema"
+    :name="sequenceTargetState.name"
+    :initial-ddl="sequenceDdl"
+    @saved="refreshSequence"
+  />
+  <PostgresSequenceDialog
+    v-else-if="sequenceTargetState && props.connection.db_type === 'postgres'"
+    v-model:open="sequenceOpen"
+    :connection-id="sequenceTargetState.connectionId"
+    :database="sequenceTargetState.database"
+    :schema="sequenceTargetState.schema"
+    :name="sequenceTargetState.name"
+    @saved="refreshSequence"
+  />
   <ObjectSourceDialog
     v-if="triggerCreateContext"
     :key="JSON.stringify(triggerCreateContext)"
@@ -7291,12 +7491,12 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       }
     "
   />
-  <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @focusin="onObjectTableFocus" @keydown="onObjectBrowserKeydown">
+  <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @focusin="onObjectTableFocus" @keydown="onObjectBrowserKeydown" @contextmenu="onObjectWorkspaceContextMenu">
+    <CustomContextMenu ref="workspaceContextMenu" :items="objectWorkspaceMenuItems" />
     <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
     <div v-if="!isEventEditor" ref="toolbarRef" data-toolbar-row class="flex h-10 shrink-0 items-center gap-2 overflow-hidden border-b px-3">
       <Button v-if="effectiveDatabaseType === 'firebird'" variant="outline" size="sm" @click="firebirdManagerOpen = true">{{ t("tree.firebirdObjectManager") }}</Button>
-      <Button v-if="canCreateSchemaIndex" data-create-schema-index variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" @click="createSchemaIndex"> <CopyPlus class="h-3.5 w-3.5" />{{ t("structureEditor.addIndex") }} </Button>
-      <Button v-if="oracleInvalidObjectsSupported" variant="ghost" size="sm" class="h-7 gap-1.5 px-2 text-xs" @click="setOracleInvalidObjectsOpen(true)">{{ t("processList.oracleInvalidObjects.title") }}</Button>
+      <Button v-if="oracleInvalidObjectsSupported" variant="outline" size="sm" class="h-7 shrink-0 px-2 text-xs" @click="setOracleInvalidObjectsOpen(true)">{{ t("processList.oracleInvalidObjects.title") }}</Button>
       <div class="flex min-w-12 items-center gap-2" :class="{ 'shrink-0': showDatabaseChip }">
         <span class="max-w-[14rem] min-w-0 truncate rounded border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium" :title="selectedSchema || props.database">
           {{ selectedSchema || props.database }}
@@ -7329,6 +7529,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         <span v-else-if="singleKindFilter && showInlineObjectFilter" data-object-filter-count class="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">{{ filterLabel(singleKindFilter) }}</span>
       </div>
       <SearchableSelect
+        object-kind="SCHEMA"
         v-if="needsSchema"
         :model-value="selectedSchema || ''"
         :options="schemas"
@@ -7343,6 +7544,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         content-class="w-56"
         @update:model-value="onSchemaChange"
       />
+      <Button v-if="canCreateSchemaIndex && objectFilter === 'indexes'" data-create-schema-index variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" @click="createSchemaIndex"> <CopyPlus class="h-3.5 w-3.5" />{{ t("structureEditor.addIndex") }} </Button>
       <Button v-if="canCreateOracleTrigger && objectFilter === 'triggers'" variant="outline" size="sm" class="h-7 shrink-0 px-2 text-xs" @click="openCreateOracleTrigger">{{ t("contextMenu.createTrigger") }}</Button>
       <!-- Sort selector -->
       <div v-if="showInlineSortAndView && !usesServerObjectPaging" class="flex h-7 shrink-0 items-center rounded border bg-muted/20 p-0.5">
@@ -7604,7 +7806,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     <div v-else-if="error && !isSchemaIndexInfo" class="flex flex-1 items-center justify-center px-6 text-center text-sm text-destructive">
       {{ error }}
     </div>
-    <div v-else-if="filteredRows.length === 0 && !isEventEditor && !isSchemaIndexInfo && !(usesServerObjectPaging && hasMoreObjects)" class="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+    <div v-else-if="filteredRows.length === 0 && !isEventEditor && !isSchemaIndexInfo && !(usesServerObjectPaging && hasMoreObjects)" class="flex flex-1 items-center justify-center text-sm text-muted-foreground" data-object-workspace-empty>
       {{ t("objects.empty") }}
     </div>
     <div v-else class="flex min-h-0 min-w-0 flex-1" :class="{ 'event-editor-layout': isEventEditor }">
@@ -7798,7 +8000,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           </div>
           <RecycleScroller
             ref="listScrollerRef"
-            class="object-browser-scroller min-h-0 flex-1"
+            class="object-browser-scroller dbx-workspace-scrollbar min-h-0 flex-1"
             :style="{ '--dbx-object-grid-min-width': `${objectGridMinWidth}px` }"
             :items="filteredRows"
             :item-size="34"
@@ -7817,6 +8019,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                     'hover:bg-accent/40': !isOpen && sourceRow?.id !== item.id && sidePanelRow?.id !== item.id && selectedRowId !== item.id && !selectedTableIds.has(item.id),
                   }"
                   :style="{ gridTemplateColumns, boxShadow: (sidePanelRow?.id === item.id || selectedRowId === item.id) && !selectedTableIds.has(item.id) ? 'inset 3px 0 0 var(--primary)' : undefined }"
+                  @mousedown="onObjectRowMousedown"
                   @click="onRowClick(item, $event)"
                   @contextmenu="onContextMenu"
                 >
@@ -7978,7 +8181,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           </RecycleScroller>
         </div>
         <div v-else ref="gridContainerRef" class="object-browser-grid-wrapper min-h-0 flex-1 p-2" :class="{ 'p-1': isCompactView }">
-          <RecycleScroller ref="gridScrollerRef" v-if="gridRows.length > 0" class="object-browser-grid-scroller h-full" :items="gridRows" :item-size="objectGridRowHeight" :buffer="600" :skip-hover="true" key-field="key" emit-update @update="updateObjectTableRenderRange">
+          <RecycleScroller ref="gridScrollerRef" v-if="gridRows.length > 0" class="object-browser-grid-scroller dbx-workspace-scrollbar h-full" :items="gridRows" :item-size="objectGridRowHeight" :buffer="600" :skip-hover="true" key-field="key" emit-update @update="updateObjectTableRenderRange">
             <template #default="{ item: row, active }">
               <div class="object-browser-grid-row" :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`, columnGap: `${isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP}px`, height: `${objectGridRowHeight - (isCompactView ? OBJECT_COMPACT_GAP : OBJECT_GRID_GAP)}px` }">
                 <CustomContextMenu v-for="item in row.cards" :key="item.id" :items="() => getObjectBrowserMenuItems(item)" v-slot="{ onContextMenu, isOpen }">
@@ -8154,7 +8357,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             </template>
           </div>
           <div v-if="tableInfoTab === 'ddl' && (effectiveDatabaseType === 'oracle' || effectiveDatabaseType === 'oceanbase-oracle')" class="border-b px-3 py-2">
-            <DdlStorageToggle :database-type="effectiveDatabaseType" :disabled="tableDdlLoading" />
+            <DdlStorageToggle :database-type="effectiveDatabaseType" :disabled="tableDdlLoading" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
           </div>
           <p v-if="propertyFocus && (tableInfoTab === 'indexes' || tableInfoTab === 'relations')" class="break-all border-b px-3 py-2 font-mono text-sm text-muted-foreground">{{ propertyFocus.owner }}.{{ propertyFocus.name }}</p>
           <div v-if="probingTableInfo" role="status" class="flex flex-1 items-center justify-center">
@@ -8174,7 +8377,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
               </div>
             </div>
           </div>
-          <div v-else-if="tableInfoTab === 'columns'" data-table-info-columns class="flex-1 min-h-0 overflow-auto" tabindex="0" @keydown="onTableInfoColumnsKeydown" @copy="onTableInfoColumnsCopy">
+          <div v-else-if="tableInfoTab === 'columns'" data-table-info-columns class="table-info-columns flex-1 min-h-0 overflow-auto" tabindex="0" @keydown="onTableInfoColumnsKeydown" @copy="onTableInfoColumnsCopy">
             <div v-if="tableColumnsLoading" class="h-full flex items-center justify-center">
               <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
             </div>
@@ -8214,18 +8417,20 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                     :data-table-info-column="column.name"
                     class="border-b cursor-default outline-none"
                     :class="selectedTableInfoColumns.includes(column.name) || isOpen ? 'bg-primary/15' : 'hover:bg-gray-200 dark:hover:bg-gray-800/30'"
-                    :title="column.name"
+                    :title="column.comment ? `${column.name}\n${column.comment}` : column.name"
                     @click="toggleTableInfoColumnSelection(column.name, $event)"
                     @contextmenu="onTableInfoColumnContextMenu(column.name, $event, onContextMenu)"
                   >
                     <td class="px-3 py-2 text-muted-foreground w-8">{{ index + 1 }}</td>
-                    <td class="px-3 py-2 font-medium">
-                      <span class="inline-flex items-center gap-1.5">
-                        <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
-                        {{ column.name }}
-                      </span>
-                      <div v-if="column.comment" class="mt-0.5 text-[11px] text-muted-foreground truncate">
-                        {{ column.comment }}
+                    <td class="table-info-column-name px-3 py-2 font-medium">
+                      <div class="table-info-column-label">
+                        <span class="inline-flex items-center gap-1.5">
+                          <KeyRound v-if="column.is_primary_key" class="h-3 w-3 shrink-0 text-amber-500" />
+                          <span class="min-w-0">{{ column.name }}</span>
+                        </span>
+                        <div v-if="column.comment" class="table-info-column-comment mt-0.5 truncate text-[11px] text-muted-foreground">
+                          {{ column.comment }}
+                        </div>
                       </div>
                     </td>
                     <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">{{ tableInfoColumnType(column.data_type) }}</td>
@@ -8382,6 +8587,19 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             <Button v-if="!sourceEditing && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="copySource">
               <Copy class="h-3 w-3" />
             </Button>
+            <ObjectSourceSaveMenu
+              v-if="sourceSection === 'source'"
+              variant="ghost"
+              size="sm"
+              align="end"
+              trigger-class="h-5 gap-0.5 px-1 text-xs"
+              icon-class="h-3 w-3"
+              icon-only
+              :disabled="sourceLoading || !(sourceEditing ? sourceDraft : sourceContent).trim()"
+              :show-library="!!toolbarActions?.saveObjectSourcePayloadToLibrary"
+              @save-local="saveSourcePanelToLocal"
+              @save-library="saveSourcePanelToLibrary"
+            />
             <Button v-if="!sourceEditing && sourceCanEdit && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="editSource">
               <PencilLine class="h-3 w-3" />
             </Button>
@@ -8414,6 +8632,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                 v-model="sourceDraft"
                 class="min-h-0 flex-1"
                 :connection-id="props.connection.id"
+                :catalog="props.catalog"
                 :database="props.database"
                 :schema="selectedSchema"
                 :database-type="props.connection.db_type"
@@ -8422,6 +8641,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                 :package-source="sourcePackageIdentity"
                 force-word-wrap
                 @save="sourceSection === 'source' && saveSource()"
+                @import-table-data="openTableImportTarget"
                 @open-object-source="openPackageMemberSource"
               />
             </div>
@@ -8568,6 +8788,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       <label class="grid gap-2 text-sm">
         {{ t("structureEditor.tableName") }}
         <SearchableSelect
+          object-kind="TABLE"
           data-index-parent-table
           v-model="indexParentTable"
           :options="indexParentTables"
@@ -8808,47 +9029,10 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 </template>
 
 <style scoped>
-.object-browser-table {
-  scrollbar-width: thin;
-}
-
 .object-browser-scroller {
   will-change: scroll-position;
   contain: content;
   overflow-x: auto;
-}
-
-/* Keep the horizontal track discoverable when the platform uses overlay
-   scrollbars, while leaving the native vertical scrollbar in place. */
-.object-browser-scroller::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-.object-browser-scroller::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.object-browser-scroller::-webkit-scrollbar-thumb {
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: rgba(82, 82, 82, 0.28);
-  background: color-mix(in oklch, var(--foreground) 28%, transparent);
-  background-clip: padding-box;
-}
-
-.object-browser-scroller:hover::-webkit-scrollbar-thumb {
-  border: 0;
-  background: rgba(82, 82, 82, 0.45);
-  background: color-mix(in oklch, var(--foreground) 45%, transparent);
-}
-
-html.dbx-legacy-webview.dark .object-browser-scroller::-webkit-scrollbar-thumb {
-  background: rgba(212, 212, 216, 0.28);
-}
-
-html.dbx-legacy-webview.dark .object-browser-scroller:hover::-webkit-scrollbar-thumb {
-  background: rgba(212, 212, 216, 0.45);
 }
 
 /* The scroller itself stays viewport-width so its vertical scrollbar remains
@@ -8862,14 +9046,9 @@ html.dbx-legacy-webview.dark .object-browser-scroller:hover::-webkit-scrollbar-t
   contain: layout style paint;
 }
 
-.object-browser-grid-wrapper {
-  scrollbar-width: thin;
-}
-
 .object-browser-grid-scroller {
   will-change: scroll-position;
   contain: content;
-  scrollbar-width: thin;
 }
 
 .object-browser-grid-scroller :deep(.vue-recycle-scroller__item-view) {

@@ -2,7 +2,7 @@ name: Cancel superseded PR CI
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, PR closed]
     types: [requested]
 
 permissions:
@@ -28,7 +28,11 @@ jobs:
               || !Number.isInteger(incoming.run_number) || !Array.isArray(incoming.pull_requests)) return;
 
             const { data: workflow } = await github.rest.actions.getWorkflow({ ...repo, workflow_id: 'ci.yml' });
-            if (incoming.workflow_id !== workflow.id) return;
+            const closing = incoming.name === 'PR closed';
+            const sourceWorkflow = closing
+              ? (await github.rest.actions.getWorkflow({ ...repo, workflow_id: 'pr-closed.yml' })).data
+              : workflow;
+            if (incoming.workflow_id !== sourceWorkflow.id) return;
 
             // Fork CI runs can omit PR metadata. Infer ownership only from a unique branch history.
             let branchPullNumber;
@@ -58,12 +62,12 @@ jobs:
             }
 
             const readPull = async () => (await github.rest.pulls.get({ ...repo, pull_number: pullNumber })).data;
-            const isCurrent = (pull) => pull.state === 'open'
+            const isCurrent = (pull) => pull.state === (closing ? 'closed' : 'open')
               && pull.base.ref === 'main'
               && pull.base.repo.id === repositoryId
               && pull.head.repo?.id === headRepo.id
               && pull.head.ref === headBranch
-              && pull.head.sha === incoming.head_sha;
+              && (closing || pull.head.sha === incoming.head_sha);
             const pull = await readPull();
             if (!isCurrent(pull)) return;
 
@@ -77,10 +81,11 @@ jobs:
             for (const run of runs) {
               if (run.workflow_id !== workflow.id || run.event !== 'pull_request'
                 || run.head_repository?.id !== headRepo.id || run.head_branch !== headBranch
-                || !Number.isInteger(run.run_number) || run.run_number >= incoming.run_number
+                || !Number.isInteger(run.run_number)
                 || !['queued', 'pending', 'in_progress', 'waiting', 'requested'].includes(run.status)
-                || !run.head_sha || run.head_sha === pull.head.sha
+                || !run.head_sha
                 || !Array.isArray(run.pull_requests)) continue;
+              if (!closing && (run.run_number >= incoming.run_number || run.head_sha === pull.head.sha)) continue;
               if (await resolveRunPull(run) !== pullNumber) {
                 core.info(`Skipping CI run ${run.id}: it could not be matched to PR #${pullNumber}.`);
                 continue;
@@ -88,7 +93,7 @@ jobs:
               if (!isCurrent(await readPull())) return;
               try {
                 await github.rest.actions.cancelWorkflowRun({ ...repo, run_id: run.id });
-                core.info(`Requested cancellation of superseded CI run ${run.id}.`);
+                core.info(`Requested cancellation of CI run ${run.id} for PR #${pullNumber}.`);
               } catch (error) {
                 if (error.status !== 409) throw error;
                 const { data: latest } = await github.rest.actions.getWorkflowRun({ ...repo, run_id: run.id });

@@ -1,0 +1,66 @@
+[workspace]
+
+[package]
+name = "dbx-duckdb-driver-2"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# DuckDB 2.0 ships as a second driver package so users can opt in while the
+# default keeps 1.5.6. Both packages compile the same source; only the engine
+# dependency differs.
+[lib]
+name = "dbx_duckdb_driver"
+path = "../duckdb/src/lib.rs"
+
+[[bin]]
+name = "dbx-duckdb-driver"
+path = "../duckdb/src/main.rs"
+
+[[bin]]
+name = "duckdb-worker-hanging-connect-test-host"
+path = "../duckdb/tests/support/duckdb_worker_hanging_connect_test_host.rs"
+test = false
+
+[[bin]]
+name = "duckdb-worker-pid-test-host"
+path = "../duckdb/tests/support/duckdb_worker_pid_test_host.rs"
+test = false
+
+[[bin]]
+name = "duckdb-worker-file-lock-owner"
+path = "../duckdb/tests/support/duckdb_worker_file_lock_owner.rs"
+test = false
+
+[[test]]
+name = "duckdb_worker_process"
+path = "../duckdb/tests/duckdb_worker_process.rs"
+
+[dependencies]
+chrono = "0.4"
+chrono-tz = "0.10"
+duckdb = { version = "1.20001.0", features = ["bundled", "bundled-icu", "parquet"] }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+dbx-core = { path = "../../../crates/dbx-core", default-features = false, features = ["duckdb-sidecar", "sqlite-bundled", "test-support"] }
+sysinfo = "0.32"
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }
+
+[patch.crates-io]
+tokio-postgres = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "ac8ad476de59093d33ab9f294531c956e0c6a724" }
+postgres-types = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "ac8ad476de59093d33ab9f294531c956e0c6a724" }
+postgres-protocol = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "ac8ad476de59093d33ab9f294531c956e0c6a724" }
+mysql_async = { git = "https://github.com/t8y2/mysql_async.git", rev = "9841c72453e613c0ea5b3bbda703e7ca9a562440" }
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"

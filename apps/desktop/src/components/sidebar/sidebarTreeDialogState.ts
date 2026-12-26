@@ -1,5 +1,7 @@
 import { ref, shallowRef } from "vue";
 import type { DatabaseType, TreeNode } from "@/types/database";
+import type { SidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
+import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import type { PasteTableMode } from "@/lib/table/tableClipboard";
 import { fallbackCreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import type { DatabaseUserIdentity } from "@/lib/database/databaseUserAdmin";
@@ -15,8 +17,21 @@ export const fallbackCreateDatabaseCharset = fallbackCreateDatabaseCharsetMetada
 
 export const sidebarTreeDialogOwner = shallowRef<symbol | null>(null);
 export const sidebarDangerTarget = shallowRef<TreeNode | null>(null);
+export interface PendingSidebarTableMutation {
+  target: SidebarActionTarget;
+  /** Partition ancestors captured at dispatch so sidebar reloads cannot drop intermediate links. */
+  ancestors?: readonly SidebarActionTarget[];
+  /** Partition descendants captured at dispatch so sidebar reloads cannot drop descendant links/schemas. */
+  descendants?: readonly SidebarActionTarget[];
+  /** "running": query promise is still unsettled; "reconcile": indeterminate outcome (timeout/cancel/disconnect) awaiting user reconciliation. */
+  phase: "running" | "reconcile";
+}
+
 export const sidebarDangerRunningExecutionId = ref<string>("");
 export const sidebarDangerRunningCancel = ref<(() => void | Promise<void>) | null>(null);
+export const sidebarDangerRunningDismiss = ref<(() => void) | null>(null);
+/** Dispatched table mutations whose database outcome is still in flight or timed out awaiting reconciliation, keyed by executionId. */
+export const pendingSidebarTableMutations = new Map<string, PendingSidebarTableMutation>();
 export const sidebarFormTarget = shallowRef<TreeNode | null>(null);
 export const connectionDeleteTargetSnapshot = ref<ConnectionDeleteTarget[]>([]);
 export const connectionGroupDeleteTargetSnapshot = ref<ConnectionGroupDeleteTarget[]>([]);
@@ -39,6 +54,8 @@ export const showBatchTruncateConfirm = ref(false);
 export const showStructurePreviewDialog = ref(false);
 export const showStructureDocCopyDialog = ref(false);
 export const structurePreviewSql = ref("");
+/** The preview's own DDL switches, so they stop rewriting every other surface's defaults (#16698). */
+export const structurePreviewDdlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom({}));
 export const structurePreviewDdlStorageType = ref<DatabaseType | undefined>(undefined);
 export const structurePreviewTitle = ref("");
 export const structurePreviewDefaultFileName = ref("structure.sql");
@@ -120,6 +137,8 @@ export const createDatabaseCollationsByCharset = ref<Record<string, string[]>>(f
 export const createDatabaseCharsetLoading = ref(false);
 export const showDropDatabaseConfirm = ref(false);
 export const dropDatabaseLoading = ref(false);
+/** SQL Server only: evict other sessions (`SET SINGLE_USER WITH ROLLBACK IMMEDIATE`) before dropping. */
+export const dropDatabaseCloseExistingConnections = ref(false);
 export const showDropMongoCollectionConfirm = ref(false);
 export const dropMongoCollectionLoading = ref(false);
 export const showClearMongoCollectionConfirm = ref(false);
@@ -298,6 +317,8 @@ export function resetSidebarTreeDialogState() {
   sidebarFormTarget.value = null;
   sidebarDangerRunningExecutionId.value = "";
   sidebarDangerRunningCancel.value = null;
+  sidebarDangerRunningDismiss.value = null;
+  pendingSidebarTableMutations.clear();
   connectionDeleteTargetSnapshot.value = [];
   connectionGroupDeleteTargetSnapshot.value = [];
   deleteConnectionsWithGroup.value = false;

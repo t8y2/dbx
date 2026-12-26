@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Client, StatusCode, Url};
 use std::collections::HashMap;
 use std::future::Future;
@@ -372,7 +372,8 @@ async fn open_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<()
     )?;
     let response = timeout(
         endpoint.connect_timeout + HTTP_REQUEST_TIMEOUT,
-        authorized_request(endpoint, endpoint.client.post(url)).send(),
+        // IIS rejects an empty POST that has neither Content-Length nor Transfer-Encoding.
+        authorized_request(endpoint, endpoint.client.post(url)).header(CONTENT_LENGTH, "0").send(),
     )
     .await
     .map_err(|_| "HTTP tunnel script open timed out".to_string())?
@@ -401,10 +402,13 @@ async fn write_session(endpoint: &HttpTunnelEndpoint, session: &str, data: Bytes
 
 async fn read_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<Option<Bytes>, String> {
     let url = script_url(&endpoint.url, "read", session, None, None, Some(HTTP_READ_WAIT_MS))?;
-    let response = timeout(HTTP_REQUEST_TIMEOUT, authorized_request(endpoint, endpoint.client.post(url)).send())
-        .await
-        .map_err(|_| "HTTP tunnel script read timed out".to_string())?
-        .map_err(|error| format!("Failed to read HTTP tunnel script session: {}", error.without_url()))?;
+    let response = timeout(
+        HTTP_REQUEST_TIMEOUT,
+        authorized_request(endpoint, endpoint.client.post(url)).header(CONTENT_LENGTH, "0").send(),
+    )
+    .await
+    .map_err(|_| "HTTP tunnel script read timed out".to_string())?
+    .map_err(|error| format!("Failed to read HTTP tunnel script session: {}", error.without_url()))?;
     let status = response.status();
     if status == StatusCode::NO_CONTENT {
         return Ok(Some(Bytes::new()));
@@ -424,10 +428,13 @@ async fn read_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<Op
 
 async fn close_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<(), String> {
     let url = script_url(&endpoint.url, "close", session, None, None, None)?;
-    let response = timeout(HTTP_REQUEST_TIMEOUT, authorized_request(endpoint, endpoint.client.post(url)).send())
-        .await
-        .map_err(|_| "HTTP tunnel script close timed out".to_string())?
-        .map_err(|error| format!("Failed to close HTTP tunnel script session: {}", error.without_url()))?;
+    let response = timeout(
+        HTTP_REQUEST_TIMEOUT,
+        authorized_request(endpoint, endpoint.client.post(url)).header(CONTENT_LENGTH, "0").send(),
+    )
+    .await
+    .map_err(|_| "HTTP tunnel script close timed out".to_string())?
+    .map_err(|error| format!("Failed to close HTTP tunnel script session: {}", error.without_url()))?;
     ensure_success(endpoint, response, "close HTTP tunnel script session").await
 }
 
@@ -747,6 +754,136 @@ mod tests {
         assert_eq!(error, "driver ended the connection attempt");
         manager.stop_tunnel("test").await;
         script.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn empty_post_requests_include_content_length_for_iis() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/dbx_tunnel.php", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::<(String, Option<String>, bool)>::new()));
+        let buffered = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let closed = Arc::new(Notify::new());
+        let server = {
+            let requests = requests.clone();
+            let buffered = buffered.clone();
+            let closed = closed.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let requests = requests.clone();
+                    let buffered = buffered.clone();
+                    let closed = closed.clone();
+                    tokio::spawn(async move {
+                        let mut reader = BufReader::new(stream);
+                        let mut request_line = String::new();
+                        if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let mut content_length = None;
+                        let mut has_transfer_encoding = false;
+                        loop {
+                            let mut line = String::new();
+                            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let trimmed = line.trim_end();
+                            if trimmed.is_empty() {
+                                break;
+                            }
+                            let lower = trimmed.to_ascii_lowercase();
+                            if let Some(value) = lower.strip_prefix("content-length:") {
+                                content_length = Some(value.trim().to_string());
+                            }
+                            if lower.starts_with("transfer-encoding:") {
+                                has_transfer_encoding = true;
+                            }
+                        }
+                        let action = ["open", "read", "write", "close"]
+                            .into_iter()
+                            .find(|action| request_line.contains(&format!("dbx_action={action}")))
+                            .unwrap_or("unknown")
+                            .to_string();
+                        requests.lock().await.push((action.clone(), content_length.clone(), has_transfer_encoding));
+
+                        let body_len =
+                            content_length.as_deref().and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
+                        let mut body = vec![0_u8; body_len];
+                        reader.read_exact(&mut body).await.unwrap();
+                        let mut stream = reader.into_inner();
+
+                        // IIS / HTTP.sys rejects a POST that declares neither Content-Length nor Transfer-Encoding.
+                        if request_line.starts_with("POST ") && content_length.is_none() && !has_transfer_encoding {
+                            write_http_response(&mut stream, "411 Length Required", b"Length Required").await;
+                            return;
+                        }
+                        if action == "write" {
+                            buffered.lock().await.extend_from_slice(&body);
+                            write_http_response(&mut stream, "200 OK", b"OK").await;
+                        } else if action == "read" {
+                            let bytes = {
+                                let mut buffered = buffered.lock().await;
+                                std::mem::take(&mut *buffered)
+                            };
+                            if bytes.is_empty() {
+                                write_http_response(&mut stream, "204 No Content", b"").await;
+                            } else {
+                                write_http_response(&mut stream, "200 OK", &bytes).await;
+                            }
+                        } else {
+                            if action == "close" {
+                                closed.notify_one();
+                            }
+                            write_http_response(&mut stream, "200 OK", b"OK").await;
+                        }
+                    });
+                }
+            })
+        };
+
+        let manager = HttpTunnelManager::new();
+        let port = manager.start_tunnel("iis", &url, "secret", 5, "sql.internal", 1433).await.unwrap();
+        let closed_notification = closed.notified();
+        let result = manager
+            .with_connection_errors("127.0.0.1", port, |attempt_port| async move {
+                let mut client = TcpStream::connect(("127.0.0.1", attempt_port)).await.unwrap();
+                client.write_all(b"prelogin").await.unwrap();
+                let mut response = vec![0_u8; b"prelogin".len()];
+                match timeout(Duration::from_secs(3), client.read_exact(&mut response)).await {
+                    Ok(Ok(_)) => {
+                        assert_eq!(response, b"prelogin");
+                        drop(client);
+                        Ok(())
+                    }
+                    Ok(Err(error)) => Err(format!("tunnel closed before echoing data: {error}")),
+                    Err(_) => Err("tunnel did not echo data".to_string()),
+                }
+            })
+            .await;
+        let _ = timeout(Duration::from_secs(3), closed_notification).await;
+
+        let recorded = requests.lock().await.clone();
+        manager.stop_tunnel("iis").await;
+        server.abort();
+
+        let rejected: Vec<_> = recorded
+            .iter()
+            .filter(|(_, content_length, transfer_encoding)| content_length.is_none() && !transfer_encoding)
+            .map(|(action, _, _)| action.clone())
+            .collect();
+        assert!(
+            result.is_ok(),
+            "connection through the tunnel failed: {result:?}; requests without Content-Length: {rejected:?}; all requests: {recorded:?}"
+        );
+        assert!(rejected.is_empty(), "requests without Content-Length: {rejected:?}; all requests: {recorded:?}");
+        for action in ["open", "read", "close"] {
+            let matching: Vec<_> = recorded.iter().filter(|(seen, _, _)| seen == action).collect();
+            assert!(!matching.is_empty(), "no {action} request was sent; all requests: {recorded:?}");
+            for (_, content_length, _) in matching {
+                assert_eq!(content_length.as_deref(), Some("0"), "{action} request should send Content-Length: 0");
+            }
+        }
     }
 
     type MockResponse = (&'static str, &'static str);

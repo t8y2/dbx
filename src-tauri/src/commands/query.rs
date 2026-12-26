@@ -353,6 +353,7 @@ pub async fn execute_multi(
                     page_size,
                     row_offset,
                     max_result_bytes,
+                    agent_export_page_bytes: None,
                     result_key_columns: result_key_columns.unwrap_or_default(),
                     table_data_preview: table_data_preview.unwrap_or(false),
                     catalog,
@@ -755,6 +756,7 @@ pub async fn execute_in_manual_transaction(
     bound_statements: Option<Vec<db::BlobBoundStatement>>,
     defer_lobs: Option<bool>,
     report_compilation_errors: Option<bool>,
+    preserve_partial_results: Option<bool>,
 ) -> Result<Vec<dbx_core::query::ExecuteMultiResult>, ManualTransactionCommandError> {
     let messages = query_messages_callback(&app, &state, execution_id.as_deref());
     dbx_core::query::query_messages::with_query_messages(
@@ -771,11 +773,16 @@ pub async fn execute_in_manual_transaction(
                 max_rows,
                 table_data_preview: table_data_preview.unwrap_or(false),
                 page_size,
+                agent_export_page_bytes: None,
                 result_session_id,
                 classification_sql,
                 execution_id,
                 timeout_secs,
                 report_compilation_errors: report_compilation_errors.unwrap_or(false),
+                // Opt-in from the request: editor execution asks for partial
+                // results so a rolled-back batch keeps its earlier tabs (#16290);
+                // other callers keep the rejection contract.
+                preserve_partial_results: preserve_partial_results.unwrap_or(false),
             },
         ),
     )
@@ -807,6 +814,19 @@ pub async fn analyze_sql_references(
     dialect: Option<String>,
 ) -> Result<dbx_core::sql_analysis::SqlReferenceAnalysis, String> {
     dbx_core::sql_analysis::analyze_sql_references(&sql, dialect.as_deref())
+}
+
+#[tauri::command]
+pub async fn analyze_sql_syntax(
+    sql: String,
+    dialect: Option<String>,
+) -> Vec<dbx_core::sql_syntax::SqlSyntaxDiagnostic> {
+    dbx_core::sql_syntax::analyze_sql_syntax(&sql, dialect.as_deref())
+}
+
+#[tauri::command]
+pub async fn analyze_sql_editor(sql: String, dialect: Option<String>) -> dbx_core::sql_syntax::SqlEditorAnalysis {
+    dbx_core::sql_syntax::analyze_sql_editor(&sql, dialect.as_deref())
 }
 
 #[tauri::command]
@@ -846,7 +866,7 @@ pub fn build_sorted_query_sql(
 pub fn build_explain_sql(
     options: dbx_core::query_execution_sql::ExplainSqlOptions,
 ) -> Result<dbx_core::query_execution_sql::ExplainSqlBuildResult, String> {
-    Ok(dbx_core::query_execution_sql::build_explain_sql(options))
+    Ok(dbx_core::query_execution_sql::build_editor_explain_sql(options))
 }
 
 #[tauri::command]
@@ -1048,6 +1068,13 @@ pub fn build_executable_object_source_statements(
     input: dbx_core::object_source_sql::EditableObjectSourceSqlInput,
 ) -> Result<Vec<String>, String> {
     dbx_core::object_source_sql::build_executable_object_source_statements(input)
+}
+
+#[tauri::command]
+pub fn build_new_object_source_statements(
+    input: dbx_core::object_source_sql::EditableObjectSourceSqlInput,
+) -> Result<dbx_core::object_source_sql::NewObjectSourceStatements, String> {
+    dbx_core::object_source_sql::build_new_object_source_statements(input)
 }
 
 #[tauri::command]

@@ -12,8 +12,16 @@ java {
     }
 }
 
+// CNB runs the test task separately from ci-gradle.py. Reuse its cached
+// mirror only when this same build needed the Maven Central fallback.
+def cnbBuild = System.getenv('CNB_BUILD_ID')
+def mirrorBuild = layout.buildDirectory.file('dbx-ci-mirror-build').get().asFile
 repositories {
-    mavenCentral()
+    if (cnbBuild && !System.getenv('DBX_CI_GRADLE_PHASE') && mirrorBuild.isFile() && mirrorBuild.text == cnbBuild) {
+        maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+    } else {
+        mavenCentral()
+    }
 }
 
 def mavenResolverVersion = '2.0.26'

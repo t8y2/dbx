@@ -11034,6 +11034,7 @@ export default {
     sqlFormatterCommaPositionAfter: "After item (trailing)",
     sqlFormatterCommaPositionBefore: "Before item (leading)",
     sqlFormatterFromClauseLayout: "FROM clause layout",
+    sqlFormatterAlignJoinsWithFrom: "Align JOIN with FROM",
     sqlFormatterFromNewLine: "Table on next line",
     sqlFormatterFromSameLine: "FROM with first table",
     sqlFormatterExpressionWidth: "Expression width",

@@ -9723,6 +9723,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "항목 뒤 (줄 끝)",
     sqlFormatterCommaPositionBefore: "항목 앞 (줄 시작)",
     sqlFormatterFromClauseLayout: "FROM 절 레이아웃",
+    sqlFormatterAlignJoinsWithFrom: "JOIN을 FROM에 맞춰 정렬",
     sqlFormatterFromNewLine: "다음 줄에 테이블 배치",
     sqlFormatterFromSameLine: "FROM과 첫 번째 테이블을 같은 줄에 배치",
     sqlFormatterExpressionWidth: "표현식 너비",

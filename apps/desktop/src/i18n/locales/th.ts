@@ -11555,6 +11555,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "หลังรายการ (ต่อท้าย)",
     sqlFormatterCommaPositionBefore: "ก่อนรายการ (นำหน้า)",
     sqlFormatterFromClauseLayout: "รูปแบบ FROM clause",
+    sqlFormatterAlignJoinsWithFrom: "จัดแนว JOIN ให้ตรงกับ FROM",
     sqlFormatterFromNewLine: "ตารางขึ้นบรรทัดถัดไป",
     sqlFormatterFromSameLine: "FROM พร้อมตารางแรก",
     sqlFormatterExpressionWidth: "ความกว้าง Expression",

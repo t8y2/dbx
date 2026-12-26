@@ -11180,6 +11180,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "После элемента",
     sqlFormatterCommaPositionBefore: "Перед элементом",
     sqlFormatterFromClauseLayout: "Размещение предложения FROM",
+    sqlFormatterAlignJoinsWithFrom: "Выровнять JOIN по FROM",
     sqlFormatterFromNewLine: "Таблица на следующей строке",
     sqlFormatterFromSameLine: "FROM с первой таблицей",
     sqlFormatterExpressionWidth: "Ширина выражения",

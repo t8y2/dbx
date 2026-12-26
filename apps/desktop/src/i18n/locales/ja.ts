@@ -9985,6 +9985,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "項目の後（行末）",
     sqlFormatterCommaPositionBefore: "項目の前（行頭）",
     sqlFormatterFromClauseLayout: "FROM 句のレイアウト",
+    sqlFormatterAlignJoinsWithFrom: "JOIN を FROM に揃える",
     sqlFormatterFromNewLine: "テーブルを次の行に配置",
     sqlFormatterFromSameLine: "FROM と最初のテーブルを同じ行に配置",
     sqlFormatterExpressionWidth: "式の幅",

@@ -9957,6 +9957,7 @@ export default withEnglishFallback({
     sqlFormatterCommaPositionAfter: "Após o item",
     sqlFormatterCommaPositionBefore: "Antes do item",
     sqlFormatterFromClauseLayout: "Layout da cláusula FROM",
+    sqlFormatterAlignJoinsWithFrom: "Alinhar JOIN com FROM",
     sqlFormatterFromNewLine: "Tabela na linha seguinte",
     sqlFormatterFromSameLine: "FROM com a primeira tabela",
     sqlFormatterExpressionWidth: "Largura da expressão",

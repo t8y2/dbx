@@ -560,6 +560,7 @@ export const readUserSkills = forward("readUserSkills");
 // System
 export const listSystemFonts = forward("listSystemFonts");
 export const listSshConfigHosts = forward("listSshConfigHosts");
+export const getDefaultSshIdentityFile = forward("getDefaultSshIdentityFile");
 export const listLocalSshKeys = forward("listLocalSshKeys");
 
 // SQL File Execution

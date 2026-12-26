@@ -2448,6 +2448,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Сбой запуска агента может быть вызван тем, что программа безопасности сканирует или блокирует файлы агента DBX. Добавьте следующий каталог в доверенную зону (белый список) программы безопасности и повторите попытку: {dir}",
     disconnectSelectedPartialFailures: "Отключено {succeeded} подключений, {failed} не удалось: {failures}",
     disconnectAllFailed: "Ошибка отключения: {failures}",
+    sshKeyPathPlaceholder: "Если оставить пустым, попробуем выбрать автоматически",
+    sshKeyPathAutomatic: "Автоматически использовать {path} при подключении",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",

@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import VisibleNameChecklist from "@/components/common/VisibleNameChecklist.vue";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
+import SshPrivateKeyPathInput from "@/components/connection/SshPrivateKeyPathInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
@@ -11953,8 +11954,7 @@ function openExternalUrl(url: string) {
                     </div>
                     <div v-if="selectedSshLayer.auth_method === 'key' || selectedSshLayer.auth_method === 'key+password'" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelSmallClass">{{ t("connection.sshKeyPath") }}</Label>
-                      <div class="col-span-3 flex items-center gap-1">
-                        <Input v-model="selectedSshLayer.key_path" class="flex-1" placeholder="~/.ssh/id_rsa" :disabled="selectedSshLayer.enabled === false" />
+                      <SshPrivateKeyPathInput v-model="selectedSshLayer.key_path" class="col-span-3" :host="selectedSshLayer.host" :hosts="sshConfigHosts" :disabled="selectedSshLayer.enabled === false">
                         <Tooltip v-if="isDesktop">
                           <TooltipTrigger as-child>
                             <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" :disabled="selectedSshLayer.enabled === false" @click="browseSshKeyPath(selectedSshLayer)">
@@ -11963,7 +11963,7 @@ function openExternalUrl(url: string) {
                           </TooltipTrigger>
                           <TooltipContent>{{ t("connection.sshKeyPathBrowse") }}</TooltipContent>
                         </Tooltip>
-                      </div>
+                      </SshPrivateKeyPathInput>
                     </div>
                     <div v-if="selectedSshLayer.auth_method === 'key' || selectedSshLayer.auth_method === 'key+password'" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelSmallClass">{{ t("connection.sshKeyPassphrase") }}</Label>

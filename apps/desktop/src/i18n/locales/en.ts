@@ -2531,6 +2531,8 @@ export default {
     sshKeyPath: "Key Path",
     sshKeyPassphrase: "Key Passphrase",
     sshKeyPassphrasePlaceholder: "Leave empty if key is not encrypted",
+    sshKeyPathPlaceholder: "Leave blank for automatic selection",
+    sshKeyPathAutomatic: "Automatically uses {path}",
     sshKeyPathBrowse: "Browse",
     sshExposeLan: "Expose tunnel to LAN",
     sshLocalPort: "Local Port",

@@ -754,6 +754,10 @@ export async function listSshConfigHosts(): Promise<SshConfigHostEntry[]> {
   return get("/api/ssh/config-hosts");
 }
 
+export async function getDefaultSshIdentityFile(): Promise<string | null> {
+  return null;
+}
+
 export async function listLocalSshKeys(): Promise<LocalSshKey[]> {
   console.warn("listLocalSshKeys: local SSH key discovery is not available in the web backend");
   return [];

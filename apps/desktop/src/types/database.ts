@@ -1797,6 +1797,8 @@ export interface SequenceInfo {
   max_value: string;
   increment: string;
   cycle: boolean;
+  /** openGauss `LARGE SEQUENCE` (`relkind` `L`/`Z`, 127-bit range). */
+  large?: boolean;
   last_value?: string | null;
 }
 

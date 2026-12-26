@@ -823,6 +823,7 @@ mod tests {
             name: "orders_id_seq".into(),
             owner_table: "orders".into(),
             owner_column: "id".into(),
+            large: false,
         };
         let sequence_definition = PostgresTransferSequence {
             name: sequence.name.clone(),
@@ -835,9 +836,11 @@ mod tests {
             cache_value: "1".into(),
             last_value: None,
             is_called: None,
+            large: false,
         };
         let create_sequence_sql =
-            generate_postgres_transfer_sequence_create_ddl(&sequence_definition, "reporting", false, true);
+            generate_postgres_transfer_sequence_create_ddl(&sequence_definition, "reporting", false, true, false)
+                .unwrap();
         let bind_sequence_sql = postgres_owned_sequence_bind_sql(&request, &sequence);
         let create_sequence_operation =
             sequence_operation(TransferStructureOperationKind::CreateSequence, &sequence, "orders");

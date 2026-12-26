@@ -24,6 +24,9 @@ use crate::types::{
     ColumnInfo, ForeignKeyInfo, FunctionInfo, IndexInfo, ObjectSourceKind, OwnerInfo, RuleInfo, SequenceInfo,
     TableInfo, TriggerInfo,
 };
+use dbx_types::postgres_sequence::{
+    is_postgres_sequence_family, postgres_large_sequence_supported, resolve_postgres_sequence_data_type,
+};
 
 mod mysql_charset;
 mod mysql_defaults;
@@ -4677,6 +4680,13 @@ pub fn diff_sequences(source: &[SequenceInfo], target: &[SequenceInfo]) -> Vec<S
         };
 
         let mut changes = Vec::new();
+        if source_seq.large != target_seq.large {
+            changes.push(format!(
+                "category: {} → {}",
+                if target_seq.large { "large" } else { "ordinary" },
+                if source_seq.large { "large" } else { "ordinary" }
+            ));
+        }
         if source_seq.data_type != target_seq.data_type {
             changes.push(format!("data_type: {} → {}", target_seq.data_type, source_seq.data_type));
         }
@@ -6597,12 +6607,23 @@ fn generate_create_table_sql(
             let seq_name = format!("{}_{}_seq", name, seq_col);
             let quoted_seq = quote_id(&seq_name, db_type);
             let quoted_col = quote_id(&seq_col, db_type);
-            lines.push(format!("CREATE SEQUENCE IF NOT EXISTS {} OWNED BY {}.{};", quoted_seq, table, quoted_col));
+            // `IF NOT EXISTS` is PostgreSQL 9.5+ syntax and openGauss 3.0 rejects it
+            // with `syntax error at or near "not exists"`; the plain statement runs
+            // on every PostgreSQL-family engine (issue #17006).
+            let if_not_exists = if profile.sequence_supports_if_not_exists { "IF NOT EXISTS " } else { "" };
+            lines.push(format!("CREATE SEQUENCE {if_not_exists}{quoted_seq} OWNED BY {table}.{quoted_col};"));
             lines.push(format!(
                 "ALTER TABLE {} ALTER COLUMN {} SET DEFAULT nextval('{}');",
                 table, quoted_col, seq_name
             ));
-            lines.push(format!("ALTER SEQUENCE {} START WITH 1;", quoted_seq));
+            // Only a sequence that already existed keeps a start value other than 1,
+            // and that can only happen behind `IF NOT EXISTS`. Without the guard the
+            // statement above always creates a fresh sequence that starts at 1, so
+            // the reset is redundant — and openGauss 3.0 rejects `ALTER SEQUENCE`
+            // outright ("ALTER SEQUENCE is not yet supported").
+            if profile.sequence_supports_if_not_exists {
+                lines.push(format!("ALTER SEQUENCE {} START WITH 1;", quoted_seq));
+            }
             lines.push(String::new());
         }
     }
@@ -6745,6 +6766,59 @@ fn generate_table_trigger_sql(
     (lines.join("\n"), missing)
 }
 
+/// The `AS <data type>` operand for a sequence DDL template.
+///
+/// PostgreSQL-family targets take the clause; openGauss rejects it on every
+/// release (`syntax error at or near "AS"`). The type itself is selected from
+/// the source's declared bounds: openGauss reports its internal storage width
+/// (`int16`) instead of a PostgreSQL type name, and that name cannot be mapped
+/// to a fixed width — a sequence with bigint bounds must migrate as `bigint`.
+///
+/// Returns an error when the declared range has no PostgreSQL representation,
+/// so the script can say so instead of emitting a statement the target rejects.
+fn sequence_as_clause(
+    profile: &DdlDialectProfile,
+    db_type: DatabaseType,
+    source: &SequenceInfo,
+) -> Result<String, String> {
+    // `AS <type>` applies to ordinary sequences only; openGauss rejects it on
+    // every release and a large sequence has no `AS` operand.
+    if !profile.sequence_supports_as_clause || source.large {
+        return Ok(String::new());
+    }
+    let data_type = if is_postgres_sequence_family(db_type) {
+        resolve_postgres_sequence_data_type(&source.data_type, &source.min_value, &source.max_value)?
+    } else {
+        source.data_type.clone()
+    };
+    Ok(format!(" AS {data_type}"))
+}
+
+fn push_sequence_issue(issues: &mut Vec<MissingRollbackObject>, name: &str, reason: &str) {
+    issues.push(MissingRollbackObject {
+        kind: "sequence".into(),
+        name: name.into(),
+        table: None,
+        reason: reason.into(),
+    });
+}
+
+/// A large sequence cannot be created, altered or dropped on a target that
+/// does not implement openGauss's `LARGE SEQUENCE` category.
+const LARGE_SEQUENCE_UNSUPPORTED_REASON: &str =
+    "LARGE SEQUENCE is openGauss-only syntax; this target cannot create, alter or drop a large sequence";
+const SEQUENCE_CATEGORY_CHANGE_REASON: &str =
+    "the sequence category (ordinary or LARGE SEQUENCE) cannot be changed in place; recreate the sequence manually";
+/// openGauss 3.0 only allows changing the owner, the owning column and the
+/// maximum value of a sequence; `START WITH` / `INCREMENT BY` / `MINVALUE` are
+/// rejected with `ALTER SEQUENCE is not yet supported.`. The schema diff has
+/// no target connection to probe the release with, so the statement is still
+/// emitted for the releases that accept it and the manual fallback is spelled
+/// out next to it.
+const OPENGAUSS_LEGACY_ALTER_SEQUENCE_REASON: &str =
+    "openGauss 3.0 rejects ALTER SEQUENCE with START/INCREMENT/MINVALUE parameters (only the owner, the owning column and the maximum value are alterable there); if the statement fails, recreate the sequence manually";
+
+#[allow(clippy::too_many_arguments)]
 fn append_sequence_diff_sql(
     lines: &mut Vec<String>,
     sequence_diffs: &[SequenceDiff],
@@ -6752,6 +6826,7 @@ fn append_sequence_diff_sql(
     db_type: DatabaseType,
     schema: Option<&str>,
     cascade: &str,
+    issues: &mut Vec<MissingRollbackObject>,
     should_render: impl Fn(&str) -> bool,
 ) {
     let mut matching = sequence_diffs.iter().filter(|diff| should_render(&diff.diff_type)).peekable();
@@ -6759,6 +6834,7 @@ fn append_sequence_diff_sql(
         return;
     }
 
+    let large_supported = postgres_large_sequence_supported(db_type);
     lines.push(String::new());
     lines.push("-- Sequences".to_string());
     for diff in matching {
@@ -6766,21 +6842,36 @@ fn append_sequence_diff_sql(
             "added" => {
                 if let Some(source) = &diff.source {
                     if let Some(template) = profile.sequence_create_template {
-                        lines.push(format!("-- Create sequence: {}", diff.name));
+                        if source.large && !large_supported {
+                            lines.push(format!("-- Skip sequence {}: {LARGE_SEQUENCE_UNSUPPORTED_REASON}", diff.name));
+                            push_sequence_issue(issues, &diff.name, LARGE_SEQUENCE_UNSUPPORTED_REASON);
+                            continue;
+                        }
                         let name = qualified_name(&diff.name, db_type, schema);
                         let cycle = if source.cycle { "CYCLE" } else { "NO CYCLE" };
-                        lines.push(DdlDialectProfile::render_template(
-                            template,
-                            &[
-                                ("name", &name),
-                                ("data_type", &source.data_type),
-                                ("start_value", &source.start_value),
-                                ("increment", &source.increment),
-                                ("min_value", &source.min_value),
-                                ("max_value", &source.max_value),
-                                ("cycle", cycle),
-                            ],
-                        ));
+                        let large_keyword = if source.large { "LARGE " } else { "" };
+                        match sequence_as_clause(&profile, db_type, source) {
+                            Ok(as_clause) => {
+                                lines.push(format!("-- Create sequence: {}", diff.name));
+                                lines.push(DdlDialectProfile::render_template(
+                                    template,
+                                    &[
+                                        ("large_keyword", large_keyword),
+                                        ("name", &name),
+                                        ("as_clause", &as_clause),
+                                        ("start_value", &source.start_value),
+                                        ("increment", &source.increment),
+                                        ("min_value", &source.min_value),
+                                        ("max_value", &source.max_value),
+                                        ("cycle", cycle),
+                                    ],
+                                ));
+                            }
+                            Err(error) => {
+                                lines.push(format!("-- Skip sequence {}: {error}", diff.name));
+                                push_sequence_issue(issues, &diff.name, &error);
+                            }
+                        }
                     } else {
                         lines.push(format!(
                             "-- Skip sequence {}: target database does not support sequence DDL generation",
@@ -6791,9 +6882,19 @@ fn append_sequence_diff_sql(
             }
             "removed" => {
                 if let Some(template) = profile.sequence_drop_template {
+                    let large = diff.target.as_ref().is_some_and(|target| target.large);
+                    if large && !large_supported {
+                        lines.push(format!("-- Skip drop sequence {}: {LARGE_SEQUENCE_UNSUPPORTED_REASON}", diff.name));
+                        push_sequence_issue(issues, &diff.name, LARGE_SEQUENCE_UNSUPPORTED_REASON);
+                        continue;
+                    }
                     lines.push(format!("-- Drop sequence: {}", diff.name));
                     let name = qualified_name(&diff.name, db_type, schema);
-                    lines.push(DdlDialectProfile::render_template(template, &[("name", &name), ("cascade", cascade)]));
+                    let large_keyword = if large { "LARGE " } else { "" };
+                    lines.push(DdlDialectProfile::render_template(
+                        template,
+                        &[("large_keyword", large_keyword), ("name", &name), ("cascade", cascade)],
+                    ));
                 } else {
                     lines.push(format!("-- Skip drop sequence {}: unsupported on target", diff.name));
                 }
@@ -6801,7 +6902,21 @@ fn append_sequence_diff_sql(
             "modified" => {
                 if let Some(source) = &diff.source {
                     if let Some(template) = profile.sequence_alter_template {
+                        let target_large = diff.target.as_ref().is_some_and(|target| target.large);
                         lines.push(format!("-- Alter sequence: {}", diff.name));
+                        if source.large && !large_supported {
+                            lines.push(format!(
+                                "-- Skip alter sequence {}: {LARGE_SEQUENCE_UNSUPPORTED_REASON}",
+                                diff.name
+                            ));
+                            push_sequence_issue(issues, &diff.name, LARGE_SEQUENCE_UNSUPPORTED_REASON);
+                            continue;
+                        }
+                        if source.large != target_large {
+                            lines.push(format!("-- Manual action required: {SEQUENCE_CATEGORY_CHANGE_REASON}"));
+                            push_sequence_issue(issues, &diff.name, SEQUENCE_CATEGORY_CHANGE_REASON);
+                            continue;
+                        }
                         if db_type == DatabaseType::SqlServer
                             && diff.target.as_ref().is_some_and(|target| {
                                 !target.data_type.trim().eq_ignore_ascii_case(source.data_type.trim())
@@ -6812,20 +6927,33 @@ fn append_sequence_diff_sql(
                                     .to_string(),
                             );
                         }
+                        if db_type == DatabaseType::OpenGauss {
+                            lines.push(format!("-- Note: {OPENGAUSS_LEGACY_ALTER_SEQUENCE_REASON}"));
+                        }
                         let name = qualified_name(&diff.name, db_type, schema);
                         let cycle = if source.cycle { "CYCLE" } else { "NO CYCLE" };
-                        lines.push(DdlDialectProfile::render_template(
-                            template,
-                            &[
-                                ("name", &name),
-                                ("data_type", &source.data_type),
-                                ("start_value", &source.start_value),
-                                ("increment", &source.increment),
-                                ("min_value", &source.min_value),
-                                ("max_value", &source.max_value),
-                                ("cycle", cycle),
-                            ],
-                        ));
+                        let large_keyword = if source.large { "LARGE " } else { "" };
+                        match sequence_as_clause(&profile, db_type, source) {
+                            Ok(as_clause) => {
+                                lines.push(DdlDialectProfile::render_template(
+                                    template,
+                                    &[
+                                        ("large_keyword", large_keyword),
+                                        ("name", &name),
+                                        ("as_clause", &as_clause),
+                                        ("start_value", &source.start_value),
+                                        ("increment", &source.increment),
+                                        ("min_value", &source.min_value),
+                                        ("max_value", &source.max_value),
+                                        ("cycle", cycle),
+                                    ],
+                                ));
+                            }
+                            Err(error) => {
+                                lines.push(format!("-- Skip alter sequence {}: {error}", diff.name));
+                                push_sequence_issue(issues, &diff.name, &error);
+                            }
+                        }
                     } else {
                         lines.push(format!("-- Skip alter sequence {}: unsupported on target", diff.name));
                     }
@@ -7041,8 +7169,12 @@ pub fn generate_schema_sync_sql_plan_with_charset(
         RollbackCompleteness::Incomplete
     };
 
-    let report_generation_issues =
-        oracle_ddl.is_some() || (!compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb));
+    // Sequence issues (an unrepresentable range, a large sequence on a target
+    // without the category, an openGauss < 6.0 alter that needs manual handling)
+    // are generated for every dialect, so they always surface in the plan.
+    let report_generation_issues = oracle_ddl.is_some()
+        || (!compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb))
+        || forward_issues.iter().any(|issue| issue.kind == "sequence");
     let forward_completeness = if report_generation_issues && !forward_issues.is_empty() {
         RollbackCompleteness::Incomplete
     } else {
@@ -7293,9 +7425,16 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
     let is_same_dialect =
         source_dialect.map(|source| DialectKind::from_database_type(db_type) == source).unwrap_or(false);
 
-    append_sequence_diff_sql(&mut lines, sequence_diffs, profile, db_type, schema, cascade, |diff_type| {
-        diff_type == "added"
-    });
+    append_sequence_diff_sql(
+        &mut lines,
+        sequence_diffs,
+        profile,
+        db_type,
+        schema,
+        cascade,
+        &mut missing_objects,
+        |diff_type| diff_type == "added",
+    );
 
     for diff in order_diffs_for_execution(diffs) {
         let target_name = target_table_name(diff);
@@ -8026,9 +8165,16 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         }
     }
 
-    append_sequence_diff_sql(&mut lines, sequence_diffs, profile, db_type, schema, cascade, |diff_type| {
-        matches!(diff_type, "removed" | "modified")
-    });
+    append_sequence_diff_sql(
+        &mut lines,
+        sequence_diffs,
+        profile,
+        db_type,
+        schema,
+        cascade,
+        &mut missing_objects,
+        |diff_type| matches!(diff_type, "removed" | "modified"),
+    );
 
     // Rule diffs (PostgreSQL RULE)
     if !rule_diffs.is_empty() {
@@ -9687,6 +9833,7 @@ mod tests {
                 max_value: "9223372036854775807".into(),
                 increment: "5".into(),
                 cycle: false,
+                large: false,
                 last_value: None,
             }),
             target: Some(SequenceInfo {
@@ -9697,6 +9844,7 @@ mod tests {
                 max_value: "2147483647".into(),
                 increment: "1".into(),
                 cycle: false,
+                large: false,
                 last_value: None,
             }),
             changes: Vec::new(),
@@ -17143,6 +17291,7 @@ mod tests {
                 max_value: "9223372036854775807".into(),
                 increment: "1".into(),
                 cycle: false,
+                large: false,
                 last_value: None,
             }),
             target: None,
@@ -17165,6 +17314,562 @@ mod tests {
         let sequence_position = sql.find("CREATE SEQUENCE").expect("sequence DDL");
         let table_position = sql.find("CREATE TABLE public.events").expect("table DDL");
         assert!(sequence_position < table_position, "{sql}");
+    }
+
+    /// openGauss rejects `CREATE SEQUENCE ... AS <type>` on every release and 3.0
+    /// also rejects `IF NOT EXISTS`, so the structure diff must emit the plain
+    /// statements for an openGauss target (issue #17006).
+    #[test]
+    fn opengauss_target_omits_the_sequence_as_and_if_not_exists_clauses() {
+        let sequence_diff = SequenceDiff {
+            diff_type: "added".into(),
+            name: "seq_default".into(),
+            source: Some(SequenceInfo {
+                name: "seq_default".into(),
+                // openGauss reports its storage width instead of a PostgreSQL type name.
+                data_type: "int16".into(),
+                start_value: "1000".into(),
+                min_value: "1".into(),
+                max_value: "9223372036854775807".into(),
+                increment: "1".into(),
+                cycle: false,
+                large: false,
+                last_value: None,
+            }),
+            target: None,
+            changes: vec![],
+        };
+
+        let sql = generate_schema_sync_sql(
+            &[],
+            &[],
+            &[sequence_diff],
+            &[],
+            &[],
+            DatabaseType::OpenGauss,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+        );
+
+        assert!(sql.contains("CREATE SEQUENCE \"public\".\"seq_default\""), "{sql}");
+        assert!(!sql.contains("AS bigint"), "{sql}");
+        assert!(!sql.contains("IF NOT EXISTS"), "{sql}");
+    }
+
+    /// openGauss → openGauss, modified sequence: the ALTER template must drop
+    /// the `AS <type>` clause, keep the parameters and spell out the manual
+    /// fallback for the releases that reject `ALTER SEQUENCE` parameters.
+    #[test]
+    fn opengauss_target_alters_a_sequence_without_the_as_clause() {
+        let sequence_diff = open_gauss_sequence_modification(false);
+        let plan = open_gauss_sequence_plan(&sequence_diff);
+
+        assert!(plan.sync_sql.contains("-- Alter sequence: seq_default\n-- Note: "), "{}", plan.sync_sql);
+        assert!(
+            plan.sync_sql.contains(
+                "ALTER SEQUENCE \"public\".\"seq_default\" START WITH 1000 INCREMENT BY 2 MINVALUE 1 MAXVALUE 9223372036854775807 NO CYCLE;"
+            ),
+            "{}",
+            plan.sync_sql
+        );
+        assert!(!plan.sync_sql.contains(" AS "), "{}", plan.sync_sql);
+        assert_eq!(plan.forward_completeness, RollbackCompleteness::Complete);
+        assert!(plan.generation_issues.is_empty(), "{:?}", plan.generation_issues);
+    }
+
+    /// The openGauss 3.0 caveat belongs to openGauss only: a PostgreSQL target
+    /// must not receive it, and a large sequence must not lose it.
+    #[test]
+    fn opengauss_legacy_alter_note_is_scoped_to_opengauss() {
+        let sequence_diff = open_gauss_sequence_modification(false);
+        let opengauss_plan = open_gauss_sequence_plan(&sequence_diff);
+        assert!(
+            opengauss_plan.sync_sql.contains("openGauss 3.0 rejects ALTER SEQUENCE"),
+            "{}",
+            opengauss_plan.sync_sql
+        );
+
+        let postgres_plan = generate_schema_sync_sql_plan_with_charset(
+            &[],
+            &[],
+            std::slice::from_ref(&sequence_diff),
+            &[],
+            &[],
+            DatabaseType::Postgres,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            None,
+        );
+        assert!(!postgres_plan.sync_sql.contains("openGauss 3.0 rejects ALTER SEQUENCE"), "{}", postgres_plan.sync_sql);
+
+        let large_diff = open_gauss_sequence_modification(true);
+        let large_plan = open_gauss_sequence_plan(&large_diff);
+        assert!(large_plan.sync_sql.contains("openGauss 3.0 rejects ALTER SEQUENCE"), "{}", large_plan.sync_sql);
+        assert!(
+            large_plan.sync_sql.contains(
+                "ALTER LARGE SEQUENCE \"public\".\"seq_default\" START WITH 1000 INCREMENT BY 2 MINVALUE 1 MAXVALUE 170141183460469231731687303715884105727 NO CYCLE;"
+            ),
+            "{}",
+            large_plan.sync_sql
+        );
+    }
+
+    fn open_gauss_sequence_plan(sequence_diff: &SequenceDiff) -> SchemaSyncSqlPlan {
+        generate_schema_sync_sql_plan_with_charset(
+            &[],
+            &[],
+            std::slice::from_ref(sequence_diff),
+            &[],
+            &[],
+            DatabaseType::OpenGauss,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            None,
+        )
+    }
+
+    fn open_gauss_sequence_modification(large: bool) -> SequenceDiff {
+        SequenceDiff {
+            diff_type: "modified".into(),
+            name: "seq_default".into(),
+            source: Some(SequenceInfo {
+                name: "seq_default".into(),
+                data_type: "int16".into(),
+                start_value: "1000".into(),
+                min_value: "1".into(),
+                max_value: if large { "170141183460469231731687303715884105727" } else { "9223372036854775807" }.into(),
+                increment: "2".into(),
+                cycle: false,
+                large,
+                last_value: None,
+            }),
+            target: Some(SequenceInfo {
+                name: "seq_default".into(),
+                data_type: "int16".into(),
+                start_value: "1000".into(),
+                min_value: "1".into(),
+                max_value: if large { "170141183460469231731687303715884105727" } else { "9223372036854775807" }.into(),
+                increment: "1".into(),
+                cycle: false,
+                large,
+                last_value: None,
+            }),
+            changes: vec!["increment".into()],
+        }
+    }
+
+    /// The sequence category (ordinary vs `LARGE SEQUENCE`) cannot be changed in
+    /// place on openGauss: report it as a manual recreate rather than emit an
+    /// ALTER that keeps the old category.
+    #[test]
+    fn sequence_category_change_requires_manual_handling() {
+        let mut sequence_diff = open_gauss_sequence_modification(false);
+        sequence_diff.source.as_mut().unwrap().large = true;
+        let plan = open_gauss_sequence_plan(&sequence_diff);
+        assert!(plan.sync_sql.contains("-- Manual action required:"), "{}", plan.sync_sql);
+        assert!(!plan.sync_sql.contains("ALTER "), "{}", plan.sync_sql);
+        assert!(!plan.sync_sql.contains("CREATE "), "{}", plan.sync_sql);
+        assert_eq!(plan.forward_completeness, RollbackCompleteness::Incomplete);
+        assert!(plan.generation_issues.iter().any(|issue| issue.kind == "sequence"));
+    }
+
+    /// openGauss → openGauss, large sequence: the generated DDL keeps the
+    /// `LARGE SEQUENCE` category and never carries `AS <type>`; `CREATE` /
+    /// `ALTER` / `DROP` were verified executable on openGauss 3.0 and 7.0.
+    #[test]
+    fn opengauss_target_keeps_the_large_sequence_category() {
+        let create = SequenceDiff {
+            diff_type: "added".into(),
+            name: "large_seq".into(),
+            source: Some(SequenceInfo {
+                name: "large_seq".into(),
+                data_type: "int16".into(),
+                start_value: "1".into(),
+                min_value: "1".into(),
+                max_value: "170141183460469231731687303715884105727".into(),
+                increment: "1".into(),
+                cycle: false,
+                large: true,
+                last_value: None,
+            }),
+            target: None,
+            changes: vec![],
+        };
+        let create_plan = open_gauss_sequence_plan(&create);
+        assert!(
+            create_plan.sync_sql.contains(
+                "CREATE LARGE SEQUENCE \"public\".\"large_seq\" START WITH 1 INCREMENT BY 1 MINVALUE 1 MAXVALUE 170141183460469231731687303715884105727 NO CYCLE;"
+            ),
+            "{}",
+            create_plan.sync_sql
+        );
+        assert!(!create_plan.sync_sql.contains(" AS "), "{}", create_plan.sync_sql);
+        assert_eq!(create_plan.forward_completeness, RollbackCompleteness::Complete);
+
+        let alter = open_gauss_sequence_modification(true);
+        let alter_plan = open_gauss_sequence_plan(&alter);
+        assert!(
+            alter_plan.sync_sql.contains(
+                "ALTER LARGE SEQUENCE \"public\".\"seq_default\" START WITH 1000 INCREMENT BY 2 MINVALUE 1 MAXVALUE 170141183460469231731687303715884105727 NO CYCLE;"
+            ),
+            "{}",
+            alter_plan.sync_sql
+        );
+        assert_eq!(alter_plan.forward_completeness, RollbackCompleteness::Complete);
+
+        let drop = SequenceDiff {
+            diff_type: "removed".into(),
+            name: "large_seq".into(),
+            source: None,
+            target: Some(SequenceInfo {
+                name: "large_seq".into(),
+                data_type: "int16".into(),
+                start_value: "1".into(),
+                min_value: "1".into(),
+                max_value: "170141183460469231731687303715884105727".into(),
+                increment: "1".into(),
+                cycle: false,
+                large: true,
+                last_value: None,
+            }),
+            changes: vec![],
+        };
+        let drop_plan = open_gauss_sequence_plan(&drop);
+        assert!(drop_plan.sync_sql.contains("DROP LARGE SEQUENCE \"public\".\"large_seq\";"), "{}", drop_plan.sync_sql);
+        assert!(!drop_plan.sync_sql.contains("DROP SEQUENCE"), "{}", drop_plan.sync_sql);
+    }
+
+    /// A target without openGauss's `LARGE SEQUENCE` category must not be handed
+    /// `CREATE LARGE SEQUENCE` (PostgreSQL rejects the keyword); the sequence is
+    /// skipped with an explicit issue.
+    #[test]
+    fn non_opengauss_target_skips_large_sequences() {
+        let create = SequenceDiff {
+            diff_type: "added".into(),
+            name: "large_seq".into(),
+            source: Some(SequenceInfo {
+                name: "large_seq".into(),
+                data_type: "int16".into(),
+                start_value: "1".into(),
+                min_value: "1".into(),
+                max_value: "170141183460469231731687303715884105727".into(),
+                increment: "1".into(),
+                cycle: false,
+                large: true,
+                last_value: None,
+            }),
+            target: None,
+            changes: vec![],
+        };
+        let plan = generate_schema_sync_sql_plan(
+            &[],
+            &[],
+            &[create],
+            &[],
+            &[],
+            DatabaseType::Postgres,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+            false,
+            false,
+        );
+        assert!(plan.sync_sql.contains("-- Skip sequence large_seq:"), "{}", plan.sync_sql);
+        assert!(!plan.sync_sql.contains("CREATE LARGE SEQUENCE"), "{}", plan.sync_sql);
+        assert!(!plan.sync_sql.contains("CREATE SEQUENCE"), "{}", plan.sync_sql);
+        assert_eq!(plan.forward_completeness, RollbackCompleteness::Incomplete);
+        assert!(plan.generation_issues.iter().any(|issue| issue.kind == "sequence" && issue.name == "large_seq"));
+    }
+
+    /// Every dialect renders the sequence templates through the same slots, so
+    /// a template that gains a slot must not leave it behind in the emitted SQL
+    /// (an unfilled `{large_keyword}` would reach the server verbatim). The
+    /// expectation is pinned over every `DatabaseType` member: an ordinary
+    /// sequence renders without `LARGE` and without a leftover slot.
+    #[test]
+    fn sequence_ddl_never_leaves_a_template_slot_in_any_dialect() {
+        for db in DatabaseType::ALL {
+            let source = SequenceInfo {
+                name: "seq_default".into(),
+                data_type: "int16".into(),
+                start_value: "1".into(),
+                min_value: "1".into(),
+                max_value: "9223372036854775807".into(),
+                increment: "1".into(),
+                cycle: false,
+                large: false,
+                last_value: None,
+            };
+            let diff = SequenceDiff {
+                diff_type: "added".into(),
+                name: "seq_default".into(),
+                source: Some(source),
+                target: None,
+                changes: vec![],
+            };
+            let plan = generate_schema_sync_sql_plan_with_charset(
+                &[],
+                &[],
+                std::slice::from_ref(&diff),
+                &[],
+                &[],
+                *db,
+                Some("public"),
+                false,
+                Some(DialectKind::Postgres),
+                &[],
+                false,
+                false,
+                None,
+                true,
+                None,
+            );
+            assert!(!plan.sync_sql.contains('{'), "{db:?} left a template slot in: {}", plan.sync_sql);
+            assert!(
+                !plan.sync_sql.contains("LARGE"),
+                "{db:?} emitted LARGE for an ordinary sequence: {}",
+                plan.sync_sql
+            );
+        }
+    }
+
+    /// A sequence whose category changed between ordinary and `LARGE SEQUENCE`
+    /// is a modification, and the change list names the category transition.
+    #[test]
+    fn diff_sequences_reports_a_category_change() {
+        let source = SequenceInfo {
+            name: "s".into(),
+            data_type: "int16".into(),
+            start_value: "1".into(),
+            min_value: "1".into(),
+            max_value: "170141183460469231731687303715884105727".into(),
+            increment: "1".into(),
+            cycle: false,
+            large: true,
+            last_value: None,
+        };
+        let target = SequenceInfo { large: false, max_value: "9223372036854775807".into(), ..source.clone() };
+        let diffs = diff_sequences(&[source], &[target]);
+        assert_eq!(diffs.len(), 1);
+        assert!(diffs[0].changes.iter().any(|change| change == "category: ordinary → large"), "{:?}", diffs[0].changes);
+    }
+
+    /// openGauss → openGauss, table-owned sequence in CREATE TABLE: openGauss 3.0
+    /// rejects both `IF NOT EXISTS` and `ALTER SEQUENCE`, so the diff must emit the
+    /// plain `CREATE SEQUENCE ... OWNED BY ...` and drop the redundant start reset.
+    #[test]
+    fn opengauss_target_creates_a_table_owned_sequence_without_guards() {
+        let columns = vec![ColumnDiff {
+            diff_type: "added".into(),
+            name: "id".into(),
+            source: Some(ColumnInfo {
+                name: "id".into(),
+                data_type: "integer".into(),
+                is_nullable: false,
+                is_primary_key: true,
+                column_default: Some("nextval('orders_id_seq'::regclass)".into()),
+                ..Default::default()
+            }),
+            target: None,
+            changes: vec![],
+            add_position: None,
+        }];
+        let (sql, missing) = generate_create_table_sql(
+            "orders",
+            &columns,
+            &[],
+            &[],
+            None,
+            DatabaseType::OpenGauss,
+            Some("public"),
+            Some(DialectKind::Postgres),
+            &[],
+            &[],
+        );
+
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(sql.contains("CREATE SEQUENCE \"orders_id_seq\" OWNED BY \"public\".\"orders\".\"id\";"), "{sql}");
+        assert!(!sql.contains("IF NOT EXISTS"), "{sql}");
+        assert!(!sql.contains("ALTER SEQUENCE"), "{sql}");
+    }
+
+    /// Cross-database regression for the reported case: an openGauss source sequence
+    /// reports `int16` with `MAXVALUE 9223372036854775807`. A PostgreSQL target that
+    /// accepts `AS` must get `AS bigint` (the only type holding that range) and no
+    /// `AS int16`; PostgreSQL 16 accepts that statement, while the old fixed
+    /// `smallint` mapping is rejected with "MAXVALUE (...) is out of range for
+    /// sequence data type smallint".
+    #[test]
+    fn postgres_target_accepts_the_open_gauss_range_as_bigint() {
+        let sequence_diff = SequenceDiff {
+            diff_type: "added".into(),
+            name: "seq_default".into(),
+            source: Some(SequenceInfo {
+                name: "seq_default".into(),
+                data_type: "int16".into(),
+                start_value: "1000".into(),
+                min_value: "1".into(),
+                max_value: "9223372036854775807".into(),
+                increment: "1".into(),
+                cycle: false,
+                large: false,
+                last_value: None,
+            }),
+            target: None,
+            changes: vec![],
+        };
+
+        let sql = generate_schema_sync_sql(
+            &[],
+            &[],
+            &[sequence_diff],
+            &[],
+            &[],
+            DatabaseType::Postgres,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+        );
+
+        assert_eq!(
+            sql.trim(),
+            "-- Sequences\n-- Create sequence: seq_default\nCREATE SEQUENCE \"public\".\"seq_default\" AS bigint START WITH 1000 INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 NO CYCLE;"
+        );
+    }
+
+    /// openGauss → PostgreSQL, small range: the bounds fit `smallint`, so the
+    /// cross-database type follows the range instead of the storage-width name.
+    #[test]
+    fn postgres_target_types_a_small_open_gauss_range_as_smallint() {
+        let sequence_diff = SequenceDiff {
+            diff_type: "added".into(),
+            name: "seq_small".into(),
+            source: Some(SequenceInfo {
+                name: "seq_small".into(),
+                data_type: "int16".into(),
+                start_value: "1".into(),
+                min_value: "1".into(),
+                max_value: "32767".into(),
+                increment: "1".into(),
+                cycle: false,
+                large: false,
+                last_value: None,
+            }),
+            target: None,
+            changes: vec![],
+        };
+
+        let sql = generate_schema_sync_sql(
+            &[],
+            &[],
+            &[sequence_diff],
+            &[],
+            &[],
+            DatabaseType::Postgres,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+        );
+
+        assert!(sql.contains("CREATE SEQUENCE \"public\".\"seq_small\" AS smallint"), "{sql}");
+        assert!(!sql.contains("int16"), "{sql}");
+    }
+
+    /// A PostgreSQL target takes the type clause, and the type comes from the
+    /// source's declared bounds: openGauss reports `int16` for every sequence,
+    /// and a `MAXVALUE 9223372036854775807` range does not fit a smallint
+    /// (issue #17006).
+    #[test]
+    fn postgres_target_types_an_opengauss_sequence_from_its_bounds() {
+        let sequence_diff = SequenceDiff {
+            diff_type: "added".into(),
+            name: "seq_default".into(),
+            source: Some(SequenceInfo {
+                name: "seq_default".into(),
+                data_type: "int16".into(),
+                start_value: "1000".into(),
+                min_value: "1".into(),
+                max_value: "9223372036854775807".into(),
+                increment: "1".into(),
+                cycle: false,
+                large: false,
+                last_value: None,
+            }),
+            target: None,
+            changes: vec![],
+        };
+
+        let sql = generate_schema_sync_sql(
+            &[],
+            &[],
+            &[sequence_diff],
+            &[],
+            &[],
+            DatabaseType::Postgres,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+        );
+
+        assert!(sql.contains("CREATE SEQUENCE \"public\".\"seq_default\" AS bigint"), "{sql}");
+        assert!(!sql.contains("AS int16"), "{sql}");
+    }
+
+    /// A range that no PostgreSQL sequence type can hold is reported instead of
+    /// emitting a statement the target rejects.
+    #[test]
+    fn postgres_target_reports_a_sequence_range_it_cannot_represent() {
+        let sequence_diff = SequenceDiff {
+            diff_type: "added".into(),
+            name: "seq_huge".into(),
+            source: Some(SequenceInfo {
+                name: "seq_huge".into(),
+                data_type: "int16".into(),
+                start_value: "1".into(),
+                min_value: "1".into(),
+                max_value: "170141183460469231731687303715884105727".into(),
+                increment: "1".into(),
+                cycle: false,
+                large: false,
+                last_value: None,
+            }),
+            target: None,
+            changes: vec![],
+        };
+
+        let sql = generate_schema_sync_sql(
+            &[],
+            &[],
+            &[sequence_diff],
+            &[],
+            &[],
+            DatabaseType::Postgres,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+        );
+
+        assert!(sql.contains("-- Skip sequence seq_huge"), "{sql}");
+        assert!(!sql.contains("CREATE SEQUENCE"), "{sql}");
     }
 
     #[test]
@@ -17486,6 +18191,7 @@ mod tests {
                 max_value: "100".into(),
                 increment: "1".into(),
                 cycle: false,
+                large: false,
                 last_value: None,
             }),
             target: None,

@@ -7,6 +7,10 @@ pub use dbx_sql::value_literals::{
 
 use dbx_sql::postgres_index_key::decorate_postgres_index_key;
 use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
+use dbx_types::postgres_sequence::{
+    postgres_ddl_if_not_exists_supported, postgres_large_sequence_supported, postgres_sequence_as_clause_supported,
+    resolve_postgres_sequence_data_type,
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -1759,7 +1763,7 @@ pub fn target_object_exists_sql(
         }
         (Some(TransferObjectFamily::Postgres), TransferObjectKind::Sequence) => format!(
             "SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-             WHERE n.nspname = {schema} AND c.relname = {name} AND c.relkind = 'S'"
+             WHERE n.nspname = {schema} AND c.relname = {name} AND c.relkind IN ('S','L','z','Z')"
         ),
         (Some(TransferObjectFamily::Postgres), TransferObjectKind::Trigger) => format!(
             "SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid \
@@ -4890,45 +4894,76 @@ fn postgres_index_column_sql(
     decorate_postgres_index_key(&base, opclass, key_options)
 }
 
-/// `CREATE INDEX/SEQUENCE IF NOT EXISTS` was added in PostgreSQL 9.5: 9.2/9.3/9.4
-/// reject both with `syntax error at or near "NOT"` (issue #8853). A server that does
-/// not report its version keeps the idempotent form, matching the long-standing behavior.
-fn postgres_if_not_exists_supported(server_version_num: Option<i32>) -> bool {
-    server_version_num.is_none_or(|version| version >= 90_500)
-}
-
-/// Decides whether the target index/sequence DDL may use `IF NOT EXISTS`. openGauss/GaussDB
-/// report a 9.x `server_version_num` but do implement the syntax, so only a plain
-/// PostgreSQL target is version-gated.
+/// Decides whether the target index/sequence DDL may use `IF NOT EXISTS`.
+///
+/// openGauss reports a 9-x `server_version_num` but its support differs by
+/// release (openGauss 7 accepts the syntax while 3.0 rejects it in both
+/// `CREATE SEQUENCE` and `CREATE INDEX`), so the family is kept on the plain
+/// form. Only a plain PostgreSQL target is version-gated.
 async fn target_supports_if_not_exists_ddl(state: &AppState, pool_key: &str) -> bool {
     let (_, _, db_type, _) = transfer_pool_context(state, pool_key).await;
-    if db_type != Some(DatabaseType::Postgres) {
+    let Some(db_type) = db_type else {
+        return true;
+    };
+    if !matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
         return true;
     }
-    let version = execute_read_on_pool(state, pool_key, "SHOW server_version_num")
-        .await
-        .ok()
-        .and_then(|result| result.rows.first().and_then(|row| row.first()).and_then(server_version_num_of));
-    postgres_if_not_exists_supported(version)
+    // openGauss reports a 9.x version on every release, so its version says
+    // nothing about the syntax support that differs between 3.0 and 7.
+    let version = if db_type == DatabaseType::Postgres {
+        execute_read_on_pool(state, pool_key, "SHOW server_version_num")
+            .await
+            .ok()
+            .and_then(|result| result.rows.first().and_then(|row| row.first()).and_then(server_version_num_of))
+    } else {
+        None
+    };
+    postgres_ddl_if_not_exists_supported(db_type, version)
 }
 
-/// `CREATE SEQUENCE ... AS data_type` is a PostgreSQL 10 addition.
-fn postgres_sequence_data_type_supported(server_version_num: Option<i32>) -> bool {
-    server_version_num.is_none_or(|version| version >= 100_000)
-}
-
-/// Decides whether the target sequence DDL may use `AS data_type`; only a plain
-/// PostgreSQL target is version-gated (Kingbase/openGauss keep the existing form).
+/// Decides whether the target sequence DDL may use `AS data_type`.
+///
+/// openGauss rejects the clause on every release even though it reports a
+/// PostgreSQL 9.2 version, so the capability is chosen from the target
+/// database type plus the version for plain PostgreSQL only (issue #17006).
 async fn target_supports_sequence_data_type_ddl(state: &AppState, pool_key: &str) -> bool {
     let (_, _, db_type, _) = transfer_pool_context(state, pool_key).await;
-    if db_type != Some(DatabaseType::Postgres) {
+    let Some(db_type) = db_type else {
         return true;
+    };
+    if db_type != DatabaseType::Postgres {
+        // openGauss rejects the clause on every release; every other target keeps
+        // the long-standing typed form.
+        return postgres_sequence_as_clause_supported(db_type, None);
     }
     let version = execute_read_on_pool(state, pool_key, "SHOW server_version_num")
         .await
         .ok()
         .and_then(|result| result.rows.first().and_then(|row| row.first()).and_then(server_version_num_of));
-    postgres_sequence_data_type_supported(version)
+    postgres_sequence_as_clause_supported(db_type, version)
+}
+
+/// Decides whether the target accepts openGauss `LARGE SEQUENCE` syntax.
+///
+/// Only openGauss stores a separate sequence category (`relkind` `L`/`Z`, up to
+/// `2^127 - 1`); every other target rejects the keyword, so a large sequence
+/// must fail loudly rather than be downgraded to an ordinary `CREATE SEQUENCE`.
+async fn target_supports_large_sequence_ddl(state: &AppState, pool_key: &str) -> bool {
+    let (_, _, db_type, _) = transfer_pool_context(state, pool_key).await;
+    let Some(db_type) = db_type else {
+        return false;
+    };
+    if postgres_large_sequence_supported(db_type) {
+        return true;
+    }
+    if db_type != DatabaseType::Postgres {
+        return false;
+    }
+    // A PostgreSQL connection saved with the openGauss driver profile targets
+    // openGauss and accepts the keyword just like a native OpenGauss config.
+    let configs = state.configs.read().await;
+    config_for_pool_key(pool_key, &configs)
+        .is_some_and(|config| is_opengauss_quote_config(&config.db_type, config.driver_profile.as_deref()))
 }
 
 fn server_version_num_of(value: &serde_json::Value) -> Option<i32> {
@@ -5444,11 +5479,17 @@ async fn sync_xugu_identity_sequences(
     Ok(())
 }
 
+/// A sequence bound to a table column (`OWNED BY`).
+///
+/// `large` keeps the openGauss `LARGE SEQUENCE` category (`relkind` `L`/`Z`)
+/// apart from an ordinary sequence: openGauss spells its `CREATE` / `ALTER` /
+/// `DROP` differently and rejects the ordinary form for a large one.
 #[derive(Debug, Clone)]
 struct PostgresOwnedSequence {
     name: String,
     owner_table: String,
     owner_column: String,
+    large: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5456,6 +5497,7 @@ struct PostgresSequenceSnapshot {
     name: String,
     owner_table: Option<String>,
     owner_column: Option<String>,
+    large: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5470,6 +5512,7 @@ struct PostgresTransferSequence {
     cache_value: String,
     last_value: Option<String>,
     is_called: Option<bool>,
+    large: bool,
 }
 
 fn postgres_sequence_qualified_name(schema: &str, sequence_name: &str) -> String {
@@ -5484,26 +5527,50 @@ fn postgres_sequence_qualified_name(schema: &str, sequence_name: &str) -> String
     }
 }
 
+/// Resolve the PostgreSQL sequence type for a source definition.
+///
+/// A source that already reports a PostgreSQL type keeps it when its bounds
+/// fit; openGauss reports `int16` (a 16-byte integer) for both ordinary and
+/// large sequences, so the target type is selected from the declared bounds
+/// instead. An explicit error is returned when no PostgreSQL sequence type can
+/// represent the range (issue #17006).
+fn postgres_transfer_sequence_data_type(sequence: &PostgresTransferSequence) -> Result<String, String> {
+    resolve_postgres_sequence_data_type(&sequence.data_type, &sequence.min_value, &sequence.max_value)
+}
+
 fn generate_postgres_transfer_sequence_create_ddl(
     sequence: &PostgresTransferSequence,
     schema: &str,
     if_not_exists: bool,
-    has_pg_sequence: bool,
-) -> String {
+    as_clause_supported: bool,
+    large_supported: bool,
+) -> Result<String, String> {
     let qualified_name = postgres_sequence_qualified_name(schema, &sequence.name);
     let cycle = if sequence.cycle { "CYCLE" } else { "NO CYCLE" };
     let idempotent = if if_not_exists { "IF NOT EXISTS " } else { "" };
+    if sequence.large && !large_supported {
+        return Err(format!(
+            "openGauss LARGE SEQUENCE {qualified_name} cannot be created on this target: LARGE SEQUENCE is openGauss-only syntax"
+        ));
+    }
+    let keyword = if sequence.large { "LARGE SEQUENCE" } else { "SEQUENCE" };
     // `AS data_type` is a PostgreSQL 10 addition (pg_sequence); pre-10
-    // sequences are always bigint and reject the clause.
-    let data_type_clause = if has_pg_sequence { format!("\n  AS {}", sequence.data_type) } else { String::new() };
-    format!(
-        "CREATE SEQUENCE {idempotent}{qualified_name}{data_type_clause}\n  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
+    // sequences are always bigint and reject the clause, and the openGauss family
+    // rejects it on every release (issue #17006). It does not apply to openGauss
+    // large sequences either (the default range is already 127-bit).
+    let data_type_clause = if as_clause_supported && !sequence.large {
+        format!("\n  AS {}", postgres_transfer_sequence_data_type(sequence)?)
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "CREATE {keyword} {idempotent}{qualified_name}{data_type_clause}\n  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
         start_value = sequence.start_value,
         increment = sequence.increment,
         min_value = sequence.min_value,
         max_value = sequence.max_value,
         cache_value = sequence.cache_value,
-    )
+    ))
 }
 
 fn generate_postgres_transfer_sequence_setval_sql(sequence: &PostgresTransferSequence, schema: &str) -> Option<String> {
@@ -5529,6 +5596,14 @@ fn validate_existing_postgres_sequence(
     let Some(existing) = existing else {
         return Ok(true);
     };
+
+    if existing.large != sequence.large {
+        return Err(format!(
+            "PostgreSQL sequence {} already exists as {} sequence",
+            postgres_sequence_qualified_name(schema, &sequence.name),
+            if existing.large { "a large" } else { "an ordinary" }
+        ));
+    }
 
     let owner_matches = match (existing.owner_table.as_deref(), existing.owner_column.as_deref()) {
         (None, None) => true,
@@ -12005,6 +12080,7 @@ async fn get_postgres_owned_sequences_for_transfer(
                 name: row.get::<_, String>(0),
                 owner_table,
                 owner_column: row.get::<_, String>(2),
+                large: row.get::<_, String>(3) == "true",
             })
         })
         .collect())
@@ -12018,7 +12094,7 @@ async fn get_postgres_sequence_names_for_transfer(
     let sql = format!(
         "SELECT c.relname FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE c.relkind = 'S' AND n.nspname = {} ORDER BY c.relname",
+         WHERE c.relkind IN ('S','L','z','Z') AND n.nspname = {} ORDER BY c.relname",
         quote_postgres_string_literal(schema)
     );
     Ok(execute_on_pool(state, pool_key, &sql)
@@ -12031,7 +12107,8 @@ async fn get_postgres_sequence_names_for_transfer(
 
 const POSTGRES_OWNED_SEQUENCES_SQL: &str = "SELECT c.relname, \
               t.relname, \
-              a.attname \
+              a.attname, \
+              CASE WHEN c.relkind IN ('L','Z') THEN 'true' ELSE 'false' END \
              FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              JOIN pg_depend d ON d.classid = 'pg_class'::regclass \
@@ -12041,7 +12118,7 @@ const POSTGRES_OWNED_SEQUENCES_SQL: &str = "SELECT c.relname, \
              JOIN pg_class t ON t.oid = d.refobjid \
              JOIN pg_namespace tn ON tn.oid = t.relnamespace AND tn.nspname = n.nspname \
              JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid \
-             WHERE c.relkind = 'S' AND n.nspname = $1 \
+             WHERE c.relkind IN ('S','L','z','Z') AND n.nspname = $1 \
              ORDER BY t.relname, c.relname";
 
 async fn get_postgres_sequence_snapshots_for_transfer(
@@ -12067,13 +12144,15 @@ async fn get_postgres_sequence_snapshots_for_transfer(
             name: row.get::<_, String>(0),
             owner_table: row.get::<_, Option<String>>(1),
             owner_column: row.get::<_, Option<String>>(2),
+            large: row.get::<_, String>(3) == "true",
         })
         .collect())
 }
 
 const POSTGRES_SEQUENCE_SNAPSHOTS_SQL: &str = "SELECT c.relname, \
               t.relname, \
-              a.attname \
+              a.attname, \
+              CASE WHEN c.relkind IN ('L','Z') THEN 'true' ELSE 'false' END \
              FROM pg_class c \
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              LEFT JOIN pg_depend d ON d.classid = 'pg_class'::regclass \
@@ -12082,7 +12161,7 @@ const POSTGRES_SEQUENCE_SNAPSHOTS_SQL: &str = "SELECT c.relname, \
                AND d.deptype IN ('a', 'i') \
              LEFT JOIN pg_class t ON t.oid = d.refobjid \
              LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid \
-             WHERE c.relkind = 'S' AND n.nspname = $1 \
+             WHERE c.relkind IN ('S','L','z','Z') AND n.nspname = $1 \
              ORDER BY c.relname";
 
 fn postgres_selected_sequences_sql(schema: &str, names: &[String], has_pg_sequence: bool) -> Option<String> {
@@ -12101,33 +12180,76 @@ fn postgres_selected_sequences_sql(schema: &str, names: &[String], has_pg_sequen
           COALESCE(s.seqincrement::text, '1'), \
           CASE WHEN COALESCE(s.seqcycle, false) THEN 'true' ELSE 'false' END, \
           COALESCE(s.seqcache::text, '1'), \
-          pg_sequence_last_value(c.oid)::text \
+          pg_sequence_last_value(c.oid)::text, \
+          CASE WHEN c.relkind IN ('L','Z') THEN 'true' ELSE 'false' END \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          LEFT JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid \
-         WHERE c.relkind = 'S' AND n.nspname = {schema_literal} AND c.relname IN ({name_list}) \
+         WHERE c.relkind IN ('S','L','z','Z') AND n.nspname = {schema_literal} AND c.relname IN ({name_list}) \
          ORDER BY c.relname",
         ));
     }
-    // PostgreSQL 9.0-9.6 predate pg_sequence and pg_sequence_last_value; there
-    // the sequence is a relation whose columns expose the same values. Each
-    // requested name came from pg_class (quoted as an identifier below).
+    // PostgreSQL 9.0-9.6 predate `pg_sequence` and `pg_sequence_last_value`;
+    // there the sequence is a relation whose columns expose the same values.
+    // openGauss takes this branch too (it has no `pg_sequence`) and reports
+    // `int16` bounds through the relation columns, so the 10th column reads the
+    // openGauss `LARGE` category (`relkind` `L`/`Z`) with an `EXISTS` subquery;
+    // a plain sequence (including every PostgreSQL 9.x one) answers `false`.
     let arms = names
         .iter()
         .map(|name| {
             format!(
                 "SELECT {name_lit} AS relname, 'bigint'::text AS data_type, \
                  start_value::text, min_value::text, max_value::text, increment_by::text, \
-                 CASE WHEN is_cycled THEN 'true' ELSE 'false' END AS cycle, cache_value::text, \
-                 last_value::text \
+                 CASE WHEN is_cycled THEN 'true'::text ELSE 'false'::text END AS cycle, cache_value::text, \
+                 last_value::text, \
+                 CASE WHEN EXISTS ( \
+                   SELECT 1 FROM pg_catalog.pg_class c \
+                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                   WHERE n.nspname = {schema_lit} AND c.relname = {name_lit} AND c.relkind IN ('L','Z') \
+                 ) THEN 'true'::text ELSE 'false'::text END AS is_large \
                  FROM {qualified}",
                 name_lit = quote_postgres_string_literal(name),
                 qualified = postgres_sequence_qualified_name(schema, name),
+                schema_lit = schema_literal,
             )
         })
         .collect::<Vec<_>>()
         .join(" UNION ALL ");
     Some(format!("SELECT * FROM ({arms}) sequences ORDER BY relname"))
+}
+
+/// Pre-PostgreSQL-10 / openGauss sibling of [`postgres_selected_sequences_sql`].
+///
+/// PostgreSQL 9.0-9.6 read sequence parameters from the sequence relation
+/// itself. openGauss reports `int16` in `information_schema.sequences` (its
+/// 16-byte integer), which is not a valid PostgreSQL `AS` operand; the
+/// declared bounds select the target type later in
+/// [`postgres_transfer_sequence_data_type`] (issue #17006). The `pg_class`
+/// join supplies the openGauss large-sequence category (`relkind` `L`/`Z`).
+fn postgres_selected_sequences_compat_sql(schema: &str, names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
+    Some(format!(
+        "SELECT s.sequence_name, \
+          s.data_type::text, \
+          COALESCE(s.start_value::text, '1'), \
+          COALESCE(s.minimum_value::text, '1'), \
+          COALESCE(s.maximum_value::text, '9223372036854775807'), \
+          COALESCE(s.increment::text, '1'), \
+          CASE WHEN upper(COALESCE(s.cycle_option, 'NO')) = 'YES' THEN 'true'::text ELSE 'false'::text END, \
+          '1', \
+          NULL::text, \
+          CASE WHEN c.relkind IN ('L','Z') THEN 'true'::text ELSE 'false'::text END \
+         FROM information_schema.sequences s \
+         JOIN pg_catalog.pg_class c ON c.relname = s.sequence_name \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace AND n.nspname = s.sequence_schema \
+         WHERE s.sequence_schema = {} AND s.sequence_name IN ({name_list}) \
+         ORDER BY s.sequence_name",
+        quote_postgres_string_literal(schema)
+    ))
 }
 
 async fn get_postgres_selected_sequences_for_transfer(
@@ -12146,9 +12268,28 @@ async fn get_postgres_selected_sequences_for_transfer(
     } else {
         opengauss::quote_postgres_ddl(&sql, source_quote)
     };
-    let mut sequences = execute_on_pool(state, pool_key, &sql)
-        .await?
-        .rows
+    // PostgreSQL 10 added `pg_sequence` and `pg_sequence_last_value`; pre-10 servers and the
+    // openGauss family reject that query, so fall back to `information_schema.sequences`
+    // instead of failing the whole transfer before any sequence is moved (issue #17006).
+    let rows = match execute_on_pool(state, pool_key, &sql).await {
+        Ok(result) => result.rows,
+        Err(primary_error) => {
+            let Some(compat_sql) = postgres_selected_sequences_compat_sql(schema, names) else {
+                return Ok(Vec::new());
+            };
+            let compat_sql = opengauss::quote_postgres_ddl(&compat_sql, source_quote);
+            match execute_on_pool(state, pool_key, &compat_sql).await {
+                Ok(result) => {
+                    log::debug!(
+                        "[postgres][transfer:sequences-compat-used] pg_sequence catalog unavailable ({primary_error}); serving sequence metadata from information_schema.sequences"
+                    );
+                    result.rows
+                }
+                Err(_) => return Err(primary_error),
+            }
+        }
+    };
+    let mut sequences = rows
         .into_iter()
         .filter_map(|row| {
             Some(PostgresTransferSequence {
@@ -12162,6 +12303,7 @@ async fn get_postgres_selected_sequences_for_transfer(
                 cache_value: json_string_cell(&row, 7)?,
                 last_value: json_string_cell(&row, 8),
                 is_called: None,
+                large: json_string_cell(&row, 9).as_deref() == Some("true"),
             })
         })
         .collect::<Vec<_>>();
@@ -12198,7 +12340,7 @@ async fn get_existing_postgres_sequence_names_for_transfer(
         "SELECT c.relname \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE c.relkind = 'S' AND n.nspname = {} AND c.relname IN ({name_list})",
+         WHERE c.relkind IN ('S','L','z','Z') AND n.nspname = {} AND c.relname IN ({name_list})",
         quote_postgres_string_literal(schema)
     );
     Ok(execute_on_pool(state, pool_key, &sql)
@@ -12289,6 +12431,7 @@ async fn plan_postgres_owned_sequences_for_transfer(
 
     let sequence_if_not_exists = target_supports_if_not_exists_ddl(state, context.target_pool_key).await;
     let sequence_data_type_supported = target_supports_sequence_data_type_ddl(state, context.target_pool_key).await;
+    let sequence_large_supported = target_supports_large_sequence_ddl(state, context.target_pool_key).await;
     let mut create_statements = Vec::new();
     let mut create_sequences = Vec::new();
     for sequence in &owned_sequences {
@@ -12306,7 +12449,8 @@ async fn plan_postgres_owned_sequences_for_transfer(
                 &request.target_schema,
                 sequence_if_not_exists,
                 sequence_data_type_supported,
-            ));
+                sequence_large_supported,
+            )?);
             create_sequences.push(sequence.clone());
         }
     }
@@ -12354,8 +12498,12 @@ async fn prepare_postgres_owned_sequences_for_transfer(
 /// Bind a planned sequence to its column after the table exists. Shared with the structure
 /// SQL preview so both render the identical statement.
 fn postgres_owned_sequence_bind_sql(request: &TransferRequest, sequence: &PostgresOwnedSequence) -> String {
+    // openGauss rejects the ordinary `ALTER SEQUENCE ... OWNED BY` on a large
+    // sequence (`"l" is not a sequence`), so the binding needs the matching
+    // `ALTER LARGE SEQUENCE` form (verified on openGauss 3.0 and 7.0).
+    let keyword = if sequence.large { "LARGE SEQUENCE" } else { "SEQUENCE" };
     format!(
-        "ALTER SEQUENCE {} OWNED BY {}.{}",
+        "ALTER {keyword} {} OWNED BY {}.{}",
         postgres_sequence_qualified_name(&request.target_schema, &sequence.name),
         qualified_table(&sequence.owner_table, &request.target_schema, &DatabaseType::Postgres, None),
         quote_identifier(&sequence.owner_column, &DatabaseType::Postgres)
@@ -13982,7 +14130,7 @@ fn postgres_transfer_relation_scope_filter(request: &TransferRequest) -> String 
             let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
             let table_filter =
                 if names.is_empty() { "FALSE".to_string() } else { format!("c.relname IN ({name_list})") };
-            format!("(c.relkind IN ('v','m') OR ({table_filter} AND c.relkind IN ('r','p','f','S'))) ")
+            format!("(c.relkind IN ('v','m') OR ({table_filter} AND c.relkind IN ('r','p','f','S','L','z','Z'))) ")
         }
         TransferObjectSelectionMode::Explicit(selections) => {
             let mut filters = Vec::new();
@@ -13995,16 +14143,19 @@ fn postgres_transfer_relation_scope_filter(request: &TransferRequest) -> String 
                     .join(", ");
                 filters.push(format!("(c.relkind IN ('r','p','f') AND c.relname IN ({names}))"));
             }
-            for (kind, relkind) in [
-                (TransferObjectKind::View, "v"),
-                (TransferObjectKind::MaterializedView, "m"),
-                (TransferObjectKind::Sequence, "S"),
+            // openGauss stores the LARGE SEQUENCE category as relkind `L`/`Z`
+            // alongside the ordinary `S`/`z`, so an explicit Sequence selection
+            // has to match every one of them.
+            for (kind, relkind_condition) in [
+                (TransferObjectKind::View, "c.relkind = 'v'"),
+                (TransferObjectKind::MaterializedView, "c.relkind = 'm'"),
+                (TransferObjectKind::Sequence, "c.relkind IN ('S','L','z','Z')"),
             ] {
                 let names = selected_object_names(selections, &kind);
                 if !names.is_empty() {
                     let name_list =
                         names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
-                    filters.push(format!("(c.relkind = '{relkind}' AND c.relname IN ({name_list}))"));
+                    filters.push(format!("({relkind_condition} AND c.relname IN ({name_list}))"));
                 }
             }
             if filters.is_empty() {
@@ -14082,7 +14233,10 @@ fn postgres_transfer_ownership_statements_sql(
                       WHEN 'm' THEN format('ALTER MATERIALIZED VIEW %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
                       WHEN 'v' THEN format('ALTER VIEW %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
                       WHEN 'f' THEN format('ALTER FOREIGN TABLE %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
+                      WHEN 'L' THEN format('ALTER LARGE SEQUENCE %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
+                      WHEN 'Z' THEN format('ALTER LARGE SEQUENCE %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
                       WHEN 'S' THEN format('ALTER SEQUENCE %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
+                      WHEN 'z' THEN format('ALTER SEQUENCE %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
                       ELSE format('ALTER TABLE %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
                     END"
         )
@@ -14094,7 +14248,10 @@ fn postgres_transfer_ownership_statements_sql(
                       WHEN 'm' THEN 'ALTER MATERIALIZED VIEW ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
                       WHEN 'v' THEN 'ALTER VIEW ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
                       WHEN 'f' THEN 'ALTER FOREIGN TABLE ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
+                      WHEN 'L' THEN 'ALTER LARGE SEQUENCE ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
+                      WHEN 'Z' THEN 'ALTER LARGE SEQUENCE ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
                       WHEN 'S' THEN 'ALTER SEQUENCE ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
+                      WHEN 'z' THEN 'ALTER SEQUENCE ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
                       ELSE 'ALTER TABLE ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
                     END"
         )
@@ -14533,7 +14690,7 @@ fn postgres_transfer_grant_statements_sql(
             "format( \
                  'GRANT %s ON %s %I.%I TO %s%s', \
                  string_agg(privilege_type, ', ' ORDER BY privilege_type), \
-                 CASE WHEN relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, \
+                 CASE WHEN relkind IN ('L','Z') THEN 'LARGE SEQUENCE' WHEN relkind IN ('S','z') THEN 'SEQUENCE' ELSE 'TABLE' END, \
                  {target_schema_literal}, relname, \
                  CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END, \
                  CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END \
@@ -14542,7 +14699,7 @@ fn postgres_transfer_grant_statements_sql(
     } else {
         format!(
             "'GRANT ' || string_agg(privilege_type, ', ' ORDER BY privilege_type) \
-                 || ' ON ' || CASE WHEN relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END \
+                 || ' ON ' || CASE WHEN relkind IN ('L','Z') THEN 'LARGE SEQUENCE' WHEN relkind IN ('S','z') THEN 'SEQUENCE' ELSE 'TABLE' END \
                  || ' ' || quote_ident({target_schema_literal}) || '.' || quote_ident(relname) \
                  || ' TO ' || CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END \
                  || CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END"
@@ -15771,6 +15928,33 @@ where
                 backup_name
             ));
         }
+        if is_postgres_family_target(&target_db_type) {
+            // The pre-pass frees an owned sequence's name by renaming it aside, but
+            // openGauss rejects `ALTER [LARGE] SEQUENCE ... RENAME TO` on a large
+            // sequence (`RENAME SEQUENCE is not yet supported.`), so a rebuild of a
+            // table owning one cannot be completed automatically. Fail before the
+            // first table rename so the target is left untouched.
+            let owned_large_sequences = get_postgres_owned_sequences_for_transfer(
+                state,
+                target_pool_key,
+                &request.target_schema,
+                std::slice::from_ref(target_table),
+            )
+            .await
+            .map_err(|e| format!("Failed to list owned sequences on target table '{target_table}': {e}"))?
+            .into_iter()
+            .filter(|sequence| sequence.large)
+            .map(|sequence| sequence.name)
+            .collect::<Vec<_>>();
+            if !owned_large_sequences.is_empty() {
+                return Err(format!(
+                    "Target table '{target_table}' owns large sequence(s) {}; openGauss cannot rename a \
+                     LARGE SEQUENCE, so drop_target_before_create cannot back them up. Drop or rebind the \
+                     sequence manually and retry the transfer.",
+                    owned_large_sequences.join(", ")
+                ));
+            }
+        }
         plan.push((table.clone(), target_table.clone(), backup_name));
     }
 
@@ -15903,8 +16087,12 @@ where
                         &format!("{}.{}#sequence:{}", request.source_schema, table, sequence.name),
                         &sequence.name,
                     )?;
+                    // openGauss rejects `ALTER [LARGE] SEQUENCE ... RENAME TO` on a large
+                    // sequence (`RENAME SEQUENCE is not yet supported.`), so the backup
+                    // pre-pass refuses such a table before reaching this point.
                     let rename_sequence_sql = format!(
-                        "ALTER SEQUENCE {}{} RENAME TO {}",
+                        "ALTER {}SEQUENCE {}{} RENAME TO {}",
+                        if sequence.large { "LARGE " } else { "" },
                         schema_prefix,
                         quote_identifier(&sequence.name, &DatabaseType::Postgres),
                         quote_identifier(&backup_sequence_name, &DatabaseType::Postgres)
@@ -18369,6 +18557,11 @@ where
     } else {
         target_supports_sequence_data_type_ddl(state, target_pool_key).await
     };
+    let sequence_large_supported = if selected_sequences.iter().any(|sequence| sequence.large) {
+        target_supports_large_sequence_ddl(state, target_pool_key).await
+    } else {
+        true
+    };
     for sequence in selected_sequences {
         if is_cancelled(&request.transfer_id).await {
             return Err("Cancelled".to_string());
@@ -18393,7 +18586,8 @@ where
             &request.target_schema,
             sequence_if_not_exists,
             sequence_data_type_supported,
-        );
+            sequence_large_supported,
+        )?;
         execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&create_sql, target_quote))
             .await
             .map_err(|e| format!("Failed to create PostgreSQL sequence {}: {e}", sequence.name))?;
@@ -21627,10 +21821,15 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
         #[test]
         fn postgres_if_not_exists_and_sequence_data_type_are_version_gated() {
-            assert!(postgres_sequence_data_type_supported(Some(100_000)));
-            assert!(!postgres_sequence_data_type_supported(Some(90_426)));
-            assert!(!postgres_sequence_data_type_supported(Some(90_223)));
-            assert!(postgres_sequence_data_type_supported(None));
+            // `AS <type>` arrived with PostgreSQL 10.
+            assert!(postgres_sequence_as_clause_supported(DatabaseType::Postgres, Some(100_000)));
+            assert!(!postgres_sequence_as_clause_supported(DatabaseType::Postgres, Some(90_426)));
+            assert!(!postgres_sequence_as_clause_supported(DatabaseType::Postgres, Some(90_223)));
+            assert!(postgres_sequence_as_clause_supported(DatabaseType::Postgres, None));
+            // openGauss reports a 9.x version on every release and rejects the
+            // clause on all of them, so the version must not decide it (#17006).
+            assert!(!postgres_sequence_as_clause_supported(DatabaseType::OpenGauss, Some(90_204)));
+            assert!(!postgres_sequence_as_clause_supported(DatabaseType::OpenGauss, None));
         }
 
         #[test]
@@ -21809,7 +22008,9 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(legacy.contains("(aclexplode(p.proacl)).*"));
             assert!(!legacy.contains("format("));
             assert!(legacy.contains("' ON SCHEMA ' || quote_ident('archive')"));
-            assert!(legacy.contains("' ON ' || CASE WHEN relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END"));
+            assert!(legacy.contains(
+                "' ON ' || CASE WHEN relkind IN ('L','Z') THEN 'LARGE SEQUENCE' WHEN relkind IN ('S','z') THEN 'SEQUENCE' ELSE 'TABLE' END"
+            ));
 
             request.objects = Some(vec![
                 TransferObjectSelection { object_type: TransferObjectKind::View, names: vec!["v_orders".into()] },
@@ -21972,7 +22173,10 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         fn postgres_owned_sequence_queries_support_pre_ten_catalogs() {
             assert!(!POSTGRES_OWNED_SEQUENCES_SQL.contains("pg_sequence"));
             assert!(!POSTGRES_SEQUENCE_SNAPSHOTS_SQL.contains("pg_sequence"));
-            assert!(POSTGRES_OWNED_SEQUENCES_SQL.contains("c.relkind = 'S'"));
+            assert!(POSTGRES_OWNED_SEQUENCES_SQL.contains("c.relkind IN ('S','L','z','Z')"));
+            assert!(
+                POSTGRES_OWNED_SEQUENCES_SQL.contains("CASE WHEN c.relkind IN ('L','Z') THEN 'true' ELSE 'false' END")
+            );
             assert!(POSTGRES_OWNED_SEQUENCES_SQL.contains("pg_depend"));
             assert!(POSTGRES_OWNED_SEQUENCES_SQL.contains("d.deptype = 'a'"));
             assert!(!POSTGRES_OWNED_SEQUENCES_SQL.contains("d.deptype IN ('a', 'i')"));
@@ -21992,21 +22196,22 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 cache_value: "7".into(),
                 last_value: Some("41".into()),
                 is_called: Some(true),
+                large: false,
             };
 
             assert_eq!(
-                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", true, true),
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", true, true, false).unwrap(),
                 "CREATE SEQUENCE IF NOT EXISTS \"archive\".\"biz_banner_id_seq\"\n  AS bigint\n  START WITH 5\n  INCREMENT BY 2\n  MINVALUE -10\n  MAXVALUE 999\n  CACHE 7\n  CYCLE"
             );
             // PostgreSQL 9.2-9.4 reject `CREATE SEQUENCE IF NOT EXISTS` just like the
             // index form, so legacy targets get the plain statement.
             assert_eq!(
-                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", false, true),
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", false, true, false).unwrap(),
                 "CREATE SEQUENCE \"archive\".\"biz_banner_id_seq\"\n  AS bigint\n  START WITH 5\n  INCREMENT BY 2\n  MINVALUE -10\n  MAXVALUE 999\n  CACHE 7\n  CYCLE"
             );
             // PostgreSQL 9.0-9.6 reject the `AS data_type` clause (10+).
             assert_eq!(
-                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", false, false),
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", false, false, false).unwrap(),
                 "CREATE SEQUENCE \"archive\".\"biz_banner_id_seq\"\n  START WITH 5\n  INCREMENT BY 2\n  MINVALUE -10\n  MAXVALUE 999\n  CACHE 7\n  CYCLE"
             );
             assert_eq!(
@@ -22022,6 +22227,199 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
             let never_called = PostgresTransferSequence { last_value: None, ..sequence };
             assert_eq!(generate_postgres_transfer_sequence_setval_sql(&never_called, "archive"), None);
+        }
+
+        /// openGauss reports `int16` for every sequence, so the transferred type must
+        /// come from the declared bounds: the reported case
+        /// (`MAXVALUE 9223372036854775807`) does not fit a smallint, and PostgreSQL
+        /// rejects that with "MAXVALUE (...) is out of range for sequence data type
+        /// smallint" (issue #17006).
+        #[test]
+        fn postgres_transfer_sequence_type_follows_the_source_bounds() {
+            let open_gauss_sequence = PostgresTransferSequence {
+                name: "seq_default".into(),
+                data_type: "int16".into(),
+                start_value: "1000".into(),
+                min_value: "1".into(),
+                max_value: "9223372036854775807".into(),
+                increment: "1".into(),
+                cycle: false,
+                cache_value: "1".into(),
+                last_value: None,
+                is_called: None,
+                large: false,
+            };
+
+            // A PostgreSQL target takes the type clause, and the type is the one the
+            // bounds allow.
+            let ddl = generate_postgres_transfer_sequence_create_ddl(&open_gauss_sequence, "public", true, true, false)
+                .unwrap();
+            assert!(ddl.contains("AS bigint"), "{ddl}");
+            assert!(ddl.contains("MAXVALUE 9223372036854775807"), "{ddl}");
+
+            // An openGauss target rejects the clause on every release, so the plain
+            // statement is emitted.
+            let ddl =
+                generate_postgres_transfer_sequence_create_ddl(&open_gauss_sequence, "public", false, false, false)
+                    .unwrap();
+            assert!(!ddl.contains("AS "), "{ddl}");
+            assert!(ddl.starts_with("CREATE SEQUENCE \"public\".\"seq_default\""), "{ddl}");
+
+            // A range that no PostgreSQL sequence type can hold fails loudly instead
+            // of migrating a sequence the target would reject.
+            let unrepresentable = PostgresTransferSequence {
+                max_value: "170141183460469231731687303715884105727".into(),
+                ..open_gauss_sequence
+            };
+            let error = generate_postgres_transfer_sequence_create_ddl(&unrepresentable, "public", true, true, false)
+                .expect_err("a range beyond bigint cannot be transferred");
+            assert!(error.contains("cannot be represented"), "{error}");
+        }
+
+        /// openGauss → openGauss transfer: the target profile turns both capability
+        /// probes off, so the statement is the plain `CREATE SEQUENCE` (no `IF NOT
+        /// EXISTS`, no `AS <type>`) followed by the `setval` restore. The full text
+        /// is pinned so a regression that reintroduces either clause is caught
+        /// before it reaches a real openGauss server (issue #17006).
+        #[test]
+        fn opengauss_to_opengauss_transfer_sequence_ddl_is_executable() {
+            let sequence = PostgresTransferSequence {
+                name: "seq_default".into(),
+                data_type: "int16".into(),
+                start_value: "1000".into(),
+                min_value: "1".into(),
+                max_value: "9223372036854775807".into(),
+                increment: "1".into(),
+                cycle: false,
+                cache_value: "1".into(),
+                last_value: Some("1000".into()),
+                is_called: Some(false),
+                large: false,
+            };
+            // The target is openGauss: both `postgres_ddl_if_not_exists_supported` and
+            // `postgres_sequence_as_clause_supported` answer false, which is what the
+            // async probes feed into the DDL builder.
+            let if_not_exists = postgres_ddl_if_not_exists_supported(DatabaseType::OpenGauss, Some(90_204));
+            let as_clause = postgres_sequence_as_clause_supported(DatabaseType::OpenGauss, Some(90_204));
+            assert!(!if_not_exists && !as_clause);
+
+            let ddl =
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "public", if_not_exists, as_clause, false)
+                    .unwrap();
+            assert_eq!(
+                ddl,
+                "CREATE SEQUENCE \"public\".\"seq_default\"\n  START WITH 1000\n  INCREMENT BY 1\n  MINVALUE 1\n  MAXVALUE 9223372036854775807\n  CACHE 1\n  NO CYCLE"
+            );
+            assert_eq!(
+                generate_postgres_transfer_sequence_setval_sql(&sequence, "public").as_deref(),
+                Some("SELECT setval('\"public\".\"seq_default\"', 1000, false)")
+            );
+        }
+
+        /// Split the `SELECT` list into its top-level columns.
+        ///
+        /// Commas inside `COALESCE(...)` / `CASE ... END` do not separate columns,
+        /// so the split tracks the parenthesis depth.
+        fn split_select_columns(sql: &str) -> Vec<String> {
+            let select_list = sql
+                .split_once("SELECT ")
+                .unwrap_or_else(|| panic!("no SELECT in {sql}"))
+                .1
+                .split_once(" FROM ")
+                .unwrap_or_else(|| panic!("no FROM in {sql}"))
+                .0;
+            let mut columns = Vec::new();
+            let mut current = String::new();
+            let mut depth = 0usize;
+            for ch in select_list.chars() {
+                match ch {
+                    '(' => {
+                        depth += 1;
+                        current.push(ch);
+                    }
+                    ')' => {
+                        depth -= 1;
+                        current.push(ch);
+                    }
+                    ',' if depth == 0 => {
+                        columns.push(current.trim().to_string());
+                        current.clear();
+                    }
+                    _ => current.push(ch),
+                }
+            }
+            columns.push(current.trim().to_string());
+            columns
+        }
+
+        /// The compatibility query the openGauss transfer path runs when the
+        /// primary `pg_sequence` catalog probe fails: its columns must match the
+        /// row order the transfer parser expects, and the reported `int16` must
+        /// resolve through the bounds later in the DDL builder.
+        #[test]
+        fn opengauss_sequence_metadata_query_matches_the_transfer_parser() {
+            let sql = postgres_selected_sequences_compat_sql("public", &["seq_default".to_string()]).unwrap();
+            let columns = split_select_columns(&sql);
+            // The transfer parser reads the row by index: name, data_type,
+            // start_value, min_value, max_value, increment, cycle, cache_value,
+            // last_value, is_large.
+            assert_eq!(columns.len(), 10, "{sql}");
+            assert_eq!(columns[0], "s.sequence_name", "{sql}");
+            assert_eq!(columns[1], "s.data_type::text", "{sql}");
+            assert!(columns[2].contains("s.start_value::text"), "{sql}");
+            assert!(columns[3].contains("s.minimum_value::text"), "{sql}");
+            assert!(columns[4].contains("s.maximum_value::text"), "{sql}");
+            assert!(columns[5].contains("s.increment::text"), "{sql}");
+            assert!(columns[6].contains("upper(COALESCE(s.cycle_option, 'NO')) = 'YES'"), "{sql}");
+            assert_eq!(columns[7], "'1'", "{sql}");
+            assert_eq!(columns[8], "NULL::text", "{sql}");
+            assert!(
+                columns[9].contains("CASE WHEN c.relkind IN ('L','Z') THEN 'true'::text ELSE 'false'::text END"),
+                "{sql}"
+            );
+            assert!(sql.contains("JOIN pg_catalog.pg_class c ON c.relname = s.sequence_name"), "{sql}");
+        }
+
+        /// The `pg_sequence` query and its openGauss fallback feed the same row
+        /// parser, so both must expose the same column order — a drifted column
+        /// silently moves `min_value` / `max_value` into another field and the
+        /// sequence then migrates with the wrong bounds.
+        #[test]
+        fn postgres_and_opengauss_sequence_queries_share_the_parser_column_order() {
+            let primary = postgres_selected_sequences_sql("public", &["seq_default".to_string()], true).unwrap();
+            let primary_columns = split_select_columns(&primary);
+            let compat = postgres_selected_sequences_compat_sql("public", &["seq_default".to_string()]).unwrap();
+            let compat_columns = split_select_columns(&compat);
+
+            assert_eq!(primary_columns.len(), compat_columns.len(), "{primary}");
+            assert_eq!(primary_columns[0], "c.relname", "{primary}");
+            assert!(primary_columns[1].contains("format_type(s.seqtypid"), "{primary}");
+            assert!(primary_columns[2].contains("s.seqstart::text"), "{primary}");
+            assert!(primary_columns[3].contains("s.seqmin::text"), "{primary}");
+            assert!(primary_columns[4].contains("s.seqmax::text"), "{primary}");
+            assert!(primary_columns[5].contains("s.seqincrement::text"), "{primary}");
+            assert!(primary_columns[6].contains("s.seqcycle"), "{primary}");
+            assert!(primary_columns[7].contains("s.seqcache::text"), "{primary}");
+            assert!(primary_columns[8].contains("pg_sequence_last_value"), "{primary}");
+            assert!(
+                primary_columns[9].contains("CASE WHEN c.relkind IN ('L','Z') THEN 'true' ELSE 'false' END"),
+                "{primary}"
+            );
+            assert!(compat_columns[9].contains("CASE WHEN c.relkind IN ('L','Z')"), "{compat}");
+        }
+
+        #[test]
+        fn postgres_sequence_metadata_falls_back_to_information_schema_without_pg_sequence() {
+            // openGauss has no `pg_sequence` catalog, so the metadata query has to
+            // fall back to `information_schema.sequences` instead of failing the
+            // whole transfer before any sequence is moved (issue #17006).
+            let sql = postgres_selected_sequences_compat_sql("public", &["seq_default".to_string()]).unwrap();
+            assert!(!sql.contains("pg_sequence"), "{sql}");
+            assert!(sql.contains("information_schema.sequences"), "{sql}");
+            assert!(sql.contains("s.sequence_schema = 'public'"), "{sql}");
+            assert!(sql.contains("s.data_type::text"), "{sql}");
+            assert!(sql.contains("upper(COALESCE(s.cycle_option, 'NO')) = 'YES'"), "{sql}");
+            assert!(postgres_selected_sequences_compat_sql("public", &[]).is_none());
         }
     }
 
@@ -28759,12 +29157,16 @@ $body$"#;
 
     #[test]
     fn postgres_if_not_exists_is_version_gated() {
-        assert!(postgres_if_not_exists_supported(Some(150_001)));
-        assert!(postgres_if_not_exists_supported(Some(90_500)));
-        assert!(!postgres_if_not_exists_supported(Some(90_499)));
-        assert!(!postgres_if_not_exists_supported(Some(90_223)));
+        assert!(postgres_ddl_if_not_exists_supported(DatabaseType::Postgres, Some(150_001)));
+        assert!(postgres_ddl_if_not_exists_supported(DatabaseType::Postgres, Some(90_500)));
+        assert!(!postgres_ddl_if_not_exists_supported(DatabaseType::Postgres, Some(90_499)));
+        assert!(!postgres_ddl_if_not_exists_supported(DatabaseType::Postgres, Some(90_223)));
         // Unknown version keeps the idempotent form used by every modern target.
-        assert!(postgres_if_not_exists_supported(None));
+        assert!(postgres_ddl_if_not_exists_supported(DatabaseType::Postgres, None));
+        // openGauss 3.0 rejects `IF NOT EXISTS` while 7 accepts it, and both
+        // report the same 9.x version, so the family uses the plain form (#17006).
+        assert!(!postgres_ddl_if_not_exists_supported(DatabaseType::OpenGauss, Some(90_204)));
+        assert!(!postgres_ddl_if_not_exists_supported(DatabaseType::OpenGauss, None));
     }
 
     #[test]
@@ -29137,6 +29539,7 @@ $body$"#;
             name: "it_quick_entry_id_seq".to_string(),
             owner_table: "it_quick_entry".to_string(),
             owner_column: "id".to_string(),
+            large: false,
         };
         let create_sql = format!("CREATE SEQUENCE {}", postgres_sequence_qualified_name("public", &sequence.name));
         let owner_sql = format!(
@@ -29160,6 +29563,7 @@ $body$"#;
             name: "ticket_id_seq".into(),
             owner_table: "ticket".into(),
             owner_column: "id".into(),
+            large: false,
         };
         let ddl = "CREATE TABLE \"src\".\"ticket\" (\n  \"id\" serial NOT NULL\n)";
 
@@ -29175,12 +29579,14 @@ $body$"#;
             name: "it_quick_entry_id_seq".to_string(),
             owner_table: "it_quick_entry".to_string(),
             owner_column: "id".to_string(),
+            large: false,
         };
 
         let conflicting = PostgresSequenceSnapshot {
             name: "it_quick_entry_id_seq".to_string(),
             owner_table: Some("other_table".to_string()),
             owner_column: Some("id".to_string()),
+            large: false,
         };
 
         let error = validate_existing_postgres_sequence(&source, Some(&conflicting), "archive").unwrap_err();
@@ -29236,6 +29642,7 @@ $body$"#;
             name: "it_quick_entry_id_seq".to_string(),
             owner_table: "it_quick_entry".to_string(),
             owner_column: "id".to_string(),
+            large: false,
         };
         let create_sql = format!("CREATE SEQUENCE {}", postgres_sequence_qualified_name("archive", &sequence.name));
         let owner_sql = format!(

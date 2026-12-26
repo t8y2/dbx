@@ -12061,6 +12061,8 @@ export default withEnglishFallback({
     searchFontStack: "フォントを検索または入力、カンマ区切り",
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
+    splitQueryResults: "各ペインにクエリ結果を表示",
+    splitQueryResultsDescription: "複数の SQL エディタを同時に表示している場合、それぞれのペインに対応するクエリ結果を表示します。",
     mcpWindowsNative: "デスクトップ版から直接インストールでき、PowerShell や CMD は不要です。",
     mcpManualCommands: "手動インストールコマンド（コピーのみ）",
     mcpCmdUnavailable: "CMD は Windows x64 のみ対応であり、先に安定版バージョン番号を取得する必要があります。",

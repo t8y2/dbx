@@ -42,6 +42,7 @@ const props = defineProps<
     detachedDropTarget?: boolean;
     /** Collapse the group to its tab strip while a plugin workbench tab owns the layout. */
     contentSuppressed?: boolean;
+    showQueryResults?: boolean;
   }
 >();
 
@@ -52,6 +53,7 @@ const emit = defineEmits<
     "toggle-zen-mode": [];
     "start-resize": [event: PointerEvent];
     "toggle-collapse": [];
+    "open-result-fullscreen": [button: HTMLElement];
     "detach-tab": [tab: QueryTab];
   }
 >();
@@ -62,7 +64,7 @@ const surfaceProps = computed<ContentAreaSurfaceProps>(() => ({
   activeTab: activeTab.value!,
   activeConnection: activeConnection.value,
   hasExecutableSql: props.hasExecutableSql,
-  activeOutputView: props.activeOutputView,
+  activeOutputView: props.showQueryResults && activeTab.value?.mode === "query" && activeTab.value.id !== props.activeTab?.id ? (activeTab.value.uiState?.activeOutputView ?? "result") : props.activeOutputView,
   formatSqlRequest: props.formatSqlRequest,
   compressSqlRequest: props.compressSqlRequest,
   keywordCaseRequest: props.keywordCaseRequest,
@@ -88,6 +90,9 @@ function focusActiveSurface(): boolean {
 
 defineExpose({
   tabIdsInDisplayOrder: () => tabBarRef.value?.tabIdsInDisplayOrder ?? props.tabIds,
+  copyActiveResult: (isValid: () => boolean) => activeSurfaceRef.value?.copyActiveResult(isValid) ?? false,
+  focusResultGrid: () => activeSurfaceRef.value?.focusResultGrid() ?? false,
+  cancelResultGridFocus: () => activeSurfaceRef.value?.cancelResultGridFocus(),
   focusSqlEditor: () => activeSurfaceRef.value?.focusSqlEditor() ?? false,
   focusActiveSurface,
   focusSearch: (target: Element | null = null) => activeSurfaceRef.value?.focusSearch(target) ?? false,
@@ -303,7 +308,16 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
       />
       <div ref="tabSurfaceRef" tabindex="-1" class="relative flex-1 min-h-0">
         <TabSurfaceCache v-if="activeTab" :active-id="activeTab.id" :tab-ids="tabIds">
-          <QueryEditorSurface v-if="activeTab?.mode === 'query'" :key="`query:${activeTab.id}`" ref="activeSurfaceRef" v-bind="surfaceBindings" :auto-focus="groupId === queryStore.focusedGroupId" class="h-full" />
+          <QueryEditorSurface
+            v-if="activeTab?.mode === 'query'"
+            :key="`query:${activeTab.id}`"
+            ref="activeSurfaceRef"
+            v-bind="surfaceBindings"
+            :show-results="showQueryResults"
+            :auto-focus="groupId === queryStore.focusedGroupId"
+            @open-result-fullscreen="emit('open-result-fullscreen', $event)"
+            class="h-full"
+          />
           <ContentArea v-else :key="`content:${activeTab.id}`" ref="activeSurfaceRef" v-bind="surfaceBindings" class="h-full" />
         </TabSurfaceCache>
         <slot v-else name="empty">

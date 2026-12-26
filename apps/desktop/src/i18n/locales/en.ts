@@ -11447,6 +11447,8 @@ export default {
     multiStatementDefaultViewDescription: "Choose whether batches with multiple SQL statements open in the result table or execution summary.",
     defaultExplainView: "Default view for execution plan",
     defaultExplainViewDescription: "Choose the default view displayed after running an execution plan (canvas, tree, summary, table, or raw).",
+    splitQueryResults: "Show query results in each split",
+    splitQueryResultsDescription: "When multiple SQL editors are visible, show the result of each query in its own editor pane.",
     queryResultMaxRows: "Maximum query result rows",
     queryResultMaxRowsEnabled: "Limit query result rows",
     queryResultMaxRowsDescription: "Caps rows returned by queries, table data, stored procedures, and continuous loading.",

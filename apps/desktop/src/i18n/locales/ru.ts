@@ -13242,6 +13242,8 @@ export default withEnglishFallback({
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
+    splitQueryResults: "Показывать результаты запроса в каждой панели",
+    splitQueryResultsDescription: "При одновременном отображении нескольких редакторов SQL показывать соответствующие результаты запросов в каждой панели.",
     mcpWindowsNative: "Установка напрямую в настольном приложении, без PowerShell или CMD.",
     mcpManualCommands: "Команда ручной установки (только копирование)",
     mcpCmdUnavailable: "CMD поддерживается только в Windows x64; сначала нужно получить номер стабильной версии.",

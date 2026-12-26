@@ -465,6 +465,9 @@ pub async fn plugin_file_pick_folder(
         return Err("workbench session id is required".to_string());
     }
     let data_dir = app.state::<Arc<AppState>>().inner().plugins.plugin_data_dir(&plugin_id);
+    // The installation container carries the token that binds persisted grants
+    // to this install; it disappears with an uninstall, grants do not.
+    let install_dir = app.state::<Arc<AppState>>().inner().plugins.root_dir().join(&plugin_id);
     let mut dialog = app.dialog().file();
     // Start the native picker in the folder behind the supplied recent id;
     // unknown ids or missing directories fall back to the OS default.
@@ -489,8 +492,14 @@ pub async fn plugin_file_pick_folder(
         let canonical = path.canonicalize().map_err(|error| format!("cannot resolve folder path: {error}"))?;
         let state = app.state::<PluginFileState>();
         let mut meta = open_folder(state.inner(), &plugin_id, &canonical, &session_id, read_only)?;
-        // Persist the consent and hand back only the opaque id.
-        meta.id = Some(folder::remember_recent_folder(&data_dir, &canonical, read_only));
+        // Persist the consent with the identity of the descriptor that was just
+        // opened, not with a fresh lookup of the path: the recorded grant can
+        // then only describe this directory object.
+        let identity = folder::grant_identity(state.inner(), &plugin_id, &meta.folder_handle_id)?;
+        let install_token = folder::install_token(&install_dir);
+        // Hand back only the opaque id.
+        meta.id =
+            Some(folder::remember_recent_folder(&data_dir, &canonical, read_only, identity, install_token.as_deref()));
         Ok(meta)
     })
     .await
@@ -507,9 +516,35 @@ pub async fn plugin_file_recent_folders(
     plugin_id: String,
 ) -> Result<Vec<folder::RecentFolderMeta>, String> {
     let data_dir = state.plugins.plugin_data_dir(&plugin_id);
-    tauri::async_runtime::spawn_blocking(move || folder::recent_folder_metas(&data_dir))
-        .await
-        .map_err(|error| error.to_string())
+    let install_dir = state.plugins.root_dir().join(&plugin_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let install_token = folder::install_token(&install_dir);
+        folder::recent_folder_metas(&data_dir, install_token.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// Revokes one persisted folder grant so it can never be reopened without a new
+/// dialog, and releases the handles a running workbench opened through it. This
+/// is the only way a user can withdraw consent without uninstalling the plugin,
+/// so the settings surface lists saved grants with this action next to them.
+#[tauri::command]
+pub async fn plugin_file_forget_folder_grant(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    reference: String,
+) -> Result<bool, String> {
+    if plugin_id.trim().is_empty() {
+        return Err("plugin id is required".to_string());
+    }
+    let data_dir = app.state::<Arc<AppState>>().inner().plugins.plugin_data_dir(&plugin_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<PluginFileState>();
+        folder::revoke_recent_folder(state.inner(), &data_dir, &plugin_id, &reference)
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Reopens a previously granted folder by opaque id without a dialog. Only ids
@@ -530,9 +565,11 @@ pub async fn plugin_file_open_folder_ref(
         return Err("workbench session id is required".to_string());
     }
     let data_dir = state.plugins.plugin_data_dir(&plugin_id);
+    let install_dir = state.plugins.root_dir().join(&plugin_id);
     tauri::async_runtime::spawn_blocking(move || {
-        let (record, path, identity) =
-            folder::verify_recent_grant(&data_dir, &reference).map_err(|error| match error {
+        let install_token = folder::install_token(&install_dir);
+        let (record, path, identity) = folder::verify_recent_grant(&data_dir, &reference, install_token.as_deref())
+            .map_err(|error| match error {
                 folder::RecentGrantError::Missing => "folder is not in this plugin's recent grants".to_string(),
                 folder::RecentGrantError::NeedsConfirmation => "grant_needs_confirmation".to_string(),
             })?;
@@ -747,6 +784,11 @@ pub async fn plugin_file_folder_write_binary(
     // One request matches the bridge validator and the documented 8 MiB base64
     // ceiling; larger files arrive as offset chunks.
     folder::check_folder_binary_payload(data_base64.len())?;
+    // `finish` only means something together with `offset`: accepting one alone
+    // would silently turn a malformed chunked request into a whole-file write.
+    if offset.is_some() != finish.is_some() {
+        return Err("chunked folder writes need both offset and finish".to_string());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())
         .map_err(|error| format!("invalid base64 payload: {error}"))?;

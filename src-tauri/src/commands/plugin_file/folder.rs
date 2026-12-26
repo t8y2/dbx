@@ -43,6 +43,15 @@ pub(super) const MAX_FOLDER_BINARY_BASE64_BYTES: usize = 8 * 1024 * 1024;
 /// user confirmed in the native picker are recorded; plugins see the opaque
 /// `id` instead of the path.
 const RECENT_FOLDERS_FILE: &str = "recent-folders.json";
+/// Marker that identifies one installation of a plugin.
+///
+/// `recent-folders.json` is plugin data and therefore survives an uninstall,
+/// and its removal can fail (a locked or read-only data directory). Binding
+/// every persisted grant to a token stored inside the plugin's *installation*
+/// container closes that hole: uninstalling removes the container, so a
+/// reinstall starts with a fresh token and grants recorded by the previous
+/// install can never be reopened silently.
+const INSTALL_TOKEN_FILE: &str = ".folder-grant-token";
 /// Keeps the dropdown short while covering day-to-day project switching.
 const MAX_RECENT_FOLDERS: usize = 10;
 /// Bounds the chunked uploads alive at once. Each in-flight upload holds a
@@ -160,6 +169,8 @@ fn open_dir_handle(path: &Path) -> Result<File, String> {
 /// receive `id`, so a path can never become a reusable credential. `identity`
 /// binds the consent to the directory that was actually selected; records
 /// written before this field existed have `None` and require re-consent.
+/// `install_token` ties the record to one installation, so a leftover file from
+/// an uninstalled plugin cannot be reused by a later install.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct RecentFolderRecord {
@@ -170,6 +181,8 @@ pub(super) struct RecentFolderRecord {
     pub(super) read_only: bool,
     #[serde(default)]
     pub(super) identity: Option<DirIdentity>,
+    #[serde(default)]
+    pub(super) install_token: Option<String>,
 }
 
 /// Plugin-facing entry for a recent project: opaque id, display name and a
@@ -240,6 +253,7 @@ fn load_recent_folders(data_dir: &Path) -> Vec<RecentFolderRecord> {
             path,
             read_only: false,
             identity: None,
+            install_token: None,
         })
         .collect();
     if !migrated.is_empty() {
@@ -264,20 +278,63 @@ fn write_recent_folders(data_dir: &Path, records: &[RecentFolderRecord]) -> Resu
     std::fs::rename(&temp, &target).map_err(|error| format!("cannot replace recent folders: {error}"))
 }
 
+/// Reads (or lazily creates) the token that identifies the current
+/// installation of a plugin, from its installation container.
+///
+/// `None` means the token cannot be established, in which case no persisted
+/// grant is considered valid and the user is asked again: consent that cannot
+/// be bound to an installation must not be reopened silently.
+pub(super) fn install_token(plugin_dir: &Path) -> Option<String> {
+    let path = plugin_dir.join(INSTALL_TOKEN_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(token) if !token.trim().is_empty() => return Some(token.trim().to_string()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            log::warn!("plugin folder: cannot read the install token: {error}");
+            return None;
+        }
+    }
+    let token = Uuid::new_v4().to_string();
+    if let Err(error) = std::fs::write(&path, &token) {
+        log::warn!("plugin folder: cannot record the install token: {error}");
+        return None;
+    }
+    Some(token)
+}
+
 /// Records one user consent (canonical path), deduplicated and capped, and
 /// returns the stable opaque id for it. Only a successful native-picker
 /// selection calls this, so the renderer can never add a grant on its own.
-pub(super) fn remember_recent_folder(data_dir: &Path, root: &Path, read_only: bool) -> String {
+///
+/// `identity` must come from the descriptor the grant was opened on (see
+/// [`grant_identity`]) and `install_token` from [`install_token`]: re-reading
+/// either value here would let a directory that replaced the selected one
+/// between the dialog and this write become the recorded consent.
+pub(super) fn remember_recent_folder(
+    data_dir: &Path,
+    root: &Path,
+    read_only: bool,
+    identity: DirIdentity,
+    install_token: Option<&str>,
+) -> String {
     let mut records = load_recent_folders(data_dir);
     let canonical = root.to_string_lossy().into_owned();
     let existing = records.iter().find(|record| record.path == canonical).cloned();
     let id = existing.as_ref().map(|record| record.id.clone()).unwrap_or_else(|| Uuid::new_v4().to_string());
     let name = existing.map(|record| record.name).unwrap_or_else(|| folder_display_name(root));
     records.retain(|record| record.path != canonical);
-    // Anchor the consent to the directory the user just confirmed. An
-    // inaccessible directory gets `None` and will require re-consent later.
-    let identity = dir_identity(root).ok();
-    records.insert(0, RecentFolderRecord { id: id.clone(), name, path: canonical, read_only, identity });
+    records.insert(
+        0,
+        RecentFolderRecord {
+            id: id.clone(),
+            name,
+            path: canonical,
+            read_only,
+            identity: Some(identity),
+            install_token: install_token.map(str::to_string),
+        },
+    );
     records.truncate(MAX_RECENT_FOLDERS);
     // History is a convenience: a failed write must not fail the grant.
     let _ = write_recent_folders(data_dir, &records);
@@ -302,10 +359,67 @@ pub(super) fn find_recent_folder(data_dir: &Path, id: &str) -> Option<RecentFold
     load_recent_folders(data_dir).into_iter().find(|record| record.id == id)
 }
 
-fn grant_identity_matches(record: &RecentFolderRecord) -> bool {
-    let Some(expected) = record.identity else {
+/// Drops one persisted grant, which is how a user withdraws consent for a
+/// folder without uninstalling the plugin. Reports whether a record existed.
+pub(super) fn forget_recent_folder(data_dir: &Path, id: &str) -> bool {
+    let mut records = load_recent_folders(data_dir);
+    let before = records.len();
+    records.retain(|record| record.id != id);
+    if records.len() == before {
+        return false;
+    }
+    match write_recent_folders(data_dir, &records) {
+        Ok(()) => true,
+        Err(error) => {
+            // The record is gone from memory either way, but reporting success
+            // would tell the user a permission they still have was revoked.
+            log::warn!("plugin folder: cannot persist the revoked grant: {error}");
+            false
+        }
+    }
+}
+
+/// Revokes one persisted grant and every live handle opened through it.
+///
+/// Dropping only the record would leave a workbench that is already open with a
+/// working grant, so the handles anchored on the same directory are released
+/// too (their staged uploads included). Reports whether a record existed.
+pub(crate) fn revoke_recent_folder(state: &PluginFileState, data_dir: &Path, plugin_id: &str, id: &str) -> bool {
+    let Some(record) = find_recent_folder(data_dir, id) else {
         return false;
     };
+    let root = Path::new(&record.path);
+    let removed: Vec<String> = {
+        let Ok(mut folders) = state.folders.lock() else {
+            return false;
+        };
+        let handles: Vec<String> = folders
+            .iter()
+            .filter(|(_, open)| open.plugin_id == plugin_id && open.root.as_path() == root)
+            .map(|(handle, _)| handle.clone())
+            .collect();
+        for handle in &handles {
+            folders.remove(handle);
+        }
+        handles
+    };
+    if !removed.is_empty() {
+        discard_chunk_uploads(state, |upload| removed.contains(&upload.folder_handle_id));
+        log::info!("plugin folder: revoked {} live handle(s) with the grant", removed.len());
+    }
+    forget_recent_folder(data_dir, id)
+}
+
+/// True when a persisted record may still be reopened without asking again:
+/// the install that recorded it is the current install, the recorded identity
+/// is present, and the path still resolves to that exact directory.
+fn grant_matches(record: &RecentFolderRecord, install_token: Option<&str>) -> bool {
+    let (Some(expected), Some(current)) = (record.identity, install_token) else {
+        return false;
+    };
+    if record.install_token.as_deref() != Some(current) {
+        return false;
+    }
     dir_identity(Path::new(&record.path)).map(|actual| actual == expected).unwrap_or(false)
 }
 
@@ -314,8 +428,9 @@ fn grant_identity_matches(record: &RecentFolderRecord) -> bool {
 pub(super) enum RecentGrantError {
     /// The id is not in this plugin's history.
     Missing,
-    /// The directory was replaced, became a link, or the record predates
-    /// identity tracking; native re-consent is required.
+    /// The directory was replaced, became a link, the record predates identity
+    /// tracking, or it was recorded by another installation; native re-consent
+    /// is required.
     NeedsConfirmation,
 }
 
@@ -325,8 +440,13 @@ pub(super) enum RecentGrantError {
 pub(super) fn verify_recent_grant(
     data_dir: &Path,
     id: &str,
+    install_token: Option<&str>,
 ) -> Result<(RecentFolderRecord, PathBuf, DirIdentity), RecentGrantError> {
     let record = find_recent_folder(data_dir, id).ok_or(RecentGrantError::Missing)?;
+    let current = install_token.ok_or(RecentGrantError::NeedsConfirmation)?;
+    if record.install_token.as_deref() != Some(current) {
+        return Err(RecentGrantError::NeedsConfirmation);
+    }
     let expected = record.identity.ok_or(RecentGrantError::NeedsConfirmation)?;
     let actual = dir_identity(Path::new(&record.path)).map_err(|_| RecentGrantError::NeedsConfirmation)?;
     if actual != expected {
@@ -337,7 +457,7 @@ pub(super) fn verify_recent_grant(
 }
 
 /// Lists recent projects, dropping folders that were deleted or moved.
-pub(crate) fn recent_folder_metas(data_dir: &Path) -> Vec<RecentFolderMeta> {
+pub(crate) fn recent_folder_metas(data_dir: &Path, install_token: Option<&str>) -> Vec<RecentFolderMeta> {
     let mut stored = load_recent_folders(data_dir);
     let before = stored.len();
     stored.retain(|record| Path::new(&record.path).is_dir());
@@ -347,7 +467,7 @@ pub(crate) fn recent_folder_metas(data_dir: &Path) -> Vec<RecentFolderMeta> {
     stored
         .into_iter()
         .map(|record| {
-            let needs_confirmation = !grant_identity_matches(&record);
+            let needs_confirmation = !grant_matches(&record, install_token);
             RecentFolderMeta {
                 label: display_label(Path::new(&record.path)),
                 id: record.id,
@@ -511,6 +631,19 @@ fn open_folder_impl(
         },
     );
     Ok(FolderHandleMeta { folder_handle_id, name, id: None, label })
+}
+
+/// Identity of the directory a live grant was opened on, taken from the
+/// descriptor itself rather than from the path. `pickFolder` persists exactly
+/// this value, so the recorded consent can only ever describe the directory
+/// object that was opened — never whatever the path names at record time.
+pub(super) fn grant_identity(
+    state: &PluginFileState,
+    plugin_id: &str,
+    folder_handle_id: &str,
+) -> Result<DirIdentity, String> {
+    let folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
+    Ok(lookup(&folders, plugin_id, folder_handle_id)?.identity)
 }
 
 /// Looks up a handle and enforces plugin ownership. Callers **must** invoke
@@ -828,16 +961,33 @@ struct DirChild {
     modified_at: Option<u64>,
 }
 
-/// Lists the children of an open directory descriptor.
+/// One batch of children plus the work it took to produce it.
+///
+/// `inspected` counts **every** directory entry the enumeration looked at,
+/// including the ones filtered out afterwards (`.`, `..`, dot-entries), so the
+/// scan budgets bound the real enumeration cost instead of the size of the
+/// surviving list.
+#[derive(Default)]
+struct ChildPage {
+    children: Vec<DirChild>,
+    inspected: usize,
+    truncated: bool,
+}
+
+/// Lists the children of an open directory descriptor while respecting both
+/// budgets **inside** the enumeration loop.
 ///
 /// Unix reads the entries with `fdopendir`/`readdir` on a duplicate of the
 /// descriptor and stats each one with `fstatat(AT_SYMLINK_NOFOLLOW)`: names and
 /// metadata come from the granted directory object itself, so a directory
-/// swapped at the path mid-scan cannot surface outside entries. Windows
-/// resolves the handle to its *current* final path (a rename moves that path
-/// with the object) and lists through it; listing never writes.
+/// swapped at the path mid-scan cannot surface outside entries. Windows queries
+/// the same directory handle with `NtQueryDirectoryFile`, so no path is involved
+/// on either platform; listing never writes.
+///
+/// `child_budget` bounds the entries returned and `scan_budget` the entries
+/// inspected; hitting either one stops the loop and flags `truncated`.
 #[cfg(unix)]
-fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
+fn list_children(handle: &File, child_budget: usize, scan_budget: usize) -> Result<ChildPage, String> {
     use std::os::fd::AsRawFd;
 
     // Re-open "." so the listing gets its own directory offset. `dup` would
@@ -863,8 +1013,14 @@ fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
         unsafe { ::libc::close(listing_fd) };
         return Err("cannot list directory".to_string());
     }
-    let mut children = Vec::new();
+    let mut page = ChildPage::default();
     loop {
+        // Budgets are checked before the next entry is read, so a directory with
+        // millions of children never materialises: the loop stops at the cap.
+        if page.children.len() >= child_budget || page.inspected >= scan_budget {
+            page.truncated = true;
+            break;
+        }
         // SAFETY: readdir returns a pointer owned by `directory` and valid until
         // the next call; the name is copied out before then.
         let entry = unsafe { ::libc::readdir(directory) };
@@ -873,7 +1029,10 @@ fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
         }
         // SAFETY: `entry` is non-null and its `d_name` is NUL-terminated.
         let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_string_lossy().into_owned();
-        if name.is_empty() || name == "." || name == ".." {
+        // Every entry counts against the scan budget, including the ones that
+        // are filtered out below.
+        page.inspected += 1;
+        if name.is_empty() || name.starts_with('.') {
             continue;
         }
         let Ok(component) = std::ffi::CString::new(name.clone()) else {
@@ -889,7 +1048,7 @@ fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
             continue;
         }
         let kind = status.st_mode & ::libc::S_IFMT;
-        children.push(DirChild {
+        page.children.push(DirChild {
             name,
             is_dir: kind == ::libc::S_IFDIR,
             is_file: kind == ::libc::S_IFREG,
@@ -900,7 +1059,7 @@ fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
     }
     // SAFETY: `directory` came from fdopendir and is still live.
     unsafe { ::libc::closedir(directory) };
-    Ok(children)
+    Ok(page)
 }
 
 /// Converts a split second/nanosecond timestamp into milliseconds since the
@@ -913,67 +1072,119 @@ fn modified_millis(seconds: i64, nanos: i64) -> Option<u64> {
     Some(seconds as u64 * 1000 + (nanos.max(0) as u64) / 1_000_000)
 }
 
-/// Windows listing through the handle's own final path; see [`list_children`].
+/// Windows listing straight off the verified directory handle.
+///
+/// `NtQueryDirectoryFile` with `FileIdBothDirectoryInformation` returns names and
+/// attributes in the same call, so the enumeration never converts the handle back
+/// to a path (a rename between the two would have listed a different directory)
+/// and never opens the entries again to stat them. Reparse points are reported,
+/// then filtered by the walk like on Unix.
 #[cfg(windows)]
-fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
+fn list_children(handle: &File, child_budget: usize, scan_budget: usize) -> Result<ChildPage, String> {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FileIdBothDirectoryInformation, NtQueryDirectoryFile, FILE_ID_BOTH_DIR_INFORMATION,
+    };
+    use windows_sys::Win32::Foundation::{STATUS_BUFFER_OVERFLOW, STATUS_NO_MORE_FILES, STATUS_SUCCESS};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-    let mut buffer = vec![0u16; 512];
+    // 64 KiB holds a few dozen records per call, so the buffer stays small while
+    // still amortising the syscall on directories with many children.
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut page = ChildPage::default();
+    let mut restart_scan = true;
     loop {
-        // SAFETY: `buffer` is writable for its whole length and the handle is
-        // live for the call.
-        let written = unsafe {
-            GetFinalPathNameByHandleW(handle.as_raw_handle() as _, buffer.as_mut_ptr(), buffer.len() as u32, 0)
+        if page.children.len() >= child_budget || page.inspected >= scan_budget {
+            page.truncated = true;
+            return Ok(page);
+        }
+        let mut status_block: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is live, `buffer` is writable for its whole length
+        // and `status_block` is a valid out-parameter for the duration of the call.
+        let status = unsafe {
+            NtQueryDirectoryFile(
+                handle.as_raw_handle() as _,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null(),
+                &mut status_block,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                FileIdBothDirectoryInformation,
+                false,
+                std::ptr::null(),
+                restart_scan,
+            )
         };
-        if written == 0 {
+        restart_scan = false;
+        if status == STATUS_NO_MORE_FILES {
+            return Ok(page);
+        }
+        if status != STATUS_SUCCESS && status != STATUS_BUFFER_OVERFLOW {
             return Err("cannot list directory".to_string());
         }
-        if (written as usize) < buffer.len() {
-            buffer.truncate(written as usize);
-            break;
+        // `Information` is the number of bytes actually filled; iterate only what
+        // the kernel produced instead of trusting the buffer length.
+        let filled = status_block.Information as usize;
+        let mut offset = 0usize;
+        loop {
+            if page.children.len() >= child_budget || page.inspected >= scan_budget {
+                page.truncated = true;
+                return Ok(page);
+            }
+            if offset + std::mem::size_of::<FILE_ID_BOTH_DIR_INFORMATION>() > filled {
+                return Err("cannot list directory".to_string());
+            }
+            // SAFETY: `offset` stays inside `filled`, and the record header fits
+            // in the bytes the kernel reported.
+            let record = unsafe { &*buffer.as_ptr().add(offset).cast::<FILE_ID_BOTH_DIR_INFORMATION>() };
+            let name_units = record.FileNameLength as usize / 2;
+            // SAFETY: the record's variable-length name follows the fixed header
+            // and `FileNameLength` bounds it inside the filled region.
+            let name_units_slice = unsafe { std::slice::from_raw_parts(record.FileName.as_ptr(), name_units) };
+            let name = String::from_utf16_lossy(name_units_slice);
+            page.inspected += 1;
+            if !name.is_empty() && !name.starts_with('.') {
+                let is_dir = record.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+                let is_symlink = record.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                page.children.push(DirChild {
+                    name,
+                    is_dir,
+                    is_file: !is_dir && !is_symlink,
+                    is_symlink,
+                    size: record.EndOfFile.max(0) as u64,
+                    modified_at: filetime_millis(record.LastWriteTime),
+                });
+            }
+            if record.NextEntryOffset == 0 {
+                break;
+            }
+            offset += record.NextEntryOffset as usize;
         }
-        buffer.resize(written as usize + 1, 0);
-    }
-    let path = PathBuf::from(String::from_utf16_lossy(&buffer));
-    let read = std::fs::read_dir(&path).map_err(|_| "cannot list directory".to_string())?;
-    let mut children = Vec::new();
-    for entry in read {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.is_empty() || name == "." || name == ".." {
-            continue;
+        if status == STATUS_BUFFER_OVERFLOW && filled == 0 {
+            // A single record did not fit; grow once and retry the same batch.
+            if buffer.len() >= 1024 * 1024 {
+                return Err("cannot list directory".to_string());
+            }
+            buffer.resize(buffer.len() * 2, 0);
         }
-        // `DirEntry::file_type` / `metadata` do not traverse reparse points.
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        children.push(DirChild {
-            name,
-            is_dir: meta.is_dir(),
-            is_file: meta.is_file(),
-            is_symlink: file_type.is_symlink(),
-            size: meta.len(),
-            modified_at: meta
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_millis() as u64),
-        });
     }
-    Ok(children)
 }
 
-/// Remaining platforms list by the resolved path; the grant root was already
-/// identity-checked by [`check_root_unchanged`].
+/// Converts a Windows FILETIME (100 ns ticks since 1601-01-01) to milliseconds
+/// since the Unix epoch, matching the value Unix listings report. Timestamps
+/// before 1970 yield `None`, like the Unix helper.
+#[cfg(windows)]
+fn filetime_millis(filetime: i64) -> Option<u64> {
+    const EPOCH_DIFFERENCE_MS: i64 = 11_644_473_600_000;
+    let millis = filetime / 10_000 - EPOCH_DIFFERENCE_MS;
+    (millis >= 0).then_some(millis as u64)
+}
+
+/// Remaining platforms have no anchored enumeration; refusing is safer than
+/// falling back to a path-based listing the grant does not cover.
 #[cfg(not(any(unix, windows)))]
-fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
-    let _ = handle;
+fn list_children(_handle: &File, _child_budget: usize, _scan_budget: usize) -> Result<ChildPage, String> {
     Err("directory listing is unavailable on this platform".to_string())
 }
 
@@ -1043,18 +1254,14 @@ fn walk_dir(
         return Ok(());
     }
     let dir_handle = open_under_root(grant, relative, true)?;
-    let mut children: Vec<DirChild> = Vec::new();
-    for child in list_children(&dir_handle)? {
-        if *scanned >= MAX_FOLDER_SCAN_ENTRIES || children.len() >= MAX_DIR_CHILDREN {
-            *truncated = true;
-            break;
-        }
-        *scanned += 1;
-        if child.name.starts_with('.') {
-            continue;
-        }
-        children.push(child);
+    // Both budgets travel into the enumeration, so a huge directory stops being
+    // read at the cap instead of being collected first and trimmed afterwards.
+    let page = list_children(&dir_handle, MAX_DIR_CHILDREN, MAX_FOLDER_SCAN_ENTRIES.saturating_sub(*scanned))?;
+    *scanned += page.inspected;
+    if page.truncated {
+        *truncated = true;
     }
+    let mut children = page.children;
     children.sort_by(|left, right| left.name.cmp(&right.name));
     for child in children {
         if out.len() >= MAX_FOLDER_ENTRIES || *scanned >= MAX_FOLDER_SCAN_ENTRIES {
@@ -1500,7 +1707,13 @@ impl ChunkUpload {
     /// Flushes the staged bytes and replaces the destination with them. This is
     /// the only place a chunked write touches the previous file.
     fn complete(self) -> Result<(), String> {
-        self.file.sync_all().map_err(|error| format!("cannot flush staged file: {error}"))?;
+        if let Err(error) = self.file.sync_all() {
+            // Bytes that cannot be flushed are not a valid export: drop the
+            // staging entry so a half-flushed file is never left behind for a
+            // later attempt to commit.
+            self.discard();
+            return Err(format!("cannot flush staged file: {error}"));
+        }
         let committed = commit_staged(&self.directory, &self.temp_name);
         if committed.is_err() {
             self.discard();
@@ -1608,9 +1821,15 @@ pub(super) fn folder_write_bytes_chunk(
     // agree with the one captured when the upload started.
     let current_identity = directory.identity()?;
     if offset == 0 {
-        // Restarting at offset 0 replaces an earlier abandoned attempt.
-        if let Some(previous) = uploads.remove(&key) {
-            previous.discard();
+        // Only one export may own a destination at a time. Chunks carry no
+        // upload id and are routed by (plugin, grant, path) alone, so replacing
+        // the staging file here would let a second export take over A's upload:
+        // when both first chunks have the same length, A's next chunk passes the
+        // offset check and the destination is committed as a mix of both. A
+        // second start is therefore refused until the first upload finishes,
+        // fails, or its handle is closed.
+        if uploads.contains_key(&key) {
+            return Err("another chunked write to this path is still in progress".to_string());
         }
         if uploads.len() >= MAX_CHUNK_UPLOADS {
             return Err("too many pending folder writes".to_string());
@@ -1725,7 +1944,16 @@ pub(crate) fn forget_recent_folders(data_dir: &Path) {
     match std::fs::remove_file(&path) {
         Ok(()) => log::info!("plugin folder: revoked persisted grants for an uninstalled plugin"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => log::warn!("plugin folder: cannot revoke persisted grants: {error}"),
+        Err(error) => {
+            // The file cannot be unlinked (locked or read-only directory): clear
+            // its contents instead, so a reinstall still has nothing to reopen.
+            // If even that write fails, the install token keeps the leftover
+            // records unusable because the container carrying it is gone.
+            log::warn!("plugin folder: cannot remove persisted grants ({error}); clearing them instead");
+            if let Err(error) = write_recent_folders(data_dir, &[]) {
+                log::warn!("plugin folder: cannot clear persisted grants: {error}");
+            }
+        }
     }
 }
 
@@ -1954,6 +2182,29 @@ mod tests {
         GrantRoot { path: root.to_path_buf(), handle: Arc::new(open_dir_handle(root).expect("open dir anchor")) }
     }
 
+    /// Directory standing in for the plugin's installation container: the
+    /// install token lives inside it, so deleting it models a reinstall.
+    const INSTALL_CONTAINER: &str = "plugin-container";
+
+    /// Records a grant exactly the way `pickFolder` does: the canonical path the
+    /// dialog resolved, identity from the descriptor that was opened, and the
+    /// token of the installation container.
+    fn record_grant(data: &Path, dir: &Path) -> String {
+        let container = data.join(INSTALL_CONTAINER);
+        std::fs::create_dir_all(&container).unwrap();
+        let token = install_token(&container).expect("install token");
+        let canonical = dir.canonicalize().expect("canonical folder");
+        remember_recent_folder(data, &canonical, false, dir_identity(&canonical).unwrap(), Some(&token))
+    }
+
+    /// Token of the current installation, creating it on demand like the
+    /// command layer does.
+    fn current_token(data: &Path) -> Option<String> {
+        let container = data.join(INSTALL_CONTAINER);
+        std::fs::create_dir_all(&container).unwrap();
+        install_token(&container)
+    }
+
     #[test]
     fn open_folder_registers_handle() {
         let dir = temp_dir("open");
@@ -2028,6 +2279,20 @@ mod tests {
         let result = folder_list(&state, OWNER, &meta.folder_handle_id, None, None).unwrap();
         assert!(result.truncated, "the scan reports truncation");
         assert!(result.entries.len() <= MAX_DIR_CHILDREN);
+
+        // The budget must stop the enumeration itself, not the list that survives
+        // it: `inspected` stays at the cap instead of walking every child.
+        let handle = open_under_root(&grant_for(&dir), "", true).unwrap();
+        let page = list_children(&handle, MAX_DIR_CHILDREN, MAX_FOLDER_SCAN_ENTRIES).unwrap();
+        assert_eq!(page.children.len(), MAX_DIR_CHILDREN, "the child budget bounds the result");
+        assert!(page.truncated, "hitting a budget is reported");
+        // `.` and `..` are counted as inspected even though they are skipped,
+        // which is exactly the accounting the budget relies on.
+        assert!(
+            page.inspected <= MAX_DIR_CHILDREN + 2,
+            "enumeration must stop at the budget, inspected {}",
+            page.inspected
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2131,6 +2396,41 @@ mod tests {
         assert!(folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "a.bin", b"y", true, 2, false).is_err());
         folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "a.bin", b"y", true, 1, true).unwrap();
         assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), b"xy");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two exports to the same path must not share one staging file: a second
+    /// start is refused, so the first export's remaining chunks can only ever
+    /// append to its own bytes.
+    #[test]
+    fn concurrent_chunked_writes_cannot_interleave() {
+        let dir = temp_dir("chunk-interleaved");
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        // Export A starts; the chunk length is the one B will send too, which is
+        // the case that used to slip past the offset check.
+        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "both.bin", b"AAAAAAAA", true, 0, false)
+            .unwrap();
+        // Export B starts after A for the same destination: refused instead of
+        // taking over A's staging file.
+        let collision =
+            folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "both.bin", b"BBBBBBBB", true, 0, false);
+        assert_eq!(collision.unwrap_err(), "another chunked write to this path is still in progress");
+        assert!(!dir.join("both.bin").exists(), "a refused start must not touch the destination");
+
+        // A finishes and the committed file contains A's bytes only.
+        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "both.bin", b"!A", false, 8, true).unwrap();
+        assert_eq!(std::fs::read(dir.join("both.bin")).unwrap(), b"AAAAAAAA!A");
+        // The refused start left no staging entry of its own behind.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(CHUNK_TEMP_PREFIX))
+            .collect();
+        assert!(leftovers.is_empty(), "staging entries must be renamed away, found {leftovers:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2760,16 +3060,19 @@ mod tests {
         let legacy = serde_json::to_vec(&vec![granted.to_string_lossy().into_owned()]).unwrap();
         std::fs::write(recent_folders_path(&data), legacy).unwrap();
 
-        let first = recent_folder_metas(&data);
+        let first = recent_folder_metas(&data, None);
         assert_eq!(first.len(), 1);
         // The legacy list is upgraded on disk immediately, so a restart (which
         // re-reads the file) keeps the same opaque id and `openFolderRef` works.
-        let second = recent_folder_metas(&data);
+        let second = recent_folder_metas(&data, None);
         assert_eq!(second[0].id, first[0].id);
         // A legacy record has no identity to compare against, so it must ask
         // for native re-consent instead of silently re-granting access.
         assert!(second[0].needs_confirmation);
-        assert_eq!(verify_recent_grant(&data, &second[0].id).unwrap_err(), RecentGrantError::NeedsConfirmation);
+        assert_eq!(
+            verify_recent_grant(&data, &second[0].id, current_token(&data).as_deref()).unwrap_err(),
+            RecentGrantError::NeedsConfirmation
+        );
         assert!(find_recent_folder(&data, &second[0].id).is_some());
 
         let _ = std::fs::remove_dir_all(&data);
@@ -2787,11 +3090,11 @@ mod tests {
             })
             .collect();
         for dir in &dirs {
-            remember_recent_folder(&data, dir, false);
+            record_grant(&data, dir);
         }
         // Re-granting an older folder moves it back to the front instead of duplicating.
-        let kept_id = remember_recent_folder(&data, &dirs[2], false);
-        let metas = recent_folder_metas(&data);
+        let kept_id = record_grant(&data, &dirs[2]);
+        let metas = recent_folder_metas(&data, current_token(&data).as_deref());
         assert_eq!(metas.len(), MAX_RECENT_FOLDERS);
         assert_eq!(metas[0].id, kept_id);
         assert_eq!(metas[0].name, "project-2");
@@ -2800,7 +3103,10 @@ mod tests {
         assert!(metas[0].label.starts_with("…/") || metas[0].label.starts_with("~/"));
         // The opaque id resolves back to the recorded directory, and no path is
         // exposed on the plugin-facing entry.
-        assert_eq!(find_recent_folder(&data, &kept_id).unwrap().path, dirs[2].to_string_lossy());
+        assert_eq!(
+            find_recent_folder(&data, &kept_id).unwrap().path,
+            dirs[2].canonicalize().unwrap().to_string_lossy()
+        );
 
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -2812,11 +3118,11 @@ mod tests {
         let gone = data.join("gone");
         std::fs::create_dir_all(&alive).unwrap();
         std::fs::create_dir_all(&gone).unwrap();
-        remember_recent_folder(&data, &alive, false);
-        remember_recent_folder(&data, &gone, false);
+        record_grant(&data, &alive);
+        record_grant(&data, &gone);
         std::fs::remove_dir_all(&gone).unwrap();
 
-        let metas = recent_folder_metas(&data);
+        let metas = recent_folder_metas(&data, current_token(&data).as_deref());
         assert_eq!(metas.len(), 1);
         assert_eq!(metas[0].name, "alive");
 
@@ -2939,7 +3245,7 @@ mod tests {
     fn uninstall_revokes_persisted_folder_grants() {
         let data = temp_dir("uninstall-data");
         let granted = temp_dir("uninstall-target");
-        let id = remember_recent_folder(&data, &granted, false);
+        let id = record_grant(&data, &granted);
         assert!(find_recent_folder(&data, &id).is_some());
         // Unrelated plugin data must survive the revocation.
         std::fs::write(data.join("storage.json"), b"{\"key\":1}").unwrap();
@@ -2947,14 +3253,74 @@ mod tests {
         forget_recent_folders(&data);
 
         assert!(find_recent_folder(&data, &id).is_none(), "the grant must be gone after uninstall");
-        assert_eq!(verify_recent_grant(&data, &id).unwrap_err(), RecentGrantError::Missing);
-        assert!(recent_folder_metas(&data).is_empty());
+        assert_eq!(
+            verify_recent_grant(&data, &id, current_token(&data).as_deref()).unwrap_err(),
+            RecentGrantError::Missing
+        );
+        assert!(recent_folder_metas(&data, current_token(&data).as_deref()).is_empty());
         assert!(data.join("storage.json").exists(), "unrelated plugin data must be preserved");
         // Revoking twice (or on a plugin that never had grants) is a no-op.
         forget_recent_folders(&data);
 
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&granted);
+    }
+
+    /// Concurrent replacement of the **grant root** on every platform: the root is
+    /// swapped for another real directory while reads, listings and writes run.
+    /// Only `rename`, so it also exercises the Windows handle-anchored path.
+    #[test]
+    fn concurrent_root_replacement_keeps_the_grant_on_its_own_directory() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let dir = temp_dir("root-swap");
+        std::fs::write(dir.join("keep.erm"), "INSIDE").unwrap();
+        let replacement = temp_dir("root-swap-replacement");
+        std::fs::write(replacement.join("keep.erm"), "OUTSIDE").unwrap();
+        std::fs::write(replacement.join("secret.erm"), "OUTSIDE").unwrap();
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let stop = stop.clone();
+            let dir = dir.clone();
+            let replacement = replacement.clone();
+            let parked = dir.with_extension("parked");
+            let _ = std::fs::remove_dir_all(&parked);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    // Swap the consented directory out and another one in, then
+                    // restore it: the path keeps changing under the grant.
+                    if std::fs::rename(&dir, &parked).is_ok() {
+                        let _ = std::fs::rename(&replacement, &dir);
+                        let _ = std::fs::rename(&dir, &replacement);
+                        let _ = std::fs::rename(&parked, &dir);
+                    }
+                }
+            })
+        };
+        for _ in 0..200 {
+            if let Ok(text) = folder_read_text(&state, OWNER, &meta.folder_handle_id, "keep.erm") {
+                assert_eq!(text, "INSIDE", "a read must only see the granted directory");
+            }
+            if let Ok(list) = folder_list(&state, OWNER, &meta.folder_handle_id, None, None) {
+                assert!(
+                    list.entries.iter().all(|entry| entry.name != "secret.erm"),
+                    "a listing must only see the granted directory"
+                );
+            }
+            let _ = folder_write_text(&state, OWNER, &meta.folder_handle_id, "out.erm", "TEXT", true);
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+
+        assert!(!replacement.join("out.erm").exists(), "a write must never land in the replacement");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&replacement);
     }
 
     /// Windows coverage for the no-follow walk: a directory reparse point inside
@@ -2992,16 +3358,17 @@ mod tests {
     fn persisted_grant_rejects_replaced_directory() {
         let data = temp_dir("identity-data");
         let dir = temp_dir("identity-persisted");
-        let id = remember_recent_folder(&data, &dir, false);
-        assert!(verify_recent_grant(&data, &id).is_ok());
+        let id = record_grant(&data, &dir);
+        assert!(verify_recent_grant(&data, &id, current_token(&data).as_deref()).is_ok());
 
         let moved = dir.with_extension("moved");
         let _ = std::fs::remove_dir_all(&moved);
         std::fs::rename(&dir, &moved).unwrap();
         std::fs::create_dir_all(&dir).unwrap();
 
-        assert_eq!(verify_recent_grant(&data, &id).unwrap_err(), RecentGrantError::NeedsConfirmation);
-        let metas = recent_folder_metas(&data);
+        let token = current_token(&data);
+        assert_eq!(verify_recent_grant(&data, &id, token.as_deref()).unwrap_err(), RecentGrantError::NeedsConfirmation);
+        let metas = recent_folder_metas(&data, token.as_deref());
         assert_eq!(metas.len(), 1);
         assert!(metas[0].needs_confirmation, "a replaced directory must require re-consent");
 
@@ -3015,8 +3382,8 @@ mod tests {
     fn persisted_grant_rejects_symlink_replacement() {
         let data = temp_dir("identity-symlink-data");
         let dir = temp_dir("identity-symlink-target");
-        let id = remember_recent_folder(&data, &dir, false);
-        assert!(verify_recent_grant(&data, &id).is_ok());
+        let id = record_grant(&data, &dir);
+        assert!(verify_recent_grant(&data, &id, current_token(&data).as_deref()).is_ok());
 
         let moved = dir.with_extension("moved");
         let _ = std::fs::remove_dir_all(&moved);
@@ -3025,8 +3392,9 @@ mod tests {
 
         // symlink_metadata sees the link itself and refuses it, even though the
         // link points at the original directory.
-        assert_eq!(verify_recent_grant(&data, &id).unwrap_err(), RecentGrantError::NeedsConfirmation);
-        assert!(recent_folder_metas(&data)[0].needs_confirmation);
+        let token = current_token(&data);
+        assert_eq!(verify_recent_grant(&data, &id, token.as_deref()).unwrap_err(), RecentGrantError::NeedsConfirmation);
+        assert!(recent_folder_metas(&data, token.as_deref())[0].needs_confirmation);
 
         let _ = std::fs::remove_file(&dir);
         let _ = std::fs::remove_dir_all(&data);
@@ -3044,10 +3412,68 @@ mod tests {
         }]);
         std::fs::write(recent_folders_path(&data), serde_json::to_vec(&legacy).unwrap()).unwrap();
 
-        assert_eq!(verify_recent_grant(&data, "legacy-id").unwrap_err(), RecentGrantError::NeedsConfirmation);
-        assert!(recent_folder_metas(&data)[0].needs_confirmation);
+        let token = current_token(&data);
+        assert_eq!(
+            verify_recent_grant(&data, "legacy-id", token.as_deref()).unwrap_err(),
+            RecentGrantError::NeedsConfirmation
+        );
+        assert!(recent_folder_metas(&data, token.as_deref())[0].needs_confirmation);
 
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reinstall must not inherit the previous install's grants, even when the
+    /// uninstall could not delete `recent-folders.json`: the install token lives
+    /// in the installation container, which the uninstall does remove.
+    #[test]
+    fn reinstall_invalidates_leftover_grants() {
+        let data = temp_dir("reinstall-data");
+        let granted = temp_dir("reinstall-target");
+        let id = record_grant(&data, &granted);
+        assert!(verify_recent_grant(&data, &id, current_token(&data).as_deref()).is_ok());
+
+        // Uninstall removed the container but the grant file survived (a locked
+        // or read-only data directory), then the plugin was installed again.
+        std::fs::remove_dir_all(data.join(INSTALL_CONTAINER)).unwrap();
+        assert!(find_recent_folder(&data, &id).is_some(), "the leftover record is still on disk");
+
+        let token = current_token(&data);
+        assert_eq!(verify_recent_grant(&data, &id, token.as_deref()).unwrap_err(), RecentGrantError::NeedsConfirmation);
+        assert!(
+            recent_folder_metas(&data, token.as_deref())[0].needs_confirmation,
+            "a leftover record from another install must require re-consent"
+        );
+
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&granted);
+    }
+
+    /// The settings surface revokes one saved folder permission at a time: the
+    /// record disappears and any live handle opened through it is released.
+    #[test]
+    fn revoking_one_grant_releases_its_live_handle() {
+        let data = temp_dir("revoke-data");
+        let first = temp_dir("revoke-first");
+        let second = temp_dir("revoke-second");
+        let state = PluginFileState::default();
+        let first_meta = open_folder(&state, OWNER, &first, SESSION, false).unwrap();
+        let second_meta = open_folder(&state, OWNER, &second, SESSION, false).unwrap();
+        let first_id = record_grant(&data, &first);
+        let second_id = record_grant(&data, &second);
+
+        assert!(revoke_recent_folder(&state, &data, OWNER, &first_id));
+        assert!(find_recent_folder(&data, &first_id).is_none());
+        // The revoked folder can no longer be read through its handle.
+        assert!(folder_list(&state, OWNER, &first_meta.folder_handle_id, None, None).is_err());
+        // The other grant keeps working.
+        assert!(find_recent_folder(&data, &second_id).is_some());
+        assert!(folder_list(&state, OWNER, &second_meta.folder_handle_id, None, None).is_ok());
+        // Revoking what is already gone reports no record.
+        assert!(!revoke_recent_folder(&state, &data, OWNER, &first_id));
+
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&first);
+        let _ = std::fs::remove_dir_all(&second);
     }
 }

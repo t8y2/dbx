@@ -1226,7 +1226,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       });
       const onDemandJoin = !!completionContext.joinContinuation && usesOnDemandOnlyCompletionColumns();
       const shouldResolveAsyncCompletion = tableNameCompletion || shouldResolveColumnCompletion || onDemandJoin;
-      // 超时后重新打开同一文档的候选菜单时，直接消费已完成的结果，避免重复查询
+      // 后台刷新同一文档的候选菜单时直接使用已完成的结果，避免重复查询
       if (typedActivation && ready && ready.epoch === epoch - 1 && ready.doc === currentState.doc && ready.position === position) return ready.result;
       const localResult = buildLocalSqlCompletionResult(completionContext, fullDoc, position, completionScope, localSchema);
       // 预加载只包含部分表，即使本地有候选也要按当前前缀查询，避免同时启动两次刷新
@@ -1246,33 +1246,41 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         return null;
       }
 
+      const loadCompletion = () => performAsyncCompletionWithResult(epoch, completionContext, fullDoc, position, completionScope, localSchema, !tableNameCompletion || (!!localResult && !searchTablePrefix));
+      // 已打开的编辑器可以先显示本地候选，再在输入停顿后刷新。没有可刷新的菜单时直接等待完整结果
+      if (searchTablePrefix && localResult && view.value && runtime.codeMirrorStartCompletion && runtime.codeMirrorCompletionStatus) {
+        const isCurrent = () => epoch === completionEpoch && view.value?.state.doc === currentState.doc && view.value.state.selection.main.head === position;
+        const timer = setTimeout(() => {
+          if (!isCurrent()) return;
+          queueTableCompletionRefresh(async () => {
+            if (!isCurrent()) return;
+            try {
+              const remote = await loadCompletion();
+              if (remote && isCurrent()) await refreshActiveSqlCompletion(fullDoc, position, completionContext, remote);
+            } catch {
+              // 远端查询失败时保留已展示的本地候选
+            }
+          });
+        }, COMPLETION_DEBOUNCE_DELAY_MS);
+        context.addEventListener("abort", () => clearTimeout(timer));
+        return localResult;
+      }
+
       // Give each request its own timer and resolver. Clearing a shared timer
       // without resolving its request leaves CodeMirror waiting for stale results.
       return new Promise<ReturnType<typeof buildCompletionResult>>((resolve) => {
-        const timer = setTimeout(
-          async () => {
-            if (epoch !== completionEpoch) {
-              resolve(null);
-              return;
-            }
-            try {
-              const pending = performAsyncCompletionWithResult(epoch, completionContext, fullDoc, position, completionScope, localSchema, !tableNameCompletion || (!!localResult && !searchTablePrefix));
-              const result = searchTablePrefix && localResult ? await completionMetadata.withCompletionLatencyBudget(pending, localResult) : await pending;
-              if (result && result === localResult) {
-                // 慢请求先显示本地候选，远端返回后仅刷新仍在输入同一前缀的菜单
-                void pending
-                  .then((remote) => {
-                    if (remote && epoch === completionEpoch) return refreshActiveSqlCompletion(fullDoc, position, completionContext, remote);
-                  })
-                  .catch(() => {});
-              }
-              resolve(epoch === completionEpoch ? (result ?? localResult) : null);
-            } catch {
-              resolve(epoch === completionEpoch ? localResult : null);
-            }
-          },
-          searchTablePrefix && localResult ? 0 : COMPLETION_DEBOUNCE_DELAY_MS,
-        );
+        const timer = setTimeout(async () => {
+          if (epoch !== completionEpoch) {
+            resolve(null);
+            return;
+          }
+          try {
+            const result = await loadCompletion();
+            resolve(epoch === completionEpoch ? (result ?? localResult) : null);
+          } catch {
+            resolve(epoch === completionEpoch ? localResult : null);
+          }
+        }, COMPLETION_DEBOUNCE_DELAY_MS);
         context.addEventListener("abort", () => {
           clearTimeout(timer);
           resolve(null);
@@ -1482,8 +1490,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   function tableSchemaQualification(completionContext: SqlCompletionContext, scope: CompletionMetadataScope, crossSchemaFallback = false) {
     const mode = settingsStore.editorSettings.tableCompletionSchemaQualification;
-    // 跨 schema 兜底和未指定 schema 的 PostgreSQL 查询可能命中搜索路径之外的唯一表名
-    return (crossSchemaFallback || searchesAcrossPostgresSchemas(completionContext, scope)) && mode !== "never" ? "always" : mode;
+    // 未选择 schema 时唯一表名也可能不在默认搜索路径中。Oracle 仍按当前用户和 PUBLIC 同义词的规则处理
+    const unscoped = completionContext.suggestTables && !completionContext.qualifier && !scope.schema && isSchemaAware(props.databaseType) && !isOracleCompletionDatabase(props.databaseType);
+    return (crossSchemaFallback || unscoped) && mode !== "never" ? "always" : mode;
   }
 
   function buildLocalSqlCompletionResult(completionContext: ReturnType<typeof getSqlCompletionContext>, fullDoc: string, position: number, scope: CompletionMetadataScope, localSchema: SqlLocalSchemaOverlay) {

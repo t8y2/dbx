@@ -850,7 +850,6 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     isMissingTableMetadataError,
     listCompletionColumnsForEditor,
     listCompletionTablesWithLatencyBudget,
-    withCompletionLatencyBudget,
     prefetchCompletionTables,
     allowsOnDemandQualifiedTableCompletion,
     completionPrefixCacheKey,

@@ -8,7 +8,7 @@ import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 
-function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", local: SqlCompletionTable[] = [], schemas: string[] = []) {
+function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
   const schema = databaseType === "postgres" ? "public" : databaseType === "sqlserver" ? "dbo" : undefined;
   const props = { connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" ? ("mysql" as const) : databaseType };
   const list = vi.fn(async (_id: string, _db: string, _prefix: string, _limit: number, _schema?: string, _global?: boolean): Promise<SqlCompletionTable[]> => []);
@@ -33,9 +33,10 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", loc
   };
   type Options = Parameters<typeof useQueryEditorCompletion>[0];
   const connectionStore = store as unknown as Options["connectionStore"];
-  const view = shallowRef(null);
+  const view = shallowRef<EditorView | null>(null);
   const metadata = useQueryEditorCompletionMetadata({ props, view, connectionStore, sqlBehaviorDialect: () => props.dialect, semanticCompletionEnabled: true, maxCompletionTables: 200, onDemandMinPrefix: 2, remoteLatencyBudgetMs: 120 });
   const settings = { completionTriggerMode: "positional", sqlFormatter: {}, excludedCompletionItems: [], snippets: [], tableCompletionSchemaQualification: "collision", generateSqlQuoteIdentifiers: true };
+  const runtime: Options["runtime"] = { codeMirrorSnippetCompletion: snippetCompletion, codeMirrorCompletionStatus: null, codeMirrorInsertCompletionText: null, codeMirrorStartCompletion: null, imeCompositionActive: false };
   const completion = useQueryEditorCompletion({
     props,
     view,
@@ -44,7 +45,7 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", loc
     settingsStore: { editorSettings: settings } as unknown as Options["settingsStore"],
     t: ((key: string) => key) as Options["t"],
     sqlDriverProfile: computed(() => undefined),
-    runtime: { codeMirrorSnippetCompletion: snippetCompletion, codeMirrorCompletionStatus: null, codeMirrorInsertCompletionText: null, codeMirrorStartCompletion: null, imeCompositionActive: false },
+    runtime,
     batchSelection: {
       clearBatchColumnSelectionSession: () => {},
       prepareBatchColumnSelectionSession: () => null,
@@ -53,7 +54,7 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", loc
       cacheBatchColumnSelectionOption: (_key: unknown, option: unknown) => option,
     } as unknown as Options["batchSelection"],
     isEditorComposing: () => false,
-    debounceDelayMs: 0,
+    debounceDelayMs,
     triggerDeferDelayMs: 0,
     maxCompletionTables: 200,
     onDemandTableLimit: 20,
@@ -73,7 +74,7 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", loc
     item.apply({ state, dispatch } as unknown as EditorView, item, result.from, sql.length);
     return state.update(dispatch.mock.calls[0]![0]).state.doc.toString();
   }
-  return { list, suggest, settings, accept };
+  return { list, suggest, settings, accept, props, completion, view, runtime };
 }
 
 describe("table name completion with partial metadata (#17168)", () => {
@@ -155,5 +156,85 @@ describe("table name completion with partial metadata (#17168)", () => {
     const { list, suggest } = editor("mysql", [{ name: "orders", type: "table" }]);
     list.mockRejectedValue(new Error("offline"));
     expect(await suggest("SELECT * FROM ord")).toEqual(["orders"]);
+  });
+});
+
+describe("unscoped and interactive table completion (#17168)", () => {
+  it.each(["sqlserver", "postgres"] as const)("qualifies unique external tables when no %s schema is selected", async (dialect) => {
+    const { props, settings, list, accept } = editor(dialect);
+    props.schema = undefined;
+    list.mockResolvedValue([{ name: "archived_orders", type: "table", schema: "archive" }]);
+    expect(await accept("SELECT * FROM archi")).toBe("SELECT * FROM archive.archived_orders");
+    expect(await accept("SELECT * FROM archive.archi")).toBe("SELECT * FROM archive.archived_orders");
+    settings.tableCompletionSchemaQualification = "never";
+    expect(await accept("SELECT * FROM archi")).toBe("SELECT * FROM archived_orders");
+  });
+
+  it("preserves collision mode for the selected SQL Server schema", async () => {
+    const { list, accept } = editor("sqlserver");
+    list.mockResolvedValue([{ name: "orders", type: "table", schema: "dbo" }]);
+    expect(await accept("SELECT * FROM ord")).toBe("SELECT * FROM orders");
+  });
+
+  it("immediately shows local matches and refreshes once after typing stops", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", globalThis);
+    try {
+      const { list, completion, view, runtime } = editor("mysql", [{ name: "orders", type: "table" }], [], 150);
+      list.mockResolvedValue([{ name: "orders_remote", type: "table" }]);
+      runtime.codeMirrorCompletionStatus = () => "active";
+      runtime.codeMirrorStartCompletion = vi.fn(() => true);
+      for (const prefix of ["or", "ord", "orde"]) {
+        const sql = "SELECT * FROM " + prefix;
+        const state = EditorState.create({ doc: sql, selection: { anchor: sql.length } });
+        view.value = { state } as EditorView;
+        const local = vi.fn();
+        void completion.provideSqlCompletions(new CompletionContext(state, sql.length, false)).then(local);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(local).toHaveBeenCalledWith(expect.objectContaining({ options: expect.arrayContaining([expect.objectContaining({ label: "orders" })]) }));
+        await vi.advanceTimersByTimeAsync(60);
+        expect(list).not.toHaveBeenCalled();
+      }
+      await vi.advanceTimersByTimeAsync(89);
+      expect(list).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(list.mock.calls.map((call) => call[2])).toEqual(["orde"]);
+      expect(runtime.codeMirrorStartCompletion).toHaveBeenCalledOnce();
+      const state = view.value!.state;
+      const updated = await completion.provideSqlCompletions(new CompletionContext(state, state.doc.length, true));
+      expect(
+        updated?.options
+          .filter((i) => i.type === "table")
+          .map((i) => i.label)
+          .sort(),
+      ).toEqual(["orders", "orders_remote"]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(list).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("skips a scheduled lookup when the cursor moves before the next completion request", async () => {
+    vi.useFakeTimers();
+    try {
+      const { list, completion, view, runtime } = editor("mysql", [{ name: "orders", type: "table" }], [], 150);
+      runtime.codeMirrorCompletionStatus = () => "active";
+      runtime.codeMirrorStartCompletion = vi.fn(() => true);
+      const doc = "SELECT * FROM ord";
+      const state = EditorState.create({ doc, selection: { anchor: doc.length } });
+      view.value = { state } as EditorView;
+      const local = vi.fn();
+      void completion.provideSqlCompletions(new CompletionContext(state, doc.length, false)).then(local);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(local).toHaveBeenCalledOnce();
+      view.value = { state: state.update({ selection: { anchor: 0 } }).state } as EditorView;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(list).not.toHaveBeenCalled();
+      expect(runtime.codeMirrorStartCompletion).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

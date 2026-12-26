@@ -290,7 +290,7 @@ describe("settings search", () => {
     expect(searchSettings(webEntries, "desktop", "en")).toEqual([]);
   });
 
-  it("exposes WebDAV and S3 sync in Web settings without exposing snippet sync", () => {
+  it("exposes WebDAV, S3, and manual snippet sync in Web settings", () => {
     const webEntries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: true, visibleCategories: new Set<SettingsCategory>(["sync"]) }, translate, categoryLabels);
 
     expect(webEntries.map((entry) => entry.id)).toEqual([
@@ -311,10 +311,21 @@ describe("settings search", () => {
       "sync-s3-object-key",
       "sync-s3-force-path-style",
       "sync-s3-auto-upload",
+      "sync-snippet",
+      "sync-snippet-provider",
+      "sync-snippet-id",
+      "sync-snippet-token",
       "sync-secrets",
       "sync-secrets-passphrase",
       "sync-sync-remember-web-dav-password",
       "sync-sync-auto-upload",
+      "sync-sync-git-lab-instance",
+      "sync-sync-snippet-remember-token",
+      "sync-sync-snippet-passphrase",
+      "sync-sync-snippet-remember-passphrase",
+      "sync-sync-snippet-include-secrets",
+      "sync-sync-snippet-restore-secrets",
+      "sync-sync-snippet-secrets-passphrase",
     ]);
   });
 

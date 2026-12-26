@@ -7812,7 +7812,9 @@ async fn begin_transaction_session(
         TxnPoolHandle::Postgres(pg_pool) => {
             let conn = pg_pool.get().await.map_err(|e| format!("Failed to get Postgres connection: {e}"))?;
             let begin_sql = postgres_transaction_begin_sql(consistent_snapshot);
-            conn.execute_typed(begin_sql, &[]).await.map_err(|e| format!("BEGIN failed: {e}"))?;
+            conn.execute_typed(begin_sql, &[])
+                .await
+                .map_err(|e| format!("BEGIN failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
             if let Some(schema) = schema {
                 db::postgres::set_postgres_search_path(
                     &conn,
@@ -8764,8 +8766,12 @@ async fn rotate_clean_read_only_snapshot(conn: &mut TxnConnection, schema: Optio
             Ok(())
         }
         TxnConnection::Postgres(conn) => {
-            conn.execute_typed("ROLLBACK", &[]).await.map_err(|e| format!("ROLLBACK failed: {e}"))?;
-            conn.execute_typed("BEGIN", &[]).await.map_err(|e| format!("BEGIN failed: {e}"))?;
+            conn.execute_typed("ROLLBACK", &[])
+                .await
+                .map_err(|e| format!("ROLLBACK failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
+            conn.execute_typed("BEGIN", &[])
+                .await
+                .map_err(|e| format!("BEGIN failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
             if let Some(schema) = db::postgres::normalize_postgres_schema_context(schema) {
                 db::postgres::set_postgres_search_path(
                     conn,
@@ -8824,7 +8830,9 @@ async fn rollback_manual_txn_connection_with_postgres_timeout(
                     .await
                     .map_err(|error| format!("ROLLBACK failed: {error}"))?;
             } else {
-                conn.execute_typed("ROLLBACK", &[]).await.map_err(|e| format!("ROLLBACK failed: {e}"))?;
+                conn.execute_typed("ROLLBACK", &[])
+                    .await
+                    .map_err(|e| format!("ROLLBACK failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
             }
         }
         TxnConnection::Mysql(Some(conn)) => {
@@ -9213,7 +9221,9 @@ pub async fn commit_manual_transaction(state: &AppState, txn_session_id: &str) -
     match &mut *conn {
         TxnConnection::SqlServer { .. } => return Err("SQL Server transaction must use its commit handler".to_string()),
         TxnConnection::Postgres(conn) => {
-            conn.execute_typed("COMMIT", &[]).await.map_err(|e| format!("COMMIT failed: {e}"))?;
+            conn.execute_typed("COMMIT", &[])
+                .await
+                .map_err(|e| format!("COMMIT failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
         }
         TxnConnection::Mysql(Some(conn)) => {
             conn.query_drop("COMMIT").await.map_err(|e| format!("COMMIT failed: {e}"))?;

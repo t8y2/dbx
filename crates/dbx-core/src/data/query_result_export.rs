@@ -4181,13 +4181,8 @@ mod tests {
             assert!(!first.sql_to_execute.to_ascii_uppercase().contains("LIMIT"));
             assert!(!first.sql_to_execute.to_ascii_uppercase().contains("OFFSET"));
 
-            let next = build_export_query_pagination_plan(
-                &request,
-                500,
-                500,
-                Some("xugu-export-session".to_string()),
-                true,
-            );
+            let next =
+                build_export_query_pagination_plan(&request, 500, 500, Some("xugu-export-session".to_string()), true);
             assert_eq!(next.sql_to_execute, sql);
             assert!(next.page_sql.is_none());
             assert_eq!(next.page_limit, Some(500));

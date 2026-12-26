@@ -8971,12 +8971,13 @@ function dismissCellDetailPanel() {
   closeCellDetails();
 }
 
-function escapeCellDetails() {
+function escapeCellDetails(fromGrid = false) {
   // Portalled overlays may keep focus in the grid. Let their own Escape handlers win.
   // Context menus close during capture, but remain mounted until Vue's next update.
   if (document.querySelector("[data-dbx-context-menu], [data-slot='dialog-content'][data-state='open'], [data-slot='popover-content'][data-state='open'], [data-slot='dropdown-menu-content'][data-state='open']")) return false;
-  // Preserve the editors' existing Escape behavior even when a toolbar button has focus.
-  if (isEditingDetail.value) {
+  // Escape from the grid dismisses an untouched value editor. Input and toolbar focus continue to cancel editing.
+  const dismissUntouchedValueEditor = fromGrid && activeCellDetailTab.value === "valueEditor" && !hasPendingDetailEditorDraft.value;
+  if (isEditingDetail.value && !dismissUntouchedValueEditor) {
     if (activeCellDetailTab.value === "valueEditor") {
       if (detailTemporalEditorConfig.value) cancelValueEditorEdit();
       else restoreDetailOriginalValue();
@@ -11456,11 +11457,12 @@ function hydrateCellDetailTarget(target: { rowIndex: number; col: number }) {
   if (item && isLargeValuePreview(item, target.col)) void hydrateLargeValueCell(item.id, target.col);
 }
 
-function showCellDetails(rowIndex: number, colIndex: number) {
+function showCellDetails(rowIndex: number, colIndex: number, preferredTab: "valueEditor" | "details" = "valueEditor") {
   closeMongoJsonPreview();
   resetDetailEdit();
   detailCell.value = { rowIndex, col: colIndex };
-  activeCellDetailTab.value = defaultCellDetailTab();
+  const detail = activeCellDetail.value;
+  activeCellDetailTab.value = detail?.isEditable && !detail.isSourceTruncated ? preferredTab : defaultCellDetailTab();
   showCellDetail.value = true;
   hydrateCellDetailTarget(detailCell.value);
   // Move focus off the trigger so Escape can close the newly opened panel.
@@ -13322,7 +13324,7 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
 
   const target = event.target;
   if (event.key === "Escape" && !event.isComposing && cellDetailPanelActive.value && target instanceof Element && (target === gridRef.value || target.closest("[data-cell-detail-panel]"))) {
-    if (escapeCellDetails()) {
+    if (escapeCellDetails(target === gridRef.value)) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -13848,7 +13850,7 @@ async function copyDetailSqlCondition() {
 async function openDialogCellInSidePanel() {
   const detail = dialogCellDetail.value;
   if (!detail) return;
-  showCellDetails(detail.rowNumber - 1, detail.colIndex);
+  showCellDetails(detail.rowNumber - 1, detail.colIndex, "details");
   cellDetailDialogOpen.value = false;
   await nextTick();
   if (detail.isEditable) await startDetailEdit();

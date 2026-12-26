@@ -47,11 +47,19 @@ describe("read-only write unlock", () => {
     const store = useReadOnlyUnlockStore();
     store.rememberWindow(connection.id, 60_000);
     expect(connectionIsEffectivelyReadOnly(connection)).toBe(true);
-    for (const sql of ["SELECT 1", "-- preview\nFROM orders", "FROM orders SELECT id; SELECT 2"]) {
+    for (const sql of [
+      "SELECT 1",
+      "-- preview\nFROM orders",
+      "FROM orders SELECT id; SELECT 2",
+      "FROM orders SELECT replace(name, 'a', 'b')",
+      "WITH src AS (SELECT name FROM orders) SELECT replace (name, 'a', 'b') FROM src",
+    ]) {
       await expect(ensureReadOnlyWriteAccess({ connection, sql })).resolves.toBe(true);
     }
     expect(toast).not.toHaveBeenCalled();
     expect(sqlLooksLikeMutation("FROM orders", "postgres")).toBe(true);
+    expect(sqlLooksLikeMutation("FROM orders SELECT replace(name, 'a', 'b'); INSERT INTO orders VALUES (1)", "duckdb")).toBe(true);
+    expect(sqlLooksLikeMutation("WITH src AS (SELECT 1) INSERT INTO orders SELECT * FROM src", "duckdb")).toBe(true);
     for (const sql of ["FROM orders; DELETE FROM orders", "FROM orders SELECT id INTO archive", "UNKNOWN command"]) {
       await expect(ensureReadOnlyWriteAccess({ connection, sql })).resolves.toBe(false);
     }

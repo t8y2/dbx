@@ -123,10 +123,46 @@ pub fn read_only_init_statement(sql: &str) -> Result<std::borrow::Cow<'_, str>, 
         "SET" | "RESET" | "LOAD" | "INSTALL" | "USE" | "SELECT" | "FROM" | "SHOW" | "DESCRIBE" | "DESC" => {
             return Ok(Cow::Borrowed(sql))
         }
-        "CREATE"
-            if keyword(1) == "SECRET" || (keyword(1) == "OR" && keyword(2) == "REPLACE" && keyword(3) == "SECRET") =>
+        // Match the safe metadata PRAGMAs in dbx-sql-core, excluding assignments.
+        "PRAGMA"
+            if matches!(
+                keyword(1).as_str(),
+                "TABLE_INFO"
+                    | "TABLE_XINFO"
+                    | "INDEX_LIST"
+                    | "INDEX_INFO"
+                    | "FOREIGN_KEY_LIST"
+                    | "DATABASE_LIST"
+                    | "COMPILE_OPTIONS"
+                    | "DATA_VERSION"
+            ) && matches!(tokens.get(2).map(|t| &t.token), None | Some(Token::LParen))
+                && !tokens.iter().any(|t| t.token == Token::Eq) =>
         {
             return Ok(Cow::Borrowed(sql))
+        }
+        "WITH" | "EXPLAIN" => {
+            // WITH can introduce DML and EXPLAIN ANALYZE executes its argument.
+            for i in 1..tokens.len() {
+                match keyword(i).as_str() {
+                    "REPLACE" | "INSERT" if tokens.get(i + 1).is_some_and(|t| t.token == Token::LParen) => (),
+                    "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "REPLACE" | "CREATE" | "DROP" | "ALTER" | "TRUNCATE"
+                    | "COPY" | "ATTACH" | "CALL" | "EXECUTE" | "INTO" => {
+                        return Err("Write operation in read-only DuckDB initialization query");
+                    }
+                    _ => (),
+                }
+            }
+            return Ok(Cow::Borrowed(sql));
+        }
+        "CREATE" => {
+            let kind = if keyword(1) == "OR" && keyword(2) == "REPLACE" { 3 } else { 1 };
+            match keyword(kind).as_str() {
+                "SECRET" => return Ok(Cow::Borrowed(sql)),
+                "TEMP" | "TEMPORARY" if matches!(keyword(kind + 1).as_str(), "TABLE" | "VIEW") => {
+                    return Ok(Cow::Borrowed(sql))
+                }
+                _ => return Err("Unsupported CREATE statement for a read-only DuckDB connection"),
+            }
         }
         _ => return Err("Unsupported initialization statement for a read-only DuckDB connection"),
     }
@@ -545,6 +581,31 @@ mod tests {
         }
         for sql in ["ATTACH 'x.db' (READ_WRITE)", "ATTACH 'x.db' (READ_ONLY false)", "DELETE FROM t"] {
             assert!(read_only_init_statement(sql).is_err());
+        }
+    }
+
+    #[test]
+    fn read_only_init_allows_metadata_queries_and_session_objects_but_rejects_writes() {
+        for sql in [
+            "PRAGMA database_list",
+            "PRAGMA table_info('items')",
+            "/* setup */ WITH src AS (SELECT 'DELETE' AS s) SELECT replace(s, 'a', 'b') FROM src",
+            "EXPLAIN SELECT 1",
+            "CREATE TEMP TABLE scratch AS SELECT 1",
+            "CREATE OR REPLACE TEMPORARY VIEW preview AS SELECT 1",
+        ] {
+            assert_eq!(read_only_init_statement(sql).unwrap(), sql);
+        }
+        for sql in [
+            "PRAGMA database_list = 1",
+            "PRAGMA enable_profiling",
+            "WITH src AS (SELECT 1) INSERT INTO items SELECT * FROM src",
+            "WITH src AS (SELECT 1) DELETE FROM items",
+            "EXPLAIN ANALYZE UPDATE items SET id = 1",
+            "CREATE TABLE items AS SELECT 1",
+            "CREATE OR REPLACE VIEW items AS SELECT 1",
+        ] {
+            assert!(read_only_init_statement(sql).is_err(), "{sql}");
         }
     }
 

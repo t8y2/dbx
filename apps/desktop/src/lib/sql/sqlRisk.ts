@@ -347,7 +347,7 @@ function classifyTokens(tokens: SqlRiskToken[], dialect?: string): SqlRiskStatem
 
   // DuckDB accepts FROM-first queries. Keep embedded writes and SELECT INTO guarded.
   if (dialect === "duckdb" && useful[0]?.normalized === "from") {
-    return { risk: hasTopLevelSelectInto(useful) ? "write" : (highestRiskInTokens(useful) ?? "read"), firstKeyword };
+    return { risk: hasTopLevelSelectInto(useful) ? "write" : (highestRiskInTokens(useful, true) ?? "read"), firstKeyword };
   }
 
   if (READ_KEYWORDS.has(firstKeyword)) {
@@ -355,7 +355,7 @@ function classifyTokens(tokens: SqlRiskToken[], dialect?: string): SqlRiskStatem
   }
 
   if (firstKeyword === "with") {
-    return { risk: highestRiskInTokens(useful) ?? "read", firstKeyword };
+    return { risk: highestRiskInTokens(useful, dialect === "duckdb") ?? "read", firstKeyword };
   }
 
   if (firstKeyword === "explain") {
@@ -408,7 +408,7 @@ function classifySetTokens(tokens: SqlRiskToken[]): SqlRiskLevel {
 
   // Verify there are no write/ddl/transaction verbs in subqueries or clauses.
   // Scalar function calls like replace(...) and insert(...) are allowed.
-  const innerRisk = highestRiskInSetTokens(afterSet);
+  const innerRisk = highestRiskInTokens(afterSet, true);
   if (innerRisk) return innerRisk;
 
   let hasAssignment = false;
@@ -435,25 +435,16 @@ function classifySetTokens(tokens: SqlRiskToken[]): SqlRiskLevel {
   return "unknown";
 }
 
-function highestRiskInSetTokens(tokens: SqlRiskToken[]): SqlRiskLevel | undefined {
+function highestRiskInTokens(tokens: SqlRiskToken[], allowScalarCalls = false): SqlRiskLevel | undefined {
   let result: SqlRiskLevel | undefined;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (!token) continue;
     const norm = token.normalized;
-    if ((norm === "replace" || norm === "insert") && tokens[i + 1]?.text === "(") {
+    if (allowScalarCalls && (norm === "replace" || norm === "insert") && tokens[i + 1]?.text === "(") {
       continue;
     }
     const risk = WRITE_KEYWORDS.has(norm) ? "write" : DDL_KEYWORDS.has(norm) ? "ddl" : TRANSACTION_KEYWORDS.has(norm) ? "transaction" : undefined;
-    if (risk && (!result || RISK_ORDER[risk] > RISK_ORDER[result])) result = risk;
-  }
-  return result;
-}
-
-function highestRiskInTokens(tokens: SqlRiskToken[]): SqlRiskLevel | undefined {
-  let result: SqlRiskLevel | undefined;
-  for (const token of tokens) {
-    const risk = WRITE_KEYWORDS.has(token.normalized) ? "write" : DDL_KEYWORDS.has(token.normalized) ? "ddl" : TRANSACTION_KEYWORDS.has(token.normalized) ? "transaction" : undefined;
     if (risk && (!result || RISK_ORDER[risk] > RISK_ORDER[result])) result = risk;
   }
   return result;

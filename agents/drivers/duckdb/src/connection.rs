@@ -214,6 +214,29 @@ mod tests {
     }
 
     #[test]
+    fn read_only_file_init_can_create_session_objects() {
+        let path = std::env::temp_dir().join(format!("dbx-init-{}.duckdb", uuid::Uuid::new_v4()));
+        duckdb::Connection::open(&path).unwrap().execute_batch("CREATE TABLE items AS SELECT 42 AS id").unwrap();
+        let con = connect_path(path.to_str().unwrap(), true).unwrap();
+        {
+            let locked = con.lock().unwrap();
+            run_init_script(
+                &locked,
+                "PRAGMA database_list; WITH src AS (SELECT * FROM items) SELECT * FROM src;
+                CREATE TEMP TABLE scratch AS SELECT * FROM items;
+                CREATE TEMP VIEW preview AS SELECT * FROM scratch;",
+                true,
+            )
+            .unwrap();
+            let id: i32 = locked.query_row("SELECT id FROM preview", [], |row| row.get(0)).unwrap();
+            assert_eq!(id, 42);
+            assert!(run_init_script(&locked, "DELETE FROM items", true).is_err());
+        }
+        close_connection(con);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn run_init_script_executes_duckdb_escape_strings() {
         let con = connect_path(":memory:", false).expect("connect in-memory DuckDB");
         let locked = con.lock().expect("lock connection");

@@ -59,14 +59,14 @@ export function usesMysqlLexerRules(dialect?: DatabaseType | string): boolean {
 }
 
 /**
- * PostgreSQL-family engines also read a backslash as an escape inside `E'...'`
- * literals, even though `standard_conforming_strings` keeps ordinary `'...'`
- * literals backslash-literal. The `E`/`e` must start its own token, so
+ * DuckDB and PostgreSQL-family engines read backslashes as escapes inside
+ * `E'...'` literals while keeping them literal in ordinary strings.
+ * The `E`/`e` must start its own token, so
  * `DATE'2020-01-01'` and `x$e'...'` stay ordinary strings. Mirrors the
  * `postgres_escape_strings` rule of `SqlScanLexerRules` in
  * `crates/dbx-core/src/safety/production_safety.rs`.
  */
-const POSTGRES_ESCAPE_STRING_DATABASE_TYPES = new Set<string>(["postgres", "opengauss", "gaussdb", "vastbase", "kingbase", "highgo", "uxdb", "kwdb"]);
+const POSTGRES_ESCAPE_STRING_DATABASE_TYPES = new Set<string>(["postgres", "opengauss", "gaussdb", "vastbase", "kingbase", "highgo", "uxdb", "kwdb", "duckdb"]);
 
 export function usesPostgresEscapeStrings(dialect?: DatabaseType | string): boolean {
   return typeof dialect === "string" && POSTGRES_ESCAPE_STRING_DATABASE_TYPES.has(dialect.trim().toLowerCase());

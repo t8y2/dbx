@@ -58,6 +58,13 @@ describe("read-only write unlock", () => {
     expect(sqlLooksLikeMutation('FROM orders SELECT ["name"]; DELETE FROM orders', "duckdb")).toBe(true);
   });
 
+  it("only treats backslashes as escapes in DuckDB E-prefixed strings", () => {
+    expect(sqlLooksLikeMutation("SELECT [E'it\\'s;ok'] AS tags", "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation("SELECT e'it\\'s; DELETE FROM orders;'", "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation("SELECT E'it\\'s'; DELETE FROM orders", "duckdb")).toBe(true);
+    expect(sqlLooksLikeMutation("SELECT 'C:\\dir\\'; DELETE FROM orders", "duckdb")).toBe(true);
+  });
+
   it("allows DuckDB reads and reports blocked operations even with a stale unlock", async () => {
     const connection = { id: "analytics", db_type: "duckdb" as const, read_only: true };
     const store = useReadOnlyUnlockStore();

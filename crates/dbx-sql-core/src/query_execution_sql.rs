@@ -130,7 +130,16 @@ pub struct DroppedFilePreviewSqlOptions {
 /// The SQL editor also accepts MySQL and PostgreSQL DML for estimated plans.
 /// Plugins and agents keep the narrower policy of `build_explain_sql`.
 pub fn build_editor_explain_sql(options: ExplainSqlOptions) -> ExplainSqlBuildResult {
-    let strategy = estimated_plan_strategy(options.database_type);
+    let strategy = if options.database_type == Some(DatabaseType::Goldendb) {
+        // GoldenDB's editor displays the original EXPLAIN rows, including shard routing.
+        Some(EstimatedPlanStrategy {
+            sql_generation: EstimatedPlanSqlGeneration::Plain,
+            acquisition: EstimatedPlanAcquisition::GeneratedSql,
+            format: EstimatedPlanFormat::Json,
+        })
+    } else {
+        estimated_plan_strategy(options.database_type)
+    };
     build_explain_sql_with_strategy(options, strategy, true)
 }
 
@@ -169,6 +178,14 @@ fn build_explain_sql_with_strategy(
     let allowed = match options.database_type {
         Some(db @ (DatabaseType::Mysql | DatabaseType::Postgres)) if editor => {
             is_safe_editor_explain_sql(&source, db, options.analyze == Some(true))
+        }
+        Some(db @ DatabaseType::Goldendb) => {
+            let leading = strip_sql_comments(&source).trim_start().to_ascii_lowercase();
+            options.analyze != Some(true)
+                && ["select", "with"].iter().any(|keyword| starts_with_explain_keyword_boundary(&leading, keyword))
+                && !has_dialect_specific_write_statement(&source, db)
+                && crate::sql::split_sql_statements_for_database(&source, db).len() == 1
+                && is_safe_explain_sql_for_database(&source, Some(db))
         }
         _ => is_safe_explain_sql_for_database(safety_source, options.database_type),
     };

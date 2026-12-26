@@ -3394,6 +3394,7 @@ defineExpose({
               :source-sql="activeTab.lastExplainedSql"
               :explain-sql="activeTab.explainSql"
               :table-result="activeTab.explainTableResult"
+              :table-database-type="effectiveDatabaseTypeForConnection(activeConnection)"
               :table-error="activeTab.explainTableError"
               :default-view="settingsStore.editorSettings.defaultExplainView"
             />

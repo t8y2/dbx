@@ -1900,6 +1900,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Kata sandi yang dimasukkan tidak cocok.",
     expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
     expiredPasswordSubmitting: "Memperbarui kata sandi...",
+    sqlServerAuthWindowsCredentials: "Windows (akun tertentu)",
+    sqlServerWindowsCredentialsHint: "Masukkan akun Windows dalam format DOMAIN\\\\user; format UPN user{'@'}domain tidak didukung. Hanya NTLM yang didukung, Kerberos tidak. Secara default, enkripsi TLS diwajibkan dan sertifikat server divalidasi.",
     agentStartupTrustDirHint: "Agent gagal dimulai mungkin karena perangkat lunak keamanan sedang memindai atau memblokir file Agent DBX. Tambahkan direktori berikut ke daftar tepercaya (whitelist) perangkat lunak keamanan, lalu coba lagi: {dir}",
     disconnectSelectedPartialFailures: "Berhasil memutus {succeeded} koneksi, {failed} gagal: {failures}",
     disconnectAllFailed: "Gagal memutus: {failures}",

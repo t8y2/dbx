@@ -1639,6 +1639,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Daxil edilən parollar uyğun gəlmir.",
     expiredPasswordSubmit: "Parolu yenilə və qoşul",
     expiredPasswordSubmitting: "Parol yenilənir...",
+    sqlServerAuthWindowsCredentials: "Windows (göstərilən hesab)",
+    sqlServerWindowsCredentialsHint: "DOMAIN\\user formatında Windows hesabı daxil edin; user{'@'}domain UPN formatı dəstəklənmir. Yalnız NTLM dəstəklənir, Kerberos dəstəklənmir. Susmaya görə TLS şifrələməsi tələb olunur və server sertifikatı yoxlanılır.",
     agentStartupTrustDirHint:
       "Agent başlatma uğursuzluğu təhlükəsizlik proqramının DBX-in Agent fayllarını skan etməsi və ya bloklaması səbəbindən baş verə bilər. Zəhmət olmasa aşağıdakı qovluğu təhlükəsizlik proqramının etibarlı zonalarına (ağ siyahıya) əlavə edin və sonra yenidən cəhd edin: {dir}",
     disconnectSelectedPartialFailures: "{succeeded} bağlantı ayrıldı, {failed} uğursuz oldu: {failures}",

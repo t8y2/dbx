@@ -2372,6 +2372,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "두 번 입력한 비밀번호가 일치하지 않습니다.",
     expiredPasswordSubmit: "비밀번호 업데이트 후 연결",
     expiredPasswordSubmitting: "비밀번호 업데이트 중...",
+    sqlServerAuthWindowsCredentials: "Windows(지정된 계정)",
+    sqlServerWindowsCredentialsHint: "DOMAIN\\user 형식의 Windows 계정을 입력하세요. user{'@'}domain UPN 형식은 지원되지 않습니다. NTLM만 지원되며 Kerberos는 지원되지 않습니다. 기본적으로 TLS 암호화가 필요하며 서버 인증서를 검증합니다.",
     agentStartupTrustDirHint: "Agent 시작에 실패한 것은 보안 소프트웨어가 DBX의 Agent 파일을 검사하거나 차단하고 있기 때문일 수 있습니다. 아래 디렉터리를 보안 소프트웨어의 신뢰 영역(화이트리스트)에 추가한 후 다시 시도하세요: {dir}",
     disconnectSelectedPartialFailures: "연결 {succeeded}개를 해제했고 {failed}개가 실패했습니다: {failures}",
     disconnectAllFailed: "연결 해제 실패: {failures}",

@@ -1931,6 +1931,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Wprowadzone hasła nie są zgodne.",
     expiredPasswordSubmit: "Zaktualizuj hasło i połącz",
     expiredPasswordSubmitting: "Aktualizowanie hasła...",
+    sqlServerAuthWindowsCredentials: "Windows (określone konto)",
+    sqlServerWindowsCredentialsHint: "Wprowadź konto Windows w formacie DOMAIN\\\\user; format UPN user{'@'}domain nie jest obsługiwany. Obsługiwany jest tylko NTLM, nie Kerberos. Domyślnie wymagane jest szyfrowanie TLS i weryfikacja certyfikatu serwera.",
     agentStartupTrustDirHint:
       "Uruchomienie komponentu Agent nie powiodło się — być może oprogramowanie zabezpieczające skanuje lub blokuje pliki komponentu Agent aplikacji DBX. Dodaj poniższy katalog do zaufanych obszarów (listy dozwolonych) w oprogramowaniu zabezpieczającym, a następnie spróbuj ponownie: {dir}",
     disconnectSelectedPartialFailures: "Rozłączono {succeeded} połączeń; niepowodzenia ({failed}): {failures}",

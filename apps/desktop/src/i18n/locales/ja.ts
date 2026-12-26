@@ -2706,6 +2706,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "入力されたパスワードが一致しません。",
     expiredPasswordSubmit: "パスワードを更新して接続",
     expiredPasswordSubmitting: "パスワードを更新しています...",
+    sqlServerAuthWindowsCredentials: "Windows（指定アカウント）",
+    sqlServerWindowsCredentialsHint: "DOMAIN\\user 形式の Windows アカウントを入力してください。user{'@'}domain UPN 形式はサポートされていません。NTLM のみサポートされ、Kerberos はサポートされていません。デフォルトでは TLS 暗号化を必須とし、サーバー証明書を検証します。",
     agentStartupTrustDirHint: "Agent の起動に失敗した場合、セキュリティソフトが DBX の Agent ファイルをスキャンまたはブロックしている可能性があります。次のディレクトリをセキュリティソフトの信頼ゾーン（ホワイトリスト）に追加してから、再試行してください：{dir}",
     disconnectSelectedPartialFailures: "{succeeded} 個の接続を切断しました。{failed} 個が失敗しました：{failures}",
     disconnectAllFailed: "切断に失敗しました：{failures}",

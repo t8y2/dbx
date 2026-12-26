@@ -2445,6 +2445,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Le password inserite non coincidono.",
     expiredPasswordSubmit: "Aggiorna la password e connetti",
     expiredPasswordSubmitting: "Aggiornamento della password in corso...",
+    sqlServerAuthWindowsCredentials: "Windows (account specificato)",
+    sqlServerWindowsCredentialsHint: "Inserisci un account Windows nel formato DOMAIN\\user; il formato UPN user{'@'}domain non è supportato. È supportato solo NTLM, Kerberos non è supportato. Per impostazione predefinita richiede la crittografia TLS e la convalida del certificato del server.",
     agentStartupTrustDirHint: "L'avvio dell'Agent potrebbe non riuscire perché un software di sicurezza sta scansionando o bloccando i file Agent di DBX. Aggiungi la seguente directory all'area di fiducia (whitelist) del software di sicurezza, quindi riprova: {dir}",
     disconnectSelectedPartialFailures: "Disconnesse {succeeded} connessioni, {failed} non riuscite: {failures}",
     disconnectAllFailed: "Disconnessione non riuscita: {failures}",

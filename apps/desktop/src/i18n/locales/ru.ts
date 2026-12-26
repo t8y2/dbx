@@ -2445,6 +2445,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Введенные пароли не совпадают.",
     expiredPasswordSubmit: "Обновить пароль и подключиться",
     expiredPasswordSubmitting: "Обновление пароля...",
+    sqlServerAuthWindowsCredentials: "Windows (указанная учётная запись)",
+    sqlServerWindowsCredentialsHint: "Введите учётную запись Windows в формате DOMAIN\\user; формат UPN user{'@'}domain не поддерживается. Поддерживается только NTLM, Kerberos не поддерживается. По умолчанию требуется шифрование TLS с проверкой сертификата сервера.",
     agentStartupTrustDirHint: "Сбой запуска агента может быть вызван тем, что программа безопасности сканирует или блокирует файлы агента DBX. Добавьте следующий каталог в доверенную зону (белый список) программы безопасности и повторите попытку: {dir}",
     disconnectSelectedPartialFailures: "Отключено {succeeded} подключений, {failed} не удалось: {failures}",
     disconnectAllFailed: "Ошибка отключения: {failures}",

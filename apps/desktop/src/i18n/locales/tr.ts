@@ -1638,6 +1638,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Girilen parolalar eşleşmiyor.",
     expiredPasswordSubmit: "Parolayı güncelle ve bağlan",
     expiredPasswordSubmitting: "Parola güncelleniyor...",
+    sqlServerAuthWindowsCredentials: "Windows (belirtilen hesap)",
+    sqlServerWindowsCredentialsHint: "Lütfen DOMAIN\\user biçiminde bir Windows hesabı girin; user{'@'}domain UPN biçimi desteklenmez. Yalnızca NTLM desteklenir, Kerberos desteklenmez. Varsayılan olarak TLS şifrelemesi gerekir ve sunucu sertifikası doğrulanır.",
     agentStartupTrustDirHint: "Agent başlatma hatası, güvenlik yazılımının DBX Agent dosyalarını tarıyor veya engelliyor olmasından kaynaklanabilir. Lütfen aşağıdaki dizini güvenlik yazılımınızın güvenilen bölgelerine (beyaz listesine) ekleyin ve ardından yeniden deneyin: {dir}",
     disconnectSelectedPartialFailures: "{succeeded} bağlantı kesildi, {failed} başarısız oldu: {failures}",
     disconnectAllFailed: "Bağlantı kesilemedi: {failures}",

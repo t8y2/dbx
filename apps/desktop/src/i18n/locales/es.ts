@@ -2535,6 +2535,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Las contraseñas introducidas no coinciden.",
     expiredPasswordSubmit: "Actualizar contraseña y conectar",
     expiredPasswordSubmitting: "Actualizando la contraseña...",
+    sqlServerAuthWindowsCredentials: "Windows (cuenta especificada)",
+    sqlServerWindowsCredentialsHint: "Introduzca una cuenta de Windows con el formato DOMAIN\\user; no se admite el formato UPN user{'@'}domain. Solo se admite NTLM, no Kerberos. De forma predeterminada, se requiere cifrado TLS y se valida el certificado del servidor.",
     agentStartupTrustDirHint: "El inicio del Agent falló, posiblemente porque el software de seguridad está escaneando o bloqueando los archivos del Agent de DBX. Añada el siguiente directorio a la zona de confianza (lista blanca) del software de seguridad y vuelva a intentarlo: {dir}",
     disconnectSelectedPartialFailures: "Se desconectaron {succeeded} conexiones, {failed} fallidas: {failures}",
     disconnectAllFailed: "Error al desconectar: {failures}",

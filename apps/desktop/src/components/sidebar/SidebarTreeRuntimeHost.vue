@@ -208,6 +208,7 @@ import {
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
+import { activationForSidebarNode } from "@/lib/sidebar/sidebarActivation";
 import { customTypeCapabilities, supportsOracleFamilyTypeManagement, supportsTypeObjectSource, supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
 import { qualifiedNameForSidebarNode } from "@/lib/sidebar/sidebarTableNameCopy";
@@ -1447,6 +1448,8 @@ async function toggle(requestId = beginNavigationRequest()) {
   }
 }
 
+const activeSidebarActivation = computed(() => activationForSidebarNode(activeNode.value.type, settingsStore.editorSettings.sidebarActivation, settingsStore.editorSettings.sidebarActivationOverrides));
+
 function runRowClickAction(clickDetail: number) {
   const node = activeNode.value;
   if (node.type === "load-more") {
@@ -1471,15 +1474,7 @@ function runRowClickAction(clickDetail: number) {
     void openObjectBrowser(false, true);
     return;
   }
-  const action = treeNodeRowAction(
-    node.type,
-    canExpand.value,
-    settingsStore.editorSettings.sidebarActivation,
-    currentDatabaseType(),
-    settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation,
-    canOpenObjectBrowser.value,
-    settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation,
-  );
+  const action = treeNodeRowAction(node.type, canExpand.value, activeSidebarActivation.value, currentDatabaseType(), settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation, canOpenObjectBrowser.value, settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation);
   // WebKit can keep incrementing click.detail while the pointer moves quickly
   // between adjacent rows. Nacos entries are idempotent navigation targets, so
   // do not mistake that rapid one-click switching for a double-click toggle.
@@ -2003,7 +1998,7 @@ function onDoubleClick(event: MouseEvent) {
   // the query page opens here once. In single-click activation mode the first
   // click of the sequence already opened it, and the trailing dblclick must
   // keep its native gestures (for example the connection database browser).
-  if (settingsStore.editorSettings.sidebarActivation === "double" && shouldOpenQueryOnActivation(activeNode.value)) {
+  if (activeSidebarActivation.value === "double" && shouldOpenQueryOnActivation(activeNode.value)) {
     beginNavigationRequest();
     void newQuery({ reuseQueryTabByScope: true });
   }
@@ -2048,7 +2043,7 @@ function onDoubleClick(event: MouseEvent) {
   const action = treeNodeRowDoubleClickAction(
     activeNode.value.type,
     canOpenObjectBrowser.value,
-    settingsStore.editorSettings.sidebarActivation,
+    activeSidebarActivation.value,
     canExpand.value,
     currentDatabaseType(),
     canOpenConnectionDatabaseBrowser.value,
@@ -2094,7 +2089,7 @@ function onDoubleClick(event: MouseEvent) {
 function activateDataTableFromDoubleClick() {
   const node = activeNode.value;
   if (node.type !== "table" || !hasNodeDatabaseContext(node)) return;
-  const activation = settingsStore.editorSettings.sidebarActivation;
+  const activation = activeSidebarActivation.value;
   const existingSameTableTab = findExistingTableDataTab(node);
   const action = dataTableDoubleClickAction(existingSameTableTab, activation, settingsStore.editorSettings.dataTabReuseMode);
   if (action === "none") return;

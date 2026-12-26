@@ -143,6 +143,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "shortcuts",
   "sqlFormatter",
   "sidebarActivation",
+  "sidebarActivationOverrides",
   "sidebarColumnDoubleClickAction",
   "sidebarObjectDisplay",
   "sidebarSimpleHideIndexes",

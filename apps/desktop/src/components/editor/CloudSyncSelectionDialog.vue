@@ -151,6 +151,7 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   columnWidthDensity: "data",
   dataGridColumnWidthMode: "data",
   sidebarConnectionSortMode: "navigation",
+  sidebarActivationOverrides: "navigation",
   sidebarTableSearchLocal: "navigation",
   sidebarGlobalSearchLocal: "navigation",
   sidebarBrowseObjectsOnDatabaseActivationMigrationVersion: "navigation",

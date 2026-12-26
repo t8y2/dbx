@@ -7,6 +7,7 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use dbx_core::connection::AppState;
+use dbx_core::schema::mysql_partition_editor as partitions;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -996,6 +997,44 @@ pub async fn get_table_partition_status(
         .await
         .map(Json)
         .map_err(AppError::from)
+}
+
+// The confirmation flow is interactive only. Do not expose a new MCP write path.
+fn mysql_partition_interactive(headers: &HeaderMap) -> Result<(), AppError> {
+    if super::mcp_policy::is_mcp_request(headers) {
+        return Err(AppError::forbidden("MySQL partition editing requires the interactive editor"));
+    }
+    Ok(())
+}
+
+pub(super) async fn mysql_partition_target(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    target: &partitions::Target,
+) -> Result<(), AppError> {
+    mysql_partition_interactive(headers)?;
+    let database = super::mcp_policy::resolve_database(state, headers, &target.connection_id, &target.database).await?;
+    if database != target.database {
+        return Err(AppError::forbidden("MySQL partition target mismatch"));
+    }
+    Ok(())
+}
+
+#[test]
+fn mysql_partition_mcp_cannot_enter_interactive_confirmation() {
+    let mut headers = HeaderMap::new();
+    assert!(mysql_partition_interactive(&headers).is_ok());
+    headers.insert("x-dbx-mcp-request", axum::http::HeaderValue::from_static("1"));
+    assert!(mysql_partition_interactive(&headers).is_err());
+}
+
+pub async fn get_mysql_partition_design(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(target): Json<partitions::Target>,
+) -> Result<Json<partitions::Snapshot>, AppError> {
+    mysql_partition_target(&state, &headers, &target).await?;
+    Ok(Json(partitions::get_design(&state.app, target).await?))
 }
 
 pub async fn get_table_partitioning(

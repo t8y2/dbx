@@ -269,6 +269,9 @@ import {
 import { CREATE_DATABASE_CHARSET_OPTIONS, createDatabaseCollationOptionsForCharset, normalizeCreateDatabaseCharsetKey, parseCreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import type { CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import * as api from "@/lib/backend/api";
+import MysqlPartitionPanel from "./MysqlPartitionPanel.vue";
+import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
+import { sameTarget, toDraft, type Edit as MysqlEdit, type Draft as MysqlDraft, type Preview as MysqlPreview } from "@/lib/table/mysqlPartition";
 import { EditorView } from "@codemirror/view";
 
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
@@ -864,6 +867,8 @@ const dorisLayoutSearch = ref("");
 const partitionOperations = ref<TablePartitionOperation[]>([]);
 // Create-mode partitioning declaration (`CREATE TABLE ... PARTITION BY ...`).
 const createPartitioningEnabled = ref(false);
+const mysqlEdit = ref<MysqlEdit>();
+const mysqlReadVersion = ref(0);
 const createPartitioningKind = ref<PgPartitionKind>("range");
 const createPartitioningColumns = ref<string[]>([]);
 const createPartitioningExpression = ref("");
@@ -2626,7 +2631,16 @@ const refreshVersion = computed(() => (props.connectionId && props.tableName ? q
 const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
-const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value ? partitionDdlSupported.value : isPartitionedParent.value || isTablePartition.value));
+const nativePartitions = computed(() => !!connection.value && usesLightweightMysqlBrowser(connection.value) && databaseType.value === "mysql" && (!props.tableType || props.tableType === "table"));
+const mysqlTarget = computed(() => ({ connectionId: props.connectionId, database: props.database, table: isCreateMode.value ? newTableName.value.trim() : props.tableName, creating: isCreateMode.value }));
+const mysqlCreateOptions = computed(() => (nativePartitions.value && isCreateMode.value ? structureChangeOptions() : undefined));
+const mysqlMixed = computed(() => ddlDirty.value || (!isCreateMode.value && hasPendingStructureChanges()) || createPartitioningEnabled.value || partitionOperations.value.length > 0);
+// Native partition changes have a separate one-shot preview/confirmation flow.
+// Never show the ordinary SQL footer as a second, unrelated save path.
+const mysqlPartitionPage = computed(() => nativePartitions.value && activeTab.value === "partitions");
+const mysqlPartitionFlow = computed(() => nativePartitions.value && (!!mysqlEdit.value || (mysqlPartitionPage.value && !mysqlMixed.value)));
+const mysqlBusy = computed(() => loading.value || saving.value || postSaveRefreshing.value || secondaryMetadataLoading.value || mysqlTableEngineLoading.value || hydratingRestoredDraft.value || !!draftHydrationError.value);
+const showPartitionsTab = computed(() => nativePartitions.value || (tableMetadataCapabilities.value.partitions && (isCreateMode.value ? partitionDdlSupported.value : isPartitionedParent.value || isTablePartition.value)));
 // Doris/SelectDB OLAP tables always have a bucket layout, even when they are
 // unpartitioned, so this tab is not gated on a partition probe.
 const showLayoutTab = computed(() => tableMetadataCapabilities.value.layout && !isCreateMode.value);
@@ -3333,7 +3347,8 @@ function onStructureContentScroll(tab: TableInfoTab, event: Event) {
 
 function createCurrentDraft(initialized = true): TableStructureEditorDraft {
   return {
-    dirty: !!triggerStructureRecovery.value || hasPendingStructureChanges() || ddlDirty.value,
+    dirty: !!mysqlEdit.value || !!triggerStructureRecovery.value || hasPendingStructureChanges() || ddlDirty.value,
+    mysqlPartitionEdit: mysqlEdit.value ? cloneDraftValue(mysqlEdit.value) : undefined,
     activeTab: activeTab.value as TableStructureEditorDraft["activeTab"],
     ddlDraft: ddlDraft.value,
     ddlNeedsRefresh: ddlNeedsRefresh.value || undefined,
@@ -3501,6 +3516,7 @@ function restoreDraft(draft: TableStructureEditorDraft) {
   // Drafts created before lazy trigger loading always contained live trigger metadata.
   triggersLoaded.value = draft.triggersLoaded ?? true;
   partitionOperations.value = cloneDraftValue(draft.partitionOperations || []);
+  mysqlEdit.value = draft.mysqlPartitionEdit ? cloneDraftValue(draft.mysqlPartitionEdit) : undefined;
   createPartitioningEnabled.value = draft.createPartitioningEnabled ?? false;
   createPartitioningKind.value = draft.createPartitioningKind ?? "range";
   createPartitioningColumns.value = cloneDraftValue(draft.createPartitioningColumns || []);
@@ -3772,6 +3788,10 @@ async function loadDynamicDataTypeOptions() {
 }
 
 function scheduleSqlPreviewRefresh() {
+  if (mysqlEdit.value) {
+    clearSqlPreviewState();
+    return;
+  }
   if (sqlPreviewDebounceTimer) {
     clearTimeout(sqlPreviewDebounceTimer);
     sqlPreviewDebounceTimer = undefined;
@@ -3902,6 +3922,10 @@ function partitionSqlOptions(): TablePartitionSqlOptions {
 }
 
 async function refreshSqlPreview() {
+  if (mysqlEdit.value) {
+    clearSqlPreviewState();
+    return;
+  }
   const requestId = ++sqlPreviewRequestId;
   triggerStructurePlan.value = undefined;
   existingPrimaryKeyPlan.value = undefined;
@@ -4276,6 +4300,7 @@ async function refreshSqlPreview() {
 
 const canApply = computed(
   () =>
+    !mysqlEdit.value &&
     !loading.value &&
     !saving.value &&
     !primaryKeyBusy.value &&
@@ -4359,6 +4384,7 @@ function resetState() {
   triggers.value = [];
   triggersLoaded.value = false;
   partitionOperations.value = [];
+  mysqlEdit.value = undefined;
   createPartitioningEnabled.value = false;
   createPartitioningKind.value = "range";
   createPartitioningColumns.value = [];
@@ -4423,6 +4449,10 @@ function resetState() {
 
 async function reloadStructureFromDatabase() {
   if (isCreateMode.value) return;
+  if (nativePartitions.value && activeTab.value === "partitions") {
+    mysqlReadVersion.value++;
+    return;
+  }
   requestedIndexRefreshToken = undefined;
   void loadCharsetMetadata(true);
   if (oracleIndexRefreshError.value) return retryOracleIndexRefresh();
@@ -7089,8 +7119,12 @@ function moveIndexSqlToQueryEditor() {
 
 async function copyPreviewSql() {
   if (sqlPreviewPending.value || sqlPreviewLoading.value || !previewSqlText.value.trim()) return;
+  await copyStructureSql(previewSqlText.value);
+}
+
+async function copyStructureSql(sql: string) {
   try {
-    await copyToClipboard(previewSqlText.value);
+    await copyToClipboard(sql);
     toast(t("grid.copied"));
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
@@ -8067,7 +8101,85 @@ async function applyTriggerStructure(validation?: { preflight: () => Promise<voi
   }
 }
 
+async function saveMysqlPartition(draft: MysqlDraft, preview: MysqlPreview, typed: string) {
+  if (mysqlBusy.value || !nativePartitions.value || mysqlMixed.value || !mysqlEdit.value || mysqlEdit.value.locked || !sameTarget(draft.target, mysqlTarget.value)) return false;
+  const target = draft.target;
+  const identity = draftTargetIdentity();
+  const generation = store.connectionStateRevision(target.connectionId);
+  const current = () => !primaryKeyUnmounted && identity === draftTargetIdentity() && sameTarget(target, mysqlTarget.value) && generation === store.connectionStateRevision(target.connectionId);
+  const exact = { ...ddlRequest(), tableName: target.table };
+  const schema = props.schema;
+  const edit = mysqlEdit.value;
+  const connection = store.getConfig(target.connectionId);
+  const sql = preview.sql;
+  const guard = () => {
+    if (!current() || activeTab.value !== "partitions" || !nativePartitions.value || mysqlMixed.value || mysqlEdit.value !== edit || edit.locked || JSON.stringify(toDraft(edit, mysqlCreateOptions.value, mysqlTableCharsetOption.value)) !== JSON.stringify(draft))
+      throw Error(t("mysqlPartition.stale"));
+    if (isInteractiveDdlBlockingEnabled(settingsStore.editorSettings.confirmDangerousSqlExecution, settingsStore.editorSettings.blockDdlExecution)) throw Error(t("settings.ddlExecutionBlocked", { operation: target.creating ? "CREATE" : "ALTER" }));
+  };
+  guard();
+  saving.value = true;
+  errorMessage.value = "";
+  try {
+    const production = productionContextForDatabase(connection, target.database);
+    const needsConfirmation = production.active || preview.production;
+    if (needsConfirmation && !(await productionSafetyStore.requestConfirmation({ sql, connectionName: connection?.name, database: target.database, productionDatabases: production.active ? production.databases : [target.database], source: t("production.sourceStructure") }))) return false;
+    guard();
+    const start = Date.now();
+    edit.locked = true;
+    syncDraftToParent();
+    const outcome = await api.applyMysqlPartitionChange({ draft, planRevision: preview.planRevision, ticket: preview.ticket, confirmed: true, productionConfirmed: needsConfirmation, destructiveTarget: typed || undefined }).catch((error: unknown) => {
+      if (current()) errorMessage.value = String(error);
+      return { status: "unknown" as const };
+    });
+    if (outcome.status === "rejected") {
+      await recordStructureHistory(sql, start, false, undefined, outcome.message, exact);
+      if (current() && mysqlEdit.value === edit) {
+        edit.locked = false;
+        errorMessage.value = outcome.message;
+        syncDraftToParent();
+      }
+      return false;
+    }
+    const success = outcome.status === "applied";
+    await recordStructureHistory(sql, start, success, undefined, success ? undefined : t("mysqlPartition.unknown"), exact);
+    const match = { connectionId: target.connectionId, database: target.database, schema: exact.schema, tableName: target.table };
+    if (current() && mysqlEdit.value === edit && !target.creating) {
+      ddlFetched.value = false;
+      ddlNeedsRefresh.value = true;
+      rawDdlContent.value = "";
+      ddlDraft.value = null;
+      loadedMetadataFacets.clear();
+      syncDraftToParent();
+    }
+    invalidateTableMetadataCache(match);
+    const results = await Promise.allSettled([invalidateObjectDdlCache(match), store.loadPartitions(target.connectionId, target.database, target.table, schema, undefined, exact.catalog)]);
+    if (success && current() && mysqlEdit.value === edit) {
+      mysqlEdit.value = undefined;
+      if (target.creating) {
+        clearDraft();
+        emit("saved", true, target.table);
+      } else {
+        syncDraftToParent();
+        skipNextRefreshVersion = true;
+        emit("saved", false);
+      }
+    }
+    if (current() && success) {
+      if (results.some((r) => r.status === "rejected")) errorMessage.value = t("mysqlPartition.refreshFailed");
+      toast(t(target.creating ? "structureEditor.created" : "structureEditor.saved"), 4000);
+    }
+    return success && !target.creating && current();
+  } finally {
+    if (!primaryKeyUnmounted && identity === draftTargetIdentity()) saving.value = false;
+  }
+}
+
 async function applyChanges() {
+  if (mysqlEdit.value) {
+    if (nativePartitions.value) activeTab.value = "partitions";
+    return false;
+  }
   const indexWriteWarning = schemaIndexWriteWarning();
   if (indexWriteWarning) {
     errorMessage.value = indexWriteWarning;
@@ -8568,6 +8680,7 @@ function localFirstStructureMetadataTab(capabilities = tableMetadataCapabilities
 }
 
 function localIsStructureMetadataTabSupported(tab: TableInfoTab, capabilities = tableMetadataCapabilities.value) {
+  if (tab === "partitions" && nativePartitions.value) return true;
   return isStructureMetadataTabSupported(tab, capabilities, isCreateMode.value);
 }
 
@@ -8683,7 +8796,7 @@ watch(tableMetadataCapabilities, (capabilities) => {
 // navigation-requested) partitions tab must fall back once the probe settles.
 watch([activeTab, partitionStatusResolved, isPartitionedParent, isTablePartition], () => {
   if (activeTab.value !== "partitions" || isCreateMode.value || !partitionStatusResolved.value) return;
-  if (isPartitionedParent.value || isTablePartition.value) return;
+  if (nativePartitions.value || isPartitionedParent.value || isTablePartition.value) return;
   activeTab.value = localFirstStructureMetadataTab();
 });
 
@@ -8834,6 +8947,7 @@ watch(
     foreignKeys,
     triggers,
     partitionOperations,
+    mysqlEdit,
     createPartitioningEnabled,
     createPartitioningKind,
     createPartitioningColumns,
@@ -9292,7 +9406,7 @@ watch(
 
     <div v-else class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
       <div class="min-h-0 min-w-0 flex-1 overflow-hidden rounded-md border">
-        <Tabs v-model="activeTab" class="structure-tabs h-full min-h-0">
+        <Tabs v-model="activeTab" :inert="!!mysqlEdit && saving" class="structure-tabs h-full min-h-0">
           <div
             ref="structureToolbarRef"
             class="structure-toolbar col-start-1 row-start-1 flex min-w-0 shrink-0 items-center justify-between gap-2 border-b px-2 py-[var(--structure-header-py)]"
@@ -10801,7 +10915,21 @@ watch(
           </TabsContent>
 
           <TabsContent ref="partitionsScrollerRef" v-if="showPartitionsTab" value="partitions" class="col-start-1 row-start-2 structure-card-scroller m-0 min-h-0 flex-1 overflow-auto p-[var(--structure-cell-px)]" @scroll.passive="onStructureContentScroll('partitions', $event)">
-            <div v-if="isCreateMode" class="space-y-3">
+            <MysqlPartitionPanel
+              v-if="nativePartitions && activeTab === 'partitions'"
+              :key="`${draftTargetIdentity()}:${mysqlReadVersion}:${refreshVersion}`"
+              v-model="mysqlEdit"
+              :target="mysqlTarget"
+              :connection-name="connection?.name || props.connectionId"
+              :options="mysqlCreateOptions"
+              :charset="mysqlTableCharsetOption"
+              :busy="mysqlBusy"
+              :mixed="mysqlMixed"
+              :save="saveMysqlPartition"
+              @copy-sql="copyStructureSql"
+            />
+            <div v-else-if="nativePartitions" />
+            <div v-else-if="isCreateMode" class="space-y-3">
               <label class="flex items-center gap-2 text-[length:var(--structure-font-size)]">
                 <input v-model="createPartitioningEnabled" type="checkbox" />
                 {{ t("structureEditor.partitionEnable") }}
@@ -11075,7 +11203,7 @@ watch(
       <StarRocksSortKeyEditor v-if="!isCreateMode && databaseType === 'starrocks' && activeTab === 'columns' && starrocksSortColumns" v-model="starrocksSortColumns" :context="starrocksAlterContext" :columns="columns" :disabled="saving || loading" />
       <StarRocksPhysicalOptionsEditor v-if="isCreateMode && databaseType === 'starrocks'" v-model="starrocksPhysicalOptions" :columns="columns" :server-version="connection?.database_info?.productVersion" :disabled="saving" />
 
-      <div :class="['flex min-w-0 shrink-0 flex-col overflow-hidden rounded-md border', sqlPreviewCollapsed ? '' : 'h-[28%] min-h-40 max-h-64']">
+      <div v-if="!mysqlPartitionFlow" :class="['flex min-w-0 shrink-0 flex-col overflow-hidden rounded-md border', sqlPreviewCollapsed ? '' : 'h-[28%] min-h-40 max-h-64']">
         <div class="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)] font-medium">
           <div class="flex items-center gap-1.5">
             <span>{{ t("structureEditor.sqlPreview") }}</span>
@@ -11161,7 +11289,11 @@ watch(
       <Button variant="outline" size="sm" :disabled="saving || loading" @click="reconcileTriggerStructure">{{ t("oracleTrigger.reconcileStructure") }}</Button>
     </div>
 
-    <div class="flex shrink-0 items-center justify-end gap-2">
+    <div v-if="mysqlPartitionFlow && !mysqlPartitionPage && mysqlEdit" class="flex shrink-0 items-center justify-end gap-2">
+      <span class="text-sm text-muted-foreground">{{ t(`mysqlPartition.${mysqlEdit.kind}`) }}</span>
+      <Button :class="structureToolbarButtonClass" @click="activeTab = 'partitions'">{{ t("common.back") }} · {{ t("structureEditor.partitions") }}</Button>
+    </div>
+    <div v-else-if="!mysqlPartitionFlow" class="flex shrink-0 items-center justify-end gap-2">
       <Button :class="structureToolbarButtonClass" :disabled="!canApply" @click="applyChanges">
         <Loader2 v-if="saving" :class="[structureIconClass, 'mr-1.5 animate-spin']" />
         <Save v-else :class="[structureIconClass, 'mr-1.5']" />

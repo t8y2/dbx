@@ -1,4 +1,5 @@
 pub mod exact_metadata;
+pub mod mysql_partition_editor;
 pub mod native_jobs;
 pub mod table_structure_sql;
 
@@ -4092,7 +4093,7 @@ mod tests {
         }
     }
 
-    fn test_connection_config(db_type: DatabaseType) -> ConnectionConfig {
+    pub(super) fn test_connection_config(db_type: DatabaseType) -> ConnectionConfig {
         ConnectionConfig {
             oracle_oci_nls_lang: None,
             oracle_oci_tns_admin: None,

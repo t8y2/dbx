@@ -1623,6 +1623,17 @@ export async function getTablePartitionStatus(connectionId: string, database: st
   return get(`/api/schema/table-partition-status?${qs({ connection_id: connectionId, database, schema, table })}`);
 }
 
+import type * as MysqlPartition from "@/lib/table/mysqlPartition";
+export async function getMysqlPartitionDesign(target: MysqlPartition.Target): Promise<MysqlPartition.Snapshot> {
+  return post("/api/schema/mysql-partition-design", target);
+}
+export async function previewMysqlPartitionChange(draft: MysqlPartition.Draft): Promise<MysqlPartition.Preview> {
+  return post("/api/query/mysql-partition-preview", draft);
+}
+export async function applyMysqlPartitionChange(request: MysqlPartition.Confirmation): Promise<MysqlPartition.Outcome> {
+  return post("/api/query/mysql-partition-apply", request);
+}
+
 export async function getTablePartitioning(connectionId: string, database: string, schema: string, table: string): Promise<import("@/types/database").PgTablePartitioning> {
   return get(`/api/schema/table-partitioning?${qs({ connection_id: connectionId, database, schema, table })}`);
 }

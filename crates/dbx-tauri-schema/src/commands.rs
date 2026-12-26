@@ -883,6 +883,14 @@ pub async fn list_invalid_indexes(
 }
 
 #[tauri::command]
+pub async fn get_mysql_partition_design(
+    state: State<'_, Arc<AppState>>,
+    target: dbx_core::schema::mysql_partition_editor::Target,
+) -> Result<dbx_core::schema::mysql_partition_editor::Snapshot, String> {
+    dbx_core::schema::mysql_partition_editor::get_design(&state, target).await
+}
+
+#[tauri::command]
 pub async fn get_table_partitioning(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

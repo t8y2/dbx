@@ -7,6 +7,7 @@ use dbx_core::backend_error::BackendError;
 use dbx_core::db;
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::query_cancel::RunningTaskMetadata;
+use dbx_core::schema::mysql_partition_editor as partitions;
 use dbx_core::sql::split_sql_statements;
 
 /// Mirror driver query messages onto the observation bus. Split from the
@@ -580,6 +581,29 @@ fn query_session_database<'a>(database: &'a str, catalog: Option<&str>) -> Optio
     } else {
         Some(database)
     }
+}
+
+#[tauri::command]
+pub async fn preview_mysql_partition_change(
+    state: State<'_, Arc<AppState>>,
+    draft: partitions::Draft,
+) -> Result<partitions::Preview, String> {
+    partitions::preview(&state, &draft).await
+}
+
+#[tauri::command]
+pub async fn apply_mysql_partition_change(
+    state: State<'_, Arc<AppState>>,
+    request: partitions::Confirmation,
+) -> Result<partitions::Outcome, String> {
+    partitions::apply(&state, &request, |_| {
+        super::connection::ensure_connection_writable(
+            &state,
+            &request.draft.target.connection_id,
+            "MySQL partition DDL",
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1482,6 +1506,20 @@ pub fn build_create_user_sql(username: String, password: String, tablespace: Str
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn mysql_partition_apply_requires_versioned_intent_not_sql() {
+        let mut payload = serde_json::json!({
+            "draft": {"contract": 1, "revision": "fixture",
+                "target": {"connectionId":"test", "database":"demo", "table":"orders", "creating":false},
+                "change":{"kind":"truncate", "name":"p0"}},
+            "ticket":"00000000-0000-0000-0000-000000000000", "confirmed":true,
+            "planRevision":"fixture-plan", "destructiveTarget":"p0"
+        });
+        assert!(serde_json::from_value::<partitions::Confirmation>(payload.clone()).is_ok());
+        payload["sql"] = "not an intent".into();
+        assert!(serde_json::from_value::<partitions::Confirmation>(payload).is_err());
+    }
 
     async fn test_app_state() -> Arc<AppState> {
         let dir = std::env::temp_dir().join(format!("dbx-query-test-{}", uuid::Uuid::new_v4()));

@@ -3170,6 +3170,17 @@ export async function getTablePartitionStatus(connectionId: string, database: st
   });
 }
 
+import type * as MysqlPartition from "@/lib/table/mysqlPartition";
+export async function getMysqlPartitionDesign(target: MysqlPartition.Target): Promise<MysqlPartition.Snapshot> {
+  return invoke("get_mysql_partition_design", { target });
+}
+export async function previewMysqlPartitionChange(draft: MysqlPartition.Draft): Promise<MysqlPartition.Preview> {
+  return invoke("preview_mysql_partition_change", { draft });
+}
+export async function applyMysqlPartitionChange(request: MysqlPartition.Confirmation): Promise<MysqlPartition.Outcome> {
+  return invoke("apply_mysql_partition_change", { request });
+}
+
 export async function getTablePartitioning(connectionId: string, database: string, schema: string, table: string): Promise<import("@/types/database").PgTablePartitioning> {
   return invoke("get_table_partitioning", {
     connectionId,

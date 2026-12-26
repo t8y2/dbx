@@ -310,7 +310,14 @@ impl SqlDialectProfile {
         if matches!(db_type, DatabaseType::Db2) {
             // DB2 block comments nest; cursor extraction must skip the complete
             // leading comment before handing the query to the Explain gate.
-            return Self { supports_nested_block_comments: true, supports_db2_routine_blocks: true, ..Self::default() };
+            return Self {
+                supports_nested_block_comments: true,
+                supports_db2_routine_blocks: true,
+                // Db2 escapes a quote only by doubling it (`'it''s'`); a backslash
+                // is an ordinary character, so `'C:\temp\'` is a complete string.
+                supports_backslash_escaped_quotes: false,
+                ..Self::default()
+            };
         }
 
         if matches!(db_type, DatabaseType::ClickHouse) {
@@ -470,7 +477,8 @@ impl SqlDialectProfile {
     }
 
     fn sap_hana() -> Self {
-        Self { supports_hana_script_blocks: true, ..Self::default() }
+        // SAP HANA strings also escape a quote only by doubling it.
+        Self { supports_hana_script_blocks: true, supports_backslash_escaped_quotes: false, ..Self::default() }
     }
 
     fn firebird() -> Self {
@@ -6335,6 +6343,59 @@ END PKG1;"#;
     }
 
     #[test]
+    fn db2_and_sap_hana_backslash_is_a_literal_character_in_strings() {
+        // Db2 and SAP HANA escape a quote only by doubling it, so `ESCAPE '\'`
+        // and `'C:\exports\'` are complete strings.
+        let db2_procedure = "CREATE PROCEDURE P_PATHS ()\nLANGUAGE SQL\nBEGIN\n\tDECLARE V_DIR VARCHAR(20) DEFAULT 'C:\\';\n\tSET V_DIR = V_DIR || 'tmp';\nEND;";
+        let db2_routine = format!("{db2_procedure}\nSELECT 1 FROM SYSIBM.SYSDUMMY1;");
+        let cases: &[(DatabaseType, &str, &[&str])] = &[
+            (
+                DatabaseType::Db2,
+                "SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\';\nSELECT 1 FROM SYSIBM.SYSDUMMY1;",
+                &["SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\'", "SELECT 1 FROM SYSIBM.SYSDUMMY1"],
+            ),
+            (
+                DatabaseType::Db2,
+                "UPDATE settings SET export_dir = 'C:\\exports\\', note = 'x;y' WHERE id = 1;\nDELETE FROM jobs;",
+                &["UPDATE settings SET export_dir = 'C:\\exports\\', note = 'x;y' WHERE id = 1", "DELETE FROM jobs"],
+            ),
+            (
+                DatabaseType::Db2,
+                "SELECT 'a\\\\'; SELECT 'it''s'; SELECT \"a\\\"; SELECT 2;",
+                &["SELECT 'a\\\\'", "SELECT 'it''s'", "SELECT \"a\\\"", "SELECT 2"],
+            ),
+            (DatabaseType::Db2, &db2_routine, &[db2_procedure, "SELECT 1 FROM SYSIBM.SYSDUMMY1"]),
+            (
+                DatabaseType::SapHana,
+                "SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\';\nSELECT 1 FROM DUMMY;",
+                &["SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\'", "SELECT 1 FROM DUMMY"],
+            ),
+            (
+                DatabaseType::SapHana,
+                "DO BEGIN SELECT 'C:\\exports\\' AS dir FROM DUMMY; END;\nSELECT 2 FROM DUMMY;",
+                &["DO BEGIN SELECT 'C:\\exports\\' AS dir FROM DUMMY; END;", "SELECT 2 FROM DUMMY"],
+            ),
+        ];
+
+        for (db, sql, expected) in cases {
+            assert_eq!(split_sql_statements_for_database(sql, *db), *expected, "{db:?}: {sql}");
+
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(*db));
+            let mut streamed = splitter.push_chunk(sql);
+            streamed.extend(splitter.finish());
+            assert_eq!(streamed, *expected, "{db:?} streaming: {sql}");
+
+            let ranges: Vec<String> =
+                statement_ranges_for_database(sql, *db).into_iter().map(|range| range.text).collect();
+            assert_eq!(ranges, *expected, "{db:?} ranges: {sql}");
+
+            let last = expected[expected.len() - 1];
+            let cursor = sql[..sql.rfind(last).unwrap()].encode_utf16().count();
+            assert_eq!(find_statement_at_cursor_for_database(sql, cursor, *db), last, "{db:?} cursor: {sql}");
+        }
+    }
+
+    #[test]
     fn vastbase_plain_string_ends_before_a_trailing_backslash() {
         let sql = r#"SELECT 'dir\'; DELETE FROM users;"#;
 
@@ -7639,6 +7700,7 @@ SELECT 2;";
         let sap_hana = SqlDialectProfile::for_database_type(DatabaseType::SapHana);
         assert_eq!(sap_hana, SqlDialectProfile::sap_hana());
         assert!(sap_hana.supports_hana_script_blocks);
+        assert!(!sap_hana.supports_backslash_escaped_quotes);
 
         let firebird = SqlDialectProfile::for_database_type(DatabaseType::Firebird);
         assert_eq!(firebird, SqlDialectProfile::firebird());
@@ -7651,11 +7713,13 @@ SELECT 2;";
             SqlDialectProfile {
                 supports_nested_block_comments: true,
                 supports_db2_routine_blocks: true,
+                supports_backslash_escaped_quotes: false,
                 ..SqlDialectProfile::default()
             }
         );
         assert!(db2.supports_db2_routine_blocks);
         assert!(db2.supports_nested_block_comments);
+        assert!(!db2.supports_backslash_escaped_quotes);
         assert!(!SqlDialectProfile::for_database_type(DatabaseType::Postgres).supports_db2_routine_blocks);
 
         for db_type in [DatabaseType::Jdbc, DatabaseType::Hive] {

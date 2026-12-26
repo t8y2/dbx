@@ -158,7 +158,6 @@ const VectorBrowser = defineAsyncComponent(() => import("@/components/vector/Vec
 const HBaseBrowser = defineAsyncComponent(() => import("@/components/hbase/HBaseBrowser.vue"));
 const ElasticsearchJsonResponsePanel = defineAsyncComponent(() => import("@/components/common/ElasticsearchJsonResponsePanel.vue"));
 const ElasticsearchProfilePanel = defineAsyncComponent(() => import("@/components/common/ElasticsearchProfilePanel.vue"));
-const ElasticsearchResultSplitView = defineAsyncComponent(() => import("@/components/elasticsearch/ElasticsearchResultSplitView.vue"));
 const MqAdminConsole = defineAsyncComponent(() => import("@/components/mq/MqAdminConsole.vue"));
 const MqttAdminConsole = defineAsyncComponent(() => import("@/components/mqtt/MqttAdminConsole.vue"));
 const NacosAdminConsole = defineAsyncComponent(() => import("@/components/nacos/NacosAdminConsole.vue"));
@@ -224,7 +223,7 @@ import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection, isMaxComputeJdbcConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import { supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { chartableColumnIndexes } from "@/lib/dataGrid/chartData";
-import { elasticsearchDocumentHits } from "@/lib/elasticsearch/elasticsearchDocumentHits";
+import { elasticsearchDocumentHitsFromBody } from "@/lib/elasticsearch/elasticsearchDocumentHits";
 import { elasticsearchJsonResponseForResult } from "@/lib/elasticsearch/elasticsearchJsonResponse";
 import { elasticsearchProfileBodyForResult, parseElasticsearchProfile } from "@/lib/elasticsearch/elasticsearchProfile";
 import * as api from "@/lib/backend/api";
@@ -414,7 +413,6 @@ const columnInfoError = ref<string | undefined>(undefined);
 const dataGridRef = ref<DataGridHandle>();
 const queryEditorRef = ref<InstanceType<typeof QueryEditor>>();
 const elasticsearchJsonResponsePanelRef = ref<ElasticsearchJsonResponsePanelHandle>();
-const elasticsearchResultSplitViewRef = ref<{ focusSearch: () => boolean }>();
 const tableStructureEditorRef = ref<{ applyChanges: () => Promise<boolean>; focusSearch: () => boolean }>();
 const standaloneResultToolbarRef = ref<HTMLElement | null>(null);
 const resultToolbarRef = ref<HTMLElement | null>(null);
@@ -1055,14 +1053,15 @@ watch(
 /** Search hits backing the split view; empty for every non-Elasticsearch result. */
 const activeElasticsearchDocuments = computed(() => {
   if (activeEffectiveDatabaseType.value !== "elasticsearch" && activeEffectiveDatabaseType.value !== "easysearch") return [];
-  return elasticsearchDocumentHits(props.activeTab.result?.elasticsearch_raw_body, props.activeTab.result);
+  return elasticsearchDocumentHitsFromBody(props.activeTab.result?.elasticsearch_raw_body);
 });
 /**
  * Kibana-style split view. Both gates must hold — an Elasticsearch-family
  * connection AND documents in the result — so relational results keep going
  * straight to DataGrid with no behavioural change.
  */
-const showElasticsearchDocumentSplit = computed(() => elasticsearchResultView.value === "documents" && activeElasticsearchDocuments.value.length > 0 && !activeElasticsearchJsonResponse.value);
+const hasElasticsearchDocumentView = computed(() => activeElasticsearchDocuments.value.length > 0);
+const showElasticsearchDocumentSplit = computed(() => elasticsearchResultView.value === "documents" && hasElasticsearchDocumentView.value && !activeElasticsearchJsonResponse.value);
 const resultArchiveExporting = ref(false);
 const queryResultTransferOpen = ref(false);
 const queryResultTransferSourceTabId = ref<string>();
@@ -2014,7 +2013,6 @@ function onHandleCloseColumnPanel() {
 
 function focusSearch(target: Element | null = null): boolean {
   if (elasticsearchJsonResponsePanelRef.value?.focusSearch()) return true;
-  if (elasticsearchResultSplitViewRef.value?.focusSearch()) return true;
   if (props.activeTab.mode === "mongo") return documentBrowserRef.value?.focusSearch() ?? false;
   if (props.activeTab.mode === "redis") return redisKeyBrowserRef.value?.focusSearch() ?? false;
   if (props.activeTab.mode === "etcd") return etcdKeyBrowserRef.value?.focusSearch() ?? false;
@@ -2404,7 +2402,7 @@ function resumeBatchExecution(action: BatchSqlRecoveryAction) {
 function handleModRTarget(target: Element): boolean {
   if (target.closest("[data-query-editor-root]")) return queryEditorRef.value?.openReplace() ?? false;
   if (target.closest("[data-cell-detail-editor-root]")) return dataGridRef.value?.openCellDetailSearch() ?? false;
-  if (target.closest("[data-grid-root], [data-elasticsearch-json-response-root], [data-elasticsearch-documents-root]")) return refreshData();
+  if (target.closest("[data-grid-root], [data-elasticsearch-json-response-root]")) return refreshData();
   if (canReloadUnavailableDataTab(props.activeTab)) return refreshData();
   return false;
 }
@@ -3557,13 +3555,27 @@ defineExpose({
             <QueryMessagesView v-else-if="activeOutputView === 'messages'" class="flex-1 min-h-0" :messages="resultMessages" />
 
             <template v-else>
-              <ElasticsearchJsonResponsePanel v-if="activeElasticsearchJsonResponse" ref="elasticsearchJsonResponsePanelRef" class="flex-1 min-h-0" :status="activeElasticsearchJsonResponse.status" :body="activeElasticsearchJsonResponse.body" />
-              <ElasticsearchJsonResponsePanel v-else-if="showElasticsearchRawJson && activeElasticsearchRawBody" ref="elasticsearchJsonResponsePanelRef" class="flex-1 min-h-0" :status="200" :body="activeElasticsearchRawBody" can-show-table @show-table="elasticsearchResultView = 'table'" />
-              <ElasticsearchResultSplitView
-                v-else-if="showElasticsearchDocumentSplit"
-                ref="elasticsearchResultSplitViewRef"
+              <ElasticsearchJsonResponsePanel
+                v-if="activeElasticsearchJsonResponse"
+                ref="elasticsearchJsonResponsePanelRef"
                 class="flex-1 min-h-0"
-                :documents="activeElasticsearchDocuments"
+                :status="activeElasticsearchJsonResponse.status"
+                :body="activeElasticsearchJsonResponse.body"
+                :loading="activeResultIsLoading"
+                :can-paginate="!!activeTab.resultPageSql && !activeTab.isExecuting"
+                :page-offset="activeTab.resultPageOffset ?? 0"
+                :page-limit="activeTab.resultPageLimit ?? 0"
+                @paginate="(offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => emit('paginate', activeTab.id, offset, limit, whereInput, orderBy, appendResult)"
+              />
+              <ElasticsearchJsonResponsePanel v-else-if="showElasticsearchRawJson && activeElasticsearchRawBody" ref="elasticsearchJsonResponsePanelRef" class="flex-1 min-h-0" :status="200" :body="activeElasticsearchRawBody" view="json" hide-view-switch :loading="activeResultIsLoading" />
+              <ElasticsearchJsonResponsePanel
+                v-else-if="showElasticsearchDocumentSplit"
+                ref="elasticsearchJsonResponsePanelRef"
+                class="flex-1 min-h-0"
+                :status="200"
+                :body="activeElasticsearchRawBody ?? ''"
+                view="document"
+                hide-view-switch
                 :loading="activeResultIsLoading"
                 :can-paginate="!!activeTab.resultPageSql && !activeTab.isExecuting"
                 :page-offset="activeTab.resultPageOffset ?? 0"
@@ -3683,7 +3695,7 @@ defineExpose({
                     @select-view="selectOutputView(activeTab.id, $event)"
                     @select-result-mode="setRedisResultViewMode"
                   />
-                  <template v-if="activeElasticsearchRawBody">
+                  <template v-if="hasElasticsearchDocumentView">
                     <div class="mx-1 h-4 w-px shrink-0 bg-border" />
                     <div class="inline-flex h-6 shrink-0 items-center rounded-md border bg-muted/40 p-0.5" role="group" :aria-label="t('esResult.viewSwitch')">
                       <button
@@ -3714,6 +3726,18 @@ defineExpose({
                         {{ t("redis.jsonView") }}
                       </button>
                     </div>
+                  </template>
+                  <template v-else-if="activeElasticsearchRawBody">
+                    <div class="mx-1 h-4 w-px bg-border" />
+                    <button
+                      type="button"
+                      class="inline-flex h-5 shrink-0 items-center rounded-sm border border-transparent px-2 text-xs leading-none transition-colors"
+                      :class="showElasticsearchRawJson ? 'bg-secondary text-secondary-foreground' : 'text-muted-foreground hover:text-foreground'"
+                      :aria-pressed="showElasticsearchRawJson"
+                      @click="elasticsearchResultView = showElasticsearchRawJson ? 'table' : 'json'"
+                    >
+                      {{ showElasticsearchRawJson ? t("tabs.tableData") : t("redis.jsonView") }}
+                    </button>
                   </template>
                   <template v-else-if="canShowProfile">
                     <div class="mx-1 h-4 w-px bg-border" />

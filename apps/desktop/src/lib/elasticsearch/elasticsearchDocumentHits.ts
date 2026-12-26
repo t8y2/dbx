@@ -1,5 +1,4 @@
-import { parseJsonPreservingLargeNumbers, stringifyJsonPreservingLargeNumbers } from "@/lib/common/safeJsonFormat";
-import type { QueryResult } from "@/types/database";
+import { parseJsonPreservingLargeNumbers } from "@/lib/common/safeJsonFormat";
 
 /** One search hit rendered in the Elasticsearch document split view. */
 export interface ElasticsearchDocumentHit {
@@ -19,6 +18,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * Parse `hits.hits[]` out of a raw Elasticsearch `_search` response body.
  * Anything that is not a well-formed search response yields an empty list so
  * callers can fall back to the tabular result instead of rendering a blank pane.
+ *
+ * Only the raw response carries the complete hits (highlight, inner_hits, sort,
+ * large integers); flattened table rows are not a source for this view.
  */
 export function elasticsearchDocumentHitsFromBody(body: string | undefined | null): ElasticsearchDocumentHit[] {
   if (typeof body !== "string" || body.length === 0) return [];
@@ -42,44 +44,4 @@ export function elasticsearchDocumentHitsFromBody(body: string | undefined | nul
     // all part of what Kibana-style browsing shows.
     return [{ label: id, index: indexName, record: hit }];
   });
-}
-
-/**
- * Rebuild documents from a tabular Elasticsearch result when no raw body is
- * available (for example SQL results that were flattened into columns).
- */
-export function elasticsearchDocumentHitsFromResult(result: QueryResult | undefined | null): ElasticsearchDocumentHit[] {
-  if (!result || !Array.isArray(result.columns) || !Array.isArray(result.rows)) return [];
-
-  return result.rows.flatMap((row, rowIndex): ElasticsearchDocumentHit[] => {
-    if (!Array.isArray(row)) return [];
-    const record: Record<string, unknown> = {};
-    result.columns.forEach((column, columnIndex) => {
-      record[column] = row[columnIndex] ?? null;
-    });
-    const id = typeof record._id === "string" && record._id ? record._id : String(rowIndex + 1);
-    const indexName = typeof record._index === "string" && record._index ? record._index : undefined;
-    const source = isRecord(record._source) ? record._source : undefined;
-    return [{ label: id, index: indexName, record: source ?? record }];
-  });
-}
-
-/**
- * Documents for the split view: raw hits keep the most fidelity, tabular rows
- * are the fallback so the pane still renders something useful.
- */
-export function elasticsearchDocumentHits(body: string | undefined | null, result: QueryResult | undefined | null): ElasticsearchDocumentHit[] {
-  const fromBody = elasticsearchDocumentHitsFromBody(body);
-  if (fromBody.length > 0) return fromBody;
-  return elasticsearchDocumentHitsFromResult(result);
-}
-
-/** Pretty-printed JSON for the selected document; empty when there is none. */
-export function elasticsearchDocumentJson(hit: ElasticsearchDocumentHit | undefined): string {
-  if (!hit) return "";
-  try {
-    return stringifyJsonPreservingLargeNumbers(hit.record, 2);
-  } catch {
-    return "";
-  }
 }

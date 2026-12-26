@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Code2, Copy } from "@lucide/vue";
+import { Code2, Copy, Search } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import TextContentSearchBar from "@/components/common/TextContentSearchBar.vue";
 import RedisJsonEditor from "@/components/redis/RedisJsonEditor.vue";
 import { useToast } from "@/composables/useToast";
@@ -11,30 +12,48 @@ import { formatJsonSource, stringifyJsonPreservingLargeNumbers } from "@/lib/com
 import { elasticsearchDocumentHitsFromBody, type ElasticsearchDocumentHit } from "@/lib/elasticsearch/elasticsearchDocumentHits";
 import { TEXT_CONTENT_SEARCH_MATCH_LIMIT, canFullHighlightTextContent, findTextContentMatches, nextTextContentSearchMatchIndex, renderTextContentMatchesHtml, textContentSearchStatus, type TextContentMatch } from "@/lib/common/textContentSearch";
 
-const props = defineProps<{
-  status: number;
-  body: string;
-  /** When true, render a "Table" button to switch back to the grid view. */
-  canShowTable?: boolean;
-}>();
+type ResponseView = "raw" | "json" | "document";
+
+const props = withDefaults(
+  defineProps<{
+    status: number;
+    body: string;
+    /** When true, render a "Table" button to switch back to the grid view. */
+    canShowTable?: boolean;
+    /** Controlled view; omit it to let the panel own the raw/json/document switch. */
+    view?: ResponseView;
+    /** Hide the built-in view switch when a result toolbar drives the view. */
+    hideViewSwitch?: boolean;
+    /** Pagination is offered only when the caller can re-run the query for it. */
+    canPaginate?: boolean;
+    pageOffset?: number;
+    pageLimit?: number;
+    loading?: boolean;
+  }>(),
+  { loading: false, canPaginate: false, pageOffset: 0, pageLimit: 0 },
+);
 
 const emit = defineEmits<{
   showTable: [];
+  paginate: [offset: number, limit: number];
+  "update:view": [view: ResponseView];
 }>();
 
 const { t } = useI18n();
 const { toast } = useToast();
-type ResponseView = "raw" | "json" | "document";
 
-const responseView = ref<ResponseView>("json");
+const internalView = ref<ResponseView>("json");
+const responseView = computed<ResponseView>(() => props.view ?? internalView.value);
 const responsePanelRef = ref<HTMLElement>();
 const rawPreRef = ref<HTMLPreElement>();
 const jsonEditorRef = ref<{ openSearch: () => boolean }>();
+const listRef = ref<HTMLElement>();
 const responseSearchBarRef = ref<{ focusInput: (select?: boolean) => void }>();
 const responseSearchOpen = ref(false);
 const responseSearchQuery = ref("");
 const responseSearchMatchIndex = ref(0);
 const responseSearchHasNavigated = ref(false);
+const filterQuery = ref("");
 
 const formattedBody = computed(() => {
   try {
@@ -44,11 +63,22 @@ const formattedBody = computed(() => {
     return { valid: false, text: "" };
   }
 });
-// Shared with the Kibana-style result split view so both surfaces agree on
-// which response bodies carry documents.
+// The same parser gates the Kibana-style document view in the result area, so
+// both surfaces agree on which response bodies carry documents.
 const documentHits = computed<ElasticsearchDocumentHit[]>(() => elasticsearchDocumentHitsFromBody(props.body));
-const selectedDocumentIndex = ref(0);
-const selectedDocument = computed(() => documentHits.value[selectedDocumentIndex.value]);
+const selectedIndex = ref(0);
+const filteredDocuments = computed(() => {
+  const needle = filterQuery.value.trim().toLowerCase();
+  if (!needle) return documentHits.value.map((document, index) => ({ document, index }));
+  return documentHits.value.flatMap((document, index) => {
+    const matchesLabel = document.label.toLowerCase().includes(needle);
+    const matchesIndex = (document.index ?? "").toLowerCase().includes(needle);
+    return matchesLabel || matchesIndex ? [{ document, index }] : [];
+  });
+});
+// Only the visible (filtered) documents may back the detail pane, so a
+// selection that the filter hid can never keep showing or copying a stale hit.
+const selectedDocument = computed(() => filteredDocuments.value.find((entry) => entry.index === selectedIndex.value)?.document);
 // Keep raw records and stringify only the selected hit, so a large hit list
 // does not hold a formatted copy of every document in memory at once.
 const selectedDocumentText = computed(() => (selectedDocument.value ? stringifyJsonPreservingLargeNumbers(selectedDocument.value.record, 2) : ""));
@@ -72,14 +102,34 @@ const responseSearchStatus = computed(() => textContentSearchStatus(responseSear
 const canHighlightRawSearch = computed(() => responseSearchOpen.value && Boolean(responseSearchQuery.value) && canFullHighlightTextContent(props.body.length));
 const highlightedRawResponse = computed(() => renderTextContentMatchesHtml(props.body, rawSearchMatches.value, { activeMatchIndex: responseSearchActiveIndex.value }));
 
+const pageStart = computed(() => (documentHits.value.length === 0 ? 0 : props.pageOffset + 1));
+const pageEnd = computed(() => props.pageOffset + documentHits.value.length);
+const canGoPrevious = computed(() => props.canPaginate && props.pageOffset > 0 && !props.loading);
+const canGoNext = computed(() => props.canPaginate && props.pageLimit > 0 && documentHits.value.length >= props.pageLimit && !props.loading);
+const pageRangeLabel = computed(() => t("esResult.range", { start: pageStart.value, end: pageEnd.value }));
+
 watch(
   () => props.body,
   () => {
     resetResponseSearch();
-    selectedDocumentIndex.value = 0;
-    responseView.value = formattedBody.value.valid ? "json" : "raw";
+    filterQuery.value = "";
+    selectedIndex.value = documentHits.value.length > 0 ? 0 : -1;
+    if (props.view === undefined) internalView.value = documentHits.value.length > 0 ? "document" : formattedBody.value.valid ? "json" : "raw";
   },
   { immediate: true },
+);
+// Keep the detail pane in sync with the visible list: when the selection is
+// filtered out, move to the first match (or clear the detail when none match).
+watch(filterQuery, () => {
+  if (filteredDocuments.value.some((entry) => entry.index === selectedIndex.value)) return;
+  selectedIndex.value = filteredDocuments.value[0]?.index ?? -1;
+});
+// A new page (or a new result set) must not keep pointing at a stale index.
+watch(
+  () => props.pageOffset,
+  () => {
+    selectedIndex.value = filteredDocuments.value[0]?.index ?? -1;
+  },
 );
 
 watch(responseSearchQuery, () => {
@@ -89,8 +139,10 @@ watch(responseSearchQuery, () => {
 });
 
 async function copyResponse() {
+  const text = responseView.value === "document" ? selectedDocumentText.value : props.body;
+  if (!text) return;
   try {
-    await copyToClipboard(responseView.value === "document" ? selectedDocumentText.value || props.body : props.body);
+    await copyToClipboard(text);
     toast(t("grid.copied"), 2000);
   } catch (error: any) {
     toast(t("grid.copyFailed", { message: error?.message || String(error) }), 5000);
@@ -134,12 +186,26 @@ function closeResponseSearch() {
 function switchResponseView(view: ResponseView) {
   if (view === "document" && !documentHits.value.length) return;
   if (responseView.value === view) return;
-  responseView.value = view;
+  if (props.view === undefined) internalView.value = view;
+  else emit("update:view", view);
   if (view !== "raw") resetResponseSearch();
 }
 
 function selectDocument(index: number) {
-  selectedDocumentIndex.value = index;
+  selectedIndex.value = index;
+  void nextTick(() => listRef.value?.querySelector<HTMLElement>('[data-document-active="true"]')?.scrollIntoView({ block: "nearest" }));
+}
+
+function goToPreviousPage() {
+  const limit = props.pageLimit > 0 ? props.pageLimit : documentHits.value.length;
+  if (!canGoPrevious.value || limit <= 0) return;
+  emit("paginate", Math.max(0, props.pageOffset - limit), limit);
+}
+
+function goToNextPage() {
+  const limit = props.pageLimit > 0 ? props.pageLimit : documentHits.value.length;
+  if (!canGoNext.value || limit <= 0) return;
+  emit("paginate", props.pageOffset + limit, limit);
 }
 
 function moveResponseSearchMatch(delta: -1 | 1) {
@@ -214,7 +280,7 @@ defineExpose({ focusSearch });
         <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border bg-background text-muted-foreground shadow-sm" aria-hidden="true">
           <Code2 class="h-3.5 w-3.5" />
         </span>
-        <div class="inline-flex h-7 items-center rounded-md border bg-muted/45 p-0.5">
+        <div v-if="!hideViewSwitch" class="inline-flex h-7 items-center rounded-md border bg-muted/45 p-0.5">
           <button type="button" class="h-6 rounded-[4px] px-2 text-xs transition-colors" :class="responseView === 'raw' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'" :aria-pressed="responseView === 'raw'" @click="switchResponseView('raw')">
             {{ t("redis.rawContent") }}
           </button>
@@ -246,7 +312,7 @@ defineExpose({ focusSearch });
       <span class="shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums" :class="statusClass" role="status" :aria-label="statusLabel">
         {{ statusLabel }}
       </span>
-      <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('grid.copyJson')" :aria-label="t('grid.copyJson')" @click="copyResponse">
+      <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('grid.copyJson')" :aria-label="t('grid.copyJson')" :disabled="responseView === 'document' && !selectedDocumentText" @click="copyResponse">
         <Copy class="h-3.5 w-3.5" />
       </Button>
     </header>
@@ -254,19 +320,44 @@ defineExpose({ focusSearch });
       <pre v-if="responseView === 'raw' && canHighlightRawSearch" ref="rawPreRef" class="m-0 h-full overflow-auto bg-transparent p-4 font-mono text-sm leading-6 whitespace-pre" v-html="highlightedRawResponse" />
       <pre v-else-if="responseView === 'raw'" ref="rawPreRef" class="m-0 h-full overflow-auto bg-transparent p-4 font-mono text-sm leading-6 whitespace-pre">{{ body }}</pre>
       <div v-else-if="responseView === 'document'" class="flex h-full min-h-0">
-        <aside class="w-52 shrink-0 overflow-y-auto border-r bg-muted/10 p-1.5">
-          <button
-            v-for="(document, index) in documentHits"
-            :key="`${document.label}:${index}`"
-            type="button"
-            class="flex w-full items-center rounded px-2 py-1.5 text-left font-mono text-xs transition-colors"
-            :class="selectedDocumentIndex === index ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'"
-            @click="selectDocument(index)"
-          >
-            <span class="truncate">{{ document.label }}</span>
-          </button>
+        <aside class="flex w-56 shrink-0 flex-col border-r bg-muted/10 p-1.5">
+          <div class="relative shrink-0 px-1 py-1">
+            <Search class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <Input v-model="filterQuery" class="h-7 pl-7 text-xs" :placeholder="t('esResult.filterPlaceholder')" :aria-label="t('esResult.filterPlaceholder')" />
+          </div>
+          <div ref="listRef" class="min-h-0 flex-1 overflow-y-auto" role="listbox" :aria-label="t('esResult.listTitle')">
+            <p v-if="documentHits.length === 0" class="px-2 py-6 text-center text-xs text-muted-foreground">{{ t("esResult.empty") }}</p>
+            <p v-else-if="filteredDocuments.length === 0" class="px-2 py-6 text-center text-xs text-muted-foreground">{{ t("esResult.emptyFilter") }}</p>
+            <button
+              v-for="entry in filteredDocuments"
+              :key="`${entry.document.label}:${entry.index}`"
+              type="button"
+              role="option"
+              :data-document-active="selectedIndex === entry.index ? 'true' : undefined"
+              :aria-selected="selectedIndex === entry.index"
+              class="flex w-full flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left transition-colors"
+              :class="selectedIndex === entry.index ? 'bg-accent text-foreground' : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'"
+              @click="selectDocument(entry.index)"
+            >
+              <span class="w-full truncate font-mono text-xs">{{ entry.document.label }}</span>
+              <span v-if="entry.document.index" class="w-full truncate text-[10px] text-muted-foreground">{{ entry.document.index }}</span>
+            </button>
+          </div>
+          <div v-if="props.canPaginate" class="flex shrink-0 items-center gap-1 border-t px-1 pt-1.5 text-[11px] text-muted-foreground">
+            <Button variant="ghost" size="sm" class="h-6 px-1.5 text-xs" :disabled="!canGoPrevious" @click="goToPreviousPage">{{ t("esResult.previous") }}</Button>
+            <span class="min-w-0 flex-1 truncate text-center tabular-nums">{{ pageRangeLabel }}</span>
+            <Button variant="ghost" size="sm" class="h-6 px-1.5 text-xs" :disabled="!canGoNext" @click="goToNextPage">{{ t("esResult.next") }}</Button>
+          </div>
         </aside>
-        <RedisJsonEditor v-if="selectedDocument" ref="jsonEditorRef" :model-value="selectedDocumentText" read-only class="min-h-0 min-w-0 flex-1" />
+        <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div v-if="selectedDocument" class="flex min-h-9 shrink-0 items-center gap-2 border-b bg-muted/25 px-3 py-1.5">
+            <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ selectedDocument.label }}</span>
+          </div>
+          <RedisJsonEditor v-if="selectedDocument" ref="jsonEditorRef" :key="`${selectedDocument.label}:${selectedIndex}`" :model-value="selectedDocumentText" read-only class="min-h-0 min-w-0 flex-1" />
+          <div v-else class="flex min-h-0 flex-1 items-center justify-center px-6 text-sm text-muted-foreground">
+            {{ props.loading ? t("esResult.loading") : t("esResult.detailEmpty") }}
+          </div>
+        </div>
       </div>
       <RedisJsonEditor v-else-if="formattedBody.valid" ref="jsonEditorRef" :model-value="formattedBody.text" read-only class="min-h-0 flex-1" />
     </div>

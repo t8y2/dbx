@@ -2269,6 +2269,7 @@ export default withEnglishFallback({
     mqttCopyTopic: "Topic 복사",
     mqttDeleteMessage: "로컬 메시지 삭제",
     databaseCategoryPlugins: "플러그인",
+    pluginUrlIncomplete: "이 URL의 일부 정보를 자동으로 입력할 수 없습니다. 연결하기 전에 포트, 프로토콜, 경로를 확인하세요.",
     pluginProviderUnavailable: "이 플러그인 연결 제공자를 사용할 수 없습니다. 플러그인을 다시 설치하거나 활성화한 후 다시 시도하세요.",
     pluginRequiredField: "{field}을(를) 입력하세요.",
     pluginSshKeyPickerPlaceholder: "로컬 SSH 키 선택…",

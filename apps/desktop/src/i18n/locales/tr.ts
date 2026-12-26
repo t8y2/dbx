@@ -1274,6 +1274,7 @@ export default withEnglishFallback({
     databaseCategoryTimeseries: "Zaman serisi",
     databaseCategoryMq: "Mesaj kuyrukları",
     databaseCategoryRegistryConfig: "Kayıt/Yapılandırma",
+    pluginUrlIncomplete: "Bu URL’nin bazı bölümleri otomatik olarak doldurulamadı. Bağlanmadan önce bağlantı noktasını, protokolü ve yolu kontrol edin.",
     databaseCategoryFavorites: "Favoriler",
     addToFavorites: "{database} veritabanını favorilere ekle",
     removeFromFavorites: "{database} veritabanını favorilerden çıkar",

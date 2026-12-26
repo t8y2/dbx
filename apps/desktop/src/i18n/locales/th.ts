@@ -2128,6 +2128,7 @@ export default withEnglishFallback({
     noFavoriteDatabases: "ยังไม่มีฐานข้อมูลในรายการโปรด",
     favoriteDatabasesHint: "คลิกดาวข้างฐานข้อมูลเพื่อเพิ่มในรายการโปรด",
     databaseCategoryPlugins: "Plugin",
+    pluginUrlIncomplete: "ไม่สามารถกรอกข้อมูลบางส่วนของ URL นี้ได้โดยอัตโนมัติ โปรดตรวจสอบพอร์ต โปรโตคอล และเส้นทางก่อนเชื่อมต่อ",
     pluginProviderUnavailable: "ผู้ให้บริการการเชื่อมต่อของ Plugin นี้ไม่พร้อมใช้งาน ติดตั้งใหม่หรือเปิดใช้ Plugin แล้วลองอีกครั้ง",
     pluginRequiredField: "ต้องระบุ {field}",
     pluginSshKeyPickerPlaceholder: "เลือกคีย์ SSH ในเครื่อง…",

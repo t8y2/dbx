@@ -1274,6 +1274,7 @@ export default withEnglishFallback({
     databaseCategoryTimeseries: "Zaman sıraları",
     databaseCategoryMq: "Mesaj növbələri",
     databaseCategoryRegistryConfig: "Reyestr/konfiqurasiya",
+    pluginUrlIncomplete: "Bu URL-in bəzi hissələrini avtomatik doldurmaq mümkün olmadı. Qoşulmazdan əvvəl portu, protokolu və yolu yoxlayın.",
     databaseCategoryFavorites: "Seçilmişlər",
     addToFavorites: "{database} verilənlər bazasını seçilmişlərə əlavə et",
     removeFromFavorites: "{database} verilənlər bazasını seçilmişlərdən çıxar",

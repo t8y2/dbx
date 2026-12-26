@@ -1574,6 +1574,7 @@ export default withEnglishFallback({
     noFavoriteDatabases: "Brak ulubionych baz danych",
     favoriteDatabasesHint: "Kliknij gwiazdkę obok bazy danych, aby dodać ją do ulubionych",
     databaseCategoryPlugins: "Wtyczki",
+    pluginUrlIncomplete: "Nie udało się automatycznie uzupełnić niektórych części adresu URL. Przed połączeniem sprawdź port, protokół i ścieżkę.",
     pluginProviderUnavailable: "Dostawca połączeń tej wtyczki jest niedostępny. Zainstaluj ponownie lub włącz wtyczkę i spróbuj ponownie.",
     pluginRequiredField: "Pole {field} jest wymagane",
     pluginSshKeyPickerPlaceholder: "Wybierz lokalny klucz SSH…",

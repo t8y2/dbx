@@ -1783,6 +1783,7 @@ export default withEnglishFallback({
     noFavoriteDatabases: "Nessun database preferito",
     favoriteDatabasesHint: "Fai clic sulla stella accanto a un database per aggiungerlo ai preferiti",
     databaseCategoryPlugins: "Plugin",
+    pluginUrlIncomplete: "Impossibile compilare tutti i campi con questo URL. Controlla la porta, il protocollo e il percorso prima di connetterti.",
     pluginProviderUnavailable: "Questo provider di connessione del plugin non è disponibile. Reinstalla o abilita il plugin e riprova.",
     pluginRequiredField: "{field} è obbligatorio",
     jdbcConnection: "Connessione JDBC",

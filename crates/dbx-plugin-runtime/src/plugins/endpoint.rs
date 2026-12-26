@@ -14,7 +14,9 @@ const PLUGIN_ENDPOINT_PROTOCOL_KEYS: &[&str] = &["endpoint_protocol", "endpointP
 /// static transport layer (SSH tunnel, proxy tunnel, or HTTP tunnel).
 ///
 /// Connections with a `host`-bound endpoint use `config.host` / `config.port`
-/// directly. Hostless providers that store an HTTP(S) endpoint in
+/// directly, unless the host is a full URL. In that case the URL determines
+/// the tunnel target even when an old port is stored. Hostless providers
+/// that store an HTTP(S) endpoint in
 /// `external_config` (such as S3 Browser's `endpoint` + `endpoint_protocol` or
 /// Object Storage's `endpoint` URL) have their target host and port extracted
 /// from that field, applying standard default ports (`http` -> 80, `https` ->
@@ -25,14 +27,20 @@ pub fn resolve_plugin_remote_endpoint(
 ) -> Result<Option<(String, u16)>, String> {
     let trimmed_host = config.host.trim();
     if !trimmed_host.is_empty() {
-        if config.port > 0 {
-            return Ok(Some((unbracket_host(trimmed_host).to_string(), config.port)));
-        }
-        if trimmed_host.contains("://") {
-            let protocol = resolve_endpoint_protocol(config, provider)?;
-            let endpoint = parse_endpoint_host_port(trimmed_host, protocol.as_deref())
+        if let Some((_, authority)) = trimmed_host.split_once("://") {
+            // URL parsers may repair an empty authority or turn a backslash
+            // into a slash. Do not silently tunnel to a different host.
+            if authority.starts_with('/') || authority.contains('\\') {
+                return Err("Invalid plugin connection host endpoint: malformed URL authority".to_string());
+            }
+            // A complete host URL supplies its own scheme. Protocol overrides
+            // only apply to the separate hostless endpoint field below.
+            let endpoint = parse_endpoint_host_port(trimmed_host, None)
                 .map_err(|err| format!("Invalid plugin connection host endpoint: {err}"))?;
             return Ok(Some(endpoint));
+        }
+        if config.port > 0 {
+            return Ok(Some((unbracket_host(trimmed_host).to_string(), config.port)));
         }
         return Ok(None);
     }
@@ -539,6 +547,44 @@ mod tests {
             plugin_config("", 0, Some(serde_json::json!({ "endpoint": "s3.internal", "endpoint_protocol": "ftp" })));
         let err = resolve_plugin_remote_endpoint(&bad_proto, None).unwrap_err();
         assert!(err.contains("unsupported endpoint protocol"), "err={err}");
+    }
+
+    #[test]
+    fn host_bound_urls_resolve_the_same_target_with_or_without_a_stored_port() {
+        for port in [0, 8080] {
+            for (url, host, expected) in [
+                ("https://xxx.cn/app/", "xxx.cn", 443),
+                ("http://example.org", "example.org", 80),
+                ("https://[2001:db8::1]:8443/path", "2001:db8::1", 8443),
+                ("http://[::1]:80", "::1", 80),
+            ] {
+                let config = plugin_config(url, port, None);
+                assert_eq!(resolve_plugin_remote_endpoint(&config, None).unwrap(), Some((host.into(), expected)));
+            }
+            for protocol in ["http", "ftp"] {
+                let config = plugin_config(
+                    "https://example.org/app",
+                    port,
+                    Some(serde_json::json!({ "endpoint_protocol": protocol })),
+                );
+                assert_eq!(resolve_plugin_remote_endpoint(&config, None).unwrap(), Some(("example.org".into(), 443)));
+            }
+            for invalid in [
+                "ftp://host",
+                "http://host:",
+                "https://[::1]:",
+                "https://host:0",
+                "https://host:65536",
+                "https:///host",
+                r"http://host\path",
+            ] {
+                let config = plugin_config(invalid, port, None);
+                assert!(resolve_plugin_remote_endpoint(&config, None).is_err(), "{invalid}");
+            }
+        }
+        let plain = plugin_config("[::1]", 8080, None);
+        assert_eq!(resolve_plugin_remote_endpoint(&plain, None).unwrap(), Some(("::1".into(), 8080)));
+        assert_eq!(resolve_plugin_remote_endpoint(&plugin_config("example.org", 0, None), None).unwrap(), None);
     }
 
     #[test]

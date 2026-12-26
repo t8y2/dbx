@@ -1860,6 +1860,7 @@ export default withEnglishFallback({
     noFavoriteDatabases: "Nenhum banco de dados favorito",
     favoriteDatabasesHint: "Clique na estrela ao lado de um banco de dados para adicioná-lo aos favoritos",
     databaseCategoryPlugins: "Plugins",
+    pluginUrlIncomplete: "Não foi possível preencher todos os dados da URL. Confira a porta, o protocolo e o caminho antes de conectar.",
     pluginProviderUnavailable: "Este provedor de conexão do plugin não está disponível. Reinstale ou habilite o plugin e tente novamente.",
     pluginRequiredField: "{field} é obrigatório",
     jdbcConnection: "Conexão JDBC",

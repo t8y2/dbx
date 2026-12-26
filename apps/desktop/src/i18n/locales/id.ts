@@ -1532,6 +1532,7 @@ export default withEnglishFallback({
     noFavoriteDatabases: "Belum ada database favorit",
     favoriteDatabasesHint: "Klik bintang di samping database untuk menambahkannya ke favorit",
     databaseCategoryPlugins: "Plugin",
+    pluginUrlIncomplete: "Beberapa bagian URL ini tidak dapat diisi secara otomatis. Periksa port, protokol, dan jalur sebelum menghubungkan.",
     pluginProviderUnavailable: "Penyedia koneksi plugin ini tidak tersedia. Pasang ulang atau aktifkan plugin, lalu coba lagi.",
     pluginRequiredField: "{field} wajib diisi",
     pluginSshKeyPickerPlaceholder: "Pilih kunci SSH lokal…",

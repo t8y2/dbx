@@ -2355,6 +2355,7 @@ export default {
     noFavoriteDatabases: "No favorite databases",
     favoriteDatabasesHint: "Click the star next to a database to add it to favorites",
     databaseCategoryPlugins: "Plugins",
+    pluginUrlIncomplete: "Some parts of this URL could not be filled in. Check the port, protocol and path before connecting.",
     pluginProviderUnavailable: "This plugin connection provider is unavailable. Reinstall or enable the plugin, then try again.",
     pluginRequiredField: "{field} is required",
     pluginSshKeyPickerPlaceholder: "Pick local SSH key…",

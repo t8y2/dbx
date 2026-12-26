@@ -1981,6 +1981,7 @@ export default withEnglishFallback({
     noFavoriteDatabases: "Нет избранных баз данных",
     favoriteDatabasesHint: "Нажмите на звезду рядом с базой данных, чтобы добавить её в избранное",
     databaseCategoryPlugins: "Плагины",
+    pluginUrlIncomplete: "Не все части URL удалось подставить автоматически. Перед подключением проверьте порт, протокол и путь.",
     pluginProviderUnavailable: "Провайдер подключения этого плагина недоступен. Переустановите или включите плагин и повторите попытку.",
     pluginRequiredField: "Укажите {field}",
     pluginSshKeyPickerPlaceholder: "Выбрать локальный SSH-ключ…",

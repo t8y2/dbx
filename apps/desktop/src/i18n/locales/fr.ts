@@ -1916,6 +1916,7 @@ export default withEnglishFallback({
     noFavoriteDatabases: "Aucune base de données favorite",
     favoriteDatabasesHint: "Cliquez sur l'étoile à côté d'une base de données pour l'ajouter aux favoris",
     databaseCategoryPlugins: "Plugins",
+    pluginUrlIncomplete: "Certains éléments de cette URL n’ont pas pu être renseignés automatiquement. Vérifiez le port, le protocole et le chemin avant de vous connecter.",
     pluginProviderUnavailable: "Le fournisseur de connexion de ce plugin est indisponible. Réinstallez ou activez le plugin, puis réessayez.",
     pluginRequiredField: "{field} est requis",
     pluginSshKeyPickerPlaceholder: "Choisir une clé SSH locale…",

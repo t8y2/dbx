@@ -2287,6 +2287,7 @@ export default withEnglishFallback({
     noFavoriteDatabases: "暂无常用数据库",
     favoriteDatabasesHint: "点击数据库旁的星标将其添加到常用",
     databaseCategoryPlugins: "插件",
+    pluginUrlIncomplete: "此网址的部分信息无法自动填入。连接前请检查端口、协议和路径。",
     pluginProviderUnavailable: "此插件连接提供者不可用，请重新安装或启用插件后再试。",
     pluginRequiredField: "请填写{field}",
     pluginSshKeyPickerPlaceholder: "选择本机 SSH 密钥…",

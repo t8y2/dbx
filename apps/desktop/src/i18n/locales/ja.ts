@@ -1934,6 +1934,7 @@ export default withEnglishFallback({
     noFavoriteDatabases: "お気に入りのデータベースはありません",
     favoriteDatabasesHint: "データベース横の星をクリックするとお気に入りに追加できます",
     databaseCategoryPlugins: "プラグイン",
+    pluginUrlIncomplete: "この URL の一部を自動入力できませんでした。接続する前にポート、プロトコル、パスを確認してください。",
     pluginProviderUnavailable: "このプラグイン接続プロバイダーは利用できません。プラグインを再インストールまたは有効化してください。",
     pluginRequiredField: "{field} は必須です",
     jdbcConnection: "JDBC 接続",

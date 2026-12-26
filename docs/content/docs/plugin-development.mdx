@@ -205,6 +205,8 @@ A connection provider declares a form; DBX renders the form and owns the connect
 
 Field types are `text`, `password`, `number`, `boolean`, `select`, `radio`, and `textarea`. `select` and `radio` require non-empty `options`, each with a `label` and string `value`. `binding: "port"` requires `number`. Never put passwords, tokens, or private keys in config, workbench context, events, or logs.
 
+Users can paste a full HTTP(S) URL into a text field bound to `host`. Typing the URL and leaving the field works too. For example, `https://example.org/jobs/` fills the host with `example.org`, a `port` binding with `443`, and visible `config` fields named `scheme` or `endpoint_protocol` and `context_path` or `base_path` with `https` and `/jobs`. The form respects the spelling of protocol options and uses an explicit port when provided. Otherwise HTTP defaults to 80 and HTTPS to 443. It warns if the path cannot be stored. Host-only providers keep their original input. Plain hosts, host-port pairs and URLs with credentials, queries or fragments are left unchanged.
+
 Fields require `key`, `label`, and `type`; optional fields are `description`, `placeholder`, `required`, `default`, `options`, and `binding`. Defaults must match the field type. A password field without an explicit binding defaults to `secret`. `database_type` is a plugin-defined identifier, not an extension to DBX's built-in database enum.
 
 Fields can also be conditional. `visible_when` and `required_when` take a clause `{ "field": "mode", "one_of": ["custom"] }` — matching when the sibling holds one of the listed values, compared as strings so `[false]` and `["false"]` both match a boolean `false` — and compose clauses with `all_of`, `any_of`, and `not`:

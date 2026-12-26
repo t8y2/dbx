@@ -417,6 +417,7 @@ const executableSql = ref("");
 const previewContextSql = ref("");
 interface StructurePeekPanelState {
   id: string;
+  tableId: string;
   target: QueryContextObjectTarget;
   columns: ColumnInfo[];
   ddl?: string;
@@ -429,6 +430,8 @@ interface StructurePeekPanelState {
 }
 
 const structurePeekPanels = ref<StructurePeekPanelState[]>([]);
+// PostgreSQL candidates already fold unquoted names. Folding again would merge "Orders" with orders.
+const exactContextIdentifiers = computed(() => resolveSqlDialectId({ databaseType: props.databaseType }) === "postgres");
 let structurePeekRequestSeq = 0;
 let structurePeekCascadeSeq = 0;
 
@@ -490,12 +493,14 @@ async function openTableStructurePeek(target: QueryContextObjectTarget, preview?
   if (!props.connectionId) return;
   const database = target.database || props.database || "";
   const schema = target.schema ?? props.schema ?? "";
-  const id = preview ? JSON.stringify([props.connectionId, preview.catalog ?? "", database, schema, target.name]) : structurePeekPanelId(props.connectionId, database, schema, target.name, props.catalog);
+  const catalog = preview ? preview.catalog : props.catalog;
+  const tableId = JSON.stringify([props.connectionId, catalog ?? "", database, schema, target.name]);
+  const id = preview ? `ddl:${tableId}` : exactContextIdentifiers.value ? tableId : structurePeekPanelId(props.connectionId, database, schema, target.name, catalog);
   const existing = structurePeekPanels.value.find((item) => item.id === id);
   if (existing) {
     bringStructurePeekToFront(existing.id);
-    // A later completion lookup may omit the comment already shown by this panel.
-    if (target.comment?.trim()) existing.target.comment = target.comment;
+    // A case-insensitive panel match alone cannot establish who owns a cached comment.
+    if (existing.tableId === tableId && target.comment?.trim()) existing.target.comment = target.comment;
     if (preview) {
       existing.ddl = preview.ddl;
       existing.minimized = false;
@@ -517,6 +522,7 @@ async function openTableStructurePeek(target: QueryContextObjectTarget, preview?
   const cascadeIndex = structurePeekCascadeSeq++;
   const panel: StructurePeekPanelState = {
     id,
+    tableId,
     target: { ...target, database, schema: schema || target.schema },
     columns: [],
     ddl: preview?.ddl,
@@ -1130,7 +1136,7 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
   const candidate = normalizeLocateCandidate(databaseCandidate, connectionStore.treeNodes, connectionStore.getConfig(props.connectionId));
   const tables = connectionStore.lookupLocalCompletionTables(candidate.connectionId, candidate.database, candidate.tableName, MAX_COMPLETION_TABLES, candidate.schema, props.catalog);
   const preferredSchema = props.schema ?? connectionStore.getConfig(props.connectionId)?.default_schema;
-  const resolved = resolveQueryContextObjectTarget(candidate, tables, preferredSchema);
+  const resolved = resolveQueryContextObjectTarget(candidate, tables, preferredSchema, exactContextIdentifiers.value);
   contextObjectTarget.value = {
     ...resolved,
     ...(nameQuoted ? { nameQuoted: true } : {}),

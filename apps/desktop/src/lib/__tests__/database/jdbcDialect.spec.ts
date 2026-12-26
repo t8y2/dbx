@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectionConfig } from "@/types/database";
 import { databaseObjectTreeNodeSchema } from "@/lib/database/databaseFeatureSupport";
+import { shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import {
   GAUSSDB_DWS_PRODUCT_PROFILE,
   GAUSSDB_DWS_PRODUCT_PROFILE_KEY,
@@ -37,7 +38,7 @@ import {
   kingbaseSqlDatabaseType,
   quoteFoldingDatabaseTypeForConnection,
 } from "@/lib/database/jdbcDialect";
-import { supportsTransfer } from "@/lib/database/databaseFeatureSupport";
+import { supportsTransaction, supportsTransfer } from "@/lib/database/databaseFeatureSupport";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
 import { sidebarObjectKindsForDatabase } from "@/lib/database/databaseObjectCapabilities";
 
@@ -88,6 +89,47 @@ describe("Kingbase compatibility mode routing", () => {
 });
 
 describe("jdbc dialect inference", () => {
+  it.each([
+    { connection_string: "jdbc:redshift://example.invalid:5439/demo" },
+    { connection_string: "jdbc:redshift://example.invalid:5439/demo", jdbc_driver_paths: ["/postgresql-compatible/driver.jar"] },
+    { connection_string: " JDBC:REDSHIFT:iam://example.invalid:5439/demo " },
+    { jdbc_driver_class: "com.amazon.redshift.Driver" },
+    { database_info: { productName: "Redshift" } },
+    { database_info: { productName: "Amazon Redshift" } },
+    { jdbc_driver_paths: ["C:\\drivers\\redshift-jdbc42-2.1.0.32.jar"] },
+    { jdbc_driver_paths: ["/drivers/RedshiftJDBC41-1.2.55.1083.jar"] },
+    { jdbc_driver_paths: ["RedshiftJDBC42-1.2.55.1083.jar"] },
+  ])("uses Redshift schema and pagination for JDBC metadata %j", (metadata) => {
+    const connection = { db_type: "jdbc" as const, ...metadata };
+    const type = effectiveDatabaseTypeForConnection(connection);
+    expect(type).toBe("redshift");
+    expect(connectionUsesDatabaseObjectTreeMode(connection)).toBe(false);
+    expect(connectionObjectTreeNodeSchema(connection, "demo", "sales")).toBe("sales");
+    expect(jdbcConnectionUsesDriverRowOffset(connection, type)).toBe(false);
+    expect(shouldIncludeSyntheticRowId(type, [], "TABLE")).toBe(false);
+  });
+
+  it("preserves manual transactions for Redshift JDBC targets without enabling native Redshift", () => {
+    const connection = { db_type: "jdbc" as const, connection_string: "jdbc:redshift://example.invalid:5439/demo" };
+    const type = effectiveDatabaseTypeForConnection(connection);
+    expect(supportsTransaction(type, connection.db_type)).toBe(true);
+    expect(supportsTransaction(type, "redshift")).toBe(false);
+    expect(supportsTransaction("databend", "jdbc")).toBe(false);
+  });
+
+  it("prefers the saved Redshift URL hint over a PostgreSQL-compatible path only while the URL is hidden", () => {
+    const connection = { db_type: "jdbc" as const, connection_string: "__DBX_SAVED_CREDENTIAL__:opaque", jdbc_dialect: "redshift" as const, jdbc_driver_paths: ["/postgresql-compatible/driver.jar"] };
+    expect(inferJdbcDialect(connection)).toBe("redshift");
+    const postgres = { ...connection, connection_string: "jdbc:postgresql://example.invalid/redshift" };
+    expect(inferJdbcDialect(postgres)).toBe("postgres");
+    expect(shouldIncludeSyntheticRowId(effectiveDatabaseTypeForConnection(postgres), [], "TABLE")).toBe(true);
+  });
+
+  it("does not infer Redshift from a directory or a JAR for a different driver", () => {
+    expect(inferJdbcDialect({ db_type: "jdbc", jdbc_driver_paths: ["/redshift/driver.jar"] })).toBeUndefined();
+    expect(inferJdbcDialect({ db_type: "jdbc", jdbc_driver_class: "org.postgresql.Driver", jdbc_driver_paths: ["redshift-jdbc42.jar"] })).toBe("postgres");
+  });
+
   it("uses the explicit OceanBase Oracle URL before MySQL driver metadata", () => {
     const connection = {
       db_type: "jdbc" as const,

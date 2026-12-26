@@ -51,14 +51,14 @@ function nextSignificantToken(tokens: SqlSemanticToken[], index: number): SqlSem
   return undefined;
 }
 
-function wordAt(tokens: SqlSemanticToken[], index: number): string {
+function wordAt(tokens: readonly SqlSemanticToken[], index: number): string {
   const tokenValue = tokens[index];
   return tokenValue?.kind === "word" ? tokenValue.normalized : "";
 }
 
-/** `CREATE [OR ALTER|OR REPLACE] PROCEDURE|PROC|FUNCTION|TRIGGER|PACKAGE ...` */
-function routineDefinitionPosition(tokens: SqlSemanticToken[]): number {
-  let cursor = 0;
+/** `CREATE [OR ALTER|OR REPLACE] [EDITIONABLE|NONEDITIONABLE] PROCEDURE|PROC|FUNCTION|TRIGGER|PACKAGE ...` */
+export function routineDefinitionPosition(tokens: readonly SqlSemanticToken[], start = 0): number {
+  let cursor = start;
   while (cursor < tokens.length && tokens[cursor].kind === "comment") cursor += 1;
   if (wordAt(tokens, cursor) !== "create") return -1;
   cursor += 1;
@@ -69,6 +69,7 @@ function routineDefinitionPosition(tokens: SqlSemanticToken[]): number {
     if (modifier !== "alter" && modifier !== "replace") return -1;
     cursor += 2;
   }
+  if (wordAt(tokens, cursor) === "editionable" || wordAt(tokens, cursor) === "noneditionable") cursor += 1;
   return ROUTINE_KEYWORDS.has(wordAt(tokens, cursor)) ? cursor : -1;
 }
 
@@ -207,7 +208,7 @@ export function indentRoutineBlocks(sql: string, dialectId: string, indentWidth:
     const atStatementPosition = previous === undefined || (previous.kind === "word" && previous.normalized !== "select") || (previous.kind === "punctuation" && previous.text !== ",");
     // A `CASE` expression owns its `THEN`/`ELSE`/`END`; none of them is block syntax.
     const isStatementStart = !packageSpecification && STATEMENT_STARTERS.has(word) && headerDone && level > 0 && tokenValue.depth === 0 && caseDepth === 0 && previousWord !== "end" && atStatementPosition;
-    const startsElsif = oracle && word === "elsif";
+    const startsElsif = (oracle || dialectId === "dameng") && word === "elsif";
     const closesThenBlock = (word === "else" || startsElsif) && thenBlocks > 0 && tokenValue.depth === 0 && caseDepth === 0;
     const breaksBeforeElse = word === "else" && caseDepth === 0;
     // The header's `AS`/`IS` separates the signature from the body and always

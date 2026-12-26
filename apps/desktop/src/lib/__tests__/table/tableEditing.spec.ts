@@ -60,6 +60,15 @@ describe("tableEditing", () => {
     expect(hiveTablePropertiesIndicateTransactional({ rows: [["true"]] })).toBe(true);
     expect(hiveTablePropertiesIndicateTransactional({ rows: [["false"]] })).toBe(false);
   });
+  it("gates Argo existing-row editing on the transactional-table probe", () => {
+    expect(isTableDataEditable("argo", [], "TABLE")).toBe(true);
+    expect(canInsertTableRows("argo")).toBe(true);
+    expect(canEditExistingTableRows("argo", false)).toBe(false);
+    expect(canEditExistingTableRows("argo", true)).toBe(true);
+    // Without a probe result the button stays disabled — the DataGrid watch must
+    // run the transactional probe for argo too, not just hive/transwarp.
+    expect(canEditExistingTableRows("argo", undefined)).toBe(false);
+  });
   it("synthesizes ROWID only for Oracle-compatible base tables", () => {
     expect(editablePrimaryKeys("oracle", [column("ID"), column("NAME")])).toEqual([]);
     expect(editablePrimaryKeys("oracle", [column("ID"), column("NAME")], "VIEW")).toEqual([]);

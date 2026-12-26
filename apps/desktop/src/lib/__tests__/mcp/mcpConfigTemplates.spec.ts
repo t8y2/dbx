@@ -19,6 +19,7 @@ import {
   buildMcpVsCodeConfig,
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
+  buildMcpAtomCodeConfig,
   MCP_HTTP_CLIENT_TABS,
   MCP_HTTP_TOKEN_ENV_VAR,
   MCP_HTTP_TOKEN_PLACEHOLDER,
@@ -41,7 +42,20 @@ describe("MCP config templates", () => {
     const shim = { command: "node", args: ["/old/shim.js"], env: { DBX_DATA_DIR: "/custom/data" } };
     const native = preferMcpNativeLaunch(shim, binary);
     expect(native).toEqual({ command: binary, env: shim.env });
-    for (const builder of [buildMcpJsonConfig, buildMcpTraeConfig, buildMcpQoderConfig, buildMcpVsCodeConfig, buildMcpCherryStudioConfig, buildMcpCodexConfig, buildMcpDeepSeekHarnessConfig, buildMcpOpenCodeConfig, buildMcpPiConfig, buildMcpWorkBuddyConfig, buildMcpAntigravityConfig]) {
+    for (const builder of [
+      buildMcpJsonConfig,
+      buildMcpTraeConfig,
+      buildMcpQoderConfig,
+      buildMcpVsCodeConfig,
+      buildMcpCherryStudioConfig,
+      buildMcpCodexConfig,
+      buildMcpDeepSeekHarnessConfig,
+      buildMcpOpenCodeConfig,
+      buildMcpPiConfig,
+      buildMcpWorkBuddyConfig,
+      buildMcpAntigravityConfig,
+      buildMcpAtomCodeConfig,
+    ]) {
       const result = builder(native);
       expect(result).toContain(JSON.stringify(binary));
       expect(result).toContain("DBX_DATA_DIR");
@@ -101,6 +115,16 @@ describe("MCP config templates", () => {
     const launch = { command: "dbx-mcp-server", env: { DBX_DATA_DIR: "D:\\DBX Data" } };
 
     expect(JSON.parse(buildMcpAntigravityConfig(launch))).toEqual({
+      mcpServers: {
+        dbx: launch,
+      },
+    });
+  });
+
+  it("builds the standard mcpServers JSON used by AtomCode", () => {
+    const launch = { command: "dbx-mcp-server", env: { DBX_DATA_DIR: "D:\\DBX Data" } };
+
+    expect(JSON.parse(buildMcpAtomCodeConfig(launch))).toEqual({
       mcpServers: {
         dbx: launch,
       },

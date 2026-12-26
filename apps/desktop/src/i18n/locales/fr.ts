@@ -11902,6 +11902,7 @@ export default withEnglishFallback({
     mcpAccessTreeSummary: "{visible}/{total} connexions visibles · exceptions : {groups} groupes, {connections} connexions, {databases} bases de données",
     mcpAccessTreeTitle: "Contrôle d’accès",
     mcpAntigravityConfigPath: "Antigravity : enregistrer dans ~/.gemini/config/mcp_config.json (global) ou .agents/mcp_config.json dans votre projet.",
+    mcpAtomCodeConfigPath: "AtomCode : enregistrer dans ~/.atomcode/mcp.json (global) ou .mcp.json dans votre projet (le fichier du projet nécessite aussi /mcp trust dans AtomCode).",
     mcpApprovalExpires: "Refus automatique dans {seconds} s",
     mcpBrowser: {
       advanced: "Paramètres avancés",

@@ -11490,6 +11490,7 @@ export default withEnglishFallback({
     mcpQoderConfigPath: "Qoder: Configuración > MCP > Agregar manualmente; luego pega la configuración JSON.",
     mcpWorkBuddyConfigPath: "WorkBuddy: abre Plugins en la barra lateral, haz clic en MCP Servers (arriba a la derecha) > Configurar MCP y pega el JSON; o guárdalo en ~/.workbuddy/mcp.json (global) o en .workbuddy/mcp.json del proyecto.",
     mcpAntigravityConfigPath: "Antigravity: guárdalo en ~/.gemini/config/mcp_config.json (global) o en .agents/mcp_config.json del proyecto.",
+    mcpAtomCodeConfigPath: "AtomCode: guárdalo en ~/.atomcode/mcp.json (global) o en .mcp.json del proyecto (el archivo del proyecto requiere además /mcp trust en AtomCode).",
     mcpCherryStudioConfigPath: "Cherry Studio: Configuración > Servidores MCP > Agregar servidor > Importar JSON; luego pega la configuración.",
     mcpVsCodeConfigPath: "VS Code/Copilot puede usar .vscode/mcp.json en el espacio de trabajo o mcp.json en el perfil de usuario.",
     mcpWindsurfConfigPath: "Windsurf puede usar ~/.codeium/windsurf/mcp_config.json.",

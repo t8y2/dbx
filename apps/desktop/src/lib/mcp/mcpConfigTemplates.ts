@@ -143,6 +143,10 @@ export function buildMcpAntigravityConfig(config?: McpLaunchConfig): string {
   return buildMcpJsonConfig(config);
 }
 
+export function buildMcpAtomCodeConfig(config?: McpLaunchConfig): string {
+  return buildMcpJsonConfig(config);
+}
+
 export const MCP_HTTP_TOKEN_ENV_VAR = "DBX_MCP_TOKEN";
 export const MCP_HTTP_TOKEN_PLACEHOLDER = "<YOUR_DBX_MCP_TOKEN>";
 export const MCP_HTTP_VSCODE_TOKEN_INPUT_ID = "dbx-mcp-token";

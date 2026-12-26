@@ -85,7 +85,13 @@ tauri-plugin-clipboard-manager = "2.3.2"
 sys-locale = "0.3"
 sysinfo = { version = "0.32", features = ["system"] }
 
+[target.'cfg(not(windows))'.dev-dependencies]
+fs2 = "0.4"
+same-file = "1"
+
 [dev-dependencies]
+flate2 = "1"
+tar = "0.4"
 dbx-core = { path = "../crates/dbx-core", default-features = false, features = ["test-support"] }
 tauri = { version = "2.10.3", features = ["test"] }
 tokio = { version = "1", features = ["test-util"] }
@@ -105,6 +111,9 @@ wl-clipboard-rs = "0.9.5"
 x11rb = "0.13"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+same-file = "1"
+flate2 = "1"
+tar = "0.4"
 # 与 vendored wry / tauri-runtime-wry 同版本（Cargo.lock 只有一份 0.38.x），用于在
 # 快捷键录入态运行时切换 WebView2 的浏览器加速键开关（见 commands/shortcut_recording.rs），
 # 以及启动兼容模式下直接探测 WebView2 环境能否创建（见 webview2_preflight.rs）。
@@ -116,4 +125,4 @@ windows = { version = "0.61", default-features = false }
 # 版本与 vendored wry / webview2-com-sys 一致。
 windows-core = "0.61"
 winreg = "0.55"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

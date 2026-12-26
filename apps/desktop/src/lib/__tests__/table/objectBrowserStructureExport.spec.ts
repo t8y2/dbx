@@ -16,3 +16,14 @@ it.each([
   expect(getTableDdl).toHaveBeenLastCalledWith("c", "db", "APP", "A", type === "TABLE" ? undefined : type, "cat", portable, ...(type === "TABLE" ? [undefined, true, "APP"] : []));
   if (databaseType === "oracle" && type === "TABLE") expect(content.includes("PCTFREE 11")).toBe(includeDdlStorage);
 });
+
+it.each(["oracle", "oceanbase-oracle"] as const)("aligns non-compact %s table exports without changing index or comment SQL", async (databaseType) => {
+  const suffix = "CREATE INDEX IX ON A(ID);\nCOMMENT ON TABLE A IS 'a  b';";
+  const ddl = "CREATE TABLE A (ID NUMBER(12,0),\n  FULL_NAME VARCHAR2(64));\n" + suffix;
+  const row = { name: "A", type: "TABLE", schema: "APP" } as const;
+  const context = { connectionId: "c", database: "db", databaseType };
+  const preferences = { includeDdlStorage: true, separateDdlIndexes: true, compactDdlSql: false };
+  getTableDdl.mockResolvedValueOnce(ddl);
+  const content = await objectBrowserStructureExport(row, context, preferences);
+  expect(content).toBe("CREATE TABLE A (\n  ID         NUMBER(12,0),\n  FULL_NAME  VARCHAR2(64)\n);\n" + suffix + "\n");
+});

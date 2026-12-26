@@ -89,8 +89,16 @@ pub async fn delete_saved_sql_folder(state: State<'_, Arc<AppState>>, id: String
 }
 
 #[tauri::command]
-pub async fn save_saved_sql_file(state: State<'_, Arc<AppState>>, file: SavedSqlFile) -> Result<SavedSqlFile, String> {
-    state.storage.save_saved_sql_file(&file).await?;
+pub async fn save_saved_sql_file(
+    state: State<'_, Arc<AppState>>,
+    file: SavedSqlFile,
+    restore: Option<bool>,
+) -> Result<SavedSqlFile, String> {
+    if restore.unwrap_or(false) {
+        state.storage.restore_saved_sql_file(&file).await?;
+    } else {
+        state.storage.save_saved_sql_file(&file).await?;
+    }
     Ok(file)
 }
 
@@ -113,8 +121,27 @@ pub async fn save_default_query_content(
 }
 
 #[tauri::command]
-pub async fn delete_saved_sql_file(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
-    state.storage.delete_saved_sql_file(&id).await
+pub async fn delete_saved_sql_file(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    undo_snapshot: Option<bool>,
+) -> Result<Option<SavedSqlFile>, String> {
+    if undo_snapshot.unwrap_or(false) {
+        return state.storage.take_saved_sql_file(&id).await;
+    }
+    state.storage.delete_saved_sql_file(&id).await?;
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn restore_saved_sql_file_location(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    from_folder_id: Option<String>,
+    to_folder_id: Option<String>,
+    order_index: i64,
+) -> Result<(), String> {
+    state.storage.restore_saved_sql_file_location(id, from_folder_id, to_folder_id, order_index).await
 }
 
 #[tauri::command]

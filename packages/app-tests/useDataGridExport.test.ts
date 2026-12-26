@@ -913,6 +913,20 @@ test("complete local query result export removes only internal hidden columns", 
   ]);
 });
 
+test("limits a page but refuses to silently truncate an explicit selection", async () => {
+  useSettingsStore().updateEditorSettings({ exportRowLimitEnabled: true, exportRowLimit: 100 });
+  const rows = Array.from({ length: 101 }, (_, index) => [index + 1]);
+  const { composable } = buildExportHarness({ columns: ["id"], rows });
+  await composable.exportCurrentPageCsv();
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls[0]?.[2].length, 100);
+  toastMock.mockClear();
+  translateMock.mockClear();
+  await composable.exportCsv(rows.map((_, index) => index + 1));
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 1);
+  assert.ok(translateMock.mock.calls.some(([key, args]) => key === "grid.exportDatabaseRowLimit" && args?.limit === 100));
+  assert.match(String(toastMock.mock.calls.at(-1)?.[0]), /grid\.exportDatabaseRowLimit/);
+});
+
 test("complete local CSV, XLSX, and TXT exports honor the enabled row limit", async () => {
   useSettingsStore().updateEditorSettings({ exportRowLimitEnabled: true, exportRowLimit: 100 });
   const completeLocalResult: QueryResult = {
@@ -1582,4 +1596,40 @@ test("all-results merged XLSX accepts result sets exceeding the JavaScript argum
   const sheet = apiMock.exportQueryResultsXlsx.mock.calls[0][1][0];
   assert.equal(sheet.rows.length, rows.length + 1);
   assert.deepEqual(sheet.rows.at(-1), [139_999]);
+});
+
+test("postgres SQL export choices keep regular tsvector columns and omit generated expression columns", async () => {
+  runtimeMock.isTauri = true;
+  dialogMock.save.mockResolvedValue("/tmp/articles.sql");
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce(null);
+  const { composable } = buildExportHarness({
+    context: "table-data",
+    databaseType: "postgres",
+    columns: ["id", "title", "search_vector", "generated_vector"],
+    columnTypes: ["integer", "text", "tsvector", "tsvector"],
+    tableMeta: {
+      schema: "public",
+      tableName: "articles",
+      primaryKeys: ["id"],
+      columns: [
+        { name: "id", data_type: "integer", is_nullable: false, is_primary_key: true, extra: "generated always as identity" },
+        { name: "title", data_type: "text", is_nullable: false },
+        { name: "search_vector", data_type: "tsvector", is_nullable: false },
+        {
+          name: "generated_vector",
+          data_type: "tsvector",
+          is_nullable: true,
+          extra: "generated always as (to_tsvector('simple', title)) stored",
+        },
+      ],
+    },
+  });
+
+  await composable.exportSql();
+
+  const dialogArg = sqlInsertModeMock.showSqlInsertModeDialog.mock.calls[0][0];
+  assert.deepEqual(
+    dialogArg.columns.map((column: { name: string }) => column.name),
+    ["id", "title", "search_vector"],
+  );
 });

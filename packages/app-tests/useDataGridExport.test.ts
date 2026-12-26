@@ -227,6 +227,8 @@ function buildExportHarness(
 
 function buildTableDataExportHarness(
   options: {
+    databaseType?: "mysql" | "postgres";
+    tableType?: string;
     displayValue?: (value: any, columnIndex: number) => string;
     hasColumnFormatter?: (columnIndex: number) => boolean;
     applyColumnFormattersOnExport?: any;
@@ -256,13 +258,14 @@ function buildTableDataExportHarness(
     tableMeta: computed(() => ({
       schema: "public",
       tableName: "users",
+      tableType: options.tableType,
       columns: [
         { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
         { name: "name", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
       ],
       primaryKeys: ["id"],
     })),
-    databaseType: computed(() => "postgres"),
+    databaseType: computed(() => options.databaseType ?? "postgres"),
     connectionId: computed(() => "conn-1"),
     database: computed(() => "db"),
     context: computed(() => "table-data"),
@@ -910,6 +913,20 @@ test("complete local query result export removes only internal hidden columns", 
   ]);
 });
 
+test("limits a page but refuses to silently truncate an explicit selection", async () => {
+  useSettingsStore().updateEditorSettings({ exportRowLimitEnabled: true, exportRowLimit: 100 });
+  const rows = Array.from({ length: 101 }, (_, index) => [index + 1]);
+  const { composable } = buildExportHarness({ columns: ["id"], rows });
+  await composable.exportCurrentPageCsv();
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls[0]?.[2].length, 100);
+  toastMock.mockClear();
+  translateMock.mockClear();
+  await composable.exportCsv(rows.map((_, index) => index + 1));
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 1);
+  assert.ok(translateMock.mock.calls.some(([key, args]) => key === "grid.exportDatabaseRowLimit" && args?.limit === 100));
+  assert.match(String(toastMock.mock.calls.at(-1)?.[0]), /grid\.exportDatabaseRowLimit/);
+});
+
 test("complete local CSV, XLSX, and TXT exports honor the enabled row limit", async () => {
   useSettingsStore().updateEditorSettings({ exportRowLimitEnabled: true, exportRowLimit: 100 });
   const completeLocalResult: QueryResult = {
@@ -1411,6 +1428,29 @@ test("table data export requests row count for determinate progress", async () =
     restoreStorage();
   }
 });
+
+for (const format of ["csv", "xlsx"] as const) {
+  for (const [databaseType, tableType, skipCount] of [
+    ["mysql", "VIEW", true],
+    ["mysql", "view", true],
+    ["mysql", "BASE TABLE", false],
+    ["mysql", undefined, false],
+    ["postgres", "VIEW", false],
+  ] as const) {
+    test(`table data ${format} export sets skipCount=${skipCount} for ${databaseType} ${tableType ?? "unknown"}`, async () => {
+      const restoreStorage = installMemoryStorage();
+      try {
+        const { composable } = buildTableDataExportHarness({ databaseType, tableType });
+        if (format === "xlsx") await composable.exportXlsx();
+        else await composable.exportCsv();
+        assert.equal(apiMock.startTableExport.mock.calls.length, 1);
+        assert.equal(apiMock.startTableExport.mock.calls[0][0].skipCount, skipCount);
+      } finally {
+        restoreStorage();
+      }
+    });
+  }
+}
 
 test("table data export passes row limit when enabled", async () => {
   const restoreStorage = installMemoryStorage();

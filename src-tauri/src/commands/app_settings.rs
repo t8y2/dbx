@@ -513,6 +513,20 @@ pub async fn save_mcp_global_policy(state: State<'_, Arc<AppState>>, policy: Mcp
 }
 
 #[tauri::command]
+pub async fn load_startup_ssh_forward_ids(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
+    state.storage.load_startup_ssh_forward_ids().await
+}
+
+#[tauri::command]
+pub async fn set_startup_ssh_forward(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    state.storage.set_startup_ssh_forward(&connection_id, enabled).await
+}
+
+#[tauri::command]
 pub async fn load_editor_settings(state: State<'_, Arc<AppState>>) -> Result<Option<serde_json::Value>, String> {
     state.storage.load_editor_settings().await
 }

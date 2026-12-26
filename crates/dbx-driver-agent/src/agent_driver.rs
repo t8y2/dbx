@@ -686,8 +686,11 @@ fn decode_agent_response<T: DeserializeOwned>(
     expected_session_id: Option<&str>,
 ) -> Result<T, AgentCallError> {
     if let Some(err) = response.get("error") {
-        emit_agent_error_query_messages(err);
-        return Err(parse_agent_call_error(err, strict_structured_errors, expected_session_id));
+        let error = parse_agent_call_error(err, strict_structured_errors, expected_session_id);
+        if matches!(error, AgentCallError::Structured { .. }) {
+            emit_agent_error_query_messages(err);
+        }
+        return Err(error);
     }
     let result = response.get("result").ok_or_else(|| AgentCallError::ContractViolation {
         rpc_code: None,
@@ -4946,16 +4949,33 @@ mod tests {
                     "sessionDisposition": "keep",
                     "stage": "execute",
                     "operationOutcome": "unknown",
+                    "agentSessionId": "current-session",
                     "queryMessages": [
                         {"severity": "INFO", "message": "before failure"}
                     ]
                 }
             }
         });
-        let result: Result<serde_json::Value, AgentCallError> =
-            with_query_messages(Some(callback), async { decode_agent_response(response, true, None) }).await;
+        let mut invalid_version = response.clone();
+        invalid_version["error"]["data"]["contractVersion"] = serde_json::json!(2);
+        let mut legacy_error = response.clone();
+        legacy_error["error"]["data"].as_object_mut().unwrap().remove("contractVersion");
 
-        assert!(result.is_err());
+        with_query_messages(Some(callback), async {
+            let wrong_session =
+                decode_agent_response::<serde_json::Value>(response.clone(), true, Some("another-session"));
+            assert!(matches!(wrong_session, Err(AgentCallError::ContractViolation { .. })));
+            let wrong_contract =
+                decode_agent_response::<serde_json::Value>(invalid_version, true, Some("current-session"));
+            assert!(matches!(wrong_contract, Err(AgentCallError::ContractViolation { .. })));
+            let legacy = decode_agent_response::<serde_json::Value>(legacy_error, false, None);
+            assert!(matches!(legacy, Err(AgentCallError::Legacy { .. })));
+            assert!(emitted.lock().unwrap().is_empty());
+
+            let result = decode_agent_response::<serde_json::Value>(response, true, Some("current-session"));
+            assert!(matches!(result, Err(AgentCallError::Structured { .. })));
+        })
+        .await;
         let emitted = emitted.lock().unwrap_or_else(|error| error.into_inner());
         assert_eq!(emitted.len(), 1, "{emitted:?}");
         assert_eq!(emitted[0].severity, "INFO");

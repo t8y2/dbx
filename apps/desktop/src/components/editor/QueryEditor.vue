@@ -1750,7 +1750,6 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
     if (replaceShortcutHandler(event)) return true;
     return sqlShortcutDomHandler(event, view);
   };
-  const moveCompletion = (view: EditorViewType, forward: boolean, by?: "page") => codeMirrorRuntime.codeMirrorMoveCompletionSelection?.(forward, by)?.(view) ?? false;
   return [
     codeMirrorRuntime.editorViewModule
       ? (Prec?.high(
@@ -1761,10 +1760,10 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
       : [],
     Prec?.highest(
       codeMirrorKeymap.of([
-        { key: "ArrowDown", run: (view) => moveCompletion(view, true) },
-        { key: "ArrowUp", run: (view) => moveCompletion(view, false) },
-        { key: "PageDown", run: (view) => moveCompletion(view, true, "page") },
-        { key: "PageUp", run: (view) => moveCompletion(view, false, "page") },
+        { key: "ArrowDown", run: moveCompletionSelection(true) },
+        { key: "ArrowUp", run: moveCompletionSelection(false) },
+        { key: "PageDown", run: moveCompletionSelection(true, "page") },
+        { key: "PageUp", run: moveCompletionSelection(false, "page") },
       ]),
     ) ?? [],
     Prec?.high(
@@ -2429,7 +2428,7 @@ const completion = useQueryEditorCompletion({
 });
 const { triggerSqlCompletion, shouldTriggerSqlCompletionForPosition, consumeSqlCompletionAutoStartSuppression, scheduleDeferredCompletionTrigger, clearDeferredCompletionTrigger } = completion;
 
-const { editorIndentUnit, handleTab, handleEnter, acceptCompletionOrNextSnippetField, handleSpace, clearPendingCompletionEnter, clearPendingCompletionTab } = useQueryEditorCompletionKeys({
+const { editorIndentUnit, handleTab, handleEnter, moveCompletionSelection, invalidateCompletionSelection, acceptCompletionOrNextSnippetField, handleSpace, clearPendingCompletionEnter, clearPendingCompletionTab } = useQueryEditorCompletionKeys({
   props,
   settingsStore,
   runtime: codeMirrorRuntime,
@@ -2740,7 +2739,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
               // must keep working even while a completion list is open; yield
               // before completion navigation can consume and preventDefault it.
               if (matchesShortcut(event, shortcuts.quickOpen)) return false;
-              if (handleQueryEditorCompletionNavigation(currentView, event, initializedRuntime.codeMirrorMoveCompletionSelection, shortcuts)) return true;
+              if (handleQueryEditorCompletionNavigation(currentView, event, moveCompletionSelection, shortcuts)) return true;
               if (matchesShortcut(event, shortcuts.selectLineEnds)) {
                 event.preventDefault();
                 return selectLineEnds(currentView);
@@ -2759,6 +2758,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           eventFilter: startsQueryEditorRectangularSelection,
         }),
         EditorView.updateListener.of((update) => {
+          invalidateCompletionSelection(update.view, update.docChanged || update.selectionSet || update.focusChanged);
           if (!update.docChanged && bookmarkShortcuts?.changed(update)) documentState.recordBookmarks(update.view);
           if (!update.docChanged && props.rememberFolds && foldedRanges(update.startState) !== foldedRanges(update.state)) documentState.recordFolds(update.view);
           if (update.focusChanged && update.view.hasFocus) {

@@ -21,6 +21,16 @@ describe("NebulaGraph nGQL completion profile", () => {
     for (const word of ["ALTER", "DROP", "REBUILD", "INDEX", "GROUP", "KILL", "SUBMIT", "JOB"]) expect(profile.keywords).toContain(word);
   });
 
+  it("offers OFFSET after a pipeline without suggesting Cypher RELATIONSHIP", () => {
+    expect(items('GO FROM "1" OVER follow YIELD dst(edge) AS next | OFF')).toContainEqual(expect.objectContaining({ label: "OFFSET", type: "keyword" }));
+    expect(items("SHOW REL").map((item) => item.label)).not.toContain("RELATIONSHIP");
+  });
+
+  it("keeps an edge variable named offset in scope", () => {
+    const source = "MATCH ()-[offset:follow]->() RETURN offset.";
+    expect(getGraphCompletionContext(source, source.length, "nebula").objects).toEqual(["follow"]);
+  });
+
   it("keeps tags, edges, comma-separated traversals and spaces separate", () => {
     expect(items("MATCH (n:").map((item) => item.label)).toEqual(["player", "TAG"]);
     expect(items('GO FROM "1" OVER ').map((item) => item.label)).toEqual(["follow", "serve"]);

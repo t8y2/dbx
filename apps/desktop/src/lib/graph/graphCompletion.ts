@@ -43,7 +43,7 @@ export function getGraphCompletionContext(text: string, cursor: number, database
   let statementStart = tokens.length - 1;
   while (statementStart >= 0 && tokens[statementStart]?.text !== ";") statementStart--;
   const before = tokens.slice(statementStart + 1).filter((token) => token.kind !== "comment");
-  const { bindings, pipelineFields, propertyMapObjects } = graphCompletionScope(before);
+  const { bindings, pipelineFields, propertyMapObjects } = graphCompletionScope(before, graphQueryProfile(databaseType).reservedWords);
   result.variables = [...bindings.keys()];
   const tail = before[before.length - 1];
   const previous = before[before.length - 2];

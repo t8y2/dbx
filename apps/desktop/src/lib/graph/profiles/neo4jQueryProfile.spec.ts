@@ -11,6 +11,18 @@ describe("Neo4j Cypher completion profile", () => {
     for (const word of ["DROP", "ALTER", "INDEXES", "FUNCTIONS", "PROCEDURES", "TRANSACTIONS"]) expect(profile.keywords).toContain(word);
   });
 
+  it("offers RELATIONSHIP for SHOW without losing the relationships function", () => {
+    const source = "SHOW REL";
+    const items = buildGraphCompletionItems(getGraphCompletionContext(source, source.length, "neo4j"), "neo4j");
+    expect(items).toContainEqual(expect.objectContaining({ label: "RELATIONSHIP", type: "keyword" }));
+    expect(items).toContainEqual(expect.objectContaining({ label: "relationships", type: "function" }));
+  });
+
+  it("keeps a relationship variable named relationship in scope", () => {
+    const source = "MATCH ()-[relationship:KNOWS]->() RETURN relationship.";
+    expect(getGraphCompletionContext(source, source.length, "neo4j").objects).toEqual(["KNOWS"]);
+  });
+
   it("completes qualified functions with leaf-only replacement and signature help", () => {
     const source = "RETURN point.di";
     const items = buildGraphCompletionItems(getGraphCompletionContext(source, source.length, "neo4j"), "neo4j");

@@ -38,7 +38,7 @@ function projections(tokens: GraphQueryToken[], bindings: Map<string, GraphCompl
   return output;
 }
 
-export function graphCompletionScope(tokens: GraphQueryToken[]) {
+export function graphCompletionScope(tokens: GraphQueryToken[], reservedWords: readonly string[]) {
   let bindings = new Map<string, GraphCompletionBinding>();
   let clause = "";
   let projection: { kind: string; start: number } | undefined;
@@ -87,7 +87,8 @@ export function graphCompletionScope(tokens: GraphQueryToken[]) {
           if (label) objects.push(label);
           next += 2;
         }
-        if (variable && (tokens[index + 1]?.kind !== "keyword" || tokens[index + 1]?.text.startsWith("`"))) {
+        // A non-reserved keyword can still name a node or relationship.
+        if (variable && (tokens[index + 1]?.kind !== "keyword" || !reservedWords.includes(variable.toUpperCase()))) {
           const known = bindings.get(variable);
           bindings.set(variable, { objects: objects.length ? objects : (known?.objects ?? []), relationship: kind === "relationship" });
         }

@@ -3,6 +3,22 @@ import { completionSchemasFromTree, completionTablesFromTree } from "@/lib/metad
 import type { TreeNode } from "@/types/database";
 
 describe("completionTreeIndex", () => {
+  it("retains same-named tables in distinct PostgreSQL schemas", () => {
+    const tree: TreeNode[] = ["Tenant", "tenant"].map((schema) => ({
+      id: schema,
+      label: schema,
+      type: "schema",
+      schema,
+      connectionId: "conn",
+      database: "app",
+      children: [{ id: schema + ".users", label: "users", type: "table", connectionId: "conn", database: "app", schema }],
+    }));
+    const options = { exactSchema: true };
+    expect(completionSchemasFromTree(tree, "conn", "app", options)).toEqual(["Tenant", "tenant"]);
+    expect(completionTablesFromTree(tree, "conn", "app", undefined, undefined, options).map((table) => table.schema)).toEqual(["Tenant", "tenant"]);
+    expect(completionTablesFromTree(tree, "conn", "app", "Tenant", undefined, options).map((table) => table.schema)).toEqual(["Tenant"]);
+  });
+
   it("extracts PrestoSQL schemas and loaded grouped tables from the sidebar tree", () => {
     const tree: TreeNode[] = [
       {

@@ -1,5 +1,5 @@
 import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
-import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey, oracleCompletionCacheKey } from "@/lib/sql/sqlCompletion";
+import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
 import { firstStatementStartingAfter, executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
@@ -796,9 +796,13 @@ function statementIndexAt(sql: string, offset: number): number {
 }
 
 export function oracleDiagnosticTableReference(table: SqlTableReference & { nameQuoted?: boolean; schemaQuoted?: boolean }, sql: string) {
+  return diagnosticTableReferenceWithQuotes(table, sql, "oracle");
+}
+
+export function diagnosticTableReferenceWithQuotes(table: SqlTableReference & { nameQuoted?: boolean; schemaQuoted?: boolean }, sql: string, dialect: "oracle" | "postgres") {
   if (table.nameQuoted !== undefined) return table;
   const range = sqlTextSpanToOffsetRange(sql, table.span);
-  const identifiers = range ? tokenizeSqlSemantic(sql.slice(range.from, range.to), "oracle").filter(tokenIsIdentifier) : [];
+  const identifiers = range ? tokenizeSqlSemantic(sql.slice(range.from, range.to), dialect).filter(tokenIsIdentifier) : [];
   return { ...table, nameQuoted: !!identifiers[table.schema ? 1 : 0]?.quote, schemaQuoted: !!table.schema && !!identifiers[0]?.quote };
 }
 
@@ -811,6 +815,19 @@ function columnsForTable(table: SqlTableReference & { nameQuoted?: boolean; sche
       table: table.name,
       schema: table.schema ?? undefined,
     }));
+  }
+  if (schema.databaseType === "postgres") {
+    const owner = postgresCompletionSchema(table, currentSchema);
+    const exact = columnsByTable.get(postgresCompletionCacheKey(table, currentSchema));
+    if (exact) return exact;
+    if (owner) {
+      const scoped = columnsByTable.get(owner + "." + table.name);
+      if (scoped) return scoped;
+      const bare = columnsByTable.get(table.name);
+      return bare?.every((column) => !column.schema || column.schema === owner) ? bare : null;
+    }
+    // A global cache hit does not prove that the relation is visible on search_path.
+    return null;
   }
   if (schema.databaseType === "oracle") {
     const columns = columnsByTable.get(oracleCompletionCacheKey(table, currentSchema));

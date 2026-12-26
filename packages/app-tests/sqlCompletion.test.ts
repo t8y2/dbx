@@ -1638,6 +1638,24 @@ test("shows column comments in WHERE field completions", () => {
   assert.equal(column?.info, "public.orders.status\nType: varchar\nNullable: no\nComment: Order lifecycle state");
 });
 
+test("PostgreSQL JOIN aliases only show columns from their own case-sensitive schema", () => {
+  const columnsByTable = new Map([
+    ["Tenant.users:quoted:s=1:t=0", [{ table: "users", schema: "Tenant", name: "mixed_id" }]],
+    ["tenant.users", [{ table: "users", schema: "tenant", name: "lower_id" }]],
+  ]);
+  for (const [alias, expected] of [
+    ["a", "mixed_id"],
+    ["b", "lower_id"],
+  ] as const) {
+    const sql = 'select * from "Tenant".users a join Tenant.users b on ' + alias + ".";
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "postgres", tables: [], columnsByTable });
+    assert.deepEqual(
+      items.filter((item) => item.type === "column").map((item) => item.label),
+      [expected],
+    );
+  }
+});
+
 test("suggests only fields after numbered table aliases in join conditions", () => {
   const sql = "select * from public.users t1 join public.orders t2 on t1.";
   const items = buildSqlCompletionItems(sql, sql.length, {

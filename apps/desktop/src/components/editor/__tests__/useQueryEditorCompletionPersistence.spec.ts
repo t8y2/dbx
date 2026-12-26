@@ -49,6 +49,35 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
 }
 
 describe("QueryEditor completion persistence", () => {
+  it("distinguishes selected and resolved PostgreSQL schemas from unquoted SQL identifiers", async () => {
+    const { metadata, store } = createHarness({ schema: "Tenant" });
+    const mixed = { name: "users", schema: "Tenant" };
+    const lower = { name: "users", schema: "tenant" };
+    const unquoted = { ...mixed, schemaQuoted: false };
+    const quoted = { ...mixed, schemaQuoted: true };
+    expect(metadata.completionCacheKey({ name: "users" })).toBe(metadata.completionCacheKey(quoted));
+    expect(metadata.completionCacheKey(mixed)).toBe(metadata.completionCacheKey(quoted));
+    expect(metadata.completionCacheKey(unquoted)).toBe(metadata.completionCacheKey(lower));
+    expect(metadata.completionPrefixCacheKey(mixed, undefined, "id")).not.toBe(metadata.completionPrefixCacheKey(lower, undefined, "id"));
+    expect(metadata.completionMetadataTarget(unquoted)?.schema).toBe("tenant");
+    expect(metadata.completionTablesMatch(quoted, unquoted)).toBe(false);
+    expect(metadata.mergeCompletionTables([mixed], [lower])).toEqual([mixed, lower]);
+    store.listCompletionColumns.mockResolvedValueOnce([{ name: "mixed_id", table: "users" }]).mockResolvedValueOnce([{ name: "lower_id", table: "users" }]);
+    await metadata.ensureColumnsForTable({ name: "users" });
+    await metadata.ensureColumnsForTable(mixed, unquoted);
+    expect(metadata.getCachedColumnsForTable(quoted)?.[0]?.name).toBe("mixed_id");
+    expect(metadata.getCachedColumnsForTable(lower)?.[0]?.name).toBe("lower_id");
+  });
+
+  it("uses search_path instead of an unrelated cached schema when retrying star expansion", async () => {
+    const { metadata, store } = createHarness({ schema: undefined });
+    store.lookupLocalCompletionTables.mockReturnValue([{ name: "users", schema: "tenant" }]);
+    store.listCompletionTables.mockResolvedValue([{ name: "users", schema: "Tenant" }]);
+    store.listCompletionColumns.mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: "id", table: "users", schema: "Tenant" }]);
+    await metadata.ensureColumnsForTable({ name: "users" });
+    expect(store.listCompletionColumns).toHaveBeenLastCalledWith("connection", "demo", "users", "Tenant", expect.anything(), undefined);
+  });
+
   it("merges the persisted table snapshot while the remote prefetch runs", async () => {
     const { metadata, store } = createHarness({ database: "shop", databaseType: "mysql", dialect: "mysql", schema: undefined });
     store.loadPersistedCompletionTables.mockResolvedValue({

@@ -10855,6 +10855,8 @@ export default withEnglishFallback({
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
+    driverUpdateNotifications: "Notifikasi pembaruan driver",
+    driverUpdateNotificationsDescription: "Tampilkan pemberitahuan saat ada versi baru untuk driver atau komponen JDBC. Setelah dinonaktifkan, Anda tetap dapat melihat dan memasang pembaruan secara manual.",
     mcpWindowsNative: "Instal langsung di aplikasi desktop, tanpa perlu PowerShell atau CMD.",
     mcpManualCommands: "Perintah instalasi manual (hanya salin)",
     mcpCmdUnavailable: "CMD hanya mendukung Windows x64, perlu memperoleh nomor versi stabil terlebih dahulu.",

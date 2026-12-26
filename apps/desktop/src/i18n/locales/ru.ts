@@ -13242,6 +13242,8 @@ export default withEnglishFallback({
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
+    driverUpdateNotifications: "Уведомлять об обновлениях драйверов",
+    driverUpdateNotificationsDescription: "Показывать уведомление при появлении новых версий драйверов или компонентов JDBC. После отключения вы по-прежнему сможете вручную проверять и устанавливать обновления.",
     mcpWindowsNative: "Установка напрямую в настольном приложении, без PowerShell или CMD.",
     mcpManualCommands: "Команда ручной установки (только копирование)",
     mcpCmdUnavailable: "CMD поддерживается только в Windows x64; сначала нужно получить номер стабильной версии.",

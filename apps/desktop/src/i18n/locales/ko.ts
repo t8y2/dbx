@@ -11742,6 +11742,8 @@ export default withEnglishFallback({
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
+    driverUpdateNotifications: "드라이버 업데이트 알림",
+    driverUpdateNotificationsDescription: "드라이버 또는 JDBC 구성 요소의 새 버전이 있을 때 알림을 표시합니다. 끄더라도 수동으로 업데이트를 확인하고 설치할 수 있습니다.",
     mcpWindowsNative: "데스크톱에서 직접 설치하며 PowerShell이나 CMD가 필요 없습니다.",
     mcpManualCommands: "수동 설치 명령(복사만)",
     mcpCmdUnavailable: "CMD는 Windows x64만 지원하므로 먼저 안정적인 버전 번호를 가져와야 합니다.",

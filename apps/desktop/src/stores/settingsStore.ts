@@ -1387,6 +1387,7 @@ export interface EditorSettings {
   /** Legacy setting retained for compatibility. Mirrors autoUpdateApp after the centralized update controls are enabled. */
   autoDownloadUpdates: boolean;
   autoUpdateApp: boolean;
+  driverUpdateNotificationsEnabled: boolean;
   autoUpdateDrivers: boolean;
   autoUpdateJdbc: boolean;
   autoUpdateMcp: boolean;
@@ -1842,6 +1843,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   updateNotificationsEnabled: true,
   autoDownloadUpdates: true,
   autoUpdateApp: true,
+  driverUpdateNotificationsEnabled: true,
   autoUpdateDrivers: true,
   autoUpdateJdbc: true,
   autoUpdateMcp: true,
@@ -2736,6 +2738,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     updateNotificationsEnabled: autoUpdateApp,
     autoDownloadUpdates,
     autoUpdateApp,
+    driverUpdateNotificationsEnabled: typeof settings.driverUpdateNotificationsEnabled === "boolean" ? settings.driverUpdateNotificationsEnabled : DEFAULT_EDITOR_SETTINGS.driverUpdateNotificationsEnabled,
     autoUpdateDrivers,
     autoUpdateJdbc,
     autoUpdateMcp,
@@ -3813,6 +3816,7 @@ export const useSettingsStore = defineStore("settings", () => {
       editorSettings.value.autoUpdateApp = partial.autoDownloadUpdates === true;
       editorSettings.value.updateNotificationsEnabled = partial.autoDownloadUpdates === true;
     }
+    if (partial.driverUpdateNotificationsEnabled !== undefined) editorSettings.value.driverUpdateNotificationsEnabled = partial.driverUpdateNotificationsEnabled === true;
     if (partial.autoUpdateDrivers !== undefined) editorSettings.value.autoUpdateDrivers = partial.autoUpdateDrivers;
     if (partial.autoUpdateJdbc !== undefined) editorSettings.value.autoUpdateJdbc = partial.autoUpdateJdbc;
     if (partial.autoUpdateMcp !== undefined) editorSettings.value.autoUpdateMcp = partial.autoUpdateMcp;

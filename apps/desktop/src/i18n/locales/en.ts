@@ -11364,6 +11364,8 @@ export default {
     updatesDescription: "Manage application, database driver, JDBC, MCP server, and plugin updates in one place.",
     autoUpdateApp: "Automatically update DBX",
     autoUpdateAppDescription: "Download new DBX versions in the background. You choose when to restart and install.",
+    driverUpdateNotifications: "Driver update reminders",
+    driverUpdateNotificationsDescription: "Show badges for available driver and JDBC updates. You can still check and install updates manually.",
     autoUpdateDrivers: "Automatically update database drivers",
     autoUpdateDriversDescription: "After a DBX restart, install available driver updates when no active connection blocks them.",
     autoUpdateJdbc: "Automatically update JDBC",

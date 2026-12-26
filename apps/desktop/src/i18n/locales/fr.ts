@@ -12403,6 +12403,8 @@ export default withEnglishFallback({
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
+    driverUpdateNotifications: "Notifications de mise à jour des pilotes",
+    driverUpdateNotificationsDescription: "Afficher une notification lorsqu’une nouvelle version d’un pilote ou d’un composant JDBC est disponible. Une fois désactivé, vous pouvez toujours vérifier et installer les mises à jour manuellement.",
     mcpWindowsNative: "Installation directe sur le bureau, sans PowerShell ni CMD.",
     mcpManualCommands: "Commande d'installation manuelle (copie uniquement)",
     mcpCmdUnavailable: "CMD ne prend en charge que Windows x64, vous devez d'abord obtenir un numéro de version stable.",

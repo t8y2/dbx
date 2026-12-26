@@ -1182,6 +1182,7 @@ const tableHoverLookupModeDescription = computed(() => {
 const editClickTableNavigationTarget = ref<ClickTableNavigationTarget>(settingsStore.editorSettings.clickTableNavigationTarget);
 const editObjectBrowserAutoOpenDetailPanel = ref(settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel);
 const editAutoUpdateApp = ref(settingsStore.editorSettings.autoUpdateApp);
+const editDriverUpdateNotificationsEnabled = ref(settingsStore.editorSettings.driverUpdateNotificationsEnabled);
 const editAutoUpdateDrivers = ref(settingsStore.editorSettings.autoUpdateDrivers);
 const editAutoUpdateJdbc = ref(settingsStore.editorSettings.autoUpdateJdbc);
 const editAutoUpdateMcp = ref(settingsStore.editorSettings.autoUpdateMcp);
@@ -1634,6 +1635,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     updateNotificationsEnabled: editAutoUpdateApp.value,
     autoDownloadUpdates: editAutoUpdateApp.value,
     autoUpdateApp: editAutoUpdateApp.value,
+    driverUpdateNotificationsEnabled: editDriverUpdateNotificationsEnabled.value,
     autoUpdateDrivers: editAutoUpdateDrivers.value,
     autoUpdateJdbc: editAutoUpdateJdbc.value,
     autoUpdateMcp: editAutoUpdateMcp.value,
@@ -2522,6 +2524,7 @@ function syncEditorSettingsDraftFromStore() {
   editTableHoverLookupMode.value = settingsStore.editorSettings.tableHoverLookupMode;
   editClickTableNavigationTarget.value = settingsStore.editorSettings.clickTableNavigationTarget;
   editAutoUpdateApp.value = settingsStore.editorSettings.autoUpdateApp;
+  editDriverUpdateNotificationsEnabled.value = settingsStore.editorSettings.driverUpdateNotificationsEnabled;
   editAutoUpdateDrivers.value = settingsStore.editorSettings.autoUpdateDrivers;
   editAutoUpdateJdbc.value = settingsStore.editorSettings.autoUpdateJdbc;
   editAutoUpdateMcp.value = settingsStore.editorSettings.autoUpdateMcp;
@@ -2739,6 +2742,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   updateNotificationsEnabled: editAutoUpdateApp,
   autoDownloadUpdates: editAutoUpdateApp,
   autoUpdateApp: editAutoUpdateApp,
+  driverUpdateNotificationsEnabled: editDriverUpdateNotificationsEnabled,
   autoUpdateDrivers: editAutoUpdateDrivers,
   autoUpdateJdbc: editAutoUpdateJdbc,
   autoUpdateMcp: editAutoUpdateMcp,
@@ -3520,6 +3524,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSnippetTriggerKey.value = DEFAULT_EDITOR_SETTINGS.snippetTriggerKey;
   } else if (tab === "updates") {
     editAutoUpdateApp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateApp;
+    editDriverUpdateNotificationsEnabled.value = DEFAULT_EDITOR_SETTINGS.driverUpdateNotificationsEnabled;
     editAutoUpdateDrivers.value = DEFAULT_EDITOR_SETTINGS.autoUpdateDrivers;
     editAutoUpdateJdbc.value = DEFAULT_EDITOR_SETTINGS.autoUpdateJdbc;
     editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
@@ -3696,6 +3701,7 @@ function resetAllDefaults() {
   editShowTableDdlHoverPreview.value = DEFAULT_EDITOR_SETTINGS.showTableDdlHoverPreview;
   editTableHoverLookupMode.value = DEFAULT_EDITOR_SETTINGS.tableHoverLookupMode;
   editAutoUpdateApp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateApp;
+  editDriverUpdateNotificationsEnabled.value = DEFAULT_EDITOR_SETTINGS.driverUpdateNotificationsEnabled;
   editAutoUpdateDrivers.value = DEFAULT_EDITOR_SETTINGS.autoUpdateDrivers;
   editAutoUpdateJdbc.value = DEFAULT_EDITOR_SETTINGS.autoUpdateJdbc;
   editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
@@ -15243,6 +15249,14 @@ LIMIT 100;</pre>
                   </div>
                 </div>
                 <p class="border-t pt-3 text-xs text-muted-foreground">{{ t("settings.updateRestartHint") }}</p>
+              </div>
+
+              <div data-settings-search-id="updates-driver-reminders" :class="['flex items-center justify-between gap-4 rounded-lg border p-4', settingsSearchTargetClass('updates-driver-reminders')]">
+                <div class="min-w-0 space-y-1">
+                  <Label for="driver-update-notifications">{{ t("settings.driverUpdateNotifications") }}</Label>
+                  <p class="text-sm text-muted-foreground">{{ t("settings.driverUpdateNotificationsDescription") }}</p>
+                </div>
+                <Switch id="driver-update-notifications" v-model="editDriverUpdateNotificationsEnabled" />
               </div>
 
               <div class="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">

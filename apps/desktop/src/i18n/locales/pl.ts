@@ -10918,6 +10918,8 @@ export default withEnglishFallback({
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
+    tabGroupDatabaseConnectionPrefix: "Prefiks nazwy połączenia wyświetlany w grupowaniu baz danych",
+    tabGroupDatabaseConnectionPrefixDescription: "Działa tylko wtedy, gdy karty są grupowane według bazy danych.",
     mcpWindowsNative: "Instalacja bezpośrednio w aplikacji desktopowej, bez PowerShell lub CMD.",
     mcpManualCommands: "Polecenie instalacji ręcznej (tylko kopiuj)",
     mcpCmdUnavailable: "CMD obsługuje tylko Windows x64; najpierw pobierz stabilny numer wersji.",

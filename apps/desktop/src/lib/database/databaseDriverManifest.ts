@@ -183,6 +183,11 @@ export function usesAgentCursorForTableData(dbType?: DatabaseType, driverProfile
   return dbType === "cassandra" || (dbType === "sqlserver" && driverProfile?.trim().toLowerCase() === "sqlserver-legacy");
 }
 
+/** Databases whose agent supports server-side paging safely enough for streaming table export. */
+export function supportsStreamingTableExport(dbType?: DatabaseType): boolean {
+  return dbType === "highgo";
+}
+
 function productCapabilities(overrides: Partial<DatabaseProductCapabilities>): DatabaseProductCapabilities {
   const capabilities = Object.fromEntries(DATABASE_PRODUCT_CAPABILITY_KEYS.map((key) => [key, false])) as DatabaseProductCapabilities;
   return { ...capabilities, ...overrides };

@@ -12391,6 +12391,8 @@ export default withEnglishFallback({
     webCaptchaSaveFailed: "Impossible d'enregistrer le paramètre",
     webCaptchaSaved: "Enregistré",
     webCaptchaTitle: "Captcha de connexion",
+    tableExportStreamingEnabled: "Export en flux (expérimental)",
+    tableExportStreamingEnabledDescription: "Lors de l'exportation d'un jeu de résultats, une seule requête est exécutée et les données sont récupérées par lots via un curseur côté serveur, ce qui évite d'exécuter SQL de façon répétée page par page et accélère les gros volumes de données. Actuellement, cela ne s'applique qu'à HighGo ; en cas d'anomalie, vous pouvez désactiver cette option pour revenir au mode précédent.",
     dataGridStructuralColumnColors: "Couleur d'arrière-plan des colonnes structurelles",
     dataGridStructuralColumnColorsDescription: "Dans la page de données de table et les résultats de requête dont les métadonnées de colonne sont résolues, colorer toute la colonne selon sa définition. Lorsque deux règles s'appliquent en même temps, la couleur de clé primaire prévaut.",
     dataGridPrimaryKeyColumnColor: "Colonne de clé primaire",

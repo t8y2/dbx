@@ -12050,6 +12050,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "前回の編集位置に移動",
     shortcutToggleLineCommentAndAdvance: "行コメントを切り替えて次の行へ移動",
     mcpToolQuery: "読み取り専用のSQLクエリを実行",
+    tableExportStreamingEnabled: "ストリーミングエクスポート（実験的）",
+    tableExportStreamingEnabledDescription: "結果セットをエクスポートする際にクエリを1回だけ実行し、サーバー側カーソルでバッチ単位にデータを取得することで、ページごとに SQL を繰り返し実行するのを避け、大量データでも高速に処理します。現在は瀚高（HighGo）にのみ有効です。異常が発生した場合はこのスイッチをオフにして、元の方式に戻せます。",
     dataGridStructuralColumnColors: "構造列の背景色",
     dataGridStructuralColumnColorsDescription: "テーブルデータページおよび列メタデータが解決されたクエリ結果で、列定義に従って列全体を色付けします。両方のルールに該当する場合は、主キーの色が優先されます。",
     dataGridPrimaryKeyColumnColor: "主キー列",

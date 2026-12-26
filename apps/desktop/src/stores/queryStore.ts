@@ -101,7 +101,7 @@ import { nextRedisCommandDb } from "@/lib/redis/redisCommandSession";
 import { isRedisMutatingCommand } from "@/lib/redis/redisCommandTable";
 import { graphResultRows, mergeGraphResults } from "@/lib/graph/graphResult";
 import { formatRedisConsoleValue } from "@/lib/redis/redisValuePresentation";
-import { usesAgentCursorForQuery, usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
+import { usesAgentCursorForQuery, usesAgentCursorForTableData, supportsStreamingTableExport } from "@/lib/database/databaseDriverManifest";
 import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
 import { canInsertTableRows, canUseKeylessRowPredicate, DBX_ROWID_COLUMN, isViewTableType, postgresAccessMethodSupportsTupleLocator, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
@@ -10549,7 +10549,8 @@ export const useQueryStore = defineStore("query", () => {
       let offset = 0;
       const clientSessionId = capture?.clientSessionId ?? tabClientSessionId(tab, "export");
       const exportExecutionId = uuid();
-      const useAgentCursor = usesAgentCursorForTableData(conn?.db_type, conn?.driver_profile);
+      const useAgentCursor = usesAgentCursorForTableData(conn?.db_type, conn?.driver_profile)
+        || (settings.tableExportStreamingEnabled && supportsStreamingTableExport(conn?.db_type));
       let sessionId: string | undefined;
 
       try {
@@ -11026,6 +11027,7 @@ export const useQueryStore = defineStore("query", () => {
         totalRows,
         timeoutSecs: queryTimeoutSecsForConnection(conn, settings.globalQueryTimeoutSecs),
         keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
+        streamingCursor: settings.tableExportStreamingEnabled && supportsStreamingTableExport(effectiveDbType),
         csvWithoutBom: settings.csvWithoutBom,
         csvQuoteMode: csvExportMode(settings),
         clientSessionId,
@@ -11078,6 +11080,7 @@ export const useQueryStore = defineStore("query", () => {
       totalRows: null,
       timeoutSecs: queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs),
       keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
+      streamingCursor: settings.tableExportStreamingEnabled && supportsStreamingTableExport(effectiveDbType),
       csvWithoutBom: settings.csvWithoutBom,
       csvQuoteMode: csvExportMode(settings),
       clientSessionId: `${tabClientSessionId(tab, "export")}:${exportId}`,

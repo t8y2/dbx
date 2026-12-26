@@ -12028,6 +12028,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabetically: "Ordenar colunas do autocompletar em ordem alfabética",
     sortCompletionColumnsAlphabeticallyDescription: "Desative para manter os campos da tabela na ordem original do banco de dados",
     mcpToolQuery: "Executar consulta SQL somente leitura",
+    tableExportStreamingEnabled: "Exportação em streaming (experimental)",
+    tableExportStreamingEnabledDescription: "Ao exportar um conjunto de resultados, a consulta é executada apenas uma vez e os dados são buscados em lotes por meio de um cursor no servidor, evitando a execução repetida de SQL por página, o que é mais rápido para grandes volumes de dados. Atualmente, isso se aplica apenas ao HighGo; em caso de anormalidades, desative esta opção para restaurar o método original.",
     dataGridStructuralColumnColors: "Cor de fundo das colunas estruturais",
     dataGridStructuralColumnColorsDescription: "Colore a coluna inteira conforme a definição da coluna na página de dados da tabela e nos resultados de consulta com metadados de colunas resolvidos. Quando duas regras se aplicam ao mesmo tempo, a cor da chave primária prevalece.",
     dataGridPrimaryKeyColumnColor: "Coluna de chave primária",

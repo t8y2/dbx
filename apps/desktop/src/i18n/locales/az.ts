@@ -10013,6 +10013,8 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Seçimin hərf registrini dəyiş",
     shortcutConvertNamingStyle: "Adlandırma üslubunu dəyiş",
     shortcutExPasteSqlInCondition: "ExPaste: IN şərti kimi yerləşdir",
+    tableExportStreamingEnabled: "Axın rejimində ixrac (eksperimental)",
+    tableExportStreamingEnabledDescription: "Nəticə dəstini ixrac edərkən sorğu yalnız bir dəfə icra olunur və məlumatlar server tərəfində kursor vasitəsilə partiyalarla götürülür; bununla səhifələr üzrə SQL-in təkrar icrasının qarşısı alınır və böyük məlumat həcmlərində daha sürətli olur. Hazırda yalnız HighGo üçün işləyir; problem yaranarsa, bu keçidi söndürərək əvvəlki üsula qayıda bilərsiniz.",
     dataGridStructuralColumnColors: "Struktur sütunların fon rəngi",
     dataGridStructuralColumnColorsDescription: "Cədvəl məlumatları səhifəsində və təhlil edilmiş sütun metaməlumatları olan sorğu nəticələrində bütün sütunu sütun tərifinə uyğun olaraq rəngləndirin. Eyni anda hər iki qayda təmin edildikdə, əsas açarın rəngi əsas götürülür.",
     dataGridPrimaryKeyColumnColor: "Əsas açar sütunu",

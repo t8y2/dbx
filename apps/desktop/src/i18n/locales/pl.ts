@@ -10907,6 +10907,8 @@ export default withEnglishFallback({
     shortcutToggleCaseSelection: "Przełącz wielkość liter zaznaczenia",
     shortcutConvertNamingStyle: "Zmień styl nazewnictwa",
     shortcutExPasteSqlInCondition: "ExPaste: wklej jako warunek IN",
+    tableExportStreamingEnabled: "Eksport strumieniowy (eksperymentalny)",
+    tableExportStreamingEnabledDescription: "Podczas eksportowania zestawu wyników zapytanie jest wykonywane tylko raz, a dane są pobierane partiami za pomocą kursora po stronie serwera, co pozwala uniknąć wielokrotnego wykonywania SQL dla każdej strony i przyspiesza pracę z dużymi ilościami danych. Obecnie działa tylko dla HighGo; w razie problemów można wyłączyć ten przełącznik i przywrócić poprzedni sposób.",
     dataGridStructuralColumnColors: "Kolor tła kolumn strukturalnych",
     dataGridStructuralColumnColorsDescription: "Na stronie danych tabeli oraz w wynikach zapytań z rozpoznanymi metadanymi kolumn koloruj całe kolumny zgodnie z definicją kolumny. W przypadku jednoczesnego spełnienia obu reguł pierwszeństwo ma kolor klucza głównego.",
     dataGridPrimaryKeyColumnColor: "Kolumna klucza głównego",

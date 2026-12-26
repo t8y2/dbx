@@ -11626,6 +11626,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Vai all'ultima posizione di modifica",
     shortcutToggleLineCommentAndAdvance: "Attiva/disattiva commento riga e passa alla riga successiva",
     mcpToolQuery: "Esegui query SQL di sola lettura",
+    tableExportStreamingEnabled: "Esportazione in streaming (sperimentale)",
+    tableExportStreamingEnabledDescription: "Quando si esporta un set di risultati, viene eseguita una sola query e i dati vengono recuperati in batch tramite un cursore lato server, evitando l'esecuzione ripetuta di SQL per pagina; più veloce con grandi volumi di dati. Attualmente è efficace solo per HighGo (瀚高); in caso di anomalie, disattivare questa opzione per ripristinare il comportamento precedente.",
     dataGridStructuralColumnColors: "Colore di sfondo delle colonne strutturali",
     dataGridStructuralColumnColorsDescription:
       "Nella pagina dei dati della tabella e nei risultati delle query con metadati delle colonne risolti, colora l'intera colonna in base alla definizione della colonna. Quando due regole sono soddisfatte contemporaneamente, prevale il colore della chiave primaria.",

@@ -9,6 +9,7 @@ import { promptExportSavePath } from "@/lib/export/exportPath";
 import { saveTextFile, writeExportText, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
+import { supportsStreamingTableExport } from "@/lib/database/databaseDriverManifest";
 import { supportsExportReadBatches } from "@/lib/table/tableDataExport";
 import * as api from "@/lib/backend/api";
 import { type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
@@ -2735,6 +2736,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       orderBy: orderBy.value,
       skipCount: skipMySqlViewExportCount(databaseType.value, meta.tableType),
       batchSize: selectedBatchSize ?? sqlExportOptions?.batchSize ?? exportBatchSize.value,
+      streamingCursor: editorSettings.tableExportStreamingEnabled && supportsStreamingTableExport(databaseType.value),
       rowLimit: editorSettings.exportRowLimitEnabled ? editorSettings.exportRowLimit : null,
       dateTimeFormat: editorSettings.globalDateTimeExportFormat || undefined,
       numericColumnRightAlign: editorSettings.numericColumnRightAlign ?? true,

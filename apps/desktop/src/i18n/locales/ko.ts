@@ -11731,6 +11731,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "마지막 편집 위치로 이동",
     shortcutToggleLineCommentAndAdvance: "줄 주석 전환 및 다음 줄로 이동",
     mcpToolQuery: "읽기 전용 SQL 쿼리 실행",
+    tableExportStreamingEnabled: "스트리밍 내보내기(실험적)",
+    tableExportStreamingEnabledDescription: "결과 집합을 내보낼 때 쿼리를 한 번만 실행하고 서버 측 커서에서 데이터를 배치로 가져와 페이지별 SQL 반복 실행을 피하므로 대용량 데이터에서 더 빠릅니다. 현재 瀚高(HighGo)에만 적용됩니다. 문제가 발생하면 이 스위치를 끄고 기존 방식으로 되돌릴 수 있습니다.",
     dataGridStructuralColumnColors: "구조 열 배경색",
     dataGridStructuralColumnColorsDescription: "테이블 데이터 페이지와 구문 분석된 열 메타데이터의 쿼리 결과에서 열 정의에 따라 전체 열에 색을 적용합니다. 두 규칙을 동시에 만족하는 경우 기본 키 색상이 우선합니다.",
     dataGridPrimaryKeyColumnColor: "기본 키 열",

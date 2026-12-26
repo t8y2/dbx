@@ -99,6 +99,10 @@ pub struct QueryResultExportRequest {
     pub database_type: DatabaseType,
     #[serde(default)]
     pub use_agent_cursor: bool,
+    /// 实验性：HighGo 默认每页重跑 `LIMIT/OFFSET`（深分页越来越慢）；
+    /// 打开后首屏改为单次执行 + Agent 结果游标，后续页从游标取数。
+    #[serde(default)]
+    pub streaming_cursor: bool,
     pub file_path: String,
     pub format: String,
     #[serde(default)]
@@ -1667,6 +1671,28 @@ async fn export_query_result_core_inner(
         } else {
             let plan =
                 build_export_query_pagination_plan(request, this_page, offset, session_id.clone(), use_agent_cursor);
+            // 实验性流式导出：HighGo 默认被强制走 LIMIT/OFFSET 翻页，深分页会重复
+            // 执行整条查询。开关打开时首屏改为执行一次原始查询并保留 Agent 结果
+            // 游标，后续页从游标读取。仅在 Agent 游标可用且尚未建立会话时生效。
+            let plan = if should_stream_query_result_export(
+                request.streaming_cursor,
+                request.database_type,
+                use_agent_cursor,
+                session_id.is_some(),
+            ) {
+                QueryPaginationExecutionPlan {
+                    sql_to_execute: request.query_base_sql.clone(),
+                    page_limit: Some(this_page.max(1)),
+                    page_offset: Some(0),
+                    use_agent_result_session: true,
+                    page_sql: None,
+                    pagination_error: None,
+                    single_execution: false,
+                    ..plan
+                }
+            } else {
+                plan
+            };
             if let Some(error) = plan.pagination_error {
                 return Err(error);
             }
@@ -2544,10 +2570,37 @@ async fn try_export_sqlserver_query_result_stream(
     Ok(true)
 }
 
+/// Whether the experimental switch replaces the LIMIT/OFFSET plan with a
+/// single execution that keeps an agent result cursor for the following pages.
+///
+/// Only the first page selects the plan (`has_session == false`); later pages
+/// keep reading from the cursor established by that first execution.
+fn should_stream_query_result_export(
+    streaming_cursor: bool,
+    database_type: DatabaseType,
+    use_agent_cursor: bool,
+    has_session: bool,
+) -> bool {
+    streaming_cursor && database_type == DatabaseType::Highgo && use_agent_cursor && !has_session
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn streaming_plan_only_applies_to_highgo_agent_cursor_first_page() {
+        assert!(should_stream_query_result_export(true, DatabaseType::Highgo, true, false));
+        // Switch off: keep the paged plan.
+        assert!(!should_stream_query_result_export(false, DatabaseType::Highgo, true, false));
+        // Other databases keep their existing plan.
+        assert!(!should_stream_query_result_export(true, DatabaseType::Postgres, true, false));
+        // Without an agent cursor the single-execution plan cannot resume.
+        assert!(!should_stream_query_result_export(true, DatabaseType::Highgo, false, false));
+        // Later pages must reuse the session opened by the first page.
+        assert!(!should_stream_query_result_export(true, DatabaseType::Highgo, true, true));
+    }
 
     #[test]
     fn mysql_export_token_requires_a_source_session_id() {
@@ -2854,6 +2907,7 @@ mod tests {
             setup_sql: Vec::new(),
             database_type: DatabaseType::SqlServer,
             use_agent_cursor: false,
+            streaming_cursor: false,
             file_path: file_path.to_string_lossy().to_string(),
             format: "sql".to_string(),
             include_sql_sheet: false,
@@ -3072,6 +3126,7 @@ mod tests {
             setup_sql: Vec::new(),
             database_type: DatabaseType::Postgres,
             use_agent_cursor: false,
+            streaming_cursor: false,
             file_path: file_path.to_string_lossy().to_string(),
             format: "sql".to_string(),
             include_sql_sheet: false,
@@ -3251,6 +3306,7 @@ mod tests {
             setup_sql: Vec::new(),
             database_type: DatabaseType::Postgres,
             use_agent_cursor: false,
+            streaming_cursor: false,
             file_path: "out.csv".to_string(),
             format: format.to_string(),
             insert_mode: SqlInsertMode::default(),
@@ -4231,6 +4287,7 @@ mod tests {
                 .to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
+            streaming_cursor: false,
             ..request("csv", Some(1000), None)
         };
 
@@ -4250,6 +4307,7 @@ mod tests {
             query_base_sql: "SELECT TOP 100 * FROM users".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
+            streaming_cursor: false,
             ..request("csv", None, None)
         };
 
@@ -4269,6 +4327,7 @@ mod tests {
             query_base_sql: "SELECT TOP 10 PERCENT * FROM orders".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
+            streaming_cursor: false,
             ..request("csv", None, None)
         };
         assert!(!supports_single_execution_export(&percent_no_limit, 100));
@@ -4279,6 +4338,7 @@ mod tests {
             query_base_sql: "SELECT TOP (2) WITH TIES * FROM orders".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
+            streaming_cursor: false,
             ..request("csv", None, None)
         };
         assert!(!supports_single_execution_export(&ties_no_limit, 100));
@@ -4300,6 +4360,7 @@ mod tests {
             query_base_sql: "SELECT TOP (100 + 1) * FROM orders".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
+            streaming_cursor: false,
             ..request("csv", None, None)
         };
         assert!(!supports_single_execution_export(&req, 100));
@@ -4318,6 +4379,7 @@ mod tests {
             query_base_sql: "SELECT * FROM orders o JOIN customers c ON c.id = o.customer_id ORDER BY o.id".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
+            streaming_cursor: false,
             ..request("csv", Some(1000), None)
         };
 
@@ -4332,6 +4394,7 @@ mod tests {
             query_base_sql: "SELECT TOP 1000 * FROM orders".to_string(),
             database_type: DatabaseType::Kingbase,
             use_agent_cursor: false,
+            streaming_cursor: false,
             ..request("csv", None, None)
         };
 

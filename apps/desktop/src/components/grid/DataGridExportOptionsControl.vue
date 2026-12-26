@@ -5,7 +5,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { Text, Upload } from "@lucide/vue";
 
 const { t } = useI18n();
-defineProps<{ queryResult?: boolean }>();
+defineProps<{ queryResult?: boolean; streamingSupported?: boolean }>();
 const settingsStore = useSettingsStore();
 const options = [
   { key: "csvWithoutBom", label: "settings.csvWithoutBom" },
@@ -44,4 +44,11 @@ const options = [
       <Switch size="sm" :model-value="settingsStore.editorSettings[option.key]" :aria-label="t(option.label)" @update:model-value="settingsStore.updateEditorSettings({ [option.key]: $event })" />
     </div>
   </template>
+  <div v-if="streamingSupported" class="flex items-start justify-between gap-3 px-3 py-1.5 text-xs">
+    <span class="flex flex-col gap-0.5 pr-2">
+      <span class="font-medium">{{ t("settings.tableExportStreamingEnabled") }}</span>
+      <span class="text-[11px] leading-snug text-muted-foreground">{{ t("settings.tableExportStreamingEnabledDescription") }}</span>
+    </span>
+    <Switch size="sm" :model-value="settingsStore.editorSettings.tableExportStreamingEnabled" :aria-label="t('settings.tableExportStreamingEnabled')" @update:model-value="settingsStore.updateEditorSettings({ tableExportStreamingEnabled: $event })" />
+  </div>
 </template>

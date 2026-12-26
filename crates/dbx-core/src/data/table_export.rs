@@ -96,6 +96,10 @@ pub struct TableExportRequest {
     pub skip_count: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_size: Option<usize>,
+    /// 实验性：允许 HighGo 等原本被排除在 Agent 游标之外的驱动走
+    /// 「查询一次 + 服务端游标分批取数」。默认 false，保持既有分页行为。
+    #[serde(default)]
+    pub streaming_cursor: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_limit: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -650,6 +654,29 @@ fn is_agent_table_read_unsupported(error: &str) -> bool {
     lower.contains("unknown method") || lower.contains("method not found")
 }
 
+/// How a streaming cursor failure is handled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableExportCursorFailure {
+    FallbackToPagination,
+    Abort,
+}
+
+/// Only a cursor that never produced a page, and whose driver does not
+/// implement the cursor RPC at all, may fall back to the paginated export.
+/// Once a page has been written, splicing paginated reads into the same file
+/// can duplicate or drop rows when the table changes or the ordering is not
+/// stable, so the export has to stop and report the failure instead.
+fn table_export_cursor_failure_action(error: &str, wrote_rows: bool) -> TableExportCursorFailure {
+    if wrote_rows {
+        return TableExportCursorFailure::Abort;
+    }
+    if is_agent_table_read_unsupported(error) {
+        TableExportCursorFailure::FallbackToPagination
+    } else {
+        TableExportCursorFailure::Abort
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TableExportCursorKind {
     Agent,
@@ -661,6 +688,20 @@ fn table_export_cursor_allowed(database_type: DatabaseType, cursor_kind: TableEx
     // startTableRead can return its first cursor page. Use the existing bounded
     // keyset/LIMIT-OFFSET table export path instead.
     database_type != DatabaseType::Highgo || cursor_kind != TableExportCursorKind::Agent
+}
+
+/// Effective cursor gate for an export request.
+///
+/// The experimental `streaming_cursor` switch re-enables the agent cursor for
+/// databases whose driver may buffer the whole result (HighGo). It never relaxes
+/// the gate for external plugin drivers, whose cursors follow their own rules.
+fn table_export_cursor_effective(
+    database_type: DatabaseType,
+    cursor_kind: TableExportCursorKind,
+    streaming_cursor: bool,
+) -> bool {
+    table_export_cursor_allowed(database_type, cursor_kind)
+        || (streaming_cursor && cursor_kind == TableExportCursorKind::Agent)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -827,7 +868,7 @@ async fn fetch_table_export_batch(
     if !*table_read_attempted {
         let cursor_kind = table_export_cursor_kind(state, pool_key)
             .await
-            .filter(|cursor_kind| table_export_cursor_allowed(*db_type, *cursor_kind));
+            .filter(|cursor_kind| table_export_cursor_effective(*db_type, *cursor_kind, request.streaming_cursor));
         match cursor_kind {
             Some(TableExportCursorKind::Agent) => {
                 *table_read_attempted = true;
@@ -865,10 +906,14 @@ async fn fetch_table_export_batch(
                         }
                         return Ok(result);
                     }
-                    Err(error) if is_agent_table_read_unsupported(&error) => {
-                        log::debug!("Agent table-read cursor unsupported, falling back to paginated export: {error}");
-                    }
-                    Err(error) => return Err(error),
+                    Err(error) => match table_export_cursor_failure_action(&error, false) {
+                        TableExportCursorFailure::FallbackToPagination => {
+                            log::debug!(
+                                "Agent table-read cursor unsupported, falling back to paginated export: {error}"
+                            );
+                        }
+                        TableExportCursorFailure::Abort => return Err(error),
+                    },
                 }
             }
             Some(TableExportCursorKind::ExternalDriver) => {
@@ -932,6 +977,12 @@ async fn fetch_table_export_batch(
                     Err(error) => {
                         let _ = client.close_table_read_session::<bool>(&session_id).await;
                         *cursor_session = None;
+                        // The first page already reached the writer, so a cursor
+                        // failure must abort rather than continue with pagination.
+                        debug_assert_eq!(
+                            table_export_cursor_failure_action(&error, true),
+                            TableExportCursorFailure::Abort
+                        );
                         Err(error)
                     }
                 }
@@ -2816,6 +2867,19 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn highgo_agent_cursor_stays_disabled_until_the_experimental_switch_is_on() {
+        assert!(!table_export_cursor_effective(DatabaseType::Highgo, TableExportCursorKind::Agent, false));
+        assert!(table_export_cursor_effective(DatabaseType::Highgo, TableExportCursorKind::Agent, true));
+    }
+
+    #[test]
+    fn streaming_switch_leaves_other_cursor_paths_untouched() {
+        assert!(table_export_cursor_effective(DatabaseType::Postgres, TableExportCursorKind::Agent, false));
+        assert!(table_export_cursor_effective(DatabaseType::Postgres, TableExportCursorKind::Agent, true));
+        assert!(table_export_cursor_effective(DatabaseType::Highgo, TableExportCursorKind::ExternalDriver, true));
+    }
+
+    #[test]
     fn staged_table_sql_zip_uses_the_destination_name_for_its_parts() {
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("selected-name.zip");
@@ -3176,6 +3240,7 @@ mod tests {
             order_by: None,
             skip_count,
             batch_size: Some(batch_size),
+            streaming_cursor: false,
             row_limit,
             date_time_format: None,
             csv_quote_mode: CsvQuoteMode::All,
@@ -3350,6 +3415,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: true,
+            streaming_cursor: false,
             batch_size: Some(1),
             row_limit: None,
             date_time_format: None,
@@ -3493,6 +3559,38 @@ mod tests {
     }
 
     #[test]
+    fn cursor_failure_before_any_page_falls_back_only_when_unsupported() {
+        assert_eq!(
+            table_export_cursor_failure_action("Unknown method: startTableRead", false),
+            TableExportCursorFailure::FallbackToPagination
+        );
+        assert_eq!(
+            table_export_cursor_failure_action("Method not found", false),
+            TableExportCursorFailure::FallbackToPagination
+        );
+        assert_eq!(
+            table_export_cursor_failure_action("connection reset by peer", false),
+            TableExportCursorFailure::Abort
+        );
+    }
+
+    #[test]
+    fn cursor_failure_after_a_written_page_aborts_instead_of_splicing_pagination() {
+        // Even an unsupported-cursor error must not fall back once rows have been
+        // written: paginated reads spliced into the same file can duplicate or
+        // drop rows.
+        assert_eq!(
+            table_export_cursor_failure_action("Unknown method: startTableRead", true),
+            TableExportCursorFailure::Abort
+        );
+        assert_eq!(
+            table_export_cursor_failure_action("fetch timeout after 30s", true),
+            TableExportCursorFailure::Abort
+        );
+        assert_eq!(table_export_cursor_failure_action("cursor session expired", true), TableExportCursorFailure::Abort);
+    }
+
+    #[test]
     fn export_batch_size_respects_row_limit_remaining_rows() {
         assert_eq!(next_export_batch_size(None, 12_000, 10_000), Some(10_000));
         assert_eq!(next_export_batch_size(Some(15_000), 0, 10_000), Some(10_000));
@@ -3522,6 +3620,7 @@ mod tests {
             where_input: Some("WHERE temperature > 1".to_string()),
             order_by: Some("Time DESC".to_string()),
             skip_count: true,
+            streaming_cursor: false,
             batch_size: Some(50),
             row_limit: None,
             date_time_format: None,
@@ -3592,6 +3691,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: true,
+            streaming_cursor: false,
             batch_size: Some(50),
             row_limit: None,
             date_time_format: None,
@@ -3638,6 +3738,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: true,
+            streaming_cursor: false,
             batch_size: Some(50),
             row_limit: None,
             date_time_format: None,
@@ -3679,6 +3780,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: true,
+            streaming_cursor: false,
             batch_size: Some(50),
             row_limit: None,
             date_time_format: None,
@@ -3728,6 +3830,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: true,
+            streaming_cursor: false,
             batch_size: Some(25),
             row_limit: None,
             date_time_format: None,
@@ -3789,6 +3892,7 @@ mod tests {
             where_input: Some("WHERE status = 'active'".to_string()),
             order_by: None,
             skip_count: false,
+            streaming_cursor: false,
             batch_size: Some(500),
             row_limit: Some(1000),
             date_time_format: None,
@@ -3844,6 +3948,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: false,
+            streaming_cursor: false,
             batch_size: Some(50),
             row_limit: None,
             date_time_format: None,
@@ -4447,6 +4552,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: false,
+            streaming_cursor: false,
             batch_size: Some(100),
             row_limit: None,
             date_time_format: None,
@@ -4512,6 +4618,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: true,
+            streaming_cursor: false,
             batch_size: Some(100),
             row_limit: None,
             date_time_format: None,
@@ -4579,6 +4686,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: false,
+            streaming_cursor: false,
             batch_size: Some(100),
             row_limit: None,
             date_time_format: None,
@@ -4641,6 +4749,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: true,
+            streaming_cursor: false,
             batch_size: Some(100),
             row_limit: None,
             date_time_format: None,
@@ -4689,6 +4798,7 @@ mod tests {
             where_input: None,
             order_by: None,
             skip_count: true,
+            streaming_cursor: false,
             batch_size: Some(100),
             row_limit: None,
             date_time_format: None,

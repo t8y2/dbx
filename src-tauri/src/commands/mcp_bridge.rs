@@ -336,9 +336,8 @@ pub struct McpExecuteQueryEvent {
     pub database: String,
     pub sql: String,
     /// Exact SQL sent to the database for each entry in `results`: one entry per
-    /// result. SQL Server entries are `GO` batches (a batch may hold several
-    /// `;`-separated statements), so the renderer must not re-split `sql` and
-    /// pair results with statements by index.
+    /// result. SQL Server entries are `GO` batches, which can contain multiple
+    /// statements with or without semicolons.
     pub statements: Vec<McpExecutedStatement>,
     pub results: Vec<dbx_core::db::QueryResult>,
 }
@@ -346,6 +345,7 @@ pub struct McpExecuteQueryEvent {
 #[derive(Clone, Serialize)]
 pub struct McpExecutedStatement {
     sql: String,
+    source_is_single_statement: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_range: Option<McpStatementSourceRange>,
 }
@@ -1269,9 +1269,14 @@ mod tests {
     fn execute_and_show_keeps_sqlserver_go_batches_and_splits_other_dialects() {
         let first = "SELECT 1 AS a;\nSELECT 2 AS b;";
         let second = "SELECT 3 AS c;";
-        let sql = format!("-- [1.1] 检查表 A\n{first}\nGO\n-- [1.2] 检查表 B\n{second}");
+        let third = "SELECT 4 AS d\nSELECT 5 AS e";
+        let sql = format!("-- [1.1] 检查表 A\n{first}\nGO\n-- [1.2] 检查表 B\n{second}\nGO\n{third}");
         let batches = execute_and_show_statements(&sql, DatabaseType::SqlServer);
-        assert_eq!(batches.iter().map(|batch| batch.sql.as_str()).collect::<Vec<_>>(), [first, second]);
+        assert_eq!(batches.iter().map(|batch| batch.sql.as_str()).collect::<Vec<_>>(), [first, second, third]);
+        assert_eq!(
+            batches.iter().map(|batch| batch.source_is_single_statement).collect::<Vec<_>>(),
+            [false, true, false]
+        );
         let statements = execute_and_show_statements("SELECT 1; SELECT 2;", DatabaseType::Postgres);
         assert_eq!(
             statements.iter().map(|statement| statement.sql.as_str()).collect::<Vec<_>>(),
@@ -2520,7 +2525,8 @@ fn execute_and_show_statements(
     sql: &str,
     db_type: crate::models::connection::DatabaseType,
 ) -> Vec<McpExecutedStatement> {
-    let units = if db_type == crate::models::connection::DatabaseType::SqlServer {
+    let sql_server = db_type == crate::models::connection::DatabaseType::SqlServer;
+    let units = if sql_server {
         dbx_core::sql::sql_server_batch_ranges(sql)
             .into_iter()
             .map(|range| (range.text, Some(range.start..range.end)))
@@ -2557,6 +2563,7 @@ fn execute_and_show_statements(
     if units.is_empty() {
         return vec![McpExecutedStatement {
             sql: sql.to_string(),
+            source_is_single_statement: !sql_server,
             source_range: Some(McpStatementSourceRange { from: 0, to: sql.encode_utf16().count() }),
         }];
     }
@@ -2572,7 +2579,9 @@ fn execute_and_show_statements(
                 utf16_offset = to;
                 McpStatementSourceRange { from, to }
             });
-            McpExecutedStatement { sql: statement, source_range }
+            let source_is_single_statement =
+                !sql_server || dbx_core::sql_analysis::sqlserver_batch_has_single_source_statement(&statement);
+            McpExecutedStatement { sql: statement, source_is_single_statement, source_range }
         })
         .collect()
 }

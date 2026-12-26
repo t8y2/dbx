@@ -88,7 +88,10 @@ it("preserves readable PostgreSQL grants for automatic selection and revoke prev
 it("does not carry WITH GRANT OPTION to a role with no table grants when another database denies CONNECT", async () => {
   let rows = [["public", "orders", "SELECT", "YES"]];
   await mountEditor(async () => grants(rows));
-  const grantOption = () => Array.from(document.querySelectorAll("label")).find((label) => label.textContent?.includes("userAdmin.grantOptionHint"))?.querySelector("input");
+  const grantOption = () =>
+    Array.from(document.querySelectorAll("label"))
+      .find((label) => label.textContent?.includes("userAdmin.grantOptionHint"))
+      ?.querySelector("input");
   await vi.waitFor(() => expect(grantOption()?.checked).toBe(true));
 
   rows = [];

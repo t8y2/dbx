@@ -1,15 +1,28 @@
+import { supersedeSchemaOptionsRequests, invalidateSchemaOptionsCache } from "@/lib/database/schemaOptionsCache";
+import { type NativeJobRef, nativeJobRefKey } from "@/lib/database/nativeJobs";
+import { normalizeBackendError, formatError } from "@/lib/backend/errorUtils";
+import { type MetadataCacheInvalidation } from "@/lib/metadata/metadataResultCache";
+import { oracleSharedObjects, nativeJobObjectNode, oracleSchemaJobGroups, oracleDatabaseLinkGroup } from "@/lib/sidebar/oracleScopedNavigation";
+import { directoryNavigationError } from "@/lib/sidebar/oracleObjectNavigation";
+import type { SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import type { OracleCompletionTableScope } from "@/lib/sql/oracleCompletionSession";
+import { sidebarNavigationSettings } from "@/lib/sidebar/sidebarNavigationPreferences";
+import { databaseManifestEntry } from "@/lib/database/databaseDriverManifest";
+import { type RelationalNavigationSource, projectRelationalNavigationGroups } from "@/lib/sidebar/relationalNavigationTree";
+import { createRelationalNavigationQueue } from "@/lib/sidebar/relationalNavigationQueue";
+import { type RelationalNavigationSelection, parseRelationalNavigationSelections, type RelationalNavigationContainer, resolveRelationalNavigationSelection, relationalNavigationContainerKey } from "@/lib/sidebar/relationalNavigationScope";
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
 import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
-import { ref, computed, watch, markRaw } from "vue";
+import { ref, computed, watch, markRaw, reactive } from "vue";
 import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeManualTransactionTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
-import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
+import { nativeJobAdminEngine, nativeJobSummaryMatchesPage, type NativeJobAdminSelection, nativeJobSelectionMatchesPage, nativeJobAdminSelectionKey } from "@/lib/database/nativeJobAdmin";
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand } from "@/lib/database/databaseFeatureSupport";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
-import type { ConnectionConfig, DatabaseType, DatabaseConnectionInfo, CatalogInfo, ObjectInfo, SchemaInfo, SidebarLayout, TableNameFilter, TableInfo, TreeNode, TriggerInfo, VectorCollectionMeta } from "@/types/database";
+import type { ConnectionConfig, DatabaseType, DatabaseConnectionInfo, CatalogInfo, ObjectInfo, SchemaInfo, SidebarLayout, TableNameFilter, TableInfo, TreeNode, TriggerInfo, VectorCollectionMeta, TreeNodeType } from "@/types/database";
 import {
   inheritNaturalTreeNodeOrder,
   hasExplicitTreeLayoutOrder,
@@ -101,7 +114,7 @@ import {
   type ConnectionExportProtection,
 } from "@/lib/connection/connectionConfigTransfer";
 import * as api from "@/lib/backend/api";
-import { oracleDatabaseLinksFromResult, oracleDatabaseLinksSql, supportsOracleDatabaseLinks } from "@/lib/database/oracleDatabaseLinks";
+import { oracleDatabaseLinksFromResult, oracleDatabaseLinksSql, supportsOracleDatabaseLinks, type OracleDatabaseLinkScope } from "@/lib/database/oracleDatabaseLinks";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { shouldStartSidebarLayoutAutoSync } from "@/lib/sidebar/sidebarLayoutAutoSync";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
@@ -133,8 +146,13 @@ import {
   filterVisibleDatabaseNames,
   isDraftVisibleSchemasConnectionId,
   normalizeVisibleDatabaseSelection,
-  normalizeVisibleSchemaSelection,
   visibleDatabasePatternsAreEnabled,
+  schemaVisibilityNeedsMigration,
+  isSystemSchemaName,
+  migrateSchemaVisibility,
+  filterSchemaNamesForVisiblePicker,
+  schemaVisibilityDatabaseKey,
+  schemaVisibilityOverrides,
 } from "@/lib/database/visibleDatabases";
 import {
   buildObjectGroupPlaceholderNodes,
@@ -207,9 +225,10 @@ import { type LoadTreeOptions, createTreeLoads } from "./connection/treeLoads";
 import { metadataDriverProfile, createMetadataCache } from "./connection/metadataCache";
 import { sidebarObjectGroupPageSize, createTreePaging } from "./connection/treePaging";
 import { createSidebarStorage } from "./connection/sidebarStorage";
-import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, createConnectionStatus, connectionErrorMessage, isCancelledConnectionAttempt, isSupersededConnectionAttempt } from "./connection/connectionStatus";
+import { SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE, createConnectionStatus, connectionErrorMessage, isCancelledConnectionAttempt, isSupersededConnectionAttempt } from "./connection/connectionStatus";
 import { createConnectionLifecycle } from "./connection/connectionLifecycle";
-import { createSqlCompletion } from "./connection/sqlCompletion";
+import { createSqlCompletion, type CompletionRemoteObserver, type TrackCompletionRequest } from "./connection/sqlCompletion";
+export type { CompletionRemoteObserver } from "./connection/sqlCompletion";
 import { createTableDetails } from "./connection/tableDetails";
 
 export { CONNECTION_ATTEMPT_CANCELLED_MESSAGE } from "./connection/connectionStatus";
@@ -420,6 +439,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const savedSqlStore = useSavedSqlStore();
   let savedSqlFilesByDatabase = indexSavedSqlFilesByDatabase(savedSqlStore.allFiles);
   const connections = ref<ConnectionConfig[]>([]);
+  const ephemeralConnectionIds = new Set<string>();
   const isDesktop = isTauriRuntime();
   // Prefer a safe read so Node/vitest (missing or partial storage mocks) do not
   // throw when query tabs resolve connection db_type defaults via this store.
@@ -458,11 +478,657 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   });
   const treeNodes = ref<TreeNode[]>([]);
+  const relationalNavigationSelections = ref<Record<string, RelationalNavigationSelection>>(
+    (() => {
+      try {
+        return parseRelationalNavigationSelections(globalThis.localStorage?.getItem("dbx-relational-navigation-scopes") ?? null);
+      } catch {
+        return {};
+      }
+    })(),
+  );
+  function relationalNavigationSelection(container: RelationalNavigationContainer, availableNames: readonly string[], discoveryComplete: boolean, defaultName?: string): RelationalNavigationSelection {
+    return resolveRelationalNavigationSelection({ saved: relationalNavigationSelections.value[relationalNavigationContainerKey(container)], defaultName, availableNames, discoveryComplete });
+  }
+  function setRelationalNavigationSelection(container: RelationalNavigationContainer, selection: RelationalNavigationSelection) {
+    relationalNavigationSelections.value = { ...relationalNavigationSelections.value, [relationalNavigationContainerKey(container)]: selection };
+    try {
+      globalThis.localStorage?.setItem("dbx-relational-navigation-scopes", JSON.stringify(relationalNavigationSelections.value));
+    } catch {}
+  }
+  const relationalNavigationExpandedIds = reactive(new Set<string>());
+  const relationalNavigationQueue = createRelationalNavigationQueue();
+  function relationalNavigationSelectionSnapshot(connectionId: string): string {
+    const prefix = `[${JSON.stringify(connectionId)},`;
+    return JSON.stringify([Object.entries(relationalNavigationSelections.value).filter(([key]) => key.startsWith(prefix)), [...relationalNavigationDefaults].filter(([key]) => key.startsWith(prefix))]);
+  }
+  const relationalNavigationDiscovery = reactive(new Map<string, string>());
+  const relationalNavigationDefaults = reactive(new Map<string, { token: string; name?: string }>());
+  const relationalNavigationDefaultReads = new Map<string, { token: string; promise: Promise<void> }>();
+  function relationalNavigationDefaultName(container: RelationalNavigationContainer): string | undefined {
+    const config = getConfig(container.connectionId);
+    if (container.kind === "database") return config?.database;
+    if (container.linkedServer) return undefined;
+    if (config?.default_schema !== undefined) return config.default_schema;
+    const current = relationalNavigationDefaults.get(relationalNavigationContainerKey(container));
+    return current?.token === relationalNavigationDefaultToken(container) ? current.name : undefined;
+  }
+  function relationalNavigationDefaultToken(container: RelationalNavigationContainer): string {
+    return JSON.stringify([connectionStateRevision(container.connectionId), metadataGenerationFor(container.connectionId)]);
+  }
+  async function readRelationalNavigationDefault(container: RelationalNavigationContainer) {
+    const config = getConfig(container.connectionId);
+    if (container.kind !== "schema" || config?.default_schema !== undefined || container.linkedServer || !connectedIds.value.has(container.connectionId) || isConnectionClosedByUser(container.connectionId)) return;
+    const key = relationalNavigationContainerKey(container);
+    const token = relationalNavigationDefaultToken(container);
+    if (relationalNavigationDefaults.get(key)?.token === token) return;
+    const existing = relationalNavigationDefaultReads.get(key);
+    if (existing?.token === token) return existing.promise;
+    const databaseType = effectiveDatabaseTypeForConnection(config);
+    const sql =
+      databaseType === "oracle" || databaseType === "oceanbase-oracle"
+        ? "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL"
+        : databaseType === "postgres"
+          ? "SELECT current_schema()"
+          : databaseType === "sqlserver"
+            ? "SELECT SCHEMA_NAME()"
+            : databaseType === "saphana"
+              ? "SELECT CURRENT_SCHEMA FROM DUMMY"
+              : undefined;
+    if (!sql) return;
+    const read = { token, promise: Promise.resolve() };
+    read.promise = (async () => {
+      try {
+        const result = await withMetadataLoadTimeout(container.connectionId, api.executeQuery(container.connectionId, container.database ?? config?.database ?? "", sql, undefined, undefined, { maxRows: 1, catalog: container.catalog }), "schemas");
+        if (!connectedIds.value.has(container.connectionId) || isConnectionClosedByUser(container.connectionId) || token !== relationalNavigationDefaultToken(container)) return;
+        const value = result.rows[0]?.[0];
+        relationalNavigationDefaults.set(key, { token, name: typeof value === "string" ? value : undefined });
+      } catch {
+        // An unresolved default leaves the browser on the explicitly saved scope or all.
+      } finally {
+        if (relationalNavigationDefaultReads.get(key) === read) relationalNavigationDefaultReads.delete(key);
+      }
+    })();
+    relationalNavigationDefaultReads.set(key, read);
+    return read.promise;
+  }
+  function relationalNavigationDiscoveryToken(node: TreeNode): string {
+    const config = node.connectionId ? getConfig(node.connectionId) : undefined;
+    return JSON.stringify([
+      node.connectionId ? connectionStateRevision(node.connectionId) : null,
+      node.connectionId ? metadataGenerationFor(node.connectionId, node.type === "connection" ? undefined : node.database) : null,
+      config?.visible_databases,
+      config?.visible_schemas,
+      config?.schema_visibility,
+      config?.visible_database_patterns,
+      config?.show_system_schemas,
+    ]);
+  }
+  async function markRelationalNavigationDiscovered(node: TreeNode) {
+    const discoveryToken = relationalNavigationDiscoveryToken(node);
+    if (!node.connectionId) return;
+    const config = getConfig(node.connectionId);
+    const schemas = (node.children ?? []).filter((child) => child.type === "schema" || child.type === "linked-server-schema");
+    const kind = schemas.length || connectionUsesVisibleSchemaFilter(config) || ((node.type === "database" || node.type === "linked-server-catalog") && isSchemaAware(effectiveDatabaseTypeForConnection(config))) ? "schema" : "database";
+    const ranges = schemas.length ? schemas : (node.children ?? []).filter((child) => child.type === "database");
+    const container: RelationalNavigationContainer = { connectionId: node.connectionId, kind, database: node.database, catalog: node.catalog, linkedServer: node.linkedServer, linkedCatalog: node.linkedCatalog, linkedSchema: node.linkedSchema };
+    await readRelationalNavigationDefault(container);
+    if (discoveryToken !== relationalNavigationDiscoveryToken(node) || !connectedIds.value.has(node.connectionId)) return;
+    relationalNavigationDiscovery.set(node.id, discoveryToken);
+    const saved = relationalNavigationSelections.value[relationalNavigationContainerKey(container)];
+    if (!saved || saved.kind === "all") return;
+    const resolved = resolveRelationalNavigationSelection({ saved, availableNames: ranges.map((range) => (kind === "schema" ? (range.linkedSchema ?? range.schema ?? range.label) : (range.database ?? range.label))), discoveryComplete: true, defaultName: relationalNavigationDefaultName(container) });
+    if (JSON.stringify(resolved) !== JSON.stringify(saved)) setRelationalNavigationSelection(container, resolved);
+  }
+  function relationalNavigationGroups(container: RelationalNavigationContainer, sources: readonly RelationalNavigationSource[], discoveryComplete: boolean, selection: RelationalNavigationSelection): TreeNode[] {
+    return projectRelationalNavigationGroups({ container, selection, sources, discoveryComplete, isLoaded: (node) => isTreeNodeChildrenLoaded(node.id), expandedIds: relationalNavigationExpandedIds });
+  }
+  function projectRelationalNavigationTree(nodes: readonly TreeNode[], sourceTree = false, includeObjects = true): TreeNode[] {
+    const selectorsOnly = !sourceTree && !includeObjects;
+    return (selectorsOnly ? nodes.filter((node) => !isTreeGroupNodeType(node.type)) : nodes).map((node) => {
+      const config = node.connectionId ? getConfig(node.connectionId) : undefined;
+      const children = node.children;
+      if (!children?.length) return node;
+      const databaseType = effectiveDatabaseTypeForConnection(config);
+      const eligible = config && !databaseManifestEntry(databaseType)?.specializedSurface;
+      const schemas = eligible ? children.filter((child) => child.type === "schema" || child.type === "linked-server-schema") : [];
+      const databases = eligible && (node.type === "connection" || node.type === "doris-catalog") && !isSchemaAware(databaseType) ? children.filter((child) => child.type === "database") : [];
+      const ranges = schemas.length ? schemas : databases;
+      if (!node.connectionId || !ranges.length) return { ...node, children: projectRelationalNavigationTree(children, sourceTree, includeObjects) };
+      const container: RelationalNavigationContainer = { connectionId: node.connectionId, kind: schemas.length ? "schema" : "database", database: node.database, catalog: node.catalog, linkedServer: node.linkedServer, linkedCatalog: node.linkedCatalog, linkedSchema: node.linkedSchema };
+      const names = ranges.map((range) => (container.kind === "schema" ? (range.linkedSchema ?? range.schema ?? range.label) : (range.database ?? range.label)));
+      const defaultName = relationalNavigationDefaultName(container);
+      const discoveryComplete = relationalNavigationDiscovery.get(node.id) === relationalNavigationDiscoveryToken(node);
+      const selection = relationalNavigationSelection(container, names, discoveryComplete, defaultName);
+      if (sourceTree)
+        return {
+          ...node,
+          children: projectRelationalNavigationTree(
+            children.filter((child) => !ranges.includes(child) || selection.kind === "all" || names[ranges.indexOf(child)] === selection.name),
+            true,
+          ),
+        };
+      const selector: TreeNode = {
+        id: `__relational_scope:${relationalNavigationContainerKey(container)}`,
+        type: "relational-scope",
+        label: container.kind,
+        connectionId: node.connectionId,
+        relationalNavigationContainer: container,
+        relationalNavigationOptions: names,
+        relationalNavigationRanges: ranges,
+        relationalNavigationSelection: selection,
+      };
+      const flatChildren = ranges.flatMap((range, index) => {
+        if (selection.kind === "named" && names[index] !== selection.name) return [];
+        return (range.children ?? []).filter((child) => !isTreeGroupNodeType(child.type)).map((child) => (!selectorsOnly && selection.kind === "all" && child.type !== "load-more" ? { ...child, relationalNavigationOwner: names[index] } : child));
+      });
+      const utilities = children.filter((child) => !ranges.includes(child));
+      if (selectorsOnly) return { ...node, children: [selector, ...projectRelationalNavigationTree(flatChildren, false, false), ...projectRelationalNavigationTree(utilities, false, false)] };
+      const sources: RelationalNavigationSource[] = ranges.flatMap((range, index) => (range.children ?? []).filter((child) => isTreeGroupNodeType(child.type)).map((group) => ({ node: group, name: names[index] })));
+      const sourcesDiscovered = discoveryComplete && ranges.every((range, index) => (selection.kind === "named" && names[index] !== selection.name) || isTreeNodeChildrenLoaded(range.id));
+      const groups = relationalNavigationGroups(container, sources, sourcesDiscovered, selection);
+      const simple = sidebarNavigationSettings(useSettingsStore().editorSettings, node.connectionId).sidebarObjectDisplay === "simple";
+      const ordinary = (group: TreeNode) => !!objectTypesForGroupNode(group.type, databaseType);
+      return { ...node, children: [selector, ...groups.filter((group) => !simple || !ordinary(group)), ...(simple ? groups.filter(ordinary).flatMap((group) => group.children ?? []) : []), ...flatChildren, ...projectRelationalNavigationTree(utilities)] };
+    });
+  }
+  function relationalNavigationAllowsScope(scope: { connectionId: string; database: string; schema?: string; catalog?: string }): boolean {
+    if (databaseManifestEntry(effectiveDatabaseTypeForConnection(getConfig(scope.connectionId)))?.specializedSurface) return true;
+    const visit = (nodes: readonly TreeNode[]): boolean =>
+      nodes.some((node) => (node.connectionId === scope.connectionId && node.database === scope.database && node.catalog === scope.catalog && (scope.schema === undefined || node.schema === scope.schema)) || (!isTreeGroupNodeType(node.type) && visit(node.children ?? [])));
+    return visit(projectRelationalNavigationTree(treeNodes.value, true));
+  }
+  function relationalNavigationSearchChildren(node: TreeNode): TreeNode[] {
+    const path = findNodePathByIdentity(treeNodes.value, node.id, { connectionId: node.connectionId ?? "", database: node.database ?? "", schema: node.schema, catalog: node.catalog, nodeType: node.type });
+    const current = path?.[path.length - 1] ?? node;
+    return projectRelationalNavigationTree([current], true)[0].children ?? [];
+  }
+  function revealRelationalNavigationPath(path: readonly TreeNode[]) {
+    for (let index = 0; index < path.length - 1; index++) {
+      const parent = path[index];
+      const child = path[index + 1];
+      const selector = projectRelationalNavigationTree([parent])[0].children?.find((node) => node.type === "relational-scope");
+      if (!selector?.relationalNavigationContainer || selector.relationalNavigationSelection?.kind === "all") continue;
+      const name = selector.relationalNavigationContainer.kind === "schema" ? (child.linkedSchema ?? child.schema) : child.database;
+      if (name === undefined || !selector.relationalNavigationOptions?.includes(name)) continue;
+      setRelationalNavigationSelection(selector.relationalNavigationContainer, { kind: "named", name });
+    }
+    const target = path[path.length - 1];
+    if (!target) return;
+    const expand = (nodes: readonly TreeNode[]): boolean =>
+      nodes.some((node) => {
+        if (node.id === target.id || expand(node.children ?? [])) {
+          if (node.relationalNavigationSources) relationalNavigationExpandedIds.add(node.id);
+          return true;
+        }
+        return false;
+      });
+    expand(projectRelationalNavigationTree(treeNodes.value));
+  }
+  async function changeRelationalNavigationSelection(container: RelationalNavigationContainer, selection: RelationalNavigationSelection, persist = true) {
+    if (persist) setRelationalNavigationSelection(container, selection);
+    else await readRelationalNavigationDefault(container);
+    const connection = findConnectionNode(container.connectionId);
+    if (!connection || !connectedIds.value.has(container.connectionId)) return;
+    const visit = (nodes: readonly TreeNode[]): TreeNode[] => nodes.flatMap((node) => [node, ...visit(node.children ?? [])]);
+    const parent = visit([connection]).find(
+      (node) =>
+        node.catalog === container.catalog &&
+        node.database === container.database &&
+        node.linkedServer === container.linkedServer &&
+        node.linkedCatalog === container.linkedCatalog &&
+        node.linkedSchema === container.linkedSchema &&
+        (container.kind === "database" ? node.type === "connection" || node.type === "doris-catalog" : node.type === "connection" || node.type === "database" || node.type === "linked-server-catalog"),
+    );
+    const candidates = (parent?.children ?? []).filter((node) => (container.kind === "database" ? node.type === "database" : node.type === "schema" || node.type === "linked-server-schema"));
+    if (!persist)
+      selection = relationalNavigationSelection(
+        container,
+        candidates.map((range) => (container.kind === "schema" ? (range.linkedSchema ?? range.schema ?? range.label) : (range.database ?? range.label))),
+        false,
+        relationalNavigationDefaultName(container),
+      );
+    for (const range of candidates) {
+      const name = container.kind === "schema" ? (range.linkedSchema ?? range.schema ?? range.label) : (range.database ?? range.label);
+      if (selection.kind === "named" && name !== selection.name) continue;
+      if (!connectedIds.value.has(container.connectionId)) return;
+      if (!isTreeNodeChildrenLoaded(range.id)) {
+        if (range.catalog && connectionIsDorisFamilyCatalogCapable(getConfig(container.connectionId))) await loadDorisCatalogTables(range, { connectedOnly: true, background: true });
+        else await loadTables(container.connectionId, range.database ?? "", range.schema, { connectedOnly: true, background: true });
+      }
+    }
+    preloadRelationalNavigation(container.connectionId);
+  }
+  type RelationalDirectoryScope = { source: TreeNode; types: readonly string[]; filter: string | undefined };
+  type RelationalDirectoryPage = {
+    key: string;
+    read: () => Promise<void>;
+    isCurrent: (id: string) => boolean;
+    progress?: RelationalDirectoryScope & { request?: Promise<unknown>; observers: Set<CompletionRemoteObserver> };
+  };
+  const relationalDirectoryPages = new Map<string, RelationalDirectoryPage>();
+  const completeRelationalDirectories = new Map<string, RelationalDirectoryScope & { current: () => boolean; objects: ObjectInfo[] }>();
+  function completeRelationalDirectoryObjects(node: TreeNode, types: readonly string[]): ObjectInfo[] | undefined {
+    if (!node.connectionId || node.linkedServer || node.linkedCatalog || node.linkedSchema) return undefined;
+    const filter = JSON.stringify(effectiveTableNameFilterForNode(node, activeTableNameFilterForScope({ connectionId: node.connectionId, database: node.database ?? "", schema: node.schema, nodeKind: node.type, catalog: node.catalog })));
+    const sources: TreeNode[] = [];
+    const visit = (nodes: readonly TreeNode[]) => {
+      for (const source of nodes) {
+        if (source.connectionId === node.connectionId && source.database === node.database && source.schema === node.schema && source.catalog === node.catalog && !source.linkedServer) sources.push(source);
+        if (source.children && !isTreeGroupNodeType(source.type)) visit(source.children);
+      }
+    };
+    visit(treeNodes.value);
+    const covered = new Set<string>();
+    const objects: ObjectInfo[] = [];
+    for (const source of sources) {
+      const directory = completeRelationalDirectories.get(source.id);
+      if (!directory) continue;
+      if (!directory.current()) {
+        completeRelationalDirectories.delete(source.id);
+        continue;
+      }
+      if (directory.filter !== filter) continue;
+      for (const type of directory.types) if (types.includes(type)) covered.add(type);
+      for (const object of directory.objects) {
+        if (types.includes(object.object_type)) objects.push(object);
+      }
+    }
+    return types.every((type) => covered.has(type)) ? objects : undefined;
+  }
+  let nextRelationalDirectoryBatch = 0;
+  function preloadRelationalDirectory(sources: TreeNode[], tables: boolean, valid: () => boolean, force = false) {
+    const first = sources[0];
+    if (!first?.connectionId || first.database === undefined) return;
+    const connectionId = first.connectionId;
+    const generation = metadataGenerationFor(connectionId, first.database);
+    const config = getConfig(connectionId);
+    const configFingerprint = config ? connectionConfigFingerprint(config) : undefined;
+    const dbType = effectiveDatabaseTypeForConnection(config);
+    const objectTypes = [...new Set(sources.flatMap((source) => objectTypesForGroupNode(source.type, dbType) ?? []))];
+    const targets = sources.map((source) => {
+      const parent = findNode(treeNodes.value, objectGroupRefreshParentId(source) ?? "");
+      return { source, epoch: treeNodeLoads.observe(source.id), parent, parentEpoch: parent ? treeNodeLoads.observe(parent.id) : undefined };
+    });
+    const batchId = ++nextRelationalDirectoryBatch;
+    const current = (target: (typeof targets)[number]) => {
+      if (!valid() || !target.epoch.isCurrent()) return false;
+      let source = treeNodeInSidebarTree(target.source);
+      if (!source && target.parent && target.parentEpoch?.isCurrent()) {
+        const parent = treeNodeInSidebarTree(target.parent);
+        if (parent && parent !== target.parent && !parent.children?.length && ["connectionId", "database", "schema", "catalog", "linkedServer", "linkedCatalog", "linkedSchema"].every((key) => parent[key as keyof TreeNode] === target.parent![key as keyof TreeNode])) {
+          setChildren(parent, target.parent.children ?? []);
+          source = treeNodeInSidebarTree(target.source);
+        }
+      }
+      if (!source) return false;
+      target.source = source;
+      return true;
+    };
+    const querySchema = connectionObjectTreeQuerySchema(config, first.database, first.schema);
+    const effectiveSchema = connectionObjectTreeNodeSchema(config, first.database, first.schema);
+    const tableNameFilter = effectiveTableNameFilterForNode(first, activeTableNameFilterForScope({ connectionId, database: first.database, schema: first.schema, nodeKind: first.type, catalog: first.catalog }));
+    const sourceRevision = tableListSourceRevision(connectionId);
+    const objects: ObjectInfo[] = [];
+    const nextPage = (offset: number) => {
+      if (!targets.some(current)) return;
+      const pageSize = 1000;
+      const key = JSON.stringify([connectionId, metadataGenerationFor(connectionId), "directory", first.database, first.schema, first.catalog, first.linkedServer, first.linkedCatalog, first.linkedSchema, objectTypes, tableNameFilter, offset, batchId]);
+      const progress: NonNullable<RelationalDirectoryPage["progress"]> = { source: first, types: objectTypes, filter: JSON.stringify(tableNameFilter), observers: new Set() };
+      function trackPage<T>(request: Promise<T>): Promise<T> {
+        progress.request = request;
+        for (const observer of progress.observers) observer(request);
+        return request.finally(() => {
+          progress.request = undefined;
+        });
+      }
+      const page: RelationalDirectoryPage = {
+        key,
+        progress,
+        isCurrent: (id: string) => targets.some((target) => target.source.id === id && current(target)),
+        read: async () => {
+          if (!targets.some(current)) return;
+          const rows = await loadCachedMetadataListPage<ObjectInfo[]>(
+            metadataListCacheScope({
+              kind: "relational-directory-page",
+              connectionId,
+              database: first.database,
+              schema: querySchema,
+              objectTypes,
+              limit: pageSize,
+              offset,
+              extra: { catalog: first.catalog, linkedServer: first.linkedServer, linkedCatalog: first.linkedCatalog, linkedSchema: first.linkedSchema, ...tableNameFilterMetadataExtra(tableNameFilter, sourceRevision), tables },
+            }),
+            async () => {
+              if (tables) {
+                const result = await trackPage(listTablesWithOptionalTableNameFilter(connectionId, first.database!, querySchema, undefined, pageSize, offset, objectTypes, first.catalog, tableNameFilter, false));
+                if (valid() && sourceRevision === tableListSourceRevision(connectionId)) indexCompletionTables(connectionId, first.database!, effectiveSchema, tableInfosToCompletionTables(result, effectiveSchema, first.catalog));
+                return mergeTableInfosIntoObjects([], result, effectiveSchema);
+              }
+              return trackPage(api.listObjects(connectionId, first.database!, querySchema, objectTypes, undefined, pageSize, offset, first.catalog, tableNameFilter, undefined, { directoryPage: true }));
+            },
+            { force, isCurrent: () => targets.some(current) },
+          );
+          if (!targets.some(current)) return;
+          if (!tables && sourceRevision === tableListSourceRevision(connectionId)) {
+            const tableRows = rows.filter((object) => object.object_type === "TABLE" || object.object_type === "VIEW" || object.object_type === "MATERIALIZED_VIEW");
+            if (tableRows.length)
+              indexCompletionTables(
+                connectionId,
+                first.database!,
+                effectiveSchema,
+                tableInfosToCompletionTables(
+                  tableRows.map((object) => ({ name: object.name, table_type: object.object_type, comment: object.comment })),
+                  effectiveSchema,
+                  first.catalog,
+                ),
+              );
+          }
+          if (!tables)
+            indexCompletionObjects(
+              connectionId,
+              first.database!,
+              effectiveSchema,
+              rows.map(toSqlCompletionObject).filter((object): object is SqlCompletionObject => object !== null),
+            );
+          for (const row of rows) objects.push(row);
+          const complete = rows.length < pageSize;
+          for (const target of targets) {
+            if (!current(target)) continue;
+            const source = target.source;
+            const children = objectGroupChildrenFromObjects({ node: source, parentNodeId: objectGroupRefreshParentId(source) ?? source.id, effectiveSchema, objectTypes: objectTypesForGroupNode(source.type, dbType) ?? [], objects });
+            setChildren(source, pageTreeChildren(source, children, offset > 0), { reprojectingPagedList: offset > 0 });
+            source.objectCount = complete ? children.length : undefined;
+            source.oracleNavigationStatus = complete ? undefined : { kind: "unknown", reason: "" };
+            if (complete) {
+              if (!tableNameFilter) pruneTableVGroupStaleMembers(source, children, tableVGroupKindOfContainerNode(source) !== null);
+              const types = objectTypesForGroupNode(source.type, dbType) ?? [];
+              const firstPage = source.children;
+              const backingList = pagedTreeNodes(source.id);
+              completeRelationalDirectories.set(source.id, {
+                source,
+                current: () => {
+                  const currentConfig = getConfig(connectionId);
+                  return (
+                    !!currentConfig &&
+                    configFingerprint === connectionConfigFingerprint(currentConfig) &&
+                    connectedIds.value.has(connectionId) &&
+                    !isConnectionClosedByUser(connectionId) &&
+                    generation === metadataGenerationFor(connectionId, first.database) &&
+                    treeNodeInSidebarTree(source) === source &&
+                    isTreeNodeChildrenLoaded(source.id) &&
+                    (backingList ? pagedTreeNodes(source.id) === backingList : source.children === firstPage) &&
+                    !source.isLoading &&
+                    !source.oracleNavigationStatus &&
+                    source.objectCount !== undefined
+                  );
+                },
+                types,
+                filter: JSON.stringify(tableNameFilter),
+                objects: objects.filter((object) => types.includes(object.object_type as DatabaseObjectTreeKind)),
+              });
+            }
+          }
+          if (!complete) nextPage(offset + rows.length);
+        },
+      };
+      for (const target of targets) if (current(target)) relationalDirectoryPages.set(target.source.id, page);
+      return relationalNavigationQueue
+        .enqueue(key, page.read)
+        .catch((error) => {
+          for (const target of targets) {
+            if (!current(target)) continue;
+            target.source.oracleNavigationStatus = directoryNavigationError(error);
+            target.source.objectCount = undefined;
+          }
+        })
+        .finally(() => {
+          for (const target of targets) if (relationalDirectoryPages.get(target.source.id) === page) relationalDirectoryPages.delete(target.source.id);
+        });
+    };
+    return nextPage(0);
+  }
+  function usesNativeRelationalDirectory(config: ConnectionConfig | undefined): boolean {
+    const dbType = effectiveDatabaseTypeForConnection(config);
+    return !!config && config.db_type === dbType && (!config.driver_profile || config.driver_profile === dbType) && !config.plugin_id && !config.connection_string?.startsWith("jdbc:") && ["oracle", "oceanbase-oracle", "postgres", "mysql", "sqlserver"].includes(dbType ?? "");
+  }
+  function preloadRelationalNavigation(connectionId: string, onlySources?: ReadonlySet<string>, force = false) {
+    if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+    const root = findConnectionNode(connectionId);
+    if (!root) return;
+    const generation = metadataGenerationFor(connectionId);
+    const selection = relationalNavigationSelectionSnapshot(connectionId);
+    const connected = () => connectedIds.value.has(connectionId) && !isConnectionClosedByUser(connectionId) && generation === metadataGenerationFor(connectionId);
+    const valid = () => connected() && selection === relationalNavigationSelectionSnapshot(connectionId);
+    const config = getConfig(connectionId);
+    const dbType = effectiveDatabaseTypeForConnection(config);
+    const nativeBatch = usesNativeRelationalDirectory(config);
+    const batches = new Map<string, { sources: TreeNode[]; tables: boolean }>();
+    const firstPages: Promise<void>[] = [];
+    const enqueuePage = (source: TreeNode, offset = 0, epoch = treeNodeLoads.observe(source.id), batchId = ++nextRelationalDirectoryBatch) => {
+      if (!valid()) return;
+      const directory = !!objectTypesForGroupNode(source.type, dbType);
+      const key = JSON.stringify([connectionId, generation, source.id, source.catalog, source.linkedServer, source.linkedCatalog, source.linkedSchema, offset, "", ...(directory ? [batchId] : [])]);
+      const current = () => valid() && epoch.isCurrent() && !!treeNodeInSidebarTree(source);
+      const queuedPage = {
+        key,
+        isCurrent: (id: string) => source.id === id && current(),
+        read: async () => {
+          if (!current()) return;
+          if (!directory && !force && isTreeNodeChildrenLoaded(source.id) && source.objectCount !== undefined && !source.isLoading && !source.oracleNavigationStatus && ![...(source.children ?? []), ...(source.hiddenChildren ?? [])].some((child) => child.type === "load-more")) return;
+          const pageSize = nativeBatch ? 1000 : sidebarObjectGroupPageSize();
+          const config = getConfig(connectionId);
+          if (source.type === "group-extensions" || source.type === "group-event-triggers") {
+            const options = { background: true, connectedOnly: true, isCurrent: connected };
+            if (source.type === "group-extensions") await loadExtensions(connectionId, source.database ?? "", options);
+            else await loadEventTriggers(connectionId, source.database ?? "", options);
+            return;
+          }
+          const objectTypes = objectTypesForGroupNode(source.type, effectiveDatabaseTypeForConnection(config));
+          if (!objectTypes || source.database === undefined) return;
+          if (offset === 0 && isTreeNodeChildrenLoaded(source.id) && source.objectCount !== undefined) return;
+          const options = {
+            node: source,
+            parentNodeId: objectGroupRefreshParentId(source) ?? source.id,
+            querySchema: connectionObjectTreeQuerySchema(config, source.database, source.schema),
+            effectiveSchema: connectionObjectTreeNodeSchema(config, source.database, source.schema),
+            objectTypes,
+            offset,
+            pageSize,
+            searchFilter: "",
+            force,
+          };
+          const page = source.type === "group-tables" ? await loadPagedTableGroupChildren(options) : await loadPagedObjectGroupChildren(options);
+          if (!current()) return;
+          const previous = offset ? (source.children ?? []).filter((child) => child.type !== "load-more") : [];
+          const merged = [...new Map([...previous, ...page.children].map((child) => [child.id, child])).values()];
+          source.objectCount = page.hasMore ? undefined : merged.length;
+          source.oracleNavigationStatus = page.hasMore ? { kind: "unknown", reason: "" } : undefined;
+          setChildren(source, page.hasMore ? [...merged, buildLoadMoreNode(source, page.nextOffset, pageSize, page.nextAnchor)] : merged);
+        },
+      };
+      if (directory) relationalDirectoryPages.set(source.id, queuedPage);
+      const pending = relationalNavigationQueue
+        .enqueue(key, queuedPage.read)
+        .then(() => {
+          if (!current()) return;
+          const more = source.children?.find((child) => child.type === "load-more");
+          if (more?.loadMore && more.loadMore.offset > offset) enqueuePage(source, more.loadMore.offset, epoch, batchId);
+        })
+        .catch((error) => {
+          if (current()) {
+            source.oracleNavigationStatus = directoryNavigationError(error);
+            source.objectCount = undefined;
+          }
+        })
+        .finally(() => {
+          if (relationalDirectoryPages.get(source.id) === queuedPage) relationalDirectoryPages.delete(source.id);
+        });
+      if (offset === 0) firstPages.push(pending);
+    };
+    const visit = (nodes: readonly TreeNode[]) => {
+      for (const node of nodes) {
+        if (node.type === "group-extensions" || node.type === "group-event-triggers" || objectTypesForGroupNode(node.type, effectiveDatabaseTypeForConnection(getConfig(connectionId)))) {
+          const path = findNodePathByIdentity(treeNodes.value, node.id, { connectionId, database: node.database ?? "", schema: node.schema, catalog: node.catalog, nodeType: node.type });
+          const source = path?.[path.length - 1];
+          if (source && (!onlySources || onlySources.has(source.id))) {
+            if (relationalDirectoryPages.get(source.id)?.isCurrent(source.id)) continue;
+            const types = objectTypesForGroupNode(source.type, dbType);
+            const special = source.type === "group-database-indexes" || ((dbType === "oracle" || dbType === "oceanbase-oracle") && (source.type === "group-types" || source.type === "group-triggers"));
+            if (nativeBatch && types && !special && source.database !== undefined && !source.linkedServer) {
+              const hasMore = [...(source.children ?? []), ...(source.hiddenChildren ?? [])].some((child) => child.type === "load-more" && !child.loadMore?.pagedList);
+              if (isTreeNodeChildrenLoaded(source.id) && source.objectCount !== undefined && !source.oracleNavigationStatus && !hasMore) continue;
+              const tables = dbType !== "oracle" && types.every((type) => type === "TABLE" || type === "VIEW" || type === "MATERIALIZED_VIEW");
+              const filter = effectiveTableNameFilterForNode(source, activeTableNameFilterForScope({ connectionId, database: source.database, schema: source.schema, nodeKind: source.type, catalog: source.catalog }));
+              // MySQL-compatible services can expose only some information_schema sources.
+              const sourceKind = dbType === "mysql" && !tables ? source.type : undefined;
+              const key = JSON.stringify([source.database, source.schema, source.catalog, source.linkedServer, source.linkedCatalog, source.linkedSchema, tables, filter, sourceKind]);
+              const batch = batches.get(key) ?? { sources: [], tables };
+              batch.sources.push(source);
+              batches.set(key, batch);
+            } else enqueuePage(source);
+          }
+        } else if (
+          node.type === "connection" ||
+          node.type === "schema" ||
+          node.type === "database" ||
+          node.type === "doris-catalog" ||
+          node.type === "connection-group" ||
+          node.type === "linked-server-root" ||
+          node.type === "linked-server" ||
+          node.type === "linked-server-catalog" ||
+          node.type === "linked-server-schema"
+        )
+          visit(node.children ?? []);
+      }
+    };
+    visit(onlySources ? [root] : projectRelationalNavigationTree([root], true));
+    for (const batch of batches.values()) {
+      const pending = preloadRelationalDirectory(batch.sources, batch.tables, valid, force);
+      if (pending) firstPages.push(pending);
+    }
+    return Promise.all(firstPages).then(() => undefined);
+  }
+  const relationalNavigationPendingInitialization = new Set<string>();
+  function scheduleRelationalNavigationInitialization(connectionId: string) {
+    // Callers that just awaited connect can start opening the tree before the
+    // background preload, so both can use the same metadata request.
+    setTimeout(() => {
+      void initializeRelationalNavigation(connectionId).catch(() => undefined);
+    }, 0);
+  }
+  async function initializeRelationalNavigation(connectionId: string) {
+    const config = getConfig(connectionId);
+    if (!config || databaseManifestEntry(effectiveDatabaseTypeForConnection(config))?.specializedSurface || !connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+    const root = findConnectionNode(connectionId);
+    if (!root) return;
+    const rootLoad = pendingTreeMetadataLoad({ kind: "connection-databases", connectionId, driverProfile: metadataDriverProfile(config) });
+    if (rootLoad) {
+      void rootLoad.then(() => initializeRelationalNavigation(connectionId)).catch(() => undefined);
+      return;
+    }
+    if (root.isLoading) {
+      relationalNavigationPendingInitialization.add(connectionId);
+      return;
+    }
+    const generation = metadataGenerationFor(connectionId);
+    const valid = () => connectedIds.value.has(connectionId) && !isConnectionClosedByUser(connectionId) && generation === metadataGenerationFor(connectionId);
+    if (relationalNavigationDiscovery.get(root.id) !== relationalNavigationDiscoveryToken(root)) await loadDatabases(connectionId, { connectedOnly: true, background: true, force: true });
+    if (!valid()) return;
+    if (isSchemaAware(effectiveDatabaseTypeForConnection(config)) && !connectionUsesVisibleSchemaFilter(config)) {
+      const databases = (root.children ?? []).filter((node) => node.type === "database" && (config.database ? node.database === config.database : true));
+      for (const database of databases) {
+        if (!valid()) return;
+        if (effectiveDatabaseTypeForConnection(config) === "sqlserver") await loadSqlServerDatabaseObjects(connectionId, database.database ?? "", { connectedOnly: true, background: true, force: true });
+        else await loadSchemas(connectionId, database.database ?? "", { connectedOnly: true, background: true, force: true });
+      }
+    }
+    if (!valid()) return;
+    const visit = async (nodes: readonly TreeNode[]) => {
+      for (const node of nodes) {
+        if (!valid()) return;
+        if (node.type === "relational-scope" && node.relationalNavigationContainer && node.relationalNavigationSelection) await changeRelationalNavigationSelection(node.relationalNavigationContainer, node.relationalNavigationSelection, false);
+        else if (node.type === "connection" || node.type === "database" || node.type === "doris-catalog" || node.type === "connection-group") await visit(node.children ?? []);
+      }
+    };
+    await visit(projectRelationalNavigationTree([root]));
+    if (valid()) preloadRelationalNavigation(connectionId);
+  }
+  function relationalNavigationSourceNodes(node: TreeNode): TreeNode[] {
+    return (node.relationalNavigationSources ?? []).flatMap((id) => {
+      const source = findNode(treeNodes.value, id);
+      return source ? [source] : [];
+    });
+  }
+  async function loadRelationalNavigationGroup(node: TreeNode, force = false) {
+    let firstError: unknown;
+    const refreshed = new Map<string, Set<string>>();
+    for (const source of relationalNavigationSourceNodes(node)) {
+      if (!source.connectionId || !connectedIds.value.has(source.connectionId)) return;
+      if (force && usesNativeRelationalDirectory(getConfig(source.connectionId)) && !source.linkedServer && objectTypesForGroupNode(source.type, effectiveDatabaseTypeForConnection(getConfig(source.connectionId))) && !sidebarSearchQuery.value) {
+        clearLoadedChildrenCache(source.id, { deletePersisted: false, skipMetadataInvalidation: true });
+        treeNodeLoads.invalidatePrefix(source.id);
+        completeRelationalDirectories.delete(source.id);
+        source.objectCount = undefined;
+        source.oracleNavigationStatus = { kind: "unknown", reason: "" };
+        const ids = refreshed.get(source.connectionId) ?? new Set<string>();
+        ids.add(source.id);
+        refreshed.set(source.connectionId, ids);
+        continue;
+      }
+      const directory = !force && !sidebarSearchQuery.value ? relationalDirectoryPages.get(source.id) : undefined;
+      if (directory?.isCurrent(source.id)) {
+        await relationalNavigationQueue.enqueue(directory.key, directory.read, true);
+        continue;
+      }
+      if (!force && isTreeNodeChildrenLoaded(source.id)) continue;
+      const load = async () => {
+        if (!source.connectionId || !connectedIds.value.has(source.connectionId)) return;
+        await loadObjectGroupFirstPage(source, { force });
+      };
+      try {
+        if (force) await load();
+        else await relationalNavigationQueue.enqueue(JSON.stringify([source.connectionId, metadataGenerationFor(source.connectionId), source.id, source.catalog, source.linkedServer, source.linkedCatalog, source.linkedSchema, 0, activeTreeLoadSearchFilter()]), load, true);
+        if (force) {
+          const ids = refreshed.get(source.connectionId) ?? new Set<string>();
+          ids.add(source.id);
+          refreshed.set(source.connectionId, ids);
+        }
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    for (const [connectionId, ids] of refreshed) {
+      await preloadRelationalNavigation(connectionId, ids, force && usesNativeRelationalDirectory(getConfig(connectionId)));
+      if (!connectedIds.value.has(connectionId)) continue;
+      for (const id of ids) {
+        const status = findNode(treeNodes.value, id)?.oracleNavigationStatus;
+        if (status?.kind === "error" || status?.kind === "denied") firstError ??= new Error(status.reason);
+      }
+    }
+    if (firstError) throw firstError;
+  }
   const pinnedTreeNodeOrder = ref<string[]>([]);
   const pinnedTreeNodeIds = ref<Set<string>>(new Set());
   const activePinnedTreeNodeReorderKey = ref<string | null>(null);
   let pinnedTreeNodePersistQueue: Promise<void> = Promise.resolve();
   const connectedIds = ref<Set<string>>(new Set());
+
+  watch(
+    () => Object.fromEntries([...connectedIds.value].map((connectionId) => [connectionId, relationalNavigationSelectionSnapshot(connectionId)])),
+    (current, previous) => {
+      for (const [id, page] of relationalDirectoryPages) {
+        const connectionId = JSON.parse(page.key)[0] as string;
+        if (current[connectionId] === undefined || current[connectionId] !== previous[connectionId]) relationalDirectoryPages.delete(id);
+      }
+      relationalNavigationQueue.cancel((key) => {
+        const connectionId = JSON.parse(key)[0] as string;
+        return current[connectionId] === undefined || current[connectionId] !== previous[connectionId];
+      });
+      for (const [id, directory] of completeRelationalDirectories) if (!directory.current()) completeRelationalDirectories.delete(id);
+    },
+    { flush: "sync" },
+  );
   const etcdAccessCapabilities = ref<Record<string, EtcdAccessCapabilities>>({});
   const etcdAccessCapabilityGenerations = new Map<string, number>();
   const etcdAccessCapabilityLoads = new Map<string, Promise<EtcdAccessCapabilities>>();
@@ -477,6 +1143,7 @@ export const useConnectionStore = defineStore("connection", () => {
   /** Simple-mode database/schema nodes loaded successfully with zero objects (not refresh stale shells). */
   const confirmedEmptyTreeNodeIds = ref<Set<string>>(new Set());
   const editingConnectionId = ref<string | null>(null);
+  const editingVisibleSchemaDatabase = ref<string | undefined>(undefined);
   const newConnectionGroupId = ref<string | null>(null);
   const primaryVisibleObjectNames = ref<Record<string, string[]>>({});
   const sidebarSearchQuery = ref("");
@@ -505,6 +1172,7 @@ export const useConnectionStore = defineStore("connection", () => {
   let sidebarTableSearchIndexManifestWriteQueue: Promise<void> = Promise.resolve();
   const sidebarTableNameFilters = ref<Record<string, TableNameFilter>>(loadSidebarTableNameFilters());
   const sidebarTableNameFilterRevisions = new Map<string, number>();
+  const schemaChoiceRevisions = ref<Record<string, number>>({});
   const transferSource = ref<{
     connectionId: string;
     database: string;
@@ -645,6 +1313,97 @@ export const useConnectionStore = defineStore("connection", () => {
   const filteredObjectGroupChildrenSnapshots = new Map<string, { children: TreeNode[]; objectCount?: number }>();
   const primaryVisibleObjectRefreshInFlight = new Set<string>();
   let initFromDiskPromise: Promise<void> | null = null;
+  async function readSharedSchemaInfos(connectionId: string, database: string, force = false, systemSchemasOverride?: boolean, freshOnly = false, onRemote?: CompletionRemoteObserver): Promise<SchemaInfo[]> {
+    const key = `${connectionId}:${database}`;
+    if (force) invalidateCompletionSchemaChoices(connectionId, database, { keepVisibleOptions: true });
+    const config = getConfig(connectionId);
+    const fingerprint = config ? connectionConfigFingerprint(config) : undefined;
+    const configuredSystemSchemas = config?.show_system_schemas === true;
+    const showSystemSchemas = systemSchemasOverride ?? true;
+    const revision = schemaChoiceRevision(connectionId, database);
+    const generation = metadataGenerationFor(connectionId, database);
+    const connectionRevision = connectionStateRevision(connectionId);
+    const isCurrent = () => {
+      const currentConfig = getConfig(connectionId);
+      return (
+        revision === schemaChoiceRevision(connectionId, database) &&
+        generation === metadataGenerationFor(connectionId, database) &&
+        connectionRevision === connectionStateRevision(connectionId) &&
+        configuredSystemSchemas === (currentConfig?.show_system_schemas === true) &&
+        fingerprint === (currentConfig ? connectionConfigFingerprint(currentConfig) : undefined)
+      );
+    };
+    const scope = metadataListCacheScope({ kind: "database-schema-infos", connectionId, database, extra: { connectionRevision, metadataGeneration: generation, completionRevision: revision, configFingerprint: fingerprint ?? "", showSystemSchemas, configuredSystemSchemas } });
+    const read = (track: TrackCompletionRequest) => {
+      const cached = cachedMetadataPage(scope, !freshOnly);
+      if (cached) return Promise.resolve(cached.value as SchemaInfo[]);
+      return loadCachedMetadataListPage<SchemaInfo[]>(scope, () => track(withMetadataLoadTimeout(connectionId, api.listSchemaInfos(connectionId, database, showSystemSchemas), "schemas")), {
+        isCurrent,
+      });
+    };
+    const infos = await withCompletionInFlight(`${key}:schema-infos:${JSON.stringify(scope)}`, read, undefined, onRemote);
+    if (isCurrent() && showSystemSchemas) {
+      cacheSchemaNames(
+        key,
+        infos.map((schema) => schema.name),
+      );
+    }
+    return infos;
+  }
+  function needsPersistentSchemaMigration(config: ConnectionConfig | undefined, database: string): boolean {
+    return !!config && !config.one_time && !ephemeralConnectionIds.has(config.id) && !isDraftVisibleSchemasConnectionId(config.id) && schemaVisibilityNeedsMigration(config, database);
+  }
+  async function readVisibleSchemaSelection(connectionId: string, database: string, force = false, freshOnly = false) {
+    const initial = getConfig(connectionId);
+    if (!initial) throw new Error("Connection not found");
+    const fingerprint = connectionConfigFingerprint(initial);
+    const generation = metadataGenerationFor(connectionId, database);
+    const revision = connectionStateRevision(connectionId);
+    const schemaRequest = readSharedSchemaInfos(connectionId, database, force, true, freshOnly);
+    const isCurrent = () => {
+      const current = getConfig(connectionId);
+      return !!current && fingerprint === connectionConfigFingerprint(current) && generation === metadataGenerationFor(connectionId, database) && revision === connectionStateRevision(connectionId);
+    };
+    const infos = await schemaRequest;
+    if (!isCurrent()) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+    const oracleMaintainedSchemas = await readOracleMaintainedSchemas(connectionId, database, force, false);
+    if (!isCurrent()) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+    const names = infos.map((schema) => schema.name);
+    const databaseType = effectiveDatabaseTypeForConnection(initial);
+    const systemNames = new Set(names.filter((name) => (oracleMaintainedSchemas ? oracleMaintainedSchemas.has(name) : isSystemSchemaName(databaseType, name))));
+    if (needsPersistentSchemaMigration(getConfig(connectionId), database)) {
+      await runConnectionConfigWrite(connectionId, async () => {
+        if (!isCurrent()) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+        const current = getConfig(connectionId)!;
+        if (!needsPersistentSchemaMigration(current, database)) return;
+        const schema_visibility = migrateSchemaVisibility(current, database, names, systemNames);
+        await persistConnections([{ ...current, schema_visibility }]);
+        if (!isCurrent()) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+        connections.value = connections.value.map((connection) => (connection.id === connectionId ? { ...connection, schema_visibility } : connection));
+      });
+    }
+    if (!isCurrent()) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+    const visibleNames = filterSchemaNamesForConnection(names, getConfig(connectionId), database, { oracleMaintainedSchemas });
+    return { infos, names, systemNames, visibleNames, oracleMaintainedSchemas };
+  }
+  async function listNavigationSchemaChoices(connectionId: string, database: string, showSystemSchemas: boolean, force = false): Promise<string[]> {
+    const config = getConfig(connectionId);
+    if (!config) return [];
+    const fingerprint = connectionConfigFingerprint(config);
+    const generation = metadataGenerationFor(connectionId, database);
+    const revision = connectionStateRevision(connectionId);
+    const schemaRequest = readSharedSchemaInfos(connectionId, database, force, showSystemSchemas);
+    const choices = schemaChoiceRevision(connectionId, database);
+    const [infos, oracleMaintainedSchemas] = await Promise.all([schemaRequest, readOracleMaintainedSchemas(connectionId, database, force, showSystemSchemas)]);
+    const current = getConfig(connectionId);
+    if (!current || fingerprint !== connectionConfigFingerprint(current) || generation !== metadataGenerationFor(connectionId, database) || revision !== connectionStateRevision(connectionId) || choices !== schemaChoiceRevision(connectionId, database))
+      throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+    return filterSchemaNamesForVisiblePicker(
+      infos.map((schema) => schema.name),
+      current,
+      { showSystemSchemas, oracleMaintainedSchemas },
+    );
+  }
 
   const configById = computed(() => new Map(connections.value.map((c) => [c.id, c])));
 
@@ -698,6 +1457,8 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateMetadataPage,
     pendingTreeMetadataLoad,
   } = createMetadataCache({
+    clearOracleSchemaReads: (connectionId) => oracleMaintainedSchemaReads.delete(connectionId),
+    invalidateNavigationDirectories,
     connectionErrorRevision,
     getConfig,
     connectionStateRevision,
@@ -711,6 +1472,7 @@ export const useConnectionStore = defineStore("connection", () => {
     requestPagedTreeChild,
     isDatabaseFolderMemberType,
     forgetPagedTreeLists,
+    pagedTreeNodes,
     pageTreeChildren,
     isPagedTreeLoadMore,
     showMorePagedTreeChildren,
@@ -772,6 +1534,8 @@ export const useConnectionStore = defineStore("connection", () => {
     clearPoolWarmup,
     setBeforeConnectHandler,
   } = createConnectionLifecycle({
+    runConnectionConfigWrite,
+    scheduleRelationalNavigationInitialization,
     findConnectionNode,
     status,
     clearConnectionRootMetadataLoad,
@@ -851,7 +1615,24 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionTableCache,
     editorCompletionCaches,
     publishSidebarForeignKeys,
+    lookupCompleteCompletionTables,
+    indexCompletionObjects,
+    toSqlCompletionObject,
+    withCompletionInFlight,
+    fuzzyTextMatch,
+    cacheSchemaNames,
+    clearSchemaNames,
+    clearCompletionDatabases,
   } = createSqlCompletion({
+    hasPendingDirectories: () => relationalDirectoryPages.size > 0,
+    connectionStateRevision,
+    metadataGenerationFor,
+    schemaChoiceRevision,
+    readSharedSchemaInfos,
+    readOracleMaintainedSchemas,
+    cachedOracleMaintainedSchemas,
+    completionTableDirectory,
+    waitForCompletionTableDirectory,
     invalidateMetadataCaches,
     getConfig,
     connectedIds,
@@ -877,12 +1658,15 @@ export const useConnectionStore = defineStore("connection", () => {
     publishSidebarForeignKeys,
   });
 
-  function startEditing(id: string) {
+  function startEditing(id: string, options?: { visibleSchemaDatabase?: string }) {
+    if (editingConnectionId.value === id) return;
+    editingVisibleSchemaDatabase.value = options?.visibleSchemaDatabase;
     editingConnectionId.value = id;
   }
 
   function stopEditing() {
     editingConnectionId.value = null;
+    editingVisibleSchemaDatabase.value = undefined;
   }
 
   function startCreatingConnectionInGroup(groupId: string) {
@@ -1326,15 +2110,24 @@ export const useConnectionStore = defineStore("connection", () => {
     recordConnectionError(connectionId, error);
   }
 
-  async function runConnectionTreeMetadataLoad<T>(connectionId: string, node: TreeNode | null | undefined, work: (load: TreeNodeLoadHandle) => Promise<T>): Promise<T | undefined> {
+  async function runConnectionTreeMetadataLoad<T>(connectionId: string, node: TreeNode | null | undefined, work: (load: TreeNodeLoadHandle) => Promise<T>, handleError?: (error: unknown, load: TreeNodeLoadHandle) => void, connectedOnly = false): Promise<T | undefined> {
     if (!node) return;
 
     let load = beginTreeNodeLoad(node);
+    let workStarted = false;
     try {
-      await ensureConnected(connectionId);
+      if (connectedOnly) {
+        if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+      } else await ensureConnected(connectionId);
       load = reclaimTreeNodeLoad(load, node);
+      workStarted = true;
       return await work(load);
     } catch (error) {
+      if (handleError && !load.isCurrent()) return;
+      if (handleError && workStarted && load.isCurrent() && !shouldMarkDisconnected(error) && !isCancelledConnectionAttempt(error) && !isSupersededConnectionAttempt(error)) {
+        handleError(error, load);
+        return;
+      }
       recordMetadataLoadError(connectionId, error, load);
       throw error;
     } finally {
@@ -1584,12 +2377,16 @@ export const useConnectionStore = defineStore("connection", () => {
     // 用户/角色 menus once per refresh cycle.
     return (
       node.type === "oracle-db-links" ||
+      node.type === "oracle-shared-objects" ||
       node.type === "user-admin" ||
       node.type === "xugu-user-admin" ||
       node.type === "dameng-users" ||
       node.type === "dameng-roles" ||
       node.type === "dameng-job-admin" ||
       node.type === "database-job-admin" ||
+      node.type === "connection-extensions" ||
+      node.type === "process-list" ||
+      node.type === "server-dashboard" ||
       node.type === "group-tablespaces" ||
       node.type === "saved-sql-root"
     );
@@ -1616,7 +2413,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
     const existingMetadataChildren = connectionMetadataChildren(parent.children);
     const nextUtilityChildren = children.filter(isConnectionUtilityNode);
-    if (existingMetadataChildren.length === 0 || nextUtilityChildren.length === 0) return children;
+    if (existingMetadataChildren.length === 0) return children;
 
     return [...existingMetadataChildren, ...nextUtilityChildren];
   }
@@ -1734,6 +2531,21 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     // Compare markers against the resolved child list (after connection preserve), not the raw loader payload.
     children = preserveExistingConnectionMetadataChildren(parent, children, options?.trustEmptyConnectionChildren === true);
+    if (parent.type === "schema") {
+      const navigation = schemaOracleNavigationNodes(parent);
+      for (const group of navigation) {
+        if (!children.some((child) => child.id === group.id)) {
+          children = [...children, parent.children?.find((child) => child.id === group.id) ?? group];
+        }
+      }
+    }
+    if (parent.type === "database" && parent.connectionId) {
+      const config = getConfig(parent.connectionId);
+      if (effectiveDatabaseTypeForConnection(config) === "oceanbase-oracle") {
+        const shared = oracleSharedObjects(parent, "oceanbase-oracle");
+        if (!children.some((child) => child.id === shared.id)) children = [parent.children?.find((child) => child.id === shared.id) ?? shared, ...children];
+      }
+    }
     children = decorateDatabaseSavedSqlTreeNodes(children, savedSqlFilesByDatabase, parent.children);
     if (supportsDatabaseSavedSqlTree(parent.type)) {
       children = withDatabaseSavedSqlRoot(parent, children, savedSqlFilesByDatabase);
@@ -1763,6 +2575,7 @@ export const useConnectionStore = defineStore("connection", () => {
       clearDescendantLoadedChildrenMarkers(parent.id);
     }
     if (parent.children && parent.children.length > 0) {
+      const hasActiveLoad = (node: TreeNode): boolean => !!node.isLoading || !!node.children?.some(hasActiveLoad);
       const oldMap = new Map(parent.children.map((c) => [c.id, c] as const));
       const nextIds = new Set(children.map((child) => child.id));
       // Discarded shells collect here so their persisted-cache deletes can be
@@ -1790,7 +2603,7 @@ export const useConnectionStore = defineStore("connection", () => {
           // Virtual group containers are rebuilt from the layout on every projection;
           // stale copies must never override the freshly computed arrangement.
           if (child.type === "table-vgroup") return child;
-          if (old?.isLoading) {
+          if (old && hasActiveLoad(old)) {
             const isExpanded = old.isExpanded;
             const isLoading = old.isLoading;
             const oldChildren = old.children;
@@ -1873,7 +2686,14 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     parent.children = markRawLeafTreeNodes(children);
     loadedTreeNodeChildrenIds.value.add(parent.id);
+    reprojectNavigationPresentation(parent, false);
     syncConfirmedEmptyTreeNodeId(parent);
+  }
+
+  function invalidateNavigationDirectories(match: MetadataCacheInvalidation) {
+    for (const [id, { source }] of completeRelationalDirectories) {
+      if ((!match.connectionId || source.connectionId === match.connectionId) && (!match.database || source.database === match.database) && (!match.schema || source.schema === match.schema)) completeRelationalDirectories.delete(id);
+    }
   }
 
   function setLoadedTableMetadataChildren(parent: TreeNode, children: TreeNode[]) {
@@ -2034,6 +2854,51 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!engine || engine === "dameng") return;
     return { id: `${connectionId}:__native_jobs`, label: "tree.nativeJobs", type: "database-job-admin", connectionId, database: "", isExpanded: false };
   }
+  async function readOracleDatabaseLinks(
+    connectionId: string,
+    database: string,
+    scope?: OracleDatabaseLinkScope,
+    connectedOnly = false,
+  ): Promise<{ links: ReturnType<typeof oracleDatabaseLinksFromResult>; truncated: boolean } | { error: unknown; status: NonNullable<TreeNode["oracleNavigationStatus"]> }> {
+    const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
+    if (!supportsOracleDatabaseLinks(databaseType)) return { links: [], truncated: false };
+    if (connectedOnly) {
+      if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) throw new Error("Connection is closed");
+    } else await ensureConnected(connectionId);
+    let sessionUser: string | undefined;
+    if (databaseType === "oracle" && scope?.kind === "schema") {
+      const identity = await api.executeQuery(connectionId, database, "SELECT SYS_CONTEXT('USERENV', 'SESSION_USER') AS DBX_SESSION_USER FROM SYS.DUAL", undefined, undefined, { maxRows: 1, timeoutSecs: 15 });
+      const value = identity.rows[0]?.[0];
+      if (typeof value !== "string" || !value) throw new Error("database_link_session_identity_unavailable");
+      sessionUser = value;
+    }
+    const sql = oracleDatabaseLinksSql(databaseType, scope, sessionUser);
+    let result;
+    try {
+      result = await api.executeQuery(connectionId, database, sql, undefined, undefined, { maxRows: 10000, timeoutSecs: 15 });
+    } catch (error) {
+      const vendorCode = normalizeBackendError(error)?.diagnostics?.vendorCode;
+      const code = vendorCode == null ? Number(/\bORA-(\d{5})\b/.exec(formatError(error))?.[1]) : Number(vendorCode);
+      const denied = code === 1031 || (code === 942 && databaseType === "oracle" && sql.includes("FROM SYS.DBA_DB_LINKS L"));
+      return { error, status: { kind: denied ? ("denied" as const) : ("error" as const), reason: formatError(error) } };
+    }
+    const links = oracleDatabaseLinksFromResult(result);
+    if (databaseType === "oceanbase-oracle") {
+      try {
+        const privileges = await api.executeQuery(connectionId, database, "SELECT PRIVILEGE FROM USER_SYS_PRIVS WHERE PRIVILEGE = 'DROP DATABASE LINK'", undefined, undefined, { maxRows: 1, timeoutSecs: 15 });
+        if (privileges.rows.some((row) => row[0] === "DROP DATABASE LINK")) {
+          for (const link of links) {
+            link.canDrop = true;
+            link.permissionUnknown = false;
+          }
+        }
+      } catch {
+        // Missing or unreadable direct grants cannot rule out an enabled role.
+        // Keep the unknown state; the database remains the execution authority.
+      }
+    }
+    return { links, truncated: result.truncated === true || result.has_more === true };
+  }
 
   function buildXuguTablespacesNode(connectionId: string, existingConnectionNode?: TreeNode): TreeNode | undefined {
     const config = getConfig(connectionId);
@@ -2054,60 +2919,215 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  function buildOracleDatabaseLinksNode(connectionId: string, existingConnectionNode?: TreeNode): TreeNode | undefined {
-    const config = getConfig(connectionId);
-    if (!supportsOracleDatabaseLinks(effectiveDatabaseTypeForConnection(config))) return undefined;
-    if (config?.show_database_links === false) return undefined;
-    const existing = existingConnectionNode?.children?.find((child) => child.type === "oracle-db-links");
-    return { ...existing, id: `${connectionId}:__oracle_db_links`, label: "tree.databaseLinks", type: "oracle-db-links", connectionId, database: config?.database || "", isExpanded: existing?.isExpanded ?? false, children: existing?.children ?? [] };
+  async function listOracleDatabaseLinks(connectionId: string, database: string, scope?: OracleDatabaseLinkScope) {
+    const result = await readOracleDatabaseLinks(connectionId, database, scope);
+    if ("error" in result) throw result.error;
+    return result.links;
+  }
+  function matchingNavigationGroups(matches: (node: TreeNode) => boolean): TreeNode[] {
+    const roots: TreeNode[] = [];
+    const visited = new Set<TreeNode>();
+    const visit = (nodes: TreeNode[]) => {
+      for (const node of nodes) {
+        if (visited.has(node)) continue;
+        visited.add(node);
+        if (matches(node)) roots.push(node);
+        if (node.children) visit(node.children);
+        if (node.hiddenChildren) visit(node.hiddenChildren);
+      }
+    };
+    visit(treeNodes.value);
+    return roots;
   }
 
-  async function listOracleDatabaseLinks(connectionId: string, database: string) {
-    const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
-    if (!supportsOracleDatabaseLinks(databaseType)) return [];
-    await ensureConnected(connectionId);
-    return oracleDatabaseLinksFromResult(await api.executeQuery(connectionId, database, oracleDatabaseLinksSql(databaseType), undefined, undefined, { maxRows: 10000, timeoutSecs: 15 }));
+  async function refreshOracleDatabaseLinks(connectionId: string, database?: string, scope?: OracleDatabaseLinkScope) {
+    const roots = matchingNavigationGroups((node) => {
+      if (node.connectionId !== connectionId || node.type !== "oracle-db-links" || (database !== undefined && node.database !== database)) return false;
+      const target = node.databaseLinkScope;
+      if (!scope) return true;
+      return scope.kind === target?.kind && (scope.kind !== "schema" || (target.kind === "schema" && scope.schema === target.schema));
+    });
+    await Promise.all(roots.map((root) => loadOracleDatabaseLinks(root, { force: true })));
   }
-
-  async function refreshOracleDatabaseLinks(connectionId: string) {
-    const root = findNode(treeNodes.value, `${connectionId}:__oracle_db_links`);
-    if (root) await loadOracleDatabaseLinks(root, { force: true });
+  async function refreshNativeJobTree(connectionId: string, database: string, page: NonNullable<TreeNode["nativeJobPage"]>) {
+    const groups = matchingNavigationGroups((node) => node.connectionId === connectionId && node.database === database && node.type === "native-job-group" && node.nativeJobPage?.schema === page.schema && node.nativeJobPage.kind === page.kind);
+    await Promise.all(groups.filter((node) => !page.schedulerCategory || node.nativeJobPage?.schedulerCategory === page.schedulerCategory).map((node) => loadNativeJobGroup(node, { force: true, background: true })));
   }
 
   async function loadOracleDatabaseLinks(node: TreeNode, options?: LoadTreeOptions) {
     if (!node.connectionId) return;
+    await runConnectionTreeMetadataLoad(
+      node.connectionId,
+      node,
+      async (load) => {
+        if (useCachedChildren(node, options, load)) return;
+        const loadingTarget = treeNodeLoadTarget(load);
+        if (loadingTarget) {
+          loadingTarget.oracleNavigationStatus = undefined;
+          loadingTarget.objectCount = undefined;
+        }
+        const result = await readOracleDatabaseLinks(node.connectionId!, node.database || "", node.databaseLinkScope, true);
+        if ("error" in result) {
+          if (shouldMarkDisconnected(result.error) || isCancelledConnectionAttempt(result.error) || isSupersededConnectionAttempt(result.error)) throw result.error;
+          setOracleNavigationFailure(load, result.status, options?.background);
+          return;
+        }
+        const { links, truncated } = result;
+        const target = treeNodeLoadTarget(load);
+        if (!target) return;
+        setChildren(
+          target,
+          links.map((link) => ({
+            id: `${node.id}:${encodeURIComponent(link.owner)}:${encodeURIComponent(link.name)}`,
+            label: link.name,
+            type: "oracle-db-link" as const,
+            connectionId: node.connectionId,
+            database: node.database,
+            schema: link.owner,
+            databaseLinkScope: node.databaseLinkScope,
+            objectName: link.name,
+            comment: `${link.owner} · ${link.username} · ${link.host}`,
+            isExpanded: false,
+          })),
+        );
+        target.objectCount = truncated ? undefined : links.length;
+        target.oracleNavigationStatus = truncated ? { kind: "truncated", reason: i18n.global.t("tree.navigationStatus.truncated") } : undefined;
+        if (!options?.background) target.isExpanded = true;
+      },
+      (error, load) => {
+        setOracleNavigationFailure(load, { kind: "error", reason: formatError(error) }, options?.background);
+      },
+      options?.connectedOnly,
+    );
+  }
+  function setOracleNavigationFailure(load: TreeNodeLoadHandle, status: NonNullable<TreeNode["oracleNavigationStatus"]>, background = false, preserveChildren = false) {
+    const target = treeNodeLoadTarget(load);
+    if (!target) return;
+    if (!preserveChildren) setChildren(target, []);
+    loadedTreeNodeChildrenIds.value.delete(target.id);
+    confirmedEmptyTreeNodeIds.value.delete(target.id);
+    target.objectCount = undefined;
+    target.oracleNavigationStatus = status;
+    if (!background) target.isExpanded = true;
+  }
+  async function loadNativeJobGroup(node: TreeNode, options?: LoadTreeOptions) {
+    if (!node.connectionId || !node.nativeJobPage) return;
+    const { connectionId, nativeJobPage: page } = node;
+    const database = node.database ?? "";
+    if (options?.force && !node.isExpanded && options.background) {
+      forgetTreeNodeLoadState(node.id);
+      node.children = [];
+      node.hiddenChildren = undefined;
+      node.objectCount = undefined;
+      node.oracleNavigationStatus = undefined;
+      return;
+    }
+    await runConnectionTreeMetadataLoad(
+      node.connectionId,
+      node,
+      async (load) => {
+        if (useCachedChildren(node, options, load)) return;
+        const loadingTarget = treeNodeLoadTarget(load);
+        if (loadingTarget) {
+          loadingTarget.oracleNavigationStatus = undefined;
+          loadingTarget.objectCount = undefined;
+          loadingTarget.children = [];
+          loadingTarget.hiddenChildren = undefined;
+          loadedTreeNodeChildrenIds.value.delete(loadingTarget.id);
+          confirmedEmptyTreeNodeIds.value.delete(loadingTarget.id);
+          if (!options?.background) loadingTarget.isExpanded = true;
+        }
+        const current = () => !!treeNodeLoadTarget(load);
+        const context = await withMetadataLoadTimeout(connectionId, api.nativeJobOpenContext(connectionId, database), "objects");
+        if (context.scope.connectionId !== connectionId || context.scope.database !== database) throw new Error("native_job_context_changed");
+        const pageSize = 500;
+        const children = new Map<string, TreeNode>();
+        let offset = 0;
+        while (current()) {
+          const result = await withMetadataLoadTimeout(connectionId, api.nativeJobList({ scope: context.scope, ...page, filter: "", offset, limit: pageSize }), "objects");
+          if (!current()) return;
+          if (result.jobs.status !== "available" && result.jobs.status !== "truncated" && result.jobs.status !== "empty") {
+            setOracleNavigationFailure(load, { kind: result.jobs.status, reason: result.jobs.reason }, options?.background, true);
+            return;
+          }
+          const rows = result.jobs.status === "empty" ? [] : result.jobs.value;
+          if (rows.some((job) => !nativeJobSummaryMatchesPage(job, context.scope, page))) throw new Error("native_job_page_scope_mismatch");
+          const before = children.size;
+          for (const job of rows.slice(0, pageSize)) {
+            const child = nativeJobObjectNode(node, job.ref, job.name, job.comments);
+            children.set(child.id, child);
+          }
+          const hasMore = result.jobs.status === "truncated" || rows.length > pageSize;
+          const target = treeNodeLoadTarget(load);
+          if (!target) return;
+          setChildren(target, [...children.values()]);
+          target.objectCount = hasMore ? undefined : children.size;
+          target.oracleNavigationStatus = hasMore ? { kind: "unknown", reason: "" } : undefined;
+          if (hasMore) loadedTreeNodeChildrenIds.value.delete(target.id);
+          if (!hasMore) break;
+          if (children.size === before) throw new Error("native_job_metadata_incomplete");
+          offset += Math.min(rows.length, pageSize);
+        }
+      },
+      (error, load) => {
+        setOracleNavigationFailure(load, { kind: "error", reason: formatError(error) }, options?.background, true);
+      },
+      options?.connectedOnly,
+    );
+  }
+  async function ensureNativeJobTreeSelection(node: TreeNode, selection: NativeJobAdminSelection) {
+    const page = node.nativeJobPage;
+    if (!node.connectionId || !page || !nativeJobSelectionMatchesPage(selection, page)) return;
+    if (node.children?.some((child) => child.nativeJobSelection && nativeJobAdminSelectionKey(child.nativeJobSelection) === nativeJobAdminSelectionKey(selection))) return;
     await runConnectionTreeMetadataLoad(node.connectionId, node, async (load) => {
-      if (useCachedChildren(node, options, load)) return;
-      const links = await listOracleDatabaseLinks(node.connectionId!, node.database || "");
-      const target = treeNodeLoadTarget(load);
-      if (!target) return;
-      setChildren(
-        target,
-        links.map((link) => ({
-          id: `${node.id}:${encodeURIComponent(link.owner)}:${encodeURIComponent(link.name)}`,
-          label: link.name,
-          type: "oracle-db-link" as const,
-          connectionId: node.connectionId,
-          database: node.database,
-          schema: link.owner,
-          comment: `${link.owner} · ${link.username} · ${link.host}`,
-          isExpanded: false,
-        })),
-      );
-      target.objectCount = links.length;
-      target.isExpanded = true;
+      const context = await api.nativeJobOpenContext(node.connectionId!, node.database || "");
+      const target = { ...selection, scope: context.scope } as NativeJobRef;
+      const details = await api.nativeJobRead(target, page);
+      if (nativeJobRefKey(details.snapshot.ref) !== nativeJobRefKey(target) || details.snapshot.definition.status !== "available" || details.nativeIdentity.status !== "available" || details.consistency.status !== "available") throw new Error("native_job_identity_mismatch");
+      const label = selection.kind === "scheduler" ? selection.name : selection.jobId;
+      const current = treeNodeLoadTarget(load);
+      if (!current) return;
+      const directoryWasLoaded = isTreeNodeChildrenLoaded(current.id);
+      const children = current.children || [];
+      const leaf = nativeJobObjectNode(current, selection, label);
+      setChildren(current, [...children.filter((child) => child.type !== "load-more" && child.id !== leaf.id), leaf, ...children.filter((child) => child.type === "load-more")]);
+      if (!directoryWasLoaded) {
+        loadedTreeNodeChildrenIds.value.delete(current.id);
+        confirmedEmptyTreeNodeIds.value.delete(current.id);
+      }
+      // This exact read may be outside the first page; it does not establish a total.
+      current.objectCount = undefined;
+      current.isExpanded = true;
     });
+  }
+  function schemaOracleNavigationNodes(node: TreeNode): TreeNode[] {
+    const engine = effectiveDatabaseTypeForConnection(getConfig(node.connectionId || ""));
+    if (!node.schema || !supportsOracleDatabaseLinks(engine)) return [];
+    const groups = oracleSchemaJobGroups(node);
+    if (engine === "oracle") {
+      groups.unshift(oracleDatabaseLinkGroup(node, { kind: "schema", schema: node.schema }));
+    }
+    return groups;
   }
 
   function withConnectionUtilityNodes(connectionId: string, children: TreeNode[], existingConnectionNode?: TreeNode): TreeNode[] {
     const nonUtilityChildren = connectionMetadataChildren(children);
-    const userAdminNode = buildUserAdminNode(connectionId, existingConnectionNode);
-    const xuguUserAdminNode = buildXuguUserAdminNode(connectionId, existingConnectionNode);
-    const damengUserNode = buildDamengUserNode(connectionId, existingConnectionNode);
-    const damengRoleNode = buildDamengRoleNode(connectionId, existingConnectionNode);
-    const damengJobAdminNode = buildDamengJobAdminNode(connectionId, existingConnectionNode);
     const xuguTablespacesNode = buildXuguTablespacesNode(connectionId, existingConnectionNode);
-    return [...nonUtilityChildren, buildOracleDatabaseLinksNode(connectionId, existingConnectionNode), buildDatabaseJobAdminNode(connectionId), userAdminNode, xuguUserAdminNode, damengUserNode, damengRoleNode, damengJobAdminNode, xuguTablespacesNode].filter(Boolean) as TreeNode[];
+    const config = getConfig(connectionId);
+    const jobNode = config?.show_native_jobs === false ? undefined : (buildDamengJobAdminNode(connectionId, existingConnectionNode) ?? buildDatabaseJobAdminNode(connectionId));
+    const engine = effectiveDatabaseTypeForConnection(config);
+    const shared = engine === "oracle" ? oracleSharedObjects({ id: connectionId, connectionId, database: config?.database || "" }, engine) : undefined;
+    const existingShared = shared && existingConnectionNode?.children?.find((node) => node.id === shared.id);
+    return [
+      ...nonUtilityChildren,
+      existingShared ?? shared,
+      jobNode,
+      buildUserAdminNode(connectionId, existingConnectionNode),
+      buildXuguUserAdminNode(connectionId, existingConnectionNode),
+      buildDamengUserNode(connectionId, existingConnectionNode),
+      buildDamengRoleNode(connectionId, existingConnectionNode),
+      xuguTablespacesNode,
+    ].filter(Boolean) as TreeNode[];
   }
 
   function withSavedSqlRoot(connectionId: string, children: TreeNode[], existingConnectionNode?: TreeNode): TreeNode[] {
@@ -2160,6 +3180,111 @@ export const useConnectionStore = defineStore("connection", () => {
       return ["JOB"];
     }
     return supportedSidebarObjectTypes(config, database);
+  }
+  type OracleMaintainedSchemaRead = { token: string; promise: Promise<ReadonlySet<string> | undefined>; names?: ReadonlySet<string> };
+  const oracleMaintainedSchemaReads = new Map<string, OracleMaintainedSchemaRead>();
+  function completionTableDirectory(connectionId: string, database: string, schema: string | undefined, globalSearch: boolean, catalog: string | undefined, oracleScope: OracleCompletionTableScope | undefined, includePending = false) {
+    if (globalSearch) return undefined;
+    const config = getConfig(connectionId);
+    const owner = oracleScope?.schema ?? schema;
+    // Without a verified owner, an unqualified schema-aware lookup may span
+    // multiple namespaces. A completed page in one of them is insufficient.
+    if (!config || (isSchemaAwareDatabase(connectionId) && !owner)) return undefined;
+    const tableKinds = new Set(["TABLE", "VIEW", "MATERIALIZED_VIEW", "SYNONYM"]);
+    const owners = oracleScope?.includePublicSynonyms && owner !== "PUBLIC" ? [owner, "PUBLIC"] : [owner];
+    const tables: SqlCompletionTable[] = [];
+    const pages = new Set<RelationalDirectoryPage>();
+    for (const namespace of owners) {
+      const kinds = sidebarObjectTypesForScope(config, database, namespace).filter((kind) => tableKinds.has(kind) && (!oracleScope || namespace !== "PUBLIC" || kind === "SYNONYM"));
+      if (!kinds.length) return undefined;
+      const uncovered = new Set(kinds);
+      const matches = ({ source, filter }: RelationalDirectoryScope) => {
+        const sameDatabase = source.database === database || (config.database === database && connectionUsesVisibleSchemaFilter(config) && source.database === namespace);
+        return source.connectionId === connectionId && sameDatabase && source.schema === namespace && source.catalog === catalog && !source.linkedServer && !source.linkedCatalog && !source.linkedSchema && filter === undefined;
+      };
+      for (const directory of completeRelationalDirectories.values()) {
+        if (!matches(directory) || !directory.current()) continue;
+        for (const kind of kinds) if (directory.types.includes(kind)) uncovered.delete(kind);
+        const metadata = directory.objects.filter((object) => tableKinds.has(object.object_type)).map((object) => ({ name: object.name, table_type: object.object_type, comment: object.comment }));
+        for (const table of tableInfosToCompletionTables(metadata, namespace, catalog)) tables.push(table);
+      }
+      if (includePending && uncovered.size > 0) {
+        for (const [id, page] of relationalDirectoryPages) {
+          if (!page.progress || !matches(page.progress) || !page.isCurrent(id)) continue;
+          const covers = kinds.filter((kind) => uncovered.has(kind) && page.progress!.types.includes(kind));
+          if (!covers.length) continue;
+          for (const kind of covers) uncovered.delete(kind);
+          pages.add(page);
+        }
+      }
+      if (uncovered.size > 0) return undefined;
+    }
+    return { tables, pages };
+  }
+  async function waitForCompletionTableDirectory(
+    connectionId: string,
+    database: string,
+    schema: string | undefined,
+    globalSearch: boolean,
+    catalog: string | undefined,
+    oracleScope: OracleCompletionTableScope | undefined,
+    onRemote?: CompletionRemoteObserver,
+  ): Promise<SqlCompletionTable[] | undefined> {
+    const awaited = new Set<RelationalDirectoryPage>();
+    while (true) {
+      const directory = completionTableDirectory(connectionId, database, schema, globalSearch, catalog, oracleScope, true);
+      if (!directory || directory.pages.size === 0) return directory?.tables;
+      const pages = [...directory.pages].filter((page) => !awaited.has(page));
+      if (!pages.length) return undefined;
+      await Promise.all(
+        pages.map(async (page) => {
+          awaited.add(page);
+          const progress = page.progress!;
+          if (onRemote) {
+            progress.observers.add(onRemote);
+            if (progress.request) onRemote(progress.request);
+          }
+          try {
+            await relationalNavigationQueue.enqueue(page.key, page.read, true);
+          } catch {
+            // A failed shared directory still permits the normal metadata lookup.
+          } finally {
+            if (onRemote) progress.observers.delete(onRemote);
+          }
+        }),
+      );
+    }
+  }
+
+  function cachedOracleMaintainedSchemas(connectionId: string, config?: ConnectionConfig) {
+    const cached = oracleMaintainedSchemaReads.get(connectionId);
+    return cached && config && cached.token === oracleSchemaToken(connectionId, config) ? cached.names : undefined;
+  }
+
+  function oracleSchemaToken(connectionId: string, config: ConnectionConfig): string {
+    return JSON.stringify([connectionStateRevision(connectionId), metadataGenerationFor(connectionId), connectionConfigFingerprint(config)]);
+  }
+  async function readOracleMaintainedSchemas(connectionId: string, database: string, force = false, systemSchemasOverride?: boolean): Promise<ReadonlySet<string> | undefined> {
+    const config = getConfig(connectionId);
+    if (!config || effectiveDatabaseTypeForConnection(config) !== "oracle" || (systemSchemasOverride ?? config.show_system_schemas) === true || !connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+    const token = oracleSchemaToken(connectionId, config);
+    const cached = oracleMaintainedSchemaReads.get(connectionId);
+    if (!force && cached?.token === token) return cached.promise;
+    const promise = (async () => {
+      try {
+        const result = await withMetadataLoadTimeout(connectionId, api.executeQuery(connectionId, config.database ?? database, "SELECT USERNAME FROM ALL_USERS WHERE ORACLE_MAINTAINED = 'Y'", undefined, undefined, { maxRows: 10000 }), "schemas");
+        const current = getConfig(connectionId);
+        if (!connectedIds.value.has(connectionId) || !current || token !== oracleSchemaToken(connectionId, current)) return;
+        if (result.has_more || result.rows.length >= 10000 || result.columns[0]?.toUpperCase() !== "USERNAME") return;
+        return new Set(result.rows.flatMap((row) => (typeof row[0] === "string" ? [row[0]] : [])));
+      } catch {
+        // Older Oracle catalogs and restricted accounts retain the known-name fallback.
+      }
+    })();
+    const read: OracleMaintainedSchemaRead = { token, promise };
+    oracleMaintainedSchemaReads.set(connectionId, read);
+    read.names = await promise;
+    return promise;
   }
 
   function objectTreeCacheVersion(config: ConnectionConfig | undefined, database: string | undefined, schema: string | undefined, baseVersion: string): string {
@@ -2216,14 +3341,17 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  async function loadEventTriggers(connectionId: string, database: string) {
+  async function loadEventTriggers(connectionId: string, database: string, options?: LoadTreeOptions & { isCurrent?: () => boolean }) {
     const node = findNode(treeNodes.value, `${connectionId}:${database}:__event_triggers`);
     if (!node) return;
     let load = beginTreeNodeLoad(node);
     try {
-      await ensureConnected(connectionId);
+      if (options?.connectedOnly) {
+        if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+      } else await ensureConnected(connectionId);
       load = reclaimTreeNodeLoad(load, node);
-      if (useCachedChildren(node, undefined, load)) return;
+      if (options?.isCurrent?.() === false) return;
+      if (node.objectCount !== undefined && useCachedChildren(node, options, load)) return;
       const triggers = await withMetadataLoadTimeout(connectionId, api.listEventTriggers(connectionId, database), "event-triggers");
       const children: TreeNode[] = triggers.map((et) => ({
         id: `${node.id}:${et.name}`,
@@ -2235,12 +3363,20 @@ export const useConnectionStore = defineStore("connection", () => {
         meta: et,
         isExpanded: false,
       }));
+      if (options?.isCurrent?.() === false) return;
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       setChildren(targetNode, children);
+      targetNode.oracleNavigationStatus = undefined;
       targetNode.objectCount = children.length;
-      targetNode.isExpanded = true;
+      if (!options?.background) targetNode.isExpanded = true;
     } catch (e) {
+      if (options?.isCurrent?.() === false) return;
+      const targetNode = treeNodeLoadTarget(load);
+      if (targetNode) {
+        targetNode.oracleNavigationStatus = directoryNavigationError(e);
+        targetNode.objectCount = undefined;
+      }
       recordMetadataLoadError(connectionId, e, load);
       throw e;
     } finally {
@@ -2265,15 +3401,26 @@ export const useConnectionStore = defineStore("connection", () => {
     const defaultCacheVersion = config?.db_type === "tdengine" && node.type === "group-tables" ? "objects-tdengine-v2" : config?.db_type === "oracle" ? "objects-v8" : "objects-v9";
     const baseCacheVersion = objectTreeCacheVersion(config, node.database, node.schema, defaultCacheVersion);
     const cacheVersion = objectTreeProfileCacheKey ? `${baseCacheVersion}:${objectTreeProfileCacheKey}` : baseCacheVersion;
-    return schemaCacheKey(node.connectionId || "", node.database || "", node.schema || "", node.type, isSchemaIndexGroup(node) ? `${cacheVersion}:exact-index-v1` : cacheVersion);
+    const sourceIdentity = node.catalog !== undefined || node.linkedServer !== undefined ? JSON.stringify([node.catalog ?? null, node.linkedServer ?? null, node.linkedCatalog ?? null, node.linkedSchema ?? null]) : "";
+    const sourceVersion = sourceIdentity ? `${cacheVersion}:source:${sourceIdentity}` : cacheVersion;
+    return schemaCacheKey(node.connectionId || "", node.database || "", node.schema || "", node.type, isSchemaIndexGroup(node) ? `${sourceVersion}:exact-index-v1` : sourceVersion);
   }
 
   function tableNameFilterScopeKey(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): string {
-    return schemaCacheKey(parts.connectionId || "", parts.catalog || "", parts.database || "", parts.schema || "", parts.nodeKind || "group-tables");
+    const config = getConfig(parts.connectionId ?? "");
+    const native = usesNativeRelationalDirectory(config);
+    const kind = parts.nodeKind === "simple-tables" && native ? "group-tables" : parts.nodeKind;
+    const schema = native ? connectionObjectTreeNodeSchema(config, parts.database ?? "", parts.schema ?? undefined) : parts.schema;
+    return schemaCacheKey(parts.connectionId || "", parts.catalog || "", parts.database || "", schema || "", kind || "group-tables");
   }
 
   function tableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {
-    return sidebarTableNameFilters.value[tableNameFilterScopeKey(parts)];
+    const key = tableNameFilterScopeKey(parts);
+    const filter = sidebarTableNameFilters.value[key];
+    const config = getConfig(parts.connectionId ?? "");
+    if (filter || !key.endsWith(":group-tables") || !usesNativeRelationalDirectory(config)) return filter;
+    const schemas = [parts.schema || "", ...(!isSchemaAware(effectiveDatabaseTypeForConnection(config)) ? [parts.database || ""] : [])];
+    return schemas.map((schema) => sidebarTableNameFilters.value[schemaCacheKey(parts.connectionId || "", parts.catalog || "", parts.database || "", schema, "simple-tables")]).find(Boolean);
   }
 
   function activeTableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {
@@ -2309,6 +3456,13 @@ export const useConnectionStore = defineStore("connection", () => {
   function setSidebarTableNameFilter(scopeKey: string, filter: TableNameFilter) {
     const normalized = normalizeTableNameFilter(filter);
     const next = { ...sidebarTableNameFilters.value };
+    if (scopeKey.endsWith(":group-tables")) {
+      const [connectionId, catalog, database, schema] = scopeKey.split(":").map(decodeURIComponent);
+      const config = getConfig(connectionId);
+      if (usesNativeRelationalDirectory(config)) {
+        for (const legacySchema of [schema, ...(!isSchemaAware(effectiveDatabaseTypeForConnection(config)) ? [database] : [])]) delete next[schemaCacheKey(connectionId, catalog, database, legacySchema, "simple-tables")];
+      }
+    }
     if (tableNameFilterIsEmpty(normalized)) delete next[scopeKey];
     else next[scopeKey] = normalized;
     sidebarTableNameFilters.value = next;
@@ -2383,7 +3537,8 @@ export const useConnectionStore = defineStore("connection", () => {
       offset: options.offset,
       sidebarDisplayMode: options.sidebarDisplayMode,
       driverProfile: metadataListDriverProfile(options.connectionId || undefined),
-      extra: extra?.exactIdentity === true && options.connectionId ? { ...extra, connectionRevision: connectionStateRevision(options.connectionId), metadataGeneration: metadataGenerationFor(options.connectionId, options.database ?? undefined) } : extra,
+      extra:
+        (extra?.exactIdentity === true || options.kind === "relational-directory-page") && options.connectionId ? { ...extra, connectionRevision: connectionStateRevision(options.connectionId), metadataGeneration: metadataGenerationFor(options.connectionId, options.database ?? undefined) } : extra,
     };
   }
 
@@ -2608,7 +3763,7 @@ export const useConnectionStore = defineStore("connection", () => {
         limit: fetchLimit,
         offset: fetchOffset,
         sidebarDisplayMode: "grouped",
-        extra: tableNameFilterMetadataExtra(tableNameFilter, sourceRevision),
+        extra: { ...tableNameFilterMetadataExtra(tableNameFilter, sourceRevision), catalog: options.node.catalog, linkedServer: options.node.linkedServer, linkedCatalog: options.node.linkedCatalog, linkedSchema: options.node.linkedSchema },
       }),
       () => listTablesWithOptionalTableNameFilter(options.node.connectionId!, options.node.database!, options.querySchema, searchFilter, fetchLimit, fetchOffset, options.objectTypes, options.node.catalog, tableNameFilter, rootPaged || rootsOnly),
       { force: options.force },
@@ -2680,8 +3835,7 @@ export const useConnectionStore = defineStore("connection", () => {
         searchFilter,
         limit: fetchLimit,
         offset: fetchOffset,
-        sidebarDisplayMode: useSettingsStore().editorSettings.sidebarObjectDisplay,
-        extra: { ...tableNameFilterMetadataExtra(tableNameFilter), ...(exactIdentity ? { exactIdentity: true } : {}) },
+        extra: { ...tableNameFilterMetadataExtra(tableNameFilter), catalog: options.node.catalog, linkedServer: options.node.linkedServer, linkedCatalog: options.node.linkedCatalog, linkedSchema: options.node.linkedSchema, ...(exactIdentity ? { exactIdentity: true } : {}) },
       }),
       () =>
         exactIdentity
@@ -2748,6 +3902,16 @@ export const useConnectionStore = defineStore("connection", () => {
       published = childrenFromObjects();
       onProgress(published);
     };
+    const completeDirectory = requestGroups.some((request) => request.exactIdentity && request.objectTypes.length > 0) ? undefined : completeRelationalDirectoryObjects(node, objectTypes);
+    if (completeDirectory) {
+      const normalizedQuery = query.trim().toLowerCase();
+      for (const object of completeDirectory) {
+        if (fuzzyTextMatch(object.name, normalizedQuery) || fuzzyTextMatch(object.comment ?? "", normalizedQuery)) objects.push(object);
+      }
+      const children = childrenFromObjects();
+      if (!signal.aborted) onProgress?.(children);
+      return children;
+    }
     for (const request of requestGroups) {
       if (!request.objectTypes.length) continue;
       const readOptions = triggerObjectReadOptions(connectionId, request.objectTypes, node.catalog);
@@ -3064,8 +4228,12 @@ export const useConnectionStore = defineStore("connection", () => {
       const dropped = (node.type === "index" && node.objectScope === "schema") || node.loadMore?.objectType === "INDEX";
       let next: TreeNode | undefined = dropped ? undefined : node;
       if (!dropped) {
-        const children = node.children ? stripTreeNodeExpansionState(node.children) : node.children;
-        if (node.isExpanded !== false || children !== node.children) next = { ...node, isExpanded: false, children };
+        const { oracleNavigationStatus, ...cached } = node;
+        const children = oracleNavigationStatus ? [] : node.children ? stripTreeNodeExpansionState(node.children) : node.children;
+        const hiddenChildren = oracleNavigationStatus ? undefined : node.hiddenChildren ? stripTreeNodeExpansionState(node.hiddenChildren) : node.hiddenChildren;
+        if (oracleNavigationStatus || node.isExpanded !== false || children !== node.children || hiddenChildren !== node.hiddenChildren) {
+          next = { ...cached, isExpanded: false, children, hiddenChildren, ...(oracleNavigationStatus ? { objectCount: undefined } : {}) };
+        }
       }
       if (next !== node && !stripped) stripped = nodes.slice(0, index);
       if (next) stripped?.push(next);
@@ -3073,7 +4241,7 @@ export const useConnectionStore = defineStore("connection", () => {
     return stripped ?? nodes;
   }
 
-  async function loadPersistedTreeChildren(node: TreeNode, cacheKey: string, load: TreeNodeLoadHandle, options?: { freshOnly?: boolean; isCurrent?: () => boolean; acceptChildren?: (children: TreeNode[]) => boolean }): Promise<PersistedTreeChildrenLoadResult> {
+  async function loadPersistedTreeChildren(node: TreeNode, cacheKey: string, load: TreeNodeLoadHandle, options?: { freshOnly?: boolean; background?: boolean; isCurrent?: () => boolean; acceptChildren?: (children: TreeNode[]) => boolean }): Promise<PersistedTreeChildrenLoadResult> {
     const trace = createMetadataLoadTrace({
       kind: "persisted-tree-cache",
       connectionId: node.connectionId,
@@ -3089,7 +4257,9 @@ export const useConnectionStore = defineStore("connection", () => {
       return { hit: false, isStale: false };
     }
     const config = node.connectionId ? getConfig(node.connectionId) : undefined;
-    const cachedChildren = normalizeCataloglessDatabaseNodes(stripTreeNodeExpansionState(expandCachedObjectBrowserNodes(decoded.children)));
+    const cachedOwner = { ...node, children: normalizeCataloglessDatabaseNodes(stripTreeNodeExpansionState(expandCachedObjectBrowserNodes(decoded.children))) };
+    reprojectNavigationPresentation(cachedOwner, false);
+    const cachedChildren = cachedOwner.children;
     const childrenWithLinkedServers = node.type === "connection" && node.connectionId ? ensureSqlServerLinkedRootNode(node.connectionId, cachedChildren, config) : cachedChildren;
     if (node.type === "connection" && !hasConnectionMetadataChildren(childrenWithLinkedServers)) {
       logMetadataLoadTrace(metadataTraceLogger, trace, "cache-miss", { cacheStatus: "miss", resultCount: 0 });
@@ -3104,7 +4274,7 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     const normalizedChildren = sortSidebarTreeChildrenForParent(targetNode, childrenWithLinkedServers, config?.db_type);
     setChildren(targetNode, targetNode.type === "connection" && targetNode.connectionId ? withSavedSqlRoot(targetNode.connectionId, normalizedChildren, targetNode) : normalizedChildren);
-    targetNode.isExpanded = true;
+    if (!options?.background) targetNode.isExpanded = true;
     logMetadataLoadTrace(metadataTraceLogger, trace, "cache-hit", {
       cacheStatus: decoded.isStale ? "stale" : "hit",
       resultCount: normalizedChildren.length,
@@ -3266,7 +4436,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!parent.connectionId || !hasTreeNodeDatabaseContext(parent)) return null;
     if (sidebarIndexedObjectGroupTypes.has(parent.type)) return objectGroupCacheKey(parent);
     if (parent.type !== "database" && parent.type !== "schema" && parent.type !== "linked-server-schema") return null;
-    const simpleObjectDisplay = useSettingsStore().editorSettings.sidebarObjectDisplay === "simple";
+    const simpleObjectDisplay = sidebarNavigationSettings(useSettingsStore().editorSettings, parent.connectionId).sidebarObjectDisplay === "simple";
     const cacheVersion = ownerAwareMetadataCacheVersion(getConfig(parent.connectionId), simpleObjectDisplay ? "objects-simple-v9" : "objects-grouped-v9", parent.schema);
     return schemaCacheKey(parent.connectionId, parent.database, parent.schema || "", cacheVersion);
   }
@@ -3742,13 +4912,22 @@ export const useConnectionStore = defineStore("connection", () => {
       }),
     );
     const entries: TableInfo[] = [];
-    // A table row does not say which schema owns it (the backend answers for the
-    // schema that was queried), so attribute every row while we still know it.
-    // `parent_schema` cannot stand in: drivers use it for the partitioned parent.
-    // Attribution may be absent per scope (flat engines stay unattributed) —
-    // see sidebarTableSearchIndexSchemas.
     const indexSchemas = sidebarTableSearchIndexSchemas(parent);
-    for (const { querySchema: scopeQuerySchema, attribution } of indexSchemas) {
+    const completeDirectory = indexSchemas.length === 1 ? completeRelationalDirectoryObjects(parent, objectTypes ?? sidebarObjectTypesForScope(config, parent.database, parent.schema).filter((type) => type === "TABLE" || type === "VIEW" || type === "MATERIALIZED_VIEW")) : undefined;
+    if (completeDirectory) {
+      const attribution = indexSchemas[0]?.attribution;
+      for (const object of completeDirectory) {
+        entries.push({
+          name: object.name,
+          table_type: object.object_type,
+          comment: object.comment,
+          ...(attribution ? { schema: attribution } : {}),
+          ...(object.parent_schema !== undefined ? { parent_schema: object.parent_schema } : {}),
+          ...(object.parent_name !== undefined ? { parent_name: object.parent_name } : {}),
+        });
+      }
+    }
+    for (const { querySchema: scopeQuerySchema, attribution } of completeDirectory ? [] : indexSchemas) {
       const querySchema = connectionObjectTreeQuerySchema(config, parent.database, scopeQuerySchema || undefined);
       for (let offset = 0; ; offset += pageSize) {
         if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) return [];
@@ -3802,9 +4981,10 @@ export const useConnectionStore = defineStore("connection", () => {
 
   function connectionRootCacheKey(connectionId: string, config: ConnectionConfig | undefined): string | null {
     if (!config || connectionIsDorisFamilyCatalogCapable(config)) return null;
-    if (config.db_type === "duckdb") return schemaCacheKey(connectionId, "duckdb-root");
+    if (config.db_type === "duckdb") return schemaCacheKey(connectionId, "duckdb-root-visibility-v1", JSON.stringify(config.schema_visibility?.databases.main) ?? "legacy");
     if (connectionUsesVisibleSchemaFilter(config)) {
-      return schemaCacheKey(connectionId, config.database || "", config.db_type === "oracle" ? "schemas-v2" : "schemas", config.show_system_schemas === true ? "show-system" : "hide-system");
+      const database = config.database || "";
+      return schemaCacheKey(connectionId, database, "schemas-visibility-v1", JSON.stringify(config.schema_visibility?.databases[database]) ?? "legacy");
     }
     // v4 includes per-database compatibilityMode used by openGauss A-mode
     // capabilities, and keys the "show system databases" flag: MySQL-family
@@ -3828,7 +5008,7 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function isTreeNodeLoadedChildrenUsable(node: TreeNode): boolean {
-    const sidebarObjectDisplay = useSettingsStore().editorSettings.sidebarObjectDisplay;
+    const sidebarObjectDisplay = sidebarNavigationSettings(useSettingsStore().editorSettings, node.connectionId).sidebarObjectDisplay;
     if (!treeNodeLoadedChildrenContentPresent(node, sidebarObjectDisplay)) return false;
     if (simpleModeEmptyShellNeedsConfirmedLoad(node, sidebarObjectDisplay) && !confirmedEmptyTreeNodeIds.value.has(node.id)) {
       return false;
@@ -3852,14 +5032,14 @@ export const useConnectionStore = defineStore("connection", () => {
       const liveNode = treeNodeLoadTarget(load);
       if (!liveNode) return false;
       setChildren(liveNode, normalizedChildren);
-      liveNode.isExpanded = true;
+      if (!options?.background) liveNode.isExpanded = true;
     } else if (!isTreeNodeLoadedChildrenUsable(node)) {
       clearLoadedChildrenCache(node.id);
       return false;
     }
     const liveNode = treeNodeLoadTarget(load);
     if (!liveNode) return false;
-    liveNode.isExpanded = true;
+    if (!options?.background) liveNode.isExpanded = true;
     return true;
   }
 
@@ -4168,45 +5348,43 @@ export const useConnectionStore = defineStore("connection", () => {
     const normalized = normalizeConnection(config);
     sidebarTableSearchIndexDeletedConnections.delete(normalized.id);
     if (normalized.save_password === false) normalized.password = "";
-    const isNewConnection = !connections.value.some((c) => c.id === normalized.id);
-    // 新建同名同类型连接时回填「记住的数据库」，让删除连接后重建的流程少一步手选。
-    if (isNewConnection && !normalized.database?.trim()) {
-      const remembered = settingsStore.rememberedDatabaseForConnection(normalized.name, normalized.db_type);
-      if (remembered) normalized.database = remembered;
-    }
-    await persistTimeoutInheritance(normalized.id, {
-      connect: normalized.connect_timeout_inherit === true,
-      query: normalized.query_timeout_inherit === true,
-      write: normalized.write_timeout_inherit === true,
-      idleDisconnect: normalized.idle_disconnect_inherit === true,
-      keepalive: normalized.keepalive_interval_inherit === true,
-    });
-    const existing = connections.value.findIndex((c) => c.id === normalized.id);
-    const nextConnections = [...connections.value];
-    if (existing >= 0) {
-      nextConnections[existing] = normalized;
-    } else {
-      nextConnections.push(normalized);
-      const groupId = targetGroupId !== undefined ? targetGroupId : newConnectionGroupId.value;
-      // Bump before the assignment: the persist below awaits, and a poll that read
-      // the pre-add connection list must not reconcile the new entry away.
-      sidebarLayoutRevision += 1;
-      sidebarLayout.value = appendConnectionToLayout(sidebarLayout.value, normalized.id, groupId);
-    }
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
-    syncTimeoutInheritanceBackup();
-    rebuildTreeNodes();
-    persistSidebarLayoutDebounced();
-    stopCreatingConnectionInGroup();
-    // 删除连接时保留下来的 SQL 页签按连接名重新绑定到新连接上（含数据库回填）。
-    if (isNewConnection) {
-      const { useQueryStore } = await import("@/stores/queryStore");
-      const queryStore = useQueryStore();
-      if (queryStore.rebindDetachedTabs(normalized.name, normalized.id, normalized.database) > 0) {
-        await queryStore.flushPendingPersist().catch(() => undefined);
+    return runConnectionConfigWrite(normalized.id, async () => {
+      const isNewConnection = !connections.value.some((c) => c.id === normalized.id);
+      // 新建同名同类型连接时回填「记住的数据库」，让删除连接后重建的流程少一步手选。
+      if (isNewConnection && !normalized.database?.trim()) {
+        const remembered = settingsStore.rememberedDatabaseForConnection(normalized.name, normalized.db_type);
+        if (remembered) normalized.database = remembered;
       }
-    }
+      await persistTimeoutInheritance(normalized.id, {
+        connect: normalized.connect_timeout_inherit === true,
+        query: normalized.query_timeout_inherit === true,
+        write: normalized.write_timeout_inherit === true,
+        idleDisconnect: normalized.idle_disconnect_inherit === true,
+        keepalive: normalized.keepalive_interval_inherit === true,
+      });
+      if (!connections.value.some((connection) => connection.id === normalized.id)) {
+        const groupId = targetGroupId !== undefined ? targetGroupId : newConnectionGroupId.value;
+        // Bump before the assignment: the persist below awaits, and a poll that read
+        // the pre-add connection list must not reconcile the new entry away.
+        sidebarLayoutRevision += 1;
+        sidebarLayout.value = appendConnectionToLayout(sidebarLayout.value, normalized.id, groupId);
+      }
+      await persistConnections([normalized]);
+      ephemeralConnectionIds.delete(normalized.id);
+      connections.value = connections.value.some((connection) => connection.id === normalized.id) ? connections.value.map((connection) => (connection.id === normalized.id ? normalized : connection)) : [...connections.value, normalized];
+      syncTimeoutInheritanceBackup();
+      rebuildTreeNodes();
+      persistSidebarLayoutDebounced();
+      stopCreatingConnectionInGroup();
+      // 删除连接时保留下来的 SQL 页签按连接名重新绑定到新连接上（含数据库回填）。
+      if (isNewConnection) {
+        const { useQueryStore } = await import("@/stores/queryStore");
+        const queryStore = useQueryStore();
+        if (queryStore.rebindDetachedTabs(normalized.name, normalized.id, normalized.database) > 0) {
+          await queryStore.flushPendingPersist().catch(() => undefined);
+        }
+      }
+    });
   }
 
   function copyConnectionsToTreeClipboard(connectionIds: Iterable<string>): number {
@@ -4245,6 +5423,19 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     return pastedCount;
   }
+  function schemaChoiceRevision(connectionId: string, database?: string): number {
+    const connectionRevision = schemaChoiceRevisions.value[connectionId] ?? 0;
+    const databaseRevision = database === undefined ? 0 : (schemaChoiceRevisions.value[`${connectionId}:${database}`] ?? 0);
+    return connectionRevision + databaseRevision + completionCacheRevision(connectionId, database);
+  }
+  function invalidateCompletionSchemaChoices(connectionId: string, database?: string, options?: { keepVisibleOptions: boolean }) {
+    const key = database === undefined ? connectionId : `${connectionId}:${database}`;
+    schemaChoiceRevisions.value[key] = (schemaChoiceRevisions.value[key] ?? 0) + 1;
+    invalidateMetadataPage({ kind: "database-schema-infos", connectionId, database });
+    if (options?.keepVisibleOptions) supersedeSchemaOptionsRequests(connectionId, database);
+    else invalidateSchemaOptionsCache(connectionId, database);
+    clearSchemaNames(connectionId, database);
+  }
 
   async function deleteSchemaCachePrefixBestEffort(prefix: string): Promise<void> {
     try {
@@ -4274,6 +5465,10 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function removeConnections(ids: Iterable<string>) {
+    const connectionIds = [...new Set(ids)];
+    await runConnectionConfigWrites(connectionIds, () => removeConnectionsInQueue(connectionIds));
+  }
+  async function removeConnectionsInQueue(ids: Iterable<string>) {
     const connectionIds = [...new Set(ids)].filter((id) => connections.value.some((c) => c.id === id));
     if (!connectionIds.length) return;
 
@@ -4289,7 +5484,7 @@ export const useConnectionStore = defineStore("connection", () => {
     await finalizeRemovedConnectionCaches(removedIds);
     // Re-apply against the live layout: an edit that landed while the write was in
     // flight must survive, and removing connections is a pure transform of the tree.
-    applyConnectionRemoval(removedIds, nextConnections, applyDeletion(sidebarLayout.value));
+    applyConnectionRemoval(removedIds, applyDeletion(sidebarLayout.value));
     // 连接已不存在，"用户已关闭"标记没有意义，留着只会泄漏失效 id。
     for (const id of removedIds) clearConnectionClosedByUser(id);
     purgeTableVGroupsForConnections(removedIds);
@@ -4318,8 +5513,8 @@ export const useConnectionStore = defineStore("connection", () => {
     if (removed) tableVGroupLayouts.value = nextLayouts;
     for (const id of removedIds) void api.deleteTableVGroupsForConnection(id).catch(() => {});
   }
-  function applyConnectionRemoval(removedIds: ReadonlySet<string>, nextConnections: ConnectionConfig[], nextLayout: SidebarLayout) {
-    connections.value = nextConnections;
+  function applyConnectionRemoval(removedIds: ReadonlySet<string>, nextLayout: SidebarLayout) {
+    connections.value = connections.value.filter((connection) => !removedIds.has(connection.id));
     syncTimeoutInheritanceBackup();
     let nextPinnedOrder = pinnedTreeNodeOrder.value;
     for (const id of removedIds) {
@@ -4330,6 +5525,7 @@ export const useConnectionStore = defineStore("connection", () => {
     persistPinnedTreeNodeIds();
     removeSidebarTableNameFiltersForConnections(removedIds);
     for (const id of removedIds) {
+      ephemeralConnectionIds.delete(id);
       clearConnectionError(id);
       forgetConnectionErrorRevision(id);
       forgetReusableTreeRevision(id);
@@ -4365,77 +5561,130 @@ export const useConnectionStore = defineStore("connection", () => {
   async function removeConnection(id: string) {
     await removeConnections([id]);
   }
+  const connectionConfigWrites = new Map<string, Promise<void>>();
+  function runConnectionConfigWrite<T>(connectionId: string, write: () => Promise<T>): Promise<T> {
+    const pending = (connectionConfigWrites.get(connectionId) ?? Promise.resolve()).then(write);
+    const settled = pending.then(
+      () => undefined,
+      () => undefined,
+    );
+    connectionConfigWrites.set(connectionId, settled);
+    void settled.then(() => {
+      if (connectionConfigWrites.get(connectionId) === settled) connectionConfigWrites.delete(connectionId);
+    });
+    return pending;
+  }
+  function runConnectionConfigWrites<T>(connectionIds: Iterable<string>, write: () => Promise<T>): Promise<T> {
+    const ordered = [...new Set(connectionIds)].sort();
+    const acquire = (index: number): Promise<T> => (index === ordered.length ? write() : runConnectionConfigWrite(ordered[index]!, () => acquire(index + 1)));
+    return acquire(0);
+  }
 
-  async function updateConnection(config: ConnectionConfig) {
+  async function updateConnection(
+    config: ConnectionConfig,
+    options?: { preserveNavigationVisibility?: readonly ("show_system_schemas" | "visible_schemas" | "schema_visibility" | "visible_databases" | "visible_database_patterns")[]; updatedVisibleSchemaKeys?: readonly string[]; expectedFingerprint?: string; patch?: Partial<ConnectionConfig> },
+  ) {
     config = normalizeConnection(config);
     if (config.save_password === false) config.password = "";
-    const idx = connections.value.findIndex((c) => c.id === config.id);
-    if (idx < 0) return;
-    const previousConfig = normalizeConnection(connections.value[idx]);
-    const keepsSavedJdbcTarget = previousConfig.db_type === "jdbc" && config.db_type === "jdbc" && previousConfig.driver_profile === config.driver_profile && previousConfig.connection_string === config.connection_string && isSavedCredential(config.connection_string);
-    // Edit forms do not own server-derived hints. Retain the previous hint only
-    // while its protected URL still refers to the same saved JDBC target.
-    config = { ...config, jdbc_dialect: keepsSavedJdbcTarget ? previousConfig.jdbc_dialect : undefined };
-    if (previousConfig.db_type === "mqtt" && config.db_type === "mqtt") {
-      const previousExternal = previousConfig.external_config && typeof previousConfig.external_config === "object" && !Array.isArray(previousConfig.external_config) ? (previousConfig.external_config as Record<string, unknown>) : null;
-      const nextExternal = config.external_config && typeof config.external_config === "object" && !Array.isArray(config.external_config) ? (config.external_config as Record<string, unknown>) : null;
-      if (previousExternal && nextExternal && Array.isArray(previousExternal.savedTopics)) {
-        config = {
-          ...config,
-          external_config: {
-            ...nextExternal,
-            savedTopics: previousExternal.savedTopics,
-          },
-        };
+    let reloadChildren = false;
+    const committed = await runConnectionConfigWrite(config.id, async () => {
+      const idx = connections.value.findIndex((c) => c.id === config.id);
+      if (idx < 0) return;
+      const previousFingerprint = connectionConfigFingerprint(connections.value[idx]);
+      if (options?.expectedFingerprint !== undefined && options.expectedFingerprint !== previousFingerprint) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+      const previousConfig = normalizeConnection(connections.value[idx]);
+      if (options?.patch) config = { ...previousConfig, ...options.patch };
+      for (const field of options?.preserveNavigationVisibility ?? []) Object.assign(config, { [field]: previousConfig[field] });
+      if (options?.updatedVisibleSchemaKeys) {
+        const schemas = new Map(Object.entries(previousConfig.visible_schemas ?? {}));
+        const databases = new Map(Object.entries(previousConfig.schema_visibility?.databases ?? {}));
+        for (const database of options.updatedVisibleSchemaKeys) {
+          const names = config.visible_schemas && Object.prototype.hasOwnProperty.call(config.visible_schemas, database) ? config.visible_schemas[database] : undefined;
+          if (names !== undefined) schemas.set(database, [...names]);
+          else schemas.delete(database);
+          const overrides = config.schema_visibility && Object.prototype.hasOwnProperty.call(config.schema_visibility.databases, database) ? config.schema_visibility.databases[database] : undefined;
+          if (overrides !== undefined) databases.set(database, { ...overrides });
+          else databases.delete(database);
+        }
+        config.visible_schemas = schemas.size ? Object.fromEntries(schemas) : undefined;
+        if (previousConfig.schema_visibility || config.schema_visibility) config.schema_visibility = { migrate_legacy: previousConfig.schema_visibility?.migrate_legacy ?? config.schema_visibility?.migrate_legacy ?? true, databases: Object.fromEntries(databases) };
       }
-    }
-    if (mysqlDataCharsetChanged(previousConfig, config)) {
+      const keepsSavedJdbcTarget = previousConfig.db_type === "jdbc" && config.db_type === "jdbc" && previousConfig.driver_profile === config.driver_profile && previousConfig.connection_string === config.connection_string && isSavedCredential(config.connection_string);
+      // Edit forms do not own server-derived hints. Retain the previous hint only
+      // while its protected URL still refers to the same saved JDBC target.
+      config = {
+        ...config,
+        jdbc_dialect: keepsSavedJdbcTarget ? previousConfig.jdbc_dialect : undefined,
+        postgres_schema_rename_proof: config.connection_string === previousConfig.connection_string ? previousConfig.postgres_schema_rename_proof : undefined,
+      };
+      if (previousConfig.db_type === "mqtt" && config.db_type === "mqtt") {
+        const previousExternal = previousConfig.external_config && typeof previousConfig.external_config === "object" && !Array.isArray(previousConfig.external_config) ? (previousConfig.external_config as Record<string, unknown>) : null;
+        const nextExternal = config.external_config && typeof config.external_config === "object" && !Array.isArray(config.external_config) ? (config.external_config as Record<string, unknown>) : null;
+        if (previousExternal && nextExternal && Array.isArray(previousExternal.savedTopics)) {
+          config = {
+            ...config,
+            external_config: {
+              ...nextExternal,
+              savedTopics: previousExternal.savedTopics,
+            },
+          };
+        }
+      }
+      if (mysqlDataCharsetChanged(previousConfig, config)) {
+        const { useQueryStore } = await import("@/stores/queryStore");
+        if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
+        // Retire the old decoding session before publishing a potentially writable
+        // config. Preserve SQL drafts and do not silently discard grid edits.
+        await disconnect(config.id, { skipTabHandling: true, markClosedByUser: false });
+        if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
+      }
+      const previousDatabase = previousConfig.database ?? "";
+      const runtimeConfigChanged = connectionConfigFingerprint(previousConfig) !== connectionConfigFingerprint(config);
+      const shouldReconnectPlugin = runtimeConfigChanged && previousConfig.db_type === "plugin" && config.db_type === "plugin" && connectedIds.value.has(config.id);
+      await persistTimeoutInheritance(config.id, {
+        connect: config.connect_timeout_inherit === true,
+        query: config.query_timeout_inherit === true,
+        write: config.write_timeout_inherit === true,
+        idleDisconnect: config.idle_disconnect_inherit === true,
+        keepalive: config.keepalive_interval_inherit === true,
+      });
+      await persistConnections([config]);
+      const current = getConfig(config.id);
+      if (!current || connectionConfigFingerprint(current) !== previousFingerprint) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+      connections.value = connections.value.map((connection) => (connection.id === config.id ? config : connection));
+      if (options?.updatedVisibleSchemaKeys?.length) {
+        if (connectionUsesVisibleSchemaFilter(config)) invalidateCompletionSchemaChoices(config.id);
+        else for (const database of options.updatedVisibleSchemaKeys) invalidateCompletionSchemaChoices(config.id, database);
+      } else if (JSON.stringify(previousConfig.schema_visibility) !== JSON.stringify(config.schema_visibility)) invalidateCompletionSchemaChoices(config.id);
+      if (JSON.stringify(previousConfig.visible_databases) !== JSON.stringify(config.visible_databases) || JSON.stringify(previousConfig.visible_database_patterns) !== JSON.stringify(config.visible_database_patterns)) clearCompletionDatabases(config.id);
+      syncTimeoutInheritanceBackup();
+      rebuildTreeNodes();
+      if (!runtimeConfigChanged) return config;
+      clearEtcdAccessCapabilities(config.id);
+      // Tabs opened before this edit keep whatever database they were created
+      // with (queryStore snapshots it onto the tab); re-point the ones still on
+      // the old default so their query executor stops running against it (#7905).
       const { useQueryStore } = await import("@/stores/queryStore");
-      if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
-      // Retire the old decoding session before publishing a potentially writable
-      // config. Preserve SQL drafts and do not silently discard grid edits.
-      await disconnect(config.id, { skipTabHandling: true, markClosedByUser: false });
-      if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
-    }
-    const previousDatabase = previousConfig.database ?? "";
-    const runtimeConfigChanged = connectionConfigFingerprint(previousConfig) !== connectionConfigFingerprint(config);
-    const shouldReconnectPlugin = runtimeConfigChanged && previousConfig.db_type === "plugin" && config.db_type === "plugin" && connectedIds.value.has(config.id);
-    const nextConnections = [...connections.value];
-    nextConnections[idx] = config;
-    await persistTimeoutInheritance(config.id, {
-      connect: config.connect_timeout_inherit === true,
-      query: config.query_timeout_inherit === true,
-      write: config.write_timeout_inherit === true,
-      idleDisconnect: config.idle_disconnect_inherit === true,
-      keepalive: config.keepalive_interval_inherit === true,
+      useQueryStore().syncTabsDatabaseForConnectionEdit(config.id, previousDatabase, config.database ?? "");
+      clearPrimaryVisibleObjectNames(config.id);
+      connectedIds.value.delete(config.id);
+      // 编辑连接会在保存后重新连上，不是"用户关闭"，标记不该留下。
+      clearConnectionClosedByUser(config.id);
+      clearSidebarStorageCaches(config.id);
+      clearConnectionIdentifierQuote(config.id);
+      clearConnectionPoolState(config.id);
+      invalidateCompletionCache(config.id);
+      void invalidateObjectDdlCache({ connectionId: config.id });
+      await invalidateSidebarTableSearchIndexesForConnection(config.id);
+      clearLoadedChildrenCache(config.id);
+      const node = findConnectionNode(config.id);
+      reloadChildren = node?.isExpanded === true;
+      if (shouldReconnectPlugin) await reconnectPluginConnectionAfterConfigUpdate(config);
+      return config;
     });
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
-    syncTimeoutInheritanceBackup();
-    rebuildTreeNodes();
-    if (!runtimeConfigChanged) return;
-    clearEtcdAccessCapabilities(config.id);
-    // Tabs opened before this edit keep whatever database they were created
-    // with (queryStore snapshots it onto the tab); re-point the ones still on
-    // the old default so their query executor stops running against it (#7905).
-    const { useQueryStore } = await import("@/stores/queryStore");
-    useQueryStore().syncTabsDatabaseForConnectionEdit(config.id, previousDatabase, config.database ?? "");
-    clearPrimaryVisibleObjectNames(config.id);
-    connectedIds.value.delete(config.id);
-    // 编辑连接会在保存后重新连上，不是"用户关闭"，标记不该留下。
-    clearConnectionClosedByUser(config.id);
-    clearSidebarStorageCaches(config.id);
-    clearConnectionIdentifierQuote(config.id);
-    clearConnectionPoolState(config.id);
-    invalidateCompletionCache(config.id);
-    void invalidateObjectDdlCache({ connectionId: config.id });
-    await invalidateSidebarTableSearchIndexesForConnection(config.id);
-    clearLoadedChildrenCache(config.id);
-    const node = findConnectionNode(config.id);
-    if (node?.isExpanded) {
-      await reloadConnectionDatabaseChildren(config.id);
-    }
-    if (shouldReconnectPlugin) await reconnectPluginConnectionAfterConfigUpdate(config);
+    // A reload can prompt to remember a password, which writes through this queue.
+    if (reloadChildren) await reloadConnectionDatabaseChildren(config.id);
+    return committed;
   }
 
   function syncMqttSavedTopics(connectionId: string, topics: MqttSavedTopic[]) {
@@ -4466,27 +5715,26 @@ export const useConnectionStore = defineStore("connection", () => {
   async function updateRedisKeyGrouping(connectionId: string, grouping: import("@/lib/redis/redisKeyGrouping").RedisKeyGrouping) {
     const { validateRedisKeyGrouping } = await import("@/lib/redis/redisKeyGrouping");
     const validated = validateRedisKeyGrouping(grouping);
-    const index = connections.value.findIndex((connection) => connection.id === connectionId);
-    if (index < 0) throw new Error("Connection not found");
-    const next = [...connections.value];
-    next[index] = { ...next[index]!, redis_key_grouping: validated };
-    await persistConnections(next);
-    // Presentation-only preferences must not invalidate a live connection.
-    connections.value = next;
+    return runConnectionConfigWrite(connectionId, async () => {
+      const current = getConfig(connectionId);
+      if (!current) throw new Error("Connection not found");
+      await persistConnections([{ ...current, redis_key_grouping: validated }]);
+      // Presentation-only preferences must not invalidate a live connection.
+      connections.value = connections.value.map((connection) => (connection.id === connectionId ? { ...connection, redis_key_grouping: validated } : connection));
+    });
   }
 
   async function renameConnection(connectionId: string, name: string): Promise<boolean> {
     const trimmed = name.trim();
     if (!trimmed) return false;
-    const index = connections.value.findIndex((connection) => connection.id === connectionId);
-    if (index < 0 || connections.value[index].name === trimmed) return false;
-
-    const nextConnections = [...connections.value];
-    nextConnections[index] = { ...nextConnections[index], name: trimmed };
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
-    rebuildTreeNodes();
-    return true;
+    return runConnectionConfigWrite(connectionId, async () => {
+      const current = getConfig(connectionId);
+      if (!current || current.name === trimmed) return false;
+      await persistConnections([{ ...current, name: trimmed }]);
+      connections.value = connections.value.map((connection) => (connection.id === connectionId ? { ...connection, name: trimmed } : connection));
+      rebuildTreeNodes();
+      return true;
+    });
   }
 
   async function updateConnectionDatabaseInfo(connectionId: string, databaseInfo: DatabaseConnectionInfo, expectedConfigFingerprint?: string, isCurrent?: () => boolean): Promise<void> {
@@ -4610,19 +5858,13 @@ export const useConnectionStore = defineStore("connection", () => {
     const config = getConfig(connectionId);
     if (config?.db_type === "cloudflare-d1") return;
     if (!config || config.database === database) return;
-    await updateConnection({
-      ...config,
-      database,
-    });
+    await updateConnection(config, { patch: { database } });
   }
 
   async function clearDefaultDatabase(connectionId: string) {
     const config = getConfig(connectionId);
     if (!config?.database || !canClearDefaultDatabase(config.db_type)) return;
-    await updateConnection({
-      ...config,
-      database: undefined,
-    });
+    await updateConnection(config, { patch: { database: undefined } });
   }
 
   function isDefaultDatabase(connectionId: string, database: string): boolean {
@@ -4635,19 +5877,13 @@ export const useConnectionStore = defineStore("connection", () => {
     const config = getConfig(connectionId);
     const defaultSchema = schema.trim();
     if (!config || !defaultSchema || config.default_schema === defaultSchema || (config.db_type === "xugu" && isXuguSyntheticScope(defaultSchema))) return;
-    await updateConnection({
-      ...config,
-      default_schema: defaultSchema,
-    });
+    await updateConnection(config, { patch: { default_schema: defaultSchema } });
   }
 
   async function clearDefaultSchema(connectionId: string) {
     const config = getConfig(connectionId);
     if (!config?.default_schema) return;
-    await updateConnection({
-      ...config,
-      default_schema: undefined,
-    });
+    await updateConnection(config, { patch: { default_schema: undefined } });
   }
 
   function isDefaultSchema(connectionId: string, schema: string): boolean {
@@ -4660,29 +5896,25 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function setRedisDatabaseAlias(connectionId: string, database: string | number, alias?: string) {
     const index = typeof database === "number" ? database : Number(database);
-    const configIndex = connections.value.findIndex((connection) => connection.id === connectionId);
-    const config = connections.value[configIndex];
-    if (!config || config.db_type !== "redis" || !Number.isInteger(index) || index < 0) return;
+    if (!Number.isInteger(index) || index < 0) return;
+    return runConnectionConfigWrite(connectionId, async () => {
+      const config = getConfig(connectionId);
+      if (!config || config.db_type !== "redis") return;
+      const key = String(index);
+      const aliases = { ...config.redis_database_aliases };
+      const normalizedAlias = alias?.trim() || "";
+      if (normalizedAlias) aliases[key] = normalizedAlias;
+      else delete aliases[key];
 
-    const key = String(index);
-    const aliases = { ...config.redis_database_aliases };
-    const normalizedAlias = alias?.trim() || "";
-    if (normalizedAlias) aliases[key] = normalizedAlias;
-    else delete aliases[key];
+      const redisDatabaseAliases = normalizeRedisDatabaseAliases(aliases);
+      await persistConnections([{ ...config, redis_database_aliases: redisDatabaseAliases }]);
+      connections.value = connections.value.map((connection) => (connection.id === connectionId ? { ...connection, redis_database_aliases: redisDatabaseAliases } : connection));
 
-    const redisDatabaseAliases = normalizeRedisDatabaseAliases(aliases);
-    const nextConnections = [...connections.value];
-    nextConnections[configIndex] = {
-      ...config,
-      redis_database_aliases: redisDatabaseAliases,
-    };
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
-
-    const node = findNode(treeNodes.value, `${connectionId}:db${key}`);
-    if (node?.type === "redis-db") {
-      node.label = redisDatabaseLabel(index, redisDatabaseAliases, node.totalKeyCount);
-    }
+      const node = findNode(treeNodes.value, `${connectionId}:db${key}`);
+      if (node?.type === "redis-db") {
+        node.label = redisDatabaseLabel(index, redisDatabaseAliases, node.totalKeyCount);
+      }
+    });
   }
 
   async function setVisibleDatabases(connectionId: string, databaseNames: string[]) {
@@ -4697,17 +5929,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const config = getConfig(connectionId);
     if (!config) return;
     const normalizedPatterns = patterns.map((pattern) => pattern.trim()).filter((pattern) => pattern !== "");
-    const idx = connections.value.findIndex((connection) => connection.id === connectionId);
-    if (idx < 0) return;
-    const nextConnections = [...connections.value];
-    nextConnections[idx] = {
-      ...nextConnections[idx],
-      // 空名单等于"一个库都不显示"，只可能是误写；弹窗层的"全选"已折算成 undefined。
-      visible_databases: databaseNames && databaseNames.length > 0 ? normalizeVisibleDatabaseSelection(databaseNames, databaseNames) : undefined,
-      visible_database_patterns: normalizedPatterns.length > 0 ? normalizedPatterns : undefined,
-    };
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
+    await updateNavigationVisibility(connectionId, "", { filterSchemas: false, databaseNames: databaseNames?.length ? normalizeVisibleDatabaseSelection(databaseNames, databaseNames) : undefined, databasePatterns: normalizedPatterns.length ? normalizedPatterns : undefined });
     invalidateCompletionCache(connectionId);
     rebuildTreeNodes();
     await reloadConnectionDatabaseChildren(connectionId);
@@ -4753,20 +5975,7 @@ export const useConnectionStore = defineStore("connection", () => {
   async function clearVisibleDatabases(connectionId: string) {
     const config = getConfig(connectionId);
     if (!config || (!Array.isArray(config.visible_databases) && !visibleDatabasePatternsAreEnabled(config.visible_database_patterns))) return;
-    if (visibleDatabasePatternsAreEnabled(config.visible_database_patterns)) {
-      const idx = connections.value.findIndex((connection) => connection.id === connectionId);
-      if (idx >= 0) {
-        const nextConnections = [...connections.value];
-        nextConnections[idx] = { ...nextConnections[idx], visible_databases: undefined, visible_database_patterns: undefined };
-        await persistConnections(nextConnections);
-        connections.value = nextConnections;
-        invalidateCompletionCache(connectionId);
-        rebuildTreeNodes();
-        await reloadConnectionDatabaseChildren(connectionId);
-        return;
-      }
-    }
-    await updateVisibleDatabasesConfig(connectionId, undefined);
+    await updateNavigationVisibility(connectionId, "", { filterSchemas: false });
     await reloadConnectionDatabaseChildren(connectionId);
   }
 
@@ -4781,101 +5990,236 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function updateVisibleDatabasesConfig(connectionId: string, visibleDatabases: string[] | undefined) {
-    const idx = connections.value.findIndex((connection) => connection.id === connectionId);
-    if (idx < 0) return;
-    const nextConnections = [...connections.value];
-    nextConnections[idx] = {
-      ...nextConnections[idx],
-      visible_databases: visibleDatabases,
-    };
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
-    invalidateCompletionCache(connectionId);
-    rebuildTreeNodes();
+    if (!getConfig(connectionId)) return;
+    await updateNavigationVisibility(connectionId, "", { filterSchemas: false, databaseNames: visibleDatabases, preserveDatabasePatterns: true });
   }
 
-  async function setVisibleSchemas(connectionId: string, database: string, schemaNames: string[]) {
+  async function setVisibleSchemas(connectionId: string, database: string, schemaNames: string[], candidates: { names: string[]; systemNames: ReadonlySet<string> }) {
     const config = getConfig(connectionId);
     if (!config) return;
-    const key = database || "";
-    await updateVisibleSchemasConfig(connectionId, new Map([[key, schemaNames]]));
+    const key = schemaVisibilityDatabaseKey(config, database);
+    await updateNavigationVisibility(connectionId, key, { filterSchemas: true, schemaNames, schemaCandidates: candidates.names, systemSchemaNames: candidates.systemNames });
     await reloadSchemaChildren(connectionId, database);
+  }
+  async function updateNavigationVisibility(
+    connectionId: string,
+    database: string,
+    patch: {
+      showSystemSchemas?: boolean;
+      schemaNames?: string[];
+      schemaCandidates?: string[];
+      systemSchemaNames?: ReadonlySet<string>;
+      resetSchemaVisibility?: boolean;
+      databaseNames?: string[];
+      databasePatterns?: string[];
+      filterSchemas: boolean;
+      updateFilter?: boolean;
+      clearLegacyDatabaseFilter?: boolean;
+      preserveDatabasePatterns?: boolean;
+      expectedFingerprint?: string;
+    },
+  ) {
+    const initial = getConfig(connectionId);
+    if (!initial) throw new Error("Connection not found");
+    const expectedFingerprint = patch.expectedFingerprint ?? connectionConfigFingerprint(initial);
+    const update = { ...patch, schemaNames: patch.schemaNames?.slice(), databaseNames: patch.databaseNames?.slice() };
+    const apply = (config: ConnectionConfig): ConnectionConfig => {
+      const next = { ...config };
+      if (update.showSystemSchemas !== undefined) next.show_system_schemas = update.showSystemSchemas;
+      if (update.filterSchemas && update.updateFilter !== false && (update.schemaCandidates || update.resetSchemaVisibility)) {
+        const visibility = config.schema_visibility;
+        const names = update.schemaCandidates ?? [];
+        const systemNames = update.systemSchemaNames ?? new Set<string>();
+        const previous = schemaVisibilityNeedsMigration(config, database) ? migrateSchemaVisibility(config, database, names, systemNames).databases[database] : visibility?.databases[database];
+        next.schema_visibility = {
+          migrate_legacy: visibility?.migrate_legacy ?? true,
+          databases: { ...visibility?.databases, [database]: update.resetSchemaVisibility ? {} : schemaVisibilityOverrides(names, update.schemaNames ?? [], systemNames, previous) },
+        };
+      } else if (update.filterSchemas && update.updateFilter !== false) {
+        let schemas = { ...config.visible_schemas };
+        if (update.schemaNames !== undefined) schemas = { ...schemas, [database]: [...update.schemaNames] };
+        else delete schemas[database];
+        next.visible_schemas = Object.keys(schemas).length ? schemas : undefined;
+        if (update.clearLegacyDatabaseFilter) {
+          next.visible_databases = undefined;
+          next.visible_database_patterns = undefined;
+        }
+      } else if (!update.filterSchemas && update.updateFilter !== false) {
+        next.visible_databases = update.databaseNames?.slice();
+        if (!update.preserveDatabasePatterns) next.visible_database_patterns = update.databasePatterns?.slice();
+      }
+      return next;
+    };
+    return runConnectionConfigWrite(connectionId, async () => {
+      const config = getConfig(connectionId);
+      if (!config || expectedFingerprint !== connectionConfigFingerprint(config)) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+      await persistConnections([apply(config)]);
+      const current = getConfig(connectionId);
+      if (!current || expectedFingerprint !== connectionConfigFingerprint(current)) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+      const committed = apply(current);
+      connections.value = connections.value.map((connection) => (connection.id === connectionId ? committed : connection));
+      if (update.schemaCandidates || update.resetSchemaVisibility) invalidateCompletionSchemaChoices(connectionId, connectionUsesVisibleSchemaFilter(committed) ? undefined : database);
+      if (JSON.stringify(current.visible_databases) !== JSON.stringify(committed.visible_databases) || JSON.stringify(current.visible_database_patterns) !== JSON.stringify(committed.visible_database_patterns)) clearCompletionDatabases(connectionId);
+      rebuildTreeNodes();
+      return committed;
+    });
+  }
+  function reprojectNavigationPresentation(node: TreeNode, invalidate = true) {
+    if (!["connection", "connection-group", "database", "schema", "doris-catalog", "linked-server-root", "linked-server", "linked-server-catalog", "linked-server-schema"].includes(node.type)) return;
+    for (const child of node.children ?? []) reprojectNavigationPresentation(child, invalidate);
+    if (!node.connectionId || !node.children || !["schema", "database", "linked-server-schema"].includes(node.type)) return;
+    if (node.children.some((child) => child.type === "schema" || child.type === "linked-server-schema" || child.type === "database")) return;
+    const config = getConfig(node.connectionId);
+    if (sidebarNavigationSettings(useSettingsStore().editorSettings, node.connectionId).sidebarObjectDisplay !== "grouped") return;
+    const databaseType = effectiveDatabaseTypeForConnection(config);
+    if (node.children.some((child) => objectTypesForGroupNode(child.type, databaseType))) return;
+    const groups = buildObjectGroupPlaceholderNodes({
+      nodeId: node.id,
+      connectionId: node.connectionId,
+      database: node.database ?? "",
+      schema: node.schema,
+      objectTypes: sidebarObjectTypesForScope(config, node.database, node.schema),
+      groupOverrides: driverProfileObjectTreeProfileForConnection(config)?.groupOverrides,
+    });
+    const kinds = new Set(groups.flatMap((group) => objectTypesForGroupNode(group.type, databaseType) ?? []));
+    const objectNodeTypes = new Set<TreeNodeType>(["table", "view", "materialized_view", "procedure", "function", "trigger", "event", "sequence", "index", "synonym", "job", "package", "package-body", "type", "type-body"]);
+    const kind = (child: TreeNode) => normalizedObjectTreeKind(child.tableType ?? child.type.replaceAll("-", "_").toUpperCase());
+    const objectNodes = node.children.filter((child) => child.vgroupId || (objectNodeTypes.has(child.type) && kinds.has(kind(child))));
+    if (!objectNodes.length && !isTreeNodeChildrenLoaded(node.id)) return;
+    const completeTables = !node.isLoading && isTreeNodeChildrenLoaded(node.id) && node.objectCount !== undefined && !node.oracleNavigationStatus && !node.children.some((child) => child.type === "load-more");
+    if (invalidate) finishTreeNodeLoad(beginTreeNodeLoad(node));
+    const remaining = new Set(objectNodes);
+    for (const group of groups) {
+      Object.assign(group, { catalog: node.catalog, linkedServer: node.linkedServer, linkedCatalog: node.linkedCatalog, linkedSchema: node.linkedSchema });
+      const types = objectTypesForGroupNode(group.type, databaseType) ?? [];
+      group.children = objectNodes.filter((child) => (child.vgroupId ? group.type === `group-${child.vgroupKind ?? "tables"}` : types.includes(kind(child))));
+      group.children.forEach((child) => remaining.delete(child));
+      group.oracleNavigationStatus = node.oracleNavigationStatus;
+      if (group.type === "group-tables" && completeTables && !group.children.some((child) => child.vgroupId)) {
+        group.objectCount = group.children.length;
+        loadedTreeNodeChildrenIds.value.add(group.id);
+      }
+    }
+    node.children = [...groups, ...node.children.filter((child) => !objectNodes.includes(child) && child.type !== "load-more"), ...remaining];
+  }
+  async function refreshNavigationPresentation(connectionId: string, options?: { visibilityChanged?: boolean }) {
+    if (!connectedIds.value.has(connectionId)) return;
+    const node = findConnectionNode(connectionId);
+    if (!node) return;
+    if (options?.visibilityChanged) await refreshTreeNode(node, { visibilityOnly: true });
+    else reprojectNavigationPresentation(node);
   }
 
   async function clearVisibleSchemas(connectionId: string, database: string) {
     const config = getConfig(connectionId);
-    if (!config || !config.visible_schemas) return;
-    const key = database || "";
-    await updateVisibleSchemasConfig(connectionId, new Map([[key, undefined]]));
+    if (!config || (!config.visible_schemas && !config.schema_visibility)) return;
+    const key = schemaVisibilityDatabaseKey(config, database);
+    if (config.schema_visibility) await updateNavigationVisibility(connectionId, key, { filterSchemas: true, resetSchemaVisibility: true });
+    else await updateVisibleSchemasConfig(connectionId, key, undefined);
     await reloadSchemaChildren(connectionId, database);
   }
 
-  async function applyVisibleSchemasToDatabases(connectionId: string, database: string, schemaNames: string[], currentAction: "none" | "clear" | "set" = "set") {
-    const config = getConfig(connectionId);
-    if (!config || !schemaNames.length) return;
-    const revision = connectionStateRevision(connectionId);
-    const databases = await withMetadataLoadTimeout(connectionId, api.listDatabases(connectionId), "databases");
-    const visibleDatabases = filterDatabaseNamesForConnection(
-      databases.map(({ name }) => name),
-      config,
+  async function updateVisibleSchemasConfig(connectionId: string, database: string, schemaNames: string[] | undefined) {
+    if (!getConfig(connectionId)) return;
+    await updateNavigationVisibility(connectionId, database, { filterSchemas: true, schemaNames });
+  }
+  async function captureSidebarSchemaRenameTarget(config: ConnectionConfig): Promise<string | undefined> {
+    if (config.one_time || ephemeralConnectionIds.has(config.id)) return;
+    const urlAuthority = (url: string | undefined) => {
+      try {
+        return new URL((url ?? "").trim().replace(/^jdbc:/, "")).host || null;
+      } catch {
+        return null;
+      }
+    };
+    const stamp = await api.capturePostgresSchemaRenameTarget(
+      config.id,
+      {
+        host: config.host,
+        port: config.port,
+        username: config.username,
+        database: resolveDefaultDatabase(config, []),
+        urlAuthority: urlAuthority(config.connection_string),
+        transport: (config.transport_layers ?? [])
+          .filter((layer) => layer.enabled !== false)
+          .map((layer) => ({
+            kind: layer.type,
+            profileId: layer.profile_id ?? "",
+            host: layer.type === "http_tunnel" ? (urlAuthority(layer.url) ?? "") : layer.host,
+            port: layer.type === "http_tunnel" ? null : layer.port,
+            username: layer.type === "http_tunnel" ? "" : layer.type === "ssh" ? layer.user : (layer.username ?? ""),
+          })),
+      },
+      config.postgres_schema_rename_proof,
     );
-    const selections = new Map<string, string[] | undefined>();
-    if (currentAction === "clear") {
-      selections.set(database, undefined);
-    } else if (currentAction === "set") {
-      selections.set(database, schemaNames);
-    }
-    for (const name of new Set(visibleDatabases)) {
-      if (name === database) continue;
-      const schemas = await withMetadataLoadTimeout(connectionId, api.listSchemas(connectionId, name), `schemas for ${name}`);
-      const matching = normalizeVisibleSchemaSelection(schemaNames, schemas);
-      if (matching.length) selections.set(name, matching);
-    }
-    if (getConfig(connectionId) !== config || !isCurrentConnectionStateRevision(connectionId, revision)) {
-      throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-    }
-
-    // Resolve the whole selection before persisting so metadata errors cannot leave a partial update.
-    await updateVisibleSchemasConfig(connectionId, selections);
-    await reloadSchemaChildren(connectionId, ...selections.keys());
+    if (!stamp) throw new Error(i18n.global.t("contextMenu.renameSchemaTargetChanged"));
+    return stamp;
   }
 
-  async function updateVisibleSchemasConfig(connectionId: string, selections: ReadonlyMap<string, string[] | undefined>) {
-    const idx = connections.value.findIndex((connection) => connection.id === connectionId);
-    if (idx < 0) return;
-    const nextSchemas = new Map(Object.entries(connections.value[idx].visible_schemas ?? {}));
-    for (const [database, schemaNames] of selections) {
-      if (schemaNames) nextSchemas.set(database, schemaNames);
-      else nextSchemas.delete(database);
-    }
-    const nextConnections = [...connections.value];
-    nextConnections[idx] = {
-      ...nextConnections[idx],
-      visible_schemas: nextSchemas.size ? Object.fromEntries(nextSchemas) : undefined,
-    };
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
-    rebuildTreeNodes();
-  }
+  async function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string, catalog: string | undefined, expected: { fingerprint: string; revision: number; stamp?: string }) {
+    if (oldName === newName) return;
+    const matchesExpected = (config: ConnectionConfig | undefined): config is ConnectionConfig => !!config && connectionStateRevision(connectionId) === expected.revision && connectionConfigFingerprint(config) === expected.fingerprint;
+    await runConnectionConfigWrite(connectionId, async () => {
+      let config = getConfig(connectionId);
+      if (!matchesExpected(config)) return;
+      let stored: import("@/types/database").PostgresSchemaRenamePreferences | undefined;
+      const migrateSelection = () => {
+        const container: RelationalNavigationContainer = { connectionId, database, catalog, kind: "schema" };
+        try {
+          const saved = globalThis.localStorage?.getItem("dbx-relational-navigation-scopes");
+          if (saved) relationalNavigationSelections.value = parseRelationalNavigationSelections(saved);
+        } catch {}
+        const selection = relationalNavigationSelections.value[relationalNavigationContainerKey(container)];
+        if (selection?.kind === "named" && selection.name === oldName) setRelationalNavigationSelection(container, { kind: "named", name: newName });
+      };
+      if (expected.stamp) {
+        try {
+          const response = await api.savePostgresSchemaRenamePreferences(connectionId, database, oldName, newName, expected.stamp);
+          config = getConfig(connectionId);
+          if (!response || !matchesExpected(config)) return;
+          stored = response;
+        } catch (error) {
+          if (matchesExpected(getConfig(connectionId))) migrateSelection();
+          throw error;
+        }
+      } else if (!config.one_time && !ephemeralConnectionIds.has(config.id)) {
+        return;
+      }
 
-  async function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string) {
-    const index = connections.value.findIndex((connection) => connection.id === connectionId);
-    const config = connections.value[index];
-    if (!config) return;
-    const visibleSchemas = config.visible_schemas?.[database];
-    const renamedVisibleSchemas = visibleSchemas?.includes(oldName) ? [...new Set(visibleSchemas.map((name) => (name === oldName ? newName : name)))] : undefined;
-    const updateDefaultSchema = config.default_schema === oldName && resolveDefaultDatabase(config, []) === database;
-    if (!renamedVisibleSchemas && !updateDefaultSchema) return;
+      const key = schemaVisibilityDatabaseKey(config, database);
+      const visibleSchemas = { ...config.visible_schemas };
+      const previousNames = visibleSchemas[key];
+      if (stored) {
+        if (stored.visibleSchemas) visibleSchemas[key] = stored.visibleSchemas;
+        else delete visibleSchemas[key];
+      } else if (previousNames?.includes(oldName)) {
+        visibleSchemas[key] = [...new Set(previousNames.map((name) => (name === oldName ? newName : name)))];
+      }
+      const visibility = config.schema_visibility;
+      const overrides = visibility?.databases[key];
+      let renamedVisibility = visibility;
+      if (stored) {
+        const databases = { ...visibility?.databases };
+        if (stored.schemaVisibility) databases[key] = stored.schemaVisibility;
+        else delete databases[key];
+        if (visibility || stored.migrateLegacy !== null) renamedVisibility = { migrate_legacy: stored.migrateLegacy ?? visibility?.migrate_legacy ?? true, databases };
+      } else if (visibility && overrides && Object.prototype.hasOwnProperty.call(overrides, oldName)) {
+        const renamedOverrides = { ...overrides, [newName]: overrides[oldName] };
+        delete renamedOverrides[oldName];
+        renamedVisibility = { ...visibility, databases: { ...visibility.databases, [key]: renamedOverrides } };
+      }
 
-    const updated = [...connections.value];
-    updated[index] = {
-      ...config,
-      default_schema: updateDefaultSchema ? newName : config.default_schema,
-      visible_schemas: renamedVisibleSchemas ? { ...config.visible_schemas, [database]: renamedVisibleSchemas } : config.visible_schemas,
-    };
-    await persistConnections(updated);
-    connections.value = updated;
-    rebuildTreeNodes();
+      const defaultSchema = stored ? (stored.defaultSchema ?? undefined) : config.default_schema === oldName && resolveDefaultDatabase(config, []) === database ? newName : config.default_schema;
+      const patch = {
+        default_schema: defaultSchema,
+        visible_schemas: Object.keys(visibleSchemas).length ? visibleSchemas : undefined,
+        schema_visibility: renamedVisibility,
+      };
+      migrateSelection();
+      connections.value = connections.value.map((connection) => (connection.id === connectionId ? { ...connection, ...patch } : connection));
+      invalidateCompletionCache(connectionId, database);
+      rebuildTreeNodes();
+    });
   }
 
   // Catalog-less generic JDBC servers (e.g. Zenith / GaussDB 100) only report the
@@ -5104,7 +6448,7 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function loadDatabases(connectionId: string, options?: LoadTreeOptions) {
-    if (options?.force) {
+    if (options?.force && !options.background && !options.visibilityOnly) {
       // Single-database engines keep their schemas under the connection root, so
       // creating or dropping one lands here instead of loadSchemas. A forced
       // database reload is therefore also a "schema set changed" signal and must
@@ -5114,7 +6458,8 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     const configForScope = getConfig(connectionId);
     const searchFilter = activeTreeLoadSearchFilter(options);
-    if (!options?.force && !options?.connectedOnly && !searchFilter) {
+    const needsSchemaMigration = configForScope && (connectionUsesVisibleSchemaFilter(configForScope) || configForScope.db_type === "duckdb") && needsPersistentSchemaMigration(configForScope, configForScope.db_type === "duckdb" ? "main" : configForScope.database || "");
+    if (!needsSchemaMigration && !options?.force && !options?.connectedOnly && !searchFilter) {
       const cacheHit = await hydrateConnectionRootFromCache(connectionId, configForScope);
       if (cacheHit) {
         // Render the last known metadata immediately; network validation and refresh
@@ -5141,22 +6486,25 @@ export const useConnectionStore = defineStore("connection", () => {
             load = reclaimTreeNodeLoad(load, node);
           }
           const config = getConfig(connectionId);
-          if (useCachedChildren(node, options, load)) {
+          if (!needsSchemaMigration && useCachedChildren(node, options, load)) {
             scheduleMissingPrimaryVisibleObjectNamesRefresh(connectionId, config, options);
             return;
           }
 
+          relationalNavigationDiscovery.delete(node.id);
+
           if (config?.db_type === "duckdb") {
-            const cacheKey = schemaCacheKey(connectionId, "duckdb-root");
-            if (!options?.force) {
-              const cached = await loadPersistedTreeChildren(node, cacheKey, load);
+            const cacheKey = () => connectionRootCacheKey(connectionId, getConfig(connectionId) ?? config)!;
+            if (!needsSchemaMigration && !options?.force) {
+              const cached = await loadPersistedTreeChildren(node, cacheKey(), load, { freshOnly: options?.background, background: options?.background });
               if (cached.hit) {
                 if (cached.isStale) refreshStaleTreeNode(node);
                 else scheduleMissingPrimaryVisibleObjectNamesRefresh(connectionId, config, options);
                 return;
               }
             }
-            const [databases, schemas] = await Promise.all([withMetadataLoadTimeout(connectionId, api.listDatabases(connectionId), "databases"), withMetadataLoadTimeout(connectionId, api.listSchemas(connectionId, "main"), "schemas")]);
+            const [databases, selection] = await Promise.all([withMetadataLoadTimeout(connectionId, api.listDatabases(connectionId), "databases"), readVisibleSchemaSelection(connectionId, "main", options?.force === true && !options.background && !options.visibilityOnly, options?.background)]);
+            const schemas = selection.visibleNames;
             setDatabaseCompatibilityModesFromDatabases(connectionId, databases);
             const databaseNames = databases.map((database) => database.name);
             const visibleNames = filterDatabaseNamesForConnection(databaseNames, config);
@@ -5170,22 +6518,22 @@ export const useConnectionStore = defineStore("connection", () => {
             pruneDatabaseVGroups({ connectionId, objectType: "databases" }, databaseNames);
             recordPrimaryVisibleObjectNames(connectionId, databaseNames);
             setChildren(targetNode, children, { trustEmptyConnectionChildren: databaseNames.length > 0 && visibleNames.length === 0 });
-            await savePersistedConnectionTreeChildren(cacheKey, targetNode.children || children);
+            await savePersistedConnectionTreeChildren(cacheKey(), targetNode.children || children);
           } else if (config && connectionUsesVisibleSchemaFilter(config)) {
-            const schemaFilterConfig = config;
-            const effectiveDb = schemaFilterConfig.database || "";
-            const showSystemSchemas = schemaFilterConfig.show_system_schemas === true;
-            const cacheKey = schemaCacheKey(connectionId, effectiveDb, config.db_type === "oracle" ? "schemas-v2" : "schemas", showSystemSchemas ? "show-system" : "hide-system");
-            if (!options?.force) {
-              const cached = await loadPersistedTreeChildren(node, cacheKey, load);
+            const effectiveDb = config.database || "";
+            const cacheKey = () => connectionRootCacheKey(connectionId, getConfig(connectionId) ?? config)!;
+            if (!needsSchemaMigration && !options?.force) {
+              const cached = await loadPersistedTreeChildren(node, cacheKey(), load, { freshOnly: options?.background, background: options?.background });
               if (cached.hit) {
                 if (cached.isStale) refreshStaleTreeNode(node);
                 else scheduleMissingPrimaryVisibleObjectNamesRefresh(connectionId, config, options);
                 return;
               }
             }
-            const schemas = await withMetadataLoadTimeout(connectionId, api.listSchemas(connectionId, effectiveDb), "schemas");
-            const visibleSchemas = filterSchemaNamesForConnection(schemas, schemaFilterConfig, effectiveDb || "", { showSystemSchemas });
+            const { names: schemas, visibleNames: visibleSchemas } = await readVisibleSchemaSelection(connectionId, effectiveDb, options?.force === true && !options.background && !options.visibilityOnly, options?.background);
+            if (!treeNodeLoadTarget(load)) return;
+            if (effectiveDatabaseTypeForConnection(config) === "oracle") await readRelationalNavigationDefault({ connectionId, kind: "schema" });
+            if (!treeNodeLoadTarget(load)) return;
             const schemaNodes: TreeNode[] = sortSidebarNames(visibleSchemas).map((s) => ({
               id: `${connectionId}:${s}:${s}`,
               label: s,
@@ -5200,8 +6548,8 @@ export const useConnectionStore = defineStore("connection", () => {
             const targetNode = treeNodeLoadTarget(load);
             if (!targetNode) return;
             recordPrimaryVisibleObjectNames(connectionId, schemas);
-            setChildren(targetNode, withSavedSqlRoot(connectionId, pageTreeChildren(node, schemaNodes), targetNode), { trustEmptyConnectionChildren: schemas.length > 0 && visibleSchemas.length === 0 });
-            await savePersistedConnectionTreeChildren(cacheKey, targetNode.children || schemaNodes);
+            setChildren(targetNode, withSavedSqlRoot(connectionId, pageTreeChildren(targetNode, schemaNodes), targetNode), { trustEmptyConnectionChildren: schemas.length > 0 && visibleSchemas.length === 0 });
+            await savePersistedConnectionTreeChildren(cacheKey(), targetNode.children || schemaNodes);
           } else {
             // Doris / StarRocks multi-catalog: when external catalogs exist,
             // render a catalog grouping layer (catalog → database → tables).
@@ -5217,7 +6565,7 @@ export const useConnectionStore = defineStore("connection", () => {
             if (dorisCatalogs && shouldShowDorisCatalogTree(dorisCatalogs)) {
               const cacheKey = schemaCacheKey(connectionId, "doris-catalogs");
               if (!options?.force) {
-                const cached = await loadPersistedTreeChildren(node, cacheKey, load);
+                const cached = await loadPersistedTreeChildren(node, cacheKey, load, { freshOnly: options?.background, background: options?.background });
                 if (cached.hit) {
                   if (cached.isStale) refreshStaleTreeNode(node);
                   return;
@@ -5247,7 +6595,7 @@ export const useConnectionStore = defineStore("connection", () => {
               const sqlserver = config?.db_type === "sqlserver";
               const cacheKey = connectionDatabaseListCacheKey(connectionId, config);
               if (!options?.force) {
-                const cached = await loadPersistedTreeChildren(node, cacheKey, load);
+                const cached = await loadPersistedTreeChildren(node, cacheKey, load, { freshOnly: options?.background, background: options?.background });
                 if (cached.hit) {
                   if (cached.isStale) refreshStaleTreeNode(node);
                   else scheduleMissingPrimaryVisibleObjectNamesRefresh(connectionId, config, options);
@@ -5313,17 +6661,25 @@ export const useConnectionStore = defineStore("connection", () => {
               );
               setChildren(targetNode, children, { trustEmptyConnectionChildren: databases.length > 0 && visibleNames.length === 0 });
               await savePersistedConnectionTreeChildren(cacheKey, targetNode.children || children);
-              await expandCatalogLessJdbcDefaultDatabase(treeNodeLoadTarget(load), config);
+              if (!options?.background) await expandCatalogLessJdbcDefaultDatabase(treeNodeLoadTarget(load), config);
             }
           }
           const liveNode = treeNodeLoadTarget(load);
-          if (liveNode) liveNode.isExpanded = true;
-          if (options?.force) void loadSidebarDatabaseStorage(connectionId, { force: true });
+          if (liveNode) {
+            if (!options?.background) liveNode.isExpanded = true;
+            await markRelationalNavigationDiscovered(liveNode);
+          }
+          if (options?.force && !options.background) void loadSidebarDatabaseStorage(connectionId, { force: true });
         } catch (e) {
+          if (isSupersededConnectionAttempt(e) && !treeNodeLoadTarget(load)) return;
           recordMetadataLoadError(connectionId, e, load);
           throw e;
         } finally {
           finishTreeNodeLoad(load);
+          if (relationalNavigationPendingInitialization.delete(connectionId))
+            queueMicrotask(() => {
+              void initializeRelationalNavigation(connectionId).catch(() => undefined);
+            });
         }
       },
       options,
@@ -5922,7 +7278,7 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function loadSchemas(connectionId: string, database: string, options?: LoadTreeOptions) {
-    if (options?.force) {
+    if (options?.force && !options.background && !options.visibilityOnly) {
       // A forced reload is the app's "the schema set changed" signal (create/drop, or an
       // explicit refresh). Completion and the editor's schema picker hold their own
       // copies, so both have to go with it (#14582).
@@ -5942,32 +7298,41 @@ export const useConnectionStore = defineStore("connection", () => {
         if (!node) return;
         let load = beginTreeNodeLoad(node);
         try {
-          await ensureConnected(connectionId);
+          if (options?.connectedOnly) {
+            if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+          } else await ensureConnected(connectionId);
           load = reclaimTreeNodeLoad(load, node);
-          if (useCachedChildren(node, options, load)) return;
           const config = getConfig(connectionId);
+          const needsMigration = needsPersistentSchemaMigration(config, database);
+          if (!needsMigration && useCachedChildren(node, options, load)) return;
           const showSystemSchemas = config?.show_system_schemas === true;
           // Invalidate children cached before Xugu's public synonym ordering
           // or before Kingbase schema nodes included comments.
-          const cacheVersion = ownerAwareMetadataCacheVersion(config, config?.db_type === "xugu" || config?.db_type === "kingbase" ? "schemas-v5" : "schemas-v3");
-          const cacheKey = schemaCacheKey(connectionId, database, cacheVersion, showSystemSchemas ? "show-system" : "hide-system");
-          if (!options?.force) {
-            const cached = await loadPersistedTreeChildren(node, cacheKey, load);
+          const schemaCacheBase =
+            effectiveDatabaseTypeForConnection(config) === "oracle"
+              ? "schemas-v6-oracle-maintained"
+              : supportsOracleDatabaseLinks(effectiveDatabaseTypeForConnection(config))
+                ? "schemas-v3-schema-navigation-v1"
+                : config?.db_type === "xugu" || config?.db_type === "kingbase"
+                  ? "schemas-v5"
+                  : "schemas-v3";
+          relationalNavigationDiscovery.delete(node.id);
+          const cacheVersion = ownerAwareMetadataCacheVersion(config, schemaCacheBase);
+          const cacheKey = () => schemaCacheKey(connectionId, database, `${cacheVersion}-visibility-v1`, showSystemSchemas ? "show-system" : "hide-system", JSON.stringify(getConfig(connectionId)?.schema_visibility?.databases[schemaVisibilityDatabaseKey(config, database)]) ?? "legacy");
+          if (!needsMigration && !options?.force) {
+            const cached = await loadPersistedTreeChildren(node, cacheKey(), load, { freshOnly: options?.background, background: options?.background });
             if (cached.hit) {
               if (cached.isStale) refreshStaleTreeNode(node);
               return;
             }
           }
 
-          const schemas = sortSidebarSchemaInfos(await withMetadataLoadTimeout(connectionId, api.listSchemaInfos(connectionId, database), "schemas"), effectiveDatabaseTypeForConnection(config) === "spanner");
-          const visibleSchemaNames = new Set(
-            filterSchemaNamesForConnection(
-              schemas.map((schema) => schema.name),
-              getConfig(connectionId),
-              database,
-              { showSystemSchemas },
-            ),
-          );
+          const { infos: schemaInfos, visibleNames } = await readVisibleSchemaSelection(connectionId, database, options?.force === true && !options.background && !options.visibilityOnly, options?.background);
+          const schemas = sortSidebarSchemaInfos([...schemaInfos], effectiveDatabaseTypeForConnection(config) === "spanner");
+          if (!treeNodeLoadTarget(load)) return;
+          if (effectiveDatabaseTypeForConnection(config) === "oracle") await readRelationalNavigationDefault({ connectionId, database, kind: "schema", catalog: node.catalog });
+          if (!treeNodeLoadTarget(load)) return;
+          const visibleSchemaNames = new Set(visibleNames);
           // The public-synonym scope is a protocol namespace, not a user
           // schema. Keep it discoverable even when a visible-schema filter is
           // configured, while preserving the raw key for object routing.
@@ -6010,10 +7375,14 @@ export const useConnectionStore = defineStore("connection", () => {
           const targetNode = treeNodeLoadTarget(load);
           if (!targetNode) return;
           setChildren(targetNode, children);
-          await savePersistedTreeChildren(cacheKey, children);
+          await savePersistedTreeChildren(cacheKey(), children);
           const currentTargetNode = treeNodeLoadTarget(load);
-          if (currentTargetNode) currentTargetNode.isExpanded = true;
+          if (currentTargetNode) {
+            if (!options?.background) currentTargetNode.isExpanded = true;
+            await markRelationalNavigationDiscovered(currentTargetNode);
+          }
         } catch (e) {
+          if (isSupersededConnectionAttempt(e) && !treeNodeLoadTarget(load)) return;
           recordMetadataLoadError(connectionId, e, load);
           throw e;
         } finally {
@@ -6028,7 +7397,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const nodeId = `${connectionId}:${database}`;
     const node = findNode(treeNodes.value, nodeId);
     if (!node) return;
-    if (options?.force) {
+    if (options?.force && !options.background && !options.visibilityOnly) {
       // SQL Server schema sets load through this loader instead of loadSchemas;
       // a forced reload must drop the picker and completion caches the same way
       // so the editor cannot keep offering a stale schema list (#14582);
@@ -6037,30 +7406,37 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     let load = beginTreeNodeLoad(node);
     try {
-      await ensureConnected(connectionId);
+      if (options?.connectedOnly) {
+        if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+      } else await ensureConnected(connectionId);
       load = reclaimTreeNodeLoad(load, node);
-      if (useCachedChildren(node, options, load)) return;
-      const simpleObjectDisplay = useSettingsStore().editorSettings.sidebarObjectDisplay === "simple";
       const config = getConfig(connectionId);
+      const needsMigration = needsPersistentSchemaMigration(config, database);
+      if (!needsMigration && useCachedChildren(node, options, load)) return;
       const showSystemSchemas = config?.show_system_schemas === true;
-      const cacheKey = schemaCacheKey(connectionId, database, simpleObjectDisplay ? "sqlserver-schemas-simple-v4" : "sqlserver-schemas-grouped-v4", showSystemSchemas ? "show-system" : "hide-system");
-      if (!options?.force) {
-        const cached = await loadPersistedTreeChildren(node, cacheKey, load);
+      const cacheKey = () => schemaCacheKey(connectionId, database, "sqlserver-schemas-v6-visibility", showSystemSchemas ? "show-system" : "hide-system", JSON.stringify(getConfig(connectionId)?.schema_visibility?.databases[database]) ?? "legacy");
+      relationalNavigationDiscovery.delete(node.id);
+      if (!needsMigration && !options?.force) {
+        const cached = await loadPersistedTreeChildren(node, cacheKey(), load, { freshOnly: options?.background, background: options?.background });
         if (cached.hit) {
           if (cached.isStale) refreshStaleTreeNode(node);
           return;
         }
       }
-      const schemas = filterSchemaNamesForConnection(await api.listSchemas(connectionId, database), config, database, { showSystemSchemas });
+      const { visibleNames: schemas } = await readVisibleSchemaSelection(connectionId, database, options?.force === true && !options.background && !options.visibilityOnly, options?.background);
       const children = buildSqlServerDatabaseTreeNodes(connectionId, database, schemas);
       if (isSidebarSearchQueryChanged(options)) return;
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       setChildren(targetNode, children);
-      await savePersistedTreeChildren(cacheKey, children);
+      await savePersistedTreeChildren(cacheKey(), children);
       const currentTargetNode = treeNodeLoadTarget(load);
-      if (currentTargetNode) currentTargetNode.isExpanded = true;
+      if (currentTargetNode) {
+        if (!options?.background) currentTargetNode.isExpanded = true;
+        await markRelationalNavigationDiscovered(currentTargetNode);
+      }
     } catch (e) {
+      if (isSupersededConnectionAttempt(e) && !treeNodeLoadTarget(load)) return;
       recordMetadataLoadError(connectionId, e, load);
       throw e;
     } finally {
@@ -6146,7 +7522,9 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!node.connectionId || !node.linkedServer || !node.linkedCatalog) return;
     let load = beginTreeNodeLoad(node);
     try {
-      await ensureConnected(node.connectionId);
+      if (options?.connectedOnly) {
+        if (!connectedIds.value.has(node.connectionId) || isConnectionClosedByUser(node.connectionId)) return;
+      } else await ensureConnected(node.connectionId);
       load = reclaimTreeNodeLoad(load, node);
       if (useCachedChildren(node, options, load)) return;
       const schemas = await withMetadataLoadTimeout(node.connectionId, api.listSqlServerLinkedServerSchemas(node.connectionId, node.linkedServer, node.linkedCatalog), `linked server schemas for ${node.linkedServer}.${node.linkedCatalog}`);
@@ -6178,7 +7556,8 @@ export const useConnectionStore = defineStore("connection", () => {
             };
           }),
       );
-      targetNode.isExpanded = true;
+      if (!options?.background) targetNode.isExpanded = true;
+      await markRelationalNavigationDiscovered(targetNode);
     } catch (e) {
       recordMetadataLoadError(node.connectionId, e, load);
       throw e;
@@ -6194,7 +7573,9 @@ export const useConnectionStore = defineStore("connection", () => {
     const catalog = node.catalog;
     let load = beginTreeNodeLoad(node);
     try {
-      await ensureConnected(connectionId);
+      if (options?.connectedOnly) {
+        if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+      } else await ensureConnected(connectionId);
       load = reclaimTreeNodeLoad(load, node);
       if (useCachedChildren(node, options, load)) return;
       const config = getConfig(connectionId);
@@ -6238,7 +7619,8 @@ export const useConnectionStore = defineStore("connection", () => {
         databases.map((database) => database.name),
       );
       setChildren(targetNode, databaseNodes);
-      targetNode.isExpanded = true;
+      if (!options?.background) targetNode.isExpanded = true;
+      await markRelationalNavigationDiscovered(targetNode);
     } catch (e) {
       recordMetadataLoadError(connectionId, e, load);
       throw e;
@@ -6255,7 +7637,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const connectionId = node.connectionId;
     const { database, catalog } = node;
     const configForScope = getConfig(connectionId);
-    const simpleObjectDisplayForScope = useSettingsStore().editorSettings.sidebarObjectDisplay === "simple";
+    const simpleObjectDisplayForScope = sidebarNavigationSettings(useSettingsStore().editorSettings, connectionId).sidebarObjectDisplay === "simple";
     const objectTypesForScope = simpleObjectDisplayForScope ? supportedSidebarObjectTypes(configForScope, database) : undefined;
     const searchFilterForScope = activeTreeLoadSearchFilter(options);
     const pageSizeForScope = sidebarObjectGroupPageSize();
@@ -6272,12 +7654,14 @@ export const useConnectionStore = defineStore("connection", () => {
         offset: 0,
         sidebarDisplayMode: simpleObjectDisplayForScope ? "simple" : "grouped",
         driverProfile: metadataDriverProfile(configForScope),
-        extra: options?.sidebarTableSearchParentId ? { sidebarTableSearchParentId: options.sidebarTableSearchParentId } : undefined,
+        extra: { catalog: node.catalog, linkedServer: node.linkedServer, linkedCatalog: node.linkedCatalog, linkedSchema: node.linkedSchema, ...(options?.sidebarTableSearchParentId ? { sidebarTableSearchParentId: options.sidebarTableSearchParentId } : {}) },
       },
       async () => {
         let load = beginTreeNodeLoad(node);
         try {
-          await ensureConnected(connectionId);
+          if (options?.connectedOnly) {
+            if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+          } else await ensureConnected(connectionId);
           load = reclaimTreeNodeLoad(load, node);
           if (useCachedChildren(node, options, load)) return;
           const searchFilter = activeTreeLoadSearchFilter(options);
@@ -6289,7 +7673,7 @@ export const useConnectionStore = defineStore("connection", () => {
           });
           const cacheKey = schemaCacheKey(connectionId, `doris-catalog:${catalog}`, database, "objects-simple-v6");
           if (!options?.force && !searchFilter && !tableNameFilter) {
-            const cached = await loadPersistedTreeChildren(node, cacheKey, load);
+            const cached = await loadPersistedTreeChildren(node, cacheKey, load, { freshOnly: options?.background, background: options?.background });
             if (cached.hit) {
               if (cached.isStale) refreshStaleTreeNode(node);
               return;
@@ -6324,7 +7708,7 @@ export const useConnectionStore = defineStore("connection", () => {
             await savePersistedTreeChildren(cacheKey, children);
           }
           const currentTargetNode = treeNodeLoadTarget(load);
-          if (currentTargetNode) currentTargetNode.isExpanded = true;
+          if (currentTargetNode && !options?.background) currentTargetNode.isExpanded = true;
         } catch (e) {
           recordMetadataLoadError(connectionId, e, load);
           throw e;
@@ -6337,8 +7721,11 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function loadTables(connectionId: string, database: string, schema?: string, options?: LoadTreeOptions) {
+    if (options?.connectedOnly && (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId))) return;
     const configForScope = getConfig(connectionId);
-    const simpleObjectDisplayForScope = useSettingsStore().editorSettings.sidebarObjectDisplay === "simple";
+    const scopeNode = findNode(treeNodes.value, schema != null ? `${connectionId}:${database}:${schema}` : `${connectionId}:${database}`);
+    const canonicalDirectory = usesNativeRelationalDirectory(configForScope) && !scopeNode?.linkedServer && !activeTreeLoadSearchFilter(options) && !options?.sidebarTableSearchParentId;
+    const simpleObjectDisplayForScope = !canonicalDirectory && sidebarNavigationSettings(useSettingsStore().editorSettings, connectionId).sidebarObjectDisplay === "simple";
     const objectTypesForScope = simpleObjectDisplayForScope ? sidebarObjectTypesForScope(configForScope, database, schema) : undefined;
     const searchFilter = activeTreeLoadSearchFilter(options);
     const querySchemaForScope = connectionObjectTreeQuerySchema(configForScope, database, schema);
@@ -6349,7 +7736,7 @@ export const useConnectionStore = defineStore("connection", () => {
       schema: effectiveSchemaForScope ?? querySchemaForScope,
       nodeKind: simpleObjectDisplayForScope ? "simple-tables" : "group-tables",
     });
-    if (!options?.force && simpleObjectDisplayForScope && !searchFilter && !options?.sidebarTableSearchParentId && !tableNameFilterForScope) {
+    if (!options?.force && !options?.background && simpleObjectDisplayForScope && !searchFilter && !options?.sidebarTableSearchParentId && !tableNameFilterForScope) {
       // `schema != null`, not truthiness: Cloud Spanner's GoogleSQL default schema is the empty
       // string, and its node id carries the trailing separator (`conn:db:`). A truthiness test
       // collapses that to the database node id, so the loaded tables were attached to the
@@ -6389,25 +7776,59 @@ export const useConnectionStore = defineStore("connection", () => {
         const nodeId = schema != null ? `${connectionId}:${database}:${schema}` : `${connectionId}:${database}`;
         const node = findNode(treeNodes.value, nodeId);
         if (!node) return;
-        if (isPostgresTreeParent(node) && options?.force) invalidateMetadataCaches({ connectionId: node.connectionId, database: node.database });
+        if (isPostgresTreeParent(node) && options?.force && !options.visibilityOnly) invalidateMetadataCaches({ connectionId: node.connectionId, database: node.database });
         // ensureConnected may legitimately replace the connection lifetime.
         // Preserve navigation/config scope across it, then capture the new
         // lifetime before issuing any metadata request.
         let pgIsCurrent = postgresTreeScopeGuard(node, false);
         let load = beginTreeNodeLoad(node);
         try {
-          await ensureConnected(connectionId);
+          if (options?.connectedOnly) {
+            if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+          } else await ensureConnected(connectionId);
           load = reclaimTreeNodeLoad(load, node);
           if (!pgIsCurrent()) return;
           pgIsCurrent = postgresTreeScopeGuard(node);
-          if (useCachedChildren(node, options, load)) return;
-          const simpleObjectDisplay = useSettingsStore().editorSettings.sidebarObjectDisplay === "simple";
+          const loadDirectory = async () => {
+            const target = treeNodeLoadTarget(load);
+            if (!target) return;
+            if (options?.force) {
+              for (const source of target.children ?? []) {
+                if (!objectTypesForGroupNode(source.type, effectiveDatabaseTypeForConnection(configForScope))) continue;
+                // Refresh the directory itself. setChildren keeps loaded details for
+                // matching tables and drops the markers of removed entries.
+                loadedTreeNodeChildrenIds.value.delete(source.id);
+                confirmedEmptyTreeNodeIds.value.delete(source.id);
+                forgetFilteredObjectGroupChildren(source.id);
+                treeNodeLoads.invalidatePrefix(source.id);
+                completeRelationalDirectories.delete(source.id);
+                source.objectCount = undefined;
+                source.oracleNavigationStatus = { kind: "unknown", reason: "" };
+              }
+            }
+            const ids = new Set((target.children ?? []).filter((child) => objectTypesForGroupNode(child.type, effectiveDatabaseTypeForConnection(configForScope))).map((child) => child.id));
+            const initialPages = preloadRelationalNavigation(connectionId, ids, options?.force === true);
+            const pages = [
+              ...new Map(
+                [...ids].flatMap((id) => {
+                  const page = relationalDirectoryPages.get(id);
+                  return page?.isCurrent(id) ? [[page.key, page] as const] : [];
+                }),
+              ).values(),
+            ];
+            await Promise.all([initialPages, ...pages.map((page) => relationalNavigationQueue.enqueue(page.key, page.read, !options?.background))]);
+          };
+          if (useCachedChildren(node, options, load)) {
+            if (canonicalDirectory) await loadDirectory();
+            return;
+          }
+          const simpleObjectDisplay = !canonicalDirectory && sidebarNavigationSettings(useSettingsStore().editorSettings, connectionId).sidebarObjectDisplay === "simple";
           const searchFilter = activeTreeLoadSearchFilter(options);
           const config = getConfig(connectionId);
           const objectTreeProfile = driverProfileObjectTreeProfileForConnection(config);
           const isPublicSynonymScope = config?.db_type === "xugu" && isXuguPublicSynonymScope(schema);
           const isSchedulerJobScope = config?.db_type === "xugu" && isXuguSchedulerJobScope(schema);
-          const baseCacheVersion = objectTreeCacheVersion(config, database, schema, simpleObjectDisplay ? "objects-simple-v9" : "objects-grouped-v9");
+          const baseCacheVersion = objectTreeCacheVersion(config, database, schema, canonicalDirectory ? "objects-grouped-v10-directory" : simpleObjectDisplay ? "objects-simple-v9" : "objects-grouped-v9");
           const cacheVersion = !simpleObjectDisplay && objectTreeProfile?.cacheKey ? `${baseCacheVersion}:${objectTreeProfile.cacheKey}` : baseCacheVersion;
           const cacheKey = schemaCacheKey(connectionId, database, schema || "", cacheVersion);
           const querySchema = connectionObjectTreeQuerySchema(config, database, schema);
@@ -6420,8 +7841,9 @@ export const useConnectionStore = defineStore("connection", () => {
           });
           const isSidebarTableSearch = !!options?.sidebarTableSearchParentId;
           if (!isPostgresTreeParent(node) && !options?.force && !searchFilter && !tableNameFilter) {
-            const cached = await loadPersistedTreeChildren(node, cacheKey, load);
+            const cached = await loadPersistedTreeChildren(node, cacheKey, load, { freshOnly: options?.background, background: options?.background });
             if (cached.hit) {
+              if (canonicalDirectory) await loadDirectory();
               if (simpleObjectDisplay && !isSidebarTableSearch && supportsSchemaIndexManagement(effectiveDatabaseTypeForConnection(config))) {
                 void loadSimpleSupplementalObjectChildren({ node, nodeId, connectionId, database, querySchema, effectiveSchema, objectTypes: ["INDEX"], cacheKey, loadOptions: { ...options, force: true }, load });
               }
@@ -6481,6 +7903,10 @@ export const useConnectionStore = defineStore("connection", () => {
           if (nextObjectCount !== undefined) targetNode.objectCount = nextObjectCount;
           if (isPostgresTreeParent(targetNode) && options?.force) replaceLoadedPartitionGroups(targetNode, children);
           setChildren(targetNode, children);
+          if (simpleObjectDisplay && sidebarNavigationSettings(useSettingsStore().editorSettings, connectionId).sidebarObjectDisplay !== "simple") {
+            finishTreeNodeLoad(beginTreeNodeLoad(targetNode));
+            return;
+          }
           if (!searchFilter && !isSidebarTableSearch && !tableNameFilter) {
             await savePersistedTreeChildren(cacheKey, children, targetNode);
             // grouped 显示下这里加载的是分组占位节点；xugu 协议命名空间的空列表也不代表表被删。
@@ -6489,7 +7915,8 @@ export const useConnectionStore = defineStore("connection", () => {
           if (!pgIsCurrent()) return;
           const currentTargetNode = treeNodeLoadTarget(load);
           if (!currentTargetNode) return;
-          currentTargetNode.isExpanded = true;
+          if (!options?.background) currentTargetNode.isExpanded = true;
+          if (canonicalDirectory) await loadDirectory();
           const exactIndexSupplement = supportsSchemaIndexManagement(effectiveDatabaseTypeForConnection(config));
           if (simpleObjectDisplay && (!searchFilter || exactIndexSupplement) && !isSidebarTableSearch && nonTableObjectTypes.length > 0) {
             void loadSimpleSupplementalObjectChildren({
@@ -6517,6 +7944,12 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function loadObjectGroupFirstPage(node: TreeNode, options?: LoadTreeOptions): Promise<void> {
+    const directory = !options?.force && !activeTreeLoadSearchFilter(options) ? relationalDirectoryPages.get(node.id) : undefined;
+    if (directory?.isCurrent(node.id)) {
+      await relationalNavigationQueue.enqueue(directory.key, directory.read, true);
+      if (treeNodeInSidebarTree(node) && node.connectionId && connectedIds.value.has(node.connectionId)) node.isExpanded = true;
+      return;
+    }
     if (options?.sidebarSearch) {
       return withSidebarSearchLoad(node.connectionId, () => loadObjectGroupFirstPage(node, { ...options, sidebarSearch: false }));
     }
@@ -6543,20 +7976,6 @@ export const useConnectionStore = defineStore("connection", () => {
       nodeKind: node.type,
       catalog: node.catalog,
     });
-    if (!isSchemaIndexGroup(node) && !options?.force && !searchFilter && !options?.sidebarTableSearchParentId && !tableNameFilterForScope) {
-      if (isPostgresTreeParent(node) && !isTreeNodeChildrenLoaded(node.id)) {
-        const restored = await hydratePostgresTree(node, objectGroupCacheKey(node));
-        if (restored !== "miss") {
-          if (restored === "hit") options?.onChildrenApplied?.(node);
-          return;
-        }
-        options = { ...options, force: true };
-      } else if (!isPostgresTreeParent(node) && (await hydrateTreeNodeFromCache(node, objectGroupCacheKey(node)))) {
-        forgetFilteredObjectGroupChildren(node.id);
-        void loadObjectGroupFirstPage(node, { ...options, force: true }).catch(() => undefined);
-        return;
-      }
-    }
     return runTreeMetadataLoad(
       {
         kind: "object-group",
@@ -6568,13 +7987,26 @@ export const useConnectionStore = defineStore("connection", () => {
         searchFilter: activeTreeLoadSearchFilter(options),
         limit: pageSizeForScope + 1,
         offset: 0,
-        sidebarDisplayMode: useSettingsStore().editorSettings.sidebarObjectDisplay,
         driverProfile: metadataDriverProfile(configForScope),
-        extra: options?.sidebarTableSearchParentId ? { sidebarTableSearchParentId: options.sidebarTableSearchParentId } : undefined,
+        extra: { catalog: node.catalog, linkedServer: node.linkedServer, linkedCatalog: node.linkedCatalog, linkedSchema: node.linkedSchema, ...(options?.sidebarTableSearchParentId ? { sidebarTableSearchParentId: options.sidebarTableSearchParentId } : {}) },
       },
       async () => {
         if (!node.connectionId || !hasTreeNodeDatabaseContext(node)) return;
-        if (isPostgresTreeParent(node) && options?.force) invalidateMetadataCaches({ connectionId: node.connectionId, database: node.database });
+        if (!isSchemaIndexGroup(node) && !options?.force && !searchFilter && !options?.sidebarTableSearchParentId && !tableNameFilterForScope) {
+          if (isPostgresTreeParent(node) && !isTreeNodeChildrenLoaded(node.id)) {
+            const restored = await hydratePostgresTree(node, objectGroupCacheKey(node));
+            if (restored !== "miss") {
+              if (restored === "hit") options?.onChildrenApplied?.(node);
+              return;
+            }
+            options = { ...options, force: true };
+          } else if (!isPostgresTreeParent(node) && (await hydrateTreeNodeFromCache(node, objectGroupCacheKey(node)))) {
+            forgetFilteredObjectGroupChildren(node.id);
+            void loadObjectGroupFirstPage(node, { ...options, force: true }).catch(() => undefined);
+            return;
+          }
+        }
+        if (isPostgresTreeParent(node) && options?.force && !options.visibilityOnly) invalidateMetadataCaches({ connectionId: node.connectionId, database: node.database });
         // ensureConnected may legitimately replace the connection lifetime.
         // Preserve navigation/config scope across it, then capture the new
         // lifetime before issuing any metadata request.
@@ -6608,7 +8040,7 @@ export const useConnectionStore = defineStore("connection", () => {
           const isSidebarTableSearch = !!options?.sidebarTableSearchParentId;
           const globalPageSearch = (config?.db_type === "oceanbase-oracle" || isSchemaIndexGroup(node) || triggerObjectReadOptions(node.connectionId, objectTypes, node.catalog)) && !isSidebarTableSearch ? searchFilter : undefined;
           if (!isPostgresTreeParent(node) && !isSchemaIndexGroup(node) && !options?.force && !searchFilter && !tableNameFilter) {
-            const cached = await loadPersistedTreeChildren(node, cacheKey, load);
+            const cached = await loadPersistedTreeChildren(node, cacheKey, load, { freshOnly: options?.background, background: options?.background });
             if (cached.hit) {
               forgetFilteredObjectGroupChildren(node.id);
               if (cached.isStale) refreshStaleTreeNode(node);
@@ -6668,6 +8100,7 @@ export const useConnectionStore = defineStore("connection", () => {
               objectCount: targetNode.objectCount,
             });
           }
+          targetNode.oracleNavigationStatus = undefined;
           targetNode.objectCount = nextObjectCount;
           if (isReusableTreeParent(targetNode) && options?.force) replaceLoadedPartitionGroups(targetNode, children);
           setChildren(targetNode, children);
@@ -6683,6 +8116,11 @@ export const useConnectionStore = defineStore("connection", () => {
           const currentTargetNode = treeNodeLoadTarget(load);
           if (currentTargetNode) currentTargetNode.isExpanded = true;
         } catch (e) {
+          const failedTarget = treeNodeLoadTarget(load);
+          if (failedTarget) {
+            failedTarget.oracleNavigationStatus = directoryNavigationError(e);
+            failedTarget.objectCount = undefined;
+          }
           recordMetadataLoadError(node.connectionId, e, load);
           throw e;
         } finally {
@@ -6795,7 +8233,7 @@ export const useConnectionStore = defineStore("connection", () => {
         limit: loadMore.pageSize + 1,
         offset: loadMore.offset,
         ...(loadMore.objectType ? { extra: { objectType: loadMore.objectType } } : {}),
-        sidebarDisplayMode: useSettingsStore().editorSettings.sidebarObjectDisplay,
+        sidebarDisplayMode: sidebarNavigationSettings(useSettingsStore().editorSettings, parentConnectionId).sidebarObjectDisplay,
         driverProfile: metadataDriverProfile(configForScope),
       },
       async () => {
@@ -6951,14 +8389,17 @@ export const useConnectionStore = defineStore("connection", () => {
     );
   }
 
-  async function loadExtensions(connectionId: string, database: string) {
+  async function loadExtensions(connectionId: string, database: string, options?: LoadTreeOptions & { isCurrent?: () => boolean }) {
     const node = findNode(treeNodes.value, `${connectionId}:${database}:__extensions`);
     if (!node) return;
     let load = beginTreeNodeLoad(node);
     try {
-      await ensureConnected(connectionId);
+      if (options?.connectedOnly) {
+        if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+      } else await ensureConnected(connectionId);
       load = reclaimTreeNodeLoad(load, node);
-      if (useCachedChildren(node, undefined, load)) return;
+      if (options?.isCurrent?.() === false) return;
+      if (node.objectCount !== undefined && useCachedChildren(node, options, load)) return;
       const extensions = await withMetadataLoadTimeout(connectionId, api.listExtensions(connectionId, database), "extensions");
       const children: TreeNode[] = extensions.map((ext) => ({
         id: `${node.id}:${ext.schema || ""}:${ext.name}`,
@@ -6971,12 +8412,20 @@ export const useConnectionStore = defineStore("connection", () => {
         meta: ext,
         isExpanded: false,
       }));
+      if (options?.isCurrent?.() === false) return;
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       setChildren(targetNode, children);
+      targetNode.oracleNavigationStatus = undefined;
       targetNode.objectCount = children.length;
-      targetNode.isExpanded = true;
+      if (!options?.background) targetNode.isExpanded = true;
     } catch (e) {
+      if (options?.isCurrent?.() === false) return;
+      const targetNode = treeNodeLoadTarget(load);
+      if (targetNode) {
+        targetNode.oracleNavigationStatus = directoryNavigationError(e);
+        targetNode.objectCount = undefined;
+      }
       recordMetadataLoadError(connectionId, e, load);
       throw e;
     } finally {
@@ -6997,7 +8446,7 @@ export const useConnectionStore = defineStore("connection", () => {
         searchFilter: target.tableName,
         limit: sidebarObjectGroupPageSize() + 1,
         offset: 0,
-        sidebarDisplayMode: useSettingsStore().editorSettings.sidebarObjectDisplay,
+        sidebarDisplayMode: sidebarNavigationSettings(useSettingsStore().editorSettings, target.connectionId).sidebarObjectDisplay,
         driverProfile: metadataDriverProfile(config),
         extra: target.catalog ? { catalog: target.catalog } : undefined,
       },
@@ -7023,7 +8472,7 @@ export const useConnectionStore = defineStore("connection", () => {
         }
 
         const pageSize = sidebarObjectGroupPageSize();
-        const simpleObjectDisplay = useSettingsStore().editorSettings.sidebarObjectDisplay === "simple";
+        const simpleObjectDisplay = sidebarNavigationSettings(useSettingsStore().editorSettings, target.connectionId).sidebarObjectDisplay === "simple";
         // A query tab can reach locate without a schema (a toolbar "new query" tab,
         // or a reopened .sql file), and on a schema tree the table then lives under
         // one of the database's schema nodes. Resolve the schema per node instead of
@@ -7033,7 +8482,18 @@ export const useConnectionStore = defineStore("connection", () => {
         const schemaForNode = (nodeSchema?: string) => target.schema ?? nodeSchema;
         let loaded = false;
 
-        if (simpleObjectDisplay) {
+        const canonicalGroups = usesNativeRelationalDirectory(config)
+          ? findTreeNodes(
+              treeNodes.value,
+              (node) =>
+                ["group-tables", "group-dolt-system-tables", "group-views", "group-materialized-views"].includes(node.type) &&
+                node.connectionId === target.connectionId &&
+                sameSidebarObjectName(node.database, target.database) &&
+                (!target.schema || sameSidebarObjectName(node.schema, target.schema)) &&
+                !node.linkedServer,
+            )
+          : [];
+        if (simpleObjectDisplay && !canonicalGroups.length) {
           const schemaParents = target.schema
             ? [
                 findNode(treeNodes.value, `${target.connectionId}:${target.database}:${target.schema}`) ??
@@ -7095,10 +8555,19 @@ export const useConnectionStore = defineStore("connection", () => {
           const objectTypes = objectTypesForGroupNode(group.type);
           const parentNodeId = objectGroupRefreshParentId(group);
           if (!objectTypes || !parentNodeId) continue;
-
-          let load = beginTreeNodeLoad(group);
+          const canonical = canonicalGroups.includes(group);
+          if (canonical) {
+            if (findTreeNodes(group.children ?? [], (node) => ["table", "view", "materialized_view"].includes(node.type) && sameSidebarObjectName(node.objectName ?? node.label, target.tableName)).length) {
+              group.isExpanded = true;
+              loaded = true;
+              continue;
+            }
+            if (completeRelationalDirectoryObjects(group, objectTypes) !== undefined) continue;
+          }
+          const epoch = treeNodeLoads.observe(group.id);
+          let load = canonical ? undefined : beginTreeNodeLoad(group);
           try {
-            load = reclaimTreeNodeLoad(load, group);
+            if (load) load = reclaimTreeNodeLoad(load, group);
             const groupSchema = schemaForNode(group.schema);
             const page = await loadPagedTableGroupChildren({
               node: group,
@@ -7113,17 +8582,22 @@ export const useConnectionStore = defineStore("connection", () => {
             });
             if (!page.children.length) continue;
 
-            const targetGroup = treeNodeLoadTarget(load);
+            const targetGroup = load ? treeNodeLoadTarget(load) : epoch.isCurrent() && treeNodeInSidebarTree(group);
             if (!targetGroup) continue;
+            if (canonical && completeRelationalDirectoryObjects(group, objectTypes) !== undefined) {
+              loaded ||= findTreeNodes(targetGroup.children ?? [], (node) => ["table", "view", "materialized_view"].includes(node.type) && sameSidebarObjectName(node.objectName ?? node.label, target.tableName)).length > 0;
+              continue;
+            }
             const currentChildren = withoutLoadMoreNodes(targetGroup.children);
             const loadMoreNodes = (targetGroup.children || []).filter((child) => child.type === "load-more");
             const mergedChildren = mergeLocatedTreeChildren(targetGroup, currentChildren, page.children, target.connectionId, target.database);
             setChildren(targetGroup, [...mergedChildren, ...loadMoreNodes]);
-            targetGroup.objectCount = Math.max(targetGroup.objectCount ?? currentChildren.length, mergedChildren.length);
+            targetGroup.objectCount = canonical ? undefined : Math.max(targetGroup.objectCount ?? currentChildren.length, mergedChildren.length);
+            if (canonical) targetGroup.oracleNavigationStatus = { kind: "unknown", reason: "" };
             targetGroup.isExpanded = true;
             loaded = true;
           } finally {
-            finishTreeNodeLoad(load);
+            if (load) finishTreeNodeLoad(load);
           }
         }
 
@@ -7549,6 +9023,13 @@ export const useConnectionStore = defineStore("connection", () => {
       } else {
         await loadDatabases(node.connectionId, options);
       }
+    } else if (node.type === "native-job-group") {
+      await loadNativeJobGroup(node, options);
+    } else if (node.type === "native-job-scheduler") {
+      if (options?.force) await Promise.all((node.children ?? []).map((child) => loadNativeJobGroup(child, options)));
+      node.isExpanded = true;
+    } else if (node.type === "oracle-shared-objects" || node.type === "connection-extensions") {
+      node.isExpanded = true;
     } else if (node.type === "oracle-db-links") {
       await loadOracleDatabaseLinks(node, options);
     } else if (node.type === "mongo-db" && node.connectionId && node.database) {
@@ -7615,10 +9096,16 @@ export const useConnectionStore = defineStore("connection", () => {
     } else if (node.type === "group-partitions") {
       if (isLazyChildTableGroup(node) && !node.children?.length) await loadTableChildTables(node.id);
       node.isExpanded = true;
-    } else if (node.type === "group-extensions" && node.connectionId && hasTreeNodeDatabaseContext(node)) {
-      await loadExtensions(node.connectionId, node.database || "");
-    } else if (node.type === "group-event-triggers" && node.connectionId && hasTreeNodeDatabaseContext(node)) {
-      await loadEventTriggers(node.connectionId, node.database || "");
+    } else if ((node.type === "group-extensions" || node.type === "group-event-triggers") && node.connectionId && hasTreeNodeDatabaseContext(node)) {
+      const connectionId = node.connectionId;
+      await ensureConnected(connectionId);
+      const generation = metadataGenerationFor(connectionId);
+      const loadOptions = { ...options, connectedOnly: true, isCurrent: () => connectedIds.value.has(connectionId) && generation === metadataGenerationFor(connectionId) };
+      const load = () => (node.type === "group-extensions" ? loadExtensions(connectionId, node.database || "", loadOptions) : loadEventTriggers(connectionId, node.database || "", loadOptions));
+      if (options?.force) await load();
+      else await relationalNavigationQueue.enqueue(JSON.stringify([connectionId, generation, node.id, node.catalog, node.linkedServer, node.linkedCatalog, node.linkedSchema, 0, ""]), load, true);
+      const current = findNode(treeNodes.value, node.id);
+      if (current && connectedIds.value.has(connectionId) && generation === metadataGenerationFor(connectionId) && isTreeNodeChildrenLoaded(current.id)) current.isExpanded = true;
     }
   }
 
@@ -7764,7 +9251,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const shouldPreserveCollapsedState = (node: TreeNode) =>
     node.type === "database" || node.type === "schema" || node.type === "mongo-db" || node.type === "vector-database" || node.type === "doris-catalog" || node.type === "table" || node.type === "view" || node.type === "materialized_view" || node.type === "mongo-collection";
 
-  async function refreshTreeNode(node: TreeNode, options?: { skipObjectCacheInvalidation?: boolean; sidebarSearch?: boolean }): Promise<void> {
+  async function refreshTreeNode(node: TreeNode, options?: { skipObjectCacheInvalidation?: boolean; sidebarSearch?: boolean; visibilityOnly?: boolean }): Promise<void> {
     if (options?.sidebarSearch) {
       return withSidebarSearchLoad(node.connectionId, () => refreshTreeNode(node, { ...options, sidebarSearch: false }));
     }
@@ -7778,8 +9265,10 @@ export const useConnectionStore = defineStore("connection", () => {
         return;
       }
     }
-    invalidateCompletionCachesForNode(node);
-    invalidateMetadataCachesForNode(node, options);
+    if (!options?.visibilityOnly) {
+      invalidateCompletionCachesForNode(node);
+      invalidateMetadataCachesForNode(node, options);
+    }
     if (node.type === "trigger") {
       const parentNode = findParentNode(treeNodes.value, node.id) ?? (node.id.lastIndexOf(":") > 0 ? findNode(treeNodes.value, node.id.slice(0, node.id.lastIndexOf(":"))) : null);
       if (parentNode) {
@@ -7791,7 +9280,11 @@ export const useConnectionStore = defineStore("connection", () => {
     // stay off the schema-level object-group loader, not just triggers.
     if (objectTypesForGroupNode(node.type) && !node.tableName) {
       clearLoadedChildrenCache(node.id, { deletePersisted: false });
-      await loadObjectGroupChildren(node, { force: true });
+      if (usesNativeRelationalDirectory(getConfig(node.connectionId ?? "")) && !node.linkedServer && !activeTreeLoadSearchFilter(options)) {
+        await loadRelationalNavigationGroup({ ...node, relationalNavigationSources: [node.id] }, true);
+      } else {
+        await loadObjectGroupChildren(node, { force: true });
+      }
       await invalidateSidebarTableSearchIndexesForTreeRefresh(node);
       return;
     }
@@ -7831,13 +9324,14 @@ export const useConnectionStore = defineStore("connection", () => {
     try {
       await clearPersistedTreeCacheForNode(node);
       if (!isCurrentRefresh()) return;
-      clearLoadedChildrenCache(node.id);
+      clearLoadedChildrenCache(node.id, { skipMetadataInvalidation: options?.visibilityOnly });
       if (node.type !== "connection-group") {
         node.children = [];
       }
-      await loadTreeNodeChildren(node, { force: true });
+      const reloadOptions = { force: true, visibilityOnly: options?.visibilityOnly };
+      await loadTreeNodeChildren(node, reloadOptions);
       if (isCurrentRefresh()) {
-        await restoreExpandedChildren(node, expandedIds, { force: true }, isCurrentRefresh);
+        await restoreExpandedChildren(node, expandedIds, reloadOptions, isCurrentRefresh);
         if (isCurrentRefresh()) {
           // Database, schema, and table nodes keep their caret state as the user left
           // it; refreshing a collapsed node must not pop it open (#14919, #15079).
@@ -8110,13 +9604,14 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
-  async function persistConnections(nextConnections: ConnectionConfig[] = connections.value, removedIds: string[] = []) {
-    const configs = nextConnections
+  async function persistConnections(configsToSave: ConnectionConfig[], removedIds: string[] = []) {
+    const configs = configsToSave
       .filter((connection) => connection.one_time !== true)
       .map((connection) => {
-        const { jdbc_dialect: _jdbcDialect, ...persistedConfig } = connection;
+        const { jdbc_dialect: _jdbcDialect, postgres_schema_rename_proof: _postgresSchemaRenameProof, ...persistedConfig } = connection;
         return persistedConfig;
       });
+    if (!configs.length && !removedIds.length) return;
     if (removedIds.length) {
       await api.saveConnections(configs, removedIds);
       return;
@@ -8246,7 +9741,7 @@ export const useConnectionStore = defineStore("connection", () => {
         );
       }
       if (connectionsChanged) {
-        await persistConnections(nextConnections, removedConnectionIds);
+        await persistConnections([], removedConnectionIds);
         connectionsPersisted = true;
       }
       if (timeoutSettingsChanged) {
@@ -8284,7 +9779,7 @@ export const useConnectionStore = defineStore("connection", () => {
       }
       if (connectionsPersisted) {
         try {
-          await persistConnections(previousConnections);
+          await persistConnections(previousConnections.filter((connection) => removedConnectionIds.includes(connection.id)));
         } catch (rollbackError) {
           rollbackErrors.push(rollbackError);
         }
@@ -8303,29 +9798,33 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function applyGlobalTimeouts({ connectTimeoutSecs, queryTimeoutSecs, writeTimeoutSecs, idleDisconnectSecs, keepaliveIntervalSecs }: { connectTimeoutSecs?: number; queryTimeoutSecs?: number; writeTimeoutSecs?: number; idleDisconnectSecs?: number; keepaliveIntervalSecs?: number }) {
-    const nextConnections = connections.value.map((connection) => {
-      const nextConnectTimeout = connectTimeoutSecs !== undefined && connection.connect_timeout_inherit === true ? connectTimeoutSecs : connection.connect_timeout_secs;
-      const nextQueryTimeout = queryTimeoutSecs !== undefined && connection.query_timeout_inherit === true ? queryTimeoutSecs : connection.query_timeout_secs;
-      const nextWriteTimeout = writeTimeoutSecs !== undefined && connection.write_timeout_inherit === true ? writeTimeoutSecs : connection.write_timeout_secs;
-      const nextIdleDisconnect = idleDisconnectSecs !== undefined && connection.idle_disconnect_inherit === true ? idleDisconnectSecs : connection.idle_disconnect_secs;
-      const nextKeepalive = keepaliveIntervalSecs !== undefined && connection.keepalive_interval_inherit === true ? keepaliveIntervalSecs : connection.keepalive_interval_secs;
-      if (nextConnectTimeout === connection.connect_timeout_secs && nextQueryTimeout === connection.query_timeout_secs && nextWriteTimeout === connection.write_timeout_secs && nextIdleDisconnect === connection.idle_disconnect_secs && nextKeepalive === connection.keepalive_interval_secs) {
-        return connection;
+    const policies = [
+      ["connect_timeout_secs", "connect_timeout_inherit", connectTimeoutSecs],
+      ["query_timeout_secs", "query_timeout_inherit", queryTimeoutSecs],
+      ["write_timeout_secs", "write_timeout_inherit", writeTimeoutSecs],
+      ["idle_disconnect_secs", "idle_disconnect_inherit", idleDisconnectSecs],
+      ["keepalive_interval_secs", "keepalive_interval_inherit", keepaliveIntervalSecs],
+    ] as const;
+    const connectionIds = connections.value.filter((connection) => policies.some(([, inherit, value]) => value !== undefined && connection[inherit] === true)).map((connection) => connection.id);
+    await runConnectionConfigWrites(connectionIds, async () => {
+      const affectedIds = new Set(connectionIds);
+      const updates = new Map<string, Partial<Pick<ConnectionConfig, (typeof policies)[number][0]>>>();
+      const changed = connections.value.flatMap((connection) => {
+        if (!affectedIds.has(connection.id)) return [];
+        const update: Partial<Pick<ConnectionConfig, (typeof policies)[number][0]>> = {};
+        for (const [field, inherit, value] of policies) {
+          if (value !== undefined && connection[inherit] === true && connection[field] !== value) update[field] = value;
+        }
+        if (!Object.keys(update).length) return [];
+        updates.set(connection.id, update);
+        return [{ ...connection, ...update }];
+      });
+      if (changed.length) {
+        await persistConnections(changed);
+        connections.value = connections.value.map((connection) => (updates.has(connection.id) ? { ...connection, ...updates.get(connection.id) } : connection));
       }
-      return {
-        ...connection,
-        connect_timeout_secs: nextConnectTimeout,
-        query_timeout_secs: nextQueryTimeout,
-        write_timeout_secs: nextWriteTimeout,
-        idle_disconnect_secs: nextIdleDisconnect,
-        keepalive_interval_secs: nextKeepalive,
-      };
+      syncTimeoutInheritanceBackup();
     });
-    if (nextConnections.some((connection, index) => connection !== connections.value[index])) {
-      await persistConnections(nextConnections);
-      connections.value = nextConnections;
-    }
-    syncTimeoutInheritanceBackup();
   }
 
   async function migrateTimeoutInheritance(saved: ConnectionConfig[]) {
@@ -8731,8 +10230,12 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function removeConnectionGroups(groupIds: Iterable<string>, deleteConnections = false): Promise<string[]> {
     const uniqueGroupIds = [...new Set(groupIds)];
+    const connectionIds = deleteConnections ? connectionIdsInGroupsOp(sidebarLayout.value, uniqueGroupIds) : [];
+    return runConnectionConfigWrites(connectionIds, () => removeConnectionGroupsInQueue(uniqueGroupIds, connectionIds));
+  }
+  async function removeConnectionGroupsInQueue(uniqueGroupIds: string[], requestedConnectionIds: string[]): Promise<string[]> {
     const previousLayout = sidebarLayout.value;
-    const connectionIds = deleteConnections ? connectionIdsInGroupsOp(sidebarLayout.value, uniqueGroupIds).filter((id) => connections.value.some((connection) => connection.id === id)) : [];
+    const connectionIds = requestedConnectionIds.filter((id) => connections.value.some((connection) => connection.id === id));
     const oneTimeIds = connectionIds.filter((id) => getConfig(id)?.one_time === true);
     const removedConnectionIds = new Set(connectionIds);
     // 删除策略需要连接配置，applyConnectionRemoval 之后就读不到了，先抓快照。
@@ -8752,7 +10255,7 @@ export const useConnectionStore = defineStore("connection", () => {
     nextLayout = applyGroupDeletion(sidebarLayout.value);
     if (removedConnectionIds.size) {
       await finalizeRemovedConnectionCaches(removedConnectionIds);
-      applyConnectionRemoval(removedConnectionIds, nextConnections, nextLayout);
+      applyConnectionRemoval(removedConnectionIds, nextLayout);
       purgeTableVGroupsForConnections(removedConnectionIds);
       // 删除已经落盘完成；页签处理失败只告警，不能让已成功的删除以异常收场。
       try {
@@ -8808,7 +10311,6 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function refreshSidebarObjectPagination() {
-    const simpleObjectDisplay = useSettingsStore().editorSettings.sidebarObjectDisplay === "simple";
     const isDirectObjectParent = (node: TreeNode) => {
       if (!node.children || node.children.length === 0) return false;
       return node.children.some(
@@ -8834,7 +10336,7 @@ export const useConnectionStore = defineStore("connection", () => {
           }
           continue;
         }
-        if (simpleObjectDisplay && (node.type === "database" || node.type === "schema" || node.type === "linked-server-schema")) {
+        if (sidebarNavigationSettings(settingsStore.editorSettings, node.connectionId).sidebarObjectDisplay === "simple" && (node.type === "database" || node.type === "schema" || node.type === "linked-server-schema")) {
           if (isDirectObjectParent(node)) {
             if (node.connectionId && connectedIds.value.has(node.connectionId)) {
               clearLoadedChildrenCache(node.id);
@@ -9215,6 +10717,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
       // Update connections that have passwords (match by name/host/port)
       let filled = 0;
+      const changed: ConnectionConfig[] = [];
       const updated = connections.value.map((conn) => {
         const dedupKey = [conn.name, conn.host, conn.port, conn.database || ""].join("\u0000");
         const service = dedupKeyToService.get(dedupKey);
@@ -9222,14 +10725,17 @@ export const useConnectionStore = defineStore("connection", () => {
         const password = passwordByService.get(service);
         if (password) {
           filled++;
-          return { ...conn, password };
+          if (password === conn.password) return conn;
+          const next = { ...conn, password };
+          changed.push(next);
+          return next;
         }
         return conn;
       });
 
       if (filled > 0) {
         connections.value = updated;
-        await persistConnections();
+        await persistConnections(changed);
       }
       return filled;
     } catch (e) {
@@ -9295,18 +10801,15 @@ export const useConnectionStore = defineStore("connection", () => {
         // (for example, the scheduled-backup poll) completes while they are open.
         const runtimeOneTimeConnections = connections.value.filter((connection) => connection.one_time === true && !loadedIds.has(connection.id));
         connections.value = [...loadedConnections, ...runtimeOneTimeConnections];
-        if (
-          loadedConnections.some(
-            (connection, index) =>
-              (connection.connect_timeout_inherit === true && connection.connect_timeout_secs !== saved[index]?.connect_timeout_secs) ||
-              (connection.query_timeout_inherit === true && connection.query_timeout_secs !== saved[index]?.query_timeout_secs) ||
-              (connection.write_timeout_inherit === true && connection.write_timeout_secs !== saved[index]?.write_timeout_secs) ||
-              (connection.idle_disconnect_inherit === true && connection.idle_disconnect_secs !== saved[index]?.idle_disconnect_secs) ||
-              (connection.keepalive_interval_inherit === true && connection.keepalive_interval_secs !== saved[index]?.keepalive_interval_secs),
-          )
-        ) {
-          await persistConnections();
-        }
+        const changedTimeouts = loadedConnections.filter(
+          (connection, index) =>
+            (connection.connect_timeout_inherit === true && connection.connect_timeout_secs !== saved[index]?.connect_timeout_secs) ||
+            (connection.query_timeout_inherit === true && connection.query_timeout_secs !== saved[index]?.query_timeout_secs) ||
+            (connection.write_timeout_inherit === true && connection.write_timeout_secs !== saved[index]?.write_timeout_secs) ||
+            (connection.idle_disconnect_inherit === true && connection.idle_disconnect_secs !== saved[index]?.idle_disconnect_secs) ||
+            (connection.keepalive_interval_inherit === true && connection.keepalive_interval_secs !== saved[index]?.keepalive_interval_secs),
+        );
+        await persistConnections(changedTimeouts);
         syncTimeoutInheritanceBackup();
         // 旧版本写下的行可能缺字段（如 version），一律归一化后再进内存，避免脏数据被原样写回。
         tableVGroupLayouts.value = Object.fromEntries(Object.entries(loadedTableVGroups ?? {}).map(([scopeKey, layout]) => [scopeKey, normalizeTableVGroupLayoutOp(layout)]));
@@ -9354,6 +10857,7 @@ export const useConnectionStore = defineStore("connection", () => {
   function addEphemeralConnection(config: ConnectionConfig) {
     const normalized = normalizeConnection(config);
     if (!connections.value.find((c) => c.id === normalized.id)) {
+      ephemeralConnectionIds.add(normalized.id);
       connections.value.push(normalized);
     }
     markConnectionConnected(normalized.id);
@@ -9362,6 +10866,32 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   return {
+    relationalNavigationSelections,
+    relationalNavigationSelection,
+    setRelationalNavigationSelection,
+    relationalNavigationExpandedIds,
+    relationalNavigationGroups,
+    projectRelationalNavigationTree,
+    relationalNavigationAllowsScope,
+    relationalNavigationSearchChildren,
+    revealRelationalNavigationPath,
+    changeRelationalNavigationSelection,
+    relationalNavigationSourceNodes,
+    loadRelationalNavigationGroup,
+    preloadRelationalNavigation,
+    initializeRelationalNavigation,
+    captureSidebarSchemaRenameTarget,
+    updateNavigationVisibility,
+    refreshNavigationPresentation,
+    withMetadataLoadTimeout,
+    editingVisibleSchemaDatabase,
+    refreshNativeJobTree,
+    ensureNativeJobTreeSelection,
+    listNavigationSchemaChoices,
+    readVisibleSchemaSelection,
+    lookupCompleteCompletionTables,
+    schemaChoiceRevision,
+
     connections,
     activeConnectionId,
     selectedTreeNodeId,
@@ -9447,7 +10977,6 @@ export const useConnectionStore = defineStore("connection", () => {
     setVisibleSchemas,
     updateSidebarPreferencesAfterSchemaRename,
     clearVisibleSchemas,
-    applyVisibleSchemasToDatabases,
     recordPrimaryVisibleObjectNames,
     getSidebarVisibleFilterSummary,
     removeConnection,

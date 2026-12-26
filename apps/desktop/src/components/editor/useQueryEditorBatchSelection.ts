@@ -30,6 +30,7 @@ export interface BatchColumnSelectionActionItem {
 export type QueryCompletionOption = Completion & {
   dbxBatchColumnSelection?: { sessionKey: string; candidateKey: string };
   dbxBatchColumnSelectionAction?: { sessionKey: string; toggleAll?: true };
+  dbxSourcePrefix?: string;
 };
 
 interface QueryEditorBatchSelectionRuntime {
@@ -317,7 +318,7 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
   function cacheBatchColumnSelectionOption(marker: QueryCompletionOption["dbxBatchColumnSelection"], option: QueryCompletionOption): QueryCompletionOption {
     if (!marker || !batchColumnSelectionSession || batchColumnSelectionSession.key !== marker.sessionKey) return option;
     const cached = batchColumnSelectionSession.completionOptions.get(marker.candidateKey);
-    if (cached) return cached;
+    if (cached && cached.detail === option.detail && cached.section === option.section && cached.dbxSourcePrefix === option.dbxSourcePrefix) return cached;
     batchColumnSelectionSession.completionOptions.set(marker.candidateKey, option);
     return option;
   }

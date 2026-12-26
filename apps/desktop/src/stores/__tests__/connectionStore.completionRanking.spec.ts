@@ -9,6 +9,15 @@ function table(name: string, overrides: Partial<TreeNode> = {}): TreeNode {
 
 function completion(nodes: TreeNode[]) {
   return createSqlCompletion({
+    hasPendingDirectories: () => false,
+    connectionStateRevision: () => 0,
+    metadataGenerationFor: () => 0,
+    schemaChoiceRevision: () => 0,
+    readSharedSchemaInfos: vi.fn(),
+    readOracleMaintainedSchemas: vi.fn(),
+    cachedOracleMaintainedSchemas: vi.fn(),
+    completionTableDirectory: () => undefined,
+    waitForCompletionTableDirectory: vi.fn(),
     getConfig: () => ({ id: "c", db_type: "oracle", host: "localhost", port: 1521, name: "db", username: "app", password: "" }),
     treeNodes: shallowRef(nodes),
     connectedIds: shallowRef(new Set<string>()),

@@ -29,6 +29,25 @@ it("passes schema comments through both transports without changing the names-on
   expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/schema/schemas?connection_id=kingbase+1&database=test%2Fdb");
 });
 
+it("keeps schema comments when overriding system schema visibility", async () => {
+  const schemas = [{ name: "sales", comment: "Sales data" }];
+  const fetchMock = vi.fn().mockResolvedValue(Response.json(schemas));
+  vi.stubGlobal("fetch", fetchMock);
+
+  await expect(http.listSchemaInfos("kingbase", "test", false)).resolves.toEqual(schemas);
+  expect(fetchMock).toHaveBeenCalledWith("/api/schema/schema-infos?connection_id=kingbase&database=test&show_system_schemas=false");
+});
+
+it("keeps the system schema override when falling back to schema names", async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json(["pg_catalog"]));
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(http.listSchemaInfos("pg", "app", true)).resolves.toEqual([{ name: "pg_catalog", comment: null }]);
+  expect(fetchMock).toHaveBeenNthCalledWith(2, "/api/schema/schemas?connection_id=pg&database=app&show_system_schemas=true");
+});
+
 it("falls back to names-only schemas when the backend answers 404 (older web backend)", async () => {
   const fetchMock = vi
     .fn()

@@ -30,6 +30,16 @@ export function sidebarDatabaseAlias(node: TreeNode): string | undefined {
   return key ? aliases.value[key] : undefined;
 }
 
+export function sidebarScopeAliasTargets(node: TreeNode): TreeNode[] {
+  const selection = node.relationalNavigationSelection;
+  if (node.type !== "relational-scope" || !selection || node.relationalNavigationContainer?.linkedServer) return [];
+  return (node.relationalNavigationRanges ?? []).filter((range, index) => (selection.kind === "all" || node.relationalNavigationOptions?.[index] === selection.name) && sidebarDatabaseAliasKey(range));
+}
+
+export function sidebarScopeOptionLabel(name: string, range?: TreeNode): string {
+  return [name, range && sidebarDatabaseAlias(range), range?.comment?.trim()].filter(Boolean).join(" · ");
+}
+
 export function saveSidebarDatabaseAlias(key: string, value: string) {
   // Re-read before updating so an edit in another window is not lost.
   const next = readAliases();

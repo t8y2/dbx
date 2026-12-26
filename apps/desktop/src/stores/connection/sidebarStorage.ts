@@ -1,3 +1,4 @@
+import { sidebarNavigationSettings } from "@/lib/sidebar/sidebarNavigationPreferences";
 import { computed, ref, watch, type Ref } from "vue";
 import type { ConnectionConfig, DatabaseStorageInfo, ObjectStatistics, TreeNode } from "@/types/database";
 import * as api from "@/lib/backend/api";
@@ -57,9 +58,13 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
       if (key.startsWith(tablePrefix)) sidebarTableStorageInFlight.delete(key);
     }
   }
+  function showsSidebarStorage(connectionId: string) {
+    const mode = sidebarNavigationSettings(settingsStore.editorSettings, connectionId).sidebarObjectInfoMode;
+    return mode === "size" || mode === "comment-and-size";
+  }
 
   async function loadSidebarDatabaseStorage(connectionId: string, options?: { force?: boolean }): Promise<void> {
-    if ((settingsStore.editorSettings.sidebarObjectInfoMode !== "size" && settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-and-size") || !connectedIds.value.has(connectionId)) return;
+    if (!showsSidebarStorage(connectionId) || !connectedIds.value.has(connectionId)) return;
     if (!supportsSidebarDatabaseStorage(getConfig(connectionId))) return;
     const connectionNode = findConnectionNode(connectionId);
     const databases = sidebarDatabaseNames(connectionNode?.children);
@@ -110,7 +115,7 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
   }
 
   async function loadSidebarTableStorage(scope: SidebarTableStorageScope, options?: { force?: boolean }): Promise<void> {
-    if ((settingsStore.editorSettings.sidebarObjectInfoMode !== "size" && settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-and-size") || !connectedIds.value.has(scope.connectionId)) return;
+    if (!showsSidebarStorage(scope.connectionId) || !connectedIds.value.has(scope.connectionId)) return;
     if (!supportsSidebarTableStorage(getConfig(scope.connectionId))) return;
     const requestKey = sidebarTableStorageRequestKey(scope);
     const cacheScope = sidebarTableStorageCacheScope(scope);
@@ -142,9 +147,10 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
   }
 
   const sidebarDatabaseStorageScope = computed(() => {
-    if (settingsStore.editorSettings.sidebarObjectInfoMode !== "size" && settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-and-size") return "";
     return [...connectedIds.value]
+      .filter(showsSidebarStorage)
       .filter((connectionId) => supportsSidebarDatabaseStorage(getConfig(connectionId)))
+      .filter((connectionId) => findConnectionNode(connectionId)?.isExpanded)
       .map((connectionId) => sidebarDatabaseStorageRequestKey(connectionId, sidebarDatabaseNames(findConnectionNode(connectionId)?.children)))
       .sort()
       .join("\n");
@@ -153,9 +159,8 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
   watch(
     sidebarDatabaseStorageScope,
     () => {
-      if (settingsStore.editorSettings.sidebarObjectInfoMode !== "size" && settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-and-size") return;
       for (const connectionId of connectedIds.value) {
-        void loadSidebarDatabaseStorage(connectionId);
+        if (findConnectionNode(connectionId)?.isExpanded) void loadSidebarDatabaseStorage(connectionId);
       }
     },
     { flush: "post" },

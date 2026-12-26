@@ -37,7 +37,7 @@ export function createExplainExecution({ tabs, waitForTabSessionReset, tabClient
   async function explainTabSql(id: string, sql: string, databaseType?: DatabaseType, explainMode?: string) {
     assertUpdateAllowsInteraction();
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return { ok: false as const, reason: "empty" as const };
+    if (!tab || (tab.queryCreation && tab.queryCreation.selected === undefined)) return { ok: false as const, reason: "empty" as const };
     // Plan capture and cleanup always belong to the same physical target,
     // even if the editor was rebound while a driver request was pending.
     const { connectionId, database, catalog, schema } = tab;

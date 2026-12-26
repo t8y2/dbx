@@ -119,7 +119,7 @@ function decodeString(value: unknown): string | undefined | null {
 function decodeTable(value: unknown): SqlCompletionTable | null {
   if (!isRecord(value) || typeof value.name !== "string" || !value.name) return null;
   const table: SqlCompletionTable = { name: value.name };
-  for (const key of ["catalog", "database", "schema", "tableType", "detail", "applyName"] as const) {
+  for (const key of ["catalog", "database", "schema", "tableType", "detail", "applyName", "oraclePopupDetail"] as const) {
     const decoded = decodeString(value[key]);
     if (decoded === null) return null;
     if (decoded !== undefined) table[key] = decoded;

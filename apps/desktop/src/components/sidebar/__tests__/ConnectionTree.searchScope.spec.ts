@@ -1,6 +1,7 @@
 import { computed, effectScope, nextTick, reactive, ref, type Ref } from "vue";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useSidebarSearchIndexes } from "@/composables/useSidebarSearchIndexes";
+import { sidebarNavigationSettings } from "@/lib/sidebar/sidebarNavigationPreferences";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
 import { connectionShouldDiscoverJdbcSchemas, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
@@ -11,8 +12,37 @@ import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDa
 import type { TableInfo, TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
+import { flattenTree, type FlatTreeNode } from "@/composables/useFlatTree";
+import { findTreeNodeById } from "@/lib/sql/newQueryContext";
+
+test("keeps all navigation choices without adding other databases to selected-database search hits", () => {
+  const picker: TreeNode = { id: "c:picker", type: "relational-scope", label: "database", connectionId: "c", relationalNavigationContainer: { connectionId: "c", kind: "database" }, relationalNavigationOptions: ["app", "other"] };
+  const scoped = { ...picker, relationalNavigationOptions: ["app"] };
+  const table: TreeNode = { id: "app:orders", type: "table", label: "orders", database: "app", connectionId: "c" };
+  const root: TreeNode = { id: "c", type: "connection", label: "server", connectionId: "c", isExpanded: true, children: [scoped, table] };
+  const bindings = {
+    computed,
+    flattenTree,
+    findTreeNodeById,
+    filteredNodes: ref([root]),
+    relationalScopeTree: ref([{ ...root, children: [picker] }]),
+    isTreeSearchFiltering: ref(true),
+    deferredSearchQuery: ref("orders"),
+    activeSearchDatabase: ref({ connectionId: "c", database: "app" }),
+    shouldRenderSidebarTableSearchControls: () => false,
+    settingsStore: { editorSettings: {} },
+    store: { sidebarTableSearchQueries: {} },
+    insertSidebarTableSearchControls: (rows: FlatTreeNode[]) => rows,
+  };
+  const source = compileConnectionTreeTestScript(["flatNodes"]);
+  const rows = new Function(...Object.keys(bindings), source + ";return flatNodes.value;")(...Object.values(bindings)) as FlatTreeNode[];
+  expect(rows.map((row) => row.node.id)).toEqual(["c", "c:picker", "app:orders"]);
+  expect(rows[1]!.node.relationalNavigationOptions).toEqual(["app", "other"]);
+  expect(scoped.relationalNavigationOptions).toEqual(["app"]);
+});
 
 const compiled = compileConnectionTreeTestScript([
+  "globalSearchRoots",
   "globalSearchConnectionRoots",
   "globalSearchDatabaseScope",
   "globalSearchContext",
@@ -41,6 +71,10 @@ function fixture(display: "grouped" | "simple" = "grouped") {
   const settingsStore = reactive({ editorSettings: { sidebarGlobalSearchLocal: false, sidebarObjectDisplay: display, sidebarSearchOpenedDatabasesOnly: true } });
   const queryStore = reactive({ openDatabaseKeys: new Set<string>() });
   const store = reactive({
+    relationalNavigationSelections: {},
+    projectRelationalNavigationTree: (nodes: readonly TreeNode[]) => nodes,
+    relationalNavigationAllowsScope: () => true,
+    relationalNavigationSearchChildren: (node: TreeNode) => node.children ?? [],
     activeConnectionId: "conn",
     connectedIds: new Set(["conn"]),
     treeNodes: [{ id: "conn", label: "north", type: "connection", connectionId: "conn", isExpanded: true, children: databases }] as TreeNode[],
@@ -61,6 +95,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     deferredSearchQuery: searchQuery,
     regexMode: ref(false),
     settingsStore,
+    sidebarNavigationSettings,
     queryStore,
     store,
     selectedSearchScopes: ref([]),

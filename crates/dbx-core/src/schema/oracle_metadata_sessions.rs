@@ -123,7 +123,7 @@ impl TableReadSession {
             }
             // Otherwise dropping the armed guard detaches the failed session.
         } else {
-            self.session.finish(state, id, Some(database)).await;
+            self.session.finish_directory(state, id, database, success).await;
         }
     }
 }

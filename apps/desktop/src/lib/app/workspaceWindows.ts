@@ -4,8 +4,6 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import type { OpenTabsStatePayload } from "@/lib/app/openTabsPersistence";
 import { notifyTabWindowsChanged } from "@/lib/tabs/tabWindowTransfer";
 
-const PREFIX = `workspace-window:${import.meta.env.DEV ? "development:" : ""}`;
-
 export interface WorkspaceWindowSnapshot {
   kind: "workspace-window";
   key: string;
@@ -18,34 +16,31 @@ export interface WorkspaceWindowSnapshot {
 
 export async function listWorkspaceWindows(): Promise<WorkspaceWindowSnapshot[]> {
   if (!isTauriRuntime()) return [];
-  const records = await invoke<unknown[]>("list_detached_tab_handoffs");
-  return records.filter((record): record is WorkspaceWindowSnapshot => {
-    if (!record || typeof record !== "object") return false;
-    const value = record as Partial<WorkspaceWindowSnapshot>;
-    return value.kind === "workspace-window" && value.key === `${PREFIX}${value.windowLabel}` && Array.isArray(value.payload?.tabs);
-  });
+  // The backend filters by its own build namespace (`cfg!(debug_assertions)`);
+  // the Vite build mode is not a reliable proxy for it under `tauri build --debug`.
+  return invoke<WorkspaceWindowSnapshot[]>("list_workspace_window_snapshots");
 }
 
 export async function loadWorkspaceWindow(): Promise<OpenTabsStatePayload | null> {
-  const label = getCurrentWindow().label;
-  const record = await invoke<WorkspaceWindowSnapshot | null>("load_detached_tab_handoff", { tabId: `${PREFIX}${label}` });
-  return record?.kind === "workspace-window" ? record.payload : null;
+  return invoke<OpenTabsStatePayload | null>("load_workspace_window_snapshot");
 }
 
 export async function saveWorkspaceWindow(payload: OpenTabsStatePayload): Promise<void> {
   const window = getCurrentWindow();
-  const snapshot: WorkspaceWindowSnapshot = { kind: "workspace-window", key: `${PREFIX}${window.label}`, windowLabel: window.label, payload };
+  let position: { x: number; y: number } | undefined;
+  let size: { width: number; height: number } | undefined;
+  let maximized: boolean | undefined;
   try {
-    const [position, size, scale, maximized] = await Promise.all([window.outerPosition(), window.innerSize(), window.scaleFactor(), window.isMaximized()]);
-    snapshot.position = { x: position.x / scale, y: position.y / scale };
-    snapshot.size = { width: size.width / scale, height: size.height / scale };
-    snapshot.maximized = maximized;
+    const [outerPosition, innerSize, scale, isMaximized] = await Promise.all([window.outerPosition(), window.innerSize(), window.scaleFactor(), window.isMaximized()]);
+    position = { x: outerPosition.x / scale, y: outerPosition.y / scale };
+    size = { width: innerSize.width / scale, height: innerSize.height / scale };
+    maximized = isMaximized;
   } catch {
     // Editor contents remain durable even if a window manager cannot report geometry.
   }
-  // Reuse the backend's locked SQLite handoff map; workspace records have their
-  // own discriminator and cannot be mistaken for legacy single-tab handoffs.
-  await invoke("save_detached_tab_handoff", { tabId: snapshot.key, handoff: snapshot });
+  // The backend owns the snapshot key namespace; deriving a tab id here from
+  // `import.meta.env.DEV` would let the frontend and Rust build modes disagree.
+  await invoke("save_workspace_window_snapshot", { payload, position, size, maximized });
 }
 
 export async function restoreWorkspaceWindows(): Promise<void> {

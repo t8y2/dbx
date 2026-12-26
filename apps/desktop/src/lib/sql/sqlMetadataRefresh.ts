@@ -724,7 +724,8 @@ function parseUseStatementAt(tokens: SqlSemanticToken[], index: number, sql: str
     // At a clear statement boundary a USE terminates after its database name;
     // any following non-clause word starts the next statement (T-SQL allows
     // semicolon-less batches and has many statement leaders beyond our list).
-    if (after && after.text !== ";" && !(after.kind === "word" && !afterContinuesClause)) return undefined;
+    const nextTsqlStatement = dialectId === "sqlserver" && after?.kind === "word" && STATEMENT_START_KEYWORDS.has(after.normalized) && isStatementBoundaryBefore(tokens, nextIndex, sql);
+    if (after && after.text !== ";" && !nextTsqlStatement && !(after.kind === "word" && !afterContinuesClause)) return undefined;
   } else {
     // Same-line semicolon-less T-SQL: only trust a USE whose target is followed
     // by a clear statement leader (ALTER, USE, DBCC, ...).

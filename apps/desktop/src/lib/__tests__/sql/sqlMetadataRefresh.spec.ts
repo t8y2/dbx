@@ -113,6 +113,8 @@ describe("sqlMetadataRefreshTarget", () => {
   it("tracks semicolon-less USE batches on SQL Server", () => {
     const context = { databaseType: "sqlserver" as const, database: "app", schema: "dbo" };
     expect(sqlMetadataRefreshTarget("USE inventory\nALTER TABLE dbo.products ADD qty int", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory\nSET NOCOUNT ON\nALTER TABLE dbo.products ADD qty int", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
+    expect(sqlMetadataRefreshTarget("USE inventory\nSELECT 1\nALTER TABLE dbo.products ADD qty int", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
     expect(sqlMetadataRefreshTarget("USE inventory ALTER TABLE dbo.products ADD qty int", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });
     expect(sqlMetadataRefreshTarget("USE inventory\nALTER TABLE products ADD qty int", context)).toEqual({ scope: "database", database: "inventory" });
     expect(sqlMetadataRefreshTarget("USE inventory\nCREATE TABLE dbo.t (id int)", context)).toEqual({ scope: "database", database: "inventory", schema: "dbo" });

@@ -88,6 +88,30 @@ try {
     $script:count++
     Write-Output 'PASS shared Windows installer lock and retry'
 
+    # Model an existing CMD installation whose legacy executable lacks --version.
+    New-Fixture 'win32-x64' 'npm'
+    $binDir = Split-Path $binary
+    [IO.Directory]::CreateDirectory($binDir) | Out-Null
+    $sibling = Join-Path $binDir 'keep.txt'
+    [IO.File]::WriteAllText($sibling, 'user-owned')
+    [IO.File]::WriteAllText($binary, 'legacy binary')
+    foreach ($version in '0.4.96', '0.4.97') {
+        $expected = if ($version -eq '0.4.96') { 'already up to date' } else { 'keeping current installation' }
+        [IO.File]::WriteAllText($marker, "$version`r`n")
+        $before = (Get-FileHash -LiteralPath $marker).Hash
+        $output = Install-DbxMcp | Out-String
+        Assert-True ($output.Contains($expected)) "CMD marker $version was not recognized"
+        Assert-True ([IO.File]::ReadAllText($binary) -eq 'legacy binary') "Replaced CMD binary $version"
+        Assert-True ((Get-FileHash -LiteralPath $marker).Hash -eq $before) "Changed CMD marker $version"
+    }
+    [IO.File]::WriteAllText($marker, "0.4.95`r`n")
+    Install-DbxMcp | Out-Null
+    Assert-True ([IO.File]::ReadAllText($binary) -eq 'fixture binary') 'CMD installation did not upgrade'
+    Assert-True ([IO.File]::ReadAllText($marker).Trim() -eq '0.4.96') 'Upgraded marker differs'
+    Assert-True ([IO.File]::ReadAllText($sibling) -eq 'user-owned') 'Upgrade changed an unrelated file'
+    $script:count++
+    Write-Output 'PASS CMD marker compatibility and upgrade'
+
     foreach ($platformName in @('win32-arm64', 'win32-x64')) {
         foreach ($sourceMode in @('npm', 'mirror', 'github')) {
             New-Fixture $platformName $sourceMode

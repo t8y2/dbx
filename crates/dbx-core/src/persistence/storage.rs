@@ -44,9 +44,7 @@ use crate::history::{
 use crate::models::connection::{
     ConnectionConfig, DatabaseConnectionInfo, DatabaseType, OracleConnectVariant, TransportLayerConfig,
 };
-use crate::persistence::secret_codec::{
-    key_file_candidates, SecretCodec, SecretKeyPolicy, SecretKeyResolution, SecretKeySource,
-};
+use crate::persistence::secret_codec::{SecretCodec, SecretKeyPolicy, SecretKeyResolution, SecretKeySource};
 use crate::persistence::task_history::{
     RowCountState, TaskEndpointSnapshot, TaskHistoryStorageError, TaskItemKind, TaskItemStatus, TaskLifecycleOwner,
     TaskRun, TaskRunCursor, TaskRunDetail, TaskRunItem, TaskRunItemsPage, TaskRunItemsQuery, TaskRunListQuery,
@@ -54,7 +52,7 @@ use crate::persistence::task_history::{
     TransferRunMode, TransferRunOwnershipPolicy, TransferRunTargetTableNameCase,
 };
 use crate::prompt_template::PromptTemplate;
-use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
+use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate};
 
 #[path = "credential_reset.rs"]
 mod credential_reset;
@@ -76,6 +74,7 @@ const CONFIG_SECRET_BLOB_KEY: &str = "config";
 pub(crate) const GLOBAL_SECRET_NAMESPACE: &str = "dbx.global";
 const STORAGE_DB_FILE_NAME: &str = "dbx.db";
 static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+const STARTUP_SSH_FORWARD_KEY_PREFIX: &str = "startup_ssh_forward:";
 const APP_STATE_EDITOR_SETTINGS_KEY: &str = "editor_settings";
 const APP_STATE_OPEN_TABS_KEY: &str = "open_tabs";
 const APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY: &str = "saved_sql_editor_positions";
@@ -1573,6 +1572,10 @@ fn migration_error_code(error: &str) -> &'static str {
         "MISSING_MANAGED_KEY"
     } else if error.contains("ENCRYPTED_DATA_KEY_MISSING") {
         "ENCRYPTED_DATA_KEY_MISSING"
+    } else if error.contains("SECRET_RECORD_UNREADABLE") {
+        "SECRET_RECORD_UNREADABLE"
+    } else if error.contains("SECRET_STORE_READ_FAILED") {
+        "SECRET_STORE_READ_FAILED"
     } else if error.contains("SECRET_KEY_MISMATCH") {
         "SECRET_KEY_MISMATCH"
     } else if error.contains("SECRET_KEY_INVALID") {
@@ -1616,7 +1619,17 @@ fn migration_safe_message(code: &str, _error: &str) -> String {
         "MIGRATION_INTERRUPTED" => "The previous migration was interrupted; keep the backup and retry".to_string(),
         "MISSING_MANAGED_KEY" => "A managed data-directory secret key is required".to_string(),
         "ENCRYPTED_DATA_KEY_MISSING" => "The key for existing encrypted data is missing".to_string(),
-        "SECRET_KEY_MISMATCH" => "The configured secret key cannot decrypt existing data".to_string(),
+        "SECRET_RECORD_UNREADABLE" => {
+            "Some credential records are invalid or cannot be decrypted. Keep the original key and database."
+                .to_string()
+        }
+        "SECRET_STORE_READ_FAILED" => {
+            "The credential database could not be read. Check the data directory and retry.".to_string()
+        }
+        "SECRET_KEY_MISMATCH" => {
+            "The configured key could not authenticate any saved credentials. Check the original key and database."
+                .to_string()
+        }
         "SECRET_KEY_INVALID" => "The configured secret key is invalid".to_string(),
         "KEY_FILE_UNAVAILABLE" => "The configured secret key file is unavailable".to_string(),
         "KEYRING_ACCESS_FAILED" => {
@@ -1657,7 +1670,10 @@ impl Storage {
     pub async fn open_with_secret_key_policy(db_path: &Path, policy: SecretKeyPolicy) -> Result<Self, String> {
         let storage = Self::open_unmigrated(db_path).await?.with_secret_key_policy(policy);
         let preflight = storage.inspect_data_migration().await?;
-        if preflight.needs_migration && !preflight.key_provider_available && !preflight.key_creation_allowed {
+        if (preflight.needs_migration || preflight.key_recovery_required)
+            && !preflight.key_provider_available
+            && !preflight.key_creation_allowed
+        {
             return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
         }
         if preflight.database_plaintext_count > 0 || preflight.sync_credential_count > 0 {
@@ -1702,7 +1718,13 @@ impl Storage {
     }
 
     pub fn with_secret_key_policy(mut self, policy: SecretKeyPolicy) -> Self {
-        self.secret_key_policy = policy;
+        if self.secret_key_policy != policy {
+            // A clone can switch profiles without affecting its siblings. Their
+            // successful and failed resolutions belong to the old policy.
+            self.secret_codec_cache = Arc::new(Mutex::new(None));
+            self.secret_key_error_cache = Arc::new(Mutex::new(None));
+            self.secret_key_policy = policy;
+        }
         self
     }
 
@@ -1743,7 +1765,7 @@ impl Storage {
         let Some(codec) = platform_key()? else {
             return Ok(false);
         };
-        self.validate_existing_encrypted_data(codec).await.map_err(|_| "SECRET_KEY_MISMATCH".to_string())?;
+        self.validate_existing_encrypted_data(codec).await?;
         codec.persist_managed_data_dir_key(self.data_dir())?;
         self.invalidate_secret_codec();
         Ok(true)
@@ -1786,8 +1808,9 @@ impl Storage {
     }
 
     fn cache_secret_key_error(&self, error: &str, key_files: Vec<(PathBuf, Option<[u8; 32]>)>) {
+        let missing = matches!(error, "KEY_PROVIDER_UNAVAILABLE" | "MISSING_MANAGED_KEY");
         *self.secret_key_error_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some(CachedSecretKeyError { error: error.to_string(), key_files });
+            (!missing).then(|| CachedSecretKeyError { error: error.to_string(), key_files });
     }
 
     /// Resolution cost is dominated by the platform credential store, so the
@@ -1845,7 +1868,8 @@ impl Storage {
     /// round trip, and still catches a key file replaced outside DBX.
     fn key_file_digests(&self) -> Vec<(PathBuf, Option<[u8; 32]>)> {
         use sha2::Digest;
-        key_file_candidates(self.data_dir())
+        self.secret_key_policy
+            .key_files(self.data_dir())
             .into_iter()
             .map(|path| {
                 let digest = std::fs::read(&path).ok().map(|contents| sha2::Sha256::digest(contents).into());
@@ -2128,26 +2152,35 @@ impl Storage {
         let key_files_before = self.key_file_digests();
         let key_probe = self.resolve_secret_key_with_error_cache(false, use_cached_key_error);
         if let Err(error) = key_probe.as_ref() {
-            // Keep one startup probe from being repeated by each subsequent
-            // storage read while the desktop keyring is locked or unavailable.
+            *self.secret_codec_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            // A different process can provision a missing platform credential
+            // without changing any local key file. Only cache actual failures,
+            // which may otherwise trigger repeated permission prompts.
             self.cache_secret_key_error(error, key_files_before.clone());
         }
         let mut key_provider_available = key_probe.is_ok();
         let database_plaintext_count = (plaintext + ai + tunnels).max(0) as usize;
         let has_legacy_data =
             database_plaintext_count > 0 || sync_credentials > 0 || files.iter().any(|file| file.exists);
-        let key_creation_allowed = key_probe
-            .as_ref()
-            .err()
-            .is_some_and(|error| matches!(error.as_str(), "MISSING_MANAGED_KEY" | "KEY_PROVIDER_UNAVAILABLE"))
+        let key_creation_allowed = self.secret_key_creation_allowed
+            && key_probe
+                .as_ref()
+                .err()
+                .is_some_and(|error| matches!(error.as_str(), "MISSING_MANAGED_KEY" | "KEY_PROVIDER_UNAVAILABLE"))
             && !matches!(self.secret_key_policy, SecretKeyPolicy::ExternalOnly)
             && encrypted == 0
             && (database_plaintext_count > 0 || sync_credentials > 0 || files.iter().any(|file| file.exists));
         let mut key_error_code = key_probe.as_ref().err().map(|error| migration_error_code(error).to_string());
         if let Ok(resolved) = key_probe.as_ref() {
-            if encrypted > 0 && self.validate_existing_encrypted_data(resolved.codec).await.is_err() {
-                key_provider_available = false;
-                key_error_code = Some("SECRET_KEY_MISMATCH".to_string());
+            if encrypted > 0 {
+                if let Err(code) = self.validate_existing_encrypted_data(resolved.codec).await {
+                    // A failed verification must also retire an earlier successful
+                    // codec. Business writes cannot reuse the rejected key.
+                    self.invalidate_secret_codec();
+                    self.cache_secret_key_error(&code, key_files_before.clone());
+                    key_provider_available = false;
+                    key_error_code = Some(code);
+                }
             }
         } else if encrypted > 0
             && matches!(
@@ -2168,6 +2201,8 @@ impl Storage {
                 code,
                 "SECRET_KEY_INVALID"
                     | "SECRET_KEY_MISMATCH"
+                    | "SECRET_RECORD_UNREADABLE"
+                    | "SECRET_STORE_READ_FAILED"
                     | "KEY_FILE_UNAVAILABLE"
                     | "KEYRING_ACCESS_FAILED"
                     | "KEYRING_WRITE_FAILED"
@@ -2214,20 +2249,12 @@ impl Storage {
         let key_recovery_required =
             !needs_migration && (fatal_key_error || missing_required_key || missing_existing_key);
         let (error_code, error_message) = if let Some(code) = key_error_code.clone() {
-            let message = match code.as_str() {
-                "MISSING_MANAGED_KEY" => {
-                    "A managed data-directory secret key will be created when migration or first secret write starts"
-                }
-                "ENCRYPTED_DATA_KEY_MISSING" => "The key for existing encrypted data is missing",
-                "SECRET_KEY_INVALID" => "The configured secret key is invalid",
-                "SECRET_KEY_MISMATCH" => "The configured secret key cannot decrypt existing data",
-                "KEY_FILE_UNAVAILABLE" => "The configured secret key file is unavailable",
-                "KEYRING_ACCESS_FAILED" => "The platform credential store refused access to the DBX secret-store key",
-                "KEYRING_WRITE_FAILED" => "DBX could not save the secret-store key in the platform credential store",
-                "MISSING_EXTERNAL_KEY" => "An external secret key is required",
-                _ => "The local secret provider is unavailable",
+            let message = if code == "MISSING_MANAGED_KEY" && key_creation_allowed {
+                "A managed data-directory secret key will be created when migration starts".to_string()
+            } else {
+                migration_safe_message(&code, "")
             };
-            (Some(code), Some(message.to_string()))
+            (Some(code), Some(message))
         } else if stored.state == MigrationState::Failed && stored.error_code.is_some() {
             let code = migration_error_code(stored.error_code.as_deref().unwrap()).to_string();
             let message = migration_safe_message(&code, "");
@@ -2294,23 +2321,37 @@ impl Storage {
     }
 
     async fn validate_existing_encrypted_data(&self, codec: SecretCodec) -> Result<(), String> {
+        use crate::persistence::secret_codec::SecretReadError;
+        // Keep database failures separate from authentication failures. One
+        // successful authentication rules out a wholly mismatched key.
         self.with_conn(move |conn| {
             let mut statement = conn
                 .prepare(
                     "SELECT connection_id, key, secret_enc FROM connection_secrets
                      WHERE secret_enc IS NOT NULL AND secret_enc <> ''",
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|e| e.to_string())?;
             let rows = statement
                 .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
-                .map_err(|error| error.to_string())?;
+                .map_err(|e| e.to_string())?;
+            let mut authenticated = false;
+            let mut rejected = false;
             for row in rows {
-                let (connection_id, key, envelope) = row.map_err(|error| error.to_string())?;
-                codec.decrypt(&connection_id, &key, &envelope).map_err(|_| "SECRET_KEY_MISMATCH".to_string())?;
+                let (connection_id, key, envelope) = row.map_err(|e| e.to_string())?;
+                match codec.decrypt_classified(&connection_id, &key, &envelope) {
+                    Ok(_) => authenticated = true,
+                    Err(SecretReadError::Authentication) => rejected = true,
+                    Err(SecretReadError::Invalid(_)) => return Ok(Some("SECRET_RECORD_UNREADABLE")),
+                }
+                if authenticated && rejected {
+                    return Ok(Some("SECRET_RECORD_UNREADABLE"));
+                }
             }
-            Ok(())
+            Ok(rejected.then_some("SECRET_KEY_MISMATCH"))
         })
         .await
+        .map_err(|_| "SECRET_STORE_READ_FAILED".to_string())?
+        .map_or(Ok(()), |code| Err(code.to_string()))
     }
 
     fn migration_is_active(&self) -> Result<bool, String> {
@@ -2355,25 +2396,26 @@ impl Storage {
         self.invalidate_secret_codec();
         let mut backup_path: Option<String> = None;
         let mut data_started = false;
-        let mut stage = "preflight";
+        // A rejected preflight is not a migration attempt. Preserve the last
+        // durable state, failure stage and backup manifest until work begins.
+        let preflight = self.inspect_data_migration().await?;
+        if !preflight.is_ready() && !preflight.key_provider_available && !preflight.key_creation_allowed {
+            return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
+        }
+        if preflight.is_ready() {
+            return Ok(MigrationReport {
+                migration_id: SECRET_STORE_MIGRATION_ID.to_string(),
+                state: preflight.state,
+                backup_path: preflight.backup_path,
+                database_plaintext_count: 0,
+                legacy_json_files: Vec::new(),
+                verified_secret_count: 0,
+                error_code: None,
+                error_message: None,
+            });
+        }
+        let mut stage = "mark-running";
         let result = async {
-            let preflight = self.inspect_data_migration().await?;
-            if preflight.is_ready() {
-                return Ok(MigrationReport {
-                    migration_id: SECRET_STORE_MIGRATION_ID.to_string(),
-                    state: preflight.state,
-                    backup_path: preflight.backup_path,
-                    database_plaintext_count: 0,
-                    legacy_json_files: Vec::new(),
-                    verified_secret_count: 0,
-                    error_code: None,
-                    error_message: None,
-                });
-            }
-            if !preflight.key_provider_available && !preflight.key_creation_allowed {
-                return Err(preflight.error_code.unwrap_or_else(|| "KEY_PROVIDER_UNAVAILABLE".to_string()));
-            }
-            stage = "mark-running";
             self.set_migration_state(
                 MigrationState::Running,
                 None,
@@ -6372,6 +6414,42 @@ impl Storage {
         json.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
     }
 
+    pub async fn load_startup_ssh_forward_ids(&self) -> Result<Vec<String>, String> {
+        self.with_conn(|conn| {
+            let mut statement = conn
+                .prepare("SELECT substr(key, length(?1) + 1) FROM app_state WHERE key GLOB (?1 || '*') ORDER BY key")
+                .map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([STARTUP_SSH_FORWARD_KEY_PREFIX], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<String>, _>>().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub async fn set_startup_ssh_forward(&self, connection_id: &str, enabled: bool) -> Result<(), String> {
+        let key = format!("{STARTUP_SSH_FORWARD_KEY_PREFIX}{connection_id}");
+        let connection_id = connection_id.to_owned();
+        self.with_conn(move |conn| {
+            if enabled {
+                let saved = conn
+                    .execute(
+                        "INSERT OR REPLACE INTO app_state (key, value_json)
+                         SELECT ?1, 'true' WHERE EXISTS (SELECT 1 FROM connections WHERE id = ?2)",
+                        params![key, connection_id],
+                    )
+                    .map_err(|error| error.to_string())?;
+                if saved == 0 {
+                    return Err("The saved connection no longer exists.".into());
+                }
+            } else {
+                conn.execute("DELETE FROM app_state WHERE key = ?1", [key]).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn save_editor_settings(&self, settings: &serde_json::Value) -> Result<(), String> {
         self.save_app_state_value(APP_STATE_EDITOR_SETTINGS_KEY, settings).await
     }
@@ -8130,6 +8208,18 @@ fn preserve_unreadable_connections_for_replacement(
     Ok(preserved_ids)
 }
 
+fn delete_unreferenced_startup_ssh_forwards(tx: &Transaction<'_>) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM app_state
+         WHERE key GLOB (?1 || '*') AND NOT EXISTS (
+             SELECT 1 FROM connections WHERE id = substr(app_state.key, length(?1) + 1)
+         )",
+        [STARTUP_SSH_FORWARD_KEY_PREFIX],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
 fn delete_unreferenced_connection_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     retained_ids: &[String],
@@ -8349,6 +8439,7 @@ impl Storage {
                 )
                 .map_err(|e| e.to_string())?;
             }
+            delete_unreferenced_startup_ssh_forwards(&tx)?;
             tx.commit().map_err(|e| e.to_string())
         })
         .await
@@ -8468,6 +8559,7 @@ impl Storage {
                     params![mqtt_history_key, mqtt_retention_key],
                 )
                 .map_err(|e| e.to_string())?;
+                delete_unreferenced_startup_ssh_forwards(&tx)?;
             }
             tx.commit().map_err(|e| e.to_string())?;
             Ok(removed)
@@ -8975,22 +9067,6 @@ impl Storage {
             tx.commit().map_err(|error| error.to_string())
         })
         .await
-    }
-
-    /// A backup worker may have probed an empty OS credential store before
-    /// the desktop saved its first password. OS key creation changes no key
-    /// file digest. Retry absence once per job without retrying access denials.
-    pub(crate) async fn load_backup_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
-        {
-            let mut cache = self.secret_key_error_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if cache
-                .as_ref()
-                .is_some_and(|entry| matches!(entry.error.as_str(), "KEY_PROVIDER_UNAVAILABLE" | "MISSING_MANAGED_KEY"))
-            {
-                *cache = None;
-            }
-        }
-        self.load_connections().await
     }
 
     pub async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
@@ -9518,38 +9594,39 @@ impl Storage {
 
     pub async fn load_saved_sql_file(&self, id: &str) -> Result<Option<SavedSqlFile>, String> {
         let id = id.to_string();
-        self.with_conn(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query \
-                     FROM saved_sql_files WHERE id = ?1",
-                )
-                .map_err(|e| e.to_string())?;
-            match stmt.query_row([id], |row| {
-                Ok(SavedSqlFile {
-                    id: row.get(0)?,
-                    connection_id: row.get(1)?,
-                    folder_id: row.get(2)?,
-                    name: row.get(3)?,
-                    database: row.get(4)?,
-                    catalog: row.get(5)?,
-                    schema: row.get(6)?,
-                    sql: row.get(7)?,
-                    sql_loaded: true,
-                    order_index: row.get(8)?,
-                    open_count: row.get(9)?,
-                    opened_at: row.get(10)?,
-                    created_at: row.get(11)?,
-                    updated_at: row.get(12)?,
-                    is_default_query: row.get(13)?,
-                })
-            }) {
-                Ok(file) => Ok(Some(file)),
-                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                Err(err) => Err(err.to_string()),
-            }
-        })
-        .await
+        self.with_conn(move |conn| Self::select_saved_sql_file(conn, &id)).await
+    }
+
+    fn select_saved_sql_file(conn: &rusqlite::Connection, id: &str) -> Result<Option<SavedSqlFile>, String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query \
+                 FROM saved_sql_files WHERE id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        match stmt.query_row([id], |row| {
+            Ok(SavedSqlFile {
+                id: row.get(0)?,
+                connection_id: row.get(1)?,
+                folder_id: row.get(2)?,
+                name: row.get(3)?,
+                database: row.get(4)?,
+                catalog: row.get(5)?,
+                schema: row.get(6)?,
+                sql: row.get(7)?,
+                sql_loaded: true,
+                order_index: row.get(8)?,
+                open_count: row.get(9)?,
+                opened_at: row.get(10)?,
+                created_at: row.get(11)?,
+                updated_at: row.get(12)?,
+                is_default_query: row.get(13)?,
+            })
+        }) {
+            Ok(file) => Ok(Some(file)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
     }
 
     pub async fn save_saved_sql_folder(&self, folder: &SavedSqlFolder) -> Result<(), String> {
@@ -9612,44 +9689,153 @@ impl Storage {
 
     pub async fn save_saved_sql_file(&self, file: &SavedSqlFile) -> Result<(), String> {
         let file = file.clone();
+        self.with_conn(move |conn| Self::write_saved_sql_file(conn, &file, true).map(|_| ())).await
+    }
+
+    pub async fn restore_saved_sql_file(&self, file: &SavedSqlFile) -> Result<(), String> {
+        let file = file.clone();
         self.with_conn(move |conn| {
-            conn.execute(
-                "INSERT INTO saved_sql_files \
-                 (id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                 connection_id = excluded.connection_id, \
-                 folder_id = excluded.folder_id, \
-                 name = excluded.name, \
-                 database_name = excluded.database_name, \
-                 catalog_name = excluded.catalog_name, \
-                 schema_name = excluded.schema_name, \
-                 sql_text = CASE WHEN ?15 THEN excluded.sql_text ELSE saved_sql_files.sql_text END, \
-                 order_index = excluded.order_index, \
-                 open_count = excluded.open_count, \
-                 opened_at = excluded.opened_at, \
-                 updated_at = excluded.updated_at, \
-                 is_default_query = excluded.is_default_query",
-                params![
-                    file.id,
-                    file.connection_id,
-                    file.folder_id,
-                    file.name,
-                    file.database,
-                    file.catalog,
-                    file.schema,
-                    file.sql,
-                    file.order_index,
-                    file.open_count,
-                    file.opened_at,
-                    file.created_at,
-                    file.updated_at,
-                    file.is_default_query,
-                    file.sql_loaded
-                ],
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            Self::check_saved_sql_restore_folder(&tx, file.folder_id.as_deref())?;
+            if Self::write_saved_sql_file(&tx, &file, false)? == 0 {
+                return Err("This SQL file already exists.".to_string());
+            }
+            tx.commit().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    fn check_saved_sql_restore_folder(conn: &rusqlite::Connection, folder_id: Option<&str>) -> Result<(), String> {
+        if let Some(folder_id) = folder_id {
+            let exists: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM saved_sql_folders WHERE id = ?1)", [folder_id], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| error.to_string())?;
+            if !exists {
+                return Err("The original SQL library folder no longer exists.".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn restore_saved_sql_file_location(
+        &self,
+        id: String,
+        from_folder_id: Option<String>,
+        to_folder_id: Option<String>,
+        order_index: i64,
+    ) -> Result<(), String> {
+        if from_folder_id == to_folder_id {
+            return Ok(());
+        }
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            Self::check_saved_sql_restore_folder(&tx, to_folder_id.as_deref())?;
+            let changed = tx
+                .execute(
+                    "UPDATE saved_sql_files SET folder_id = ?3, order_index = ?4 \
+                     WHERE id = ?1 AND COALESCE(folder_id, '') = COALESCE(?2, '')",
+                    params![id, from_folder_id, to_folder_id, order_index],
+                )
+                .map_err(|error| error.to_string())?;
+            if changed != 1 {
+                return Err("The SQL file was moved or deleted in another window.".to_string());
+            }
+            tx.execute(
+                "UPDATE saved_sql_files SET order_index = order_index + 1 \
+                 WHERE id != ?1 AND COALESCE(folder_id, '') = COALESCE(?2, '') AND order_index >= ?3",
+                params![id, to_folder_id, order_index],
             )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    fn write_saved_sql_file(
+        conn: &rusqlite::Connection,
+        file: &SavedSqlFile,
+        allow_update: bool,
+    ) -> Result<usize, String> {
+        conn.execute(
+            "INSERT INTO saved_sql_files \
+             (id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET \
+             connection_id = excluded.connection_id, \
+             folder_id = excluded.folder_id, \
+             name = excluded.name, \
+             database_name = excluded.database_name, \
+             catalog_name = excluded.catalog_name, \
+             schema_name = excluded.schema_name, \
+             sql_text = CASE WHEN ?15 THEN excluded.sql_text ELSE saved_sql_files.sql_text END, \
+             order_index = excluded.order_index, \
+             open_count = excluded.open_count, \
+             opened_at = excluded.opened_at, \
+             updated_at = excluded.updated_at, \
+             is_default_query = excluded.is_default_query WHERE ?16",
+            params![
+                file.id,
+                file.connection_id,
+                file.folder_id,
+                file.name,
+                file.database,
+                file.catalog,
+                file.schema,
+                file.sql,
+                file.order_index,
+                file.open_count,
+                file.opened_at,
+                file.created_at,
+                file.updated_at,
+                file.is_default_query,
+                file.sql_loaded,
+                allow_update
+            ],
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// One transaction and one prepared statement per selection. A row failure
+    /// belongs to its input index. Never acknowledge a rolled-back transaction.
+    pub async fn update_saved_sql_targets(
+        &self,
+        updates: Vec<SavedSqlTargetUpdate>,
+    ) -> Result<Vec<Option<String>>, String> {
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let mut statement = tx
+                .prepare(
+                    "UPDATE saved_sql_files SET connection_id = ?2, folder_id = ?3, database_name = ?4, \
+                     catalog_name = ?5, schema_name = ?6, order_index = ?7, updated_at = ?8 \
+                     WHERE id = ?1 AND is_default_query = 0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut errors = Vec::with_capacity(updates.len());
+            for update in updates {
+                let result = statement.execute(params![
+                    update.id,
+                    update.connection_id,
+                    update.folder_id,
+                    update.database,
+                    update.catalog,
+                    update.schema,
+                    update.order_index,
+                    update.updated_at,
+                ]);
+                errors.push(match result {
+                    Ok(1) => None,
+                    Ok(_) => Some("Saved SQL file no longer exists or is a default query".to_string()),
+                    Err(error) if tx.is_autocommit() => return Err(error.to_string()),
+                    Err(error) => Some(error.to_string()),
+                });
+            }
+            drop(statement);
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(errors)
         })
         .await
     }
@@ -9669,6 +9855,19 @@ impl Storage {
                 return Err("Default query no longer exists".to_string());
             }
             Ok(())
+        })
+        .await
+    }
+
+    pub async fn take_saved_sql_file(&self, id: &str) -> Result<Option<SavedSqlFile>, String> {
+        let id = id.to_string();
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let file = Self::select_saved_sql_file(&tx, &id)?;
+            tx.execute("DELETE FROM saved_sql_files WHERE id = ?1", [&id]).map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(file)
         })
         .await
     }
@@ -9949,6 +10148,9 @@ fn schema_cache_owner(cache_key: &str) -> &str {
     let mut parts = cache_key.split(':');
     match (parts.next(), parts.next(), parts.next()) {
         (Some("object-ddl" | "object-meta"), Some("v1"), Some(owner)) => owner,
+        // Persistent completion metadata is scoped per connection so one
+        // large connection cannot evict every other connection's cache.
+        (Some("dbx"), Some("completion-v1"), Some(owner)) => owner,
         _ => "",
     }
 }
@@ -10648,7 +10850,8 @@ fn apply_sync_connections_in_tx(
     if merge_existing {
         Ok(())
     } else {
-        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)
+        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)?;
+        delete_unreferenced_startup_ssh_forwards(tx)
     }
 }
 
@@ -11513,7 +11716,7 @@ mod tests {
     #[cfg(feature = "mq-admin")]
     use crate::mqtt::types::{MqttMessage, MqttMessageDirection};
     use crate::persistence::secret_codec::{managed_key_path, SecretCodec, SecretKeyPolicy};
-    use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
+    use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate};
     use rusqlite::{Connection, TransactionBehavior};
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12221,12 +12424,11 @@ mod tests {
         let worker = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
         // A platform credential created by the desktop leaves disk digests unchanged.
         worker.cache_secret_key_error("KEY_PROVIDER_UNAVAILABLE", worker.key_file_digests());
-        assert_eq!(worker.load_connections().await.unwrap_err(), "KEY_PROVIDER_UNAVAILABLE");
-        assert_eq!(worker.load_backup_connections().await.unwrap()[0].password, "fixture");
+        assert_eq!(worker.load_connections().await.unwrap()[0].password, "fixture");
 
         let locked = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
         cache_locked_keyring_error(&locked);
-        assert_eq!(locked.load_backup_connections().await.unwrap_err(), "CACHED_KEYRING_LOCKED");
+        assert_eq!(locked.load_connections().await.unwrap_err(), "CACHED_KEYRING_LOCKED");
     }
 
     #[tokio::test]
@@ -12302,6 +12504,75 @@ mod tests {
         cache_locked_keyring_error(&storage);
         assert_eq!(storage.resolve_secret_key(false).err().unwrap(), "CACHED_KEYRING_LOCKED");
         storage.start_data_migration().await.unwrap();
+        assert!(storage.secret_codec(false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn credential_preflight_never_changes_completed_state_or_backup_on_key_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        storage.set_secret("a", "password", "secret").await.unwrap();
+        storage
+            .set_migration_state(super::MigrationState::Succeeded, Some("original"), None, None, None)
+            .await
+            .unwrap();
+        let path = managed_key_path(dir.path());
+        let key = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(storage.retry_data_migration().await.unwrap_err(), "ENCRYPTED_DATA_KEY_MISSING");
+        let locked = storage.inspect_data_migration().await.unwrap();
+        assert_eq!(locked.state, super::MigrationState::Succeeded);
+        assert_eq!(locked.backup_path.as_deref(), Some("original"));
+        assert!(locked.key_recovery_required && !locked.needs_migration);
+        std::fs::write(path, key).unwrap();
+        assert!(storage.retry_data_migration_inspection().await.unwrap().is_ready());
+    }
+
+    #[tokio::test]
+    async fn credential_preflight_distinguishes_mixed_and_malformed_rows_from_wrong_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        storage.set_secret("a", "password", "secret").await.unwrap();
+        storage.set_secret("b", "password", "other").await.unwrap();
+        storage.with_conn(|conn| {
+            conn.execute("UPDATE connection_secrets SET secret_enc = (SELECT secret_enc FROM connection_secrets WHERE connection_id='a') WHERE connection_id='b'", [])
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }).await.unwrap();
+        let mixed = storage.inspect_data_migration().await.unwrap();
+        assert_eq!(mixed.error_code.as_deref(), Some("SECRET_RECORD_UNREADABLE"));
+        assert!(mixed.key_recovery_required && !mixed.needs_migration && !mixed.credential_reset_allowed);
+        assert!(!mixed.is_ready() && !mixed.key_creation_allowed);
+        assert_eq!(storage.set_secret("a", "password", "replacement").await.unwrap_err(), "SECRET_RECORD_UNREADABLE");
+        storage
+            .with_conn(|conn| {
+                conn.execute("UPDATE connection_secrets SET secret_enc = 'invalid'", []).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let corrupt = storage.retry_data_migration_inspection().await.unwrap();
+        assert_eq!(corrupt.error_code.as_deref(), Some("SECRET_RECORD_UNREADABLE"));
+        assert!(!corrupt.is_ready());
+        storage
+            .with_conn(|conn| {
+                conn.execute("UPDATE connection_secrets SET secret_enc = x'ff'", []).map_err(|e| e.to_string())?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let unreadable = storage.retry_data_migration_inspection().await.unwrap();
+        assert_eq!(unreadable.error_code.as_deref(), Some("SECRET_STORE_READ_FAILED"));
+        assert!(!unreadable.is_ready() && !unreadable.credential_reset_allowed);
+    }
+
+    #[tokio::test]
+    async fn credential_preflight_policy_switch_does_not_reuse_a_cached_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = storage_with_managed_key(dir.path()).await;
+        storage.set_secret("a", "password", "secret").await.unwrap();
+        let external = storage.clone().with_secret_key_policy(SecretKeyPolicy::ExternalOnly);
+        assert_eq!(external.secret_codec(false).err().as_deref(), Some("MISSING_EXTERNAL_KEY"));
         assert!(storage.secret_codec(false).is_ok());
     }
 
@@ -14449,6 +14720,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: 600,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -14535,6 +14807,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: 600,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -15836,6 +16109,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_ssh_forward_selection_follows_saved_connection_lifetime() {
+        let path = temp_db_path("startup-ssh-forward-lifetime");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let kept = plain_connection("kept", "");
+        let removed = plain_connection("removed", "");
+        storage.save_connections(&[kept.clone(), removed.clone()]).await.unwrap();
+        storage.set_startup_ssh_forward(&kept.id, true).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+
+        storage.save_connections(std::slice::from_ref(&kept)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept.id.clone(), removed.id.clone()]);
+
+        storage.delete_connections(std::slice::from_ref(&removed.id)).await.unwrap();
+        assert!(storage.set_startup_ssh_forward(&removed.id, true).await.is_err());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
+
+        storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() }).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        assert!(storage.remove_connection_for_mcp(&removed.id).await.unwrap());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
+
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        let codec = storage.secret_codec_for_write(false).await.unwrap();
+        let kept_id = kept.id.clone();
+        storage
+            .with_conn(move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|error| error.to_string())?;
+                super::apply_sync_connections_in_tx(&tx, &codec, &[kept], false)?;
+                tx.commit().map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept_id]);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn mcp_connection_mutations_are_atomic_and_recheck_policy() {
         let path = temp_db_path("mcp-connection-mutation-guard");
         let storage = crate::persistence::test_storage::open(&path).await.unwrap();
@@ -15903,6 +16219,14 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings { show_tray_icon: false, ..DesktopSettings::default() }
         );
+    }
+
+    #[test]
+    fn schema_cache_owner_recognizes_completion_keys() {
+        assert_eq!(super::schema_cache_owner("object-ddl:v1:conn-a:db:public:users::TABLE:"), "conn-a");
+        assert_eq!(super::schema_cache_owner("dbx:completion-v1:conn-b:db:tables::"), "conn-b");
+        assert_eq!(super::schema_cache_owner("dbx:completion-v1:conn-c:db:columns:::users:q00"), "conn-c");
+        assert_eq!(super::schema_cache_owner("dbx:quick-open-metadata-v1:conn-d:"), "");
     }
 
     #[test]
@@ -17240,6 +17564,74 @@ mod tests {
         assert_eq!(loaded.name, "renamed.sql");
         assert_eq!(loaded.open_count, 1);
         assert_eq!(loaded.sql, "SELECT 1;");
+    }
+
+    #[tokio::test]
+    async fn saved_sql_batch_targets_preserve_content_and_report_each_failure() {
+        let path = temp_db_path("saved-sql-batch-targets");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        for id in ["first", "blocked", "default", "last"] {
+            storage
+                .save_saved_sql_file(&SavedSqlFile {
+                    id: id.into(),
+                    is_default_query: id == "default",
+                    connection_id: "old".into(),
+                    folder_id: None,
+                    name: format!("{id}.sql"),
+                    database: "db".into(),
+                    catalog: None,
+                    schema: Some("original".into()),
+                    sql: "SELECT 1;".into(),
+                    sql_loaded: true,
+                    order_index: 0,
+                    open_count: 7,
+                    opened_at: None,
+                    created_at: "created".into(),
+                    updated_at: "updated".into(),
+                })
+                .await
+                .unwrap();
+        }
+        storage
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER block_target BEFORE UPDATE ON saved_sql_files WHEN OLD.id = 'blocked' \
+                 BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        let change = |id: &str| SavedSqlTargetUpdate {
+            id: id.into(),
+            connection_id: "new".into(),
+            folder_id: Some("folder".into()),
+            database: "dest".into(),
+            catalog: Some("catalog".into()),
+            schema: None,
+            order_index: 3,
+            updated_at: "changed".into(),
+        };
+        let updates = ["first", "missing", "blocked", "default", "last"].map(change);
+        let errors = storage.update_saved_sql_targets(updates.into()).await.unwrap();
+        assert_eq!(errors.iter().map(Option::is_some).collect::<Vec<_>>(), [false, true, true, true, false]);
+        assert!(storage.load_saved_sql_file("missing").await.unwrap().is_none());
+        for id in ["blocked", "default"] {
+            assert_eq!(storage.load_saved_sql_file(id).await.unwrap().unwrap().connection_id, "old");
+        }
+        for id in ["first", "last"] {
+            let file = storage.load_saved_sql_file(id).await.unwrap().unwrap();
+            assert_eq!(file.sql, "SELECT 1;");
+            assert_eq!(file.name, format!("{id}.sql"));
+            assert_eq!(file.open_count, 7);
+            assert_eq!(file.connection_id, "new");
+            assert_eq!(file.folder_id.as_deref(), Some("folder"));
+            assert_eq!(file.database, "dest");
+            assert_eq!(file.catalog.as_deref(), Some("catalog"));
+            assert_eq!(file.schema, None);
+            assert_eq!(file.order_index, 3);
+            assert_eq!(file.updated_at, "changed");
+        }
     }
 
     #[tokio::test]

@@ -345,11 +345,12 @@ import {
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
   mcpWebBackendUrl,
+  mcpProfileEnv,
   type McpHttpClientTab,
   type McpLaunchConfig,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
-import { beginMcpStatusRequest, mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
+import { beginMcpStatusRequest, createMcpStatusRefresh, mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { addMcpAllowedToolName, customMcpAllowedToolNames, isMcpPolicyMutationBlocked, mcpExecutionModeFromPolicy, mcpPolicyFieldsForExecutionMode, MCP_PLUGIN_TOOLS_WILDCARD, toggleMcpAllowedToolName, type McpExecutionMode } from "@/lib/mcp/mcpPolicySelection";
 import { mergeMcpToolsetSelection, setMcpToolsetEnabled, setMcpToolsEnabled, setMcpCategoryEnabled, type McpCapabilityCategoryId } from "@/lib/mcp/mcpToolCatalog";
@@ -389,6 +390,7 @@ import AppLogo from "@/components/icons/AppLogo.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
 import WebLoginCaptchaSetting from "@/components/settings/WebLoginCaptchaSetting.vue";
 import SettingsTransferPanel from "@/components/settings/SettingsTransferPanel.vue";
+import McpInstallPanel from "@/components/settings/McpInstallPanel.vue";
 import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue";
 import McpPluginToolsModeSetting from "@/components/settings/McpPluginToolsModeSetting.vue";
 import { editableDatabaseAccess, mergeDatabaseAccess, type McpDatabaseAccess } from "@/lib/mcp/mcpDatabaseAccess";
@@ -472,7 +474,7 @@ import {
 import { apiUrl, webPath } from "@/lib/common/webPath";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, normalizeCustomFontFamilyInput, readableFontFamily, SYSTEM_UI_FONT_FAMILY } from "@/lib/app/appFonts";
 import { buildFontFamilyOptions, displayFontFamily, isPresetFontFamily, loadSystemFontNames } from "@/lib/app/fontFamilyOptions";
-import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
+import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, formatSupportInfoDesktopEnvironment, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
 import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import { useMeasuredWidth } from "@/composables/useMeasuredWidth";
 import { createDelayedPreview } from "@/lib/common/delayedPreview";
@@ -2145,6 +2147,9 @@ const sqlShortcutFormPreviewSql = computed(() =>
       sqlByDatabaseType: sqlShortcutForm.value.sqlByDatabaseType,
     },
     sqlShortcutForm.value.kind === "select-limit" ? sqlShortcutPreviewDatabaseType.value : sqlShortcutForm.value.editingDatabaseType || undefined,
+    // Generated keywords (not the stored template) follow the formatter case, so
+    // the preview must show exactly what the action will insert (#17301).
+    settingsStore.editorSettings.sqlFormatter.keywordCase,
   ),
 );
 
@@ -4403,6 +4408,7 @@ const appSupportInfoLabels = computed<AppSupportInfoLabels>(() => ({
   runtimeWeb: t("settings.supportInfoRuntimeWeb"),
   operatingSystem: t("settings.supportInfoOperatingSystem"),
   architecture: t("settings.supportInfoArchitecture"),
+  desktopEnvironment: t("settings.supportInfoDesktopEnvironment"),
   userAgent: t("settings.supportInfoUserAgent"),
   databaseTypes: t("settings.supportInfoDatabaseTypes"),
   localDriverVersions: t("settings.supportInfoLocalDriverVersions"),
@@ -4421,6 +4427,8 @@ const appSupportInfoRows = computed(() => {
       }
     }
     if (row.key === "operatingSystem") {
+      const desktop = formatSupportInfoDesktopEnvironment(info, appSupportInfoLabels.value);
+      if (desktop) details.push(desktop);
       if (info.userAgent?.trim()) details.push(`${appSupportInfoLabels.value.userAgent}: ${info.userAgent.trim()}`);
       if (info.aiProviders?.length) details.push(`${appSupportInfoLabels.value.aiProviders}: ${info.aiProviders.join(", ")}`);
     }
@@ -4896,7 +4904,7 @@ async function exportDebugLogs() {
 
 // ---------- MCP Server ----------
 type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity";
-type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
+type McpCopyKind = "install-cmd" | "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
 type McpTransportTab = "stdio" | "http";
 type McpManagementTab = "access" | "capabilities" | "permissions";
 
@@ -5862,7 +5870,7 @@ const mcpLaunchConfig = computed<McpLaunchConfig | undefined>(() => {
       },
     };
   }
-  const env = mcpStatus.value?.data_dir ? { DBX_DATA_DIR: mcpStatus.value.data_dir } : undefined;
+  const env = mcpProfileEnv(mcpStatus.value);
   if (mcpStatus.value?.native_bin_path) {
     return preferMcpNativeLaunch({ command: "dbx-mcp-server", env }, mcpStatus.value.native_bin_path);
   }
@@ -5897,9 +5905,10 @@ const mcpPiRecommendedConfig = computed(() => buildMcpPiConfig(mcpLaunchConfig.v
 const mcpWorkBuddyRecommendedConfig = computed(() => buildMcpWorkBuddyConfig(mcpLaunchConfig.value));
 const mcpAntigravityRecommendedConfig = computed(() => buildMcpAntigravityConfig(mcpLaunchConfig.value));
 
+const mcpWindowsVersionUnknown = computed(() => isWindows() && mcpStatus.value?.installation_source === "native" && !mcpStatus.value.current_version);
 const mcpStatusTone = computed<"ok" | "warning" | "muted">(() => {
   if (!mcpStatus.value) return "muted";
-  if (!mcpStatus.value.installed || mcpStatus.value.update_available || mcpStatus.value.error || mcpKeychainNeedsAuthorization.value) return "warning";
+  if (!mcpStatus.value.installed || mcpWindowsVersionUnknown.value || mcpStatus.value.update_available || mcpStatus.value.error || mcpKeychainNeedsAuthorization.value) return "warning";
   return "ok";
 });
 
@@ -5908,36 +5917,26 @@ const mcpStatusLabel = computed(() => {
   if (mcpStatusError.value) return t("settings.mcpStatusError");
   if (!mcpStatus.value) return t("settings.mcpStatusUnknown");
   if (!mcpStatus.value.installed) return t("settings.mcpNotInstalled");
+  if (mcpWindowsVersionUnknown.value) return t("settings.mcpVersionUnknown");
   if (mcpStatus.value.update_available) return t("settings.mcpUpdateAvailable");
   if (mcpKeychainNeedsAuthorization.value) return t("settings.mcpKeychainBadge");
   return t("settings.mcpReady");
 });
 
+const mcpUninstallCommand = computed(() => mcpStatus.value?.uninstall_command || "npm uninstall -g @dbx-app/mcp-server");
+const mcpNativeMigrationAvailable = computed(() => mcpStatus.value?.installation_source === "npm");
 const mcpCommand = computed(() => {
   if (!mcpStatus.value) return isWindows() ? 'powershell -NoProfile -Command "irm https://dbxio.com/install-mcp.ps1 | iex"' : "curl -fsSL https://dbxio.com/install-mcp | sh";
   return mcpStatus.value.installed ? mcpStatus.value.update_command : mcpStatus.value.install_command;
 });
-
-const mcpUninstallCommand = computed(() => mcpStatus.value?.uninstall_command || "npm uninstall -g @dbx-app/mcp-server");
-const mcpNativeMigrationAvailable = computed(() => mcpStatus.value?.installation_source === "npm");
 const mcpScoopManaged = computed(() => mcpStatus.value?.installation_source === "scoop");
+const mcpUninstallDisabled = computed(() => mcpInstalling.value || mcpUninstalling.value || mcpScoopManaged.value);
 const mcpAutoUpdateChecked = computed(() => !mcpScoopManaged.value && editAutoUpdateMcp.value);
 function onMcpAutoUpdateChange(value: boolean) {
   if (mcpScoopManaged.value) return;
   editAutoUpdateMcp.value = Boolean(value);
 }
-const mcpInstallDisabled = computed(() => mcpInstalling.value || mcpUninstalling.value || mcpScoopManaged.value || Boolean(mcpStatus.value?.installed && !mcpStatus.value.update_available && !mcpNativeMigrationAvailable.value));
-const mcpUninstallDisabled = computed(() => mcpInstalling.value || mcpUninstalling.value || mcpScoopManaged.value);
-const mcpInstallButtonLabel = computed(() => {
-  if (mcpInstalling.value) return t("settings.mcpInstalling");
-  if (mcpScoopManaged.value) return t("settings.mcpScoopManaged");
-  if (mcpNativeMigrationAvailable.value) return t("settings.mcpSwitchToNativeButton");
-  if (!mcpStatus.value?.installed) return t("settings.mcpInstallButton");
-  return mcpStatus.value.update_available ? t("settings.mcpUpdateButton") : t("settings.mcpUpToDate");
-});
-
-async function refreshMcpStatus() {
-  if (mcpStatusLoading.value) return;
+const { refreshMcpStatus, refreshAfterInstall } = createMcpStatusRefresh(async () => {
   mcpStatusLoading.value = true;
   mcpStatusError.value = "";
   const requestId = beginMcpStatusRequest();
@@ -5955,7 +5954,7 @@ async function refreshMcpStatus() {
     mcpStatusLoading.value = false;
   }
   await refreshMcpKeychainAccess();
-}
+});
 
 // macOS only: an MCP client launches dbx-mcp in the background, where Keychain cannot prompt.
 // A missing or stale authorization therefore surfaces only as an opaque tool error in the client.
@@ -6009,22 +6008,26 @@ async function installMcp() {
   mcpInstallMessage.value = "";
   mcpInstallError.value = false;
   try {
-    const result = mcpNativeMigrationAvailable.value || !mcpStatus.value?.installed ? await installNativeMcpServer() : await installMcpServer();
+    const target = windowsMcpTarget(mcpStatus.value);
+    const result = mcpNativeMigrationAvailable.value || !mcpStatus.value?.installed ? await installNativeMcpServer(target) : await installMcpServer(target);
     mcpInstallMessage.value = result;
     mcpInstallError.value = false;
-    // 安装成功后刷新状态
-    await refreshMcpStatus();
+    await refreshAfterInstall();
+    if (target && (mcpStatusError.value || !verifiedNativeTarget(mcpStatus.value, target))) {
+      throw new Error(t("settings.mcpVersionMismatch", { target, actual: mcpStatusError.value ? t("settings.mcpVersionUnknown") : (mcpStatus.value?.current_version ?? t("settings.mcpVersionUnknown")) }));
+    }
     notifyComponentUpdatesChanged();
   } catch (e: any) {
-    mcpInstallMessage.value = e?.message || String(e);
+    const reason = e?.message || String(e);
+    mcpInstallMessage.value = isWindows() ? `${t("settings.mcpInstallFailed")} · ${reason}` : reason;
     mcpInstallError.value = true;
   } finally {
     mcpInstalling.value = false;
-    // 3秒后清除消息
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -6043,10 +6046,11 @@ async function uninstallMcp() {
     mcpInstallError.value = true;
   } finally {
     mcpUninstalling.value = false;
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -6065,10 +6069,11 @@ async function uninstallNpmMcpFallback() {
     mcpInstallError.value = true;
   } finally {
     mcpUninstalling.value = false;
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -14717,7 +14722,7 @@ LIMIT 100;</pre>
                               {{ t("settings.mcpCurrent") }}
                             </div>
                             <div class="mt-2 font-mono text-sm">
-                              {{ mcpStatus?.current_version ? `v${mcpStatus.current_version}` : t("settings.mcpVersionMissing") }}
+                              {{ mcpStatus?.current_version ? `v${mcpStatus.current_version}` : mcpWindowsVersionUnknown ? t("settings.mcpVersionUnknown") : t("settings.mcpVersionMissing") }}
                             </div>
                           </div>
                           <div class="rounded-md border p-3">
@@ -14749,36 +14754,19 @@ LIMIT 100;</pre>
                           </div>
                         </div>
 
-                        <div v-if="!isWeb" class="space-y-2">
-                          <Label>{{ mcpStatus?.installed && !mcpNativeMigrationAvailable ? t("settings.mcpUpdateCommand") : t("settings.mcpInstallCommand") }}</Label>
-                          <p v-if="mcpNativeMigrationAvailable" class="rounded-md border border-blue-500/30 bg-blue-500/5 px-3 py-2 text-xs text-blue-700 dark:text-blue-300">
-                            {{ t("settings.mcpNativeMigrationHint") }}
-                          </p>
-                          <p v-if="mcpScoopManaged" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">{{ t("settings.mcpScoopUpdateHint", { command: mcpCommand }) }}</p>
-                          <div class="flex min-w-0 items-center gap-2">
-                            <div class="min-w-0 flex-1 overflow-x-auto rounded-md border bg-background px-3 py-2 font-mono text-xs whitespace-nowrap">
-                              {{ mcpCommand }}
-                            </div>
-                            <Button type="button" variant="outline" size="icon" :title="t('common.copy')" @click="copyMcpText('install', mcpCommand)">
-                              <CheckCircle2 v-if="mcpCopied === 'install'" class="h-4 w-4 text-green-500" />
-                              <Copy v-else class="h-4 w-4" />
-                            </Button>
-                            <Button type="button" variant="default" :disabled="mcpInstallDisabled" @click="installMcp">
-                              <Loader2 v-if="mcpInstalling" class="mr-2 h-4 w-4 animate-spin" />
-                              <CheckCircle2 v-if="!mcpInstalling && mcpStatus?.installed && !mcpStatus?.update_available && !mcpNativeMigrationAvailable" class="mr-2 h-4 w-4" />
-                              {{ mcpInstallButtonLabel }}
-                            </Button>
-                          </div>
-                          <div
-                            v-if="mcpInstallMessage"
-                            :class="[
-                              'text-xs px-3 py-2 rounded-md border',
-                              mcpInstallError ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/30 dark:text-red-300 dark:border-red-800' : 'bg-green-50 text-green-700 border-green-200 dark:bg-green-950/30 dark:text-green-300 dark:border-green-800',
-                            ]"
-                          >
-                            {{ mcpInstallMessage }}
-                          </div>
-                        </div>
+                        <p v-if="mcpScoopManaged" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">{{ t("settings.mcpScoopUpdateHint", { command: mcpCommand }) }}</p>
+                        <McpInstallPanel
+                          v-if="!isWeb"
+                          :mcp-status="mcpStatus"
+                          :busy="mcpUninstalling || mcpStatusLoading || mcpScoopManaged"
+                          :mcp-installing="mcpInstalling"
+                          :mcp-install-message="mcpInstallMessage"
+                          :mcp-install-error="mcpInstallError"
+                          :mcp-copied="mcpCopied"
+                          @install="installMcp"
+                          @dismiss="mcpInstallMessage = ''"
+                          @copy="copyMcpText"
+                        />
 
                         <div v-if="!isWeb && mcpStatus?.installed" class="space-y-2">
                           <Label>{{ t("settings.mcpUninstallCommand") }}</Label>
@@ -15278,6 +15266,7 @@ LIMIT 100;</pre>
                   </div>
                 </div>
                 <p v-if="appScoopManaged" class="border-t pt-3 text-xs text-amber-700 dark:text-amber-300">{{ t("settings.scoopAppUpdateBlocked") }}</p>
+                <p v-if="mcpScoopManaged" class="border-t pt-3 text-xs text-amber-700 dark:text-amber-300">{{ t("settings.mcpScoopUpdateHint", { command: mcpCommand }) }}</p>
                 <p class="border-t pt-3 text-xs text-muted-foreground">{{ t("settings.updateRestartHint") }}</p>
               </div>
 
@@ -15772,10 +15761,11 @@ LIMIT 100;</pre>
             </div>
           </template>
 
-          <!-- Built-in count: read-only SQL -->
+          <!-- Built-in count: read-only SQL, rendered through the same preview
+               so its keywords follow the formatter case like the inserted body -->
           <div v-else-if="sqlShortcutFormIsBuiltin" class="flex flex-col gap-1.5">
             <Label>{{ t("settings.sqlShortcutsSql") }}</Label>
-            <pre class="overflow-x-auto whitespace-pre-wrap rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed">{{ sqlShortcutForm.sql }}</pre>
+            <pre class="overflow-x-auto whitespace-pre-wrap rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed">{{ sqlShortcutFormPreviewSql }}</pre>
             <p class="text-xs text-muted-foreground">
               {{ t("settings.sqlShortcutsVariableHint", { token: SQL_SHORTCUT_TABLE_TOKEN }) }}
             </p>

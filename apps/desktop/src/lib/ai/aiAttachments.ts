@@ -242,7 +242,8 @@ export function imageAttachmentBudgetError(existing: readonly AttachmentImageBud
 
 export function formatAttachmentBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  // Compared after rounding, so 1,048,575 bytes reads "1.0 MB", not "1024 KB".
+  if (Math.round(bytes / 1024) < 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 

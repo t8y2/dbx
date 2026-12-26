@@ -56,13 +56,20 @@ impl DataDirResolution {
         self.uses_custom_data_dir().then_some(self.data_dir.as_path())
     }
 
+    pub fn desktop_secret_key_policy(&self) -> SecretKeyPolicy {
+        if self.is_portable_mode() {
+            SecretKeyPolicy::ManagedDataDir
+        } else {
+            SecretKeyPolicy::PlatformDefault
+        }
+    }
+
     /// Workers receive an explicit, usually canonicalized --data-dir. Do not
     /// apply a portable executable's key to a different registered profile.
     pub fn backup_secret_key_policy(&self, worker_dir: &Path) -> SecretKeyPolicy {
-        if self.is_portable_mode()
-            && matches!((self.data_dir.canonicalize(), worker_dir.canonicalize()), (Ok(profile), Ok(worker)) if profile == worker)
+        if matches!((self.data_dir.canonicalize(), worker_dir.canonicalize()), (Ok(profile), Ok(worker)) if profile == worker)
         {
-            SecretKeyPolicy::ManagedDataDir
+            self.desktop_secret_key_policy()
         } else {
             SecretKeyPolicy::PlatformDefault
         }

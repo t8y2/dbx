@@ -2,15 +2,16 @@ use std::ops::ControlFlow;
 
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
-    visit_expressions, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, Query, SetExpr, SqliteOnConflict,
-    Statement, TableFactor, UnaryOperator, Value, Visit, Visitor,
+    visit_expressions, BinaryOperator, DuplicateTreatment, Expr, FromTable, Function, FunctionArg, FunctionArgExpr,
+    FunctionArgumentClause, FunctionArguments, OnConflictAction, OnInsert, Query, SetExpr, SqliteOnConflict, Statement,
+    TableFactor, UnaryOperator, Value, Visit, Visitor,
 };
 use sqlparser::dialect::{
     ClickHouseDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
     SQLiteDialect,
 };
 use sqlparser::parser::Parser;
-use sqlparser::tokenizer::{Token, Tokenizer};
+use sqlparser::tokenizer::{Location, Token, Tokenizer};
 
 use crate::models::connection::DatabaseType;
 
@@ -974,6 +975,7 @@ const MYSQL_PROOF_SAFE_FUNCTIONS: &[&str] = &[
     "format",
     "from_unixtime",
     "greatest",
+    "group_concat",
     "hex",
     "hour",
     "if",
@@ -1033,6 +1035,7 @@ const MYSQL_PROOF_SAFE_FUNCTIONS: &[&str] = &[
     "str_to_date",
     "substring",
     "substr",
+    "sum",
     "time_format",
     "timediff",
     "timestampadd",
@@ -1390,7 +1393,7 @@ fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType)
     let [statement] = statements.as_slice() else {
         return ReadProof::Unproven;
     };
-    prove_statement(statement, ORACLE_PROOF_SAFE_FUNCTIONS)
+    prove_statement(statement, ORACLE_PROOF_SAFE_FUNCTIONS, None)
 }
 
 fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str]) -> ReadProof {
@@ -1421,10 +1424,10 @@ fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str
     let [statement] = statements.as_slice() else {
         return ReadProof::Unproven;
     };
-    prove_statement(statement, allowed_functions)
+    prove_statement(statement, allowed_functions, (dialect == "mysql").then_some(sql))
 }
 
-fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadProof {
+fn prove_statement(statement: &Statement, allowed_functions: &[&str], mysql_source_sql: Option<&str>) -> ReadProof {
     match statement {
         Statement::Query(query) => {
             // Reuses the risk engine's structural walk: writable CTEs, DML set
@@ -1434,7 +1437,7 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadPro
             if query_is_write_capable(query, true) {
                 return ReadProof::Unproven;
             }
-            let mut visitor = ProofFunctionVisitor { allowed_functions, rejected: false };
+            let mut visitor = ProofFunctionVisitor { allowed_functions, mysql_source_sql, rejected: false };
             let _ = query.visit(&mut visitor);
             if visitor.rejected {
                 ReadProof::Unproven
@@ -1443,12 +1446,71 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadPro
             }
         }
         // Plain EXPLAIN never executes the statement; EXPLAIN ANALYZE does.
-        Statement::Explain { analyze: false, statement, .. } => prove_statement(statement, allowed_functions),
+        Statement::Explain { analyze: false, statement, .. } => {
+            prove_statement(statement, allowed_functions, mysql_source_sql)
+        }
         Statement::Explain { .. } => ReadProof::Unproven,
         // MySQL `DESC t` / `DESCRIBE t`.
         Statement::ExplainTable { .. } => ReadProof::ProvenReadOnly,
         statement if is_show_read_only_statement(statement) => ReadProof::ProvenReadOnly,
         _ => ReadProof::Unproven,
+    }
+}
+
+/// Returns the character at a 1-based `(line, column)` `sqlparser` location.
+fn sql_char_at(sql: &str, location: Location) -> Option<char> {
+    if location.line == 0 || location.column == 0 {
+        return None;
+    }
+    let line = sql.split('\n').nth((location.line - 1) as usize)?;
+    line.chars().nth((location.column - 1) as usize)
+}
+
+/// Positively identifies MySQL's built-in `SUM` / `GROUP_CONCAT` aggregates
+/// (parsed via dedicated `SUM_SYM` / `GROUP_CONCAT_SYM` tokens in `sql_yacc.yy`)
+/// rather than a general routine call that could resolve to a stored function.
+///
+/// Rejects quoted identifiers (e.g. `` `sum`(x) ``), whitespace or comments
+/// between the name and `(` (which bypass `SUM_SYM` / `GROUP_CONCAT_SYM` under
+/// MySQL's default `sql_mode` without `IGNORE_SPACE`), ODBC syntax, window or
+/// filter clauses, and unexpected argument shapes.
+fn is_positive_mysql_builtin_aggregate(sql: &str, function: &Function, canonical_name: &str) -> bool {
+    let Some(ident) = function.name.0.first().and_then(|part| part.as_ident()) else {
+        return false;
+    };
+    if ident.quote_style.is_some()
+        || function.uses_odbc_syntax
+        || function.parameters != FunctionArguments::None
+        || function.over.is_some()
+        || function.filter.is_some()
+        || function.null_treatment.is_some()
+        || !function.within_group.is_empty()
+        || sql_char_at(sql, ident.span.end) != Some('(')
+    {
+        return false;
+    }
+    let FunctionArguments::List(list) = &function.args else {
+        return false;
+    };
+    match canonical_name {
+        "sum" => {
+            list.args.len() == 1
+                && list.clauses.is_empty()
+                && matches!(
+                    list.duplicate_treatment,
+                    None | Some(DuplicateTreatment::All | DuplicateTreatment::Distinct)
+                )
+                && matches!(list.args.first(), Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(_))))
+        }
+        "group_concat" => {
+            !list.args.is_empty()
+                && matches!(list.duplicate_treatment, None | Some(DuplicateTreatment::Distinct))
+                && list.args.iter().all(|arg| matches!(arg, FunctionArg::Unnamed(FunctionArgExpr::Expr(_))))
+                && list.clauses.iter().all(|clause| {
+                    matches!(clause, FunctionArgumentClause::OrderBy(_) | FunctionArgumentClause::Separator(_))
+                })
+        }
+        _ => false,
     }
 }
 
@@ -1459,6 +1521,7 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadPro
 /// rejected outright in v1 — fail-closed, relaxed only by review.
 struct ProofFunctionVisitor<'a> {
     allowed_functions: &'a [&'a str],
+    mysql_source_sql: Option<&'a str>,
     rejected: bool,
 }
 
@@ -1474,7 +1537,16 @@ impl Visitor for ProofFunctionVisitor<'_> {
             let parts = &function.name.0;
             let allowed = parts.len() == 1
                 && parts.last().and_then(|part| part.as_ident()).is_some_and(|ident| {
-                    self.allowed_functions.iter().any(|candidate| ident.value.eq_ignore_ascii_case(candidate))
+                    let matched =
+                        self.allowed_functions.iter().find(|candidate| ident.value.eq_ignore_ascii_case(candidate));
+                    match (matched, self.mysql_source_sql) {
+                        (Some(&("sum" | "group_concat")), Some(sql)) => {
+                            let canonical = matched.copied().unwrap_or_default();
+                            is_positive_mysql_builtin_aggregate(sql, function, canonical)
+                        }
+                        (Some(_), _) => true,
+                        (None, _) => false,
+                    }
                 });
             if !allowed {
                 self.rejected = true;
@@ -1509,6 +1581,9 @@ mod tests {
             "SELECT a FROM t UNION ALL SELECT b FROM u",
             "WITH totals AS (SELECT COUNT(*) AS n FROM orders) SELECT n FROM totals",
             "SELECT CONCAT(first_name, ' ', last_name) AS full_name FROM users",
+            "SELECT ticket_num, SUM(IF(clsc_min > 240, 1, 0)), GROUP_CONCAT(DISTINCT IF(clsc_min > 240, advisor_name, NULL) ORDER BY advisor_name SEPARATOR ',') FROM zx_log GROUP BY ticket_num",
+            "SELECT '中文标签', SUM(DISTINCT amount), GROUP_CONCAT(name, '-', code ORDER BY id DESC SEPARATOR ';') FROM t",
+            "SELECT SUM(ALL amount) FROM t",
             "SELECT DATE(FROM_UNIXTIME(ts)) FROM events WHERE ts >= @start_time UNION ALL SELECT DATE(FROM_UNIXTIME(ts)) FROM archived_events WHERE ts >= @start_time",
             "SELECT id FROM users ORDER BY rand() LIMIT 1",
             "SHOW TABLES",
@@ -1540,6 +1615,17 @@ mod tests {
             "SELECT SLEEP(10)",
             "SELECT GET_LOCK('x', 1)",
             "SELECT LAST_INSERT_ID()",
+            "SELECT `sum`(1) FROM t",
+            "SELECT `group_concat`(name) FROM t",
+            "SELECT SUM (amount) FROM t",
+            "SELECT GROUP_CONCAT (name) FROM t",
+            "SELECT SUM/* */(amount) FROM t",
+            "SELECT GROUP_CONCAT/* */(name) FROM t",
+            "SELECT SUM(a, b) FROM t",
+            "SELECT SUM(*) FROM t",
+            "SELECT SUM(amount) OVER () FROM t",
+            "SELECT GROUP_CONCAT(ALL name) FROM t",
+            "SELECT GROUP_CONCAT(name) OVER () FROM t",
             "SELECT my_custom_udf(1)",
             "SELECT secret_schema.fn(1) FROM t",
             "SELECT id FROM users WHERE EXISTS (SELECT SLEEP(1))",

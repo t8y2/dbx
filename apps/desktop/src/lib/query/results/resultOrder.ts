@@ -2,6 +2,12 @@ import { sortDataGridRowIndexes, type DataGridSortDirection } from "@/lib/dataGr
 import { originalResultRowOrder } from "@/lib/dataGrid/resultKeyLocator";
 import type { LegacyResultSort, QueryResult, QueryTab } from "@/types/database";
 
+export function captureLocalResultSort(tab: QueryTab): Omit<NonNullable<QueryResult["local_sort"]>, "order"> | undefined {
+  const { resultSortMode, resultSortColumn: column, resultSortColumnIndex: columnIndex, resultSortDirection: direction } = tab;
+  if (resultSortMode !== "local" || !column || columnIndex === undefined || !direction) return undefined;
+  return { column, columnIndex, direction };
+}
+
 // Old archives stored an entire second set of rows and documents. Read that
 // layout once and switch to a permutation on the next local sort.
 export function clearLegacySortBaseline(owner: LegacyResultSort) {
@@ -65,10 +71,13 @@ function legacySource(result: QueryResult, tab: QueryTab): QueryResult {
   };
 }
 
-export function sortResultRows(result: QueryResult, tab: QueryTab, column: string, columnIndex: number, direction: DataGridSortDirection | null, columnType?: string): QueryResult {
+export function sortResultRows(result: QueryResult, tab: QueryTab, column: string, columnIndex: number, direction: DataGridSortDirection | null): QueryResult {
   const current = legacySource(result, tab);
   const order = current.local_sort?.order;
   if (!direction) return order ? reorder(current, inverse(order)) : current;
+  const previousColumns = tab.result?.columns;
+  const labelIndex = previousColumns?.[columnIndex] === column ? columnIndex : (previousColumns?.indexOf(column) ?? -1);
+  const columnType = (result.column_types?.[columnIndex]?.trim() || undefined) ?? (tab.tableMeta?.columns?.find((item) => item.name.toLowerCase() === column.toLowerCase())?.data_type?.trim() || undefined) ?? (tab.resultColumnTypeLabels?.[labelIndex]?.trim() || undefined);
   const indexes = sortDataGridRowIndexes(current.rows, columnIndex, direction, columnType, order);
   return reorder(current, indexes, { column, columnIndex, direction, order: order ? indexes.map((i) => order[i]) : indexes });
 }

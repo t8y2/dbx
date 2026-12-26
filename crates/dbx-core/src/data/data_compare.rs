@@ -12,7 +12,7 @@ use crate::query::{execute_sql_statement_with_options, QueryExecutionOptions};
 use crate::schema::get_columns_core;
 use crate::sql_dialect::{
     build_count_table_sql, build_iris_table_select_sql, firebird_rows_clause, pagination_strategy,
-    qualified_table_name, quote_iris_identifier, quote_table_identifier, sqlserver_select_top_clause,
+    qualified_table_name, quote_iris_identifier, quote_table_identifier, row_limit_clause, sqlserver_select_top_clause,
     table_data_qualified_table_name, uses_single_row_insert_statements, PaginationContext, TablePaginationStrategy,
 };
 use crate::transfer::{
@@ -1680,7 +1680,10 @@ fn build_keyset_data_compare_select_sql(
             sqlserver_select_top_clause(row_limit)
         )
     } else {
-        format!("SELECT {select_columns} FROM {table}{where_sql} ORDER BY {order_by} LIMIT {row_limit};")
+        format!(
+            "SELECT {select_columns} FROM {table}{where_sql} ORDER BY {order_by} {};",
+            row_limit_clause(Some(database_type), row_limit, None)
+        )
     }
 }
 
@@ -1934,7 +1937,10 @@ fn build_limited_sampling_select_sql(
         }
         _ => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
-            format!("SELECT {select_columns} FROM {table}{order} LIMIT {row_limit}")
+            format!(
+                "SELECT {select_columns} FROM {table}{order} {}",
+                row_limit_clause(Some(database_type), row_limit, None)
+            )
         }
     }
 }
@@ -2041,14 +2047,20 @@ fn build_sampling_select_sql(
             }
             _ => {
                 if key_columns.is_empty() {
-                    format!("SELECT {select_columns} FROM {table} LIMIT {sample_size}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} {}",
+                        row_limit_clause(Some(database_type), sample_size, None)
+                    )
                 } else {
                     let order_by = key_columns
                         .iter()
                         .map(|column| format!("{} ASC", quote_table_identifier(Some(database_type), column)))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!("SELECT {select_columns} FROM {table} ORDER BY {order_by} LIMIT {sample_size}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} ORDER BY {order_by} {}",
+                        row_limit_clause(Some(database_type), sample_size, None)
+                    )
                 }
             }
         },
@@ -2138,7 +2150,10 @@ fn build_sampling_select_sql(
                     format!("SELECT FIRST {random_count} {select_columns} FROM {table} ORDER BY RAND()")
                 }
                 _ => {
-                    format!("SELECT {select_columns} FROM {table} LIMIT {random_count}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} {}",
+                        row_limit_clause(Some(database_type), random_count, None)
+                    )
                 }
             };
             let head =

@@ -148,7 +148,7 @@ export interface ConnectionConfig {
   id: string;
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
-  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
+  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle" | "redshift";
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -188,6 +188,7 @@ export interface ConnectionConfig {
   write_timeout_secs?: number;
   write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
+  mysql_connection_limit?: number;
   idle_timeout_secs?: number;
   /** Seconds a manual transaction may sit idle before DBX rolls it back. */
   manual_transaction_timeout_secs?: number;
@@ -1080,6 +1081,12 @@ export interface JdbcPluginStatus {
   path: string;
 }
 
+export interface SqlServerDatabaseStatus {
+  state: number | null;
+  user_access: number | null;
+  is_read_only: boolean | null;
+}
+
 export interface DatabaseInfo {
   name: string;
   size_bytes?: number | null;
@@ -1090,6 +1097,7 @@ export interface DatabaseInfo {
   default_collation?: string | null;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibility_mode?: string | null;
+  sqlserver_status?: SqlServerDatabaseStatus;
 }
 
 export interface DatabaseStorageInfo {
@@ -1863,6 +1871,9 @@ export interface QueryResult {
   /** Manual-transaction UX marker for the same dialects: set on the synthetic
    *  successful result of an empty/whitespace/comments-only manual script. */
   manual_transaction_no_statement?: true;
+  /** Set on every preserved result when a failed statement ends the manual
+   *  transaction session. The error result reports the separate rollback outcome. */
+  manual_transaction_session_ended?: true;
   /** MySQL auto-commit tab session state reported by the backend for this
    *  execution: true = the tab connection still holds a transaction the user
    *  opened explicitly (`BEGIN` / `START TRANSACTION`) and DBX kept it open;
@@ -1953,8 +1964,11 @@ export interface QueryResult {
     ordinaryReadSafe: boolean;
   };
   session_id?: string | null;
-  /** Frontend-only owner of a manual transaction's result cursor, including retained runs. */
+  /** Frontend-only owner of a manual transaction's result, including retained runs. */
   manual_transaction_session_id?: string;
+  mysql_source_session_token?: string;
+  /** Frontend-only logical session paired with the server's physical-session token. */
+  mysqlSourceClientSessionId?: string;
   has_more?: boolean;
   /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
   page_has_more?: boolean;
@@ -1984,6 +1998,13 @@ export interface QueryResult {
   /** 结果集来源的对象名（通常为表名），关闭“结果集名称包含数据库名”时用于展示短名称。 */
   sourceName?: string;
   sourceStatement?: string;
+  /**
+   * The result came from a batch that could not be attributed to one source
+   * statement (a multi-statement SQL Server GO batch after a rollback). Without
+   * a safe single-statement replay target, per-result actions must not fall
+   * back to the whole submitted script.
+   */
+  sourceStatementAmbiguous?: true;
   /** Absolute offsets in the editor document at execution time. */
   sourceFrom?: number;
   sourceTo?: number;
@@ -2020,6 +2041,8 @@ export interface BatchSqlExecution {
   mysqlDelimiterCommands?: readonly MysqlDelimiterCommand[];
   editorFingerprint: string;
   sourceOffset: number;
+  /** The submitted SQL was an explicit editor selection, so its retry must not inherit a document comment (#17237). */
+  manualSelection?: boolean;
   completed: number;
   total: number;
   startedAt: number;
@@ -2316,6 +2339,7 @@ export interface SqlUnknownQualifier {
 export interface SqlReferenceScope {
   id: number;
   parent_id?: number | null;
+  direct_table_sources_only?: boolean;
 }
 
 export interface SqlReferenceAnalysis {
@@ -2471,6 +2495,7 @@ export interface TreeNode {
   database?: string;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibilityMode?: string;
+  sqlServerStatus?: SqlServerDatabaseStatus;
   catalog?: string;
   catalogType?: string;
   linkedServer?: string;
@@ -2963,6 +2988,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   liveQueryMessages?: QueryMessage[];
   /** Ephemeral result run targeted by the current execution; null means a new run is being produced. */
   executingResultRunId?: string | null;
+  /** Explicit new result tab, kept out of saved runs until the request publishes a result. */
+  pendingResultRun?: QueryResultRun & { previousRunId?: string };
   isExplaining?: boolean;
   explainExecutionId?: string;
   /** Per-run connection session for explain flows that require session state. */
@@ -3206,6 +3233,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   pendingDataChangeCount?: number;
   /** Ephemeral editor draft that has not yet been applied to the data grid. */
   hasPendingDataEditorDraft?: boolean;
+  /** Ephemeral nested editor draft (e.g. Oracle trigger Full Source dialog) inside a structure tab. */
+  hasPendingNestedDraft?: boolean;
   /** 冷缓存打开表数据时元数据仍在途：行标识未知，编辑/保存必须等待其落地 */
   tableMetaPending?: boolean;
   /** 取消请求单调计数：isCancelling 是瞬态的（取消失败/查询先完成会被清），
@@ -3296,6 +3325,8 @@ export interface SavedSqlFile {
   createdAt: string;
   updatedAt: string;
 }
+
+export type SavedSqlTargetUpdate = Pick<SavedSqlFile, "id" | "connectionId" | "database" | "catalog" | "schema" | "folderId" | "orderIndex" | "updatedAt">;
 
 export interface SavedSqlLibrary {
   folders: SavedSqlFolder[];

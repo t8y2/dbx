@@ -4050,6 +4050,9 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Corrisponde al modello LIKE",
     filterBuilderNotLikePattern: "Non corrisponde al modello LIKE",
     appendNextPage: "Aggiungi pagina successiva",
+    collectionQueryDefaults: "Query predefinita della collezione",
+    collectionQueryDefaultsSave: "Salva i filtri, l'ordinamento e la dimensione della pagina correnti",
+    collectionQueryDefaultsSaveFailed: "Impossibile salvare la query predefinita per questa collezione.",
   },
   exportProgress: {
     recoveryTitle: "Eliminare l'esportazione di cui non è stata confermata la fine?",

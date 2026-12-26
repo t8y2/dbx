@@ -4009,6 +4009,9 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "LIKE 패턴과 일치",
     filterBuilderNotLikePattern: "LIKE 패턴과 일치하지 않음",
     appendNextPage: "다음 페이지 추가",
+    collectionQueryDefaults: "컬렉션 기본 쿼리",
+    collectionQueryDefaultsSave: "현재 필터, 정렬 및 페이지 크기 저장",
+    collectionQueryDefaultsSaveFailed: "이 컬렉션의 기본 쿼리를 저장할 수 없습니다.",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",

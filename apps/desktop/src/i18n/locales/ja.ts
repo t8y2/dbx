@@ -4360,6 +4360,9 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "LIKE パターンに一致",
     filterBuilderNotLikePattern: "LIKE パターンに一致しない",
     appendNextPage: "次のページを追加",
+    collectionQueryDefaults: "コレクションのデフォルトクエリ",
+    collectionQueryDefaultsSave: "現在のフィルター、並べ替え、ページサイズを保存",
+    collectionQueryDefaultsSaveFailed: "このコレクションのデフォルトクエリを保存できません。",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",

@@ -3404,6 +3404,9 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Wyniki przekroczyły limit wczytywania, więc pobrano tylko pierwsze {count} wierszy. Liczba wierszy na stronę stronicuje tylko załadowane dane; skróć zakres czasu lub dodaj filtry.",
     cut: "Wytnij",
     appendNextPage: "Dodaj następną stronę",
+    collectionQueryDefaults: "Domyślne zapytanie kolekcji",
+    collectionQueryDefaultsSave: "Zapisz bieżące filtry, sortowanie i rozmiar strony",
+    collectionQueryDefaultsSaveFailed: "Nie udało się zapisać domyślnego zapytania dla tej kolekcji.",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",

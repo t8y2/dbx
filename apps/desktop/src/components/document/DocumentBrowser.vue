@@ -2,10 +2,11 @@
 import { computed, ref, shallowRef, nextTick, watch, onMounted, onBeforeUnmount, toRaw } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
-import { RefreshCw, Trash2, Plus, Save, ChevronDown, ChevronLeft, ChevronRight, Table2, Braces, X, Search, Wrench, Filter, ArrowUpDown, Columns3, Columns3Cog, SquareDashed, Minus, Rows3, AlignLeft, AlignRight, EyeOff, Palette, Copy } from "@lucide/vue";
+import { RefreshCw, Trash2, Plus, Save, ChevronDown, ChevronLeft, ChevronRight, Table2, Braces, X, Search, Wrench, Filter, ArrowUpDown, Columns3, Columns3Cog, SquareDashed, Minus, Rows3, AlignLeft, AlignRight, EyeOff, Palette, Copy, Bookmark } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
@@ -172,6 +173,30 @@ const restoredDocumentBrowserState = props.stateKey ? restoreDocumentBrowserStat
 const skipBasedDocumentStore = ["mongodb", "meilisearch", "solr"].includes(documentStoreProviderFor(props.databaseType).kind);
 const restoresSkipBasedPage = !!restoredDocumentBrowserState && !settingsStore.editorSettings.infiniteScroll && skipBasedDocumentStore;
 
+type CollectionQueryDefaults = { filter?: string; sort?: string; pageSize: number };
+const collectionQueryDefaultsKey = computed(() => {
+  if (documentStoreProviderFor(props.databaseType).kind !== "mongodb" || !props.connectionId || !props.collection) return undefined;
+  return `dbx-mongo-query-defaults:${JSON.stringify([props.connectionId, props.database, props.collection])}`;
+});
+
+function readCollectionQueryDefaults(key: string | undefined): CollectionQueryDefaults | undefined {
+  if (!key) return undefined;
+  const raw = safeLocalStorageGet(key);
+  if (!raw) return undefined;
+  try {
+    const saved = JSON.parse(raw) as Partial<CollectionQueryDefaults> | null;
+    if (typeof saved?.pageSize !== "number" || !Number.isSafeInteger(saved.pageSize) || saved.pageSize <= 0) return undefined;
+    const filter = typeof saved.filter === "string" ? currentDocumentFilterJson(saved.filter, null, "mongodb") : undefined;
+    const sort = typeof saved.sort === "string" ? currentDocumentSortJson(saved.sort) : undefined;
+    return { filter, sort, pageSize: normalizeResultPageSize(saved.pageSize) };
+  } catch {
+    return undefined;
+  }
+}
+
+const collectionQueryDefaults = ref(readCollectionQueryDefaults(collectionQueryDefaultsKey.value));
+const initialCollectionQueryDefaults = restoredDocumentBrowserState ? undefined : collectionQueryDefaults.value;
+
 const documents = ref<JsonRecord[]>([]);
 const pageSourceIndexes = shallowRef<number[]>();
 const copyDocuments = ref<JsonRecord[]>([]);
@@ -198,7 +223,7 @@ const documentLoadExecutionId = ref("");
 const documentLoadCancelling = ref(false);
 const documentLoadingElapsedSeconds = ref("0.0");
 const page = ref(restoresSkipBasedPage ? Math.max(0, Math.trunc(restoredDocumentBrowserState!.page)) : 0);
-const pageSize = ref(normalizeResultPageSize(settingsStore.editorSettings.tableOpenPageSize));
+const pageSize = ref(normalizeResultPageSize(restoredDocumentBrowserState?.pageSize ?? initialCollectionQueryDefaults?.pageSize ?? settingsStore.editorSettings.tableOpenPageSize));
 const selectedIdx = ref<number | null>(null);
 const editJson = ref("");
 const isEditing = ref(false);
@@ -255,12 +280,12 @@ watch(
   },
   { immediate: true },
 );
-const filterInput = ref(restoredDocumentBrowserState?.filterInput ?? "");
+const filterInput = ref(restoredDocumentBrowserState?.filterInput ?? initialCollectionQueryDefaults?.filter ?? "");
 const filterEnabled = ref(restoredDocumentBrowserState?.filterEnabled ?? true);
 const mongoFilterHistory = ref<string[]>([]);
 const elasticsearchTextSearch = ref(restoredDocumentBrowserState?.elasticsearchTextSearch ?? "");
 const elasticsearchTextInput = ref(elasticsearchTextSearch.value);
-const sortInput = ref(restoredDocumentBrowserState?.sortInput ?? "");
+const sortInput = ref(restoredDocumentBrowserState?.sortInput ?? initialCollectionQueryDefaults?.sort ?? "");
 const localColumnFilters = ref<SerializedDataGridLocalColumnFilters>(restoredDocumentBrowserState?.localColumnFilters ?? {});
 const localColumnFilterColumns = ref<string[] | undefined>(restoredDocumentBrowserState?.localColumnFilterColumns);
 const filterInputRef = ref<HTMLTextAreaElement>();
@@ -426,6 +451,37 @@ const documentLocalColumnFilterRestoreKey = computed(() => documentLocalColumnFi
 
 let loadedDocumentDataSignature: string | undefined;
 
+const canSaveCollectionQueryDefaults = computed(() => {
+  if (!collectionQueryDefaultsKey.value || loading.value || error.value) return false;
+  const signature = documentDataSignature();
+  return !!signature && signature === loadedDocumentDataSignature;
+});
+
+function refreshCollectionQueryDefaults() {
+  collectionQueryDefaults.value = readCollectionQueryDefaults(collectionQueryDefaultsKey.value);
+}
+
+function saveCurrentCollectionQueryDefaults() {
+  const key = collectionQueryDefaultsKey.value;
+  if (!key || !canSaveCollectionQueryDefaults.value) return;
+  const defaults = { filter: currentDocumentFilter(), sort: currentDocumentSortJson(sortInput.value), pageSize: pageSize.value };
+  if (!safeLocalStorageSet(key, JSON.stringify(defaults))) {
+    toast(t("grid.collectionQueryDefaultsSaveFailed"));
+    return;
+  }
+  collectionQueryDefaults.value = defaults;
+  appendDebugLog("debug", "[DBX][mongo-collection-defaults:saved]", { filter: !!defaults.filter, sort: !!defaults.sort, pageSize: defaults.pageSize });
+}
+
+function clearSavedCollectionQueryDefaults() {
+  const key = collectionQueryDefaultsKey.value;
+  if (!key) return;
+  safeLocalStorageRemove(key);
+  refreshCollectionQueryDefaults();
+}
+
+watch(collectionQueryDefaultsKey, refreshCollectionQueryDefaults);
+
 function captureDocumentBrowserData(): DocumentBrowserDataSnapshot | undefined {
   // Cursor stores (DynamoDB/Elasticsearch) drop their cursor stacks on unmount
   // and cannot resume a page without them, so they keep restarting at page 0.
@@ -461,6 +517,7 @@ function persistDocumentBrowserState(options: { includeData?: boolean } = {}) {
     appliedDocumentFilter: appliedDocumentFilter.value,
     documentFilterRules: documentFilterRules.value,
     page: page.value,
+    ...(collectionQueryDefaultsKey.value ? { pageSize: pageSize.value } : {}),
     localColumnFilters: localColumnFilters.value,
     localColumnFilterColumns: localColumnFilterColumns.value,
     // Any condition change drops the payload; only the unmount capture stores
@@ -3130,6 +3187,17 @@ defineExpose({ focusSearch });
       </div>
 
       <span class="shrink-0 ml-1">{{ documentStoreLabels.documentsLabel }}</span>
+      <DropdownMenu v-if="collectionQueryDefaultsKey" @update:open="(open) => open && refreshCollectionQueryDefaults()">
+        <DropdownMenuTrigger as-child>
+          <Button type="button" variant="ghost" size="icon" class="h-5 w-5 shrink-0" :class="{ 'text-primary': collectionQueryDefaults }" :title="t('grid.collectionQueryDefaults')" :aria-label="t('grid.collectionQueryDefaults')">
+            <Bookmark class="h-3 w-3" :class="{ 'fill-current': collectionQueryDefaults }" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" class="min-w-52">
+          <DropdownMenuItem :disabled="!canSaveCollectionQueryDefaults" @select="saveCurrentCollectionQueryDefaults">{{ t("grid.collectionQueryDefaultsSave") }}</DropdownMenuItem>
+          <DropdownMenuItem :disabled="!collectionQueryDefaults" @select="clearSavedCollectionQueryDefaults">{{ t("grid.tableQueryDefaultsClear") }}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <div v-if="documentStoreProvider.kind === 'dynamodb' && dynamodbTableDescription" class="ml-1 flex min-w-0 items-center gap-1.5">
         <Select :model-value="dynamodbIndexName" @update:model-value="selectDynamoDbIndex">

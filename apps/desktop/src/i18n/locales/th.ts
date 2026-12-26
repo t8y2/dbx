@@ -4316,6 +4316,9 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "ตรงกับรูปแบบ LIKE",
     filterBuilderNotLikePattern: "ไม่ตรงกับรูปแบบ LIKE",
     appendNextPage: "ต่อท้ายหน้าถัดไป",
+    collectionQueryDefaults: "การสืบค้นเริ่มต้นของคอลเลกชัน",
+    collectionQueryDefaultsSave: "บันทึกตัวกรอง การเรียงลำดับ และขนาดหน้าปัจจุบัน",
+    collectionQueryDefaultsSaveFailed: "ไม่สามารถบันทึกการสืบค้นเริ่มต้นของคอลเลกชันนี้ได้",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

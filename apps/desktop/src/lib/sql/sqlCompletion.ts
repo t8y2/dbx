@@ -8152,10 +8152,18 @@ function foreignKeysForReferencedTable(table: SqlCompletionReferencedTable, fore
 }
 
 // The editor keys metadata as `[database.]schema.table` and fills a schema the query left out from
-// the editor scope, so an unqualified `users` is cached as `public.users`. Resolve it the way the
-// database would: the current schema first, before falling back to the bare name.
+// the editor scope, so an unqualified `users` is cached as `public.users`. Unqualified names keep a
+// bare-name cache for session temp tables, then resolve through the current schema. A catalog
+// schema filled in later stays off this lookup so `events` remains distinct from `main.events`.
 function referencedTableMetadataKeys(table: SqlCompletionReferencedTable, currentSchema?: string): string[] {
-  if (table.unqualified) return [table.name];
+  if (table.unqualified) {
+    const keys = [table.name];
+    if (currentSchema) {
+      if (table.database) keys.push(`${table.database}.${currentSchema}.${table.name}`);
+      keys.push(`${currentSchema}.${table.name}`);
+    }
+    return keys;
+  }
   const schema = table.schema ?? currentSchema;
   if (!schema) return [table.name];
   const keys = [table.database ? `${table.database}.${schema}.${table.name}` : undefined, `${schema}.${table.name}`];

@@ -626,7 +626,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   async function ensureColumnsForTable(
     table: { name: string; database?: string | null; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean; unqualified?: boolean },
-    reference: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted" | "schema" | "unqualified"> | undefined = table,
+    reference?: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted" | "schema" | "unqualified">,
     scope?: CompletionMetadataScope,
   ): Promise<SqlCompletionColumn[]> {
     if (isVirtualCompletionTableReference(table)) return [];

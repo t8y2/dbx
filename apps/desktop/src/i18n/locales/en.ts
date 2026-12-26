@@ -1533,6 +1533,8 @@ export default {
     openDefaultQuery: "Open Default Query",
     saveToLibrary: "Save to SQL Library",
     saveToFile: "Save Locally",
+    saveToDefaultDirectory: "Save to Default Folder",
+    saveAsLocalFile: "Save As Local File",
     saveTo: "Save to...",
     localFile: "Local File",
     sqlLibrary: "SQL Library",

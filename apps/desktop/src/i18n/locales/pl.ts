@@ -876,6 +876,8 @@ export default withEnglishFallback({
     mysqlReplacementInvalidSource: "Użyj jednej definicji CREATE dla bieżącej procedury lub funkcji MySQL.",
     saveToLibrary: "Zapisz w bibliotece SQL",
     saveToFile: "Zapisz lokalnie",
+    saveToDefaultDirectory: "Zapisz w domyślnym folderze",
+    saveAsLocalFile: "Zapisz jako plik lokalny",
     saveTo: "Zapisz w...",
     localFile: "Plik lokalny",
     sqlLibrary: "Biblioteka SQL",

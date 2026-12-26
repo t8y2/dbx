@@ -1467,6 +1467,8 @@ export default withEnglishFallback({
     openDefaultQuery: "打开默认查询",
     saveToLibrary: "保存到 SQL 库",
     saveToFile: "保存到本地",
+    saveToDefaultDirectory: "保存到默认目录",
+    saveAsLocalFile: "另存到本地",
     saveTo: "保存到…",
     localFile: "本地文件",
     sqlLibrary: "SQL 库",

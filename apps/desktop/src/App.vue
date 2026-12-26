@@ -1519,6 +1519,14 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   compressSql: compressActiveSql,
   toggleSqlKeywordCase,
   saveSql: (tabId: string) => void openSaveSqlDialog(tabId),
+  ...(isDesktop
+    ? {
+        saveSqlAsLocalFile: (tabId: string) => {
+          const tab = queryStore.tabs.find((item) => item.id === tabId);
+          if (tab?.savedSqlId) void saveExternalSqlTabAs(tab, tab.title);
+        },
+      }
+    : {}),
   saveObjectSourceLocal: (tabId: string, replaceRoutine?: boolean) => void saveObjectSourceTabToLocal(tabId, replaceRoutine),
   saveObjectSourceToLibrary: (tabId: string) => openObjectSourceSaveToLibraryDialogForTab(tabId),
   saveObjectSourcePayloadToLibrary: (payload: ObjectSourceSavePayload) => openObjectSourceSaveToLibraryDialog(payload),
@@ -3482,7 +3490,7 @@ async function confirmSaveSqlToLibrary() {
   }
 }
 
-async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string): Promise<boolean> {
+async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string, saveInDefaultDirectory = false): Promise<boolean> {
   if (!canSaveSqlTab(tab) || !isTauriRuntime()) return false;
   try {
     // Non-SQL external tabs (custom-filtered text files) keep their own file
@@ -3495,7 +3503,7 @@ async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string): 
     const defaultName = localSqlSaveFileName({ typedName: preferredFileName, currentFileName, tabTitle: tab.title, databaseType });
     const defaultDirectory = getSqlFileDefaultSaveDirectory(tab.connectionId);
     // "auto" keeps an overwritten file's encoding and falls back to UTF-8 for a new one (#17041).
-    const saved = await api.saveExternalSqlFile(defaultName, await formattedSqlForSave(tab), filterExtension, tab.externalSqlEncoding ?? "auto", defaultDirectory);
+    const saved = await api.saveExternalSqlFile(defaultName, await formattedSqlForSave(tab), filterExtension, tab.externalSqlEncoding ?? "auto", defaultDirectory, saveInDefaultDirectory || undefined);
     if (!saved) return false;
     queryStore.linkExternalSqlPath(tab.id, saved.path, sqlFileTitleFromPath(saved.path), saved.version, tab.externalSqlEncoding);
     rememberExternalSqlFileTarget(saved.path, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
@@ -3510,7 +3518,9 @@ async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string): 
   }
 }
 
-async function saveActiveSqlAsLocalFile() {
+const defaultSqlSaveDirectory = computed(() => getSqlFileDefaultSaveDirectory(saveSqlDialogTab()?.connectionId));
+
+async function saveActiveSqlAsLocalFile(saveInDefaultDirectory = false) {
   if (saveSqlObjectSourcePayload.value) {
     const saved = await saveObjectSourcePayloadToLocal(saveSqlObjectSourcePayload.value, saveSqlName.value);
     if (saved) {
@@ -3520,8 +3530,8 @@ async function saveActiveSqlAsLocalFile() {
     }
     return;
   }
-  const tab = saveSqlDialogTabId.value ? queryStore.tabs.find((candidate) => candidate.id === saveSqlDialogTabId.value) : activeTab.value;
-  if (tab) await saveExternalSqlTabAs(tab, saveSqlName.value);
+  const tab = saveSqlDialogTab();
+  if (tab) await saveExternalSqlTabAs(tab, saveSqlName.value, saveInDefaultDirectory);
 }
 
 async function importResultArchive() {
@@ -6953,8 +6963,11 @@ onUnmounted(() => {
               </SearchableSelect>
             </div>
           </div>
-          <DialogFooter>
-            <Button v-if="isDesktop || saveSqlObjectSourcePayload" variant="secondary" data-test="save-sql-dialog-save-local" @click="saveActiveSqlAsLocalFile">{{ t("savedSql.saveToFile") }}</Button>
+          <DialogFooter class="flex-wrap">
+            <Button v-if="isDesktop && !saveSqlObjectSourcePayload && defaultSqlSaveDirectory" variant="secondary" :title="defaultSqlSaveDirectory" :disabled="!saveSqlName.trim()" @click="saveActiveSqlAsLocalFile(true)">
+              {{ t("savedSql.saveToDefaultDirectory") }}
+            </Button>
+            <Button v-if="isDesktop || saveSqlObjectSourcePayload" variant="secondary" data-test="save-sql-dialog-save-local" @click="saveActiveSqlAsLocalFile()">{{ t("savedSql.saveToFile") }}</Button>
             <Button variant="outline" @click="cancelPendingSaveAndClose()">{{ t("dangerDialog.cancel") }}</Button>
             <Button ref="saveSqlConfirmButtonRef" data-test="save-sql-dialog-confirm" :disabled="saveSqlFolderCreationPending || !saveSqlName.trim()" @click="confirmSaveSqlToLibrary">{{ t("savedSql.save") }}</Button>
           </DialogFooter>

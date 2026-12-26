@@ -1324,6 +1324,8 @@ export default withEnglishFallback({
     openDefaultQuery: "Abrir consulta padrão",
     saveToLibrary: "Salvar na Biblioteca SQL",
     saveToFile: "Salvar localmente",
+    saveToDefaultDirectory: "Salvar na pasta padrão",
+    saveAsLocalFile: "Salvar como arquivo local",
     saveTo: "Salvar em...",
     localFile: "Arquivo local",
     sqlLibrary: "Biblioteca SQL",

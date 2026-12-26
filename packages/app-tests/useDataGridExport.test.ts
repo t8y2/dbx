@@ -1680,7 +1680,7 @@ for (const choice of ["optimized", "original", "cancel"] as const) {
     const sql = "SELECT a.id, b.payload FROM a LEFT JOIN (SELECT k, payload FROM b WHERE id < 57000) b ON a.id=b.k";
     const { composable, queryResultExportRequest } = buildExportHarness({ databaseType: "mysql", sql, exportSql: sql });
     const base = await queryResultExportRequest({ exportId: "example", filePath: "test.csv", format: "csv" });
-    const source = { ...base, sql, queryBaseSql: sql, databaseType: "mysql", rowLimit: null, totalRows: null };
+    const source = { ...base, sql, queryBaseSql: sql, databaseType: "mysql", rowLimit: null, totalRows: null, sourceClientSessionId: "tab-1" };
     queryResultExportRequest.mockResolvedValueOnce(source as unknown as typeof base);
     const columns = ["select_type", "table", "type", "key", "rows", "filtered"];
     apiMock.executeQuery

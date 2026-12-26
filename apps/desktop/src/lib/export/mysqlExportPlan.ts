@@ -52,7 +52,8 @@ function steps(result: Explain) {
 // row visits, including the one-time read to build the temporary index.
 // These estimates do not include disk spills or imply a wall-clock speedup.
 export async function recommendMysqlExport(request: QueryResultExportRequest, explain: (statement: string) => Promise<Explain>): Promise<MysqlExportPlan | undefined> {
-  if (request.databaseType !== "mysql" || !["csv", "xlsx"].includes(request.format) || request.txnSessionId || request.setupSql?.length || request.useAgentCursor || request.rowLimit != null || request.catalog || request.sql.trim() !== request.queryBaseSql.trim()) return;
+  if (request.databaseType !== "mysql" || !["csv", "xlsx"].includes(request.format) || request.txnSessionId || request.setupSql?.length || request.useAgentCursor || !request.sourceClientSessionId || request.rowLimit != null || request.catalog || request.sql.trim() !== request.queryBaseSql.trim())
+    return;
   const candidate = mysqlDerivedTableCandidate(request.sql);
   if (!candidate) return;
   try {

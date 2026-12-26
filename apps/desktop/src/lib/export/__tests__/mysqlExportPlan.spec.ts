@@ -3,7 +3,7 @@ import { MYSQL_EXPORT_LIMIT, mysqlDerivedTableCandidate, recommendMysqlExport } 
 import type { QueryResultExportRequest } from "@/lib/backend/tauri";
 
 const sql = "SELECT a.id, a.label, b.payload FROM a LEFT JOIN (SELECT k, payload FROM b WHERE id < 57000) AS b ON a.id = b.k";
-const request = { sql, queryBaseSql: sql, databaseType: "mysql", format: "xlsx" } as QueryResultExportRequest;
+const request = { sql, queryBaseSql: sql, databaseType: "mysql", format: "xlsx", sourceClientSessionId: "tab-1" } as QueryResultExportRequest;
 const columns = ["select_type", "table", "type", "key", "rows", "filtered"];
 // MySQL 8.4.10, 40k left rows and 10M right rows. Keep only fields used by the decision.
 function original(rows = 40468) {
@@ -38,7 +38,7 @@ describe("MySQL export recommendation", () => {
   it.each([" LIMIT 2", "; DELETE FROM a", " UNION SELECT 1", " FOR UPDATE", " ORDER BY a.id", " /* comment */", " WHERE a.id = @x", " WHERE sleep(1)", " WHERE 'unterminated"])("declines unsupported SQL %s", (suffix) => {
     expect(mysqlDerivedTableCandidate(sql + suffix)).toBeUndefined();
   });
-  it.each([{ txnSessionId: "tx" }, { rowLimit: 10 }, { setupSql: ["SET @x=1"] }, { databaseType: "postgres" }, { queryBaseSql: "SELECT 1" }, { useAgentCursor: true }, { format: "sql" }] as const)("avoids extra queries for %j", async (extra) => {
+  it.each([{ sourceClientSessionId: undefined }, { txnSessionId: "tx" }, { rowLimit: 10 }, { setupSql: ["SET @x=1"] }, { databaseType: "postgres" }, { queryBaseSql: "SELECT 1" }, { useAgentCursor: true }, { format: "sql" }] as const)("avoids extra queries for %j", async (extra) => {
     const explain = vi.fn();
     expect(await recommendMysqlExport({ ...request, ...extra } as QueryResultExportRequest, explain)).toBeUndefined();
     expect(explain).not.toHaveBeenCalled();

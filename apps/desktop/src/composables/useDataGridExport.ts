@@ -3062,7 +3062,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const valid = () => current() && store.isCurrentConnectionStateRevision(built.connectionId, revision);
         const plan = await recommendMysqlExport(built, async (statement) => {
           if (!valid()) throw new Error("Export result context changed");
-          return api.executeQuery(built.connectionId, built.database, statement, built.schema, uuid(), { maxRows: 8, timeoutSecs: 2 });
+          return api.executeQuery(built.connectionId, built.database, statement, built.schema, uuid(), { maxRows: 8, timeoutSecs: 2, clientSessionId: built.sourceClientSessionId });
         });
         if (plan && valid()) {
           const { chooseMysqlExportPlan } = await import("@/lib/export/mysqlExportChoice");

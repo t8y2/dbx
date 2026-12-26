@@ -1155,9 +1155,9 @@ export class PluginHostBridge {
     if (method === "host.pickFolder") {
       if (!this.api.pickFolder) throw new Error("Host folder picking is unavailable");
       const input = requireRecord(params, "host.pickFolder params");
-      // Reopening a previously granted folder is not supported yet: a stale
-      // `defaultRef` must fail loudly instead of being silently ignored.
-      if (input.defaultRef !== undefined) throw new Error("Host folder reopening is unavailable");
+      // `defaultRef` (start the dialog in a previously granted folder) needs the
+      // persisted grants that are not part of this release: it is ignored rather
+      // than rejected, so a plugin that used it still gets a working dialog.
       return this.api.pickFolder(this.plugin.manifest.id, { readOnly: input.readOnly === true });
     }
     if (method === "host.folderList") {

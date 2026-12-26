@@ -13,8 +13,19 @@ export function graphIdentifier(token: GraphQueryToken | undefined): string | un
 }
 
 const CLAUSES = new Set(["MATCH", "CREATE", "MERGE", "WHERE", "WITH", "RETURN", "UNWIND", "CALL", "YIELD", "ORDER", "SKIP", "LIMIT", "SET", "REMOVE", "DELETE", "UNION", "GO", "LOOKUP", "FETCH"]);
-const BEFORE_OPERAND = new Set([",", "AS", "DISTINCT", "AND", "OR", "XOR", "NOT", "IN", "CONTAINS", "CASE", "WHEN", "THEN", "ELSE", "WITH"]);
+const BEFORE_OPERAND = new Set([",", ".", "AS", "DISTINCT", "AND", "OR", "XOR", "NOT", "IN", "CASE", "WHEN", "WITH", "BY", "WHERE", "YIELD", "RETURN"]);
+const NON_RESERVED_OPERATORS = new Set(["LIMIT", "SKIP", "CONTAINS", "THEN", "ELSE"]);
+const OPERATOR = /^[+*/%^<>=!~&|-]+$/;
 const emptyBinding = (): GraphCompletionBinding => ({ objects: [], relationship: false });
+
+// A name after an operator is its operand. In "WITH limit LIMIT 1" the first limit is a name.
+function expectsOperand(tokens: GraphQueryToken[], index: number) {
+  const previous = tokens[index - 1]?.text.toUpperCase() ?? "";
+  const preceding = tokens[index - 2]?.text.toUpperCase() ?? "";
+  if (preceding === ".") return false;
+  if (NON_RESERVED_OPERATORS.has(previous)) return !BEFORE_OPERAND.has(preceding) && !OPERATOR.test(preceding);
+  return BEFORE_OPERAND.has(previous) || OPERATOR.test(previous);
+}
 
 function projections(tokens: GraphQueryToken[], bindings: Map<string, GraphCompletionBinding>) {
   const output = new Map<string, GraphCompletionBinding>();
@@ -57,12 +68,10 @@ export function graphCompletionScope(tokens: GraphQueryToken[], { databaseType, 
     if (stack.length === 0 && previous?.text !== "." && token.kind === "keyword" && CLAUSES.has(word)) {
       const prior = previous?.text.toUpperCase() ?? "";
       const preceding = tokens[index - 2]?.text.toUpperCase() ?? "";
-      if (word === "WITH" && (prior === "STARTS" || prior === "ENDS") && preceding !== "." && preceding !== "WHERE" && !BEFORE_OPERAND.has(preceding)) continue;
-      // In "WITH 1 + limit AS x LIMIT 1" only the second LIMIT starts a clause.
+      if (word === "WITH" && (prior === "STARTS" || prior === "ENDS") && !expectsOperand(tokens, index - 1)) continue;
       if (projection && !reservedWords.includes(word)) {
         const wildcard = prior === "*" && (index - 1 === projection.start || preceding === "," || preceding === "DISTINCT");
-        const operator = /^[+*/%^<>=!~-]+$/.test(prior) && !wildcard;
-        if (word === "LOOKUP" || index === projection.start || operator || (preceding !== "." && BEFORE_OPERAND.has(prior))) continue;
+        if (word === "LOOKUP" || index === projection.start || (!wildcard && expectsOperand(tokens, index))) continue;
       }
       if (projection) {
         const projected = projections(tokens.slice(projection.start, index), bindings);

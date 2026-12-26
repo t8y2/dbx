@@ -62,8 +62,8 @@ describe("NebulaGraph nGQL completion profile", () => {
     expect(buildGraphCompletionItems(context, "nebula")[0]).toMatchObject({ type: "column", apply: "offset" });
   });
 
-  it("distinguishes WITH projections from string operators", () => {
-    const source = "MATCH ()-[starts:follow]->() WITH starts WITH starts AS r WHERE r.name STARTS WITH 'a' RETURN r.";
+  it.each(["starts", "ends"])("distinguishes a variable called %s from the string operator before WITH", (name) => {
+    const source = `MATCH ()-[${name}:follow]->() WHERE x = ${name} WITH ${name} AS r WHERE r.name ${name} WITH 'a' RETURN r.`;
     expect(getGraphCompletionContext(source, source.length, "nebula").objects).toEqual(["follow"]);
   });
 

@@ -11,6 +11,7 @@ import { tableDataLargeValuePreviewOptions, tableDataPreviewRowBudget } from "@/
 import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGridPagination";
 import { DBX_ROWID_COLUMN, editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { resultPaginationFailures } from "@/lib/query/queryResultError";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
@@ -27,7 +28,7 @@ import { primaryKeyTieBreakerIndexes, simpleDataGridOrderByReferencesMissingColu
 import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuilder";
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
-import { queryResultBaseSql, queryResultExecutionSql } from "@/lib/tabs/tabPresentation";
+import { queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource } from "@/lib/tabs/tabPresentation";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
 import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 
@@ -180,16 +181,20 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
   // 去掉定位器重试一次；重试成功才记住该连接，之后由 buildTableSql 直接跳过
   // 定位器。重试失败不改共享能力状态，让真实的服务端错误可见。
   async function executeTableDataSqlWithRowIdFallback(tab: QueryTab, sql: string, executeOptions: Parameters<typeof queryStore.executeTabSql>[2], rebuildSql: () => Promise<string>): Promise<void> {
-    await queryStore.executeTabSql(tab.id, sql, executeOptions);
-    const failedResult = tabResultFor(tab);
-    if (!shouldRetryWithoutRowIdLocator(sql, failedResult)) return;
+    const previousResult = tabResultFor(tab);
+    const previousPageFailure = previousResult && resultPaginationFailures.get(previousResult);
+    const published = await queryStore.executeTabSql(tab.id, sql, executeOptions);
+    const result = tabResultFor(tab);
+    const pageFailure = published === false && result === previousResult && result ? resultPaginationFailures.get(result) : undefined;
+    const failureResult = pageFailure && pageFailure !== previousPageFailure ? pageFailure.errorResult : result;
+    if (!shouldRetryWithoutRowIdLocator(sql, failureResult)) return;
     try {
       const fallbackSql = await rebuildSql();
       queryStore.updateSql(tab.id, fallbackSql);
-      await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
+      const fallbackPublished = await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
       const fallbackMeta = tableMetaForDataTab(tab);
-      if (shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) {
-        markRowIdLocatorUnsupportedForError(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined, queryResultErrorText(failedResult));
+      if (fallbackPublished !== false && shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) {
+        markRowIdLocatorUnsupportedForError(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined, queryResultErrorText(failureResult));
       }
     } catch {
       // Keep the fallback/build error visible without changing shared capability memory.
@@ -605,6 +610,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     if (tab.mode === "query" && intent === "auto-refresh" && !(await allowResultGroupReload(tab, intent))) {
       return;
     }
+    // An unattributed result has no safe SQL to replay alone; never fall back
+    // to re-running the whole editor script for a per-result action.
+    if (tab.mode === "query" && queryResultHasAmbiguousSource(tab)) {
+      toast(t("grid.resultSourceAmbiguous"), 5000);
+      return;
+    }
     if (tab.resultSortedSql) {
       const sortColumns = visibleQuerySortColumns(tab.result?.columns ?? [], tab.result?.hidden_column_indexes, tab.resultSortColumnIndex ?? -1);
       const rebuildHiddenKeySort = !!tab.result?.hidden_column_indexes?.length && tab.resultSortMode === "database" && !!tab.resultSortDirection && !!tab.resultSortColumn && !!sortColumns;
@@ -653,6 +664,20 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
   async function onPaginate(tabId: string | undefined, offset: number, limit: number, whereInput?: string, orderBy?: string, appendRequested = false, queryResultMaxRowsOverride?: number) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
+    const visibleResult = tab.result;
+    if (visibleResult && resultPaginationFailures.get(visibleResult)?.kind === "session-lost") return;
+    const executionId = tab.executionId;
+    try {
+      await paginateTab(tab, offset, limit, whereInput, orderBy, appendRequested, queryResultMaxRowsOverride);
+    } catch (error) {
+      if (!visibleResult) throw error;
+      if (tabResultFor(tab) === visibleResult && tab.executionId === executionId) {
+        queryStore.recordResultPaginationFailure(visibleResult, error);
+      }
+    }
+  }
+
+  async function paginateTab(tab: QueryTab, offset: number, limit: number, whereInput: string | undefined, orderBy: string | undefined, appendRequested: boolean, queryResultMaxRowsOverride?: number) {
     const appendResult = (appendRequested || settingsStore.editorSettings.infiniteScroll) && offset > 0 && offset === tab.result?.rows.length;
     const appendOptions = appendResult
       ? {
@@ -665,7 +690,10 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       const sortColumns = visibleQuerySortColumns(tab.result?.columns ?? [], tab.result?.hidden_column_indexes, tab.resultSortColumnIndex ?? -1);
       const hasDatabaseSort = !!tab.result?.hidden_column_indexes?.length && tab.resultSortMode === "database" && !!tab.resultSortDirection && !!tab.resultSortColumn && !!sortColumns;
       const baseSql = hasDatabaseSort ? queryResultBaseSql(tab) : queryResultExecutionSql(tab);
-      if (!baseSql.trim()) return;
+      if (!baseSql.trim()) {
+        if (queryResultHasAmbiguousSource(tab)) toast(t("grid.resultSourceAmbiguous"), 5000);
+        return;
+      }
       const expectedNextOffset = appendResult ? tab.result?.rows.length : (tab.resultPageOffset ?? 0) + (tab.resultPageLimit ?? limit);
       const continuesResultSession = appendResult ? offset === expectedNextOffset : offset === expectedNextOffset && limit === tab.resultPageLimit;
       const sessionId = tab.result?.has_more && tab.result?.session_id && continuesResultSession ? tab.result.session_id : undefined;
@@ -689,6 +717,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
           pagination: { offset: pageOffset, limit, sessionId: pageSessionId, clientSessionId: pageSessionId ? tab.resultClientSessionId : undefined },
           ...(queryResultMaxRowsOverride !== undefined ? { queryResultMaxRowsOverride } : {}),
           ...appendOptions,
+          preservePageOnFailure: true,
           reapplyLocalSort: captureLocalResultSort(tab),
           preserveResultDuringExecution: true,
           preserveTotalRowCountDuringExecution: true,
@@ -724,15 +753,16 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         }
         const activeJumpProgress = tab.resultPageJumpProgress;
         const executeCursorPage = async (pageOffset: number, pageSessionId?: string, retainDisplayedResult = false) => {
-          await executePage(pageOffset, pageSessionId, retainDisplayedResult);
+          if ((await executePage(pageOffset, pageSessionId, retainDisplayedResult)) === false) return false;
           if (activeJumpProgress) {
             activeJumpProgress.completedRequests += 1;
           }
+          return true;
         };
 
         try {
           if (offset < nextOffset) {
-            await executeCursorPage(0, undefined, offset !== 0);
+            if (!(await executeCursorPage(0, undefined, offset !== 0))) return;
             if (offset === 0) {
               return;
             }
@@ -747,7 +777,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             if (!nextSessionId) {
               return;
             }
-            await executeCursorPage(nextOffset, nextSessionId, true);
+            if (!(await executeCursorPage(nextOffset, nextSessionId, true))) return;
             const advancedTab = activeTab.value;
             if (advancedTab?.id !== tab.id) {
               return;
@@ -794,6 +824,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const reloadOptions = {
       pagination: { offset, limit, sessionId, clientSessionId: sessionId ? tab.resultClientSessionId : undefined },
       ...appendOptions,
+      preservePageOnFailure: true,
       reapplyLocalSort: !whereChanged && !resolvedOrderBy?.trim() ? captureLocalResultSort(tab) : undefined,
       preserveResultDuringExecution: true,
       preserveTotalRowCountDuringExecution: true,
@@ -823,6 +854,10 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
   async function onSort(tabId: string | undefined, column: string, columnIndex: number, direction: "asc" | "desc" | null, whereInput?: string, mode: DataGridSortMode = "database", effectiveOrderBy?: string) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
+    if (mode !== "local" && tab.mode !== "data" && queryResultHasAmbiguousSource(tab)) {
+      toast(t("grid.resultSourceAmbiguous"), 5000);
+      return;
+    }
     tab.resultSortColumn = direction ? column : undefined;
     tab.resultSortColumnIndex = direction ? columnIndex : undefined;
     tab.resultSortDirection = direction ?? undefined;

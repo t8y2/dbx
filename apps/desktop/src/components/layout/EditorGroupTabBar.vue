@@ -2907,7 +2907,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
               <span v-if="page.badge > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                 {{ page.badge > 99 ? "99+" : page.badge }}
               </span>
-              <button class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="closeSpecialPage(page.surface)">
+              <button class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !page.active }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="closeSpecialPage(page.surface)">
                 <X class="h-3 w-3" />
               </button>
             </div>
@@ -3090,7 +3090,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                             >
                               <Pin class="h-3 w-3 fill-current" aria-hidden="true" />
                             </button>
-                            <button v-if="!isTabBarCollapsed" class="rounded hover:bg-muted-foreground/20 p-0.5 shrink-0" :aria-label="t('contextMenu.closeTab')" :title="t('contextMenu.closeTab')" @pointerdown.stop @click.stop="closeTab(entry.tab)">
+                            <button v-if="!isTabBarCollapsed" class="rounded hover:bg-muted-foreground/20 p-0.5 shrink-0" :class="{ invisible: !isTabActive(entry.tab) }" :aria-label="t('contextMenu.closeTab')" :title="t('contextMenu.closeTab')" @pointerdown.stop @click.stop="closeTab(entry.tab)">
                               <X class="h-3 w-3" />
                             </button>
                             <!-- The collapsed rail has no row width for the label or the trailing
@@ -3137,7 +3137,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                         >
                           <PlugZap class="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
                           <span v-if="!isTabBarCollapsed" class="min-w-0 flex-1 truncate">{{ t("toolbar.pluginCenter") }}</span>
-                          <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-plugin-center')">
+                          <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !specialPageTabs?.pluginCenterActive }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-plugin-center')">
                             <X class="h-3 w-3" />
                           </button>
                         </div>
@@ -3165,7 +3165,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                     >
                       <Settings class="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
                       <span v-if="!isTabBarCollapsed" class="min-w-0 flex-1 truncate">{{ t("settings.title") }}</span>
-                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-settings')">
+                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !specialPageTabs?.settingsActive }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-settings')">
                         <X class="h-3 w-3" />
                       </button>
                     </div>
@@ -3193,7 +3193,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                       <span v-if="!isTabBarCollapsed && (specialPageTabs?.driverUpdateCount ?? 0) > 0" class="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-medium leading-none text-white" :aria-label="t('toolbar.updatableDriverCount')">
                         {{ (specialPageTabs?.driverUpdateCount ?? 0) > 99 ? "99+" : specialPageTabs?.driverUpdateCount }}
                       </span>
-                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-driver-store')">
+                      <button v-if="!isTabBarCollapsed" class="shrink-0 rounded p-0.5 hover:bg-muted-foreground/20" :class="{ invisible: !specialPageTabs?.driverStoreActive }" :aria-label="t('common.close')" :title="t('common.close')" @click.stop="emit('close-driver-store')">
                         <X class="h-3 w-3" />
                       </button>
                     </div>

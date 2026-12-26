@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveContextMenuExportSql, splitContextMenuExportStatements } from "../contextMenuExportSql";
+import { planMaxComputeQueryExports, resolveContextMenuExportSql, splitContextMenuExportStatements } from "../contextMenuExportSql";
 
 const DOCUMENT = ["CREATE TABLE t (id Int64);", "WITH 1 AS min_id SELECT * FROM t WHERE id >= min_id;", "SELECT 2;"].join("\n");
 const WITH_STATEMENT = "WITH 1 AS min_id SELECT * FROM t WHERE id >= min_id;";
@@ -82,4 +82,18 @@ describe("splitContextMenuExportStatements", () => {
   ])("keeps the single-query export path for %s", (_name, selection) => {
     expect(splitContextMenuExportStatements(selection, "postgres")).toEqual([]);
   });
+});
+
+it("exports MaxCompute queries with the settings that precede each query", () => {
+  const first = "SET odps.sql.allow.fullscan = true";
+  const second = "set odps.sql.timezone = 'Asia/Shanghai'";
+  const script = `${first}; SELECT * FROM orders; ${second}; SELECT * FROM sales;`;
+  expect(planMaxComputeQueryExports(splitContextMenuExportStatements(script, "jdbc"))).toEqual([
+    { sql: "SELECT * FROM orders", setupSql: [first] },
+    { sql: "SELECT * FROM sales", setupSql: [first, second] },
+  ]);
+});
+
+it("routes unsupported MaxCompute settings to backend validation with the following query", () => {
+  expect(planMaxComputeQueryExports(["/* setup */ SET biz_id = report", "SELECT 1"])).toEqual([{ sql: "SELECT 1", setupSql: ["/* setup */ SET biz_id = report"] }]);
 });

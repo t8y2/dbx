@@ -12403,6 +12403,8 @@ export default withEnglishFallback({
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
+    sidebarMetadataManualRefresh: "Conserver le cache de l'arbre d'objets jusqu'à actualisation manuelle",
+    sidebarMetadataManualRefreshDescription: "En présence d'un cache, réutiliser l'arbre d'objets et l'index de recherche des noms de tables. Après modification de la structure par d'autres clients, l'arbre d'objets peut être actualisé manuellement.",
     mcpWindowsNative: "Installation directe sur le bureau, sans PowerShell ni CMD.",
     mcpManualCommands: "Commande d'installation manuelle (copie uniquement)",
     mcpCmdUnavailable: "CMD ne prend en charge que Windows x64, vous devez d'abord obtenir un numéro de version stable.",

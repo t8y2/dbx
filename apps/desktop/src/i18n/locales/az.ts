@@ -10024,6 +10024,8 @@ export default withEnglishFallback({
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
+    sidebarMetadataManualRefresh: "Obyekt ağacı keşini əl ilə yeniləyənə qədər saxla",
+    sidebarMetadataManualRefreshDescription: "Keş mövcud olduqda obyekt ağacından və cədvəl adı axtarış indeksindən təkrar istifadə edilir. Digər müştərilər strukturu dəyişdikdən sonra obyekt ağacını əl ilə yeniləyə bilərsiniz.",
     mcpWindowsNative: "Masaüstü tətbiqdən birbaşa quraşdırılır, PowerShell və ya CMD tələb olunmur.",
     mcpManualCommands: "Əl ilə quraşdırma əmri (yalnız kopyalayın)",
     mcpCmdUnavailable: "CMD yalnız Windows x64 dəstəkləyir, əvvəlcə sabit versiya nömrəsi əldə edilməlidir.",

@@ -9918,6 +9918,8 @@ export default withEnglishFallback({
     searchFontStack: "Yazı tiplerini arayın veya girin, virgülle ayrılmış",
     queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",
     queryResultsOnRightDescription: "Sorgu sonuçlarını SQL düzenleyicisinin sağ tarafında gösterir. Kapatıldığında düzenleyicinin altında gösterilir.",
+    sidebarMetadataManualRefresh: "Nesne ağacı önbelleğini manuel yenileyene kadar koru",
+    sidebarMetadataManualRefreshDescription: "Önbellek varsa nesne ağacını ve tablo adı arama dizinini yeniden kullanın. Diğer istemciler yapıyı değiştirdikten sonra nesne ağacını manuel olarak yenileyebilirsiniz.",
     mcpWindowsNative: "Masaüstü uygulamasından doğrudan kurulum, PowerShell veya CMD gerekmez.",
     mcpManualCommands: "Manuel kurulum komutu (yalnızca kopyala)",
     mcpCmdUnavailable: "CMD yalnızca Windows x64'ü destekler; önce kararlı bir sürüm numarası alınmalıdır.",

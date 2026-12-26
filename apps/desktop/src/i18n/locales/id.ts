@@ -10855,6 +10855,8 @@ export default withEnglishFallback({
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
+    sidebarMetadataManualRefresh: "Pertahankan cache pohon objek hingga penyegaran manual",
+    sidebarMetadataManualRefreshDescription: "Saat cache tersedia, gunakan kembali pohon objek dan indeks pencarian nama tabel. Setelah klien lain mengubah struktur, pohon objek dapat disegarkan secara manual.",
     mcpWindowsNative: "Instal langsung di aplikasi desktop, tanpa perlu PowerShell atau CMD.",
     mcpManualCommands: "Perintah instalasi manual (hanya salin)",
     mcpCmdUnavailable: "CMD hanya mendukung Windows x64, perlu memperoleh nomor versi stabil terlebih dahulu.",

@@ -12061,6 +12061,8 @@ export default withEnglishFallback({
     searchFontStack: "フォントを検索または入力、カンマ区切り",
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
+    sidebarMetadataManualRefresh: "手動で更新するまでオブジェクトツリーのキャッシュを保持",
+    sidebarMetadataManualRefreshDescription: "キャッシュがある場合は、オブジェクトツリーとテーブル名検索インデックスを再利用します。他のクライアントで構造を変更した後は、オブジェクトツリーを手動で更新できます。",
     mcpWindowsNative: "デスクトップ版から直接インストールでき、PowerShell や CMD は不要です。",
     mcpManualCommands: "手動インストールコマンド（コピーのみ）",
     mcpCmdUnavailable: "CMD は Windows x64 のみ対応であり、先に安定版バージョン番号を取得する必要があります。",

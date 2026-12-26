@@ -11923,6 +11923,8 @@ export default withEnglishFallback({
     searchFontStack: "Buscar o introducir fuentes, separadas por comas",
     queryResultsOnRight: "Mostrar los resultados de la consulta a la derecha",
     queryResultsOnRightDescription: "Muestra los resultados de la consulta a la derecha del editor SQL. Si se desactiva, se muestran debajo del editor.",
+    sidebarMetadataManualRefresh: "Conservar la caché del árbol de objetos hasta la actualización manual",
+    sidebarMetadataManualRefreshDescription: "Cuando haya caché, se reutilizan el árbol de objetos y el índice de búsqueda de nombres de tablas. Si otros clientes modifican la estructura, se puede actualizar manualmente el árbol de objetos.",
     mcpWindowsNative: "Instalación directa en escritorio, sin necesidad de PowerShell ni CMD.",
     mcpManualCommands: "Comandos de instalación manual (solo copiar)",
     mcpCmdUnavailable: "CMD solo es compatible con Windows x64; primero debe obtener el número de versión estable.",

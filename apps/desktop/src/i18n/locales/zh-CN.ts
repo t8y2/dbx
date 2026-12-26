@@ -11518,6 +11518,8 @@ export default withEnglishFallback({
     sidebarActivationSingleDescription: "单击即可打开侧边栏中的可操作项目。",
     sidebarActivationDouble: "双击打开",
     sidebarActivationDoubleDescription: "单击只选中高亮，双击打开项目。",
+    sidebarMetadataManualRefresh: "保留对象树缓存直到手动刷新",
+    sidebarMetadataManualRefreshDescription: "有缓存时复用对象树和表名搜索索引。其他客户端修改结构后，可手动刷新对象树。",
     sidebarObjectDisplay: "侧边栏对象层级",
     sidebarObjectDisplayGrouped: "高级视图",
     sidebarObjectDisplayGroupedDescription: "按表、视图、过程、函数分组展示，适合对象类型较多的库。",

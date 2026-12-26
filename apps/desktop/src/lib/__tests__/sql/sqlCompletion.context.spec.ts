@@ -15,7 +15,7 @@ import {
   shouldAutoOpenSqlCompletion,
   sqlWhitespaceCompletionContext,
 } from "@/lib/sql/sqlCompletion";
-import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion";
+import { sqlCompletionContextFromSemantic, sqlSemanticSelectStarTableSources } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { originForSqlCompletionProvider, originForTypedSqlCompletionStart, shouldAllowSqlCompletionTrigger, type SqlCompletionTriggerFacts } from "@/lib/sql/sqlCompletionTriggerPolicy";
 
@@ -39,6 +39,42 @@ describe("SQL clause whitespace completion", () => {
 describe.each(["oracle", "oceanbase-oracle"] as const)("%s related JOIN tables", (databaseType) => {
   const cacheKey = databaseType === "oracle" ? oracleCompletionCacheKey : oceanBaseCompletionCacheKey;
   const foreignKey = { name: "FK_ORDERS", column: "BUYER", ref_schema: "APP", ref_table: "CUSTOMERS", ref_column: "CODE" };
+
+  it.each([
+    ['"App"', "APP", "MIXED_ID"],
+    ["app", "APP", "UPPER_ID"],
+    ['"App"', "", "MIXED_ID"],
+  ])("uses the exact Oracle owner for %s.ORDERS with secondary owner %s in suggestions and star expansion", (owner, otherOwner, expected) => {
+    const sql = `SELECT ${owner}.ORDERS.* FROM "App".ORDERS CROSS JOIN ${otherOwner ? "APP." : ""}ORDERS`;
+    const cursor = sql.indexOf("*");
+    const columnsByTable = new Map([
+      [cacheKey({ name: "ORDERS", schema: "App", schemaQuoted: true }, "APP"), [{ name: "MIXED_ID", table: "ORDERS", schema: "App" }]],
+      [cacheKey({ name: "ORDERS", schema: otherOwner || undefined }, "APP"), [{ name: "UPPER_ID", table: "ORDERS", schema: "APP" }]],
+    ]);
+    const items = buildSqlCompletionItems(sql.replace("*", ""), cursor, { databaseType, currentSchema: "APP", tables: [], columnsByTable });
+    expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual([expected]);
+    const model = buildSqlSemanticModel(sql, cursor + 1, { databaseType });
+    const context = sqlCompletionContextFromSemantic(model, getSqlCompletionContext(sql, cursor + 1, { databaseType }));
+    expect(sqlSemanticSelectStarTableSources(model).map((source) => source.qualifierParts)).toEqual([[owner === "app" ? "APP" : "App"]]);
+    expect(buildSelectStarExpansion(context, columnsByTable, "oracle", context.qualifier, databaseType)).toBe(expected);
+  });
+
+  it("shows full column details and only marks foreign keys from the selected owner", () => {
+    const sql = "SELECT o. FROM APP.ORDERS o";
+    const ownerKey = cacheKey({ name: "ORDERS", schema: "APP" }, "APP");
+    const otherKey = cacheKey({ name: "ORDERS", schema: "OTHER" }, "APP");
+    const column = { name: "BUYER", table: "ORDERS", schema: "APP", dataType: "NUMBER", displayDataType: "NUMBER(12,0)", isPrimaryKey: true, isNullable: false };
+    const complete = (key: string) =>
+      buildSqlCompletionItems(sql, sql.indexOf(".") + 1, {
+        databaseType,
+        currentSchema: "APP",
+        tables: [],
+        columnsByTable: new Map([[ownerKey, [column]]]),
+        foreignKeysByTable: new Map([[key, [foreignKey]]]),
+      }).find((item) => item.type === "column" && item.label === "BUYER");
+    expect(complete(ownerKey)).toMatchObject({ detail: "APP.ORDERS  [NUMBER(12,0)]  PK  FK  NOT NULL", popupSource: { detail: "[NUMBER(12,0)]  PK  FK  NOT NULL" } });
+    expect(complete(otherKey)?.detail).toBe("APP.ORDERS  [NUMBER(12,0)]  PK  NOT NULL");
+  });
 
   it.each([
     { sql: "SELECT * FROM APP.ORDERS o JOIN CUS", expected: "CUSTOMERS", detail: "related by BUYER → APP.CUSTOMERS.CODE" },

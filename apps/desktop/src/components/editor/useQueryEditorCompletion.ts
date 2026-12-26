@@ -17,6 +17,9 @@ import {
   getSqlProcedureCall,
   isSqlLikeCompletionStatement,
   normalizeIdentifierPart,
+  postgresCompletionQualifierMatches,
+  postgresCompletionSchema,
+  postgresCompletionTableName,
   prepareSqlCompletionReplacement,
   quotedCompletionFilterPrefix,
   recordCompletionSelection,
@@ -64,7 +67,7 @@ import { isOracleCompletionDatabase, isSequenceCompletionDatabase, oracleComplet
 import { buildRedisCompletionItemsFromContext, getRedisCompletionContext, getRedisCompletionResultValidFor, shouldAutoOpenRedisCompletion, takesKeyArgument } from "@/lib/redis/redisCompletion";
 import { buildGraphCompletionItems, getGraphCompletionContext, graphCompletionValidFor, shouldAutoOpenGraphCompletion } from "@/lib/graph/graphCompletion";
 import { isGraphQueryDatabase, type GraphQueryDatabase } from "@/lib/graph/graphQueryLanguage";
-import type { SqlCompletionColumn, SqlCompletionContext, SqlCompletionForeignKey, SqlCompletionItem, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import type { SqlCompletionColumn, SqlCompletionContext, SqlCompletionForeignKey, SqlCompletionItem, SqlCompletionObject, SqlCompletionReferencedTable, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import type { SqlLocalSchemaOverlay, SqlLocalSchemaTable } from "@/lib/sql/semantic/localSchema";
 import type { CompletionAssistantObjectKind, SqlServerCompletionContext } from "@/types/database";
 import type { ShallowRef, ComputedRef } from "vue";
@@ -1515,8 +1518,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   function localSchemaTableForReference(overlay: SqlLocalSchemaOverlay, reference: SqlCompletionContext["referencedTables"][number], scope: CompletionMetadataScope): SqlLocalSchemaTable | undefined {
     const matches = overlay.tables.filter((table) => {
-      if (!localSchemaNameMatches(table.name, table.nameQuoted, reference.name, reference.nameQuoted)) return false;
-      if (reference.schema) {
+      if (props.databaseType === "postgres" ? postgresCompletionTableName(table) !== postgresCompletionTableName(reference) : !localSchemaNameMatches(table.name, table.nameQuoted, reference.name, reference.nameQuoted)) return false;
+      if (props.databaseType === "postgres") {
+        const owner = postgresCompletionSchema(reference, scope.schema);
+        if (owner && postgresCompletionSchema(table, scope.schema) !== owner) return false;
+      } else if (reference.schema) {
         if (table.schema) {
           if (!localSchemaNameMatches(table.schema, table.schemaQuoted, reference.schema, reference.schemaQuoted)) return false;
         } else if (normalizeIdentifierPart(scope.schema ?? "") !== normalizeIdentifierPart(reference.schema)) return false;
@@ -1536,16 +1542,19 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     for (const reference of completionContext.referencedTables) {
       const table = localSchemaTableForReference(overlay, reference, scope);
       if (!table) continue;
-      const columns = table.columns.map((column) => ({ ...column, table: table.name, schema: table.schema }));
+      const schema = props.databaseType === "postgres" ? postgresCompletionSchema(table, scope.schema) : table.schema;
+      const name = props.databaseType === "postgres" ? postgresCompletionTableName(table) : table.name;
+      const columns = table.columns.map((column) => ({ ...column, table: name, schema }));
       columnsByTable.set(completionCacheKey(reference, scope), columns);
-      columnsByTable.set(reference.name, columns);
+      if (props.databaseType !== "postgres" || !schema) columnsByTable.set(reference.name, columns);
     }
   }
 
   function localSchemaTableKey(table: SqlCompletionTable & { nameQuoted?: boolean; schemaQuoted?: boolean }): string {
     // Restored tabs can leave null scope fields in the shared table index.
     const part = (value: string | null | undefined, quoted: boolean | undefined) => (value == null ? "" : `${quoted ? "quoted" : "unquoted"}:${quoted ? value : value.toLowerCase()}`);
-    return JSON.stringify([part(table.catalog, false), part(table.database, false), part(table.schema, table.schemaQuoted), part(table.name, table.nameQuoted)]);
+    const schemaKey = props.databaseType === "postgres" ? postgresCompletionSchema(table) : part(table.schema, table.schemaQuoted);
+    return JSON.stringify([part(table.catalog, false), part(table.database, false), schemaKey, props.databaseType === "postgres" ? postgresCompletionTableName(table) : part(table.name, table.nameQuoted)]);
   }
 
   function mergeLocalSchemaTables(tables: SqlCompletionTable[], overlay: SqlLocalSchemaOverlay): SqlCompletionTable[] {
@@ -1576,6 +1585,16 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const mode = settingsStore.editorSettings.tableCompletionSchemaQualification;
     // In an unscoped PostgreSQL lookup, even a unique name may be outside search_path.
     return searchesAcrossPostgresSchemas(completionContext, scope) && mode !== "never" ? "always" : mode;
+  }
+
+  function localForeignKeysForTable(table: SqlCompletionReferencedTable, scope: CompletionMetadataScope, cacheKey: string) {
+    const cached = completionMetadata.cachedForeignKeysByTable.get(cacheKey);
+    if (cached || !props.connectionId) return cached;
+    const target = completionForeignKeyTarget(table, scope);
+    if (!target) return undefined;
+    const keys = connectionStore.lookupLocalCompletionForeignKeys(props.connectionId, target.database, target.name, target.schema, target.catalog);
+    if (keys.length) completionMetadata.cachedForeignKeysByTable.set(cacheKey, keys);
+    return keys;
   }
 
   function buildLocalSqlCompletionResult(completionContext: ReturnType<typeof getSqlCompletionContext>, fullDoc: string, position: number, scope: CompletionMetadataScope, localSchema: SqlLocalSchemaOverlay) {
@@ -1669,14 +1688,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         continue;
       }
       const cacheKey = completionCacheKey(refTable, scope);
+      localForeignKeysForTable(refTable, scope, cacheKey);
       const prefixCompletion =
-        (props.databaseType === "postgres" || props.databaseType === "mysql") &&
-        completionContext.qualifier &&
-        completionContext.prefix.length >= 2 &&
-        isReferencedTableQualifier(completionContext) &&
-        (refTable.alias?.toLowerCase() === completionContext.qualifier.toLowerCase() || refTable.name.toLowerCase() === completionContext.qualifier.toLowerCase())
-          ? completionContext.prefix
-          : undefined;
+        (props.databaseType === "postgres" || props.databaseType === "mysql") && completionContext.qualifier && completionContext.prefix.length >= 2 && isReferencedTableQualifier(completionContext) && matchesTableQualifier(refTable, completionContext) ? completionContext.prefix : undefined;
       const cached = (prefixCompletion ? lookupCachedPrefixColumns(refTable, scope, prefixCompletion) : undefined) ?? getCachedColumnsForTable(refTable, scope);
       if (cached) {
         columnsByTable.set(cacheKey, cached);
@@ -1686,11 +1700,6 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const refColumnContext = completionColumnRequestContext(refTable);
       const prefixColumns = target && prefixCompletion ? connectionStore.lookupLocalCompletionColumnsByPrefix(props.connectionId, target.database, refTable.name, target.schema, prefixCompletion, target.catalog, refColumnContext) : [];
       if (prefixColumns.length > 0) columnsByTable.set(cacheKey, prefixColumns);
-      const foreignKeyTarget = completionForeignKeyTarget(refTable, scope);
-      const localForeignKeys = foreignKeyTarget ? connectionStore.lookupLocalCompletionForeignKeys(props.connectionId, foreignKeyTarget.database, foreignKeyTarget.name, foreignKeyTarget.schema, foreignKeyTarget.catalog) : [];
-      if (localForeignKeys.length > 0) {
-        completionMetadata.cachedForeignKeysByTable.set(cacheKey, localForeignKeys);
-      }
     }
 
     mergeLocalSchemaColumns(columnsByTable, localSchema, completionContext, scope);
@@ -1859,12 +1868,12 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         if (isVirtualCompletionTableReference(refTable)) continue;
         if (refTable.columns && refTable.columns.length > 0) continue;
         let resolvedRef = refTable;
-        if (!isOracleCompletionDatabase(props.databaseType) && !resolvedRef.schema) {
+        if (!isOracleCompletionDatabase(props.databaseType) && !resolvedRef.schema && (props.databaseType !== "postgres" || scope.schema)) {
           const cachedTable =
-            findCachedTableForUnqualifiedRef(completionMetadata.cachedTables, resolvedRef.name, scope.schema, resolvedRef.database ?? scope.database) ??
-            findCachedTableForUnqualifiedRef(connectionStore.lookupLocalCompletionTables(connectionId, scope.database, resolvedRef.name, 20, scope.schema, props.catalog), resolvedRef.name, scope.schema);
+            findCachedTableForUnqualifiedRef(completionMetadata.cachedTables, resolvedRef, scope.schema, resolvedRef.database ?? scope.database) ??
+            findCachedTableForUnqualifiedRef(connectionStore.lookupLocalCompletionTables(connectionId, scope.database, resolvedRef.name, 20, scope.schema, props.catalog), resolvedRef, scope.schema);
           if (cachedTable?.schema) {
-            resolvedRef = { ...resolvedRef, schema: cachedTable.schema };
+            resolvedRef = withResolvedSchema(resolvedRef, cachedTable.schema);
           }
         }
         const cacheKey = completionCacheKey(resolvedRef, scope);
@@ -1893,10 +1902,20 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     }
   }
 
-  function findCachedTableForUnqualifiedRef(candidates: SqlCompletionTable[], tableName: string, activeSchema?: string, database?: string): SqlCompletionTable | undefined {
-    const normalizedName = tableName.toLowerCase();
-    const normalizedActiveSchema = activeSchema?.trim().toLowerCase();
-    return candidates.find((table) => (database == null || table.database == null || table.database === database) && table.name.toLowerCase() === normalizedName && (!normalizedActiveSchema || table.schema?.trim().toLowerCase() === normalizedActiveSchema));
+  function withResolvedSchema(table: SqlCompletionReferencedTable, schema: string): SqlCompletionReferencedTable {
+    return props.databaseType === "postgres" ? { ...table, schema, schemaQuoted: schema !== schema.toLowerCase() } : { ...table, schema };
+  }
+
+  function findCachedTableForUnqualifiedRef(candidates: SqlCompletionTable[], reference: SqlCompletionReferencedTable, activeSchema?: string, database?: string): SqlCompletionTable | undefined {
+    const normalizedName = props.databaseType === "postgres" ? postgresCompletionTableName(reference) : reference.name.toLowerCase();
+    const schemaKey = (schema?: string) => (props.databaseType === "postgres" ? schema?.trim() : schema?.trim().toLowerCase());
+    const normalizedActiveSchema = schemaKey(activeSchema);
+    const matches = (table: SqlCompletionTable) =>
+      (database == null || table.database == null || table.database === database) && (props.databaseType === "postgres" ? table.name : table.name.toLowerCase()) === normalizedName && (!normalizedActiveSchema || schemaKey(table.schema) === normalizedActiveSchema);
+    const first = candidates.find(matches);
+    // An unscoped cache may include relations outside search_path.
+    if (props.databaseType === "postgres" && !normalizedActiveSchema && first && candidates.some((table) => matches(table) && table.schema !== first.schema)) return undefined;
+    return first;
   }
 
   function shouldLoadCompletionObjects(completionContext: ReturnType<typeof getSqlCompletionContext>): boolean {
@@ -2055,7 +2074,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   function insertCompletionMetadataTarget(table: ReturnType<typeof insertCompletionTable>, scope: CompletionMetadataScope) {
-    if (props.databaseType === "oceanbase-oracle") return completionMetadataTarget(table, scope)!;
+    if (props.databaseType === "oceanbase-oracle" || props.databaseType === "postgres") return completionMetadataTarget(table, scope)!;
     return { database: (supportsDatabaseSchemaQualifierCompletion() ? table.database : undefined) ?? scope.database, schema: table.schema ?? scope.schema, catalog: props.catalog };
   }
 
@@ -2175,7 +2194,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     // If qualifier didn't match any table names, try it as a schema name
     let qualifierIsSchema = false;
     if (completionContext.qualifier && !schemaLookupDatabase && !tableLookupTarget.qualifierDatabase && !isReferencedTableQualifier(completionContext) && tables.length === 0 && (completionContext.suggestTables || completionContext.exclusiveColumnSuggestions)) {
-      const schema = oracleScope?.schema ?? completionContext.qualifier;
+      const schema = oracleScope?.schema ?? (props.databaseType === "postgres" && !completionContext.qualifierQuoted?.[0] ? completionContext.qualifier.toLowerCase() : completionContext.qualifier);
       let schemaTables = connectionStore.lookupLocalCompletionTables(props.connectionId!, scope.database, completionContext.prefix, MAX_COMPLETION_TABLES, schema, props.catalog, oracleScope);
       if (!localOnlyMetadata) {
         schemaTables = await listCompletionTablesWithLatencyBudget(props.connectionId!, scope.database, completionContext.prefix, MAX_COMPLETION_TABLES, schema, false, props.catalog, scope.schema, oracleScope, false, onRemote);
@@ -2194,10 +2213,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const oracle = isOracleCompletionDatabase(props.databaseType);
     let refs = completionContext.referencedTables.map((rt) => {
       if (oracle) return rt;
-      if (!rt.schema) {
-        const cached = findCachedTableForUnqualifiedRef(tables, rt.name, scope.schema, rt.database ?? scope.database);
+      if (!rt.schema && (props.databaseType !== "postgres" || scope.schema)) {
+        const cached = findCachedTableForUnqualifiedRef(tables, rt, scope.schema, rt.database ?? scope.database);
         if (cached && cached.schema) {
-          return { ...rt, schema: cached.schema };
+          return withResolvedSchema(rt, cached.schema);
         }
       }
       return rt;
@@ -2214,15 +2233,17 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const lookupTables = lookupGroups.flat();
       refs = refs.map((rt) => {
         if (rt.schema || rt.columns) return rt;
-        const matched = lookupTables.find((table) => table.name.toLowerCase() === rt.name.toLowerCase());
-        return matched?.schema ? { ...rt, schema: matched.schema } : rt;
+        const matched = findCachedTableForUnqualifiedRef(lookupTables, rt, props.databaseType === "postgres" ? scope.schema : undefined);
+        return matched?.schema ? withResolvedSchema(rt, matched.schema) : rt;
       });
     }
 
+    // Keep the physical search_path result for matching columns to SQL aliases.
+    const resolvedReferences = props.databaseType === "postgres" ? refs.slice() : completionContext.referencedTables;
     // If no referenced tables but qualifier exists, infer table from tables list
     if (refs.length === 0 && completionContext.qualifier) {
       const q = completionContext.qualifier.toLowerCase();
-      const matched = tables.filter((t) => t.name.toLowerCase() === q || t.name.toLowerCase().endsWith("." + q));
+      const matched = props.databaseType === "postgres" ? tables.filter((t) => t.name === (completionContext.qualifierQuoted?.[0] ? completionContext.qualifier : q)) : tables.filter((t) => t.name.toLowerCase() === q || t.name.toLowerCase().endsWith("." + q));
       refs = matched.map((t) => ({ name: t.name, schema: t.schema }));
     }
 
@@ -2244,9 +2265,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const tableNameCompletion = isTableNameCompletionContext(completionContext);
     const shouldFetchColumnsForCompletion = !tableNameCompletion && (!onDemandOnlyColumns || completionContext.joinContinuation || completionContext.suggestColumns || completionContext.exclusiveColumnSuggestions || !!completionContext.insertTable);
     const hasQualifiedColumnPrefix = (props.databaseType === "postgres" || props.databaseType === "mysql") && completionContext.qualifier && completionContext.prefix.length >= 2 && isReferencedTableQualifier(completionContext);
-    const columnRefs = hasQualifiedColumnPrefix
-      ? refs.filter((refTable) => refTable.alias?.toLowerCase() === completionContext.qualifier!.toLowerCase() || refTable.name.toLowerCase() === completionContext.qualifier!.toLowerCase() || (!!qualifiedColumnTarget && completionTablesMatch(refTable, qualifiedColumnTarget)))
-      : refs.slice(0, 4);
+    const columnRefs = hasQualifiedColumnPrefix ? refs.filter((refTable) => matchesTableQualifier(refTable, completionContext) || (!!qualifiedColumnTarget && completionTablesMatch(refTable, qualifiedColumnTarget))) : refs.slice(0, 4);
     if (shouldFetchColumnsForCompletion) {
       await Promise.all(
         columnRefs.map(async (refTable) => {
@@ -2304,23 +2323,12 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         }
         const cacheKey = completionCacheKey(refTable, scope);
         const prefixCompletion =
-          (props.databaseType === "postgres" || props.databaseType === "mysql") &&
-          completionContext.qualifier &&
-          completionContext.prefix.length >= 2 &&
-          isReferencedTableQualifier(completionContext) &&
-          (refTable.alias?.toLowerCase() === completionContext.qualifier.toLowerCase() || refTable.name.toLowerCase() === completionContext.qualifier.toLowerCase())
-            ? completionContext.prefix
-            : undefined;
+          (props.databaseType === "postgres" || props.databaseType === "mysql") && completionContext.qualifier && completionContext.prefix.length >= 2 && isReferencedTableQualifier(completionContext) && matchesTableQualifier(refTable, completionContext) ? completionContext.prefix : undefined;
         const cached = (prefixCompletion ? lookupCachedPrefixColumns(refTable, scope, prefixCompletion) : undefined) ?? getCachedColumnsForTable(refTable, scope);
         if (cached) {
           columnsByTable.set(cacheKey, cached);
         }
-        let cachedForeignKeys = completionMetadata.cachedForeignKeysByTable.get(cacheKey);
-        if (!cachedForeignKeys) {
-          const target = completionForeignKeyTarget(refTable, scope);
-          cachedForeignKeys = target ? connectionStore.lookupLocalCompletionForeignKeys(props.connectionId!, target.database, target.name, target.schema, target.catalog) : [];
-          if (cachedForeignKeys.length > 0) completionMetadata.cachedForeignKeysByTable.set(cacheKey, cachedForeignKeys);
-        }
+        const cachedForeignKeys = localForeignKeysForTable(refTable, scope, cacheKey);
         if (cachedForeignKeys) {
           foreignKeysByTable.set(cacheKey, cachedForeignKeys);
         }
@@ -2335,7 +2343,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           suggestColumns: false,
           exclusiveColumnSuggestions: false,
         }
-      : completionContext;
+      : { ...completionContext, referencedTables: resolvedReferences };
 
     tables = mergeLocalSchemaTables(tables, localSchema);
     mergeLocalSchemaColumns(columnsByTable, localSchema, effectiveContext, scope);
@@ -2370,11 +2378,17 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return buildSqlCompletionResult(items, completionContext, fullDoc, position, scope);
   }
 
+  function matchesTableQualifier(table: SqlCompletionReferencedTable, context: SqlCompletionContext): boolean {
+    if (!context.qualifier) return false;
+    if (props.databaseType === "postgres") return postgresCompletionQualifierMatches(table, context.qualifier, context.qualifierQuoted?.[0]);
+    const qualifier = context.qualifier.toLowerCase();
+    return table.alias?.toLowerCase() === qualifier || table.name.toLowerCase() === qualifier;
+  }
+
   function isReferencedTableQualifier(completionContext: ReturnType<typeof getSqlCompletionContext>): boolean {
     if (!completionContext.qualifier) return false;
-    const qualifier = completionContext.qualifier.toLowerCase();
     const qualifiedColumnTarget = completionQualifiedTableTarget(completionContext);
-    return completionContext.referencedTables.some((table) => table.alias?.toLowerCase() === qualifier || table.name.toLowerCase() === qualifier || (!!qualifiedColumnTarget && completionTablesMatch(table, qualifiedColumnTarget)));
+    return completionContext.referencedTables.some((table) => matchesTableQualifier(table, completionContext) || (!!qualifiedColumnTarget && completionTablesMatch(table, qualifiedColumnTarget)));
   }
 
   function isTableNameCompletionContext(completionContext: ReturnType<typeof getSqlCompletionContext>): boolean {

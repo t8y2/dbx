@@ -15,6 +15,7 @@ import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import type { SqlErrorPosition } from "@/lib/backend/errorUtils";
 import { queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
+import { insertResultRun } from "@/lib/query/results/resultRun";
 import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import type { BatchSqlExecution, ConnectionConfig, DatabaseType, QueryResult, QueryResultRun, QueryTab } from "@/types/database";
 import type { ConnectionTabTitleFormat, DuplicateTabTitleMode, ResultTabNamingMode } from "@/stores/settingsStore";
@@ -773,10 +774,15 @@ function resultRunSourceLabel(run: QueryResultRun, options: ResultNamingOptions,
   return undefined;
 }
 
-export function resultRunItems(tab: Pick<QueryTab, "resultRuns" | "activeResultRunId">, options: ResultNamingOptions & { database?: string; databaseType?: DatabaseType } = {}): { id: string; title: string; sequence: number; active: boolean; pinned: boolean; sourceLabel?: string }[] {
+export function resultRunItems(
+  tab: Pick<QueryTab, "resultRuns" | "activeResultRunId" | "pendingResultRun">,
+  options: ResultNamingOptions & { database?: string; databaseType?: DatabaseType } = {},
+): { id: string; title: string; sequence: number; active: boolean; pinned: boolean; sourceLabel?: string; pending?: boolean }[] {
   const fallback = { database: options.database, databaseType: options.databaseType };
   const seenBySource = new Map<string, number>();
-  return (tab.resultRuns ?? []).map((run) => {
+  const runs = tab.resultRuns ?? [];
+  const pending = tab.pendingResultRun;
+  return (pending ? insertResultRun(runs, pending) : runs).map((run) => {
     const source = resultRunSourceLabel(run, options, fallback);
     let sourceLabel = source;
     if (source) {
@@ -790,7 +796,8 @@ export function resultRunItems(tab: Pick<QueryTab, "resultRuns" | "activeResultR
       // 系统默认标题（Run N）由来源名取代；用户重命名/多库按目标命名过的标题优先
       title: run.customTitle ? run.title : "",
       sequence: run.sequence,
-      active: run.id === tab.activeResultRunId,
+      active: run.id === (tab.activeResultRunId ?? pending?.id),
+      ...(run === pending ? { pending: true } : {}),
       pinned: run.pinned === true,
       sourceLabel,
     };

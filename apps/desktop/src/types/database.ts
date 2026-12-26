@@ -3031,6 +3031,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   liveQueryMessages?: QueryMessage[];
   /** Ephemeral result run targeted by the current execution; null means a new run is being produced. */
   executingResultRunId?: string | null;
+  /** Explicit new result tab, kept out of saved runs until the request publishes a result. */
+  pendingResultRun?: QueryResultRun & { previousRunId?: string };
   isExplaining?: boolean;
   explainExecutionId?: string;
   /** Per-run connection session for explain flows that require session state. */

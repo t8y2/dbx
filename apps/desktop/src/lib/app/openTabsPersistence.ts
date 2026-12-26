@@ -249,6 +249,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
   const persistableTabs = tabs.filter((tab) => !tab.nativeJobCreationTargets && shouldPersistOpenTab(tab));
   return persistableTabs.map((tab) => {
     const persistedSql = persistedTabSql(tab);
+    const activeResultRunId = tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId;
     return {
       ...(tab.mode === "database-jobs" && tab.nativeJobPage ? { nativeJobPage: { schema: tab.nativeJobPage.schema, kind: tab.nativeJobPage.kind, ...(tab.nativeJobPage.schedulerCategory ? { schedulerCategory: tab.nativeJobPage.schedulerCategory } : {}) } } : {}),
       ...((tab.mode === "database-jobs" || tab.mode === "dameng-jobs") && tab.nativeJobAdmin ? { nativeJobAdmin: nativeJobAdminSelection(tab.nativeJobAdmin) } : {}),
@@ -337,7 +338,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
             })),
           }
         : {}),
-      ...(tab.mode === "query" && tab.activeResultRunId !== undefined ? { activeResultRunId: tab.activeResultRunId } : {}),
+      ...(tab.mode === "query" && activeResultRunId !== undefined ? { activeResultRunId } : {}),
       ...(tab.mode === "query" && typeof tab.resultAutoSave === "boolean" ? { resultAutoSave: tab.resultAutoSave } : {}),
       ...(tab.pluginWorkbench ? { pluginWorkbench: tab.pluginWorkbench } : {}),
       ...(tab.pluginFilesystem ? { pluginFilesystem: tab.pluginFilesystem } : {}),
@@ -411,6 +412,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         typeManagementDraft: mode === "query" ? restoreOracleTypeManagementDraft(tab.typeManagementDraft) : undefined,
         typeSourceEditing: false,
         executingResultRunId: undefined,
+        pendingResultRun: undefined,
         editorViewport: restoredEditorViewport(tab),
         editorSelection: restoredEditorSelection(tab, sql.length),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),

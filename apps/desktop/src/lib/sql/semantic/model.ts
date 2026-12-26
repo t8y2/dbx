@@ -1359,7 +1359,9 @@ function buildCursorIntent(tokens: readonly SqlSemanticToken[], cursor: number, 
   if (last?.text === "*" || trailing.prefix === "*") {
     const starIndex = last?.text === "*" ? before.length - 1 : -1;
     const qualifierParts = starIndex >= 0 ? starQualifierParts(before, starIndex, dialect) : trailing.qualifierParts;
-    const starTarget = sourceForQualifier(sources, qualifierParts);
+    // Oracle's semantic identifiers already preserve quotes and fold bare names.
+    // Matching just the last part would pick the first of two same-named tables.
+    const starTarget = dialect.id === "oracle" && qualifierParts.length === 2 ? sources.find((source) => source.name === qualifierParts[1] && source.qualifierParts[0] === qualifierParts[0]) : sourceForQualifier(sources, qualifierParts);
     const replacementRange = last?.text === "*" ? { start: last.span.start, end: Math.min(cursor, last.span.end) } : trailing.replacementRange;
     return { kind: "star", prefix: "*", replacementRange, qualifierParts, targetSourceId: starTarget?.id, expectedObjectKinds: ["column"], confidence: "high" };
   }

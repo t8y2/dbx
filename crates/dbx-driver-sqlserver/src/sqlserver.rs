@@ -1169,6 +1169,27 @@ impl SqlServerTdsEventLayer {
     fn take_events(&self) -> Vec<SqlServerTdsEvent> {
         self.events.lock().map(|mut events| std::mem::take(&mut *events)).unwrap_or_default()
     }
+
+    fn record(&self, level: &Level, line: Option<u32>, message: &str) {
+        if message.trim().is_empty() {
+            return;
+        }
+        let captured = match (level, line) {
+            (&Level::INFO, Some(TIBERIUS_INFO_TOKEN_EVENT_LINE)) => {
+                Some(SqlServerTdsEvent::Message(message.to_string()))
+            }
+            (&Level::TRACE, Some(line)) => sqlserver_done_trace_event(line, message),
+            _ => None,
+        };
+        if let Some(captured) = captured {
+            if let SqlServerTdsEvent::Message(message) = &captured {
+                emit_sqlserver_query_message(message);
+            }
+            if let Ok(mut events) = self.events.lock() {
+                events.push(captured);
+            }
+        }
+    }
 }
 
 impl<S> Layer<S> for SqlServerTdsEventLayer
@@ -1183,18 +1204,21 @@ where
 
         let mut visitor = SqlServerMessageVisitor::default();
         event.record(&mut visitor);
-        let Some(message) = visitor.message.filter(|message| !message.trim().is_empty()) else {
-            return;
-        };
-        let captured = match (metadata.level(), metadata.line()) {
-            (&Level::INFO, Some(TIBERIUS_INFO_TOKEN_EVENT_LINE)) => Some(SqlServerTdsEvent::Message(message)),
-            (&Level::TRACE, Some(line)) => sqlserver_done_trace_event(line, &message),
-            _ => None,
-        };
-        if let (Some(captured), Ok(mut events)) = (captured, self.events.lock()) {
-            events.push(captured);
+        if let Some(message) = visitor.message.as_deref() {
+            self.record(metadata.level(), metadata.line(), message);
         }
     }
+}
+
+fn sqlserver_info_message(message: String) -> QueryMessage {
+    QueryMessage { severity: "INFO".to_string(), message, code: None, detail: None, hint: None }
+}
+
+fn emit_sqlserver_query_message(message: &str) {
+    let Some(sink) = dbx_driver_support::query_messages::current_query_message_sink() else {
+        return;
+    };
+    sink(sqlserver_info_message(message.to_string()));
 }
 
 #[derive(Default)]
@@ -1256,16 +1280,7 @@ where
 /// exposes only the message text in its tracing event, so severity is always
 /// `INFO` and no code/detail/hint is available.
 fn sqlserver_query_messages(messages: &[String]) -> Vec<QueryMessage> {
-    messages
-        .iter()
-        .map(|message| QueryMessage {
-            severity: "INFO".to_string(),
-            message: message.clone(),
-            code: None,
-            detail: None,
-            hint: None,
-        })
-        .collect()
+    messages.iter().cloned().map(sqlserver_info_message).collect()
 }
 
 fn query_result_with_server_messages(result: QueryResult, messages: Vec<String>) -> QueryResult {
@@ -5758,6 +5773,63 @@ mod tests {
             "WITH x AS (SELECT category FROM users) SELECT COUNT(*) FROM x",
         );
         assert_eq!(cte_columns, vec!["COUNT(*)".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn sqlserver_streams_info_messages_before_statement_error() {
+        use dbx_driver_support::query_messages::{with_query_messages, QueryMessagesCallback};
+        use tracing::callsite::{DefaultCallsite, Identifier};
+        use tracing::field::FieldSet;
+        use tracing::metadata::Kind;
+
+        // Mirror the metadata emitted by the pinned driver's INFO token callback.
+        // Dispatch through tracing so a regression in the capture layer fails the test.
+        static INFO_CALLSITE: DefaultCallsite = DefaultCallsite::new(&INFO_METADATA);
+        static INFO_METADATA: tracing::Metadata<'static> = tracing::Metadata::new(
+            "tiberius info token",
+            "tiberius::tds::stream::token",
+            tracing::Level::INFO,
+            None,
+            Some(super::TIBERIUS_INFO_TOKEN_EVENT_LINE),
+            None,
+            FieldSet::new(&["message"], Identifier(&INFO_CALLSITE)),
+            Kind::EVENT,
+        );
+
+        let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let delivered = std::sync::Arc::new(tokio::sync::Notify::new());
+        let output = emitted.clone();
+        let notify = delivered.clone();
+        let callback: QueryMessagesCallback = std::sync::Arc::new(move |messages| {
+            output.lock().unwrap_or_else(|error| error.into_inner()).extend(messages);
+            notify.notify_one();
+        });
+        let (result, captured) = with_query_messages(
+            Some(callback),
+            capture_sqlserver_messages(async {
+                let fields = INFO_METADATA.fields();
+                let message = fields.field("message").unwrap();
+                let values = [(&message, Some(&"before failure" as &dyn tracing::field::Value))];
+                tracing::Event::dispatch(&INFO_METADATA, &fields.value_set(&values));
+
+                // The message buffer flushes on a timer while the statement remains pending.
+                tokio::time::timeout(std::time::Duration::from_secs(5), delivered.notified())
+                    .await
+                    .expect("the INFO message was not delivered before query completion");
+                {
+                    let emitted = emitted.lock().unwrap();
+                    assert_eq!(emitted.len(), 1, "expected a message while the statement is running");
+                    assert_eq!(emitted[0].severity, "INFO");
+                    assert_eq!(emitted[0].message, "before failure");
+                }
+                Err::<(), _>("SQL Server error")
+            }),
+        )
+        .await;
+
+        assert_eq!(result, Err("SQL Server error"));
+        assert_eq!(captured, ["before failure"]);
+        assert_eq!(emitted.lock().unwrap().len(), 1, "the message was emitted twice");
     }
 
     #[tokio::test]

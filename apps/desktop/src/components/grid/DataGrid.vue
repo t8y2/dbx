@@ -321,7 +321,7 @@ import {
 } from "@/lib/dataGrid/dataGridInfiniteScroll";
 import { resolveDataGridWheelScroll } from "@/lib/dataGrid/dataGridWheel";
 import {
-  CANVAS_DATA_GRID_ROW_HEIGHT,
+  dataGridRowHeight,
   clearFitCanvasTextCache,
   canvasDataGridActionOverlayWidth,
   canvasDataGridActionReservedWidth,
@@ -605,8 +605,7 @@ const cellDetailButtonEnabled = computed(() => settingsStore.editorSettings.data
 const cellDetailDialogDefault = computed(() => settingsStore.editorSettings.dataGridCellDetailDialogDefault);
 const dataGridCrosshairHighlight = computed(() => settingsStore.editorSettings.dataGridCrosshairHighlight);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
-// The DOM rows use a 1.2 line height, eight pixels of padding and a border.
-const gridRowHeight = computed(() => Math.max(CANVAS_DATA_GRID_ROW_HEIGHT, Math.ceil(tableFontSize.value * 1.2) + 9));
+const gridRowHeight = computed(() => dataGridRowHeight(tableFontSize.value, settingsStore.editorSettings.dataGridRowPadding));
 const rowNumberWidth = ref(DATA_GRID_ROW_NUM_WIDTH);
 const largeValueResolutionVersion = ref(0);
 // Direct table browsing uses a byte-budgeted preview. Keep that fast path, but
@@ -13032,8 +13031,6 @@ function moveSelectedCell(rowDelta: number, colDelta: number, extend = false): b
 }
 
 // Rows moved by a single PageUp/PageDown, i.e. one viewport worth of rows.
-// Canvas mode computes this from its fixed row height; the DOM virtual scroller reuses the same
-// approximate row height (26px) that scrollGridRowIntoView relies on.
 function gridPageRowCount(): number {
   const canvasMode = useCanvasGridRows.value;
   const scroller = canvasMode ? canvasScrollerElement() : gridScrollerElement();
@@ -18112,7 +18109,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             autocapitalize="off"
                             autocorrect="off"
                             spellcheck="false"
-                            class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-1.5 py-0 leading-[26px] outline-none z-10"
+                            class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-1.5 py-0 leading-(--dbx-table-row-height) outline-none z-10"
                             @blur="commitEditFromCellBlur"
                             @click.stop
                             @input="onCellEditTextareaInput"
@@ -18857,7 +18854,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           autocapitalize="off"
                           autocorrect="off"
                           spellcheck="false"
-                          class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[22px] outline-none z-10"
+                          class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[calc(var(--dbx-table-row-height)-4px)] outline-none z-10"
                           @blur="commitEditFromCellBlur"
                           @click.stop
                           @input="onCellEditTextareaInput"
@@ -18867,7 +18864,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           @paste.stop="onCellEditTextareaPaste"
                         />
                       </div>
-                      <div v-if="canvasDetailButtonCell" class="absolute pointer-events-auto z-20 flex -translate-y-1/2 items-center gap-1" :style="canvasDetailButtonStyle" @mouseenter="keepCanvasDetailHover" @mouseleave="clearCanvasDetailHover">
+                      <div v-if="canvasDetailButtonCell" class="canvas-grid-actions absolute pointer-events-auto z-20 flex -translate-y-1/2 items-center gap-1" :style="canvasDetailButtonStyle" @mouseenter="keepCanvasDetailHover" @mouseleave="clearCanvasDetailHover">
                         <LightDropdownMenu
                           v-if="canvasDetailButtonCell.canQuickDownload"
                           :items="binaryCellDownloadMenuItems"
@@ -18932,6 +18929,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     ref="scrollerRef"
                     class="data-grid-scroller dbx-data-grid-font-family h-full overflow-x-auto overscroll-none"
                     :class="{
+                      'data-grid-scroller--custom-row-padding': settingsStore.editorSettings.dataGridRowPadding !== 'auto',
                       'is-scrolling': isScrolling,
                       'has-horizontal-scrollbar': hasGridHorizontalOverflow,
                     }"
@@ -19087,7 +19085,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               autocapitalize="off"
                               autocorrect="off"
                               spellcheck="false"
-                              class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[22px] outline-none z-10"
+                              class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[calc(var(--dbx-table-row-height)-4px)] outline-none z-10"
                               @blur="commitEditFromCellBlur"
                               @click.stop
                               @input="onCellEditTextareaInput"
@@ -20233,6 +20231,11 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
   background-color: var(--data-grid-cell-bg);
 }
 
+.data-grid-scroller--custom-row-padding :is(.data-grid-cell, .data-grid-row-number) {
+  padding-block: 0;
+  align-content: center;
+}
+
 /* 行列十字高亮：覆盖基础单元格变量而非只涂父行，避免不透明 data-grid-cell /
  * frozen cell 遮住行高亮。选中、脏数据和搜索状态仍用各自的显式背景覆盖它。 */
 .crosshair-row {
@@ -20462,7 +20465,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .data-grid-horizontal-scrollbar {
   position: absolute;
-  inset-inline: calc(var(--row-num-w) + 8px) 4px;
+  inset-inline: 0;
   bottom: 0;
   z-index: 30;
   height: var(--dbx-workspace-scrollbar-size);
@@ -20534,7 +20537,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 }
 
 .data-grid-scroll-body.has-vertical-scrollbar .data-grid-horizontal-scrollbar {
-  inset-inline-end: calc(4px + var(--data-grid-vertical-scrollbar-width));
+  inset-inline-end: var(--data-grid-vertical-scrollbar-width);
 }
 
 .data-grid-vertical-scrollbar {
@@ -20634,6 +20637,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .canvas-grid-overlay {
   pointer-events: none;
+}
+
+.canvas-grid-actions button {
+  max-height: calc(var(--dbx-table-row-height) - 2px);
 }
 
 .transpose-grid-scroller {

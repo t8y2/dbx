@@ -844,7 +844,9 @@ export function useSqlExecution(deps: {
       affected_rows: success ? currentTab.result?.affected_rows : undefined,
     });
     if (success) {
-      await refreshMetadataAfterSqlExecution(connectionStore, currentTab.connectionId, currentTab.database, sql, currentTab.schema);
+      await refreshMetadataAfterSqlExecution(connectionStore, currentTab.connectionId, currentTab.database, sql, currentTab.schema, {
+        databaseType: effectiveDatabaseTypeForConnection(executionConnection),
+      });
     }
     return {
       status: "started",
@@ -1138,7 +1140,9 @@ export function useSqlExecution(deps: {
           affected_rows: success ? latest.result?.affected_rows : undefined,
         });
         if (success) {
-          await refreshMetadataAfterSqlExecution(connectionStore, executionTab.connectionId, executionTab.database, sql, executionTab.schema);
+          await refreshMetadataAfterSqlExecution(connectionStore, executionTab.connectionId, executionTab.database, sql, executionTab.schema, {
+            databaseType: effectiveDatabaseTypeForConnection(connection),
+          });
         }
       };
       if (input.manualTransaction && success) {

@@ -91,7 +91,6 @@ import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseB
 import { appShellMinSizeStyleForScale, shouldDrawDesktopWindowFrame, shouldDrawLinuxFloatingFrame, useWindowControls } from "@/composables/useWindowControls";
 import { shouldApplyWorkspaceMinimums, workspaceEditorClasses, workspacePanelClasses } from "@/lib/layout/workspaceMinimums";
 import { createOpenTabsRestorationBarrier, initializeDesktopOpenTabs, initializeOpenTabs, type OpenTabsRestorationBarrier } from "@/lib/app/openTabsStartup";
-import { finishAppCloseWithRequiredPersist } from "@/lib/app/appClosePersistence";
 import { useSaveSqlFolderSelection } from "@/composables/useSaveSqlFolderSelection";
 import "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
@@ -295,6 +294,7 @@ const UpdateDialog = defineAsyncComponent(() => import("@/components/layout/Upda
 const CloseActionPromptDialog = defineAsyncComponent(() => import("@/components/layout/CloseActionPromptDialog.vue"));
 const AiRunsClosePromptDialog = defineAsyncComponent(() => import("@/components/layout/AiRunsClosePromptDialog.vue"));
 const BackgroundTasksClosePromptDialog = defineAsyncComponent(() => import("@/components/layout/BackgroundTasksClosePromptDialog.vue"));
+const DraftPersistFailureDialog = defineAsyncComponent(() => import("@/components/layout/DraftPersistFailureDialog.vue"));
 const LoginPage = defineAsyncComponent(() => import("@/components/auth/LoginPage.vue"));
 const QuickOpenDialog = defineAsyncComponent(() => import("@/components/quick-open/QuickOpenDialog.vue"));
 const TabSwitcherDialog = defineAsyncComponent(() => import("@/components/tabs/TabSwitcherDialog.vue"));
@@ -446,7 +446,7 @@ function updateBlockingConfigState(): UpdateBlockingConfigState {
   return {
     pendingAppClose: pendingAppCloseAction.value !== null,
     saveCloseConfirm: queryStore.showCloseConfirm && queryStore.isConfirmingAppClose,
-    exitCloseConfirm: showCloseActionPrompt.value || showAiRunsClosePrompt.value || showBackgroundTasksClosePrompt.value,
+    exitCloseConfirm: showCloseActionPrompt.value || showAiRunsClosePrompt.value || showBackgroundTasksClosePrompt.value || !!draftPersistFailure.value,
     connectionDialog: showConnectionDialog.value,
     saveSqlDialog: showSaveSqlDialog.value,
     ddlDialog: showQueryEditorDdlDialog.value,
@@ -829,7 +829,6 @@ const saveSqlNewFolderInputRef = ref<InstanceType<typeof Input> | null>(null);
 const pendingSaveAndCloseTabId = ref<string | null>(null);
 const pendingPrevActiveTabId = ref<string | null>(null);
 const pendingSaveShouldCloseTab = ref(true);
-const pendingAppCloseAction = ref<AppCloseAction | null>(null);
 const pendingCloseActionChoice = ref(false);
 const showAiRunsClosePrompt = ref(false);
 // 后台任务运行中退出的确认框（#13281）：仅 quit 需要确认，hide（最小化到托盘）不中断任务。
@@ -1643,14 +1642,28 @@ const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
   openPluginInstallDeepLink,
   refreshPluginWorkbenches,
 });
-const { showCloseActionPrompt, isQuitPrepared, cancelAppQuit, chooseQuit, chooseMinimize, cancelCloseActionPrompt, performCloseAction, setupCloseActionPromptListener, cleanupCloseActionPromptListener } = useCloseActionPrompt({
+const {
+  showCloseActionPrompt,
+  pendingAppCloseAction,
+  isQuitPrepared,
+  draftPersistFailure,
+  finishCloseWithRequiredPersist,
+  discardDraftsAndClose,
+  cancelPendingAppClose,
+  cancelAppQuit,
+  chooseQuit,
+  chooseMinimize,
+  cancelCloseActionPrompt,
+  performCloseAction,
+  setupCloseActionPromptListener,
+  cleanupCloseActionPromptListener,
+} = useCloseActionPrompt({
   requestClose: requestAppClose,
-  onQuitCancelled: () => {
-    if (pendingAppCloseAction.value === "quit") {
-      queryStore.cancelClosePendingTab();
-      resetPendingAppClose();
-    }
-  },
+  onQuitCancelled: () => queryStore.cancelClosePendingTab(),
+  persist: () => queryStore.flushPendingPersist(),
+  beforeQuit: disposeRuntimeBeforeQuit,
+  onReset: resetPendingAppClose,
+  onCloseError: (error) => toast(String(error), 8000),
 });
 useVisibilityChange();
 useWebDavAutoUpload();
@@ -2783,13 +2796,11 @@ function cancelPendingSaveAndClose() {
   cancelPendingAppClose();
 }
 
-function cancelPendingAppClose() {
-  if (pendingAppCloseAction.value === "quit" || isQuitPrepared.value) cancelAppQuit();
-  resetPendingAppClose();
+function disposeRuntimeBeforeQuit() {
+  return disposeAllSqlServerActivityTraces().catch(() => undefined);
 }
 
 function resetPendingAppClose() {
-  pendingAppCloseAction.value = null;
   pendingCloseActionChoice.value = false;
   showAiRunsClosePrompt.value = false;
   aiRunsQuitConfirmed = false;
@@ -2819,34 +2830,16 @@ async function finishPendingAppClose(action: AppCloseAction) {
     showCloseActionPrompt.value = true;
     return;
   }
-  pendingAppCloseAction.value = null;
   pendingSaveShouldCloseTab.value = true;
-  if (action === "quit") isQuitPrepared.value = true;
-  const disposeRuntimeBeforeClose = () => (action === "quit" ? disposeAllSqlServerActivityTraces().catch(() => undefined) : Promise.resolve());
   if (isDesktop || queryStore.requiresAppCloseDraftPersist) {
-    await finishAppCloseWithRequiredPersist({
-      persist: () => queryStore.flushPendingPersist(),
-      beforeClose: disposeRuntimeBeforeClose,
-      close: async () => {
-        try {
-          await performCloseAction(action);
-        } catch (error) {
-          toast(String(error), 8000);
-        }
-      },
-      onPersistError: (error) => {
-        if (action === "quit") cancelAppQuit();
-        toast(
-          t("settings.appCloseDraftPersistFailed", {
-            message: error instanceof Error ? error.message : String(error),
-          }),
-          8000,
-        );
-      },
-    });
+    await finishCloseWithRequiredPersist(action);
     return;
   }
-  await disposeRuntimeBeforeClose();
+  pendingAppCloseAction.value = null;
+  if (action === "quit") {
+    isQuitPrepared.value = true;
+    await disposeRuntimeBeforeQuit();
+  }
   await queryStore.flushPendingPersist().catch(() => undefined);
   await performCloseAction(action);
 }
@@ -6850,6 +6843,7 @@ onUnmounted(() => {
         <CloseActionPromptDialog v-if="isDesktop && showCloseActionPrompt" :open="showCloseActionPrompt" @update:open="handleCloseActionPromptOpenChange" @quit="chooseQuit" @minimize="chooseMinimize" />
         <AiRunsClosePromptDialog v-if="isDesktop && showAiRunsClosePrompt" v-model:open="showAiRunsClosePrompt" :count="blockingAiRunCount" @cancel="cancelPendingAppClose" @quit="confirmQuitWithActiveAiRuns" />
         <BackgroundTasksClosePromptDialog v-if="isDesktop && showBackgroundTasksClosePrompt" v-model:open="showBackgroundTasksClosePrompt" :count="activeBackgroundTaskCount" @cancel="cancelPendingAppClose" @quit="confirmQuitWithActiveBackgroundTasks" />
+        <DraftPersistFailureDialog v-if="draftPersistFailure" :failure="draftPersistFailure" @cancel="cancelPendingAppClose" @discard="discardDraftsAndClose" />
         <QuickOpenDialog :open="showQuickOpen" :initial-content-mode="quickOpenForceContent" @update:open="showQuickOpen = $event" @select="handleQuickOpenSelect" />
         <OracleTypeManagementDialog v-if="oracleTypeManagementRequest" />
         <RecentClosedTabsDialog v-if="recentNavigationMode" v-model:open="recentNavigationOpen" :include-open-tabs="recentNavigationMode === 'tabs'" :tables-only="recentNavigationMode === 'tables'" @focus-tab="focusRecentTab" />

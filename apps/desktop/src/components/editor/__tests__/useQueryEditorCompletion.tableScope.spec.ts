@@ -120,6 +120,18 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
   return { props, currentView, view, store, settings, runtime, metadata, completion, provide, startCompletion };
 }
 
+it("uses locally indexed foreign keys on the first cached column popup", async () => {
+  vi.useRealTimers();
+  const sql = "SELECT t. FROM app.orders t";
+  const { provide, store, currentView } = createHarness({ databaseType: "postgres", dialect: "postgres", schema: "app", modelValue: sql });
+  store.lookupLocalCompletionColumns.mockReturnValue([{ name: "buyer", table: "orders", schema: "app", dataType: "integer" }]);
+  store.lookupLocalCompletionForeignKeys.mockReturnValue([{ name: "fk_orders", column: "buyer", ref_schema: "app", ref_table: "customers", ref_column: "id" }]);
+  currentView.dispatch({ selection: { anchor: "SELECT t.".length } });
+
+  expect((await provide())?.options).toContainEqual(expect.objectContaining({ label: "buyer", detail: "[integer]  FK" }));
+  expect(store.listCompletionForeignKeys).not.toHaveBeenCalled();
+});
+
 it("groups one table's columns with its wildcard expansion", async () => {
   vi.useRealTimers();
   const sql = "SELECT t. FROM app.orders t";

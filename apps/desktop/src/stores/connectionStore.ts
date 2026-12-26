@@ -9361,6 +9361,18 @@ export const useConnectionStore = defineStore("connection", () => {
     clearConnectionError(normalized.id);
   }
 
+  function removePluginTemporaryConnection(id: string) {
+    const config = getConfig(id);
+    if (!config?.one_time) return;
+    const ids = new Set([id]);
+    applyConnectionRemoval(
+      ids,
+      connections.value.filter((connection) => connection.id !== id),
+      removeConnectionFromSidebarLayout(sidebarLayout.value, id),
+    );
+    releaseOneTimeRuntimeConnections([id]);
+  }
+
   return {
     connections,
     activeConnectionId,
@@ -9426,6 +9438,7 @@ export const useConnectionStore = defineStore("connection", () => {
     copyConnectionsToTreeClipboard,
     pasteConnectionClipboard,
     addEphemeralConnection,
+    removePluginTemporaryConnection,
     updateConnection,
     syncMqttSavedTopics,
     updateRedisKeyGrouping,

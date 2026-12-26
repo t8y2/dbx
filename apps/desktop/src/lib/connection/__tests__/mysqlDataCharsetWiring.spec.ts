@@ -33,7 +33,9 @@ describe("MySQL legacy compatibility UI contracts", () => {
     expect(grid).toContain("editable: computed(() => effectiveEditable.value)");
     expect(grid).toContain("mysqlDataCharsetReadOnly: compatibilityReadOnly");
     expect(grid).toContain("connection.mysqlDataCharsetExportHint");
-    expect(source("components/connection/ReadOnlySessionControl.vue")).toContain("if (compatibilityReadOnly.value) return;");
+    const badge = source("components/connection/ReadOnlySessionControl.vue");
+    expect(badge).toContain("const permanentWriteLock = computed(() => compatibilityReadOnly.value ||");
+    expect(badge).toContain("if (permanentWriteLock.value) return;");
   });
   it("explains constraints in every locale and translates core policy errors", () => {
     const keys = ["mysqlDataCharset", "mysqlDataCharsetHint", "mysqlDataCharsetReadOnly", "mysqlDataCharsetExportHint", "mysqlDataCharsetInvalid", "mysqlDataCharsetConflict", "mysqlDataCharsetCloseTabs", "mysqlDataCharsetUnsupported"] as const;

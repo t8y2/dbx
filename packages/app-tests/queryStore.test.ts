@@ -9,6 +9,7 @@ import { dataGridColumnCommentFor } from "../../apps/desktop/src/lib/dataGrid/da
 import { parseMongoCommand } from "../../apps/desktop/src/lib/mongo/mongoShellCommand.ts";
 import { useExportTracker } from "../../apps/desktop/src/composables/useExportTracker.ts";
 import { resolveHistorySqlRestoreTarget } from "../../apps/desktop/src/lib/history/historyRestoreTarget.ts";
+import * as api from "../../apps/desktop/src/lib/backend/api.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import * as tabResultCache from "../../apps/desktop/src/lib/tabs/tabResultCache.ts";
 import { appendQueryResultSegment, useQueryStore } from "../../apps/desktop/src/stores/queryStore.ts";
@@ -182,6 +183,34 @@ test("renames query tab titles", async () => {
   const tab = store.tabs.find((item) => item.id === tabId);
   assert.equal(tab?.title, "Revenue checks");
   assert.equal(tab?.customTitle, true);
+});
+
+test("temporary plugin connection is released only after its last query tab closes", async () => {
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const connections = useConnectionStore();
+  const saved = conn("saved");
+  connections.connections = [saved];
+  const id = "plugin-temporary-test";
+  const disconnect = vi.spyOn(api, "disconnectDb").mockResolvedValue();
+  try {
+    const first = store.openPluginTemporaryQuery({ ...conn(id), db_type: "mysql", port: 3306, read_only: true, one_time: true, save_password: false });
+    assert.equal(store.activeTabId, first);
+    assert.equal(store.tabs.find((tab) => tab.id === first)?.mode, "query");
+    const second = store.createTab(id, "app");
+    store.closeTab(first);
+    await nextTick();
+    assert.equal(connections.getConfig(id)?.read_only, true);
+    assert.equal(disconnect.mock.calls.length, 0);
+
+    store.closeTab(second);
+    await nextTick();
+    assert.equal(connections.getConfig(id), undefined);
+    assert.deepEqual(disconnect.mock.calls, [[id]]);
+    assert.deepEqual(connections.getConfig(saved.id), saved);
+  } finally {
+    disconnect.mockRestore();
+  }
 });
 
 test("closing an active data tab restores the previously focused query tab", () => {

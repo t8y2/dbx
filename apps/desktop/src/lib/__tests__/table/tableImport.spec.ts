@@ -72,6 +72,10 @@ describe("tableImport", () => {
     expect(formatTableImportElapsed(999)).toBe("999 ms");
     expect(formatTableImportElapsed(1_250)).toBe("1.3 s");
     expect(formatTableImportElapsed(61_000)).toBe("1m 1s");
+    expect(formatTableImportElapsed(59_940)).toBe("59.9 s");
+    expect(formatTableImportElapsed(59_960)).toBe("1m 0s");
+    expect(formatTableImportElapsed(119_400)).toBe("1m 59s");
+    expect(formatTableImportElapsed(119_600)).toBe("2m 0s");
   });
 
   it("shows SQL current timestamp markers without exposing internal JSON", () => {

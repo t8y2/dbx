@@ -158,6 +158,7 @@ import {
 } from "@/lib/table/tableTree";
 import { hasTreeNodeDatabaseContext, normalizeCataloglessDatabaseNodes, treeNodeSchemaCachePrefix } from "@/lib/sidebar/treeNodeContext";
 import { decodeSchemaTreeCache, decodeTableSearchIndexManifest, encodeSchemaTreeCache, encodeTableSearchIndexManifest, SCHEMA_TREE_CACHE_TTL_MS, type TableSearchIndexManifestEntry } from "@/lib/metadata/schemaTreeCache";
+import { isUnavailableSqlServerDatabase } from "@/lib/sidebar/sqlServerDatabaseStatus";
 import { invalidateQuickOpenMetadataCache, quickOpenMetadataCacheKey } from "@/lib/quickOpen/quickOpenMetadataCache";
 import { sortSidebarTreeChildrenByNameKeepingTableVGroups, sortSidebarTreeChildrenForParent } from "@/lib/sidebar/sidebarNodeOrdering";
 import { connectionSupportsDatabaseUserAdmin } from "@/lib/database/databaseUserAdmin";
@@ -1797,6 +1798,11 @@ export const useConnectionStore = defineStore("connection", () => {
         }
         children = children.map((child) => {
           const old = oldMap.get(child.id);
+          if (old && isUnavailableSqlServerDatabase(old) !== isUnavailableSqlServerDatabase(child)) {
+            forgetTreeNodeLoadState(old.id, { deletePersisted: false });
+            discardedIds.push(old.id);
+            return child;
+          }
           // Virtual group containers are rebuilt from the layout on every projection;
           // stale copies must never override the freshly computed arrangement.
           if (child.type === "table-vgroup") return child;
@@ -3816,6 +3822,12 @@ export const useConnectionStore = defineStore("connection", () => {
     await savePersistedTreeChildren(cacheKey, metadataChildren);
   }
 
+  function connectionDatabaseListCacheKey(connectionId: string, config: ConnectionConfig | undefined): string {
+    // The server-objects layout has its own snapshot: what it contains is what
+    // the server supports, so older snapshots must not be replayed into it.
+    return schemaCacheKey(connectionId, config?.db_type === "sqlserver" ? "sqlserver-databases-v1" : "databases-v4", config?.show_system_schemas === true ? "show-system" : "hide-system", ...(usesServerObjectsFolder(config) ? ["server-objects-v1"] : []));
+  }
+
   function connectionRootCacheKey(connectionId: string, config: ConnectionConfig | undefined): string | null {
     if (!config || connectionIsDorisFamilyCatalogCapable(config)) return null;
     if (config.db_type === "duckdb") return schemaCacheKey(connectionId, "duckdb-root");
@@ -3826,17 +3838,11 @@ export const useConnectionStore = defineStore("connection", () => {
     // capabilities, and keys the "show system databases" flag: MySQL-family
     // connections lift the frontend database blacklist with it, so a cached
     // (filtered) child list must not be served after the setting changes.
-    return databasesRootCacheKey(connectionId, config);
+    return connectionDatabaseListCacheKey(connectionId, config);
   }
 
   function usesServerObjectsFolder(config: ConnectionConfig | undefined): boolean {
     return usesSqlServerServerObjectsFolder(config, useSettingsStore().editorSettings.sidebarObjectDisplay);
-  }
-
-  function databasesRootCacheKey(connectionId: string, config: ConnectionConfig | undefined): string {
-    // The server-objects layout has its own snapshot: what it contains is what
-    // the server supports, so older snapshots must not be replayed into it.
-    return schemaCacheKey(connectionId, "databases-v4", config?.show_system_schemas === true ? "show-system" : "hide-system", ...(usesServerObjectsFolder(config) ? ["server-objects-v1"] : []));
   }
 
   async function hydrateTreeNodeFromCache(node: TreeNode | null, cacheKey: string | null): Promise<boolean> {
@@ -5270,7 +5276,8 @@ export const useConnectionStore = defineStore("connection", () => {
               // v4 persists per-database compatibilityMode for openGauss A-mode
               // features and keys the "show system databases" flag so toggling it
               // re-fetches instead of replaying the filtered cache.
-              const cacheKey = databasesRootCacheKey(connectionId, config);
+              const sqlserver = config?.db_type === "sqlserver";
+              const cacheKey = connectionDatabaseListCacheKey(connectionId, config);
               if (!options?.force) {
                 const cached = await loadPersistedTreeChildren(node, cacheKey, load);
                 if (cached.hit) {
@@ -5280,7 +5287,13 @@ export const useConnectionStore = defineStore("connection", () => {
                   return;
                 }
               }
-              const databases = await withMetadataLoadTimeout(connectionId, api.listDatabases(connectionId), "databases");
+              const sqlServerDatabases = sqlserver
+                ? await withMetadataLoadTimeout(connectionId, api.listSqlServerSidebarDatabases(connectionId), "SQL Server database status").catch((error: unknown) => {
+                    console.debug("[DBX][sqlserver-database-status:unavailable]", { connectionId, error });
+                    return null;
+                  })
+                : null;
+              const databases = sqlServerDatabases ?? (await withMetadataLoadTimeout(connectionId, api.listDatabases(connectionId), "databases"));
               setDatabaseCompatibilityModesFromDatabases(connectionId, databases);
               const visibleNames = filterDatabaseNamesForConnection(
                 databases.map((database) => database.name),
@@ -7569,6 +7582,7 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function loadTreeNodeChildren(node: TreeNode, options?: LoadTreeOptions): Promise<void> {
+    if (isUnavailableSqlServerDatabase(node)) return;
     if (options?.sidebarSearch) {
       return withSidebarSearchLoad(node.connectionId, () => loadTreeNodeChildren(node, { ...options, sidebarSearch: false }));
     }

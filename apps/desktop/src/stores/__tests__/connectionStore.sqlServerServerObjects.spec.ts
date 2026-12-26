@@ -6,6 +6,7 @@ import { useConnectionStore } from "../connectionStore";
 
 const api = vi.hoisted(() => ({
   listDatabases: vi.fn(),
+  listSqlServerSidebarDatabases: vi.fn(),
   getSqlServerServerObjectSupport: vi.fn(),
   listSqlServerServerTriggers: vi.fn(),
   listSqlServerLinkedServers: vi.fn(),
@@ -47,6 +48,7 @@ beforeEach(() => {
   cache.clear();
   vi.clearAllMocks();
   api.listDatabases.mockResolvedValue([{ name: "app" }]);
+  api.listSqlServerSidebarDatabases.mockResolvedValue([{ name: "app" }]);
   api.getSqlServerServerObjectSupport.mockResolvedValue({ linked_servers: true, server_triggers: true });
   api.listSqlServerServerTriggers.mockResolvedValue({ triggers, can_view_definitions: true });
   api.listSqlServerLinkedServers.mockResolvedValue([{ name: "SRV" }]);
@@ -116,6 +118,32 @@ describe("SQL Server server objects in the connection tree", () => {
     await again.store.loadDatabases("c");
     expect(api.getSqlServerServerObjectSupport).toHaveBeenCalledTimes(1);
     expect(again.node(FOLDER).children!.map((child) => child.id)).toEqual([LINKED, TRIGGERS]);
+  });
+
+  it.each([
+    ["grouped", ["database", "database", "sqlserver-server-objects"]],
+    ["simple", ["database", "database", "linked-server-root"]],
+  ] as const)("restores database status and its own layout from the %s snapshot", async (display, types) => {
+    api.listSqlServerSidebarDatabases.mockResolvedValue([
+      { name: "app", sqlserver_status: { state: 0, user_access: 0, is_read_only: false } },
+      { name: "off", sqlserver_status: { state: 6, user_access: 0, is_read_only: false } },
+    ]);
+    await setup({}, display === "simple" ? "grouped" : "simple").store.loadDatabases("c");
+    await setup({}, display).store.loadDatabases("c");
+    // The background refresh never answers, so the rows can only come from the snapshot.
+    api.listSqlServerSidebarDatabases.mockReturnValue(new Promise(() => {}));
+    const { store, node, rootTypes } = setup({}, display);
+    await store.loadDatabases("c");
+    expect(rootTypes()).toEqual(types);
+    expect(node("c").children!.find((child) => child.label === "off")?.sqlServerStatus?.state).toBe(6);
+  });
+
+  it("keeps the folder when the database status cannot be read", async () => {
+    api.listSqlServerSidebarDatabases.mockRejectedValue(new Error("denied"));
+    const { store, rootTypes } = setup();
+    await store.loadDatabases("c");
+    expect(api.listDatabases).toHaveBeenCalledTimes(1);
+    expect(rootTypes()).toEqual(["database", "sqlserver-server-objects"]);
   });
 
   it("keeps the folder when the support check fails", async () => {

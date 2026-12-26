@@ -207,7 +207,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     return ranges.some((range) => currentView.state.sliceDoc(range.from, range.to).trim() !== "");
   }
 
-  function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
+  function sqlExecutionSnapshotForSelection(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
     const { selection } = currentView.state;
     const ranges = includeSecondarySelections && supportsMultiRangeExecution() ? selection.ranges : [selection.main];
     const resolved = resolveSelectionExecutionSql(sqlDocumentText(currentView.state.doc), ranges);
@@ -226,6 +226,12 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
       selectionTo: range.to,
       ...(props.databaseType === "jdbc" ? { syntaxDialect: sqlStatementParameterOptions()?.syntaxDialect } : {}),
     };
+  }
+
+  function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
+    const snapshot = sqlExecutionSnapshotForSelection(currentView, includeSecondarySelections);
+    // An explicit selection owns its comment preamble (#17237).
+    return hasManualExecutionSelection(currentView) && snapshot.selectedSql.trim() ? { ...snapshot, manualSelection: true } : snapshot;
   }
 
   return {

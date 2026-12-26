@@ -1,4 +1,5 @@
 import * as api from "@/lib/backend/api";
+import { isQueryExecutionErrorResult, queryResultFailure } from "@/lib/query/queryResultError";
 import { uuid } from "@/lib/common/utils";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { sqlServerCountUsesLocalTempTable } from "@/lib/query/queryResultCountSession";
@@ -127,6 +128,7 @@ export function createResultCounts({ findExecutionTab, targetEpoch, queryResultE
         if (!usesQuerySession) void closeClientSessionId(connectionId, database, clientSessionId, catalog, { tabId: tab.id }).finally(() => isolatedSessions.delete(clientSessionId));
       }
     }
+    if (result && isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
     const value = result?.rows?.[0]?.[0];
     const total = Number(background ? (value ?? 0) : value);
     return Number.isFinite(total) && total >= 0 ? total : undefined;

@@ -12321,6 +12321,7 @@ export default withEnglishFallback({
     syncUsername: "ชื่อผู้ใช้",
     syncPassword: "รหัสผ่าน",
     syncPasswordPlaceholder: "ป้อนรหัสผ่าน",
+    syncClearSavedPassword: "ล้างรหัสผ่านที่บันทึกไว้",
     syncClearConfig: "ล้างการตั้งค่า",
     syncWebDavCleared: "ล้างการตั้งค่า WebDAV แล้ว",
     syncRememberWebDavPassword: "จดจำรหัสผ่านแอป WebDAV",

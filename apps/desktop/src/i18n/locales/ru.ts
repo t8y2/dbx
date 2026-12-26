@@ -11917,6 +11917,7 @@ export default withEnglishFallback({
     syncUsername: "Имя пользователя",
     syncPassword: "Пароль",
     syncPasswordPlaceholder: "Введите пароль",
+    syncClearSavedPassword: "Очистить сохранённый пароль",
     syncClearConfig: "Очистить настройки",
     syncWebDavCleared: "Настройки WebDAV очищены.",
     syncRememberWebDavPassword: "Запомнить пароль приложения WebDAV",

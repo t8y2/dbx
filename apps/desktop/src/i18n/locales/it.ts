@@ -10332,6 +10332,7 @@ export default withEnglishFallback({
     syncUsername: "Nome utente",
     syncPassword: "Password",
     syncPasswordPlaceholder: "Inserisci password",
+    syncClearSavedPassword: "Cancella password salvata",
     syncClearConfig: "Cancella configurazione",
     syncWebDavCleared: "Configurazione WebDAV cancellata.",
     syncRememberWebDavPassword: "Ricorda la password dell'app WebDAV",

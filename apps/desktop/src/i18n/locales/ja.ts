@@ -10709,6 +10709,7 @@ export default withEnglishFallback({
     syncUsername: "ユーザー名",
     syncPassword: "パスワード",
     syncPasswordPlaceholder: "パスワードを入力",
+    syncClearSavedPassword: "保存されたパスワードをクリア",
     syncClearConfig: "設定をクリア",
     syncWebDavCleared: "WebDAV 設定をクリアしました。",
     syncRememberWebDavPassword: "WebDAVアプリパスワードを記憶",

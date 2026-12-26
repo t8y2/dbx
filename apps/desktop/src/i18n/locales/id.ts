@@ -9619,6 +9619,7 @@ export default withEnglishFallback({
     syncUsername: "Nama Pengguna",
     syncPassword: "Kata Sandi",
     syncPasswordPlaceholder: "Masukkan kata sandi",
+    syncClearSavedPassword: "Hapus kata sandi tersimpan",
     syncClearConfig: "Hapus Konfigurasi",
     syncWebDavCleared: "Konfigurasi WebDAV telah dihapus.",
     syncRememberWebDavPassword: "Ingat kata sandi aplikasi WebDAV",

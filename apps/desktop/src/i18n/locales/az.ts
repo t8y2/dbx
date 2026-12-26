@@ -8789,6 +8789,7 @@ export default withEnglishFallback({
     syncUsername: "İstifadəçi adı",
     syncPassword: "Parol",
     syncPasswordPlaceholder: "Parolu daxil edin",
+    syncClearSavedPassword: "Yadda saxlanılmış parolu təmizlə",
     syncClearConfig: "Konfiqurasiyanı təmizlə",
     syncWebDavCleared: "WebDAV konfiqurasiyası təmizləndi.",
     syncRememberWebDavPassword: "WebDAV tətbiq parolunu yadda saxla",

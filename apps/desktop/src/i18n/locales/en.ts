@@ -11860,6 +11860,7 @@ export default {
     syncUsername: "Username",
     syncPassword: "Password",
     syncPasswordPlaceholder: "Enter password",
+    syncClearSavedPassword: "Clear saved password",
     syncClearConfig: "Clear Configuration",
     syncWebDavCleared: "WebDAV configuration cleared.",
     syncRememberWebDavPassword: "Remember WebDAV app password",

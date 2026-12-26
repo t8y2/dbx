@@ -11816,6 +11816,7 @@ export default withEnglishFallback({
     syncUsername: "用户名",
     syncPassword: "密码",
     syncPasswordPlaceholder: "输入密码",
+    syncClearSavedPassword: "清除已保存的密码",
     syncClearConfig: "清空配置",
     syncWebDavCleared: "已清空 WebDAV 配置。",
     syncRememberWebDavPassword: "记住 WebDAV 应用密码",

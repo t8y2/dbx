@@ -9434,6 +9434,7 @@ export default withEnglishFallback({
     syncUsername: "使用者名稱",
     syncPassword: "密碼",
     syncPasswordPlaceholder: "輸入密碼",
+    syncClearSavedPassword: "清除已儲存的密碼",
     syncClearConfig: "清空設定",
     syncWebDavCleared: "已清空 WebDAV 設定。",
     syncRememberWebDavPassword: "記住 WebDAV 應用密碼",

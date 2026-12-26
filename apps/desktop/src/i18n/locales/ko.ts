@@ -10468,6 +10468,7 @@ export default withEnglishFallback({
     syncUsername: "사용자 이름",
     syncPassword: "비밀번호",
     syncPasswordPlaceholder: "비밀번호 입력",
+    syncClearSavedPassword: "저장된 비밀번호 지우기",
     syncClearConfig: "설정 지우기",
     syncWebDavCleared: "WebDAV 설정을 지웠습니다.",
     syncRememberWebDavPassword: "WebDAV 앱 비밀번호 기억",

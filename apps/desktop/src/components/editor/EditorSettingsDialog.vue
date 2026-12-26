@@ -6089,6 +6089,13 @@ const webdavAutoUploadIntervalHint = computed(() => {
   return t(key, { interval: formatted.interval });
 });
 const webdavBusy = ref<"" | "test" | "upload" | "download" | "clear">("");
+const webdavPasswordTargets = new Map<string, WebDavConfig>();
+{
+  const initialWebDavConfig = readWebDavAutoUploadConfig().webDavConfig;
+  if (initialWebDavConfig?.endpoint.trim()) {
+    webdavPasswordTargets.set(webDavSyncTarget(initialWebDavConfig), { ...initialWebDavConfig, password: undefined });
+  }
+}
 const webdavMessage = ref("");
 const webdavError = ref(false);
 const webdavLastSuccessfulSyncAt = ref<string | null>(null);
@@ -6594,9 +6601,13 @@ async function refreshWebDavPasswordStatus() {
     return;
   }
   try {
-    const status = await webdavPasswordStatus(currentWebDavAccountConfig());
+    const accountConfig = currentWebDavAccountConfig();
+    const status = await webdavPasswordStatus(accountConfig);
     webdavHasSavedPassword.value = status.hasSavedPassword;
-    if (status.hasSavedPassword) webdavRememberPassword.value = true;
+    if (status.hasSavedPassword) {
+      webdavRememberPassword.value = true;
+      webdavPasswordTargets.set(webDavSyncTarget(accountConfig), accountConfig);
+    }
   } catch {
     webdavHasSavedPassword.value = false;
   }
@@ -6605,13 +6616,17 @@ async function refreshWebDavPasswordStatus() {
 async function applyWebDavPasswordPreference() {
   const password = webdavPassword.value;
   if (webdavRememberPassword.value && password) {
-    await saveWebdavSavedPassword(currentWebDavAccountConfig(), password);
+    const accountConfig = currentWebDavAccountConfig();
+    await saveWebdavSavedPassword(accountConfig, password);
     webdavHasSavedPassword.value = true;
+    webdavPasswordTargets.set(webDavSyncTarget(accountConfig), accountConfig);
     return;
   }
   if (!webdavRememberPassword.value && webdavHasSavedPassword.value) {
-    await forgetWebdavSavedPassword(currentWebDavAccountConfig());
+    const accountConfig = currentWebDavAccountConfig();
+    await forgetWebdavSavedPassword(accountConfig);
     webdavHasSavedPassword.value = false;
+    webdavPasswordTargets.delete(webDavSyncTarget(accountConfig));
   }
 }
 
@@ -6656,7 +6671,8 @@ async function clearWebDavSettings() {
   webdavError.value = false;
   let passwordError: string | null = null;
   try {
-    const candidates = [readWebDavAutoUploadConfig().webDavConfig, webdavEndpoint.value.trim() ? currentWebDavAccountConfig() : null].filter((cfg): cfg is WebDavConfig => !!cfg?.endpoint.trim());
+    const hadSavedPassword = webdavHasSavedPassword.value || webdavPasswordTargets.size > 0;
+    const candidates = [...webdavPasswordTargets.values(), readWebDavAutoUploadConfig().webDavConfig, webdavEndpoint.value.trim() ? currentWebDavAccountConfig() : null].filter((cfg): cfg is WebDavConfig => !!cfg?.endpoint.trim());
     const seen = new Set<string>();
     for (const cfg of candidates) {
       const key = webDavSyncTarget(cfg);
@@ -6664,8 +6680,9 @@ async function clearWebDavSettings() {
       seen.add(key);
       try {
         await forgetWebdavSavedPassword({ ...cfg, password: undefined });
+        webdavPasswordTargets.delete(key);
       } catch (e: any) {
-        if (webdavHasSavedPassword.value) passwordError = e?.message || String(e);
+        if (hadSavedPassword) passwordError = e?.message || String(e);
       }
     }
     webdavEndpoint.value = "";

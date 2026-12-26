@@ -173,7 +173,7 @@ import { isSchemaAware, isSingleDatabase, supportsPlDebugRoutine, supportsQueryE
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
-import { extractQualifiedIdentifierPartsAt, normalizeLocateCandidate, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveQueryContextCandidateDatabase, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
+import { extractQualifiedIdentifierPartsAt, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveEditorContextCandidate, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
 import type { SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -1113,9 +1113,9 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
 
   // Right-click must stay instant: resolve from completion/tree caches and keep the legacy table fallback when metadata is unavailable.
   // Connection-root-schema engines (Oracle) key those caches by schema while the tab carries the
-  // service name as its database, so align the candidate first or views resolve as tables (#15752).
-  const databaseCandidate = resolveQueryContextCandidateDatabase(parsedCandidate, connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, parsedCandidate.database, MAX_COMPLETION_TABLES));
-  const candidate = normalizeLocateCandidate(databaseCandidate, connectionStore.treeNodes, connectionStore.getConfig(props.connectionId));
+  // service name as its database, so align the candidate around the normalization or views
+  // resolve as tables (#15752, #16504).
+  const candidate = resolveEditorContextCandidate(parsedCandidate, connectionStore.treeNodes, connectionStore.getConfig(props.connectionId), (filter) => connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, filter, MAX_COMPLETION_TABLES));
   const tables = connectionStore.lookupLocalCompletionTables(candidate.connectionId, candidate.database, candidate.tableName, MAX_COMPLETION_TABLES, candidate.schema, props.catalog);
   const preferredSchema = props.schema ?? connectionStore.getConfig(props.connectionId)?.default_schema;
   const resolved = resolveQueryContextObjectTarget(candidate, tables, preferredSchema);

@@ -4931,7 +4931,11 @@ async function handleQuickOpenSelect(item: any) {
         queryStore.openObjectSourceTabPending({ connectionId: item.connectionId, database: item.database, schema, title: objectSourceTabTitle(objectName, objectType, item.signature), initialEditing: false, request: { name: objectName, objectType, signature: item.signature } });
         return;
       }
-      const { editableSource, objectType: resolvedType } = await loadEditableObjectSourceForEditor(api.getObjectSource, buildEditableObjectSource, {
+      const {
+        editableSource,
+        objectType: resolvedType,
+        resolvedSchema,
+      } = await loadEditableObjectSourceForEditor(api.getObjectSource, buildEditableObjectSource, {
         connectionId: item.connectionId,
         database: item.database,
         schema,
@@ -4946,10 +4950,10 @@ async function handleQuickOpenSelect(item: any) {
         queryStore.openObjectSourceTab({
           connectionId: item.connectionId,
           database: item.database,
-          schema,
+          schema: resolvedSchema,
           title: objectSourceTabTitle(objectName, resolvedType, item.signature),
           sql: editableSource,
-          objectSource: { schema, name: objectName, objectType: resolvedType, signature: item.signature },
+          objectSource: { schema: resolvedSchema, name: objectName, objectType: resolvedType, signature: item.signature },
         });
         return;
       }
@@ -4957,7 +4961,7 @@ async function handleQuickOpenSelect(item: any) {
       queryStore.updateSql(tabId, editableSource);
       if (item.type !== "sequence" && item.type !== "trigger" && item.type !== "event" && item.type !== "type" && item.type !== "type-body") {
         queryStore.setObjectSource(tabId, {
-          schema,
+          schema: resolvedSchema,
           name: objectName,
           objectType: resolvedType,
           signature: item.signature,

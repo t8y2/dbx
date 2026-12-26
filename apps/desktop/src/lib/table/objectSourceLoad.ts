@@ -120,17 +120,22 @@ export async function loadEditableObjectSourceForEditor(
      * the database type alone (GaussDB M/B/MYSQL mode reports a backtick). */
     identifierQuote?: string;
   },
-): Promise<{ raw: ObjectSource; editableSource: string; objectType: ObjectSourceKind; triggerSource?: OracleTriggerSourceInspection }> {
+): Promise<{ raw: ObjectSource; editableSource: string; objectType: ObjectSourceKind; resolvedSchema: string; triggerSource?: OracleTriggerSourceInspection }> {
   const { source: raw, objectType: resolvedType } = await loadObjectSourceWithRoutineFallback(getObjectSource, options.connectionId, options.database, options.schema, options.name, options.objectType, options.signature, options.relationName, options.metadataReadOptions);
 
   if (resolvedType === "TRIGGER" && options.metadataReadOptions?.identityMode === "exact") {
-    return { raw, objectType: resolvedType, ...(await inspectExactOracleTriggerSource(raw, options.schema, options.name)) };
+    return { raw, objectType: resolvedType, resolvedSchema: raw.schema?.trim() || options.schema, ...(await inspectExactOracleTriggerSource(raw, options.schema, options.name)) };
   }
+
+  // Oracle family fallbacks may resolve a different dictionary owner than the one requested
+  // (quoted "app" vs APP). Build the editable DDL and report the save target from the owner the
+  // backend actually read, so the editor never shows one object and saves another.
+  const resolvedSchema = raw.schema?.trim() || options.schema;
 
   const preparedSource = await buildEditableObjectSource({
     databaseType: options.databaseType,
     objectType: resolvedType,
-    schema: options.schema,
+    schema: resolvedSchema,
     name: options.name,
     source: raw.source,
     identifierQuote: options.identifierQuote,
@@ -155,5 +160,6 @@ export async function loadEditableObjectSourceForEditor(
     raw,
     editableSource,
     objectType: resolvedType,
+    resolvedSchema,
   };
 }

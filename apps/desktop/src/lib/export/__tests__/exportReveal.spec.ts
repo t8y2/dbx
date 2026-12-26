@@ -172,7 +172,7 @@ describe("exportReveal", () => {
         });
         const action = toast.mock.calls[0][2];
         action.onClick();
-        await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(label, 5000));
+        await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(label, 5000, action));
       } finally {
         await restoreLocalePreview();
       }

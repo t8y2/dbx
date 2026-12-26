@@ -1585,6 +1585,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_columns_including_temp_reads_temp_tables_after_main_miss() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(&pool, "CREATE TEMP TABLE tmp_session (id INTEGER, amount INTEGER)").await.expect("create temp");
+
+        let main_columns = get_columns(&pool, "main", "tmp_session").await.expect("main lookup");
+        assert!(main_columns.is_empty());
+
+        let columns = get_columns_including_temp(&pool, "main", "tmp_session").await.expect("temp lookup");
+        assert_eq!(columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["id", "amount"]);
+    }
+
+    #[tokio::test]
+    async fn get_columns_preferring_temp_reads_temp_before_same_named_main_table() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(&pool, "CREATE TABLE events (perm_id INTEGER)").await.expect("create main");
+        execute_query(&pool, "CREATE TEMP TABLE events (temp_id INTEGER)").await.expect("create temp");
+
+        let catalog = get_columns_including_temp(&pool, "main", "events").await.expect("catalog lookup");
+        assert_eq!(catalog.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["perm_id"]);
+
+        let session = get_columns_preferring_temp(&pool, "", "events").await.expect("session lookup");
+        assert_eq!(session.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["temp_id"]);
+
+        let qualified_main = get_columns_preferring_temp(&pool, "main", "events").await.expect("qualified main");
+        assert_eq!(qualified_main.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["perm_id"]);
+    }
+
+    #[tokio::test]
     async fn get_columns_marks_ef_core_style_autoincrement_primary_key() {
         let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
         execute_query(
@@ -1981,6 +2009,40 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Session temp tables live in `temp`, while ordinary metadata reads default to `main`.
+pub async fn get_columns_including_temp(
+    pool: &SqliteHandle,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, String> {
+    let columns = get_columns(pool, schema, table).await?;
+    if !columns.is_empty() || schema.eq_ignore_ascii_case("temp") {
+        return Ok(columns);
+    }
+    match get_columns(pool, "temp", table).await {
+        Ok(temp_columns) => Ok(temp_columns),
+        Err(_) => Ok(columns),
+    }
+}
+
+/// Session completion must see a temp table even when `main` has the same name.
+pub async fn get_columns_preferring_temp(
+    pool: &SqliteHandle,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, String> {
+    if schema.eq_ignore_ascii_case("temp") {
+        return get_columns(pool, "temp", table).await;
+    }
+    if schema.trim().is_empty() {
+        match get_columns(pool, "temp", table).await {
+            Ok(temp_columns) if !temp_columns.is_empty() => return Ok(temp_columns),
+            Ok(_) | Err(_) => return get_columns(pool, "main", table).await,
+        }
+    }
+    get_columns(pool, schema, table).await
 }
 
 pub async fn completion_assistant_search(

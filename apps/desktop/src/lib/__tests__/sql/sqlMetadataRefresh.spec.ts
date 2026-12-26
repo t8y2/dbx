@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createIndexTable, sqlMetadataRefreshTarget } from "@/lib/sql/sqlMetadataRefresh";
+import { createIndexTable, sqlMetadataRefreshTarget, sqlOnCommitDropTableNames, sqlTableDdlInvalidationNames, sqlTransactionEndKind } from "@/lib/sql/sqlMetadataRefresh";
 
 describe("sqlMetadataRefreshTarget", () => {
   it.each([
@@ -254,6 +254,37 @@ describe("sqlMetadataRefreshTarget", () => {
     expect(sqlMetadataRefreshTarget("ALTER TABLE #stage ADD qty int\nALTER INDEX ix ON sales.orders DISABLE", context)).toEqual({ scope: "database", database: "app", schema: "sales" });
     expect(sqlMetadataRefreshTarget("ALTER TABLE dbo.t ADD qty int\nALTER INDEX ix ON sales.orders REBUILD", context)).toEqual({ scope: "database", database: "app" });
     expect(sqlMetadataRefreshTarget("ALTER TABLE #stage ADD qty int CREATE INDEX ix ON sales.orders(id)", context)).toEqual({ scope: "database", database: "app", schema: "sales" });
+  });
+});
+
+describe("sqlTableDdlInvalidationNames", () => {
+  it("extracts temporary table names for completion cache invalidation", () => {
+    expect(sqlTableDdlInvalidationNames("CREATE TEMPORARY TABLE tmp_live (id int);")).toEqual(["tmp_live"]);
+    expect(sqlTableDdlInvalidationNames("DROP TABLE #stage; ALTER TABLE ##global_stage ADD note int;")).toEqual(["#stage", "##global_stage"]);
+    expect(sqlTableDdlInvalidationNames("CREATE TEMP TABLE tmp_pg (id int); DROP TABLE tmp_pg;")).toEqual(["tmp_pg"]);
+  });
+
+  it("keeps dots inside quoted table names when invalidating completion caches", () => {
+    expect(sqlTableDdlInvalidationNames('DROP TABLE "tmp.stage";')).toEqual(["tmp.stage"]);
+    expect(sqlTableDdlInvalidationNames("DROP TABLE `tmp.stage`;")).toEqual(["tmp.stage"]);
+    expect(sqlTableDdlInvalidationNames("DROP TABLE [tmp.stage];")).toEqual(["tmp.stage"]);
+    expect(sqlTableDdlInvalidationNames('DROP TABLE "sales"."tmp.stage";')).toEqual(["tmp.stage"]);
+  });
+
+  it("does not treat an incomplete schema qualifier as a table name", () => {
+    expect(sqlTableDdlInvalidationNames("DROP TABLE schema.")).toEqual([]);
+    expect(sqlTableDdlInvalidationNames('DROP TABLE "schema".')).toEqual([]);
+    expect(sqlTableDdlInvalidationNames('DROP TABLE "schema."')).toEqual(["schema."]);
+  });
+
+  it("extracts PostgreSQL ON COMMIT DROP temp tables and transaction endings", () => {
+    expect(sqlOnCommitDropTableNames("CREATE TEMP TABLE events (id int) ON COMMIT DROP;")).toEqual(["events"]);
+    expect(sqlOnCommitDropTableNames("CREATE TEMPORARY TABLE keep_rows (id int) ON COMMIT DELETE ROWS;")).toEqual([]);
+    expect(sqlOnCommitDropTableNames('CREATE TEMP TABLE "tmp.stage" (id int) ON COMMIT DROP;')).toEqual(["tmp.stage"]);
+    expect(sqlTransactionEndKind("BEGIN; CREATE TEMP TABLE events (id int) ON COMMIT DROP;")).toBeUndefined();
+    expect(sqlTransactionEndKind("COMMIT;")).toBe("commit");
+    expect(sqlTransactionEndKind("ROLLBACK;")).toBe("rollback");
+    expect(sqlTransactionEndKind("ROLLBACK TO SAVEPOINT s1;")).toBeUndefined();
   });
 });
 

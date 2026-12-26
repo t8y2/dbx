@@ -42,6 +42,7 @@ import {
   tableReferenceKey,
   type SqlSemanticDiagnostic,
 } from "@/lib/sql/semantic/diagnostics";
+import { overlaySessionCompletionColumns } from "@/lib/sql/sessionObjectCompletion";
 import { resolveSqlDialectId, sqlReferenceAnalysisDialectFor } from "@/lib/sql/semantic/dialect";
 import { buildRedisSyntaxDiagnostics, shouldRunRedisDiagnostics } from "@/lib/redis/redisSyntaxDiagnostics";
 import { buildMongoSyntaxDiagnostics } from "@/lib/mongo/mongoSyntaxDiagnostics";
@@ -64,6 +65,7 @@ interface QueryEditorDiagnosticMetadata {
   usesOracleSessionCompletionColumns: (schema?: string | null) => boolean;
   findExactSemanticDiagnosticTable: (table: SqlTableReference, scope?: CompletionMetadataScope) => Promise<SqlCompletionTable | null>;
   completionCacheKey: (table: SqlTableReference, scope?: CompletionMetadataScope) => string;
+  getCachedColumnsForTable: (table: SqlTableReference, scope?: CompletionMetadataScope) => SqlCompletionColumn[] | undefined;
   ensureColumnsForTable: (table: SqlTableReference, reference: undefined, scope?: CompletionMetadataScope) => Promise<SqlCompletionColumn[]>;
   isMissingTableMetadataError: (error: unknown) => boolean;
 }
@@ -384,9 +386,19 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
         continue;
       }
       try {
-        const match = await metadata.findExactSemanticDiagnosticTable(table, scope);
-        if (!match) missingTables.add(tableReferenceKey(table));
-        enriched.push(match?.schema ? { ...table, schema: match.schema, ...(props.databaseType === "oracle" && !table.schema ? { schemaQuoted: true } : {}) } : table);
+        const lookupTable = !table.schema && table.unqualified !== false ? { ...table, unqualified: true } : table;
+        const match = await metadata.findExactSemanticDiagnosticTable(lookupTable, scope);
+        if (!match) {
+          // Catalog listings hide session temp tables. If this tab can load
+          // their columns, the table exists for diagnostics.
+          try {
+            const columns = await metadata.ensureColumnsForTable(lookupTable, undefined, scope);
+            if (columns.length === 0) missingTables.add(tableReferenceKey(table));
+          } catch (error) {
+            if (metadata.isMissingTableMetadataError(error)) missingTables.add(tableReferenceKey(table));
+          }
+        }
+        enriched.push(match?.schema ? { ...lookupTable, schema: match.schema, ...(!table.schema ? { unqualified: true } : {}), ...(props.databaseType === "oracle" && !table.schema ? { schemaQuoted: true } : {}) } : lookupTable);
       } catch {
         enriched.push(table);
       }
@@ -405,7 +417,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       };
       if (tableWithInlineColumns.columns && tableWithInlineColumns.columns.length > 0) continue;
       const cacheKey = metadata.completionCacheKey(table, scope);
-      const cachedColumns = metadata.cachedColumnsByTable.get(cacheKey);
+      const cachedColumns = metadata.getCachedColumnsForTable(table, scope);
       if (cachedColumns && cachedColumns.length > 0) continue;
       const normalizedKey = props.databaseType === "oracle" ? cacheKey : cacheKey.toLowerCase();
       if (seen.has(normalizedKey)) continue;
@@ -629,7 +641,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
           ...offsetSqlSemanticDiagnostics(
             buildSqlSemanticDiagnostics(enrichedAnalysis, {
               tables: metadata.cachedTables,
-              columnsByTable: metadata.cachedColumnsByTable,
+              columnsByTable: overlaySessionCompletionColumns(metadata.cachedColumnsByTable, props.clientSessionId),
               missingTables,
               loadedColumnTables: metadata.loadedColumnsByTable,
               sql: analysisSql,
@@ -788,7 +800,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
             { ...scopedAnalysis, tables },
             {
               tables: metadata.cachedTables,
-              columnsByTable: metadata.cachedColumnsByTable,
+              columnsByTable: overlaySessionCompletionColumns(metadata.cachedColumnsByTable, props.clientSessionId),
               missingTables,
               loadedColumnTables: metadata.loadedColumnsByTable,
               sql: analysisSql,

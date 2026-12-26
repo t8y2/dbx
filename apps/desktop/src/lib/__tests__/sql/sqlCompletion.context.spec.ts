@@ -2101,6 +2101,18 @@ describe("sqlCompletion scoped context classification", () => {
     expect(context.referencedTables).toEqual(expect.arrayContaining([expect.objectContaining({ name: "orders" })]));
   });
 
+  it("marks unqualified table references without dropping schema-qualified names", () => {
+    const unqualified = getSqlCompletionContext("SELECT  FROM events", "SELECT ".length, { databaseType: "postgres" });
+    expect(unqualified.referencedTables).toEqual(expect.arrayContaining([expect.objectContaining({ name: "events", unqualified: true })]));
+    const qualified = getSqlCompletionContext("SELECT  FROM public.events", "SELECT ".length, { databaseType: "postgres" });
+    expect(qualified.referencedTables).toEqual(expect.arrayContaining([expect.objectContaining({ name: "events", schema: "public" })]));
+    expect(qualified.referencedTables.find((table) => table.name === "events")?.unqualified).not.toBe(true);
+    const semanticUnqualified = sqlCompletionContextFromSemantic(buildSqlSemanticModel("SELECT  FROM events", "SELECT ".length, { databaseType: "postgres" }), unqualified);
+    expect(semanticUnqualified.referencedTables).toEqual(expect.arrayContaining([expect.objectContaining({ name: "events", unqualified: true })]));
+    const semanticQualified = sqlCompletionContextFromSemantic(buildSqlSemanticModel("SELECT  FROM public.events", "SELECT ".length, { databaseType: "postgres" }), qualified);
+    expect(semanticQualified.referencedTables.find((table) => table.name === "events")?.unqualified).not.toBe(true);
+  });
+
   it("keeps resolving a double-quoted FROM target as a table when a comment sits between FROM and it (mysql)", () => {
     const sql = 'SELECT * FROM /* c */ "orders" WHERE ';
     const context = getSqlCompletionContext(sql, sql.length, { databaseType: "mysql" });

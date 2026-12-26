@@ -19,6 +19,7 @@ import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabase
 import { invalidateObjectDdlCache } from "@/lib/metadata/objectDdlCache";
 import { clearMetadataRuntimeCacheForConnection } from "@/lib/metadata/metadataRuntimeCache";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
+import { clearSessionTempTables } from "@/lib/sql/sessionTempTableLifecycle";
 import i18n, { currentLocale } from "@/i18n";
 import { useToast } from "@/composables/useToast";
 
@@ -950,6 +951,7 @@ export function createConnectionLifecycle({
     cancelLocalConnectionAttempt(connectionId);
 
     connectedIds.value.delete(connectionId);
+    clearSessionTempTables(connectionId);
     clearEtcdAccessCapabilities(connectionId);
     clearSidebarStorageCaches(connectionId);
     clearPrimaryVisibleObjectNames(connectionId);

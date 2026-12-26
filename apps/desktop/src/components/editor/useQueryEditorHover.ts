@@ -17,6 +17,8 @@ import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import * as api from "@/lib/backend/api";
 import { tableCompletionComment, type SqlCompletionColumn } from "@/lib/sql/sqlCompletion";
+import { sessionTempTableDetail, sessionTempTableSchema, supportsSessionObjectColumns } from "@/lib/sql/sessionObjectCompletion";
+import { isSessionTempTable } from "@/lib/sql/sessionTempTableLifecycle";
 import type { ColumnInfo, IndexInfo } from "@/types/database";
 import type { Ref } from "vue";
 import type { QueryEditorProps } from "./queryEditorTypes";
@@ -60,6 +62,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
       database: source.metadataTarget?.database,
       schema: source.qualifierParts[source.qualifierParts.length - 1],
       schemaQuoted: source.qualifierParts.length > 0 ? !!identifierParts[identifierParts.length - 2]?.quote : undefined,
+      ...(!source.qualifierParts.length ? { unqualified: true } : {}),
     };
   }
 
@@ -150,6 +153,34 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
       database: hoverTarget.database,
       schema: hoverTarget.schema,
     };
+    if (!qualifier && !lookup.schemaFromQualifier && settingsStore.editorSettings.showTableDdlHoverPreview && supportsSessionObjectColumns(props.databaseType) && isSessionTempTable(props.connectionId, props.clientSessionId, tableLookupName)) {
+      let sessionColumns: SqlCompletionColumn[] = [];
+      try {
+        sessionColumns = await connectionStore.listCompletionColumns(props.connectionId, hoverScope.database, tableLookupName, hoverScope.schema, { clientSessionId: props.clientSessionId, unqualified: true }, hoverScope.catalog);
+      } catch {
+        sessionColumns = [];
+      }
+      if (generation !== completionMetadata.generation) return null;
+      if (sessionColumns.length > 0) {
+        const tempSchema = sessionTempTableSchema(props.databaseType);
+        const hoverQualifiedName = [tempSchema, tableLookupName].filter(Boolean).join(".");
+        const fullColumns: ColumnInfo[] = sessionColumns.map((column) => ({
+          name: column.name,
+          data_type: column.dataType ?? "",
+          is_nullable: column.isNullable ?? true,
+          column_default: null,
+          is_primary_key: false,
+          extra: null,
+          comment: column.comment ?? null,
+        }));
+        const sqlContent = buildHoverTableSql(quoteQualifiedName(hoverQualifiedName), fullColumns, []);
+        return {
+          pos: range.from,
+          end: range.to,
+          create: () => createHoverDom(tableLookupName, sessionTempTableDetail(props.databaseType, tableLookupName), sqlContent),
+        };
+      }
+    }
     // MySQL-family engines address `other_db.table` with the selected database
     // cleared (no schema); the toolbar value must not leak into that lookup.
     const preferredSchema = lookup.schemaFromQualifier ? hoverScope.schema : props.schema;

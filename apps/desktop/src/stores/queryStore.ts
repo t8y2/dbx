@@ -168,6 +168,7 @@ import { isLegacyOracleMissingCursorPage, isQueryExecutionErrorResult, isQueryPa
 import { batchSqlRecoverySql, batchSqlRecoveryState, mergeBatchQueryResults, offsetBatchQueryResultIndexes, prepareBatchSqlRecovery, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
 import { decodeQueryResultArchive, type DecodedQueryResultArchive } from "@/lib/query/queryResultArchive";
 import * as api from "@/lib/backend/api";
+import { clearSessionTempTables } from "@/lib/sql/sessionTempTableLifecycle";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { snapshotPluginWorkbenchContext } from "@/lib/plugins/pluginData";
 import { usePluginBottomDock } from "@/lib/plugins/pluginBottomDock";
@@ -2081,6 +2082,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   async function closeClientSessionId(connectionId: string, database: string, clientSessionId: string, catalog: string | undefined, logContext: Record<string, unknown> = {}, throwOnError = false, reportCompletion = false) {
+    clearSessionTempTables(connectionId, clientSessionId);
     try {
       if (reportCompletion && isTauriRuntime()) await api.closeClientConnectionSession(connectionId, database, clientSessionId, catalog, true);
       else if (catalog) await api.closeClientConnectionSession(connectionId, database, clientSessionId, catalog);

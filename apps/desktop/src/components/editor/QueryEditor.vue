@@ -1037,6 +1037,7 @@ function selectStarExpansionTargetForView(currentView: EditorViewType, position?
       database: source.metadataTarget?.database,
       schema: source.metadataTarget?.schema ?? source.qualifierParts[source.qualifierParts.length - 1],
       schemaQuoted: source.qualifierParts.length > 0 ? !!identifierParts[identifierParts.length - 2]?.quote : undefined,
+      ...(!source.qualifierParts.length ? { unqualified: true } : {}),
       alias: source.alias,
       aliasSql: source.aliasSpan ? sql.slice(source.aliasSpan.start, source.aliasSpan.end) : source.alias,
     };
@@ -2198,6 +2199,7 @@ const { sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnos
       usesOracleSessionCompletionColumns,
       findExactSemanticDiagnosticTable,
       completionCacheKey,
+      getCachedColumnsForTable: completionMetadata.getCachedColumnsForTable,
       ensureColumnsForTable,
       isMissingTableMetadataError,
     },

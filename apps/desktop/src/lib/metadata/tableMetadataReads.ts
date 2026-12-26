@@ -55,8 +55,8 @@ export function invalidatePendingTableReads(match: MetadataCacheInvalidation, fa
 
 export const tableReads = {
   getColumns(...args: Parameters<typeof api.getColumns>) {
-    const [connection, database, schema, table, catalog, session, currentSchema, exact] = args;
-    if (session != null || currentSchema != null || exact) return api.getColumns(...args);
+    const [connection, database, schema, table, catalog, session, currentSchema, exact, sessionObjects] = args;
+    if (session != null || currentSchema != null || exact || sessionObjects) return api.getColumns(...args);
     return read("columns", [connection, database, schema, table, catalog], () => api.getColumns(...args));
   },
   listIndexes(...args: Parameters<typeof api.listIndexes>) {

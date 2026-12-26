@@ -193,6 +193,7 @@ import { cancelObjectMetadataLoadsForDatabase } from "@/lib/metadata/objectMetad
 import { metadataLoadBudgetMs } from "@/lib/metadata/metadataLoadBudget";
 import { clearMetadataRuntimeCacheForDatabase } from "@/lib/metadata/metadataRuntimeCache";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
+import { clearSessionTempTables } from "@/lib/sql/sessionTempTableLifecycle";
 import { buildCustomTypeTreeChildren } from "@/lib/sidebar/customTypeTree";
 import { type TreeNodeLoadHandle } from "@/lib/metadata/treeNodeLoadHandle";
 import { buildXuguTablespaceChildren } from "@/lib/sidebar/xuguTablespaces";
@@ -1245,6 +1246,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   function markConnectionLost(connectionId: string, error: unknown) {
     connectedIds.value.delete(connectionId);
+    clearSessionTempTables(connectionId);
     clearEtcdAccessCapabilities(connectionId);
     clearSidebarStorageCaches(connectionId);
     clearPrimaryVisibleObjectNames(connectionId);

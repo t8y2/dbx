@@ -240,8 +240,8 @@ describe("session temp table completion columns", () => {
       return [];
     });
 
-    await expect(store.listCompletionColumns("sqlite-1", "app", "events", "main", { clientSessionId: "tab-sqlite", unqualified: true }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "temp_id" })]);
-    await expect(store.listCompletionColumns("sqlite-1", "app", "events", "main", { clientSessionId: "tab-sqlite", unqualified: false }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "perm_id" })]);
+    await expect(store.listCompletionColumns("sqlite-1", "app", "events", "main", { clientSessionId: "tab-sqlite", unqualified: true }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "temp_id", schema: "temp" })]);
+    await expect(store.listCompletionColumns("sqlite-1", "app", "events", "main", { clientSessionId: "tab-sqlite", unqualified: false }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "perm_id", schema: "main" })]);
     await expect(store.listCompletionColumns("sqlite-1", "app", "events", "main", { clientSessionId: "tab-other", unqualified: true }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "perm_id" })]);
     expect(store.lookupLocalCompletionColumns("sqlite-1", "app", "events", "main", undefined, { clientSessionId: "tab-sqlite", unqualified: true })).toEqual([expect.objectContaining({ name: "temp_id" })]);
     expect(store.lookupLocalCompletionColumns("sqlite-1", "app", "events", "main", undefined, { clientSessionId: "tab-sqlite", unqualified: false })).toEqual([expect.objectContaining({ name: "perm_id" })]);

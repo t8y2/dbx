@@ -17,7 +17,7 @@ import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows } from "@/
 import { supportsConnectionLevelSqlExecution } from "@/lib/connection/connectionLevelDatabaseBootstrap";
 import { classifySqlActivityKind } from "@/lib/history/historyActivityKind";
 import { sqlTableDdlInvalidationNames } from "@/lib/sql/sqlMetadataRefresh";
-import { completionInvalidationNamesAfterSql } from "@/lib/sql/sessionTempTableLifecycle";
+import { completionInvalidationNamesAfterSql, rememberSessionTempTablesAfterSql } from "@/lib/sql/sessionTempTableLifecycle";
 import { refreshMetadataAfterSqlExecution } from "@/lib/metadata/sqlExecutionMetadataRefresh";
 import { defaultViewForResult, statementRunsWithoutResultGrid } from "@/lib/query/queryResultDefaultView";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
@@ -848,6 +848,7 @@ export function useSqlExecution(deps: {
     if (success) {
       if (currentTab.database) {
         const transactionStillOpen = currentTab.autoCommit === false ? Boolean(currentTab.txnSessionId) : currentTab.autoCommitOpenTransaction === true;
+        rememberSessionTempTablesAfterSql(currentTab.connectionId, currentTab.id, sql);
         for (const tableName of completionInvalidationNamesAfterSql({
           connectionId: currentTab.connectionId,
           clientSessionId: currentTab.id,
@@ -1155,6 +1156,7 @@ export function useSqlExecution(deps: {
           if (executionTab.database) {
             const latestTab = queryStore.getExecutionTab(executionTabId) ?? executionTab;
             const transactionStillOpen = latestTab.autoCommit === false ? Boolean(latestTab.txnSessionId) : latestTab.autoCommitOpenTransaction === true;
+            rememberSessionTempTablesAfterSql(executionTab.connectionId, executionTab.id, sql);
             for (const tableName of completionInvalidationNamesAfterSql({
               connectionId: executionTab.connectionId,
               clientSessionId: executionTab.id,

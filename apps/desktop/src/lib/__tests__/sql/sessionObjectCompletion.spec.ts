@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { isMissingTableMetadataError, isSqlServerTempTableName, overlaySessionCompletionColumns, sessionObjectCacheSuffix, sessionObjectQuerySchema, sessionTempResolution, supportsSessionObjectColumns } from "@/lib/sql/sessionObjectCompletion";
-import { completionInvalidationNamesAfterSql, pendingOnCommitDropTableNames } from "@/lib/sql/sessionTempTableLifecycle";
+import {
+  completionColumnNamesMatch,
+  isMissingTableMetadataError,
+  isSqlServerTempTableName,
+  overlaySessionCompletionColumns,
+  sessionObjectCacheSuffix,
+  sessionObjectQuerySchema,
+  sessionTempResolution,
+  sessionTempTableDetail,
+  sessionTempTableSchema,
+  supportsSessionObjectColumns,
+} from "@/lib/sql/sessionObjectCompletion";
+import { completionInvalidationNamesAfterSql, pendingOnCommitDropTableNames, rememberSessionTempTablesAfterSql, sessionTempTableNames } from "@/lib/sql/sessionTempTableLifecycle";
 
 describe("sessionObjectCompletion", () => {
   it("limits session-object column reads to engines with session temp tables", () => {
@@ -47,6 +58,11 @@ describe("sessionObjectCompletion", () => {
     expect(sessionTempResolution("sqlite", "events", undefined, false)).toBe("catalog");
     expect(sessionTempResolution("mysql", "events", "app", true)).toBe("session-first");
     expect(sessionTempResolution("mysql", "events", "app", false)).toBe("session-first");
+    expect(sessionTempTableSchema("sqlite")).toBe("temp");
+    expect(sessionTempTableSchema("postgres")).toBe("pg_temp");
+    expect(sessionTempTableDetail("sqlite", "events")).toBe("temp.events");
+    expect(sessionTempTableDetail("mysql", "events")).toBe("temporary table");
+    expect(completionColumnNamesMatch([{ name: "temp_id" }], [{ name: "perm_id" }])).toBe(false);
   });
 
   it("recognizes missing-table metadata errors and ignores timeouts", () => {
@@ -129,5 +145,12 @@ describe("sessionTempTableLifecycle", () => {
       }),
     ).toEqual(["drop_now"]);
     expect(pendingOnCommitDropTableNames("pg-1", "tab-2")).toEqual([]);
+  });
+
+  it("remembers session temp tables until they are dropped", () => {
+    expect(rememberSessionTempTablesAfterSql("sqlite-1", "tab-temp", "CREATE TEMPORARY TABLE events(temp_id INT);")).toEqual(["events"]);
+    expect(sessionTempTableNames("sqlite-1", "tab-temp")).toEqual(["events"]);
+    expect(rememberSessionTempTablesAfterSql("sqlite-1", "tab-temp", "DROP TABLE events;")).toEqual([]);
+    expect(sessionTempTableNames("sqlite-1", "tab-temp")).toEqual([]);
   });
 });

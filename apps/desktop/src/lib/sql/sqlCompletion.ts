@@ -8003,7 +8003,7 @@ function columnMatchesReferencedTable(column: SqlCompletionColumn & { key: strin
   const scopedMatch = matchesOceanBaseCompletionCacheKey(column.key, table);
   if (scopedMatch !== undefined) return scopedMatch;
   if (normalizeIdentifierPart(column.table) !== normalizeIdentifierPart(table.name)) return false;
-  if (!table.schema) return true;
+  if (table.unqualified || !table.schema) return true;
   return columnMatchesQualifiedTable(column, { database: table.database, schema: table.schema, table: table.name });
 }
 

@@ -1,7 +1,8 @@
-import { sqlOnCommitDropTableNames, sqlTableDdlInvalidationNames, sqlTransactionBoundary } from "@/lib/sql/sqlMetadataRefresh";
+import { sqlOnCommitDropTableNames, sqlTableDdlInvalidationNames, sqlTemporaryTableDdlChanges, sqlTransactionBoundary } from "@/lib/sql/sqlMetadataRefresh";
 
 const pendingOnCommitDropTables = new Map<string, Set<string>>();
 const pendingTransactionalTempTables = new Map<string, Set<string>>();
+const sessionTempTables = new Map<string, Set<string>>();
 const openTransactions = new Map<string, boolean>();
 
 function sessionKey(connectionId: string, clientSessionId?: string | null): string {
@@ -88,4 +89,23 @@ export function completionInvalidationNamesAfterSql(options: { connectionId: str
   }
   if (!open) openTransactions.delete(key);
   return [...names];
+}
+
+export function rememberSessionTempTablesAfterSql(connectionId: string, clientSessionId: string | undefined, sql: string): string[] {
+  const key = sessionKey(connectionId, clientSessionId);
+  const tables = sessionTempTables.get(key) ?? new Set<string>();
+  for (const change of sqlTemporaryTableDdlChanges(sql)) {
+    if (change.action === "drop") tables.delete(change.name.toLowerCase());
+    else tables.add(change.name.toLowerCase());
+  }
+  if (/\bdrop\s+table\b/i.test(sql)) {
+    for (const name of sqlTableDdlInvalidationNames(sql)) tables.delete(name.toLowerCase());
+  }
+  if (tables.size > 0) sessionTempTables.set(key, tables);
+  else sessionTempTables.delete(key);
+  return [...tables];
+}
+
+export function sessionTempTableNames(connectionId: string, clientSessionId?: string | null): string[] {
+  return [...(sessionTempTables.get(sessionKey(connectionId, clientSessionId)) ?? [])];
 }

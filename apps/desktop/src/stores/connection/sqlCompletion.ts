@@ -19,7 +19,7 @@ import type {
 } from "@/types/database";
 import type { SqlCompletionColumn, SqlCompletionForeignKey, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { usesOracleCurrentSchemaCompletion, isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
-import { isMissingTableMetadataError, sessionObjectCacheSuffix, sessionObjectQuerySchema, sessionTempLookupVisible, sessionTempResolution, supportsSessionObjectColumns, type SqlCompletionColumnContext } from "@/lib/sql/sessionObjectCompletion";
+import { completionColumnNamesMatch, isMissingTableMetadataError, sessionObjectCacheSuffix, sessionObjectQuerySchema, sessionTempLookupVisible, sessionTempResolution, sessionTempTableSchema, supportsSessionObjectColumns, type SqlCompletionColumnContext } from "@/lib/sql/sessionObjectCompletion";
 import { mergeSqlObjectNavigationType, sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
 import * as api from "@/lib/backend/api";
 import { invalidateSchemaOptionsCache } from "@/lib/database/schemaOptionsCache";
@@ -542,7 +542,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         rememberPersistedCompletionTables(cacheKey, null);
         return null;
       }
-      indexCompletionTables(connectionId, database, schema, decoded.tables, catalog);
+      const persistedTables = getConfig(connectionId)?.db_type === "sqlite" ? decoded.tables.map((table) => ({ ...table, schema: table.schema ?? schema ?? "main" })) : decoded.tables;
+      indexCompletionTables(connectionId, database, schema, persistedTables, catalog);
       rememberPersistedCompletionTables(cacheKey, decoded);
       return decoded;
     })().finally(() => {
@@ -1025,7 +1026,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   function indexCompletionTables(connectionId: string, database: string, schema: string | undefined, tables: SqlCompletionTable[], catalog?: string) {
     const groups = new Map<string, SqlCompletionTable[]>();
     for (const table of tables) {
-      const tableSchema = table.schema ?? schema;
+      const tableSchema = table.schema ?? schema ?? (getConfig(connectionId)?.db_type === "sqlite" ? "main" : undefined);
       const tableCatalog = table.catalog ?? catalog;
       const key = completionTableScopeKey(connectionId, database, tableSchema, tableCatalog);
       const list = groups.get(key) ?? [];
@@ -1874,9 +1875,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
           // comment matches before reaching a table whose name starts with the prefix.
           try {
             const response = await completionAssistantSearch({ connection_id: connectionId, database, schema: querySchema || null, object_kinds: ["table", "view"], mask: trimmedFilter, max_results: limit, match_mode: "prefix" }, requestRevision, options);
+            const listedSchema = config?.db_type === "sqlite" ? schema?.trim() || querySchema?.trim() || undefined : undefined;
             leadingMatches = completionAssistantTables(response.candidates)
               .filter((table) => table.name.toLowerCase().startsWith(normalizedFilter))
-              .map((table) => ({ ...table, schema: undefined }));
+              .map((table) => ({ ...table, schema: listedSchema }));
           } catch {
             // Retain the broad results if prefix search is unavailable.
           }
@@ -1885,7 +1887,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
           tables = await listCompletionTableMetadata(connectionId, database, querySchema, relaxedFilter, expandedCompletionLimit(limit), catalog);
         }
         if (requestRevision !== completionCacheRevision(connectionId, database)) return undefined;
-        const broadMatches = tableInfosToCompletionTables(tables, undefined, catalog);
+        const listedSchema = config?.db_type === "sqlite" ? schema?.trim() || querySchema?.trim() || undefined : undefined;
+        const broadMatches = tableInfosToCompletionTables(tables, listedSchema, catalog);
         const matches = leadingMatches.length > 0 ? dedupeCompletionTables([...leadingMatches, ...broadMatches]) : broadMatches;
         completionTablesCache.value[cacheKey] = limit ? matches.slice(0, limit) : matches;
         indexCompletionTables(connectionId, database, schema, completionTablesCache.value[cacheKey], catalog);
@@ -2282,19 +2285,31 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const resolvedCacheKey = sessionVisible && sessionCacheKey && completionColumnsCache.value[sessionCacheKey] && (preferSessionFirst || !completionColumnsCache.value[cacheKey]) ? sessionCacheKey : cacheKey;
     const resolvedContext = resolvedCacheKey === sessionCacheKey ? sessionContext : context;
     const raw = completionColumnsCache.value[resolvedCacheKey];
+    let catalogRaw = completionColumnsCache.value[cacheKey];
+    const sessionTempSchema = sessionTempTableSchema(effectiveDbType);
+    if (resolvedCacheKey === sessionCacheKey && context?.unqualified !== false && sessionTempSchema && !catalogRaw) {
+      try {
+        catalogRaw = await tableReads.getColumns(connectionId, database, completionSchema ?? "", completionTable, catalog);
+        if (catalogRaw.length > 0) completionColumnsCache.value[cacheKey] = catalogRaw;
+      } catch {
+        catalogRaw = undefined;
+      }
+    }
+    const displaySchema =
+      resolvedCacheKey === sessionCacheKey && context?.unqualified !== false && sessionTempSchema && catalogRaw && catalogRaw.length > 0 && !completionColumnNamesMatch(raw, catalogRaw) ? sessionTempSchema : (raw.find((column) => column.resolved_schema)?.resolved_schema ?? completionSchema);
     const projection = projectedColumns.get(raw);
     const columns =
-      projection && projection.table === completionTable && projection.schema === completionSchema
+      projection && projection.table === completionTable && projection.schema === displaySchema
         ? projection.columns
         : raw.map((column) => ({
             name: column.name,
             table: completionTable,
-            schema: completionSchema,
+            schema: column.resolved_schema ?? displaySchema,
             dataType: column.data_type,
             isNullable: column.is_nullable,
             comment: column.comment,
           }));
-    projectedColumns.set(raw, { table: completionTable, schema: completionSchema, columns });
+    projectedColumns.set(raw, { table: completionTable, schema: displaySchema, columns });
     if (!usesCurrentSchema) {
       indexCompletionColumns(connectionId, database, completionTable, completionSchema, columns, catalog, resolvedContext);
       if (loadedFromRemote && resolvedCacheKey !== sessionCacheKey) savePersistedCompletionColumns(connectionId, database, completionTable, completionSchema, catalog, columns, context);

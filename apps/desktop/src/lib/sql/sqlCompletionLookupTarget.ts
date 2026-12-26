@@ -327,7 +327,7 @@ export function resolveSqlCompletionTableLookupTarget(options: {
 
   return {
     database: options.currentDatabase,
-    schema: qualifier && completionContext.suggestTables ? qualifier : options.currentSchema,
+    schema: qualifier && completionContext.suggestTables ? qualifier : (options.currentSchema ?? (options.databaseType === "sqlite" ? "main" : undefined)),
     filter: qualifier && completionContext.suggestTables ? completionContext.prefix : qualifier || completionContext.prefix,
   };
 }

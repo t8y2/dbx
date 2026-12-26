@@ -126,6 +126,21 @@ function isTemporaryObjectDdl(statement: string): boolean {
   return EXPLICIT_TEMP_OBJECT_DDL_RE.test(statement) || SQLSERVER_TEMP_TABLE_DDL_RE.test(statement);
 }
 
+export function sqlTemporaryTableDdlChanges(sql: string): Array<{ name: string; action: "create" | "drop" }> {
+  const changes: Array<{ name: string; action: "create" | "drop" }> = [];
+  const seen = new Set<string>();
+  for (const statement of splitSqlMetadataStatements(sql)) {
+    if (!isTemporaryObjectDdl(statement)) continue;
+    const table = tableNameFromDdlStatement(statement);
+    if (!table) continue;
+    const key = table.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    changes.push({ name: table, action: /^\s*drop\b/i.test(statement) ? "drop" : "create" });
+  }
+  return changes;
+}
+
 export function sqlTableDdlInvalidationNames(sql: string): string[] {
   const names: string[] = [];
   const seen = new Set<string>();

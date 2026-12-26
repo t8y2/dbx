@@ -68,6 +68,23 @@ export function sessionTempLookupVisible(databaseType: DatabaseType | string | u
   return sessionTempResolution(databaseType, table, schema, unqualified) !== "catalog";
 }
 
+export function sessionTempTableSchema(databaseType: DatabaseType | string | undefined): string | undefined {
+  if (databaseType === "sqlite") return "temp";
+  if (isPostgresFamily(databaseType)) return "pg_temp";
+  return undefined;
+}
+
+export function sessionTempTableDetail(databaseType: DatabaseType | string | undefined, table: string): string {
+  const schema = sessionTempTableSchema(databaseType);
+  return schema ? `${schema}.${table}` : "temporary table";
+}
+
+export function completionColumnNamesMatch(left: readonly { name: string }[], right: readonly { name: string }[]): boolean {
+  if (left.length !== right.length) return false;
+  const names = new Set(left.map((column) => column.name.toLowerCase()));
+  return right.every((column) => names.has(column.name.toLowerCase()));
+}
+
 export function sessionObjectCacheSuffix(context?: Pick<SqlCompletionColumnContext, "clientSessionId" | "sessionObject" | "unqualified">): string {
   const sessionId = context?.clientSessionId?.trim();
   if (!context?.sessionObject || !sessionId) return "";

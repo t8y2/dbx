@@ -16,15 +16,49 @@ import (
 
 // The shared structured_error_v1 contract, also consumed by ordinary query callers.
 type rpcErrorData struct {
-	ContractVersion    int    `json:"contractVersion"`
-	Category           string `json:"category"`
-	Retryable          bool   `json:"retryable"`
-	SessionDisposition string `json:"sessionDisposition"`
-	Stage              string `json:"stage"`
-	OperationOutcome   string `json:"operationOutcome"`
-	VendorCode         *int   `json:"vendorCode,omitempty"`
-	ExceptionClass     string `json:"exceptionClass,omitempty"`
-	AgentSessionID     string `json:"agentSessionId,omitempty"`
+	ContractVersion    int            `json:"contractVersion"`
+	Category           string         `json:"category"`
+	Retryable          bool           `json:"retryable"`
+	SessionDisposition string         `json:"sessionDisposition"`
+	Stage              string         `json:"stage"`
+	OperationOutcome   string         `json:"operationOutcome"`
+	VendorCode         *int           `json:"vendorCode,omitempty"`
+	ExceptionClass     string         `json:"exceptionClass,omitempty"`
+	AgentSessionID     string         `json:"agentSessionId,omitempty"`
+	QueryMessages      []queryMessage `json:"queryMessages,omitempty"`
+}
+
+// queryMessagesError carries DBMS_OUTPUT lines drained for a failed statement, so
+// the RPC error response can still deliver them to the Messages panel.
+type queryMessagesError struct {
+	err      error
+	messages []queryMessage
+}
+
+func (e *queryMessagesError) Error() string { return e.err.Error() }
+func (e *queryMessagesError) Unwrap() error { return e.err }
+
+func withQueryMessages(err error, messages []queryMessage) error {
+	if err == nil || len(messages) == 0 {
+		return err
+	}
+	return &queryMessagesError{err: err, messages: messages}
+}
+
+func queryMessagesFromError(err error) []queryMessage {
+	var carrier *queryMessagesError
+	if errors.As(err, &carrier) {
+		return carrier.messages
+	}
+	return nil
+}
+
+func queryErrorCause(err error) error {
+	var carrier *queryMessagesError
+	if errors.As(err, &carrier) {
+		return carrier.err
+	}
+	return err
 }
 
 func oracleVendorCode(err error) *int {
@@ -70,6 +104,8 @@ func oracleConnectionCode(code int) bool {
 }
 
 func errorResponse(id json.RawMessage, err error, method, sessionID string) response {
+	messages := queryMessagesFromError(err)
+	err = queryErrorCause(err)
 	var native *plDebugNativeError
 	if errors.As(err, &native) {
 		category, stage := native.category, native.stage
@@ -84,12 +120,12 @@ func errorResponse(id json.RawMessage, err error, method, sessionID string) resp
 			disposition = "quarantine"
 		}
 		data := &rpcErrorData{ContractVersion: 1, Category: category, Retryable: false, SessionDisposition: disposition,
-			Stage: stage, OperationOutcome: native.outcome, AgentSessionID: native.agentSessionID}
+			Stage: stage, OperationOutcome: native.outcome, AgentSessionID: native.agentSessionID, QueryMessages: messages}
 		return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: err.Error(), Data: data}}
 	}
 	stage := oracleRPCStage(method)
 	data := &rpcErrorData{ContractVersion: 1, Category: "protocol", SessionDisposition: "keep", Stage: stage,
-		OperationOutcome: "unknown", VendorCode: oracleVendorCode(err), ExceptionClass: fmt.Sprintf("%T", err), AgentSessionID: sessionID}
+		OperationOutcome: "unknown", VendorCode: oracleVendorCode(err), ExceptionClass: fmt.Sprintf("%T", err), AgentSessionID: sessionID, QueryMessages: messages}
 	if stage == "request" || stage == "connect" || stage == "validate" {
 		data.OperationOutcome = "not_started"
 	}

@@ -519,6 +519,57 @@ LIMIT 100;`);
     expect(formatted).toContain("FROM source_table m");
   });
 
+  it.each(["dbx", "classic", "clauseNewline"] as const)("keeps PostgreSQL JSON operators distinct from positional parameters with the %s layout", async (layoutStyle) => {
+    const sql = "select ?::jsonb from events where payload ?| ? and payload ?& :keys and id = ?";
+    const formatted = await formatSqlText(sql, "postgres", { layoutStyle });
+
+    expect(formatted).toContain("?::jsonb");
+    expect(formatted).toContain("payload ?| ?");
+    expect(formatted).toContain("payload ?& :keys");
+    expect(extractSqlParameters(formatted, { databaseType: "postgres" })).toEqual(["?1", "?2", "keys", "?3"]);
+  });
+
+  it.each([{ layoutStyle: "dbx" }, { layoutStyle: "classic" }, { layoutStyle: "clauseNewline" }, { indentStyle: "tabularRightFirstKeyword" }] as const)("uses PostgreSQL parameter rules when generic SQL falls back to its grammar with %o", async (settings) => {
+    const sql = "select ?-x from t where x = any(array[1,2]) and payload ?| ? and payload ?& :keys;";
+    const formatted = await formatSqlText(sql, "generic", settings);
+    expect(formatted).toContain("? - x");
+    expect(formatted).toContain("payload ?| ?");
+    expect(formatted).toContain("payload ?& :keys");
+  });
+
+  it("distinguishes subtraction from PostgreSQL geometric operators", async () => {
+    const formatted = await formatSqlText("select ?-x, ?-?, ?-(1), ?-.5, ?- 1, a ?- b, a ?-| b, '?-x' from t", "postgres");
+    expect(formatted).toContain("? - x");
+    expect(formatted).toContain("? - ?");
+    expect(formatted).toContain("? - (1)");
+    expect(formatted).toMatch(/\? -\s*\.5/);
+    expect(formatted).toMatch(/\? -\s*1/);
+    expect(formatted).toContain("a ?- b");
+    expect(formatted).toContain("a ?-| b");
+    expect(formatted).toContain("'?-x'");
+  });
+
+  it("keeps the unary PostgreSQL horizontal operator when positional parameters are disabled", async () => {
+    const formatted = await formatSqlText("select ?- segment from t", "postgres", { paramTypes: { positional: false } });
+    expect(formatted).toContain("?- segment");
+  });
+
+  it("leaves PostgreSQL subtraction in disabled regions and comments untouched", async () => {
+    const sql = "/* sql-formatter-disable */ select ?-x; /* sql-formatter-enable */\nselect -- keep ?-y\n ?-z;";
+    const formatted = await formatSqlText(sql, "postgres", { layoutStyle: "classic" });
+    expect(formatted).toContain("select ?-x;");
+    expect(formatted).toContain("-- keep ?-y");
+    expect(formatted).toContain("? - z");
+  });
+
+  it("preserves a PostgreSQL parameter immediately before a line comment or subtraction", async () => {
+    const sql = "select ?-1 from events where id = ?-- keep :hidden\n and tenant = :tenant";
+    const formatted = await formatSqlText(sql, "postgres");
+    expect(formatted).toContain("-- keep :hidden");
+    expect(formatted).toMatch(/\?\s+-\s*1/);
+    expect(extractSqlParameters(formatted, { databaseType: "postgres" })).toEqual(["?1", "?2", "tenant"]);
+  });
+
   it("preserves DBX brace placeholders in generic and MySQL SQL", async () => {
     const sql = "SELECT ${x} AS shell_value, #{x} AS mybatis_value, '${date}' AS quoted_value";
 

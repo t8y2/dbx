@@ -553,7 +553,7 @@ function alignColumnAttribute(lines: string[], columns: DdlColumnAlignment[], at
 // Oracle 返回的首列可能紧跟左括号，且后面带有独立索引和注释。预览只调整列名两侧的空白，保留原始语句
 export function applyTableDdlPreviewPreferences(ddl: string, databaseType: DatabaseType | undefined, preferences: DdlTextPreferences): string {
   const sql = applyDdlTextPreferences(ddl, databaseType, preferences);
-  if (databaseType !== "oracle" || preferences.compactDdlSql) return sql;
+  if (preferences.compactDdlSql || (databaseType !== "oracle" && databaseType !== "oceanbase-oracle")) return sql;
 
   const tokens = tokenizeSqlSemantic(sql, "oracle");
   const body = findCreateTableBody(tokens);

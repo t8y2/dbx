@@ -138,8 +138,8 @@ it.each(["success", "failure"])("ignores an older request's late %s after reload
   }
 });
 
-it("aligns Oracle column types on disabling compact SQL without rewriting the exported statements (#16982)", async () => {
-  const { runtime, dispose } = createPreview();
+it.each(["oracle", "oceanbase-oracle"] as const)("aligns %s column types on disabling compact SQL without rewriting the exported statements (#16982)", async (databaseType) => {
+  const { runtime, dispose } = createPreview(databaseType);
   const ddl = `CREATE TABLE "APP"."A"
    (  "SN" VARCHAR2(210),
   "SOURCE_TABLE" VARCHAR2(210),

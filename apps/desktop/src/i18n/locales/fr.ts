@@ -2598,6 +2598,7 @@ export default withEnglishFallback({
       copyCurrentStatement: "Copier la commande actuelle",
       executeScriptFromHere: "Exécuter le script à partir d'ici",
       executeAllWithoutTimeout: "Exécuter tout (aucune limite de temps côté client pour cette exécution)",
+      createViewDraft: "Créer un brouillon de vue",
     },
     delimitedList: {
       title: "Convertir en liste délimitée",

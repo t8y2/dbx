@@ -1831,6 +1831,7 @@ export default withEnglishFallback({
       deleteEmptyLines: "Boş satırları sil",
       selectAll: "Tümünü seç",
       executeAllWithoutTimeout: "Tümünü çalıştır (bu kez istemci tarafında zaman sınırı yok)",
+      createViewDraft: "Görünüm taslağı oluştur",
     },
     delimitedList: {
       title: "Ayırıcılı Listeye Dönüştür",

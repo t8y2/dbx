@@ -11818,6 +11818,10 @@ export default withEnglishFallback({
     upgradeAllCancelled: "Aggiornamento batch annullato ({count} driver interrotti)",
     cancelInstall: "Annulla installazione",
     cancelUpgradeAll: "Annulla aggiornamento batch",
+    disconnectRequiredTitle: "È necessario disconnettere le connessioni che stanno usando il driver",
+    disconnectRequiredDescription: "Prima di continuare è necessario disconnettere le seguenti connessioni. La disconnessione terminerà le operazioni in corso e le transazioni non salvate; salva prima le modifiche.",
+    disconnectAndContinue: "Disconnetti e continua",
+    disconnectUnsavedChanges: "Le schede associate contengono modifiche non salvate. Salva prima e riprova l'operazione sul driver.",
   },
   databaseExport: {
     title: "Esporta Database",

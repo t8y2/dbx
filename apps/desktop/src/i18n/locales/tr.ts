@@ -10096,6 +10096,10 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "Sürücü deposu taşıması başarısız: {error}",
     driverStoreDirDialogTitle: "{target} seçin",
     driverStoreDirSuccess: "{target} değiştirildi, yeniden başlatılıyor…",
+    disconnectRequiredTitle: "Sürücüyü kullanan bağlantılar kesilmelidir",
+    disconnectRequiredDescription: "Devam etmeden önce aşağıdaki bağlantılar kesilmelidir. Bağlantıların kesilmesi, sürmekte olan işlemleri ve commit edilmemiş işlemleri sonlandırır; lütfen önce değişiklikleri kaydedin.",
+    disconnectAndContinue: "Bağlantıyı kes ve devam et",
+    disconnectUnsavedChanges: "İlişkili sekmede kaydedilmemiş değişiklikler var. Lütfen önce kaydedin, ardından sürücü işlemini yeniden deneyin.",
   },
   databaseExport: {
     title: "Veritabanını Dışa Aktar",

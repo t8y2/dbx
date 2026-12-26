@@ -11916,6 +11916,10 @@ export default withEnglishFallback({
     driverStoreDirMigrationFailed: "드라이버 저장소 마이그레이션 실패: {error}",
     driverStoreDirDialogTitle: "{target} 선택",
     driverStoreDirSuccess: "{target} 변경됨, 다시 시작 중…",
+    disconnectRequiredTitle: "드라이버를 사용 중인 연결을 끊어야 합니다",
+    disconnectRequiredDescription: "계속하기 전에 다음 연결을 끊어야 합니다. 연결을 끊으면 실행 중인 작업과 커밋되지 않은 트랜잭션이 종료되므로 먼저 변경 사항을 저장하세요.",
+    disconnectAndContinue: "연결 끊고 계속",
+    disconnectUnsavedChanges: "연관된 탭에 저장되지 않은 변경 사항이 있습니다. 먼저 저장한 후 드라이버 작업을 다시 시도하세요.",
   },
   databaseExport: {
     title: "데이터베이스 내보내기",

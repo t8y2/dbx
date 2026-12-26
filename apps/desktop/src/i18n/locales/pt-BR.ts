@@ -12218,6 +12218,10 @@ export default withEnglishFallback({
     upgradeAllCancelled: "Atualização em lote cancelada ({count} drivers interrompidos)",
     cancelInstall: "Cancelar instalação",
     cancelUpgradeAll: "Cancelar atualização em lote",
+    disconnectRequiredTitle: "É necessário desconectar as conexões que estão usando o driver",
+    disconnectRequiredDescription: "Antes de continuar, é necessário desconectar as seguintes conexões. Desconectar encerrará operações em andamento e transações não confirmadas; salve as alterações primeiro.",
+    disconnectAndContinue: "Desconectar e continuar",
+    disconnectUnsavedChanges: "A aba associada ainda tem alterações não salvas. Salve-as antes de tentar a operação do driver novamente.",
   },
   databaseExport: {
     title: "Exportar banco de dados",

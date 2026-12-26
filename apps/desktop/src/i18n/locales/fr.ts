@@ -12582,6 +12582,10 @@ export default withEnglishFallback({
     offlineExportIncludeJres: "Inclure l'environnement d'exécution JRE",
     offlineExportIncludeJresDescription: "Inclut l'environnement d'exécution JRE géré avec les pilotes. Désactivez cette option pour l'omettre et obtenir un package bien plus petit ; la machine cible installera son propre JRE.",
     offlineExportJreSkippedSummary: "L'environnement d'exécution JRE ne sera pas inclus ; installez un JRE géré sur la machine cible avant d'exécuter des pilotes JAR.",
+    disconnectRequiredTitle: "Déconnexion requise pour les connexions utilisant le pilote",
+    disconnectRequiredDescription: "Les connexions suivantes doivent être déconnectées pour continuer. La déconnexion mettra fin aux opérations en cours et aux transactions non validées ; veuillez d'abord enregistrer vos modifications.",
+    disconnectAndContinue: "Déconnecter et continuer",
+    disconnectUnsavedChanges: "Les onglets associés contiennent encore des modifications non enregistrées. Enregistrez-les d'abord, puis réessayez l'opération du pilote.",
   },
   databaseExport: {
     title: "Exporter la base de données",

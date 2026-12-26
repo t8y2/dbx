@@ -717,7 +717,7 @@ const isSettingsPage = computed(() => props.variant === "page");
 const settingsVisible = computed(() => isSettingsPage.value || props.open === true);
 const settingsRootComponent = computed(() => (isSettingsPage.value ? "div" : Dialog));
 const settingsRootProps = computed(() => (isSettingsPage.value ? {} : { open: props.open === true }));
-const settingsRootClass = computed(() => (isSettingsPage.value ? "h-full min-h-0 overflow-hidden bg-background" : ""));
+const settingsRootClass = computed(() => (isSettingsPage.value ? "settings-page h-full min-h-0 overflow-hidden bg-background" : ""));
 const settingsContentComponent = computed(() => (isSettingsPage.value ? "div" : DialogContent));
 const settingsContentClass = computed(() =>
   isSettingsPage.value ? "flex h-full min-h-0 flex-col gap-4 overflow-hidden bg-background p-4" : "h-[min(660px,calc(var(--dbx-viewport-height)-80px))] !max-w-[min(920px,calc(100vw-32px))] grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4 sm:!max-w-[min(920px,calc(100vw-48px))]",
@@ -9103,9 +9103,9 @@ onUnmounted(() => {
           </button>
         </nav>
 
-        <div class="min-w-0 min-h-0 flex-1 overflow-visible pl-1 pr-0 flex flex-col">
+        <div class="settings-content-pane min-w-0 min-h-0 flex-1 overflow-visible pl-1 pr-0 flex flex-col">
           <div class="shrink-0 px-2 pt-1 pb-3">
-            <div ref="settingsSearchInputContainerRef" class="relative">
+            <div ref="settingsSearchInputContainerRef" class="settings-page-frame relative">
               <Search class="pointer-events-none absolute top-1/2 left-4 z-10 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 data-settings-global-search
@@ -9127,7 +9127,7 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
-          <div v-if="activeSettingsTab === 'editor' && !settingsSearchVisible" class="settings-editor-live-preview min-h-0 shrink overflow-hidden px-1 pr-2" data-editor-live-preview>
+          <div v-if="activeSettingsTab === 'editor' && !settingsSearchVisible" class="settings-editor-live-preview settings-page-frame min-h-0 shrink overflow-hidden px-1 pr-2" data-editor-live-preview>
             <div class="space-y-2 py-2">
               <Label>{{ t("settings.preview") }}</Label>
               <div class="settings-editor-live-preview-surface rounded-md border max-w-full" :class="editTheme === 'vscode-light' || editTheme === 'duotone-light' || editTheme === 'xcode' ? 'border-border' : 'border-border/50'">
@@ -9139,7 +9139,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-if="settingsSearchVisible" id="settings-search-results" role="listbox" :aria-label="t('settings.searchSettingsResults')" class="min-h-0 flex-1 overflow-y-auto px-1 pr-2">
-            <div class="mx-auto w-full max-w-3xl pb-4">
+            <div class="settings-page-frame mx-auto w-full max-w-3xl pb-4">
               <button type="button" class="mb-4 inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-sm text-muted-foreground transition-colors hover:text-foreground" @click="exitSettingsSearch">
                 <ArrowLeft class="h-4 w-4" />
                 {{ t("settings.exitSettingsSearch") }}
@@ -9173,7 +9173,7 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
-          <div v-else ref="settingsContentScrollRef" class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-1 pr-6 -mr-4">
+          <div v-else ref="settingsContentScrollRef" class="settings-content-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-1 pr-6 -mr-4">
             <section v-if="activeSettingsTab === 'editor'" data-settings-search-id="editor" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('editor')]">
               <div class="grid gap-4 md:grid-cols-[1fr_auto]">
                 <!-- Font Family -->
@@ -16052,6 +16052,16 @@ LIMIT 100;</pre>
 @media (min-width: 1024px) {
   .settings-layout {
     flex-direction: row !important;
+  }
+
+  /* Center the page's settings content without narrowing its scroll container,
+     so the scrollbar stays at the right edge of the page. The dialog variant stays unchanged. */
+  .settings-page .settings-page-frame,
+  .settings-page .settings-content-scroll > section {
+    width: 100%;
+    max-width: 43rem;
+    margin-left: auto;
+    margin-right: auto;
   }
 
   .settings-category-nav {

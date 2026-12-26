@@ -129,7 +129,7 @@ import {
   tabTooltipLines,
 } from "@/lib/tabs/tabPresentation";
 import { queryTabExternalFilePath } from "@/lib/sql/sqlFileOpen";
-import { activeTabSidebarTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
+import { activeTabSidebarTarget, findNodePathForTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import "./appTabBar.css";
 import type { QueryTab } from "@/types/database";
 import { buildConnectionDatabaseTabGroupStripEntries, databaseGroupKey as sidebarDatabaseTabGroupKey, type TabGroupTreeGuide } from "@/lib/tabs/tabGroupTree";
@@ -2005,6 +2005,41 @@ function isDirtyTab(tab: QueryTab) {
   return queryStore.dirtyTabIds.has(tab.id);
 }
 
+const dataTabComments = computed(() => {
+  const comments = new Map<string, string>();
+  if (!settingsStore.editorSettings.dataTabShowTableComment) return comments;
+
+  for (const tab of props.tabs) {
+    if (tab.mode !== "data") continue;
+    let comment = tab.tableComment?.trim();
+    if (tab.tableComment === undefined) {
+      const target = activeTabSidebarTarget(tab);
+      if (target?.type !== "table") continue;
+      // Match only the effective schema so similarly named tables cannot lend a comment.
+      const schema = target.schema || target.database;
+      const root = schema && connectionStore.findConnectionNode(tab.connectionId);
+      if (root && root.children?.length) {
+        const path = findNodePathForTarget({ ...target, schema, catalog: tab.tableMeta?.catalog ?? target.catalog }, root.children);
+        comment = path?.[path.length - 1]?.comment?.trim();
+      }
+    }
+    if (comment) comments.set(tab.id, comment);
+  }
+  return comments;
+});
+
+function tabTooltipDetails(tab: QueryTab) {
+  const lines = tabTooltipLines(tab, t);
+  const comment = dataTabComments.value.get(tab.id);
+  if (!comment) return lines;
+
+  const label = t("tabs.tooltipTableComment");
+  const line = lines.find((entry) => entry.label === label);
+  if (line) line.value = comment;
+  else lines.push({ label, value: comment });
+  return lines;
+}
+
 function tabTitleStyle(tab: QueryTab): CSSProperties | undefined {
   return dirtyTabTitleStyle(isDirtyTab(tab));
 }
@@ -2726,6 +2761,7 @@ watch(
     settingsStore.editorSettings.tabGroupRows,
     tabGroupOrderRanks.value,
     settingsStore.editorSettings.tabMaxWidth,
+    dataTabComments.value,
     compactTabTitle.value,
     settingsStore.editorSettings.duplicateTabTitleMode,
     settingsStore.editorSettings.connectionTabTitleFormat,
@@ -3073,9 +3109,12 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                             />
                             <span v-else-if="!isTabBarCollapsed" class="inline-flex min-w-0 flex-1 items-center gap-0.5 overflow-hidden text-foreground">
                               <span v-if="isDirtyTab(entry.tab)" aria-hidden="true" class="dirty-tab-marker">*</span>
-                              <span class="flex min-w-0 flex-1 items-center overflow-hidden">
-                                <span class="min-w-0 truncate" :style="tabTitleStyle(entry.tab)" data-tab-title-base>{{ tabTitleBase(entry.tab) }}</span>
-                                <span v-if="tabTitleSuffixText(entry.tab)" class="tab-title-suffix max-w-full shrink-0 overflow-hidden pl-1 text-ellipsis whitespace-nowrap" :style="tabTitleStyle(entry.tab)" data-tab-title-suffix>{{ tabTitleSuffixText(entry.tab) }}</span>
+                              <span class="min-w-0 flex-1 overflow-hidden" :class="dataTabComments.has(entry.tab.id) ? 'leading-[0.875rem]' : ''">
+                                <span class="flex min-w-0 items-center overflow-hidden">
+                                  <span class="min-w-0 truncate" :style="tabTitleStyle(entry.tab)" data-tab-title-base>{{ tabTitleBase(entry.tab) }}</span>
+                                  <span v-if="tabTitleSuffixText(entry.tab)" class="tab-title-suffix max-w-full shrink-0 overflow-hidden pl-1 text-ellipsis whitespace-nowrap" :style="tabTitleStyle(entry.tab)" data-tab-title-suffix>{{ tabTitleSuffixText(entry.tab) }}</span>
+                                </span>
+                                <span v-if="dataTabComments.has(entry.tab.id)" class="block max-w-48 truncate text-[0.625rem] leading-3 text-muted-foreground" data-tab-table-comment>{{ dataTabComments.get(entry.tab.id) }}</span>
                               </span>
                             </span>
                             <ReadOnlySessionControl v-if="!isTabBarCollapsed" :connection-id="entry.tab.connectionId" compact />
@@ -3104,7 +3143,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                           {{ tabTitleText(entry.tab) }}
                         </TooltipContent>
                         <TooltipContent v-else :side="tabTooltipSide" surface="popover" class="grid w-max min-w-40 max-w-[min(28rem,calc(100vw-24px))] grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 p-2 text-xs leading-5">
-                          <template v-for="line in tabTooltipLines(entry.tab, t)" :key="line.label">
+                          <template v-for="line in tabTooltipDetails(entry.tab)" :key="line.label">
                             <span class="whitespace-nowrap text-muted-foreground">{{ line.label }}</span>
                             <span class="min-w-0 whitespace-pre-wrap break-all font-mono text-foreground/90">{{ line.value }}</span>
                           </template>

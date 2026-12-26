@@ -10855,6 +10855,8 @@ export default withEnglishFallback({
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
+    dataTabShowTableComment: "Tab data menampilkan komentar tabel",
+    dataTabShowTableCommentDescription: "Menampilkan komentar tabel yang diketahui di bawah judul tab data; arahkan kursor untuk melihat komentar lengkap.",
     mcpWindowsNative: "Instal langsung di aplikasi desktop, tanpa perlu PowerShell atau CMD.",
     mcpManualCommands: "Perintah instalasi manual (hanya salin)",
     mcpCmdUnavailable: "CMD hanya mendukung Windows x64, perlu memperoleh nomor versi stabil terlebih dahulu.",

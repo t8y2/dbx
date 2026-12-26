@@ -388,6 +388,13 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.tabMaxWidthUnlimited", "settings.tabMaxWidthCompact", "settings.tabMaxWidthMedium", "settings.tabMaxWidthStandard", "settings.tabMaxWidthWide"],
   },
   {
+    id: "appearance-data-tab-show-table-comment",
+    category: "appearance",
+    titleKey: "settings.dataTabShowTableComment",
+    descriptionKey: "settings.dataTabShowTableCommentDescription",
+    targetId: "data-tab-show-table-comment",
+  },
+  {
     id: "appearance-connection-tab-colors",
     category: "appearance",
     titleKey: "settings.colorizeConnectionTabs",

@@ -11742,6 +11742,8 @@ export default withEnglishFallback({
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
+    dataTabShowTableComment: "데이터 탭에 테이블 주석 표시",
+    dataTabShowTableCommentDescription: "데이터 탭 제목 아래에 알려진 테이블 주석을 표시하며, 마우스를 올리면 전체 주석을 볼 수 있습니다.",
     mcpWindowsNative: "데스크톱에서 직접 설치하며 PowerShell이나 CMD가 필요 없습니다.",
     mcpManualCommands: "수동 설치 명령(복사만)",
     mcpCmdUnavailable: "CMD는 Windows x64만 지원하므로 먼저 안정적인 버전 번호를 가져와야 합니다.",

@@ -11327,6 +11327,8 @@ export default {
     tabDoubleClickActionNone: "Do nothing",
     tabDoubleClickActionDescription: "Rename tab: query tabs are renamed and data tabs toggle Zen mode. Close tab: double-click to close a tab, including data tabs.",
     tabMaxWidth: "Maximum tab width",
+    dataTabShowTableComment: "Show table comments in data tabs",
+    dataTabShowTableCommentDescription: "Show known table comments below the data tab title and display the full comment on hover.",
     tabMaxWidthDescription: "Limit the maximum width of horizontal tabs, truncating long titles with ellipsis. Hover to view the full title.",
     tabMaxWidthUnlimited: "Unlimited (adaptive)",
     tabMaxWidthCompact: "Compact (160px)",

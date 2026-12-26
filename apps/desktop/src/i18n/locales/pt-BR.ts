@@ -12039,6 +12039,8 @@ export default withEnglishFallback({
     searchFontStack: "Pesquise ou insira fontes, separadas por vírgulas",
     queryResultsOnRight: "Exibir resultados da consulta à direita",
     queryResultsOnRightDescription: "Exibir os resultados da consulta à direita do editor SQL. Quando desativado, exibir abaixo do editor.",
+    dataTabShowTableComment: "Mostrar comentários da tabela na aba de dados",
+    dataTabShowTableCommentDescription: "Mostrar comentários conhecidos da tabela abaixo do título da aba de dados; passe o mouse para ver o comentário completo.",
     mcpWindowsNative: "Instalação direta no desktop, sem precisar de PowerShell ou CMD.",
     mcpManualCommands: "Comando de instalação manual (somente copiar)",
     mcpCmdUnavailable: "O CMD só é compatível com Windows x64; é necessário obter primeiro o número da versão estável.",

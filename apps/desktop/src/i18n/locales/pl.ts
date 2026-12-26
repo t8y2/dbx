@@ -10918,6 +10918,8 @@ export default withEnglishFallback({
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
+    dataTabShowTableComment: "Pokaż komentarze tabel w karcie danych",
+    dataTabShowTableCommentDescription: "Wyświetlaj znane komentarze tabel pod tytułem karty danych; najedź kursorem, aby zobaczyć pełny komentarz.",
     mcpWindowsNative: "Instalacja bezpośrednio w aplikacji desktopowej, bez PowerShell lub CMD.",
     mcpManualCommands: "Polecenie instalacji ręcznej (tylko kopiuj)",
     mcpCmdUnavailable: "CMD obsługuje tylko Windows x64; najpierw pobierz stabilny numer wersji.",

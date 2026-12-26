@@ -96,7 +96,7 @@ afterEach(() => {
   }
 });
 
-async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string }, onOpenChange?: (open: boolean) => void) {
+async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string; prefillTable?: string; prefillAllDatabases?: boolean }, onOpenChange?: (open: boolean) => void, initiallyDisabled = false) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -110,9 +110,9 @@ async function mountDialog(prefill: { prefillConnectionId: string; prefillDataba
   mounted.push({ app, host });
   app.mount(host);
   await vi.waitFor(() => {
-    const exportButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "databaseExport.export");
+    const exportButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === (prefill.prefillAllDatabases ? "databaseExport.exportAllDatabases" : "databaseExport.export"));
     expect(exportButton).toBeDefined();
-    expect(exportButton!.disabled).toBe(false);
+    expect(exportButton!.disabled).toBe(initiallyDisabled);
   });
   return host;
 }
@@ -196,4 +196,119 @@ it("enables native scrollbars on the three portalled export menus and keeps the 
   expect(cancel.querySelector("svg.lucide-x")).not.toBeNull();
   cancel.click();
   expect(onOpenChange).toHaveBeenCalledWith(false);
+});
+
+async function selectOption(host: HTMLElement, index: number, label: string) {
+  const trigger = host.querySelectorAll<HTMLElement>('[data-slot="select-trigger"]')[index]!;
+  trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  const item = await vi.waitFor(() => {
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent?.trim() === label);
+    expect(option).toBeDefined();
+    return option!;
+  });
+  item.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).toBeNull());
+}
+
+const postgresPrefill = { prefillConnectionId: postgresConnection.id, prefillDatabase: "analytics_dw", prefillSchema: "public" };
+
+it("keeps the latest source connection's databases when the previous list arrives late", async () => {
+  const host = await mountDialog(postgresPrefill);
+  const previous = Promise.withResolvers<{ name: string }[]>();
+  mocks.listDatabases.mockReturnValueOnce(previous.promise).mockResolvedValueOnce([{ name: "live_db" }]);
+  await selectOption(host, 0, mysqlConnection.name);
+  await selectOption(host, 0, postgresConnection.name);
+  await vi.waitFor(() => expect(mocks.listTables).toHaveBeenLastCalledWith(postgresConnection.id, "live_db", "public"));
+  previous.resolve([{ name: "old_db" }]);
+  await previous.promise;
+  await nextTick();
+  expect(host.querySelectorAll('[data-slot="select-trigger"]')[1]?.textContent).toContain("live_db");
+});
+
+it("keeps schema options bound to the current database after a rapid round trip", async () => {
+  const host = await mountDialog(postgresPrefill);
+  const previous = Promise.withResolvers<string[]>();
+  mocks.listSchemas.mockReturnValueOnce(previous.promise).mockResolvedValueOnce(["active_schema"]);
+  await selectOption(host, 1, "order_center");
+  await selectOption(host, 1, "analytics_dw");
+  await vi.waitFor(() => expect(mocks.listTables).toHaveBeenLastCalledWith(postgresConnection.id, "analytics_dw", "active_schema"));
+  previous.resolve(["stale_schema"]);
+  await previous.promise;
+  await nextTick();
+  expect(mocks.listTables).toHaveBeenLastCalledWith(postgresConnection.id, "analytics_dw", "active_schema");
+  expect(host.querySelectorAll('[data-slot="select-trigger"]')[2]?.textContent).toContain("active_schema");
+});
+
+it.each(["success", "error"])("ignores a late table %s from a previously selected schema", async (outcome) => {
+  const host = await mountDialog(postgresPrefill);
+  const previous = Promise.withResolvers<{ name: string; table_type: string }[]>();
+  mocks.listTables.mockReturnValueOnce(previous.promise).mockResolvedValueOnce([{ name: "current_table", table_type: "TABLE" }]);
+  await selectOption(host, 2, "reporting");
+  await selectOption(host, 2, "public");
+  await vi.waitFor(() => expect(host.textContent).toContain("current_table"));
+  if (outcome === "error") previous.reject(new Error("stale failure"));
+  else previous.resolve([{ name: "obsolete_table", table_type: "TABLE" }]);
+  await previous.promise.catch(() => undefined);
+  await nextTick();
+  expect(host.textContent).toContain("current_table");
+  expect(host.textContent).not.toContain("obsolete_table");
+  expect(host.textContent).not.toContain("databaseExport.tableLoadError");
+});
+
+it("keeps a preselected table when the current schema is picked again", async () => {
+  const host = await mountDialog({ ...postgresPrefill, prefillTable: "orders" });
+  expect(mocks.listSchemas).toHaveBeenCalledTimes(1);
+  await selectOption(host, 2, "public");
+  expect(mocks.listTables).toHaveBeenCalledTimes(1);
+  const table = [...host.querySelectorAll("button")].find((el) => el.textContent?.trim() === "customers")!;
+  expect(table.querySelector(".lucide-square")).not.toBeNull();
+});
+
+it("uses the Oracle schema list even when the database name is a service name", async () => {
+  const oracle = { ...postgresConnection, id: "oracle", name: "Oracle", db_type: "oracle", database: "ORCL" } as ConnectionConfig;
+  mocks.connections = [oracle];
+  mocks.listDatabases.mockResolvedValue([{ name: "ORCL" }]);
+  mocks.listSchemas.mockResolvedValue(["HR", "SALES"]);
+  const host = await mountDialog({ prefillConnectionId: oracle.id, prefillDatabase: "ORCL", prefillSchema: "HR" });
+  expect(mocks.listTables).toHaveBeenLastCalledWith("oracle", "HR", "HR");
+  await selectOption(host, 1, "SALES");
+  expect(mocks.listTables).toHaveBeenLastCalledWith("oracle", "SALES", "SALES");
+});
+
+it("does not resolve individual schemas or tables for an all-databases export", async () => {
+  mocks.listDatabases.mockResolvedValue([{ name: "analytics_dw" }]);
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, prefillDatabase: "", prefillAllDatabases: true });
+  expect(host.textContent).toContain("analytics_dw");
+  expect(mocks.listSchemas).not.toHaveBeenCalled();
+  expect(mocks.listTables).not.toHaveBeenCalled();
+});
+
+it.each(["connection", "database", "schema", "mysql"])("retries a failed %s load without widening the prefilled export", async (stage) => {
+  const mysql = stage === "mysql";
+  const prefill = mysql ? { prefillConnectionId: mysqlConnection.id, prefillDatabase: "order_center" } : { ...postgresPrefill, prefillSchema: "reporting" };
+  const failedCall = stage === "connection" ? mocks.listDatabases : stage === "database" ? mocks.listSchemas : mocks.listTables;
+  failedCall.mockRejectedValueOnce(new Error("temporary read failure"));
+  const host = await mountDialog({ ...prefill, prefillTable: "orders" }, undefined, true);
+  await vi.waitFor(() => expect(failedCall).toHaveBeenCalledOnce());
+  if (stage === "connection") await selectOption(host, 0, postgresConnection.name);
+  else if (stage === "schema") await selectOption(host, 2, "reporting");
+  else await selectOption(host, 1, prefill.prefillDatabase);
+  await vi.waitFor(() => expect(failedCall).toHaveBeenCalledTimes(2));
+  expect(mocks.listTables).toHaveBeenLastCalledWith(prefill.prefillConnectionId, prefill.prefillDatabase, mysql ? "order_center" : "reporting");
+  const other = [...host.querySelectorAll("button")].find((el) => el.textContent?.trim() === "customers");
+  expect(other?.querySelector(".lucide-square")).toBeTruthy();
+});
+
+it.each(["schema", "table"])("does not fall back to a broader export if the requested %s disappears during retry", async (missing) => {
+  const schemaMissing = missing === "schema";
+  const failedCall = schemaMissing ? mocks.listSchemas : mocks.listTables;
+  failedCall.mockRejectedValueOnce(new Error("temporary failure")).mockResolvedValueOnce(schemaMissing ? ["public"] : [{ name: "customers", table_type: "TABLE" }]);
+  const host = await mountDialog({ ...postgresPrefill, prefillSchema: "reporting", prefillTable: "orders" }, undefined, true);
+  await vi.waitFor(() => expect(failedCall).toHaveBeenCalledOnce());
+  if (schemaMissing) await selectOption(host, 1, "analytics_dw");
+  else await selectOption(host, 2, "reporting");
+  const exportButton = [...host.querySelectorAll("button")].find((el) => el.textContent?.trim() === "databaseExport.export")!;
+  expect(exportButton.disabled).toBe(true);
+  if (schemaMissing) expect(mocks.listTables).not.toHaveBeenCalled();
+  else expect(host.textContent).toContain("databaseExport.tableLoadError");
 });

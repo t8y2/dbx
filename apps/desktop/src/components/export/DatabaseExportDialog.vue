@@ -13,7 +13,7 @@ import ConnectionGroupBadge from "@/components/connection/ConnectionGroupBadge.v
 import * as api from "@/lib/backend/api";
 import type { DatabaseExportSelectedObject, ExportProgress } from "@/lib/backend/api";
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
-import { databaseOptionsForConnection, fetchNamespaceOptionsForConnection } from "@/composables/useDatabaseOptions";
+import { databaseOptionsForConnection, fetchNamespaceOptionsForConnection, namespaceOptionsAreSchemas } from "@/composables/useDatabaseOptions";
 import { buildAllDatabaseExportPlan, filterExportableSchemas, generateDatabaseExportId, runDatabaseExportUntilTerminal, runWithDatabaseBackupSnapshot, shouldUseDatabaseBackupSnapshot, type AllDatabaseExportPlanItem } from "@/lib/export/databaseExport";
 import { buildSelectedTablesPayload, databaseExportSelectedObjectsRequest, isDatabaseExportTableSelectionValid, splitDatabaseExportObjectSelection } from "@/lib/export/databaseExportSelection";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -184,9 +184,6 @@ async function revealExportFile() {
 }
 
 const currentTime = ref(Date.now());
-const pendingPrefillTable = ref("");
-const pendingPrefillTables = ref<string[]>([]);
-const pendingPrefillObjects = ref<DatabaseExportSelectedObject[]>([]);
 const exportAllDatabases = ref(false);
 const batchDatabaseIndex = ref(0);
 const batchDatabaseTotal = ref(0);
@@ -345,16 +342,40 @@ function toastDatabaseExportCompletion(errorCount: number, errorSummary: string 
 
 const canChangeQueryTimeout = computed(() => !!connectionId.value && !!exportWarning.value && isQueryTimeoutErrorMessage(exportWarning.value));
 
-async function loadDatabases(connId: string) {
+// A selection change invalidates all downstream requests, even after A → B → A.
+let selectionVersion = 0;
+// Retrying the same failed request must not expand a preselected object list
+// to the whole schema. A manual change of target drops the prefill.
+let prefillPending = false;
+function beginSelection(prefill: boolean) {
+  prefillPending = prefill;
+  const version = ++selectionVersion;
+  tables.value = [];
+  selectedTables.value = [];
+  selectedOtherObjects.value = null;
+  tableError.value = null;
+  loadingTables.value = false;
+  return () => version === selectionVersion && open.value && !disposed;
+}
+
+async function selectConnection(connId: string, opening = false) {
+  if (!opening && connId === connectionId.value && (loadingMeta.value || databases.value.length)) return;
+  const prefill = opening || (prefillPending && connId === connectionId.value);
+  const current = beginSelection(prefill);
+  connectionId.value = connId;
+  database.value = "";
+  databases.value = [];
+  selectedDatabases.value = [];
+  schema.value = "";
+  schemas.value = [];
+  loadingMeta.value = !!connId;
   if (!connId) return;
-  loadingMeta.value = true;
   try {
     await store.ensureConnected(connId);
+    if (!current()) return;
     const config = store.getConfig(connId);
     let names: string[];
-    if (config?.db_type === "dameng") {
-      // 达梦的"数据库"概念对应 schema，使用 fetchNamespaceOptionsForConnection
-      // 内部已正确处理达梦：通过 listSchemas 获取 schema 列表而非用户列表
+    if (config && isSingleDb.value && namespaceOptionsAreSchemas(config)) {
       names = await fetchNamespaceOptionsForConnection(connId, config);
     } else {
       const dbs = await api.listDatabases(connId);
@@ -363,63 +384,73 @@ async function loadDatabases(connId: string) {
         config,
       );
     }
+    if (!current()) return;
     databases.value = names;
     selectedDatabases.value = exportAllDatabases.value ? [...names] : [];
-    tables.value = [];
-    selectedTables.value = [];
-
-    // 单数据库架构下（达梦、Oracle 等），databases 实际是 schema 列表，
-    // 直接作为 schemas 使用，并将 database 初始值设为第一个 schema
-    // 这样做的原因是：单数据库架构中"源数据库"与"Schema"没有层级关系，
-    // 所有 schema 都在同一个数据库实例中，因此 schema 同时作为 database 参数
-    if (config?.db_type && isSingleDatabase(config.db_type)) {
-      schemas.value = names;
-      schema.value = names.length === 1 ? names[0] : "";
-      database.value = schema.value;
-    } else {
-      database.value = names.length === 1 ? names[0] : "";
-      schemas.value = [];
-      schema.value = "";
-    }
-  } catch {
-    databases.value = [];
+  } catch (error) {
+    if (current()) toast(String(error), 5000);
+    return;
   } finally {
-    loadingMeta.value = false;
+    if (current()) loadingMeta.value = false;
+  }
+
+  if (exportAllDatabases.value) return;
+  const initial = (prefill && props.prefillDatabase) || (databases.value.length === 1 ? databases.value[0] : "");
+  // 单数据库架构下，源数据库与 Schema 为同一级，直接使用已加载的列表。
+  if (isSingleDb.value) {
+    schemas.value = databases.value;
+    const selected = (prefill && props.prefillSchema) || initial;
+    if (schemas.value.includes(selected)) void selectSchema(selected, prefill);
+  } else if (initial) {
+    void selectDatabase(initial, prefill);
   }
 }
 
-async function loadSchemas(preferredSchema = "") {
-  if (!connectionId.value || !database.value) return;
+async function selectDatabase(db: string, prefill = prefillPending && db === database.value) {
+  if (db === database.value && schema.value && tableError.value) return selectSchema(schema.value);
+  if (db === database.value && schema.value) return;
+  const current = beginSelection(prefill);
+  database.value = db;
+  schemas.value = [];
+  schema.value = "";
+  if (!connectionId.value || !db) return;
   const config = store.getConfig(connectionId.value);
   if (!isSchemaAware(config?.db_type)) {
-    schemas.value = [];
-    schema.value = database.value;
+    void selectSchema(db, prefill);
     return;
   }
-
-  const schemaList = filterExportableSchemas(await api.listSchemas(connectionId.value, database.value), config?.db_type);
-  const selected = preferredSchema && schemaList.includes(preferredSchema) ? preferredSchema : schemaList.includes("public") ? "public" : (schemaList[0] ?? "");
-  schemas.value = schemaList;
-  schema.value = selected;
+  try {
+    const schemaList = filterExportableSchemas(await api.listSchemas(connectionId.value, db), config?.db_type);
+    if (!current()) return;
+    schemas.value = schemaList;
+    const preferred = prefill && props.prefillSchema;
+    if (preferred && !schemaList.includes(preferred)) return;
+    const selected = preferred || (schemaList.includes("public") ? "public" : (schemaList[0] ?? ""));
+    void selectSchema(selected, prefill);
+  } catch (error) {
+    if (current()) toast(String(error), 5000);
+  }
 }
 
-async function loadTables(preferredTable = "", preferredTables: string[] = [], preferredObjects: DatabaseExportSelectedObject[] = []) {
-  if (schema.value === POSTGRES_ALL_SCHEMAS) {
-    tables.value = [];
-    selectedTables.value = [];
-    loadingTables.value = false;
-    tableError.value = null;
-    return;
-  }
-  if (!connectionId.value || !database.value || !schema.value) return;
+async function selectSchema(value: string, prefill = prefillPending && value === schema.value) {
+  if (value === schema.value && !tableError.value) return;
+  const current = beginSelection(prefill);
+  schema.value = value;
+  if (isSingleDb.value) database.value = value;
+  if (!connectionId.value || !database.value || !value || value === POSTGRES_ALL_SCHEMAS) return;
   loadingTables.value = true;
-  tableError.value = null;
-  tables.value = [];
-  selectedTables.value = [];
-  selectedOtherObjects.value = null;
+  const preferredTable = prefill ? props.prefillTable : "";
+  const preferredTables = prefill ? (props.prefillTables ?? []) : [];
+  const preferredObjects = prefill ? (props.prefillObjects ?? []) : [];
   try {
-    const tableInfos = await api.listTables(connectionId.value, database.value, schema.value);
+    const tableInfos = await api.listTables(connectionId.value, database.value, value);
+    if (!current()) return;
     const names = sortDatabaseTableNames(tableInfos.map((table) => table.name));
+    if (preferredTable && !preferredTables.length && !preferredObjects.length && !names.includes(preferredTable)) {
+      tableError.value = t("databaseBackup.selectedTablesUnavailable");
+      return;
+    }
+    prefillPending = false;
     tables.value = names;
     // Kingbase 系的 listTables 同时返回视图（relkind v/m）；预填里命中视图的项
     // 必须走 include_objects 通道，否则后端对象门会静默丢弃它们。
@@ -438,11 +469,11 @@ async function loadTables(preferredTable = "", preferredTables: string[] = [], p
       includeObjects.value = true;
     }
     const matchedTableNames = names.filter((name) => preferredSet.has(name));
-    selectedTables.value = preferredSet.size > 0 || nonTablePrefills.length > 0 ? [...matchedTableNames, ...nonTablePrefills] : preferredTable && names.includes(preferredTable) ? [preferredTable] : [...names];
+    selectedTables.value = preferredSet.size > 0 || nonTablePrefills.length > 0 ? [...matchedTableNames, ...nonTablePrefills] : preferredTable ? [preferredTable] : [...names];
   } catch (e: any) {
-    tableError.value = e?.message || String(e);
+    if (current()) tableError.value = e?.message || String(e);
   } finally {
-    loadingTables.value = false;
+    if (current()) loadingTables.value = false;
   }
 }
 
@@ -1106,20 +1137,6 @@ async function cancelExport() {
 function resetState() {
   desktopTaskStatus.value = null;
   executionMode.value = getDefaultExportExecutionMode();
-  connectionId.value = "";
-  database.value = "";
-  databases.value = [];
-  schema.value = "";
-  schemas.value = [];
-  tables.value = [];
-  selectedTables.value = [];
-  selectedOtherObjects.value = null;
-  tableError.value = null;
-  pendingPrefillTable.value = "";
-  pendingPrefillTables.value = [];
-  pendingPrefillObjects.value = [];
-  exportAllDatabases.value = false;
-  selectedDatabases.value = [];
   databaseFilter.value = "";
   applyStoredExportOptions();
   isExporting.value = false;
@@ -1179,75 +1196,13 @@ const progressStatusText = computed(() => {
   });
 });
 
-const skipConnectionWatch = ref(false);
-
-watch(connectionId, (id) => {
-  if (skipConnectionWatch.value) {
-    skipConnectionWatch.value = false;
-    return;
-  }
-  database.value = "";
-  databases.value = [];
-  selectedDatabases.value = [];
-  schemas.value = [];
-  schema.value = "";
-  tables.value = [];
-  selectedTables.value = [];
-  tableError.value = null;
-  loadDatabases(id);
-});
-
-watch(database, (db) => {
-  if (exportAllDatabases.value) return;
-  // 单数据库架构下，"源数据库"由 schema 驱动，跳过此处的 schema 重新加载
-  if (isSingleDb.value) return;
-  schema.value = "";
-  schemas.value = [];
-  tables.value = [];
-  selectedTables.value = [];
-  tableError.value = null;
-  if (db) loadSchemas(props.prefillSchema).catch((e) => toast(String(e), 5000));
-});
-
-watch(schema, (value) => {
-  if (exportAllDatabases.value) return;
-  // 单数据库架构下，schema 即 database，同步 database 值
-  if (isSingleDb.value) {
-    database.value = value;
-  }
-  tables.value = [];
-  selectedTables.value = [];
-  selectedOtherObjects.value = null;
-  tableError.value = null;
-  const preferredTable = pendingPrefillTable.value;
-  const preferredTables = pendingPrefillTables.value;
-  const preferredObjects = pendingPrefillObjects.value;
-  pendingPrefillTable.value = "";
-  pendingPrefillTables.value = [];
-  pendingPrefillObjects.value = [];
-  if (value === POSTGRES_ALL_SCHEMAS) return;
-  if (value) loadTables(preferredTable, preferredTables, preferredObjects).catch((e) => toast(String(e), 5000));
-});
-
 watch(
   open,
-  async (val) => {
-    if (val) {
-      resetState();
-      exportAllDatabases.value = props.prefillAllDatabases ?? false;
-      pendingPrefillTable.value = props.prefillTable ?? "";
-      pendingPrefillTables.value = props.prefillTables ?? [];
-      pendingPrefillObjects.value = props.prefillObjects ?? [];
-      if (props.prefillConnectionId) {
-        skipConnectionWatch.value = true;
-        connectionId.value = props.prefillConnectionId;
-        await loadDatabases(props.prefillConnectionId);
-        if (props.prefillDatabase) {
-          database.value = props.prefillDatabase;
-          await loadSchemas(props.prefillSchema);
-        }
-      }
-    }
+  (val) => {
+    if (!val) return;
+    resetState();
+    exportAllDatabases.value = props.prefillAllDatabases ?? false;
+    void selectConnection(props.prefillConnectionId ?? "", true);
   },
   { immediate: true },
 );
@@ -1295,7 +1250,7 @@ watch(
         <div v-if="!isExporting && !exportDone && !exportError && !exportCancelled" class="space-y-3">
           <div class="min-w-0 space-y-1.5">
             <Label class="text-xs">{{ t("transfer.sourceConnection") }}</Label>
-            <Select :model-value="connectionId" @update:model-value="(v: any) => (connectionId = String(v))">
+            <Select :model-value="connectionId" @update:model-value="(v: any) => selectConnection(String(v))">
               <SelectTrigger class="h-8 w-full text-xs">
                 <div class="flex min-w-0 items-center gap-2">
                   <DatabaseIcon v-if="connectionId" :db-type="connectionIconType(connectionId)" class="w-3.5 h-3.5 shrink-0" />
@@ -1349,7 +1304,7 @@ watch(
           <div v-else-if="(databases.length && !isSingleDb) || schemas.length" class="grid grid-cols-1 gap-3" :class="databases.length && !isSingleDb && schemas.length ? 'sm:grid-cols-2' : ''">
             <div v-if="databases.length && !isSingleDb" class="min-w-0 space-y-1.5">
               <Label class="text-xs">{{ t("transfer.sourceDatabase") }}</Label>
-              <Select :model-value="database" @update:model-value="(v: any) => (database = String(v))">
+              <Select :model-value="database" @update:model-value="(v: any) => selectDatabase(String(v))">
                 <SelectTrigger class="h-8 w-full text-xs">
                   <SelectValue :placeholder="t('diff.selectDatabase')" />
                 </SelectTrigger>
@@ -1361,7 +1316,7 @@ watch(
 
             <div v-if="schemas.length" class="min-w-0 space-y-1.5">
               <Label class="text-xs">{{ t("diff.selectSchema") }}</Label>
-              <Select :model-value="schema" @update:model-value="(v: any) => (schema = String(v))">
+              <Select :model-value="schema" @update:model-value="(v: any) => selectSchema(String(v))">
                 <SelectTrigger class="h-8 w-full text-xs">
                   <SelectValue :placeholder="t('diff.selectSchema')" />
                 </SelectTrigger>

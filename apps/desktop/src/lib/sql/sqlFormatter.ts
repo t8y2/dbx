@@ -793,7 +793,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   const emptyLineMode = normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode !== "inherit" ? normalizedSettings.emptyLineMode : normalizedSettings.preserveEmptyLines ? "preserve" : "remove";
   const linesBetweenQueries =
     normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "remove" ? 0 : normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "single" && normalizedSettings.linesBetweenQueries === 2 ? 1 : normalizedSettings.linesBetweenQueries;
-  const options = sqlFormatterOptions({ ...normalizedSettings, linesBetweenQueries });
+  const options = sqlFormatterOptions({ ...normalizedSettings, linesBetweenQueries }, dialect);
   const routineComments = dialect === "oracle" ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
   // The external formatter reindents multiline block comments and drops CRs.
   // Preserve affected comments until all formatting and layout passes finish.

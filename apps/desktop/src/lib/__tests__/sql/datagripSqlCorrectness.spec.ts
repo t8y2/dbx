@@ -30,6 +30,13 @@ async function formatDialect(sql: string, dialect: DataGripDialect, overrides: P
 }
 
 describe("DataGrip literal and comment preservation", () => {
+  it("keeps PostgreSQL parameters intact alongside casts and JSON operators", async () => {
+    const output = await format("select :userId::int, $1 from events where payload ?| ? and payload ?& :keys;");
+    expect(output).toContain(":userId::int, $1");
+    expect(output).toContain("payload ?| ?");
+    expect(output).toContain("payload ?& :keys");
+  });
+
   it("keeps dollar-quoted procedure text byte-for-byte", async () => {
     const output = await format("SELECT $msg$BEGIN message END$msg$;");
     expect(output).toContain("$msg$BEGIN message END$msg$");

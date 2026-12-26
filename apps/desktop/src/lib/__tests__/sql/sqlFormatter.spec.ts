@@ -519,6 +519,24 @@ LIMIT 100;`);
     expect(formatted).toContain("FROM source_table m");
   });
 
+  it.each(["dbx", "classic", "clauseNewline"] as const)("keeps PostgreSQL JSON operators distinct from positional parameters with the %s layout", async (layoutStyle) => {
+    const sql = "select ?::jsonb from events where payload ?| ? and payload ?& :keys and id = ?";
+    const formatted = await formatSqlText(sql, "postgres", { layoutStyle });
+
+    expect(formatted).toContain("?::jsonb");
+    expect(formatted).toContain("payload ?| ?");
+    expect(formatted).toContain("payload ?& :keys");
+    expect(extractSqlParameters(formatted, { databaseType: "postgres" })).toEqual(["?1", "?2", "keys", "?3"]);
+  });
+
+  it("preserves a PostgreSQL parameter immediately before a line comment or subtraction", async () => {
+    const sql = "select ?-1 from events where id = ?-- keep :hidden\n and tenant = :tenant";
+    const formatted = await formatSqlText(sql, "postgres");
+    expect(formatted).toContain("-- keep :hidden");
+    expect(formatted).toMatch(/\?\s+-\s*1/);
+    expect(extractSqlParameters(formatted, { databaseType: "postgres" })).toEqual(["?1", "?2", "tenant"]);
+  });
+
   it("preserves DBX brace placeholders in generic and MySQL SQL", async () => {
     const sql = "SELECT ${x} AS shell_value, #{x} AS mybatis_value, '${date}' AS quoted_value";
 

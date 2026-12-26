@@ -58,7 +58,10 @@ const selected = computed(() => rows.value.find((row) => row.id === selectedId.v
 const selectedChoices = computed(() => selected.value?.definition?.choices ?? ["true", "false"]);
 const serialized = computed(() => writeConnectionParameters(document.value, entries.value));
 const externalChanged = computed(() => open.value && ((props.modelValue ?? "") !== sourceAtOpen.value || contextIdentity.value !== contextAtOpen.value));
-const sensitive = computed(() => rows.value.some((row) => !!row.entry && (row.definition?.secret || parameterIsSecret(row.key))));
+const sensitive = computed(() => {
+  // 原始文本还包含表格中未展示的 HiveConf 和 HiveVar
+  return rows.value.some((row) => !!row.entry && (row.definition?.secret || parameterIsSecret(row.key))) || document.value.suffix.split(/[?#;&]/).some((part) => parameterIsSecret(part.split("=", 1)[0]));
+});
 const entryError = (entry: ParameterEntry): string => {
   const original = document.value.entries.find((item) => item.id === entry.id);
   if (original && original.key === entry.key && original.value === entry.value && original.hasEquals === entry.hasEquals) return "";

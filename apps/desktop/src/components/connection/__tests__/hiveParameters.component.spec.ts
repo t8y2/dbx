@@ -14,7 +14,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => ({
   connectionParameters: async () => ({ available: true, parameters: [] }),
 }));
 
-function mountDialog(db_type: ConnectionConfig["db_type"]) {
+function mountDialog(db_type: ConnectionConfig["db_type"], urlParams = "keytab=%2Ftmp%2Fhive.keytab;krb5Conf=%2Fetc%2Fkrb5.conf;principal=hive/argo@EXAMPLE.COM") {
   const editConfig: ConnectionConfig = {
     id: "hive-test",
     name: "Hive",
@@ -25,7 +25,7 @@ function mountDialog(db_type: ConnectionConfig["db_type"]) {
     port: 10000,
     username: "hive",
     password: "",
-    url_params: "keytab=%2Ftmp%2Fhive.keytab;krb5Conf=%2Fetc%2Fkrb5.conf;principal=hive/argo@EXAMPLE.COM",
+    url_params: urlParams,
   };
   const app = createApp({ render: () => h(TooltipProvider, {}, () => h(ConnectionDialog, { open: true, editConfig })) });
   app.use(createPinia());
@@ -44,6 +44,36 @@ it("shows the saved Kerberos principal in the ArgoDB authentication form", async
     await nextTick();
     expect(button("Kerberos").getAttribute("aria-pressed")).toBe("true");
     expect(Array.from(document.querySelectorAll("input"), (input) => input.value)).toContain("hive/argo@EXAMPLE.COM");
+  } finally {
+    app.unmount();
+  }
+});
+
+it("keeps the Hive sections and protects sensitive raw values after applying a session edit", async () => {
+  const suffix = "?hive.exec.dynamic.partition=true#SourceTable=events;token=private";
+  const app = mountDialog("hive", "transportMode=http;httpPath=gateway" + suffix);
+  try {
+    await nextTick();
+    const open = document.querySelector<HTMLButtonElement>("#connection-parameters-open")!;
+    open.click();
+    await nextTick();
+    button("httpPath").click();
+    await nextTick();
+    const input = document.querySelector<HTMLInputElement>("#connection-parameter-value")!;
+    expect(input.value).toBe("gateway");
+    input.value = "new";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    button("应用").click();
+    await nextTick();
+    open.click();
+    await nextTick();
+    button("原始文本").click();
+    await nextTick();
+    expect(document.querySelector("#connection-parameter-raw")).toBeNull();
+    button("显示原始文本").click();
+    await nextTick();
+    expect(document.querySelector<HTMLTextAreaElement>("#connection-parameter-raw")!.value).toBe("transportMode=http;httpPath=new" + suffix);
   } finally {
     app.unmount();
   }

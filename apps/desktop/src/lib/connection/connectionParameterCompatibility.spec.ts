@@ -51,6 +51,38 @@ describe("existing connection controls preserve parameter-editor documents", () 
     expect(hasHiveJdbcParameterSemicolon(context, raw)).toBe(false);
     expect(parseConnectionParameters(raw, connectionParameterSyntax(context)).entries[0].value).toBe("/tmp/a;b.keytab");
   });
+  it("edits and saves Hive session parameters before HiveConf and HiveVar", () => {
+    const syntax = connectionParameterSyntax({ db_type: "hive" });
+    const suffix = "?hive.exec.dynamic.partition=true#SourceTable=events";
+    const document = parseConnectionParameters("transportMode=http;httpPath=gateway" + suffix, syntax);
+    expect(document.entries.map((entry) => entry.value)).toEqual(["http", "gateway"]);
+    document.entries[1].value = "new?#";
+    const edited = writeConnectionParameters(document, document.entries);
+    const session = "transportMode=http;httpPath=new%3F%23";
+    expect(edited).toEqual({ value: session + suffix, errors: [] });
+    const form = hiveKerberosFormConfig(edited.value);
+    const saved = applyHiveKerberosSubmitConfig({ ...form, urlParams: edited.value, authMode: "kerberos", principal: "hive/_HOST@EXAMPLE.COM" });
+    expect(saved.urlParams).toBe(session + ";principal=hive/_HOST@EXAMPLE.COM" + suffix);
+    expect(applyHiveKerberosUrlParams(saved.urlParams, false, "")).toBe(edited.value);
+  });
+  it.each(["?x=1&principal=conf#y=2;principal=var", "#x=1;auth=kerberos", "?hive.exec.dynamic.partition=true"])("keeps an empty session distinct from %s", (suffix) => {
+    const document = parseConnectionParameters(suffix, connectionParameterSyntax({ db_type: "hive" }));
+    expect(document.entries).toEqual([]);
+    expect(hiveKerberosFormConfig(suffix)).toMatchObject({ authMode: "none", principal: "" });
+    const entry = { id: "new", key: "ssl", value: "true", hasEquals: true, editable: true };
+    expect(writeConnectionParameters(document, [entry]).value).toBe("ssl=true" + suffix);
+    expect(hiveParameterEditorValue(suffix, "kerberos", "hive/test")).toBe("principal=hive/test" + suffix);
+    expect(applyHiveKerberosUrlParams("principal=hive/test" + suffix, false, "")).toBe(suffix);
+  });
+  it("keeps the last case-insensitive session principal effective after saving", () => {
+    const urlParams = "principal=old&Principal=hive%2Flast%40EXAMPLE.COM?x=1;principal=conf#principal=var";
+    const form = hiveKerberosFormConfig(urlParams);
+    expect(form.principal).toBe("hive/last@EXAMPLE.COM");
+    const saved = applyHiveKerberosSubmitConfig({ ...form, urlParams });
+    expect(saved.urlParams).toBe("principal=hive%2Flast%40EXAMPLE.COM?x=1;principal=conf#principal=var");
+    expect(hiveKerberosFormConfig(saved.urlParams).principal).toBe(form.principal);
+    expect(hiveKerberosFormConfig("auth=kerberos;AUTH=noSasl;principal=old&principal=")).toMatchObject({ authMode: "none", principal: "" });
+  });
   it("preserves mixed Hive separators when editing a row and uses a semicolon for new rows", () => {
     const syntax = connectionParameterSyntax({ db_type: "hive" });
     const document = parseConnectionParameters("transportMode=http&httpPath=old;principal=hive/_HOST@EXAMPLE.COM", syntax);

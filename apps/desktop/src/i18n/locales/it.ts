@@ -11638,6 +11638,8 @@ export default withEnglishFallback({
     searchFontStack: "Cerca o inserisci font, separati da virgola",
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",
+    colorizeConnectionSidebar: "Colora lo sfondo della barra laterale in base al colore della connessione",
+    colorizeConnectionSidebarDescription: "Mostra nella barra laterale il colore della configurazione della connessione. I colori delle schede e dei gruppi personalizzati vengono impostati separatamente.",
     mcpWindowsNative: "Installazione diretta dall'app desktop, senza PowerShell o CMD.",
     mcpManualCommands: "Comando di installazione manuale (solo copia)",
     mcpCmdUnavailable: "CMD supporta solo Windows x64; è necessario prima ottenere un numero di versione stabile.",

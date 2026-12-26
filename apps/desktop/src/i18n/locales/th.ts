@@ -13599,6 +13599,8 @@ export default withEnglishFallback({
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
+    colorizeConnectionSidebar: "แยกสีพื้นหลังแถบด้านข้างตามสีการเชื่อมต่อ",
+    colorizeConnectionSidebarDescription: "แสดงสีของการกำหนดค่าการเชื่อมต่อในแถบด้านข้าง สีแท็บและสีกลุ่มที่กำหนดเองจะตั้งค่าแยกกัน",
     mcpWindowsNative: "ติดตั้งโดยตรงบนเดสก์ท็อป ไม่ต้องใช้ PowerShell หรือ CMD",
     mcpManualCommands: "คำสั่งติดตั้งด้วยตนเอง (คัดลอกเท่านั้น)",
     mcpCmdUnavailable: "CMD รองรับเฉพาะ Windows x64 เท่านั้น ต้องขอหมายเลขเวอร์ชันที่เสถียรก่อน",

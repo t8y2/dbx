@@ -10024,6 +10024,8 @@ export default withEnglishFallback({
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
+    colorizeConnectionSidebar: "Yan panelin fonunu bağlantı rənginə görə fərqləndir",
+    colorizeConnectionSidebarDescription: "Yan paneldə bağlantı konfiqurasiyasının rəngini göstər. Tab rəngi və xüsusi qrup rəngi ayrıca təyin olunur.",
     mcpWindowsNative: "Masaüstü tətbiqdən birbaşa quraşdırılır, PowerShell və ya CMD tələb olunmur.",
     mcpManualCommands: "Əl ilə quraşdırma əmri (yalnız kopyalayın)",
     mcpCmdUnavailable: "CMD yalnız Windows x64 dəstəkləyir, əvvəlcə sabit versiya nömrəsi əldə edilməlidir.",

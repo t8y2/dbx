@@ -1192,6 +1192,7 @@ export interface EditorSettings {
   tabWrapMaxRows: number;
   tabPlacement: TabPlacement;
   queryResultsOnRight: boolean;
+  colorizeConnectionSidebar: boolean;
   colorizeConnectionTabs: boolean;
   colorizeConnectionTabsScope: ConnectionTabColorScope;
   tabGroupMode: TabGroupMode;
@@ -1687,6 +1688,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabWrapMaxRows: 0,
   tabPlacement: "top",
   queryResultsOnRight: false,
+  colorizeConnectionSidebar: true,
   colorizeConnectionTabs: true,
   colorizeConnectionTabsScope: "all",
   tabGroupMode: "none",
@@ -2545,6 +2547,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabWrapMaxRows: normalizeTabWrapMaxRows(settings.tabWrapMaxRows),
     tabPlacement: normalizeTabPlacement(settings.tabPlacement),
     queryResultsOnRight: settings.queryResultsOnRight === true,
+    colorizeConnectionSidebar: typeof settings.colorizeConnectionSidebar === "boolean" ? settings.colorizeConnectionSidebar : DEFAULT_EDITOR_SETTINGS.colorizeConnectionSidebar,
     colorizeConnectionTabs: typeof settings.colorizeConnectionTabs === "boolean" ? settings.colorizeConnectionTabs : DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs,
     colorizeConnectionTabsScope: normalizeConnectionTabColorScope(settings.colorizeConnectionTabsScope),
     tabGroupMode: normalizeTabGroupMode(settings.tabGroupMode),
@@ -3636,6 +3639,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabWrapMaxRows !== undefined) editorSettings.value.tabWrapMaxRows = normalizeTabWrapMaxRows(partial.tabWrapMaxRows);
     if (partial.tabPlacement !== undefined) editorSettings.value.tabPlacement = normalizeTabPlacement(partial.tabPlacement);
     if (partial.queryResultsOnRight !== undefined) editorSettings.value.queryResultsOnRight = partial.queryResultsOnRight === true;
+    if (partial.colorizeConnectionSidebar !== undefined) editorSettings.value.colorizeConnectionSidebar = partial.colorizeConnectionSidebar === true;
     if (partial.colorizeConnectionTabs !== undefined) editorSettings.value.colorizeConnectionTabs = partial.colorizeConnectionTabs === true;
     if (partial.colorizeConnectionTabsScope !== undefined) editorSettings.value.colorizeConnectionTabsScope = normalizeConnectionTabColorScope(partial.colorizeConnectionTabsScope);
     if (partial.tabGroupMode !== undefined) editorSettings.value.tabGroupMode = normalizeTabGroupMode(partial.tabGroupMode);

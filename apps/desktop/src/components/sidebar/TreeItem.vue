@@ -1042,7 +1042,7 @@ const databaseOpenVisual = computed(() => {
 
 const connectionColor = computed(() => {
   const connectionId = activeNode.value.connectionId;
-  const explicitColor = connectionId ? connectionStore.getConfig(connectionId)?.color : undefined;
+  const explicitColor = connectionId && settingsStore.editorSettings.colorizeConnectionSidebar ? connectionStore.getConfig(connectionId)?.color : undefined;
   return explicitColor || activeNode.value.sidebarColor || "";
 });
 

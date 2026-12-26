@@ -17,17 +17,50 @@ const KRB5_CONF_PREFIX = "-Djava.security.krb5.conf=";
 const JAAS_CONFIG_PREFIX = "-Djava.security.auth.login.config=";
 const SUBJECT_CREDS_PREFIX = "-Djavax.security.auth.useSubjectCredsOnly=";
 
-export function hiveKerberosFormConfig(urlParams?: string, agentJavaOptions?: string[]): HiveKerberosFormConfig {
-  const params = parseHiveUrlParams(urlParams);
-  const auth = getHiveUrlParam(params, "auth").toLowerCase();
-  const principal = getHiveUrlParam(params, "principal");
-  const java = parseHiveKerberosJavaOptions(agentJavaOptions || []);
+export function usesHiveKerberosParams(dbType: string): boolean {
+  return ["hive", "argo", "transwarp", "kyuubi", "impala"].includes(dbType);
+}
 
-  return {
-    authMode: auth === "kerberos" || principal ? "kerberos" : "none",
-    principal,
-    ...java,
-  };
+type HiveAuthFields = Pick<HiveKerberosFormConfig, "authMode" | "principal">;
+
+// 与 Hive Go 驱动一致，先按未转义的分隔符划分 Session，保留原始 HiveConf 和 HiveVar
+export function splitHiveParameterSections(source: string) {
+  const end = source.search(/[?#]/);
+  return end < 0 ? { session: source, suffix: "" } : { session: source.slice(0, end), suffix: source.slice(end) };
+}
+
+function hiveAuthFields(urlParams?: string): HiveAuthFields {
+  const params = parseHiveSession(splitHiveParameterSections(urlParams ?? "").session);
+  const auth = decodeHiveParam(getHiveUrlParam(params, "auth")).toLowerCase();
+  const principal = decodeHiveParam(getHiveUrlParam(params, "principal"));
+  return { authMode: auth === "kerberos" || principal ? "kerberos" : "none", principal };
+}
+
+// The parameter table URL-encodes edited cells, while the authentication field shows the decoded principal.
+function decodeHiveParam(value: string): string {
+  try {
+    return decodeURIComponent(value.replace(/\+/g, " "));
+  } catch {
+    return value;
+  }
+}
+
+export function hiveKerberosFormConfig(urlParams?: string, agentJavaOptions?: string[]): HiveKerberosFormConfig {
+  return { ...hiveAuthFields(urlParams), ...parseHiveKerberosJavaOptions(agentJavaOptions || []) };
+}
+
+// Show pending authentication edits without normalizing an untouched parameter document.
+export function hiveParameterEditorValue(urlParams: string | undefined, authMode: HiveKerberosAuthMode, principal: string): string {
+  const current = hiveAuthFields(urlParams);
+  if (current.authMode === authMode && (authMode === "none" || current.principal === principal.trim())) return urlParams ?? "";
+  return applyHiveKerberosUrlParams(urlParams, authMode === "kerberos", principal);
+}
+
+// Unrelated edits must not reset a pending Kerberos selection or the JVM fields.
+export function hiveParameterAuthChange(before: string | undefined, after: string): HiveAuthFields | undefined {
+  const previous = hiveAuthFields(before);
+  const next = hiveAuthFields(after);
+  return previous.authMode === next.authMode && previous.principal === next.principal ? undefined : next;
 }
 
 export function applyHiveKerberosSubmitConfig(config: HiveKerberosSubmitConfig): {
@@ -42,14 +75,18 @@ export function applyHiveKerberosSubmitConfig(config: HiveKerberosSubmitConfig):
 }
 
 export function applyHiveKerberosUrlParams(urlParams: string | undefined, enabled: boolean, principal: string): string {
-  const params = parseHiveUrlParams(urlParams).filter((param) => shouldKeepHiveUrlParam(param, enabled));
+  const { session, suffix } = splitHiveParameterSections(urlParams ?? "");
+  const original = parseHiveSession(session);
+  const params = original.filter((param) => shouldKeepHiveUrlParam(param, enabled));
   if (enabled) {
     const normalizedPrincipal = principal.trim();
     if (normalizedPrincipal) {
-      params.push({ key: "principal", value: normalizedPrincipal });
+      const saved = getHiveUrlParam(original, "principal");
+      const value = decodeHiveParam(saved) === normalizedPrincipal ? saved : encodeURIComponent(normalizedPrincipal).replace(/%2F/g, "/").replace(/%40/g, "@");
+      params.push({ key: "principal", value });
     }
   }
-  return serializeHiveUrlParams(params);
+  return serializeHiveUrlParams(params) + suffix;
 }
 
 export function buildHiveKerberosJavaOptions(enabled: boolean, config: HiveKerberosFormConfig): string[] {
@@ -70,8 +107,8 @@ interface HiveUrlParam {
   value: string;
 }
 
-function parseHiveUrlParams(urlParams?: string): HiveUrlParam[] {
-  return trimHiveUrlParams(urlParams)
+function parseHiveSession(session: string): HiveUrlParam[] {
+  return session
     .split(/[;&]/)
     .map((part) => part.trim())
     .filter(Boolean)
@@ -87,24 +124,27 @@ function serializeHiveUrlParams(params: HiveUrlParam[]): string {
   return params.map((param) => (param.value ? `${param.key}=${param.value}` : param.key)).join(";");
 }
 
-function trimHiveUrlParams(urlParams?: string): string {
-  return (urlParams || "")
+function hiveParamKey(param: HiveUrlParam): string {
+  return decodeHiveParam(param.key)
     .trim()
-    .replace(/^[?&;]+/, "")
-    .replace(/[?&;]+$/, "");
+    .replace(/^[?#]+/, "")
+    .toLowerCase();
 }
 
 function getHiveUrlParam(params: HiveUrlParam[], key: string): string {
-  const lowerKey = key.toLowerCase();
-  return params.find((param) => param.key.toLowerCase() === lowerKey)?.value || "";
+  // 驱动按键名忽略大小写，后出现的值覆盖前面的值，包括空值
+  for (let i = params.length - 1; i >= 0; i--) {
+    if (hiveParamKey(params[i]) === key) return params[i].value;
+  }
+  return "";
 }
 
 function shouldKeepHiveUrlParam(param: HiveUrlParam, kerberosEnabled: boolean): boolean {
-  const key = param.key.toLowerCase();
+  const key = hiveParamKey(param);
   if (key === "principal") return false;
   if (key !== "auth") return true;
 
-  const auth = param.value.toLowerCase();
+  const auth = decodeHiveParam(param.value).toLowerCase();
   if (kerberosEnabled) {
     // `auth=noSasl` and token auth conflict with Kerberos. Hive's JDBC driver selects
     // regular Kerberos from `principal`; `auth=kerberos` is only needed for explicit advanced cases.

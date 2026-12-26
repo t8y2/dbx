@@ -980,6 +980,9 @@ export default withEnglishFallback({
   },
 
   connection: {
+    parameterEditor: {
+      hiveJdbcSemicolon: "Ten sterownik JDBC obcina wartości parametrów zawierające średniki. Usuń średniki lub %3B z wartości.",
+    },
     mqttPublishHistory: "Historia publikacji (ostatnie 50)",
     mqttDeletePublishHistory: "Usuń z historii publikacji: {topic}",
     defaultSqlSaveDirectory: "Domyślny folder zapisu SQL",

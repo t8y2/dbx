@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { uuid } from "@/lib/common/utils";
-import { connectionParameterCatalog, connectionParameterSyntax, parameterDefinitionForKey, parameterValueError, type ConnectionParameterContext, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
+import { connectionParameterCatalog, connectionParameterSyntax, hasHiveJdbcParameterSemicolon, parameterDefinitionForKey, parameterValueError, type ConnectionParameterContext, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
 import { parameterIsSecret, parseConnectionParameters, writeConnectionParameters, type ParameterEntry } from "@/lib/connection/connectionParameterDocument";
 
 const open = defineModel<boolean>("open", { default: false });
@@ -58,7 +58,10 @@ const selected = computed(() => rows.value.find((row) => row.id === selectedId.v
 const selectedChoices = computed(() => selected.value?.definition?.choices ?? ["true", "false"]);
 const serialized = computed(() => writeConnectionParameters(document.value, entries.value));
 const externalChanged = computed(() => open.value && ((props.modelValue ?? "") !== sourceAtOpen.value || contextIdentity.value !== contextAtOpen.value));
-const sensitive = computed(() => rows.value.some((row) => !!row.entry && (row.definition?.secret || parameterIsSecret(row.key))));
+const sensitive = computed(() => {
+  // 原始文本还包含表格中未展示的 HiveConf 和 HiveVar
+  return rows.value.some((row) => !!row.entry && (row.definition?.secret || parameterIsSecret(row.key))) || document.value.suffix.split(/[?#;&]/).some((part) => parameterIsSecret(part.split("=", 1)[0]));
+});
 const entryError = (entry: ParameterEntry): string => {
   const original = document.value.entries.find((item) => item.id === entry.id);
   if (original && original.key === entry.key && original.value === entry.value && original.hasEquals === entry.hasEquals) return "";
@@ -68,7 +71,9 @@ const entryError = (entry: ParameterEntry): string => {
   const error = parameterValueError(definition, entry.value);
   return error ? tr(`${error}Error`) : "";
 };
-const invalid = computed(() => mode.value === "table" && (serialized.value.errors.length > 0 || entries.value.some((entry) => entryError(entry))));
+const draftValue = computed(() => (mode.value === "raw" ? rawDraft.value : serialized.value.value));
+const hiveJdbcSemicolon = computed(() => hasHiveJdbcParameterSemicolon(props.context, draftValue.value));
+const invalid = computed(() => hiveJdbcSemicolon.value || (mode.value === "table" && (serialized.value.errors.length > 0 || entries.value.some((entry) => entryError(entry)))));
 
 function loadRaw(value: string) {
   document.value = parseConnectionParameters(value, syntax.value);
@@ -133,8 +138,7 @@ function removeEntry(id = selectedId.value) {
 }
 function apply() {
   if (externalChanged.value || invalid.value) return;
-  const value = mode.value === "raw" ? rawDraft.value : serialized.value.value;
-  emit("apply", value);
+  emit("apply", draftValue.value);
   open.value = false;
 }
 function rowValue(row: Row): string {
@@ -262,6 +266,7 @@ function rowValue(row: Row): string {
           <Button type="button" variant="outline" @click="rawVisible = true">{{ tr("revealRaw") }}</Button>
         </div>
       </div>
+      <p v-if="hiveJdbcSemicolon" role="alert" class="text-xs text-destructive">{{ tr("hiveJdbcSemicolon") }}</p>
       <DialogFooter
         ><Button type="button" variant="outline" @click="open = false">{{ t("common.cancel") }}</Button
         ><Button type="button" :disabled="externalChanged || invalid" @click="apply">{{ tr("apply") }}</Button></DialogFooter

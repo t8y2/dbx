@@ -722,6 +722,9 @@ export default withEnglishFallback({
   },
 
   connection: {
+    parameterEditor: {
+      hiveJdbcSemicolon: "Bu JDBC drayveri nöqtəli vergül olan parametr dəyərlərini kəsir. Dəyərdən nöqtəli vergülü və ya %3B-ni silin.",
+    },
     mqttPublishHistory: "Dərc tarixçəsi (son 50)",
     mqttDeletePublishHistory: "Dərc tarixçəsindən sil: {topic}",
     defaultSqlSaveDirectory: "SQL faylları üçün standart qovluq",

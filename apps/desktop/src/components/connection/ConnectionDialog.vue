@@ -13,7 +13,7 @@ import PasswordInput from "@/components/ui/PasswordInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
-import { connectionParameterSyntax, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
+import { connectionParameterSyntax, hasHiveJdbcParameterSemicolon, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
 import { Label } from "@/components/ui/label";
 import { sidebarProductionBadgeScope } from "@/lib/sidebar/sidebarProductionBadge";
 import type { ProductionBadgeScope } from "@/types/database";
@@ -241,7 +241,7 @@ import CloudflareD1ConnectionFields from "@/components/connection/CloudflareD1Co
 import SpannerConnectionFields from "@/components/connection/SpannerConnectionFields.vue";
 import { oceanbaseModeConnectionPatch, oceanbaseSubModeFromConfig } from "@/lib/database/oceanbaseConnectionMode";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
+import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue, usesHiveKerberosParams, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
 import { hasCloudflareD1Credentials, isCloudflareD1Connection, normalizeCloudflareD1Connection } from "@/lib/connection/cloudflareD1";
 import { hasSpannerResourcePath, isSpannerConnection, normalizeSpannerConnection } from "@/lib/connection/spannerResourcePath";
 import {
@@ -774,8 +774,19 @@ const parameterDriverDefinitions = ref<ConnectionParameterDefinition[]>([]);
 const parameterMetadataLoading = ref(false);
 const parameterMetadataError = ref("");
 let parameterMetadataRequest = 0;
-const configuredParameterCount = computed(() => parseConnectionParameters(form.value.url_params || "", connectionParameterSyntax(form.value)).entries.length);
+const parameterEditorValue = computed(() => {
+  const { db_type, url_params } = form.value;
+  return usesHiveKerberosParams(db_type) ? hiveParameterEditorValue(url_params, hiveAuthMode.value, hivePrincipal.value) : url_params;
+});
+const configuredParameterCount = computed(() => parseConnectionParameters(parameterEditorValue.value || "", connectionParameterSyntax(form.value)).entries.length);
 function applyConnectionParameters(value: string) {
+  if (usesHiveKerberosParams(form.value.db_type)) {
+    const auth = hiveParameterAuthChange(parameterEditorValue.value, value);
+    if (auth) {
+      hiveAuthMode.value = auth.authMode;
+      hivePrincipal.value = auth.principal;
+    }
+  }
   form.value.url_params = value;
   resetTestState();
 }
@@ -1801,10 +1812,11 @@ function hydrateInfluxDbFields(value: unknown, versionHint?: InfluxDbVersion) {
   resetInfluxDbFields(value as Partial<InfluxDbExternalConfig>, versionHint);
 }
 
-function resetHiveKerberosFields(config?: Pick<ConnectionConfig, "url_params" | "agent_java_options">) {
+function resetHiveKerberosFields(config?: Pick<ConnectionConfig, "url_params" | "agent_java_options">, scope: "all" | "auth" = "all") {
   const kerberos = hiveKerberosFormConfig(config?.url_params, config?.agent_java_options);
   hiveAuthMode.value = kerberos.authMode;
   hivePrincipal.value = kerberos.principal;
+  if (scope === "auth") return;
   hiveKrb5ConfPath.value = kerberos.krb5ConfPath;
   hiveJaasConfigPath.value = kerberos.jaasConfigPath;
   hiveUseSubjectCredsOnlyFalse.value = kerberos.useSubjectCredsOnlyFalse;
@@ -3211,7 +3223,7 @@ function applyProfile(val: string, preserveConnectionFields = false) {
     if (profile.type === "salesforce") {
       resetSalesforceOAuthFields(form.value.external_config, form.value.password);
     }
-    resetHiveKerberosFields(profile.type === "hive" || profile.type === "argo" || profile.type === "transwarp" || profile.type === "kyuubi" || profile.type === "impala" ? form.value : undefined);
+    resetHiveKerberosFields(usesHiveKerberosParams(profile.type) ? form.value : undefined);
   }
   if (profile.type === "meilisearch") {
     syncMeilisearchHostInput(form.value);
@@ -3554,7 +3566,7 @@ watch(
         resetSalesforceOAuthFields(undefined, undefined);
       }
       resetElasticsearchProxyFields(config.db_type === "elasticsearch" ? config.external_config : undefined);
-      resetHiveKerberosFields(config.db_type === "hive" || config.db_type === "argo" || config.db_type === "transwarp" || config.db_type === "kyuubi" || config.db_type === "impala" ? config : undefined);
+      resetHiveKerberosFields(usesHiveKerberosParams(config.db_type) ? config : undefined);
       resetDamengJvmOptions(config.db_type === "dameng" ? config : undefined);
       h2ConnectionMode.value = h2ConnectionModeForConfig(config);
       customColorInput.value = config.color || "";
@@ -5186,6 +5198,7 @@ function applyConnectionUrlToForm(input: string): boolean {
 
     const parsed = parseConnectionUrl(input, connectionUrlPreferredProfile());
     form.value = applyParsedConnectionUrl(form.value, parsed);
+    if (usesHiveKerberosParams(form.value.db_type)) resetHiveKerberosFields(form.value, "auth");
     if (form.value.db_type === "victoriametrics") {
       hydrateVictoriaMetricsFields(form.value.external_config);
     }
@@ -5562,7 +5575,7 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.ssl = !!config.ssl || damengSsl.enabled;
     config.url_params = applyDamengSslUrlParams(config.url_params, config.ssl, damengSsl.sslFilesPath, damengSsl.sslKeystorePassword, damengSsl.sslProtocol);
   }
-  if (config.db_type === "hive" || config.db_type === "argo" || config.db_type === "transwarp" || config.db_type === "kyuubi" || config.db_type === "impala") {
+  if (usesHiveKerberosParams(config.db_type)) {
     if (hiveAuthMode.value === "kerberos" && !hivePrincipal.value.trim()) {
       throw new Error(t("connection.hiveKerberosPrincipalRequired"));
     }
@@ -6082,6 +6095,10 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
   if (config.agent_java_options && config.agent_java_options.length === 0) config.agent_java_options = undefined;
   // Pasted credentials may carry invisible characters that trim() keeps (#9043).
   sanitizeConnectionCredentials(config);
+  // A pasted JDBC URL can supply properties directly, bypassing the parameter editor.
+  if (hasHiveJdbcParameterSemicolon(config, config.url_params) || hasHiveJdbcParameterSemicolon(config, config.connection_string?.match(/[;?#].*/)?.[0])) {
+    throw new Error(t("connection.parameterEditor.hiveJdbcSemicolon"));
+  }
   const mysqlCharsetError = mysqlDataCharsetValidation(config);
   if (mysqlCharsetError) throw new Error(t(mysqlCharsetError));
   return config as ConnectionConfig;
@@ -6981,6 +6998,7 @@ function applyConnectionDraftToForm(draft: ConnectionDeepLinkDraft): boolean {
   if (draft.pluginProvider) return applyPluginConnectionPrefill(draft);
   applyProfile(draft.driverProfile);
   form.value = applyConnectionDraftToConfig(form.value, draft);
+  if (usesHiveKerberosParams(form.value.db_type)) resetHiveKerberosFields(form.value, "auth");
   if (draft.serviceConfig?.kind === "consul") {
     hydrateConsulFields(connectionDeepLinkServiceHydrationValue(draft.serviceConfig));
   } else if (draft.serviceConfig?.kind === "nacos") {
@@ -10506,7 +10524,7 @@ function openExternalUrl(url: string) {
                       <p class="col-span-3 text-xs text-muted-foreground">{{ t("connection.oracleTnsPathHint") }}</p>
                     </div>
 
-                    <template v-if="form.db_type === 'hive' || form.db_type === 'transwarp' || form.db_type === 'kyuubi' || form.db_type === 'impala'">
+                    <template v-if="usesHiveKerberosParams(form.db_type)">
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.hiveAuthMode") }}</Label>
                         <div class="col-span-3 grid h-8 grid-cols-2 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5">
@@ -12238,7 +12256,7 @@ function openExternalUrl(url: string) {
     v-if="open"
     v-model:open="parameterEditorOpen"
     :initial-parameter="initialTab === 'parameters' ? 'charset' : undefined"
-    :model-value="form.url_params"
+    :model-value="parameterEditorValue"
     :context="form"
     :definitions="parameterDriverDefinitions"
     :loading="parameterMetadataLoading"

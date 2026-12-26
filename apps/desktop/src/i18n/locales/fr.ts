@@ -2356,6 +2356,7 @@ export default withEnglishFallback({
       revealRaw: "Afficher le texte brut",
       search: "Rechercher des noms ou des descriptions",
       sensitiveRaw: "Le texte brut contient des paramètres sensibles.",
+      hiveJdbcSemicolon: "Ce pilote JDBC tronque les valeurs de paramètres contenant un point-virgule. Retirez les points-virgules ou %3B de la valeur.",
       serializationError: "Vérifiez les noms et les valeurs des paramètres. Ce driver peut exiger un format d'échappement différent ; le texte brut peut conserver sa syntaxe d'origine.",
       sharedSetting: "Ce paramètre partage sa valeur avec un réglage de connexion existant. L'application met à jour les deux vues.",
       state: "État",

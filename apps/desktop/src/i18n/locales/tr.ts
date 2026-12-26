@@ -722,6 +722,9 @@ export default withEnglishFallback({
   },
 
   connection: {
+    parameterEditor: {
+      hiveJdbcSemicolon: "Bu JDBC sürücüsü noktalı virgül içeren parametre değerlerini keser. Değerden noktalı virgülü veya %3B ifadesini kaldırın.",
+    },
     mqttPublishHistory: "Yayın geçmişi (son 50)",
     mqttDeletePublishHistory: "Yayın geçmişinden sil: {topic}",
     defaultSqlSaveDirectory: "Varsayılan SQL kayıt klasörü",

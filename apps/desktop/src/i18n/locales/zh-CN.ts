@@ -1620,6 +1620,7 @@ export default withEnglishFallback({
       addAnother: "再添加一个值",
       noMatches: "没有匹配的参数，可通过上方按钮添加自定义参数。",
       opaqueHint: "部分已有参数包含无法识别的转义或格式，将按原样保留；需要修改时请使用原始文本。",
+      hiveJdbcSemicolon: "当前 JDBC 驱动会截断含分号的参数值。请移除值中的分号或 %3B。",
       serializationError: "请检查参数名和值。当前驱动可能需要其他转义格式，可使用原始文本保留其语法。",
       integerError: "请输入支持范围内的整数。",
       booleanError: "请选择支持的布尔值。",

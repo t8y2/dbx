@@ -919,6 +919,9 @@ export default withEnglishFallback({
   },
 
   connection: {
+    parameterEditor: {
+      hiveJdbcSemicolon: "Driver JDBC ini memotong nilai parameter yang berisi titik koma. Hapus titik koma atau %3B dari nilai tersebut.",
+    },
     mqttPublishHistory: "Riwayat publikasi (50 terakhir)",
     mqttDeletePublishHistory: "Hapus dari riwayat publikasi: {topic}",
     defaultSqlSaveDirectory: "Folder penyimpanan SQL bawaan",

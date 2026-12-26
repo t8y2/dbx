@@ -579,10 +579,6 @@ export async function testConnectionWithInfo(config: ConnectionConfig): Promise<
   return normalizeConnectionTestResult(await response.json(), config);
 }
 
-export async function changeExpiredPassword(config: ConnectionConfig, newPassword: string): Promise<void> {
-  await post("/api/connection/change-expired-password", { config, new_password: newPassword });
-}
-
 // ---------------------------------------------------------------------------
 // Salesforce OAuth (browser redirect + device-code flows)
 // ---------------------------------------------------------------------------
@@ -1855,6 +1851,8 @@ export async function executeMulti(
     maxResultBytes?: number;
     resultKeyColumns?: string[];
     tableDataPreview?: boolean;
+    /** Sidebar / generated table-data tabs only (`mode: "data"`). */
+    generatedTableData?: boolean;
     deferLobs?: boolean;
     resultSessionId?: string;
     clientSessionId?: string;
@@ -1914,6 +1912,7 @@ export async function executeMultiWithProgress(
     maxResultBytes?: number;
     resultKeyColumns?: string[];
     tableDataPreview?: boolean;
+    generatedTableData?: boolean;
     deferLobs?: boolean;
     resultSessionId?: string;
     clientSessionId?: string;

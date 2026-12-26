@@ -183,6 +183,7 @@ import {
   supportsDataDictionary,
   supportsSchemaDiagram,
   supportsSqlFileExecution,
+  supportsTableDataGenerate,
   supportsTableImport,
   supportsTableTruncate,
   supportsTableStructureEditing,
@@ -9255,7 +9256,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (canOpenDiagram.value) {
       items.push({ sidebarActionId: "diagram.open", label: t("diagram.open"), action: openDiagram, icon: Network });
     }
-    if (isTableNotView.value && !isSqlServerLinkedNode(node) && node.connectionId && node.database) {
+    if (isTableNotView.value && !isSqlServerLinkedNode(node) && node.connectionId && node.database && supportsTableDataGenerate(currentDatabaseType())) {
       items.push({ sidebarActionId: "tableToolbox.generateData", label: t("tableToolbox.generateData"), action: openTableDataGenerate, icon: Database });
     }
     if (canOpenTableImport.value) {

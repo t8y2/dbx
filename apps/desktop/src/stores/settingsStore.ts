@@ -34,7 +34,15 @@ import {
   normalizeVisibleDataGridCopyExtractors,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 import { DATA_GRID_TEXT_FILTER_PANEL_HEIGHT_DEFAULT, normalizeDataGridTextFilterPanelHeight } from "@/lib/dataGrid/dataGridTextFilterPanel";
-import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, type DataGridTypeColorScheme, normalizeActiveDataGridTypeColorSchemeId, normalizeDataGridTypeColorSchemes } from "@/lib/dataGrid/dataGridTypeColorScheme";
+import {
+  DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID,
+  DEFAULT_DATA_GRID_THEME_TYPE_COLOR_SCHEME_IDS,
+  type DataGridThemeTypeColorSchemeIds,
+  type DataGridTypeColorScheme,
+  normalizeActiveDataGridTypeColorSchemeId,
+  normalizeDataGridThemeTypeColorSchemeIds,
+  normalizeDataGridTypeColorSchemes,
+} from "@/lib/dataGrid/dataGridTypeColorScheme";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { DEFAULT_QUERY_RESULT_MAX_ROWS, normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { normalizeExternalSqlEditorMaxMb } from "@/lib/sql/sqlFileOpen";
@@ -1273,6 +1281,7 @@ export interface EditorSettings {
   colorizeDataGridCellTypes: boolean;
   dataGridTypeColorSchemes: DataGridTypeColorScheme[];
   activeDataGridTypeColorSchemeId: string;
+  dataGridThemeTypeColorSchemeIds: DataGridThemeTypeColorSchemeIds;
   showIndexIndicatorsInHeader: boolean;
   compactColumnHeaderActions: boolean;
   columnWidthDensity: ColumnWidthDensity;
@@ -1738,6 +1747,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   colorizeDataGridCellTypes: false,
   dataGridTypeColorSchemes: [],
   activeDataGridTypeColorSchemeId: DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID,
+  dataGridThemeTypeColorSchemeIds: { ...DEFAULT_DATA_GRID_THEME_TYPE_COLOR_SCHEME_IDS },
   showIndexIndicatorsInHeader: true,
   compactColumnHeaderActions: true,
   columnWidthDensity: "standard",
@@ -2596,6 +2606,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     colorizeDataGridCellTypes: settings.colorizeDataGridCellTypes ?? DEFAULT_EDITOR_SETTINGS.colorizeDataGridCellTypes,
     dataGridTypeColorSchemes,
     activeDataGridTypeColorSchemeId: normalizeActiveDataGridTypeColorSchemeId(dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId),
+    dataGridThemeTypeColorSchemeIds: normalizeDataGridThemeTypeColorSchemeIds(dataGridTypeColorSchemes, settings.dataGridThemeTypeColorSchemeIds),
     showIndexIndicatorsInHeader: settings.showIndexIndicatorsInHeader ?? DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader,
     compactColumnHeaderActions: settings.compactColumnHeaderActions ?? DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions,
     columnWidthDensity: normalizeColumnWidthDensity(settings.columnWidthDensity),
@@ -3693,6 +3704,9 @@ export const useSettingsStore = defineStore("settings", () => {
     }
     if (partial.activeDataGridTypeColorSchemeId !== undefined) {
       editorSettings.value.activeDataGridTypeColorSchemeId = normalizeActiveDataGridTypeColorSchemeId(editorSettings.value.dataGridTypeColorSchemes, partial.activeDataGridTypeColorSchemeId);
+    }
+    if (partial.dataGridTypeColorSchemes !== undefined || partial.dataGridThemeTypeColorSchemeIds !== undefined) {
+      editorSettings.value.dataGridThemeTypeColorSchemeIds = normalizeDataGridThemeTypeColorSchemeIds(editorSettings.value.dataGridTypeColorSchemes, partial.dataGridThemeTypeColorSchemeIds ?? editorSettings.value.dataGridThemeTypeColorSchemeIds);
     }
     if (partial.showIndexIndicatorsInHeader !== undefined) editorSettings.value.showIndexIndicatorsInHeader = partial.showIndexIndicatorsInHeader;
     if (partial.compactColumnHeaderActions !== undefined) editorSettings.value.compactColumnHeaderActions = partial.compactColumnHeaderActions;

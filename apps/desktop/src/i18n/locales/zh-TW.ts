@@ -10738,6 +10738,9 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "非空（NOT NULL）欄",
     duplicateTabTitleModeNone: "不區分",
     duplicateTabTitleModeNoneDescription: "不自動新增序號或連線名稱後綴，保留原始標題（已手動設定的自訂後綴仍會顯示）。",
+    dataGridTypeColorSchemeLight: "淺色主題配色",
+    dataGridTypeColorSchemeDark: "深色主題配色",
+    dataGridTypeColorSchemeBuiltIn: "內建配色",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

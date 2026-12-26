@@ -96,6 +96,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "colorizeDataGridCellTypes",
   "dataGridTypeColorSchemes",
   "activeDataGridTypeColorSchemeId",
+  "dataGridThemeTypeColorSchemeIds",
   "showIndexIndicatorsInHeader",
   "compactColumnHeaderActions",
   "dataGridQuickEntry",

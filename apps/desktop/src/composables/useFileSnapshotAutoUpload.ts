@@ -94,6 +94,11 @@ export function useFileSnapshotAutoUpload<Config>(adapter: FileSnapshotAutoUploa
     armTimer();
   }
 
+  function isRunStillCurrent(startSequence: number, requestTarget: string): boolean {
+    const currentConfig = adapter.readConfig();
+    return Boolean(startSequence === timerSequence && currentConfig.enabled && currentConfig.target && adapter.targetKey(currentConfig.target) === requestTarget);
+  }
+
   async function runAutoUpload(expectedSequence?: number): Promise<boolean> {
     if (uploading) return false;
     const config = adapter.readConfig();
@@ -106,17 +111,18 @@ export function useFileSnapshotAutoUpload<Config>(adapter: FileSnapshotAutoUploa
     uploading = true;
     try {
       const secretsStatus = await adapter.secretsStatus();
+      if (!isRunStillCurrent(startSequence, requestTarget)) return false;
+
       const selection = adapter.readSelection();
       const includeSecrets = (selection?.includeSecrets ?? secretsStatus.enabled) && secretsStatus.enabled && secretsStatus.hasSavedPassphrase;
       const summary = await adapter.upload(requestConfig, settingsStore.editorSettings, includeSecrets, selection);
 
-      const currentConfig = adapter.readConfig();
-      const isStillCurrent = Boolean(startSequence === timerSequence && currentConfig.enabled && currentConfig.target && adapter.targetKey(currentConfig.target) === requestTarget);
+      if (!isRunStillCurrent(startSequence, requestTarget)) return false;
 
       adapter.recordSuccess(requestConfig);
       adapter.writeLastUploadAt(requestConfig, Date.now(), false);
       appendDebugLog("info", `[DBX][${adapter.logTag}:auto-upload:success]`, summary);
-      return isStillCurrent;
+      return true;
     } catch (error) {
       appendDebugLog("error", `[DBX][${adapter.logTag}:auto-upload:error]`, error);
       return false;

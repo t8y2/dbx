@@ -6,7 +6,7 @@ import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHover
 import { cleanupMcpHistoryRetention, loadMcpHistoryRetentionLimit, saveMcpHistoryRetentionLimit } from "@/lib/backend/api";
 import { HISTORY_RETENTION_LIMITS, useHistoryRetentionSetting } from "@/composables/useHistoryRetentionSetting";
 import { appUpdateCheckError, deriveAppUpdateStatus } from "@/composables/useAppUpdater";
-import { ref, watch, shallowRef, computed, onMounted, onUnmounted, nextTick } from "vue";
+import { ref, reactive, watch, shallowRef, computed, onMounted, onUnmounted, nextTick } from "vue";
 import type { Ref } from "vue";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useI18n } from "vue-i18n";
@@ -6089,7 +6089,7 @@ const webdavAutoUploadIntervalHint = computed(() => {
   return t(key, { interval: formatted.interval });
 });
 const webdavBusy = ref<"" | "test" | "upload" | "download" | "clear">("");
-const webdavPasswordTargets = new Map<string, WebDavConfig>();
+const webdavPasswordTargets = reactive(new Map<string, WebDavConfig>());
 {
   const initialWebDavConfig = readWebDavAutoUploadConfig().webDavConfig;
   if (initialWebDavConfig?.endpoint.trim()) {
@@ -6220,6 +6220,7 @@ const webdavHasConfig = computed(
     (!!webdavRemotePath.value.trim() && webdavRemotePath.value.trim() !== DEFAULT_WEB_DAV_REMOTE_PATH) ||
     webdavRememberPassword.value ||
     webdavHasSavedPassword.value ||
+    webdavPasswordTargets.size > 0 ||
     webdavAutoUploadEnabled.value ||
     webdavAutoUploadIntervalMinutes.value !== DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES ||
     !!webdavLastSuccessfulSyncAt.value,
@@ -6607,6 +6608,8 @@ async function refreshWebDavPasswordStatus() {
     if (status.hasSavedPassword) {
       webdavRememberPassword.value = true;
       webdavPasswordTargets.set(webDavSyncTarget(accountConfig), accountConfig);
+    } else {
+      webdavPasswordTargets.delete(webDavSyncTarget(accountConfig));
     }
   } catch {
     webdavHasSavedPassword.value = false;
@@ -6664,6 +6667,19 @@ async function clearWebDavSyncSecretsPassphrase() {
   }
 }
 
+async function clearWebDavSavedPassword() {
+  const accountConfig = currentWebDavAccountConfig();
+  try {
+    await forgetWebdavSavedPassword(accountConfig);
+    webdavRememberPassword.value = false;
+    webdavHasSavedPassword.value = false;
+    webdavPassword.value = "";
+    webdavPasswordTargets.delete(webDavSyncTarget(accountConfig));
+  } catch (e: any) {
+    setWebDavResult(e?.message || String(e), true);
+  }
+}
+
 async function clearWebDavSettings() {
   if (webdavBusy.value) return;
   webdavBusy.value = "clear";
@@ -6678,12 +6694,20 @@ async function clearWebDavSettings() {
       const key = webDavSyncTarget(cfg);
       if (seen.has(key)) continue;
       seen.add(key);
+      const accountConfig = { ...cfg, password: undefined };
       try {
-        await forgetWebdavSavedPassword({ ...cfg, password: undefined });
+        await forgetWebdavSavedPassword(accountConfig);
         webdavPasswordTargets.delete(key);
       } catch (e: any) {
-        if (hadSavedPassword) passwordError = e?.message || String(e);
+        if (hadSavedPassword) {
+          webdavPasswordTargets.set(key, accountConfig);
+          passwordError = e?.message || String(e);
+        }
       }
+    }
+    if (passwordError) {
+      setWebDavResult(passwordError, true);
+      return;
     }
     webdavEndpoint.value = "";
     webdavUsername.value = "";
@@ -6697,11 +6721,7 @@ async function clearWebDavSettings() {
     webdavLastSuccessfulSyncAt.value = null;
     await nextTick();
     clearWebDavConfig();
-    if (passwordError) {
-      setWebDavResult(passwordError, true);
-    } else {
-      setWebDavResult(t("settings.syncWebDavCleared"));
-    }
+    setWebDavResult(t("settings.syncWebDavCleared"));
   } finally {
     webdavBusy.value = "";
   }
@@ -13190,12 +13210,7 @@ LIMIT 100;</pre>
                           type="button"
                           class="absolute right-1 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-3 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
                           :title="t('settings.syncClearSavedPassword')"
-                          @click="
-                            webdavRememberPassword = false;
-                            forgetWebdavSavedPassword(currentWebDavAccountConfig());
-                            webdavHasSavedPassword = false;
-                            webdavPassword = '';
-                          "
+                          @click="clearWebDavSavedPassword"
                         >
                           <X class="size-3.5" />
                         </button>

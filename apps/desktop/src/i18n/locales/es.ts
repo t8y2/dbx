@@ -10312,6 +10312,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Carga automáticamente el siguiente lote al desplazarse hasta el final.",
     dataGridShowWhitespace: "Mostrar espacios en blanco",
     dataGridShowWhitespaceDescription: "Mostrar espacios como · y tabulaciones como → en las celdas. Los valores copiados y editados no cambian.",
+    dataGridRowPadding: "Espaciado vertical de las filas",
+    dataGridRowPaddingDescription: "Ajusta el espacio en píxeles encima y debajo del texto. El valor predeterminado conserva la altura original de la fila.",
     dataGridStripedRows: "Filas alternas (cebra)",
     dataGridStripedRowsDescription: "Cuando esté activado, las filas pares e impares de la cuadrícula de datos muestran diferentes colores de fondo.",
     flatteningMultiLineText: "Aplastar texto multilínea",

@@ -9334,6 +9334,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Memuat batch berikutnya secara otomatis saat menggulir ke bawah.",
     dataGridShowWhitespace: "Tampilkan spasi putih",
     dataGridShowWhitespaceDescription: "Tampilkan spasi sebagai · dan tab sebagai → pada sel data. Nilai yang disalin dan diedit tetap tidak berubah.",
+    dataGridRowPadding: "Jarak dalam baris tabel",
+    dataGridRowPaddingDescription: "Atur jarak di atas dan di bawah teks dalam piksel. Pilihan bawaan mempertahankan tinggi baris asli.",
     dataGridStripedRows: "Garis zebra",
     dataGridStripedRowsDescription: "Jika diaktifkan, baris ganjil dan genap pada kisi data akan menampilkan warna latar belakang yang berbeda.",
     dataGridZebraRowBg: "Warna garis zebra",

@@ -11647,6 +11647,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Автоматически загружать следующую порцию при прокрутке до конца.",
     dataGridShowWhitespace: "Показывать пробельные символы",
     dataGridShowWhitespaceDescription: "Показывать пробелы как ·, а табуляции как → в ячейках данных. Копируемые и редактируемые значения не меняются.",
+    dataGridRowPadding: "Отступы в строках таблицы",
+    dataGridRowPaddingDescription: "Задайте отступ в пикселях над и под текстом. По умолчанию сохраняется исходная высота строк.",
     dataGridStripedRows: "Чередование строк (зебра)",
     dataGridStripedRowsDescription: "Если включено, четные и нечетные строки в таблице данных отображаются с чередующимся фоном.",
     flatteningMultiLineText: "Объединение многострочного текста",

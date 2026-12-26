@@ -10646,6 +10646,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Charge automatiquement le lot suivant en atteignant le bas lors du défilement.",
     dataGridShowWhitespace: "Afficher les espaces",
     dataGridShowWhitespaceDescription: "Affiche les espaces sous la forme · et les tabulations sous la forme → dans les cellules de données. Les valeurs copiées et modifiées restent inchangées.",
+    dataGridRowPadding: "Marge intérieure des lignes",
+    dataGridRowPaddingDescription: "Définissez l’espace en pixels au-dessus et au-dessous du texte. La valeur par défaut conserve la hauteur de ligne d’origine.",
     dataGridStripedRows: "Lignes zébrées",
     dataGridStripedRowsDescription: "Lorsque cette option est activée, les lignes alternées de la grille de données s'affichent avec des couleurs d'arrière-plan différentes.",
     flatteningMultiLineText: "Aplatissement du texte multiligne",

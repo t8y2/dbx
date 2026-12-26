@@ -10053,6 +10053,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Carica automaticamente il blocco successivo quando scorri fino in fondo.",
     dataGridShowWhitespace: "Mostra spazi bianchi",
     dataGridShowWhitespaceDescription: "Mostra gli spazi come · e le tabulazioni come → nelle celle. I valori copiati e modificati restano invariati.",
+    dataGridRowPadding: "Spaziatura verticale delle righe",
+    dataGridRowPaddingDescription: "Imposta lo spazio in pixel sopra e sotto il testo. Il valore predefinito mantiene l’altezza originale delle righe.",
     dataGridStripedRows: "Righe alternate (zebra)",
     dataGridStripedRowsDescription: "Se attivato, le righe pari e dispari nella griglia dei dati mostrano colori di sfondo diversi.",
     flatteningMultiLineText: "Pianifica automaticamente i testi multi-riga",

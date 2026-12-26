@@ -9759,6 +9759,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Automatycznie wczytuj kolejną partię danych po przewinięciu na sam dół.",
     dataGridShowWhitespace: "Pokaż białe znaki",
     dataGridShowWhitespaceDescription: "Pokazuj spacje jako · oraz tabulatory jako → w komórkach danych. Kopiowane i edytowane wartości pozostają bez zmian.",
+    dataGridRowPadding: "Odstępy w wierszach tabeli",
+    dataGridRowPaddingDescription: "Ustaw odstęp nad i pod tekstem w pikselach. Ustawienie domyślne zachowuje pierwotną wysokość wiersza.",
     dataGridStripedRows: "Pasy zebry",
     dataGridStripedRowsDescription: "Gdy włączone, naprzemienne wiersze w siatce danych mają różne kolory tła.",
     flatteningMultiLineText: "Spłaszczanie tekstu wielowierszowego",

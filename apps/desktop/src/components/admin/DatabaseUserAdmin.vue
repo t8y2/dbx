@@ -1160,8 +1160,8 @@ watch(
     if (isOracle.value) {
       clearPendingSql();
       passwordDialogOpen.value = false;
-      grantOption.value = false;
     }
+    if (isOracle.value || provider.value?.authorizationModel === "postgres") grantOption.value = false;
     grantsLoaded.value = false;
     // 切换用户时清空上一位用户选择的授权范围，避免把权限误授给当前用户
     privilegeAuthorizations.value = [];

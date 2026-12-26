@@ -85,6 +85,26 @@ it("preserves readable PostgreSQL grants for automatic selection and revoke prev
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"] pre')?.textContent).toContain('REVOKE SELECT ON TABLE "public"."orders" FROM "reader";'));
 });
 
+it("does not carry WITH GRANT OPTION to a role with no table grants when another database denies CONNECT", async () => {
+  let rows = [["public", "orders", "SELECT", "YES"]];
+  await mountEditor(async () => grants(rows));
+  const grantOption = () => Array.from(document.querySelectorAll("label")).find((label) => label.textContent?.includes("userAdmin.grantOptionHint"))?.querySelector("input");
+  await vi.waitFor(() => expect(grantOption()?.checked).toBe(true));
+
+  rows = [];
+  button("writerROLE").click();
+  await nextTick();
+  button("db_a").click();
+  await vi.waitFor(() => expect(button("userAdmin.grant").disabled).toBe(false));
+  expect(grantOption()?.checked).toBe(false);
+  button("userAdmin.grant").click();
+  await vi.waitFor(() => {
+    const sql = document.querySelector('[role="dialog"] pre')?.textContent;
+    expect(sql).toContain('TO "writer";');
+    expect(sql).not.toContain("WITH GRANT OPTION");
+  });
+});
+
 it("waits for both databases before restoring grants when the new user dialog refreshes the list", async () => {
   let finish!: (result: ReturnType<typeof grants>) => void;
   const pending = new Promise<ReturnType<typeof grants>>((resolve) => (finish = resolve));

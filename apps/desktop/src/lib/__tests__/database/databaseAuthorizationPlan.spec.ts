@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { dorisUserAdminProvider, mysqlUserAdminProvider, postgresUserAdminProvider, starrocksUserAdminProvider } from "@/lib/database/databaseUserAdmin";
-import { authorizationPlanSql, buildCreateDatabaseAuthorizationPlan, buildCreateUserAuthorizationPlan, buildGrantAuthorizationPlan, databaseAuthorizationsFromTableGrants, executeAuthorizationPlan } from "@/lib/database/databaseAuthorizationPlan";
+import { authorizationPlanSql, buildCreateDatabaseAuthorizationPlan, buildCreateUserAuthorizationPlan, buildGrantAuthorizationPlan, databaseAuthorizationsFromTableGrants, executeAuthorizationPlan, postgresTableGrantDiffReady } from "@/lib/database/databaseAuthorizationPlan";
 
 describe("database authorization plans", () => {
   it("grants PostgreSQL presets across user schemas and future objects", () => {
@@ -132,6 +132,15 @@ describe("database authorization plans", () => {
 
     expect(plan.steps).toHaveLength(1);
     expect(plan.steps[0].sql).toBe('REVOKE SELECT ON ALL TABLES IN SCHEMA "sales" FROM "reader";');
+  });
+
+  it("keeps PostgreSQL table grant diffs ready when only unselected databases fail to load", () => {
+    const selections = [{ database: "db_a" }];
+    // db_b 未被选择且加载失败（缺少 CONNECT），不应阻止 db_a 的授权预览
+    expect(postgresTableGrantDiffReady(selections, new Set(["db_a"]))).toBe(true);
+    // 所选库自身加载失败时，仍需阻止生成差异语句，且失败库保持未知状态
+    expect(postgresTableGrantDiffReady(selections, new Set(["db_b"]))).toBe(false);
+    expect(postgresTableGrantDiffReady([{ database: "db_a" }, { database: "db_b" }], new Set(["db_a"]))).toBe(false);
   });
 
   it("keeps same-named PostgreSQL tables in distinct schemas when restoring grants", () => {

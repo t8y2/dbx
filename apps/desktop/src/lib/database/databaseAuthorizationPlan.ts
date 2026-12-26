@@ -155,6 +155,16 @@ export function authorizationPrivileges(provider: DatabaseUserAdminProvider, tar
   return uniquePrivileges([...privilegesForScope("database"), ...privilegesForScope("schema"), ...privilegesForScope("table"), "EXECUTE", "USAGE", "UPDATE"]);
 }
 
+/**
+ * PostgreSQL 表级授权差异只依赖“已选库”的权限加载结果。未选库的加载失败（例如缺少 CONNECT）不应阻止已选库的授权预览。
+ */
+export function postgresTableGrantDiffReady(selections: readonly Pick<DatabaseAuthorizationSelection, "database">[], loadedDatabases: ReadonlySet<string>): boolean {
+  return selections.every((selection) => {
+    const database = selection.database.trim();
+    return !database || loadedDatabases.has(database);
+  });
+}
+
 export function databaseAuthorizationsFromTableGrants(provider: DatabaseUserAdminProvider, grants: readonly DatabaseTablePrivilegeGrant[]): LoadedDatabaseAuthorizations {
   const available = authorizationPrivileges(
     provider,

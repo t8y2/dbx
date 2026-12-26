@@ -11866,6 +11866,8 @@ export default {
     syncPassword: "Password",
     syncPasswordPlaceholder: "Enter password",
     syncClearSavedPassword: "Clear saved password",
+    syncClearConfig: "Clear Configuration",
+    syncWebDavCleared: "WebDAV configuration cleared.",
     syncRememberWebDavPassword: "Remember WebDAV app password",
     syncSavedPassword: "(saved)",
     syncRememberWebDavPasswordDescription: "The password is encrypted and stored in the current DBX instance only. It is not synced to WebDAV and does not replace the sync password.",

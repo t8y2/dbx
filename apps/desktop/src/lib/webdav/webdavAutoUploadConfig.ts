@@ -1,5 +1,5 @@
 import type { SyncSelection, WebDavConfig } from "@/lib/backend/api";
-import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { clearLastUploadAt, readBackupSelection, readLastSuccessfulSync, readLastUploadAt, recordSyncSuccess, writeBackupSelection, writeLastUploadAt, type FileSyncTargetStateKeys } from "@/lib/cloudSync/fileSyncTargetState";
 
 export const WEB_DAV_BACKUP_SELECTION_STORAGE_KEY = "dbx-webdav-backup-selection";
@@ -7,6 +7,7 @@ export const WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY = "dbx-webdav-last-success
 export const WEB_DAV_SYNC_SUCCESS_EVENT = "dbx:webdav-sync-succeeded";
 export const SYNC_METHOD_STORAGE_KEY = "dbx-sync-method";
 export const WEB_DAV_LAST_UPLOAD_AT_STORAGE_KEY = "dbx-webdav-last-upload-at";
+export const WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY = "dbx-webdav-remember-password";
 export const WEB_DAV_AUTO_UPLOAD_CONFIG_CHANGED_EVENT = "dbx:webdav-auto-upload-config-changed";
 const WEB_DAV_TARGET_STATE_KEYS: FileSyncTargetStateKeys = {
   lastSuccessfulSync: WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY,
@@ -64,6 +65,9 @@ export function recordWebDavSyncSuccess(config: WebDavConfig, completedAt = new 
 }
 
 export function normalizedWebDavAutoUploadInterval(value: unknown): number {
+  if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) {
+    return DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES;
+  }
   const numberValue = Number(value);
   if (!Number.isFinite(numberValue)) return DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES;
   return Math.max(1, Math.min(MAX_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES, Math.round(numberValue)));
@@ -182,6 +186,17 @@ export function writeWebDavAutoUploadFields(config: WebDavConfig, autoUpload: { 
   safeLocalStorageSet("dbx-webdav-remote-path", nextRemotePath);
   safeLocalStorageSet("dbx-webdav-auto-upload-enabled", String(autoUpload.enabled));
   safeLocalStorageSet("dbx-webdav-auto-upload-interval-minutes", String(normalizedWebDavAutoUploadInterval(autoUpload.intervalMinutes)));
+}
+
+export function clearWebDavConfig() {
+  for (const key of WEB_DAV_AUTO_UPLOAD_STORAGE_KEYS) {
+    safeLocalStorageRemove(key);
+  }
+  safeLocalStorageRemove(WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY);
+  safeLocalStorageRemove(WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(WEB_DAV_AUTO_UPLOAD_CONFIG_CHANGED_EVENT));
+  }
 }
 
 export function readWebDavBackupSelection(): SyncSelection | undefined {

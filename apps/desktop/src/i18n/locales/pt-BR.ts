@@ -10710,6 +10710,8 @@ export default withEnglishFallback({
     syncPassword: "Senha",
     syncPasswordPlaceholder: "Digite a senha",
     syncClearSavedPassword: "Limpar senha salva",
+    syncClearConfig: "Limpar configuração",
+    syncWebDavCleared: "Configuração WebDAV limpa.",
     syncRememberWebDavPassword: "Lembrar senha do app WebDAV",
     syncSavedPassword: "(salva)",
     syncRememberWebDavPasswordDescription: "A senha é criptografada e armazenada apenas na instância DBX atual. Ela não é sincronizada para o WebDAV e não substitui a senha de sincronização.",

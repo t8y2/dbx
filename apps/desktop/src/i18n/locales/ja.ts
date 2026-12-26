@@ -10715,6 +10715,8 @@ export default withEnglishFallback({
     syncPassword: "パスワード",
     syncPasswordPlaceholder: "パスワードを入力",
     syncClearSavedPassword: "保存されたパスワードをクリア",
+    syncClearConfig: "設定をクリア",
+    syncWebDavCleared: "WebDAV 設定をクリアしました。",
     syncRememberWebDavPassword: "WebDAVアプリパスワードを記憶",
     syncSavedPassword: "（保存済み）",
     syncRememberWebDavPasswordDescription: "パスワードは暗号化され、現在のDBXインスタンスにのみ保存されます。WebDAVには同期されず、同期パスワードを置き換えるものでもありません。",

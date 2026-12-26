@@ -8712,6 +8712,8 @@ export default withEnglishFallback({
     syncPassword: "Parola",
     syncPasswordPlaceholder: "Parolayı girin",
     syncClearSavedPassword: "Kayıtlı parolayı temizle",
+    syncClearConfig: "Yapılandırmayı Temizle",
+    syncWebDavCleared: "WebDAV yapılandırması temizlendi.",
     syncRememberWebDavPassword: "WebDAV uygulama parolasını hatırla",
     syncSavedPassword: "(kaydedildi)",
     syncRememberWebDavPasswordDescription: "Parola şifrelenir ve yalnızca geçerli DBX örneğinde saklanır. WebDAV'a eşitlenmez ve eşitleme parolasının yerine geçmez.",

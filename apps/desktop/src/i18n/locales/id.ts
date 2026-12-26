@@ -9626,6 +9626,8 @@ export default withEnglishFallback({
     syncPassword: "Kata Sandi",
     syncPasswordPlaceholder: "Masukkan kata sandi",
     syncClearSavedPassword: "Hapus kata sandi tersimpan",
+    syncClearConfig: "Hapus Konfigurasi",
+    syncWebDavCleared: "Konfigurasi WebDAV telah dihapus.",
     syncRememberWebDavPassword: "Ingat kata sandi aplikasi WebDAV",
     syncSavedPassword: "(tersimpan)",
     syncRememberWebDavPasswordDescription: "Kata sandi dienkripsi dan disimpan hanya pada instans DBX saat ini. Tidak disinkronkan ke WebDAV dan tidak menggantikan kata sandi sinkronisasi.",

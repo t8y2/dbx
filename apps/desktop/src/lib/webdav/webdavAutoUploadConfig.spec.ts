@@ -2,14 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
   MAX_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
+  WEB_DAV_AUTO_UPLOAD_CONFIG_CHANGED_EVENT,
+  WEB_DAV_AUTO_UPLOAD_STORAGE_KEYS,
   WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY,
+  WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY,
+  clearWebDavConfig,
   clearWebDavLastUploadAt,
   formatWebDavAutoUploadInterval,
   normalizedWebDavAutoUploadInterval,
+  readWebDavAutoUploadConfig,
+  readWebDavBackupSelection,
   readWebDavLastSuccessfulSync,
   readWebDavLastUploadAt,
   recordWebDavSyncSuccess,
   writeWebDavAutoUploadFields,
+  writeWebDavBackupSelection,
   writeWebDavLastUploadAt,
 } from "./webdavAutoUploadConfig";
 
@@ -147,5 +154,56 @@ describe("WebDAV last upload timestamp storage", () => {
     expect(readWebDavLastUploadAt()).toBeNull();
     // Previous config still retains its timestamp
     expect(readWebDavLastUploadAt(initialConfig)).toBe(1_700_000_000_000);
+  });
+
+  it("clears all persisted WebDAV keys and disables auto-upload", () => {
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal("window", { dispatchEvent });
+    const config = {
+      endpoint: "https://dav.example.com/remote.php/dav/files/user/",
+      username: "alice",
+      userAgent: "DBX/1.0",
+      remotePath: "custom/snapshot.json",
+    };
+    writeWebDavAutoUploadFields(config, { enabled: true, intervalMinutes: 45 });
+    writeWebDavLastUploadAt(config, 1_700_000_000_000, false);
+    recordWebDavSyncSuccess(config, "2026-12-26T00:00:00.000Z");
+    writeWebDavBackupSelection({ connections: ["conn-1"], editorSettings: ["theme"], includeSecrets: false, syncCredentials: false });
+    values.set(WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY, "true");
+    dispatchEvent.mockClear();
+
+    clearWebDavConfig();
+
+    for (const key of WEB_DAV_AUTO_UPLOAD_STORAGE_KEYS) {
+      expect(values.has(key)).toBe(false);
+    }
+    expect(values.has(WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY)).toBe(false);
+    expect(values.has(WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY)).toBe(false);
+    expect(readWebDavAutoUploadConfig()).toEqual({
+      enabled: false,
+      intervalMinutes: DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
+      webDavConfig: null,
+    });
+    expect(readWebDavLastSuccessfulSync(config)).toBeNull();
+    expect(readWebDavBackupSelection()).toBeUndefined();
+    expect(dispatchEvent).toHaveBeenCalledTimes(1);
+    expect(dispatchEvent.mock.calls[0]?.[0]?.type).toBe(WEB_DAV_AUTO_UPLOAD_CONFIG_CHANGED_EVENT);
+  });
+
+  it("persists an emptied WebDAV endpoint so reload stays cleared", () => {
+    const config = {
+      endpoint: "https://dav.example.com/remote.php/dav/files/user/",
+      username: "alice",
+      remotePath: "DBX/sync/snapshot.json",
+    };
+    writeWebDavAutoUploadFields(config, { enabled: true, intervalMinutes: 60 });
+    expect(readWebDavAutoUploadConfig().webDavConfig?.endpoint).toBe(config.endpoint);
+
+    writeWebDavAutoUploadFields({ endpoint: "", username: "", userAgent: "", remotePath: "" }, { enabled: false, intervalMinutes: 60 });
+    expect(readWebDavAutoUploadConfig()).toEqual({
+      enabled: false,
+      intervalMinutes: 60,
+      webDavConfig: null,
+    });
   });
 });

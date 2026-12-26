@@ -11923,6 +11923,8 @@ export default withEnglishFallback({
     syncPassword: "Пароль",
     syncPasswordPlaceholder: "Введите пароль",
     syncClearSavedPassword: "Очистить сохранённый пароль",
+    syncClearConfig: "Очистить настройки",
+    syncWebDavCleared: "Настройки WebDAV очищены.",
     syncRememberWebDavPassword: "Запомнить пароль приложения WebDAV",
     syncSavedPassword: "(сохранён)",
     syncRememberWebDavPasswordDescription: "Пароль шифруется и хранится только в текущем экземпляре DBX. Он не синхронизируется с WebDAV и не заменяет пароль синхронизации.",

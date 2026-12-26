@@ -12327,6 +12327,8 @@ export default withEnglishFallback({
     syncPassword: "รหัสผ่าน",
     syncPasswordPlaceholder: "ป้อนรหัสผ่าน",
     syncClearSavedPassword: "ล้างรหัสผ่านที่บันทึกไว้",
+    syncClearConfig: "ล้างการตั้งค่า",
+    syncWebDavCleared: "ล้างการตั้งค่า WebDAV แล้ว",
     syncRememberWebDavPassword: "จดจำรหัสผ่านแอป WebDAV",
     syncSavedPassword: "(บันทึกไว้)",
     syncRememberWebDavPasswordDescription: "รหัสผ่านถูกเข้ารหัสและจัดเก็บเฉพาะใน DBX Instance ปัจจุบัน จะไม่ซิงค์ไปยัง WebDAV และไม่แทนที่รหัสผ่านซิงค์",

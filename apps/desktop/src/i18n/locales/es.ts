@@ -10597,6 +10597,8 @@ export default withEnglishFallback({
     syncPassword: "Contraseña",
     syncPasswordPlaceholder: "Introduce la contraseña",
     syncClearSavedPassword: "Borrar contraseña guardada",
+    syncClearConfig: "Limpiar configuración",
+    syncWebDavCleared: "Configuración de WebDAV eliminada.",
     syncRememberWebDavPassword: "Recordar contraseña de app WebDAV",
     syncSavedPassword: "(guardada)",
     syncRememberWebDavPasswordDescription: "La contraseña se cifra y se guarda solo en la instancia DBX actual. No se sincroniza a WebDAV ni reemplaza la contraseña de sync.",

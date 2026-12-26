@@ -231,6 +231,11 @@ export function supportsTableImport(dbType?: DatabaseType): boolean {
   return supportsDatabaseFeature(dbType, "tableImport");
 }
 
+export function supportsTableDataGenerate(dbType?: DatabaseType, catalog?: string | null): boolean {
+  if (catalog?.trim()) return false;
+  return dbType !== "neo4j" && dbType !== "nebula" && dbType !== "victoriametrics";
+}
+
 export function supportsTableStructureEditing(dbType?: DatabaseType): boolean {
   return supportsDatabaseFeature(dbType, "tableStructureEdit") && canEditTableStructure(dbType);
 }

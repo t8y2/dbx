@@ -2,10 +2,17 @@ use crate::connection::{AppState, PoolKind};
 use crate::db::redis_driver::{
     self, RedisBlob, RedisCollectionPage, RedisCommandResult, RedisConnection, RedisDatabaseInfo, RedisKeyMetadata,
     RedisKeysExpiry, RedisKeysExpiryResult, RedisScanCountLimit, RedisScanResult, RedisStreamConsumer,
-    RedisStreamGroup, RedisStreamPage, RedisStreamPendingPage, RedisValue,
+    RedisStreamGroup, RedisStreamPage, RedisStreamPendingPage, RedisValue, RedisValueScanControl, RedisValueScanPage,
 };
 
+mod value_scan;
+
 pub use redis_driver::ListPushSide;
+pub(crate) use value_scan::RedisValueScanJobs;
+pub use value_scan::{
+    redis_cancel_value_scan_core, redis_next_value_scan_core, redis_start_value_scan_core, RedisValueScanRequest,
+    RedisValueScanUpdate,
+};
 
 async fn ensure_redis_pool(state: &AppState, connection_id: &str) -> Result<(), String> {
     state.get_or_create_pool(connection_id, None).await.map(|_| ())
@@ -84,18 +91,7 @@ pub async fn redis_scan_keys_batch_core(
     let result = match &pool {
         PoolKind::Redis(redis) => match redis.as_ref() {
             RedisConnection::Direct(con) => {
-                let mut con = con.lock().await;
-                redis_driver::select_db(&mut *con, db).await?;
-                redis_driver::scan_keys_batch_with_limit(
-                    &mut *con,
-                    cursor,
-                    pattern,
-                    count,
-                    max_iterations,
-                    include_types,
-                    &mut limit,
-                )
-                .await
+                con.scan_keys_in_db(db, cursor, pattern, count, max_iterations, include_types, &mut limit).await
             }
             RedisConnection::Cluster(cluster) => {
                 redis_driver::ensure_cluster_database(cluster, db).await?;
@@ -172,36 +168,59 @@ pub async fn redis_scan_values_core(
     include_key_matches: bool,
     count: usize,
 ) -> Result<RedisScanResult, String> {
-    ensure_redis_pool(state, connection_id).await?;
+    let request = RedisValueScanRequest {
+        connection_id: connection_id.to_owned(),
+        db,
+        cursor,
+        pattern: pattern.to_owned(),
+        query: query.to_owned(),
+        count,
+        include_key_matches,
+    };
+    Ok(redis_scan_values_controlled(state, &request, RedisValueScanControl::default()).await?.result)
+}
+
+async fn redis_scan_values_controlled(
+    state: &AppState,
+    request: &RedisValueScanRequest,
+    control: RedisValueScanControl<'_>,
+) -> Result<RedisValueScanPage, String> {
+    let RedisValueScanRequest { connection_id, db, cursor, pattern, query, include_key_matches, count } = request;
+    let Some(pool) = control.wait(ensure_redis_pool(state, connection_id)).await else {
+        return Ok(RedisValueScanPage::cancelled(*cursor, 0));
+    };
+    pool?;
     let pool = state.pool_handle(connection_id).await.ok_or("Connection not found")?;
     let mut limit = redis_scan_count_limit(state, connection_id).await;
     let result = match &pool {
         PoolKind::Redis(redis) => match redis.as_ref() {
-            RedisConnection::Direct(con) => {
-                let mut con = con.lock().await;
-                redis_driver::select_db(&mut *con, db).await?;
-                redis_driver::scan_values_page_with_limit(
-                    &mut *con,
-                    cursor,
+            RedisConnection::Direct(direct) => {
+                let Some(con) = control.wait(direct.value_scan_connection(*db)).await else {
+                    return Ok(RedisValueScanPage::cancelled(*cursor, 0));
+                };
+                redis_driver::scan_values_page_controlled(
+                    &mut con?,
+                    *cursor,
                     pattern,
                     query,
-                    include_key_matches,
-                    count,
+                    *include_key_matches,
+                    *count,
                     &mut limit,
+                    control,
                 )
                 .await
             }
             RedisConnection::Cluster(cluster) => {
-                redis_driver::ensure_cluster_database(cluster, db).await?;
-                redis_driver::scan_cluster_values_page_in_db_with_limit(
+                redis_driver::scan_cluster_values_page_controlled(
                     cluster,
-                    db,
-                    cursor,
+                    *db,
+                    *cursor,
                     pattern,
                     query,
-                    include_key_matches,
-                    count,
+                    *include_key_matches,
+                    *count,
                     &mut limit,
+                    control,
                 )
                 .await
             }
@@ -1570,5 +1589,41 @@ mod scan_count_limit_tests {
         remember_redis_scan_count_limit(&state, "conn-b", RedisScanCountLimit::new()).await;
         assert_eq!(state.redis_scan_count_limit("conn-b").await, None);
         assert_eq!(state.redis_scan_count_limit_count().await, 1);
+    }
+}
+
+pub async fn redis_transfer_keys_core(
+    state: &AppState,
+    connection_id: &str,
+    db: u32,
+    key_raws: &[String],
+    action: &redis_driver::RedisTransfer,
+) -> Result<Vec<redis_driver::RedisTransferResult>, String> {
+    action.validate(db, key_raws.len())?;
+    let keys = key_raws.iter().map(|key| redis_driver::redis_key_raw_to_bytes(key)).collect::<Result<Vec<_>, _>>()?;
+    ensure_redis_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Connection not found")?;
+    let PoolKind::Redis(redis) = &pool else {
+        return Err("Not a Redis connection".into());
+    };
+    match redis.as_ref() {
+        RedisConnection::Direct(con) => {
+            let mut con = con.lock().await;
+            redis_driver::select_db(&mut *con, db).await?;
+            redis_driver::transfer_keys(&mut *con, db, &keys, action, true).await
+        }
+        RedisConnection::Cluster(cluster) => {
+            use redis_driver::RedisTransfer;
+            if let RedisTransfer::Copy { target, .. } | RedisTransfer::Move { target } = action {
+                redis_driver::ensure_cluster_database(cluster, *target).await?;
+            }
+            let mut results = Vec::with_capacity(keys.len());
+            for key in &keys {
+                let mut con = redis_driver::cluster_key_connection_in_db(cluster, key, db).await?;
+                let single = std::slice::from_ref(key);
+                results.extend(redis_driver::transfer_keys(&mut con, db, single, action, false).await?);
+            }
+            Ok(results)
+        }
     }
 }

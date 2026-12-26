@@ -23,6 +23,13 @@ describe("data grid filter candidate value serialization", () => {
     expect(parseFilterValues(`'${value}', '${value}1'`, { data_type: "NUMBER(38,12)" }, "oceanbase-oracle")).toEqual([value, `${value}1`]);
   });
 
+  it("preserves exact numeric spelling for ClickHouse Float32 and BFloat16 columns (#16744)", () => {
+    for (const dataType of ["Float32", "Nullable(Float32)", "LowCardinality(Nullable(Float32))", "BFloat16", "Nullable(BFloat16)"]) {
+      expect(parseFilterValue("0.000001", { data_type: dataType }, "clickhouse"), dataType).toBe("0.000001");
+      expect(parseFilterValues("0.000001, 0.2", { data_type: dataType }, "clickhouse"), dataType).toEqual(["0.000001", "0.2"]);
+    }
+  });
+
   it("keeps leading-zero text values when the column type is unknown", () => {
     // #13059: Number("0000000") is 0, so a text filter value lost its leading
     // zeros and was compared as an integer when the column type was missing.

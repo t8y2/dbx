@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { ShallowRef } from "vue";
 import { EditorState, RangeSet, RangeValue } from "@codemirror/state";
 import { foldedRanges, syntaxTree } from "@codemirror/language";
@@ -8,8 +9,10 @@ import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { QueryEditorProps } from "./queryEditorTypes";
 import type { QueryEditorCodeMirrorRuntime } from "./queryEditorCodeMirrorRuntime";
 import { createSqlStatementAnalysisWorker } from "@/lib/sql/sqlStatementAnalysisWorker";
-import { shouldParseQueryEditorSyntax, shouldUseQueryEditorLargeDocumentModeForSize } from "@/lib/editor/queryEditorLargeDocument";
+import { shouldParseQueryEditorSyntax, shouldAnalyzeSqlInBackground } from "@/lib/editor/queryEditorLargeDocument";
 import { computeBlockFoldRanges, type FoldRange } from "@/lib/editor/codemirrorSqlBlockFolding";
+import { supportsSqlRegionFolding } from "@/lib/editor/sqlRegionDialectPolicy";
+import { sqlRegionDialect, sqlRegionFoldRanges } from "@/lib/editor/sqlRegionFoldRanges";
 import type { SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 
 type SyntaxTree = ReturnType<typeof syntaxTree>;
@@ -135,15 +138,19 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
     if (pendingAnalysis?.doc === state.doc && pendingAnalysis.generation === statementBoundariesGeneration) return pendingAnalysis.result;
     const generation = statementBoundariesGeneration;
     const result = analysisWorker
-      .analyze({
-        sql: state.doc.toString(),
-        databaseType: queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage),
-        parameterOptions: sqlStatementParameterOptions(),
-        // Fold ranges need a full Lezer parse in the worker; past the grammar budget that costs ~100 bytes per character.
-        includeFolds: shouldParseQueryEditorSyntax(state.doc.length),
-        syntaxDialect: options.syntaxDialect?.() ?? props.syntaxDialect ?? props.dialect,
-        driverProfile: options.driverProfile?.(),
-      })
+      .analyze(
+        {
+          sql: sqlDocumentText(state.doc),
+          databaseType: queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage),
+          parameterOptions: sqlStatementParameterOptions(),
+          // Fold ranges need a full Lezer parse in the worker; past the grammar budget that costs ~100 bytes per character.
+          includeFolds: shouldParseQueryEditorSyntax(state.doc.length),
+          syntaxDialect: options.syntaxDialect?.() ?? props.syntaxDialect ?? props.dialect,
+          driverProfile: options.driverProfile?.(),
+        },
+        undefined,
+        state.doc,
+      )
       .then((analysis) => {
         const currentView = view.value ?? trackedView;
         if (!analysis || generation !== statementBoundariesGeneration || currentView?.state.doc !== state.doc) return null;
@@ -158,7 +165,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
   }
 
   function refreshStatementBoundaries(state: EditorState) {
-    if (shouldUseQueryEditorLargeDocumentModeForSize(state.doc.length, state.doc.lines)) {
+    if (shouldAnalyzeSqlInBackground(state.doc.length, state.doc.lines)) {
       void ensureStatementCache(state);
     } else {
       installStatementBoundaries(state, executableStatementRangeCacheForDoc(cache.value, state.doc, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), sqlStatementParameterOptions()));
@@ -203,7 +210,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
       boundaries.windowFolded.add(statement.from);
       if (statement.to - statement.from > WINDOW_FOLD_MAX_STATEMENT_LENGTH) continue;
       const text = state.sliceDoc(statement.from, statement.to);
-      const folds = computeBlockFoldRanges(EditorState.create({ doc: text }), databaseType, parseWindowTree(text));
+      const folds = computeBlockFoldRanges(EditorState.create({ doc: text, extensions: [sqlRegionDialect.of(state.facet(sqlRegionDialect))] }), databaseType, parseWindowTree(text), [{ from: 0, to: text.length, sql: text }]);
       for (const range of folds.values()) {
         const absolute = { from: statement.from + range.from, to: statement.from + range.to };
         additions.push(foldRangeMarker.range(absolute.from, absolute.to));
@@ -225,7 +232,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
     const tree = syntaxTree(state);
     if (boundaries.foldsTree === tree) return;
     boundaries.foldsTree = tree;
-    const folds = computeBlockFoldRanges(state, props.databaseType, tree);
+    const folds = computeBlockFoldRanges(state, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), tree, cache.value?.ranges);
     boundaries.folds = foldRangeSet(folds.values());
     boundaries.endingFolds = foldEndingRangeSet(folds.values());
   }
@@ -296,8 +303,15 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
     foldRangeForState(state: EditorState, lineStart: number): FoldRange | null {
       const lineEnd = state.doc.lineAt(lineStart).to;
       const boundaries = statementBoundariesForState(state);
-      if (!shouldUseQueryEditorLargeDocumentModeForSize(state.doc.length, state.doc.lines)) ensureSyntaxFolds(state, boundaries);
-      else if (!shouldParseQueryEditorSyntax(state.doc.length)) ensureWindowFolds(state, boundaries, lineStart, lineEnd);
+      if (!shouldAnalyzeSqlInBackground(state.doc.length, state.doc.lines)) ensureSyntaxFolds(state, boundaries);
+      else if (!shouldParseQueryEditorSyntax(state.doc.length)) {
+        ensureWindowFolds(state, boundaries, lineStart, lineEnd);
+        const databaseType = queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage);
+        if (supportsSqlRegionFolding(databaseType)) {
+          const region = sqlRegionFoldRanges(state).get(state.doc.lineAt(lineStart).number);
+          if (region) return region;
+        }
+      }
       let range: FoldRange | null = null;
       boundaries.folds.between(lineEnd, lineEnd, (from, to) => {
         if (from !== lineEnd) return;
@@ -308,7 +322,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
     },
     foldRangeEndingAtLine(state: EditorState, lineStart: number, lineEnd: number): FoldRange | null {
       const boundaries = statementBoundariesForState(state);
-      if (!shouldUseQueryEditorLargeDocumentModeForSize(state.doc.length, state.doc.lines)) ensureSyntaxFolds(state, boundaries);
+      if (!shouldAnalyzeSqlInBackground(state.doc.length, state.doc.lines)) ensureSyntaxFolds(state, boundaries);
 
       // A displayed line may join several source lines through folded ranges.
       // Search only its visible pieces, including the text after each fold.
@@ -328,8 +342,28 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
       if (visibleFrom <= lineEnd) visible.push({ from: visibleFrom, to: lineEnd });
 
       let range: FoldRange | null = null;
+      const databaseType = queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage);
+      const regionFolds = shouldAnalyzeSqlInBackground(state.doc.length, state.doc.lines) && !shouldParseQueryEditorSyntax(state.doc.length) && supportsSqlRegionFolding(databaseType) ? sqlRegionFoldRanges(state) : null;
+      const considerEnding = (from: number, to: number, segmentFrom: number, segmentTo: number) => {
+        if (to < segmentFrom || to > segmentTo) return;
+        // A fold ending at a visible boundary may already be collapsed, or
+        // contained in a collapsed parent. Neither is an available action.
+        let alreadyHidden = false;
+        folded.between(to, to, (foldFrom, foldTo) => {
+          if (foldFrom <= from && foldTo >= to) {
+            alreadyHidden = true;
+            return false;
+          }
+        });
+        if (alreadyHidden) return;
+        // Shared endings target the outermost remaining fold.
+        if (!range || from < range.from || (from === range.from && to > range.to)) range = { from, to };
+      };
       for (const segment of visible) {
         if (!shouldParseQueryEditorSyntax(state.doc.length)) ensureWindowFolds(state, boundaries, segment.from, segment.to);
+        if (regionFolds) {
+          for (const region of regionFolds.values()) considerEnding(region.from, region.to, segment.from, segment.to);
+        }
         let hasEnding = false;
         boundaries.endingFolds.between(segment.from, segment.to, () => {
           hasEnding = true;
@@ -338,19 +372,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
         if (!hasEnding) continue;
 
         boundaries.folds.between(segment.from, segment.to, (from, to) => {
-          if (to < segment.from || to > segment.to) return;
-          // A fold ending at a visible boundary may already be collapsed, or
-          // contained in a collapsed parent. Neither is an available action.
-          let alreadyHidden = false;
-          folded.between(to, to, (foldFrom, foldTo) => {
-            if (foldFrom <= from && foldTo >= to) {
-              alreadyHidden = true;
-              return false;
-            }
-          });
-          if (alreadyHidden) return;
-          // Shared endings target the outermost remaining fold.
-          if (!range || from < range.from || (from === range.from && to > range.to)) range = { from, to };
+          considerEnding(from, to, segment.from, segment.to);
         });
       }
       return range;

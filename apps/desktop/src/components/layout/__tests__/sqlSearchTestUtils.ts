@@ -1,4 +1,5 @@
 import { defineComponent, h, nextTick } from "vue";
+import type { SqlFileSearchMode } from "@/lib/sql/sqlFileTreeFilter";
 
 // Keep the scope's v-model contract while avoiding portal/pointer behavior in panel tests.
 export const Select = defineComponent({
@@ -33,7 +34,7 @@ export const SelectItem = defineComponent({
 export const SelectTrigger = defineComponent({ setup: () => () => null });
 export const SelectValue = SelectTrigger;
 
-export async function changeSearchMode(host: HTMLElement, mode: "name" | "content") {
+export async function changeSearchMode(host: HTMLElement, mode: SqlFileSearchMode) {
   const select = host.querySelector<HTMLSelectElement>("[data-search-mode]")!;
   select.value = mode;
   select.dispatchEvent(new Event("change"));

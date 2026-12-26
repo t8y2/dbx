@@ -34,6 +34,8 @@ const props = withDefaults(
     detailsText?: string;
     detailsLabel?: string;
     showCancel?: boolean;
+    cancelLabel?: string;
+    showConfirm?: boolean;
     confirmLabel?: string;
     showSuppressToggle?: boolean;
     suppressToggleLabel?: string;
@@ -60,6 +62,8 @@ const props = withDefaults(
     detailsText: "",
     detailsLabel: "",
     showCancel: true,
+    cancelLabel: "",
+    showConfirm: true,
     confirmLabel: "",
     showSuppressToggle: false,
     suppressToggleLabel: "",
@@ -75,6 +79,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   confirm: [];
   "cancel-running": [];
+  "dismiss-running": [];
 }>();
 
 const code = computed(() => props.details || props.sql);
@@ -85,7 +90,10 @@ const highlightedTail = computed(() => highlight(preview.value.tail));
 const dialogOpen = computed({
   get: () => open.value,
   set: (value) => {
-    if (props.loading && !value) return;
+    if (props.loading && !value) {
+      if (props.cancelable) emit("dismiss-running");
+      return;
+    }
     open.value = value;
   },
 });
@@ -100,7 +108,7 @@ function focusButton(buttonRef: ComponentPublicInstance | HTMLButtonElement | nu
 
 function onDangerDialogOpenAutoFocus(event: Event) {
   if (props.initialFocus === "default") return;
-  if (props.initialFocus === "cancel") {
+  if (props.initialFocus === "cancel" || !props.showConfirm) {
     event.preventDefault();
     focusButton(cancelButtonRef.value);
     return;
@@ -114,7 +122,7 @@ function onDangerDialogOpenAutoFocus(event: Event) {
 function onConfirm() {
   // Guard here as well as on the button: a disabled button still fires on some
   // synthetic/keyboard paths, and this one gates a destructive operation.
-  if (props.loading || props.confirmDisabled) return;
+  if (!props.showConfirm || props.loading || props.confirmDisabled) return;
   if (props.closeOnConfirm) open.value = false;
   emit("confirm");
 }
@@ -131,7 +139,7 @@ async function copyFullCode() {
 
 <template>
   <Dialog v-model:open="dialogOpen">
-    <DialogContent :class="$slots.preview ? 'flex h-[85vh] min-h-0 flex-col sm:max-w-[1120px]' : 'sm:max-w-[480px]'" @open-auto-focus="onDangerDialogOpenAutoFocus" @close-auto-focus="onDangerDialogCloseAutoFocus">
+    <DialogContent :class="$slots.preview ? 'flex h-[85vh] min-h-0 flex-col sm:max-w-[1120px]' : 'sm:max-w-[480px]'" @pointer-down-outside="loading && $event.preventDefault()" @open-auto-focus="onDangerDialogOpenAutoFocus" @close-auto-focus="onDangerDialogCloseAutoFocus">
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2 text-destructive">
           <AlertTriangle class="h-5 w-5" />
@@ -171,12 +179,13 @@ async function copyFullCode() {
       </div>
 
       <DialogFooter>
+        <slot name="footer-actions" />
         <Button v-if="loading && cancelable" ref="cancelButtonRef" variant="outline" :disabled="cancelRunningLoading" @click="$emit('cancel-running')">
           <Loader2 v-if="cancelRunningLoading" class="h-3.5 w-3.5 animate-spin" />
           {{ t("dangerDialog.cancelRunning") }}
         </Button>
-        <Button v-else-if="showCancel" ref="cancelButtonRef" variant="outline" :disabled="loading" @click="open = false">{{ t("dangerDialog.cancel") }}</Button>
-        <Button ref="confirmButtonRef" variant="destructive" class="gap-1.5" :disabled="loading || confirmDisabled" @click="onConfirm">
+        <Button v-else-if="showCancel" ref="cancelButtonRef" :variant="showConfirm ? 'outline' : 'default'" :disabled="loading" @click="open = false">{{ cancelLabel || t("dangerDialog.cancel") }}</Button>
+        <Button v-if="showConfirm" ref="confirmButtonRef" variant="destructive" class="gap-1.5" :disabled="loading || confirmDisabled" @click="onConfirm">
           <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
           {{ confirmLabel || t("dangerDialog.confirm") }}
         </Button>

@@ -1,6 +1,19 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { executionCandidateForMode } from "@/lib/sql/sqlExecutionTarget";
-import { buildExecutionCandidates, currentExecutableStatementRange, executableStatementRanges, fullSqlRange, hasMultipleExecutionTargets, splitSqlStatementRanges, statementRangeAtCursor, stripMysqlClientDisplayCommand, supportsExecutionTargetPicker } from "@/lib/sql/sqlStatementRanges";
+import {
+  buildExecutionCandidates,
+  currentExecutableStatementRange,
+  executableStatementRanges,
+  fullSqlRange,
+  hasMultipleExecutionTargets,
+  splitSqlStatementRanges,
+  startsHashLineComment,
+  statementRangeAtCursor,
+  stripMysqlClientDisplayCommand,
+  supportsExecutionTargetPicker,
+} from "@/lib/sql/sqlStatementRanges";
 
 function indexOf(sql: string, needle: string, occurrence = 1): number {
   let from = 0;
@@ -422,41 +435,45 @@ describe("stripMysqlClientDisplayCommand", () => {
 });
 
 describe("splitSqlStatementRanges", () => {
-  it.each([
-    { databaseType: "postgres" as const, lineEnding: "\n" },
-    { databaseType: "postgres" as const, lineEnding: "\r" },
-    { databaseType: "sqlserver" as const, lineEnding: "\n" },
-    { databaseType: "sqlserver" as const, lineEnding: "\r" },
-    { databaseType: "mysql" as const, lineEnding: "\n" },
-    { databaseType: "mysql" as const, lineEnding: "\r" },
-  ])("does not rescan the remaining script for an absent line ending: %j", ({ databaseType, lineEnding }) => {
-    const statements = Array.from({ length: 500 }, (_, index) => `${databaseType === "mysql" ? "/* trace */ " : ""}SELECT ${index};`);
-    const sql = statements.join(lineEnding);
-    const originalIndexOf = String.prototype.indexOf;
-    let absentLineEndingSearches = 0;
-    const indexOfSpy = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (this: string, searchString: string, position?: number) {
-      const found = originalIndexOf.call(this, searchString, position);
-      if (String(this) === sql && (searchString === "\r" || searchString === "\n") && found === -1) absentLineEndingSearches += 1;
-      return found;
-    });
-    let ranges: ReturnType<typeof splitSqlStatementRanges>;
-    try {
-      ranges = splitSqlStatementRanges(sql, databaseType);
-    } finally {
-      indexOfSpy.mockRestore();
-    }
+  it("does not rescan the remaining script for an absent line ending: %j", () => {
+    for (const { databaseType, lineEnding } of [
+      { databaseType: "postgres" as const, lineEnding: "\n" },
+      { databaseType: "postgres" as const, lineEnding: "\r" },
+      { databaseType: "sqlserver" as const, lineEnding: "\n" },
+      { databaseType: "sqlserver" as const, lineEnding: "\r" },
+      { databaseType: "mysql" as const, lineEnding: "\n" },
+      { databaseType: "mysql" as const, lineEnding: "\r" },
+    ]) {
+      const statements = Array.from({ length: 500 }, (_, index) => `${databaseType === "mysql" ? "/* trace */ " : ""}SELECT ${index};`);
+      const sql = statements.join(lineEnding);
+      const originalIndexOf = String.prototype.indexOf;
+      let absentLineEndingSearches = 0;
+      const indexOfSpy = vi.spyOn(String.prototype, "indexOf").mockImplementation(function (this: string, searchString: string, position?: number) {
+        const found = originalIndexOf.call(this, searchString, position);
+        if (String(this) === sql && (searchString === "\r" || searchString === "\n") && found === -1) absentLineEndingSearches += 1;
+        return found;
+      });
+      let ranges: ReturnType<typeof splitSqlStatementRanges>;
+      try {
+        ranges = splitSqlStatementRanges(sql, databaseType);
+      } finally {
+        indexOfSpy.mockRestore();
+      }
 
-    expect(absentLineEndingSearches).toBeLessThanOrEqual(1);
-    expect(ranges.map((range) => range.sql)).toEqual(statements.map((statement) => statement.slice(0, -1)));
-    for (const range of ranges) expect(sql.slice(range.from, range.to)).toBe(range.sql);
+      expect(absentLineEndingSearches).toBeLessThanOrEqual(1);
+      expect(ranges.map((range) => range.sql)).toEqual(statements.map((statement) => statement.slice(0, -1)));
+      for (const range of ranges) expect(sql.slice(range.from, range.to)).toBe(range.sql);
+    }
   });
 
-  it.each(["\n", "\r", "\r\n"])("preserves standalone slash, GO, and DELIMITER lines with %j", (lineEnding) => {
-    const slashSql = ["SELECT '/ literal';", "\t /  ", "SELECT 2;"].join(lineEnding);
-    expect(rangeSqlTexts(splitSqlStatementRanges(slashSql, "postgres"))).toEqual(["SELECT '/ literal'", "SELECT 2"]);
-    expect(rangeSqlTexts(splitSqlStatementRanges(slashSql, "oracle"))).toEqual(["SELECT '/ literal'", "SELECT 2"]);
-    expect(rangeSqlTexts(splitSqlStatementRanges(["SELECT 1", "  GO  ", "SELECT 2"].join(lineEnding), "sqlserver"))).toEqual(["SELECT 1", "SELECT 2"]);
-    expect(rangeSqlTexts(splitSqlStatementRanges(["DELIMITER //", "SELECT ';'//", "DELIMITER ;", "SELECT 2;"].join(lineEnding), "mysql"))).toEqual(["SELECT ';'", "SELECT 2"]);
+  it("preserves standalone slash, GO, and DELIMITER lines with %j", () => {
+    for (const lineEnding of ["\n", "\r", "\r\n"]) {
+      const slashSql = ["SELECT '/ literal';", "\t /  ", "SELECT 2;"].join(lineEnding);
+      expect(rangeSqlTexts(splitSqlStatementRanges(slashSql, "postgres"))).toEqual(["SELECT '/ literal'", "SELECT 2"]);
+      expect(rangeSqlTexts(splitSqlStatementRanges(slashSql, "oracle"))).toEqual(["SELECT '/ literal'", "SELECT 2"]);
+      expect(rangeSqlTexts(splitSqlStatementRanges(["SELECT 1", "  GO  ", "SELECT 2"].join(lineEnding), "sqlserver"))).toEqual(["SELECT 1", "SELECT 2"]);
+      expect(rangeSqlTexts(splitSqlStatementRanges(["DELIMITER //", "SELECT ';'//", "DELIMITER ;", "SELECT 2;"].join(lineEnding), "mysql"))).toEqual(["SELECT ';'", "SELECT 2"]);
+    }
   });
 
   it("preserves mixed line endings and a final delimiter without a newline", () => {
@@ -613,6 +630,18 @@ describe("splitSqlStatementRanges", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges(sql))).toEqual(["SELECT /* a; b */ 1", "SELECT 2"]);
   });
 
+  it("keeps %s legacy block comments flat", () => {
+    for (const databaseType of ["saphana", "exasol", "access", "informix", "gbase8s", "sundb", "xugu", "iotdb", "iris"] as const) {
+      const sql = ["/* outer", "/* inner */", "-- region visible", "SELECT 1;", "-- endregion", "SELECT 2;"].join("\n");
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual(["SELECT 1", "SELECT 2"]);
+    }
+  });
+
+  it("keeps InfluxDB 3 nested comments out of execution ranges", () => {
+    const sql = ["/* outer", "/* inner */", "-- region hidden", "SELECT 1;", "*/", "SELECT 2;"].join("\n");
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "influxdb3"))).toEqual(["SELECT 2"]);
+  });
+
   it("handles Postgres dollar quoting", () => {
     const sql = "SELECT $$ a; b $$;\nSELECT 2";
     expect(rangeSqlTexts(splitSqlStatementRanges(sql))).toEqual(["SELECT $$ a; b $$", "SELECT 2"]);
@@ -659,6 +688,13 @@ describe("splitSqlStatementRanges", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges(sql, "sqlserver"))).toEqual(["SELECT 'GO'\n-- GO\nSELECT 2", "SELECT 3"]);
   });
 
+  it("keeps the predicate after a line comment inside a SQL Server OPENQUERY string", () => {
+    const query = "SELECT * FROM OPENQUERY(remote_db,\n'SELECT id FROM charges\nWHERE status <> 9 --9为撤销\nAND paid = 1')";
+    const sql = `${query} --已收费`;
+    expect(rangeSqlTexts(executableStatementRanges(sql, "sqlserver"))).toEqual([query]);
+    expect(currentExecutableStatementRange(sql, sql.indexOf("paid"), "sqlserver")?.sql).toBe(query);
+  });
+
   it("preserves the SQL Server procedure documentation header in execution ranges", () => {
     const procedure = `-- =============================================================
 -- 存储过程名 : usp_GetUserById
@@ -691,10 +727,12 @@ END`;
     }
   });
 
-  it.each(["CREATE PROCEDURE", "ALTER PROC", "CREATE OR ALTER PROCEDURE"])("keeps header comments and internal semicolons in a SQL Server %s batch", (operation) => {
-    for (const header of ["-- 作者 : 张三", "/* 根据用户ID查询\nGO\n保留完整注释 */", "/* 说明 /* 内部说明 */\nGO\n保留完整注释 */"]) {
-      const procedure = `${header}\n${operation} dbo.p AS\nBEGIN\n    SELECT 1;\n    SELECT 2;\nEND;`;
-      expect(rangeSqlTexts(executableStatementRanges(`${procedure}\nGO\nSELECT 3;`, "sqlserver"))).toEqual([procedure, "SELECT 3"]);
+  it("keeps header comments and internal semicolons in a SQL Server %s batch", () => {
+    for (const operation of ["CREATE PROCEDURE", "ALTER PROC", "CREATE OR ALTER PROCEDURE"]) {
+      for (const header of ["-- 作者 : 张三", "/* 根据用户ID查询\nGO\n保留完整注释 */", "/* 说明 /* 内部说明 */\nGO\n保留完整注释 */"]) {
+        const procedure = `${header}\n${operation} dbo.p AS\nBEGIN\n    SELECT 1;\n    SELECT 2;\nEND;`;
+        expect(rangeSqlTexts(executableStatementRanges(`${procedure}\nGO\nSELECT 3;`, "sqlserver"))).toEqual([procedure, "SELECT 3"]);
+      }
     }
   });
 
@@ -839,13 +877,14 @@ SELECT mask_fn(x) FROM t;`;
     expect(rangeSqlTexts(splitSqlStatementRanges(`${oracleConsecutiveNestedBlocks}\nSELECT 1;`, "oracle"))).toEqual([oracleConsecutiveNestedBlocks, "SELECT 1"]);
   });
 
-  it.each([
-    ["BEGIN", "BEGIN\n    NULL;\n  END;"],
-    ["IF", "IF 1 = 1 THEN\n    NULL;\n  END IF;"],
-    ["LOOP", "LOOP\n    EXIT;\n  END LOOP;"],
-    ["CASE", "CASE WHEN 1 = 1 THEN\n    NULL;\n  END CASE;"],
-  ])("treats %s after a semicolon as a new Oracle scope", (_starter, scope) => {
-    const procedure = `CREATE OR REPLACE PROCEDURE dbx_delimited_scope AS
+  it("treats %s after a semicolon as a new Oracle scope", () => {
+    for (const [_starter, scope] of [
+      ["BEGIN", "BEGIN\n    NULL;\n  END;"],
+      ["IF", "IF 1 = 1 THEN\n    NULL;\n  END IF;"],
+      ["LOOP", "LOOP\n    EXIT;\n  END LOOP;"],
+      ["CASE", "CASE WHEN 1 = 1 THEN\n    NULL;\n  END CASE;"],
+    ]) {
+      const procedure = `CREATE OR REPLACE PROCEDURE dbx_delimited_scope AS
 BEGIN
   BEGIN
     NULL;
@@ -854,7 +893,8 @@ BEGIN
   NULL;
 END;`;
 
-    expect(rangeSqlTexts(splitSqlStatementRanges(`${procedure}\nSELECT 1;`, "oracle"))).toEqual([procedure, "SELECT 1"]);
+      expect(rangeSqlTexts(splitSqlStatementRanges(`${procedure}\nSELECT 1;`, "oracle"))).toEqual([procedure, "SELECT 1"]);
+    }
   });
 
   it("keeps BEGIN TRANSACTION outside Oracle PL/SQL block handling", () => {
@@ -1078,12 +1118,36 @@ SELECT 2 FROM DUMMY;`;
     expect(rangeSqlTexts(splitSqlStatementRanges(sql, "saphana"))).toEqual([sql.slice(0, sql.indexOf("\nSELECT 2")), "SELECT 2 FROM DUMMY"]);
   });
 
-  it.each(["DO BEGIN T = SELECT CASE WHEN 1 = 1 THEN 1 ELSE 0 END FROM DUMMY; END;", "do begin t = select 1 from dummy; end;"])("keeps single-line SAP HANA blocks together: %s", (sql) => {
-    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "saphana"))).toEqual([sql]);
+  it("keeps single-line SAP HANA blocks together: %s", () => {
+    for (const sql of ["DO BEGIN T = SELECT CASE WHEN 1 = 1 THEN 1 ELSE 0 END FROM DUMMY; END;", "do begin t = select 1 from dummy; end;"]) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, "saphana"))).toEqual([sql]);
+    }
   });
 
   it("still splits SAP HANA ALTER PROCEDURE metadata commands", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges("ALTER PROCEDURE PUBLIC.P RECOMPILE; SELECT 1 FROM DUMMY;", "saphana"))).toEqual(["ALTER PROCEDURE PUBLIC.P RECOMPILE", "SELECT 1 FROM DUMMY"]);
+  });
+
+  it("keeps SQLite CREATE TRIGGER blocks together", () => {
+    const trigger = `CREATE TRIGGER orders_audit AFTER INSERT ON orders
+BEGIN
+  INSERT INTO audit VALUES (NEW.id, CASE WHEN NEW.total > 100 THEN 'big' ELSE 'small' END);
+  UPDATE stats SET n = n + 1;
+END;`;
+    const sql = `CREATE TABLE orders(id INTEGER PRIMARY KEY, total REAL);\n${trigger}\nINSERT INTO orders(total) VALUES (9.5);`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "sqlite"))).toEqual(["CREATE TABLE orders(id INTEGER PRIMARY KEY, total REAL)", trigger, "INSERT INTO orders(total) VALUES (9.5)"]);
+    expect(rangeSqlTexts(splitSqlStatementRanges("CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM c; END; SELECT 1;", "sqlite"))).toEqual(["CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM c; END;", "SELECT 1"]);
+  });
+
+  it.each(["sqlite", "rqlite", "turso", "cloudflare-d1"] as const)("separates the statement after a %s trigger with WHEN CASE ... END BEGIN", (databaseType) => {
+    const trigger = "CREATE TRIGGER t AFTER INSERT ON a WHEN CASE WHEN NEW.x > 0 THEN 1 ELSE 0 END BEGIN\n  INSERT INTO b VALUES (CASE WHEN NEW.x = 1 THEN 0 ELSE NEW.x END);\n  UPDATE c SET n = n + 1; /* body */ END;";
+    expect(rangeSqlTexts(splitSqlStatementRanges(`${trigger} SELECT 1;`, databaseType))).toEqual([trigger, "SELECT 1"]);
+  });
+
+  it.each(["[END]", "`END`", '"END"', "[BEGIN]", "`BEGIN`"])("keeps a SQLite trigger together when a quoted identifier is %s", (name) => {
+    const trigger = `CREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO ${name} VALUES (1); DELETE FROM b; END;`;
+    expect(rangeSqlTexts(splitSqlStatementRanges(`${trigger} SELECT 1;`, "sqlite"))).toEqual([trigger, "SELECT 1"]);
   });
 
   it("keeps Firebird CREATE OR ALTER TRIGGER blocks together (#12407)", () => {
@@ -1119,6 +1183,32 @@ END;`;
     expect(rangeSqlTexts(splitSqlStatementRanges(sql, "firebird"))).toEqual([procedure, "SELECT 1 FROM RDB$DATABASE"]);
   });
 
+  it("keeps Firebird procedures with IF, FOR and WHILE bodies together", () => {
+    const procedure = `CREATE OR ALTER PROCEDURE SP_FLAGS
+RETURNS (N INT)
+AS
+DECLARE VARIABLE I INT = 0;
+BEGIN
+  IF (I = 0) THEN
+  BEGIN
+    N = 1;
+  END
+  ELSE
+    N = 2;
+  FOR SELECT ID FROM USERS INTO :N DO
+  BEGIN
+    SUSPEND;
+  END
+  WHILE (I < 3) DO
+  BEGIN
+    I = I + 1;
+  END
+END;`;
+    const sql = `${procedure}\nSELECT 1 FROM RDB$DATABASE;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "firebird"))).toEqual([procedure, "SELECT 1 FROM RDB$DATABASE"]);
+  });
+
   it("keeps Firebird EXECUTE BLOCK anonymous blocks together (#12407)", () => {
     const block = `EXECUTE BLOCK
 RETURNS (OUT_ID INT)
@@ -1140,6 +1230,304 @@ END;`;
 
   it("still splits Firebird ALTER TRIGGER metadata commands (#12407)", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges("ALTER TRIGGER TR_USERS INACTIVE; SELECT 1 FROM RDB$DATABASE;", "firebird"))).toEqual(["ALTER TRIGGER TR_USERS INACTIVE", "SELECT 1 FROM RDB$DATABASE"]);
+  });
+
+  it("keeps DB2 SQL PL procedure with internal DECLARE statements together", () => {
+    const procedure = `CREATE OR REPLACE PROCEDURE NRCBREPORT.P_XRXC (
+	IN IN_DATE VARCHAR(20),
+	OUT OUT_SQLCODE INTEGER,
+	OUT OUT_MSG VARCHAR(255)
+)
+	SPECIFIC XRXC
+	LANGUAGE SQL
+BEGIN
+	DECLARE ACCOUNTING_DATE DATE;
+	DECLARE V_IDS BIGINT DEFAULT 1;
+
+	SET ACCOUNTING_DATE = DATE(TO_DATE(IN_DATE,'yyyy-MM-dd'));
+
+	DECLARE GLOBAL TEMPORARY TABLE SESSION.TEMP_X (
+	CUSTNO INTEGER,
+	LAST_FUNDVOL DECIMAL(16,2)
+	) ON COMMIT PRESERVE ROWS;
+
+	INSERT INTO SESSION.TEMP_X
+	SELECT CUSTNO, LAST_FUNDVOL FROM FDS.FWS_BAL_FUND WHERE EFF_DT <= ACCOUNTING_DATE;
+END;`;
+    const sql = `${procedure}\nSELECT 1 FROM SYSIBM.SYSDUMMY1;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "db2"))).toEqual([procedure, "SELECT 1 FROM SYSIBM.SYSDUMMY1"]);
+  });
+
+  it("keeps a DB2 routine whose body mixes loops, labeled compounds and CASE expressions together", () => {
+    const procedure = `CREATE PROCEDURE P_BALANCE ()
+	DYNAMIC RESULT SETS 0
+	MODIFIES SQL DATA
+	LANGUAGE SQL
+BEGIN
+	DECLARE V_IDS BIGINT DEFAULT 1;
+	DECLARE V_TOTAL BIGINT DEFAULT 0;
+	DECLARE V_VOL DECIMAL(16,2) DEFAULT 0;
+	LOOP_DX_1:
+	LOOP
+		IF (V_IDS <= V_TOTAL) THEN
+			SET V_VOL = (SELECT CASE WHEN V_IDS > 1 THEN LAST_FUNDVOL ELSE 0 END FROM SESSION.TEMP_BAL WHERE IDS = V_IDS);
+			LOOP_DX_2:
+			LOOP
+				INSERT INTO SESSION.LICAI_MX SELECT * FROM SESSION.TEMP_BAL WHERE IDS = V_IDS;
+				SET V_IDS = V_IDS + 1;
+			END LOOP LOOP_DX_2;
+		ELSE
+			LEAVE LOOP_DX_1;
+		END IF;
+	END LOOP LOOP_DX_1;
+	GOTO ERROR_RETURN;
+	ERROR_RETURN:
+	ROLLBACK;
+END;`;
+    const sql = `${procedure}\nSELECT 1 FROM SYSIBM.SYSDUMMY1;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "db2"))).toEqual([procedure, "SELECT 1 FROM SYSIBM.SYSDUMMY1"]);
+  });
+
+  it("keeps a DB2 routine closed by a bare END without a trailing semicolon", () => {
+    const procedure = `CREATE PROCEDURE P_NO_TRAILING ()
+	LANGUAGE SQL
+BEGIN
+	DELETE FROM NRCBREPORT.T_TARGET WHERE DATE_ID = '2026-01-01';
+	INSERT INTO NRCBREPORT.T_TARGET SELECT * FROM NRCBREPORT.T_SOURCE;
+END`;
+    const sql = `${procedure}\n\n-- trailing script comment`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "db2"))).toEqual([procedure]);
+  });
+
+  it("ends a DB2 routine at its closing END; and splits the following statements", () => {
+    const sql = `CREATE PROCEDURE P_TWO ()
+	LANGUAGE SQL
+BEGIN
+	INSERT INTO T_A VALUES (1);
+END;
+SELECT 1 FROM SYSIBM.SYSDUMMY1;
+SELECT 2 FROM SYSIBM.SYSDUMMY1;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "db2"))).toEqual([sql.slice(0, sql.indexOf("\nSELECT 1")), "SELECT 1 FROM SYSIBM.SYSDUMMY1", "SELECT 2 FROM SYSIBM.SYSDUMMY1"]);
+  });
+
+  it("still splits DB2 scalar CREATE FUNCTION without a body block", () => {
+    expect(rangeSqlTexts(splitSqlStatementRanges("CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42;", "db2"))).toEqual(["CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42"]);
+    expect(rangeSqlTexts(splitSqlStatementRanges("CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42; SELECT 1 FROM SYSIBM.SYSDUMMY1;", "db2"))).toEqual(["CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42", "SELECT 1 FROM SYSIBM.SYSDUMMY1"]);
+  });
+
+  it("does not give DB2 routine-block handling to other databases", () => {
+    const sql = `CREATE PROCEDURE P_BAD ()
+	LANGUAGE SQL
+BEGIN
+	INSERT INTO T_A VALUES (1);
+END;
+SELECT 1 FROM SYSIBM.SYSDUMMY1;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "postgres")).length).toBeGreaterThan(1);
+  });
+
+  it("keeps a large DB2 routine body together and resets the scan for following statements", () => {
+    const innerStatements = Array.from({ length: 2000 }, (_, index) => `\tSET counter_${index + 1} = counter_${index + 1} + 1;`).join("\n");
+    const firstRoutine = `CREATE PROCEDURE P_LARGE ()
+	LANGUAGE SQL
+BEGIN
+	DECLARE counter_1 INTEGER DEFAULT 0;
+	LOOP_OUTER:
+	LOOP
+		WHILE counter_1 < 10 DO
+			CASE
+				WHEN counter_1 > 5 THEN
+					SET marker_1 = marker_1 + 1;
+				ELSE
+					SET marker_2 = marker_2 + 1;
+			END CASE;
+		END WHILE;
+	END LOOP LOOP_OUTER;
+${innerStatements}
+END;`;
+    const secondRoutine = `CREATE PROCEDURE P_LARGE_2 ()
+	LANGUAGE SQL
+BEGIN
+	SET done_1 = 1;
+END;`;
+    const trailing = ["SELECT 1 FROM SYSIBM.SYSDUMMY1;", "SELECT 2 FROM SYSIBM.SYSDUMMY1;", "UPDATE T SET C = 1;", "DELETE FROM T WHERE ID = 2;", "INSERT INTO T VALUES (3);", "CALL P_OTHER();"];
+    const sql = [firstRoutine, ...trailing, secondRoutine].join("\n");
+
+    const statements = splitSqlStatementRanges(sql, "db2");
+    // The 2000 inner SETs, the labeled loops and the CASE all stay inside the routine;
+    // the routine + 6 ordinary statements + the second routine split exactly.
+    expect(statements).toHaveLength(8);
+    expect(statements[0].sql).toBe(firstRoutine);
+    expect(statements[7].sql).toBe(secondRoutine);
+    expect(statements.slice(1, 7).map((statement) => statement.sql.trim())).toEqual(trailing.map((statement) => statement.slice(0, -1)));
+    expect(statements.slice(1, 7).every((statement) => !statement.sql.includes("SET counter_") && !statement.sql.includes("SET marker_"))).toBe(true);
+  });
+
+  it("keeps the reported INSERT ... ON CONFLICT ... SET as one statement (#17195)", () => {
+    const sql = `INSERT INTO public.data_test
+ VALUES ('1')
+ ON CONFLICT (test)
+   SET test = '2';`;
+    const expected = sql.slice(0, -1).trim();
+
+    for (const databaseType of ["postgres", undefined] as const) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([expected]);
+      expect(rangeSqlTexts(executableStatementRanges(sql, databaseType))).toEqual([expected]);
+      expect(statementRangeAtCursor(sql, indexOf(sql, "SET"), databaseType)?.sql.trim()).toBe(expected);
+    }
+  });
+
+  it("keeps PostgreSQL ON CONFLICT DO UPDATE and DO NOTHING actions with the INSERT", () => {
+    const doUpdate = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON CONFLICT (id)
+DO UPDATE SET name = excluded.name;`;
+    const doUpdateNextLineSet = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON CONFLICT (id) DO UPDATE
+SET name = excluded.name;`;
+    const doUpdateNextLineUpdate = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON CONFLICT (id) DO
+UPDATE SET name = excluded.name;`;
+    const doNothing = `INSERT INTO users (id)
+VALUES (1)
+ON CONFLICT (id)
+DO NOTHING;`;
+    const commentedConflictTarget = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON /* conflict target */ CONFLICT (id)
+DO UPDATE SET name = excluded.name;`;
+    const predicateReservedIdentifier = `INSERT INTO users (id, active)
+VALUES (1, true)
+ON CONFLICT (id) WHERE set IS TRUE
+DO NOTHING;`;
+    const predicateDoIdentifier = `INSERT INTO users (id, active)
+VALUES (1, true)
+ON CONFLICT (id) WHERE do IS TRUE
+DO NOTHING;`;
+    const predicateSetIdentifierBeforeSetLine = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON CONFLICT (id) WHERE set IS TRUE DO UPDATE
+SET name = excluded.name;`;
+
+    for (const databaseType of ["postgres", "sqlite"] as const) {
+      for (const sql of [doUpdate, doUpdateNextLineSet, doUpdateNextLineUpdate, doNothing, commentedConflictTarget, predicateReservedIdentifier, predicateDoIdentifier, predicateSetIdentifierBeforeSetLine]) {
+        const expected = sql.slice(0, -1);
+        expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(rangeSqlTexts(executableStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(statementRangeAtCursor(sql, indexOf(sql, "CONFLICT"), databaseType)?.sql.trim()).toBe(expected);
+      }
+    }
+  });
+
+  it("keeps the upsert action when the conflict-target predicate ends in an identifier named do (#17212)", () => {
+    const reportedRepro = `INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT (id) WHERE x = do
+DO NOTHING;`;
+    const doUpdate = `INSERT INTO users (id, active)
+VALUES (1, true)
+ON CONFLICT (id) WHERE active = do
+DO UPDATE SET active = excluded.active;`;
+    const doUpdateNextLineUpdate = `INSERT INTO users (id, active)
+VALUES (1, true)
+ON CONFLICT (id) WHERE active = do DO
+UPDATE SET active = excluded.active;`;
+
+    for (const databaseType of ["postgres", "sqlite"] as const) {
+      for (const sql of [reportedRepro, doUpdate, doUpdateNextLineUpdate]) {
+        const expected = sql.slice(0, -1);
+        expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(rangeSqlTexts(executableStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(statementRangeAtCursor(sql, indexOf(sql, "ON CONFLICT"), databaseType)?.sql.trim()).toBe(expected);
+      }
+    }
+  });
+
+  it("keeps the conflict-clause SET continuation when the conflict target contains a set identifier (#17212)", () => {
+    const reportedSetIdentifier = `INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT (id) WHERE x = set
+SET a = 1;`;
+    const predicateSetIdentifier = `INSERT INTO users (id, name, set)
+VALUES (1, 'A', true)
+ON CONFLICT (id) WHERE set IS TRUE
+SET name = excluded.name;`;
+
+    for (const databaseType of ["postgres", "sqlite"] as const) {
+      for (const sql of [reportedSetIdentifier, predicateSetIdentifier]) {
+        const expected = sql.slice(0, -1);
+        expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(rangeSqlTexts(executableStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(statementRangeAtCursor(sql, indexOf(sql, "ON CONFLICT"), databaseType)?.sql.trim()).toBe(expected);
+      }
+
+      // A SET that already opened its assignment still ends the statement.
+      for (const sql of [
+        `INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT (id) DO UPDATE SET a = excluded.a
+SET statement_timeout = 0;`,
+        `INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT (id) SET a = 2
+SET statement_timeout = 0;`,
+      ]) {
+        const statements = rangeSqlTexts(executableStatementRanges(sql, databaseType));
+        expect(statements).toHaveLength(2);
+        expect(statements[1]).toBe("SET statement_timeout = 0");
+      }
+    }
+  });
+
+  it("splits the shared backend parity fixture into the recorded statement counts", () => {
+    // `crates/dbx-sql-core/src/sql.rs` asserts the same counts through
+    // `split_statement_range_at_blank_lines`, so the two splitters cannot drift
+    // apart silently. The fixture cases are PostgreSQL-shaped.
+    const cases = JSON.parse(readFileSync(resolve(process.cwd(), "crates/dbx-sql-core/tests/fixtures/sql_split_parity.json"), "utf8")) as Array<{
+      name: string;
+      sql: string;
+      statements: number;
+    }>;
+    expect(cases.length).toBeGreaterThan(0);
+    for (const { name, sql, statements } of cases) {
+      expect(rangeSqlTexts(executableStatementRanges(sql, "postgres")), name).toHaveLength(statements);
+    }
+  });
+
+  it("keeps MySQL ON DUPLICATE KEY UPDATE actions with the INSERT", () => {
+    const nextLineUpdate = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON DUPLICATE KEY
+UPDATE name = 'A';`;
+    const inlineUpdate = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON DUPLICATE KEY UPDATE name = 'A';`;
+
+    for (const sql of [nextLineUpdate, inlineUpdate]) {
+      const expected = sql.slice(0, -1);
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, "mysql"))).toEqual([expected]);
+      expect(rangeSqlTexts(executableStatementRanges(sql, "mysql"))).toEqual([expected]);
+      expect(statementRangeAtCursor(sql, indexOf(sql, "ON DUPLICATE KEY"), "mysql")?.sql.trim()).toBe(expected);
+    }
+  });
+
+  it("keeps upsert actions attached without merging following statements or string literals (#17195)", () => {
+    const upsert = `INSERT INTO t (id, note)
+VALUES (1, 'ON CONFLICT (id); SET x = 1')
+ON CONFLICT (id)
+DO UPDATE SET note = excluded.note`;
+    const doNothing = `INSERT INTO t (id) VALUES (1) ON CONFLICT (id) DO NOTHING`;
+    const script = `${upsert};
+UPDATE t SET note = 'done';
+SELECT 1;`;
+    expect(rangeSqlTexts(executableStatementRanges(script, "postgres"))).toEqual([upsert, "UPDATE t SET note = 'done'", "SELECT 1"]);
+    expect(rangeSqlTexts(executableStatementRanges(`${doNothing}\nUPDATE t SET note = 'done';`, "postgres"))).toEqual([doNothing, "UPDATE t SET note = 'done'"]);
+    expect(rangeSqlTexts(executableStatementRanges(`${doNothing}\nSET statement_timeout = 0;`, "postgres"))).toEqual([doNothing, "SET statement_timeout = 0"]);
+
+    const stringLines = `INSERT INTO audit (note)
+VALUES ('line 1
+ON CONFLICT (x)
+SET x = 1;');
+SELECT 1;`;
+    expect(rangeSqlTexts(executableStatementRanges(stringLines, "postgres"))).toEqual([`INSERT INTO audit (note)\nVALUES ('line 1\nON CONFLICT (x)\nSET x = 1;')`, "SELECT 1"]);
   });
 });
 
@@ -1608,6 +1996,28 @@ COMMENT = '测试';`;
     expect(rangeSqlTexts(executableStatementRanges(sql, "mysql"))).toEqual([sql.slice(0, -1)]);
   });
 
+  it.each(['ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table\nPROPERTIES ("swap" = "true");', "ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table;", "ALTER TABLE t\nREPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);"])(
+    "keeps Doris ALTER TABLE replace clauses with the statement: %s",
+    (ddl) => {
+      const sql = `SELECT 1;\n${ddl}\nSELECT 2;`;
+
+      expect(statementRangeAtCursor(sql, indexOf(sql, "REPLACE"), "doris")?.sql.trim()).toBe(ddl.slice(0, -1));
+      expect(rangeSqlTexts(executableStatementRanges(sql, "doris"))).toEqual(["SELECT 1", ddl.slice(0, -1), "SELECT 2"]);
+    },
+  );
+
+  it("keeps StarRocks ALTER TABLE replace partition clauses with the statement", () => {
+    const sql = "ALTER TABLE t\nREPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);";
+
+    expect(rangeSqlTexts(executableStatementRanges(sql, "starrocks"))).toEqual([sql.slice(0, -1)]);
+  });
+
+  it("keeps REPLACE INTO separate from a preceding Doris alter statement", () => {
+    const sql = "ALTER TABLE t ADD COLUMN c INT\nREPLACE INTO t VALUES (1);";
+
+    expect(rangeSqlTexts(executableStatementRanges(sql, "doris"))).toEqual(["ALTER TABLE t ADD COLUMN c INT", "REPLACE INTO t VALUES (1)"]);
+  });
+
   it("keeps standalone truncate table statements separate from preceding alter statements", () => {
     const sql = "ALTER TABLE events ADD COLUMN source varchar(100)\nTRUNCATE TABLE events;";
 
@@ -2010,13 +2420,15 @@ end;`;
 });
 
 describe("executableStatementRanges", () => {
-  it.each(["\n\n", ";\n", "; "])("keeps SELECT after an IRIS Contains operator separate with separator %j", (separator) => {
-    const first = "select * from oec_order_adminstatus where STAT_Code [ '123'";
-    const second = "select top 10 * from Ens_HOSDocument";
-    const sql = first + separator + second;
+  it("keeps SELECT after an IRIS Contains operator separate with separator %j", () => {
+    for (const separator of ["\n\n", ";\n", "; "]) {
+      const first = "select * from oec_order_adminstatus where STAT_Code [ '123'";
+      const second = "select top 10 * from Ens_HOSDocument";
+      const sql = first + separator + second;
 
-    expect(rangeSqlTexts(executableStatementRanges(sql, "iris"))).toEqual([first, second]);
-    expect(currentExecutableStatementRange(sql, sql.indexOf(second) + 7, "iris")?.sql).toBe(second);
+      expect(rangeSqlTexts(executableStatementRanges(sql, "iris"))).toEqual([first, second]);
+      expect(currentExecutableStatementRange(sql, sql.indexOf(second) + 7, "iris")?.sql).toBe(second);
+    }
   });
 
   it("keeps SQL Server bracket identifiers containing semicolons quoted", () => {
@@ -2024,8 +2436,9 @@ describe("executableStatementRanges", () => {
     expect(rangeSqlTexts(executableStatementRanges(sql, "sqlserver"))).toEqual(["SELECT [name;part] FROM [table;part]", "SELECT 2"]);
   });
 
-  it.each(["doris", "starrocks"] as const)("keeps %s half-open range partitions from swallowing the next statement", (databaseType) => {
-    const first = `CREATE TABLE fixed_partitions_1 (
+  it("keeps %s half-open range partitions from swallowing the next statement", () => {
+    for (const databaseType of ["doris", "starrocks"] as const) {
+      const first = `CREATE TABLE fixed_partitions_1 (
   sale_date date NULL,
   product_id int NULL
 ) ENGINE=OLAP
@@ -2034,9 +2447,10 @@ PARTITION BY RANGE(sale_date) (
   PARTITION p_2024_01 VALUES [('2024-02-01'), ('2024-03-01'))
 )
 DISTRIBUTED BY HASH(product_id) BUCKETS 1`;
-    const second = first.replace("fixed_partitions_1", "fixed_partitions_2");
+      const second = first.replace("fixed_partitions_1", "fixed_partitions_2");
 
-    expect(rangeSqlTexts(executableStatementRanges(`${first};\n\n${second};`, databaseType))).toEqual([first, second]);
+      expect(rangeSqlTexts(executableStatementRanges(`${first};\n\n${second};`, databaseType))).toEqual([first, second]);
+    }
   });
 
   // Issue #11699: MyBatis XML comparison entities (`&gt;=`, `&lt;=`) end with a
@@ -2256,13 +2670,15 @@ describe("buildExecutionCandidates", () => {
     expect(splitSqlStatementRanges("/*proxy*/", "mysql")).toEqual([]);
   });
 
-  it.each(["/*sets:allsets */", "/*master*/", "/*slave:set_1781591902_7*/", "/*future-route:anywhere*/"])("preserves a same-line TDSQL directive without relying on a keyword allowlist: %s", (directive) => {
-    const directedSql = `${directive} SELECT count(*) FROM tenant_table`;
-    const sql = `SELECT 1;\n${directedSql};\nSELECT 2;`;
-    const candidates = buildExecutionCandidates(sql, indexOf(sql, "tenant_table"), "mysql");
+  it("preserves a same-line TDSQL directive without relying on a keyword allowlist: %s", () => {
+    for (const directive of ["/*sets:allsets */", "/*master*/", "/*slave:set_1781591902_7*/", "/*future-route:anywhere*/"]) {
+      const directedSql = `${directive} SELECT count(*) FROM tenant_table`;
+      const sql = `SELECT 1;\n${directedSql};\nSELECT 2;`;
+      const candidates = buildExecutionCandidates(sql, indexOf(sql, "tenant_table"), "mysql");
 
-    expect(executionCandidateForMode(candidates, "current")?.sql).toBe(directedSql);
-    expect(rangeSqlTexts(executableStatementRanges(sql, "mysql"))).toEqual(["SELECT 1", directedSql, "SELECT 2"]);
+      expect(executionCandidateForMode(candidates, "current")?.sql).toBe(directedSql);
+      expect(rangeSqlTexts(executableStatementRanges(sql, "mysql"))).toEqual(["SELECT 1", directedSql, "SELECT 2"]);
+    }
   });
 
   it("handles long same-line directive chains without rescanning growing prefixes", () => {
@@ -2286,17 +2702,21 @@ describe("buildExecutionCandidates", () => {
     expect(executionCandidateForMode(candidates, "current")?.sql).toBe("SELECT count(*) FROM tenant_table");
   });
 
-  it.each(["/* ordinary */", "/*unknown*/", "/* proxy */", "/*PROXY*/"])("keeps %s as a non-executable leading comment", (comment) => {
-    const sql = `${comment}\nSHOW PROXY STATUS`;
-    const candidates = buildExecutionCandidates(sql, indexOf(sql, "STATUS"), "mysql");
+  it("keeps %s as a non-executable leading comment", () => {
+    for (const comment of ["/* ordinary */", "/*unknown*/", "/* proxy */", "/*PROXY*/"]) {
+      const sql = `${comment}\nSHOW PROXY STATUS`;
+      const candidates = buildExecutionCandidates(sql, indexOf(sql, "STATUS"), "mysql");
 
-    expect(executionCandidateForMode(candidates, "current")?.sql).toBe("SHOW PROXY STATUS");
+      expect(executionCandidateForMode(candidates, "current")?.sql).toBe("SHOW PROXY STATUS");
+    }
   });
 
-  it.each(["/*proxy*/\n/* audit */\nSHOW PROXY STATUS", "/*proxy*/\n-- audit\nSHOW PROXY STATUS"])("does not preserve a proxy directive separated from SQL by another comment", (sql) => {
-    const candidates = buildExecutionCandidates(sql, indexOf(sql, "STATUS"), "mysql");
+  it("does not preserve a proxy directive separated from SQL by another comment", () => {
+    for (const sql of ["/*proxy*/\n/* audit */\nSHOW PROXY STATUS", "/*proxy*/\n-- audit\nSHOW PROXY STATUS"]) {
+      const candidates = buildExecutionCandidates(sql, indexOf(sql, "STATUS"), "mysql");
 
-    expect(executionCandidateForMode(candidates, "current")?.sql).toBe("SHOW PROXY STATUS");
+      expect(executionCandidateForMode(candidates, "current")?.sql).toBe("SHOW PROXY STATUS");
+    }
   });
 
   it("does not preserve the proxy directive for other database types", () => {
@@ -2626,6 +3046,25 @@ WHERE t2.product_name = '12345'
     expect(rangeSqlTexts(splitSqlStatementRanges("BEGIN -- draft block", "sqlserver"))).toEqual(["BEGIN"]);
   });
 
+  // #17411: T-SQL accepts an empty statement right after a module body's BEGIN
+  // (`AS begin ; exec(...) ; end;`). The first `;` is not the statement end.
+  it("keeps a SQL Server module body whose BEGIN is followed by a semicolon", () => {
+    const sql = `CREATE PROCEDURE v5.APrcGetGridDataNav_Demo("@nManID" int, "@sUserID" varchar)
+AS 
+begin	
+	;exec('select 1')
+;end;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "sqlserver"))).toEqual([sql]);
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "kingbase", { compatibilityMode: "sqlserver" }))).toEqual([sql]);
+  });
+
+  it("keeps a SQL Server IF batch whose BEGIN is followed by a semicolon", () => {
+    const sql = ["IF @x = 1 BEGIN;", "SELECT 1;", "END", "SELECT 999;"].join("\n");
+
+    expect(rangeSqlTexts(executableStatementRanges(sql, "sqlserver"))).toEqual(["IF @x = 1 BEGIN;\nSELECT 1;\nEND", "SELECT 999"]);
+  });
+
   it("ends a SQL Server TRY batch without a CATCH at END TRY", () => {
     const sql = ["BEGIN TRY", "    SELECT 1;", "END TRY", "SELECT 999;"].join("\n");
     const ranges = executableStatementRanges(sql, "sqlserver");
@@ -2792,6 +3231,142 @@ describe("hasMultipleExecutionTargets", () => {
   it("does not show multiple targets for MySQL DESC UPDATE joins", () => {
     const sql = "desc update  test_orders a\njoin test_users b\non a.id=b.id \nset a.name = '张三'\nwhere b.id > 10;";
     expect(hasMultipleExecutionTargets(sql, "mysql")).toBe(false);
+  });
+
+  it("uses the selected PostgreSQL comment policy for generic JDBC ranges", () => {
+    const sql = "/* outer /* inner */ SELECT 1; */ SELECT 2;";
+    const parameterOptions = { syntaxDialect: "postgres" as const };
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "jdbc", parameterOptions))).toEqual(["SELECT 2"]);
+    expect(rangeSqlTexts(executableStatementRanges(sql, "jdbc", parameterOptions))).toEqual(["SELECT 2"]);
+    expect(statementRangeAtCursor(sql, sql.indexOf("SELECT 2"), "jdbc", parameterOptions)?.sql.trim()).toBe("SELECT 2");
+  });
+
+  it("uses the selected ClickHouse line-comment policy for generic JDBC ranges", () => {
+    const sql = "// slash; comment\nSELECT 1;\n# hash; comment\nSELECT 2;\n#! bang; comment\nSELECT 3;";
+    const parameterOptions = { syntaxDialect: "clickhouse" as const };
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "jdbc", parameterOptions))).toEqual(["SELECT 1", "SELECT 2", "SELECT 3"]);
+    expect(rangeSqlTexts(executableStatementRanges(sql, "jdbc", parameterOptions))).toEqual(["SELECT 1", "SELECT 2", "SELECT 3"]);
+    expect(statementRangeAtCursor(sql, sql.indexOf("SELECT 2"), "jdbc", parameterOptions)?.sql.trim()).toBe("SELECT 2");
+  });
+
+  it("uses ClickHouse string escaping and ALTER UPDATE boundaries for generic JDBC ranges", () => {
+    const parameterOptions = { syntaxDialect: "clickhouse" as const };
+    const stringSql = String.raw`SELECT 'a\'; SELECT 2;'`;
+    const mutation = "ALTER TABLE events\nUPDATE value = 1\nWHERE id = 42";
+    const mutationSql = `${mutation};\nSELECT * FROM events;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(stringSql, "jdbc", parameterOptions))).toEqual([stringSql]);
+    expect(rangeSqlTexts(executableStatementRanges(mutationSql, "jdbc", parameterOptions))).toEqual([mutation, "SELECT * FROM events"]);
+  });
+
+  it("keeps nested comments in PostgreSQL EXPLAIN prefixes with the target", () => {
+    const sql = "EXPLAIN /* outer /* inner */ note */\nSELECT 1;";
+    const expected = sql.slice(0, -1);
+
+    expect(statementRangeAtCursor(sql, sql.indexOf("SELECT 1"), "postgres")?.sql.trim()).toBe(expected);
+  });
+
+  it("resolves generic JDBC ClickHouse hash comments directly in startsHashLineComment", () => {
+    const parameterOptions = { syntaxDialect: "clickhouse" as const };
+    expect(startsHashLineComment("# note", 0, "jdbc", parameterOptions)).toBe(true);
+    expect(startsHashLineComment("#! bang", 0, "jdbc", parameterOptions)).toBe(true);
+    expect(startsHashLineComment("#bare", 0, "jdbc", parameterOptions)).toBe(false);
+    expect(startsHashLineComment("# note", 0, "jdbc", { syntaxDialect: "postgres" })).toBe(false);
+  });
+
+  it("ignores SQL*Plus PROMPT directive lines in Oracle-mode dialects without breaking following PL/SQL blocks", () => {
+    const plsql = `declare
+  v_rowcount number(5);
+begin
+  select count(1) into v_rowcount from rdata_query_function;
+end;`;
+    const script = `prompt 表rdata_query_function数据变更...
+${plsql}
+/
+  PROMPT Don't fail; /* unclosed comment in display text
+SELECT 1 FROM dual;
+PROMPT`;
+
+    for (const [databaseType, options] of [
+      ["oracle", undefined],
+      ["oceanbase-oracle", undefined],
+      ["gaussdb", undefined],
+      ["dameng", undefined],
+      ["opengauss", { compatibilityMode: "A" }],
+      ["kingbase", { compatibilityMode: "oracle" }],
+      ["jdbc", { syntaxDialect: "oracle" as const }],
+    ] as const) {
+      const ranges = splitSqlStatementRanges(script, databaseType, options);
+      expect(rangeSqlTexts(ranges), `${databaseType}`).toEqual([plsql, "SELECT 1 FROM dual"]);
+      const cursor = indexOf(script, "v_rowcount from");
+      expect(statementRangeAtCursor(script, cursor, databaseType, options)?.sql.trim()).toBe(plsql);
+    }
+  });
+
+  it("preserves prompt identifiers inside SQL/PLSQL statements and in non-Oracle dialects", () => {
+    const columnQuery = `SELECT
+  id,
+  prompt
+FROM templates;`;
+    const createTable = `CREATE TABLE templates (
+  id NUMBER,
+  prompt VARCHAR2(200)
+);`;
+    const plsqlVar = `DECLARE
+  prompt VARCHAR2(100);
+BEGIN
+  prompt := 'line1
+prompt inside literal';
+END;`;
+
+    for (const sql of [columnQuery, createTable]) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, "oracle"))).toEqual([sql.slice(0, -1)]);
+    }
+    expect(rangeSqlTexts(splitSqlStatementRanges(plsqlVar, "oracle"))).toEqual([plsqlVar]);
+
+    const sameLineAfterSemi = "SELECT 1 FROM dual; PROMPT not a directive";
+    expect(rangeSqlTexts(splitSqlStatementRanges(sameLineAfterSemi, "oracle"))).toEqual(["SELECT 1 FROM dual", "PROMPT not a directive"]);
+
+    const nonOracleScript = "PROMPT hello\nSELECT 1;";
+    for (const [databaseType, options] of [
+      ["mysql", undefined],
+      ["postgres", undefined],
+      ["sqlserver", undefined],
+      ["sqlite", undefined],
+      ["opengauss", { compatibilityMode: "B" }],
+      ["kingbase", { compatibilityMode: "pg" }],
+    ] as const) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(nonOracleScript, databaseType, options))[0]).toContain("PROMPT hello");
+    }
+  });
+
+  it("ignores apostrophes, END;, and standalone slash lines inside Oracle q-quoted literals", () => {
+    const script = [
+      "CREATE OR REPLACE PROCEDURE p_quote AS",
+      "  v_a VARCHAR2(200) := q'[it's not END;",
+      "/",
+      "still literal]';",
+      "  v_b NVARCHAR2(200) := nq'{another's END; /}';",
+      "BEGIN",
+      "  NULL;",
+      "END;",
+      "/",
+      "-- second proc",
+      "CREATE OR REPLACE PROCEDURE p_next AS",
+      "BEGIN",
+      "  NULL;",
+      "END;",
+      "/",
+    ].join("\n");
+
+    for (const db of ["oracle", "oceanbase-oracle", "dameng"] as const) {
+      const ranges = splitSqlStatementRanges(script, db);
+      expect(ranges).toHaveLength(2);
+      expect(ranges[0]?.sql).toContain("still literal]");
+      expect(ranges[1]?.sql).toContain("CREATE OR REPLACE PROCEDURE p_next AS");
+    }
   });
 });
 

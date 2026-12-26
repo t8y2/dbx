@@ -413,7 +413,9 @@ class OceanBaseOracleAgentTest {
         OceanBaseOracleAgent agent = new OceanBaseOracleAgent();
         TestSupport.setPrivateConnection(agent, connection);
 
-        QueryPageResult result = agent.executeQueryPage(block, null, new QueryPageOptions(10, null, 10, 0));
+        QueryPageOptions options = new QueryPageOptions(10, null, 10, 0);
+        options.setMaxPageBytes(350);
+        QueryPageResult result = agent.executeQueryPage(block, null, options);
 
         Assertions.assertEquals(List.of("N"), result.getColumns());
         Assertions.assertEquals(List.of(List.of(1)), result.getRows());
@@ -691,6 +693,133 @@ class OceanBaseOracleAgentTest {
             List.of("setAutoCommit:false", "commit", "rollback", "setAutoCommit:true"),
             calls
         );
+    }
+
+    @Test
+    void byteBoundedQueryPagesUseThePreparedCursor() {
+        List<String> values = List.of("a".repeat(20), "b".repeat(200), "c".repeat(20), "d".repeat(20));
+        AtomicInteger row = new AtomicInteger(-1);
+        AtomicInteger prepared = new AtomicInteger();
+        ResultSetMetaData metadata = proxy(ResultSetMetaData.class, (method, args) -> switch (method.getName()) {
+            case "getColumnCount" -> 1;
+            case "getColumnLabel", "getColumnName" -> "PAYLOAD";
+            case "getColumnType" -> Types.VARCHAR;
+            case "getColumnTypeName" -> "VARCHAR2";
+            default -> defaultValue(method.getReturnType());
+        });
+        ResultSet result = proxy(ResultSet.class, (method, args) -> switch (method.getName()) {
+            case "getMetaData" -> metadata;
+            case "next" -> row.incrementAndGet() < values.size();
+            case "getString" -> values.get(row.get());
+            default -> defaultValue(method.getReturnType());
+        });
+        OceanBaseOracleAgent agent = new OceanBaseOracleAgent();
+        TestSupport.setPrivateConnection(agent, preparedExecutionConnection(sql -> {
+            Assertions.assertEquals("SELECT PAYLOAD FROM ITEMS", sql);
+            prepared.incrementAndGet();
+            return proxy(PreparedStatement.class, (method, args) -> switch (method.getName()) {
+                case "execute" -> true;
+                case "getResultSet" -> result;
+                default -> defaultValue(method.getReturnType());
+            });
+        }));
+        var options = new QueryPageOptions(10, 10, 10);
+        options.setMaxPageBytes(350);
+        QueryPageResult page = agent.executeQueryPage("SELECT PAYLOAD FROM ITEMS", null, options);
+        Assertions.assertEquals(1, prepared.get());
+        Assertions.assertEquals(List.of(List.of(values.get(0))), page.getRows());
+        Assertions.assertTrue(page.getHas_more());
+        page = agent.fetchQueryPage(page.getSession_id(), 10);
+        Assertions.assertEquals(List.of(List.of(values.get(1))), page.getRows());
+        Assertions.assertTrue(page.getHas_more());
+        page = agent.fetchQueryPage(page.getSession_id(), 10);
+        Assertions.assertEquals(List.of(List.of(values.get(2)), List.of(values.get(3))), page.getRows());
+        Assertions.assertFalse(page.getHas_more());
+    }
+
+    @Test
+    void byteBoundedWithSelectUsesThePreparedCursor() {
+        AtomicInteger prepared = new AtomicInteger();
+        OceanBaseOracleAgent agent = new OceanBaseOracleAgent();
+        TestSupport.setPrivateConnection(agent, preparedExecutionConnection(sql -> {
+            prepared.incrementAndGet();
+            return proxy(PreparedStatement.class, (method, args) -> switch (method.getName()) {
+                case "execute" -> false;
+                case "getUpdateCount" -> -1;
+                default -> defaultValue(method.getReturnType());
+            });
+        }));
+        QueryPageOptions options = new QueryPageOptions(10, 10, 10);
+        options.setMaxPageBytes(350);
+        agent.executeQueryPage("WITH items AS (SELECT 1 FROM DUAL) SELECT * FROM items", null, options);
+        Assertions.assertEquals(1, prepared.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"12, 1000, 640", "12, 4000, 174", "12, 16000, 0", "12, 0, 0", "2005, 1000, 0"})
+    void byteBoundedQueryIncreasesFetchOnlyForKnownWidths(int type, int width, int expected) {
+        AtomicInteger adjusted = new AtomicInteger();
+        ResultSetMetaData metadata = proxy(ResultSetMetaData.class, (method, args) -> switch (method.getName()) {
+            case "getColumnCount" -> 1;
+            case "getColumnLabel", "getColumnName" -> "PAYLOAD";
+            case "getColumnType" -> type;
+            case "getColumnDisplaySize" -> width;
+            default -> defaultValue(method.getReturnType());
+        });
+        ResultSet result = proxy(ResultSet.class, (method, args) -> switch (method.getName()) {
+            case "getMetaData" -> metadata;
+            case "getFetchSize" -> 64;
+            case "setFetchSize" -> { adjusted.set((int) args[0]); yield null; }
+            default -> defaultValue(method.getReturnType());
+        });
+        OceanBaseOracleAgent agent = new OceanBaseOracleAgent();
+        TestSupport.setPrivateConnection(agent, preparedExecutionConnection(sql ->
+            proxy(PreparedStatement.class, (method, args) -> switch (method.getName()) {
+                case "execute" -> true;
+                case "getResultSet" -> result;
+                default -> defaultValue(method.getReturnType());
+            })));
+        QueryPageOptions options = new QueryPageOptions(10000, 64, Integer.MAX_VALUE);
+        options.setMaxPageBytes(8 * 1024 * 1024);
+        agent.executeQueryPage("SELECT PAYLOAD FROM ITEMS", null, options);
+        Assertions.assertEquals(expected, adjusted.get());
+    }
+
+    @Test
+    void byteBoundedTablePagesPreserveLookaheadAndOversizedRows() {
+        List<String> values = List.of("a".repeat(20), "b".repeat(200), "c".repeat(20), "d".repeat(20));
+        AtomicInteger row = new AtomicInteger(-1);
+        ResultSetMetaData metadata = proxy(ResultSetMetaData.class, (method, args) -> switch (method.getName()) {
+            case "getColumnCount" -> 1;
+            case "getColumnLabel", "getColumnName" -> "PAYLOAD";
+            case "getColumnType" -> Types.VARCHAR;
+            case "getColumnTypeName" -> "VARCHAR2";
+            default -> defaultValue(method.getReturnType());
+        });
+        ResultSet result = proxy(ResultSet.class, (method, args) -> switch (method.getName()) {
+            case "getMetaData" -> metadata;
+            case "next" -> row.incrementAndGet() < values.size();
+            case "getString" -> values.get(row.get());
+            default -> defaultValue(method.getReturnType());
+        });
+        OceanBaseOracleAgent agent = new OceanBaseOracleAgent();
+        TestSupport.setPrivateConnection(agent, preparedExecutionConnection(sql ->
+            proxy(PreparedStatement.class, (method, args) -> switch (method.getName()) {
+                case "execute" -> true;
+                case "getResultSet" -> result;
+                default -> defaultValue(method.getReturnType());
+            })));
+        var options = new QueryPageOptions(10, 10, 10);
+        options.setMaxPageBytes(350);
+        QueryPageResult page = agent.startTableRead("SELECT PAYLOAD FROM ITEMS", null, options);
+        Assertions.assertEquals(List.of(List.of(values.get(0))), page.getRows());
+        Assertions.assertTrue(page.getHas_more());
+        page = agent.fetchTableReadPage(page.getSession_id(), 10);
+        Assertions.assertEquals(List.of(List.of(values.get(1))), page.getRows());
+        Assertions.assertTrue(page.getHas_more());
+        page = agent.fetchTableReadPage(page.getSession_id(), 10);
+        Assertions.assertEquals(List.of(List.of(values.get(2)), List.of(values.get(3))), page.getRows());
+        Assertions.assertFalse(page.getHas_more());
     }
 
     @Test
@@ -1694,6 +1823,46 @@ class OceanBaseOracleAgentTest {
     }
 
     @Test
+    void tableDdlKeepsTableWhenAnIndexDdlIsEmpty() {
+        var agent = new OceanBaseOracleAgent();
+        String nativeIndex = "CREATE INDEX \"APP\".\"IX_OK\" ON \"APP\".\"T\"(\"ID\");";
+        TestSupport.setPrivateConnection(agent, preparedConnection(new ArrayList<>(),
+            resultSet(new String[]{"DDL"}, new Object[][]{{"CREATE TABLE \"T\" (\"ID\" NUMBER, \"NAME\" VARCHAR2(100))"}}),
+            resultSet(new String[]{"INDEX_NAME"}, new Object[][]{{"IX\nFUNC"}, {"IX_OK"}}),
+            resultSet(new String[]{"DDL"}, new Object[][]{{" "}}),
+            resultSet(new String[]{"DDL"}, new Object[][]{{nativeIndex}}),
+            resultSet(new String[]{"COMMENTS"}, new Object[][]{{null}}),
+            resultSet(new String[]{"COLUMN_NAME", "COMMENTS"}, new Object[][]{}),
+            resultSet(new String[]{"GRANTEE", "PRIVILEGE", "GRANTABLE"}, new Object[][]{}),
+            resultSet(new String[]{"GRANTEE", "COLUMN_NAME", "PRIVILEGE", "GRANTABLE"}, new Object[][]{})
+        ));
+        String ddl = agent.getTableDdl("APP", "T");
+        Assertions.assertTrue(ddl.contains("CREATE TABLE \"APP\".\"T\""), ddl);
+        Assertions.assertTrue(ddl.contains(nativeIndex), ddl);
+        Assertions.assertFalse(ddl.contains("IX\nFUNC"), ddl);
+        Assertions.assertTrue(ddl.contains("-- WARNING: DDL for index \"APP\".\"IX FUNC\" could not be retrieved; this script is incomplete."), ddl);
+    }
+
+    @Test
+    void tableDdlKeepsTableWhenAnIndexDdlQueryFails() {
+        var agent = new OceanBaseOracleAgent();
+        String nativeIndex = "CREATE INDEX \"APP\".\"IX_OK\" ON \"APP\".\"T\"(\"ID\");";
+        TestSupport.setPrivateConnection(agent, indexDdlFailingConnection(new ArrayList<>(), "IX_FUNC",
+            resultSet(new String[]{"DDL"}, new Object[][]{{"CREATE TABLE \"T\" (\"ID\" NUMBER, \"NAME\" VARCHAR2(100))"}}),
+            resultSet(new String[]{"INDEX_NAME"}, new Object[][]{{"IX_FUNC"}, {"IX_OK"}}),
+            resultSet(new String[]{"DDL"}, new Object[][]{{nativeIndex}}),
+            resultSet(new String[]{"COMMENTS"}, new Object[][]{{null}}),
+            resultSet(new String[]{"COLUMN_NAME", "COMMENTS"}, new Object[][]{}),
+            resultSet(new String[]{"GRANTEE", "PRIVILEGE", "GRANTABLE"}, new Object[][]{}),
+            resultSet(new String[]{"GRANTEE", "COLUMN_NAME", "PRIVILEGE", "GRANTABLE"}, new Object[][]{})
+        ));
+        String ddl = agent.getTableDdl("APP", "T");
+        Assertions.assertTrue(ddl.contains("CREATE TABLE \"APP\".\"T\""), ddl);
+        Assertions.assertTrue(ddl.contains(nativeIndex), ddl);
+        Assertions.assertTrue(ddl.contains("-- WARNING: DDL for index \"APP\".\"IX_FUNC\" could not be retrieved; this script is incomplete."), ddl);
+    }
+
+    @Test
     void emptyMetadataDdlFailsInsteadOfReturningAnIncompleteTable() {
         var agent = new OceanBaseOracleAgent();
         TestSupport.setPrivateConnection(agent, preparedConnection(new ArrayList<>(),
@@ -1804,6 +1973,44 @@ class OceanBaseOracleAgentTest {
         return proxy(Connection.class, (method, args) -> {
             if ("prepareStatement".equals(method.getName())) {
                 sql.add(String.valueOf(args[0]));
+                return statement;
+            }
+            if ("isClosed".equals(method.getName())) {
+                return false;
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    private static Connection indexDdlFailingConnection(List<String> sql, String failingIndex, ResultSet... resultSets) {
+        int[] resultSetIndex = {0};
+        return proxy(Connection.class, (method, args) -> {
+            if ("prepareStatement".equals(method.getName())) {
+                String statementSql = String.valueOf(args[0]);
+                sql.add(statementSql);
+                List<String> params = new ArrayList<>();
+                PreparedStatement statement = proxy(PreparedStatement.class, (statementMethod, statementArgs) -> {
+                    if ("executeQuery".equals(statementMethod.getName())) {
+                        if (statementSql.contains("DBMS_METADATA.GET_DDL")
+                            && params.size() >= 2
+                            && "INDEX".equals(params.get(0))
+                            && failingIndex.equals(params.get(1))) {
+                            throw new SQLException("index DDL unavailable");
+                        }
+                        int current = Math.min(resultSetIndex[0], resultSets.length - 1);
+                        resultSetIndex[0] += 1;
+                        return resultSets[current];
+                    }
+                    if ("setString".equals(statementMethod.getName())) {
+                        params.add(String.valueOf(statementArgs[1]));
+                        return null;
+                    }
+                    if ("setInt".equals(statementMethod.getName())
+                        || "close".equals(statementMethod.getName())) {
+                        return null;
+                    }
+                    return defaultValue(statementMethod.getReturnType());
+                });
                 return statement;
             }
             if ("isClosed".equals(method.getName())) {
@@ -2013,6 +2220,12 @@ class OceanBaseOracleAgentTest {
 
     private static Connection executionConnection(List<String> sql) {
         return executionConnection(sql, new ArrayList<>(), List.of());
+    }
+
+    private static Connection preparedExecutionConnection(java.util.function.Function<String, PreparedStatement> prepare) {
+        Connection delegate = executionConnection(new ArrayList<>());
+        return proxy(Connection.class, (method, args) ->
+            "prepareStatement".equals(method.getName()) ? prepare.apply((String) args[0]) : method.invoke(delegate, args));
     }
 
     private static Connection transactionConnection(List<String> calls) {

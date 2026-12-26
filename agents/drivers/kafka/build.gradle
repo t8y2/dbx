@@ -1,6 +1,14 @@
+def kafkaClientVersion = '3.9.2'
+configurations {
+    kafkaClientSources {
+        transitive = false
+    }
+}
+
 dependencies {
     implementation 'com.google.code.gson:gson:2.15.0'
-    implementation 'org.apache.kafka:kafka-clients:3.9.2'
+    implementation "org.apache.kafka:kafka-clients:${kafkaClientVersion}"
+    kafkaClientSources "org.apache.kafka:kafka-clients:${kafkaClientVersion}:sources"
     implementation('org.apache.zookeeper:zookeeper:3.9.7') {
         exclude group: 'log4j', module: 'log4j'
         exclude group: 'org.slf4j', module: 'slf4j-log4j12'
@@ -12,6 +20,33 @@ dependencies {
     implementation 'io.dropwizard.metrics:metrics-core:4.2.40'
     runtimeOnly 'org.slf4j:slf4j-simple:1.7.36'
 }
+
+// Kafka's Java clients have no published hook to change both host and port
+// at dial time. Compile one patched class against the same upstream version so
+// Admin, Producer and Consumer share the hook. Fail the build if it moves.
+def routedClientDir = layout.buildDirectory.dir('generated/kafka-network-client')
+def prepareRoutedClient = tasks.register('prepareRoutedKafkaClient') {
+    inputs.files(configurations.kafkaClientSources)
+    outputs.dir(routedClientDir)
+    doLast {
+        def path = 'org/apache/kafka/clients/NetworkClient.java'
+        def source = zipTree(configurations.kafkaClientSources.singleFile).matching { include path }.singleFile
+        def text = source.getText('UTF-8').replace('\r\n', '\n')
+        def classStart = 'public class NetworkClient implements KafkaClient {'
+        def dialStart = 'private void initiateConnect(Node node, long now) {'
+        def routing = 'com.dbx.agent.kafka.KafkaBrokerRouting'
+        if (text.count(classStart) != 1 || text.count(dialStart) != 1) {
+            throw new GradleException('Update the DBX Kafka endpoint hook for this version of kafka-clients')
+        }
+        text = text.replace(classStart, classStart + "\n    private final ${routing} dbxBrokerRouting = ${routing}.current();")
+        text = text.replace(dialStart, dialStart + '\n        if (dbxBrokerRouting != null) {\n'
+            + '            node = dbxBrokerRouting.route(node, metadataUpdater::fetchNodes);\n        }')
+        def destination = routedClientDir.get().file(path).asFile
+        destination.parentFile.mkdirs()
+        destination.setText(text, 'UTF-8')
+    }
+}
+sourceSets.main.java.srcDir(prepareRoutedClient)
 
 tasks.named('shadowJar') {
     mergeServiceFiles()

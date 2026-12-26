@@ -1,14 +1,16 @@
-import { computed, type ComputedRef, type Ref, createApp, watch, getCurrentScope, onScopeDispose } from "vue";
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
+import { computed, type ComputedRef, type Ref, createApp, nextTick, watch, getCurrentScope, onScopeDispose } from "vue";
 import { getActivePinia } from "pinia";
 import { useI18n } from "vue-i18n";
 import { useDataGridExtractor } from "@/composables/useDataGridExtractor";
 import { mysqlDataCharsetAllowsExport } from "@/lib/connection/mysqlDataCharset";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
-import { saveTextFile, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
+import { saveTextFile, writeExportText, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import { supportsStreamingTableExport } from "@/lib/database/databaseDriverManifest";
+import { supportsExportReadBatches } from "@/lib/table/tableDataExport";
 import * as api from "@/lib/backend/api";
 import { type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
 import { DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, type DataGridCopyExtractorId, type DataGridCopyPreference, type DataGridExtractRequest, type DataGridExtractorOptions, type DataGridPrimaryKeyMode, type DataGridSmartSingleColumnFormat } from "@/lib/dataGrid/dataGridCopyExtractor";
@@ -22,6 +24,7 @@ import { snapshotExportSelection, assertSnapshotXlsxCellLengths } from "@/lib/da
 import { tryStartExclusiveActivation, type ActionActivationGuard } from "@/lib/connection/actionActivation";
 import { clipboardLineEndings, copyRichTextToClipboard, copyToClipboard } from "@/lib/common/clipboard";
 import { clearDataGridClipboardCopy, rememberDataGridClipboardCopy } from "@/lib/dataGrid/dataGridClipboard";
+import { skipMySqlViewExportCount } from "@/lib/table/tableDataExport";
 import { buildDataGridCopyInsertStatement, type DataGridColumnInfo, type DataGridCopyInsertMode, type DataGridTableMeta } from "@/lib/dataGrid/dataGridSql";
 import { formatSqlInsert, formatTsv } from "@/lib/export/exportFormats";
 import { showSqlInsertModeDialog, type SqlExportColumnSelection, type SqlExportOptions, type SqlInsertMode } from "@/lib/export/sqlInsertMode";
@@ -31,12 +34,13 @@ import { appendDebugLog, appendNativeProcessMemoryLog, getBrowserMemorySnapshot,
 import { uuid } from "@/lib/common/utils";
 import { isManualTransactionSessionExpired } from "@/lib/backend/errorUtils";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
+import { csvNullLiteralForExportContext, csvNullLiteralForMode } from "@/lib/export/csvNullMode";
 import { expandNestedJsonStringsForCopy } from "@/lib/common/jsonCopyValue";
 import { buildMongoCopyDocumentFromOriginal, buildMongoCopyInsertDocument, buildMongoCopyUpdateDocument, formatMongoShellLiteral, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
 import { formatMongoShellText } from "@/lib/mongo/mongoFormatter";
 import { isTemporalColumnType } from "@/lib/dataGrid/columnFormatter";
 import type { DatabaseType, QueryResult } from "@/types/database";
+import { queryResultAmbiguousIncompleteForFullExport } from "@/lib/tabs/tabPresentation";
 import type { QueryResultExportRequest } from "@/lib/backend/api";
 import { usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { buildXlsxSqlWorksheet } from "@/lib/export/xlsxSqlSheet";
@@ -44,7 +48,7 @@ import { formatTemporalRowsForExport } from "@/lib/dataGrid/columnFormatter";
 import { translateBackendError } from "@/i18n/backend-errors";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
 import i18n from "@/i18n";
-import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
+import { buildXlsxHeaderOverrides, gridXlsxFontFamily, hasXlsxHeaderComments, xlsxGridStyleArguments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import { isPartiallyLoadedCopy, partialLoadCopyHintKey, type PartialLoadCopyInfo } from "@/lib/dataGrid/copyPartialLoadHint";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
@@ -80,6 +84,13 @@ export interface DataGridExportTarget {
 
 export type ExportTargetParam = number[] | DataGridExportTarget;
 
+export type DataGridTabularExportFormat = "csv" | "xlsx" | "txt" | "html";
+
+interface DataGridTransposedExportTarget {
+  recordLabels: ReadonlyMap<number, string>;
+  columnIndexes: number[];
+}
+
 export function normalizeExportTarget(target?: ExportTargetParam, columnIndexesParam?: number[]): { rowIds?: number[]; columnIndexes?: number[] } {
   if (Array.isArray(target)) {
     return { rowIds: target, columnIndexes: columnIndexesParam };
@@ -96,6 +107,7 @@ interface DataFileExportOptions {
   sql?: SqlExportOptions;
   openAfterExport?: boolean;
   transposeMarkdown?: { labels: TransposedMarkdownLabels; comments?: MarkdownColumnComments };
+  transposeTabular?: string[];
 }
 
 function writeMarkdown(path: string, columns: string[], rows: CellValue[][], transpose?: DataFileExportOptions["transposeMarkdown"]) {
@@ -110,6 +122,7 @@ export interface DataGridExportSheet {
   result: QueryResult;
   sql?: string;
   captureSourceValues?: () => CapturedLegacyLargeValueExport;
+  readFullResult?: UseDataGridExportOptions["fullExportResult"];
 }
 
 interface RowItem {
@@ -165,6 +178,7 @@ export interface UseDataGridExportOptions {
   sourceColumns: ComputedRef<Array<string | undefined> | undefined>;
   columnComments?: ComputedRef<Array<string | undefined>>;
   allColumnComments?: ComputedRef<Array<string | undefined>>;
+  waitForColumnMetadata?: () => Promise<void>;
   mongoDocuments?: ComputedRef<unknown[] | undefined>;
   spatialColumns?: ComputedRef<QueryResult["spatial_columns"] | undefined>;
   spatialValues?: ComputedRef<QueryResult["spatial_values"] | undefined>;
@@ -348,9 +362,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   }
 
   function rowsToExport(rowIds?: number[]): RowItem[] {
-    if (rowIds === undefined) return displayItems.value.filter((item) => !item.isDraft);
-    const rowIdSet = new Set(rowIds);
-    return displayItems.value.filter((item) => rowIdSet.has(item.id) && !item.isDraft);
+    const selected = rowIds === undefined ? undefined : new Set(rowIds);
+    const rows = displayItems.value.filter((item) => !item.isDraft && (!selected || selected.has(item.id)));
+    const settings = useSettingsStore().editorSettings;
+    if (!settings.exportRowLimitEnabled || rows.length <= settings.exportRowLimit) return rows;
+    // Never silently drop rows the user explicitly selected.
+    if (selected) throw new Error(t("grid.exportDatabaseRowLimit", { limit: settings.exportRowLimit }));
+    return rows.slice(0, settings.exportRowLimit);
   }
 
   async function resolveVisibleRowValues(items: RowItem[], visibleIndexes = visibleColumnIndexes.value): Promise<RowItem[]> {
@@ -470,8 +488,16 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return context.value === "results" ? t("exportProgress.queryResultTitle") : t("exportProgress.title");
   }
 
-  function showXlsxHeaderDialog(showExecutionMode = false, dialogOptions?: { showExportScope?: boolean; loadedRowCount?: number }): Promise<XlsxExportOptions | null> {
-    if (typeof document === "undefined") return Promise.resolve({ headerMode: "name", autoFilter: false });
+  async function showXlsxHeaderDialog(showExecutionMode = false, dialogOptions?: { showExportScope?: boolean; loadedRowCount?: number; showBigintAsText?: boolean; defaultBatchSize?: number }): Promise<XlsxExportOptions | null> {
+    if (typeof document === "undefined") return { headerMode: "name", autoFilter: false };
+
+    // The query grid can render rows before the source column comments arrive.
+    if (!hasXlsxHeaderComments(allXlsxColumnComments.value) && !hasXlsxHeaderComments(visibleXlsxColumnComments.value) && options.waitForColumnMetadata) {
+      const isSourceCurrent = captureExportConfirmationSource(true);
+      await options.waitForColumnMetadata();
+      await nextTick();
+      if (!isSourceCurrent()) return null;
+    }
 
     return new Promise((resolve) => {
       const container = document.createElement("div");
@@ -482,6 +508,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         initialExecutionMode: showExecutionMode ? getDefaultExportExecutionMode() : "immediate",
         showExportScope: dialogOptions?.showExportScope ?? false,
         loadedRowCount: dialogOptions?.loadedRowCount ?? 0,
+        defaultBatchSize: dialogOptions?.defaultBatchSize,
+        showBigintAsText: dialogOptions?.showBigintAsText ?? true,
         showHeaderOptions: hasXlsxHeaderComments(allXlsxColumnComments.value) || hasXlsxHeaderComments(visibleXlsxColumnComments.value),
         onConfirm: (exportOptions: XlsxExportOptions) => {
           resolve(exportOptions);
@@ -748,6 +776,22 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     };
   }
 
+  function transposeTabularResult(result: Awaited<ReturnType<typeof resultToExport>>, recordLabels: string[], headerMode: XlsxHeaderMode = "name") {
+    if (result.rows.length !== recordLabels.length) throw new Error(t("grid.exportDatabaseIncomplete"));
+    const separateComments = xlsxHeaderUsesCommentRows(headerMode) && result.columnComments?.some((comment) => !!comment);
+    const headers = [t("grid.columnName"), ...(separateComments ? [t("grid.columnComment")] : []), ...recordLabels];
+    return {
+      columns: headers,
+      // A record column can contain different types on different field rows.
+      columnTypes: headers.map(() => ""),
+      rows: result.columns.map((name, index): CellValue[] => {
+        const comment = result.columnComments?.[index];
+        const label = separateComments ? name : (comment ?? name);
+        return [label, ...(separateComments ? [comment ?? null] : []), ...result.rows.map((record) => record[index] ?? null)];
+      }),
+    };
+  }
+
   function currentXlsxSheetName(): string {
     return currentResultLabel?.value || tableMeta.value?.tableName || "Export";
   }
@@ -764,12 +808,14 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return resultPageSql?.value || currentExportSql();
   }
 
-  function captureExportConfirmationSource() {
+  function captureExportConfirmationSource(allowQueryMetadataChanges = false) {
     const sourceConnection = connectionId.value;
     const sourceDatabase = database.value;
     const sourceSql = currentExportSql();
     const sourceResult = options.snapshotResult?.value;
     const sourceCompleteResult = completeLocalResult?.value;
+    // XLSX uses the result itself as its source; background metadata can enrich it.
+    const queryResultOwnsSource = allowQueryMetadataChanges && context.value === "results" && sourceResult !== undefined;
     const table = tableMeta.value?.tableName;
     const schema = tableMeta.value?.schema;
     const catalog = tableMeta.value?.catalog;
@@ -780,29 +826,29 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       currentExportSql() === sourceSql &&
       options.snapshotResult?.value === sourceResult &&
       completeLocalResult?.value === sourceCompleteResult &&
-      tableMeta.value?.tableName === table &&
-      tableMeta.value?.schema === schema &&
-      tableMeta.value?.catalog === catalog;
+      (queryResultOwnsSource || (tableMeta.value?.tableName === table && tableMeta.value?.schema === schema && tableMeta.value?.catalog === catalog));
   }
 
-  async function writeXlsxResult(outputPath: string, result: { columns: string[]; columnTypes: string[]; columnComments?: (string | null)[]; rows: CellValue[][] }, includeSqlSheet: boolean, autoFilter: boolean, sqlOverride?: string, headerCommentRows = false) {
-    await captureXlsxWriter(includeSqlSheet, autoFilter, sqlOverride, headerCommentRows)(outputPath, result);
+  async function writeXlsxResult(outputPath: string, result: { columns: string[]; columnTypes: string[]; columnComments?: (string | null)[]; rows: CellValue[][] }, includeSqlSheet: boolean, autoFilter: boolean, sqlOverride?: string, headerCommentRows = false, bigintAsText?: boolean) {
+    await captureXlsxWriter(includeSqlSheet, autoFilter, sqlOverride, headerCommentRows, bigintAsText)(outputPath, result);
   }
 
-  function captureXlsxWriter(includeSqlSheet: boolean, autoFilter: boolean, sqlOverride?: string, headerCommentRows = false) {
+  function captureXlsxWriter(includeSqlSheet: boolean, autoFilter: boolean, sqlOverride?: string, headerCommentRows = false, bigintAsText?: boolean) {
     const checkLobLengths = !!(options.snapshotResult?.value.large_value_refs?.length || options.snapshotResult?.value.large_value_cells?.some((cell) => cell.value_ref));
     const sheetName = currentXlsxSheetName();
     const effectiveSql = sqlOverride ?? currentExportSql();
     const sqlWorksheet = includeSqlSheet ? buildXlsxSqlWorksheet([{ sql: effectiveSql || "" }]) : undefined;
-    const rightAlign = useSettingsStore().editorSettings.numericColumnRightAlign;
+    const settings = useSettingsStore().editorSettings;
+    const rightAlign = settings.numericColumnRightAlign;
+    const fontFamily = gridXlsxFontFamily(settings.tableFontFamily);
     // The rows are already rendered with the global export pattern, but the
     // workbook still needs the pattern itself so its numFmt matches; without it
     // a `SSS` pattern silently displays as `yyyy-mm-dd hh:mm:ss`.
-    const dateTimeFormat = useSettingsStore().editorSettings.globalDateTimeExportFormat || undefined;
+    const dateTimeFormat = settings.globalDateTimeExportFormat || undefined;
     return async (outputPath: string, result: { columns: string[]; columnTypes: string[]; columnComments?: (string | null)[]; rows: CellValue[][] }) => {
       if (checkLobLengths) assertSnapshotXlsxCellLengths(result.rows);
       if (!sqlWorksheet) {
-        await api.exportQueryResultXlsx(outputPath, sheetName, result.columns, result.columnTypes, result.columnComments, result.rows, rightAlign, autoFilter, dateTimeFormat, headerCommentRows);
+        await api.exportQueryResultXlsx(outputPath, sheetName, result.columns, result.columnTypes, result.columnComments, result.rows, rightAlign, autoFilter, dateTimeFormat, headerCommentRows, ...xlsxGridStyleArguments(bigintAsText, fontFamily));
         return;
       }
       await api.exportQueryResultsXlsx(
@@ -822,6 +868,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         ],
         autoFilter,
         dateTimeFormat,
+        ...xlsxGridStyleArguments(bigintAsText, fontFamily),
       );
     };
   }
@@ -829,6 +876,9 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   function targetedRows(): RowItem[] {
     if (hasRowSelection.value && selectedRowIds.value.size > 0) {
       return displayItems.value.filter((item) => selectedRowIds.value.has(item.id) && !item.isDraft);
+    }
+    if (hasColumnSelection.value) {
+      return displayItems.value.filter((item) => !item.isDraft);
     }
     const range = selectedRange.value;
     if (range && range.startRow !== range.endRow) {
@@ -1130,7 +1180,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       return request.rows.length > 0 && insertableCopyColumnCount(request.options.sql.primaryKeyMode, selectedColumns, request.options) > 0;
     },
     buildMongoInsert: buildMongoExtractorInsert,
-    buildMongoUpdate: buildMongoExtractorUpdate,
+    captureMongoUpdateRows: () => updateEligibleRows(),
+    buildMongoUpdate: (request, rowLimit, capturedRows) => buildMongoExtractorUpdate(request, rowLimit, capturedRows as RowItem[] | undefined),
     partialLoadInfo: partialLoadCopyInfo,
     canBuildMongoUpdate: canBuildMongoExtractorUpdate,
     displayValue: options.displayValue,
@@ -1241,7 +1292,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       try {
         const result = scope === "result" ? await readFullExtractorResult() : undefined;
         const transposedMarkdown = fieldOrder && scope === "selection" && extractor === "markdown" ? { labels: markdownRecordLabels(), fieldOrder } : undefined;
-        const extraction = await extractWithExtractor(extractor, extractorOptions, undefined, result, transposedMarkdown);
+        const extraction = await extractWithExtractor(extractor, extractorOptions, undefined, result, transposedMarkdown, "file");
         if (!extraction) return;
         const extension = extraction.result.fileExtension.replace(/^\.+/, "") || "txt";
         const baseName = exportFileBaseName?.value || tableMeta.value?.tableName || "export";
@@ -1314,7 +1365,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     };
     const headerMode = exportOptions.xlsx?.headerMode ?? "name";
     const xlsxComments = buildXlsxHeaderOverrides(names, commentsForExportColumns(names), headerMode);
-    const writeWorkbook = format === "xlsx" ? captureXlsxWriter(exportOptions.includeSqlSheet === true, exportOptions.xlsx?.autoFilter ?? false, full ? undefined : currentPageExportSql(), xlsxHeaderUsesCommentRows(headerMode)) : undefined;
+    const writeWorkbook = format === "xlsx" ? captureXlsxWriter(exportOptions.includeSqlSheet === true, exportOptions.xlsx?.autoFilter ?? false, full ? undefined : currentPageExportSql(), xlsxHeaderUsesCommentRows(headerMode), exportOptions.xlsx?.bigintAsText) : undefined;
     const targetIndexBySource = new Map(sourceIndexes.map((sourceIndex, index) => [sourceIndex, index]));
     const projectedSpatialColumns = original.spatial_columns?.flatMap((column) => {
       const index = targetIndexBySource.get(column.column_index);
@@ -1432,16 +1483,15 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           if (writeWorkbook) assertSnapshotXlsxCellLengths(selected.rows as CellValue[][]);
           onProgress(progress("Writing"));
           let writing: Promise<void>;
-          if (format === "csv" && !hasLocators) writing = api.exportQueryResultCsv(outputPath, names, selected.rows as CellValue[][], editorSettings.csvQuoteMode, csvNullLiteralForMode(editorSettings.csvNullMode), editorSettings.csvWithoutBom);
+          if (format === "csv" && !hasLocators) writing = api.exportQueryResultCsv(outputPath, names, selected.rows as CellValue[][], csvExportMode(editorSettings), csvNullLiteralForExportContext(context.value, editorSettings.csvNullMode), editorSettings.csvWithoutBom);
           else if (format === "json" && !hasLocators) writing = api.exportQueryResultJson(outputPath, names, selected.rows as CellValue[][]);
           else if (format === "csv" || format === "json") {
-            const request = { ...selected, context: { ...selected.context, executionId }, format, quoteMode: editorSettings.csvQuoteMode, nullLiteral: csvNullLiteralForMode(editorSettings.csvNullMode) };
+            const request = { ...selected, context: { ...selected.context, executionId }, format, quoteMode: csvExportMode(editorSettings), nullLiteral: csvNullLiteralForExportContext(context.value, editorSettings.csvNullMode) };
             writing = native ? api.exportSnapshotResult(request, outputPath, undefined, true) : api.exportSnapshotResult(request, outputPath, controller.signal);
           } else if (writeWorkbook) writing = writeWorkbook(outputPath, { columns: names, columnTypes: types, columnComments: xlsxComments, rows: selected.rows as CellValue[][] });
           else if (format === "markdown") writing = writeMarkdown(outputPath, names, selected.rows as CellValue[][], exportOptions.transposeMarkdown);
           else if (format === "html") writing = api.exportQueryResultHtml(outputPath, title, names, selected.rows as CellValue[][]);
           else {
-            const { writeTextFile } = await import("@tauri-apps/plugin-fs");
             controller.signal.throwIfAborted();
             let content: string;
             if (projectSql && insertOptions) {
@@ -1453,7 +1503,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
               }
             } else content = formatTsv(names, selected.rows as CellValue[][]);
             controller.signal.throwIfAborted();
-            writing = writeTextFile(outputPath, content);
+            writing = writeExportText(outputPath, content);
           }
           if (native) {
             try {
@@ -1510,14 +1560,15 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const originalDatabase = database.value;
     const title = currentExportTitle();
     const { xlsx: xlsxOptions, sql: sqlOptions, includeSqlSheet = false } = exportOptions;
-    const writeWorkbook = format === "xlsx" ? captureXlsxWriter(includeSqlSheet, xlsxOptions?.autoFilter ?? false, full ? undefined : currentPageExportSql(), xlsxHeaderUsesCommentRows(xlsxOptions?.headerMode ?? "name")) : undefined;
+    const writeWorkbook = format === "xlsx" ? captureXlsxWriter(includeSqlSheet, xlsxOptions?.autoFilter ?? false, full ? undefined : currentPageExportSql(), !exportOptions.transposeTabular && xlsxHeaderUsesCommentRows(xlsxOptions?.headerMode ?? "name"), xlsxOptions?.bigintAsText) : undefined;
     const meta = FORMAT_META[format]!;
     const fileName = full && (format === "txt" || format === "sql") ? exportFileName(tableMeta.value?.tableName || "export", meta.ext, { preferFallback: true }) : exportFileName(full ? "export" : "export-page", meta.ext, { page: !full });
     const projectFull = needsFullRead ? captureFullResultProjection(columnIndexes, format !== "sql", xlsxOptions?.headerMode ?? "name", format === "json") : undefined;
     const sqlContext = format === "sql" ? captureSqlInsertContext() : undefined;
     const selectedSqlColumns = sqlOptions?.selectedColumns?.map((column) => ({ ...column }));
     const excludedColumns = captureSqlExportExcludedColumns();
-    const prepared = needsFullRead ? undefined : await resultToExport({ rowIds, columnIndexes }, undefined, full, format !== "sql", xlsxOptions?.headerMode ?? "name", format === "json", undefined, true);
+    const projected = needsFullRead ? undefined : await resultToExport({ rowIds, columnIndexes }, undefined, full, format !== "sql", xlsxOptions?.headerMode ?? "name", format === "json", undefined, true);
+    const prepared = projected && exportOptions.transposeTabular ? transposeTabularResult(projected, exportOptions.transposeTabular, xlsxOptions?.headerMode) : projected;
     if (prepared) prepared.rows = prepared.rows.map((row) => row.map((value) => (value !== null && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value)));
     const insertTarget = format === "sql" ? sqlInsertTargetMeta() : undefined;
     const insertOptions =
@@ -1578,18 +1629,72 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const sqlData = insertOptions ? captureSqlInsertExportData(result, selectedSqlColumns, sqlContext)(result.rows) : undefined;
         onProgress({ exportId, tableName: title, rowsExported: result.rows.length, totalRows: result.rows.length, status: "Writing" });
         if (writeWorkbook) await writeWorkbook(outputPath, result);
-        else if (format === "csv") await api.exportQueryResultCsv(outputPath, result.columns, result.rows, settings.csvQuoteMode, csvNullLiteralForMode(settings.csvNullMode), settings.csvWithoutBom);
+        else if (format === "csv") await api.exportQueryResultCsv(outputPath, result.columns, result.rows, csvExportMode(settings), csvNullLiteralForExportContext(context.value, settings.csvNullMode), settings.csvWithoutBom);
         else if (format === "json") await api.exportQueryResultJson(outputPath, result.columns, result.rows);
         else if (format === "markdown") await writeMarkdown(outputPath, result.columns, result.rows, exportOptions.transposeMarkdown);
         else if (format === "html") await api.exportQueryResultHtml(outputPath, title, result.columns, result.rows);
         else {
-          const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-          await writeTextFile(outputPath, insertOptions && sqlData ? await formatSqlInsert({ ...insertOptions, ...sqlData, excludeColumns: excludedColumns(sqlData.columns) }) : formatTsv(result.columns, result.rows));
+          await writeExportText(outputPath, insertOptions && sqlData ? await formatSqlInsert({ ...insertOptions, ...sqlData, excludeColumns: excludedColumns(sqlData.columns) }) : formatTsv(result.columns, result.rows));
         }
         return { exportId, tableName: title, rowsExported: result.rows.length, totalRows: result.rows.length, status: "Done" };
       },
     });
     return true;
+  }
+
+  async function exportTransposedTabular(format: DataGridTabularExportFormat, target: DataGridTransposedExportTarget, options: { includeSqlSheet?: boolean; openAfterExport?: boolean } = {}) {
+    if (!allowExport(format) || !target.recordLabels.size || !target.columnIndexes.length) return;
+    const isSourceCurrent = captureExportConfirmationSource(format === "xlsx");
+    const xlsx = format === "xlsx" ? await showXlsxHeaderDialog(isTauriRuntime() && !options.openAfterExport, { showBigintAsText: false }) : undefined;
+    if (xlsx === null) return;
+    await runExclusiveExport(async () => {
+      try {
+        if (!isSourceCurrent()) throw new Error(t("grid.exportDatabaseIncomplete"));
+        const records = rowsToExport([...target.recordLabels.keys()]);
+        if (records.length !== target.recordLabels.size) throw new Error(t("grid.exportDatabaseIncomplete"));
+        const rowIds = records.map((item) => item.id);
+        const recordLabels = rowIds.map((id) => target.recordLabels.get(id)!);
+        if (await exportMemoryDataFile(format, rowIds, target.columnIndexes, true, { ...options, xlsx, transposeTabular: recordLabels })) return;
+
+        const projected = await resultToExport({ rowIds, columnIndexes: target.columnIndexes }, undefined, false, true, xlsx?.headerMode);
+        if (!isSourceCurrent()) throw new Error(t("grid.exportDatabaseIncomplete"));
+        const result = transposeTabularResult(projected, recordLabels, xlsx?.headerMode);
+        const settings = useSettingsStore().editorSettings;
+        const meta = FORMAT_META[format]!;
+        const fileName = exportFileName("export", meta.ext);
+        let path: string | undefined = fileName;
+        if (isTauriRuntime()) {
+          path = options.openAfterExport ? await api.createQueryResultTempFile(meta.ext) : ((await promptExportSavePath({ defaultFileName: fileName, preferredPath: settings.preferredExportPath, filters: [{ name: meta.label, extensions: [meta.ext] }] })) ?? undefined);
+        }
+        if (!path) return;
+        if (!isSourceCurrent()) throw new Error(t("grid.exportDatabaseIncomplete"));
+
+        switch (format) {
+          case "csv":
+            await api.exportQueryResultCsv(path, result.columns, result.rows, csvExportMode(settings), csvNullLiteralForExportContext(context.value, settings.csvNullMode), settings.csvWithoutBom);
+            break;
+          case "xlsx":
+            await writeXlsxResult(path, result, options.includeSqlSheet === true, xlsx?.autoFilter ?? false);
+            break;
+          case "txt": {
+            const content = formatTsv(result.columns, result.rows);
+            if (!isTauriRuntime()) {
+              if (!(await saveTextFile(content, fileName, meta.label, meta.ext))) return;
+            } else {
+              await writeExportText(path, content);
+            }
+            break;
+          }
+          case "html":
+            await api.exportQueryResultHtml(path, currentExportTitle(), result.columns, result.rows);
+            break;
+        }
+        notifyExportSuccess(options.openAfterExport ? undefined : path);
+        if (options.openAfterExport && isTauriRuntime()) await api.openQueryResultTempFile(path);
+      } catch (error) {
+        toast(t("grid.exportFailed", { message: translateBackendError(t, error) }), 5000);
+      }
+    });
   }
 
   async function exportCsv(target?: ExportTargetParam, columnIndexesParam?: number[]) {
@@ -1653,7 +1758,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           }
           outputPath = path;
         }
-        await api.exportQueryResultCsv(outputPath, result.columns, result.rows, useSettingsStore().editorSettings.csvQuoteMode, csvNullLiteralForMode(useSettingsStore().editorSettings.csvNullMode), useSettingsStore().editorSettings.csvWithoutBom);
+        await api.exportQueryResultCsv(outputPath, result.columns, result.rows, csvExportMode(useSettingsStore().editorSettings), csvNullLiteralForExportContext(context.value, useSettingsStore().editorSettings.csvNullMode), useSettingsStore().editorSettings.csvWithoutBom);
         if (needsFullExport && exportProgressState) {
           exportProgressState.value = {
             ...exportProgressState.value,
@@ -1694,7 +1799,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           outputPath = path;
         }
         const result = await resultToExport({ columnIndexes }, undefined, false);
-        await api.exportQueryResultCsv(outputPath, result.columns, result.rows, useSettingsStore().editorSettings.csvQuoteMode, csvNullLiteralForMode(useSettingsStore().editorSettings.csvNullMode), useSettingsStore().editorSettings.csvWithoutBom);
+        await api.exportQueryResultCsv(outputPath, result.columns, result.rows, csvExportMode(useSettingsStore().editorSettings), csvNullLiteralForExportContext(context.value, useSettingsStore().editorSettings.csvNullMode), useSettingsStore().editorSettings.csvWithoutBom);
         notifyExportSuccess(outputPath);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
@@ -1911,11 +2016,16 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
 
   async function exportXlsxResult(target?: ExportTargetParam, includeSqlSheet = false, openAfterExport = false, columnIndexesParam?: number[]) {
     const { rowIds, columnIndexes } = normalizeExportTarget(target, columnIndexesParam);
-    const isSourceCurrent = captureExportConfirmationSource();
-    const loadedRowCount = rowsToExport().length;
+    const isSourceCurrent = captureExportConfirmationSource(true);
+    const loadedRowCount = displayItems.value.filter((item) => !item.isDraft).length;
     const canRequeryQueryResult =
       rowIds === undefined && context.value === "results" && !hasCompleteLocalResult?.value && loadedRowCount > 0 && ((columnIndexes === undefined && !hasActiveColumnFormatters(columnIndexes) && databaseType.value !== "mongodb" && Boolean(queryResultExportRequest)) || Boolean(fullExportResult));
-    const exportOptions = await showXlsxHeaderDialog(isTauriRuntime() && !openAfterExport, canRequeryQueryResult ? { showExportScope: true, loadedRowCount } : undefined);
+    const canStreamTable = rowIds === undefined && context.value === "table-data" && !!tableMeta.value && !tableMeta.value.catalog;
+    const canStreamQuery = rowIds === undefined && context.value === "results" && !hasCompleteLocalResult?.value && columnIndexes === undefined && databaseType.value !== "mongodb" && !!queryResultExportRequest;
+    const exportOptions = await showXlsxHeaderDialog(isTauriRuntime() && !openAfterExport, {
+      ...(canRequeryQueryResult ? { showExportScope: true, loadedRowCount } : {}),
+      defaultBatchSize: (canStreamTable || canStreamQuery) && supportsExportReadBatches(databaseType.value) && !hasActiveColumnFormatters(columnIndexes) ? exportBatchSize.value : undefined,
+    });
     if (exportOptions === null) return;
     const exportLoadedOnly = canRequeryQueryResult && exportOptions.exportScope === "loaded";
 
@@ -1923,8 +2033,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       try {
         if (isTauriRuntime() && !isSourceCurrent()) throw new Error("Export result context changed");
         if (!exportLoadedOnly) {
-          if (await exportQueryResultViaBackend("xlsx", rowIds, includeSqlSheet, exportOptions.headerMode, exportOptions.autoFilter, undefined, openAfterExport, columnIndexes, exportOptions.executionMode)) return;
-          if (await exportFullTableDataViaBackend("xlsx", rowIds, exportOptions.headerMode, exportOptions.autoFilter, undefined, openAfterExport, columnIndexes, exportOptions.executionMode)) return;
+          if (await exportQueryResultViaBackend("xlsx", rowIds, includeSqlSheet, exportOptions.headerMode, exportOptions.autoFilter, undefined, openAfterExport, columnIndexes, exportOptions.executionMode, exportOptions.bigintAsText, exportOptions.batchSize)) return;
+          if (await exportFullTableDataViaBackend("xlsx", rowIds, exportOptions.headerMode, exportOptions.autoFilter, undefined, openAfterExport, columnIndexes, exportOptions.executionMode, exportOptions.bigintAsText, exportOptions.batchSize)) return;
         }
         const fullScope = !exportLoadedOnly;
         if (await exportLocalSnapshot("xlsx", rowIds, columnIndexes, fullScope, { xlsx: exportOptions, includeSqlSheet, openAfterExport })) return;
@@ -1984,7 +2094,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             totalRows: result.rows.length,
           };
         }
-        await writeXlsxResult(outputPath, result, includeSqlSheet, exportOptions.autoFilter, fullScope ? undefined : currentPageExportSql(), xlsxHeaderUsesCommentRows(exportOptions.headerMode));
+        await writeXlsxResult(outputPath, result, includeSqlSheet, exportOptions.autoFilter, fullScope ? undefined : currentPageExportSql(), xlsxHeaderUsesCommentRows(exportOptions.headerMode), exportOptions.bigintAsText);
         if (needsFullExport && exportProgressState) {
           exportProgressState.value = {
             ...exportProgressState.value,
@@ -2028,7 +2138,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   }
 
   async function exportCurrentPageXlsxResult(includeSqlSheet: boolean, columnIndexes?: number[]) {
-    const isSourceCurrent = captureExportConfirmationSource();
+    const isSourceCurrent = captureExportConfirmationSource(true);
     const exportOptions = await showXlsxHeaderDialog(isTauriRuntime());
     if (exportOptions === null) return;
 
@@ -2048,7 +2158,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           outputPath = path;
         }
         const result = await resultToExport({ columnIndexes }, undefined, false, true, exportOptions.headerMode);
-        await writeXlsxResult(outputPath, result, includeSqlSheet, exportOptions.autoFilter, currentPageExportSql(), xlsxHeaderUsesCommentRows(exportOptions.headerMode));
+        await writeXlsxResult(outputPath, result, includeSqlSheet, exportOptions.autoFilter, currentPageExportSql(), xlsxHeaderUsesCommentRows(exportOptions.headerMode), exportOptions.bigintAsText);
         notifyExportSuccess(outputPath);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
@@ -2062,6 +2172,19 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
 
   async function exportCurrentPageXlsxWithSql(columnIndexes?: number[]) {
     await exportCurrentPageXlsxResult(true, columnIndexes);
+  }
+
+  async function readBatchSheet(sheet: Pick<DataGridExportSheet, "sheetName" | "readFullResult">, columns: string[], onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void, signal?: AbortSignal) {
+    const result = await sheet.readFullResult?.(onProgress, signal ? { signal } : undefined);
+    if (signal?.aborted) throw signal.reason;
+    if (!result || result.execution_error || result.server_message || result.truncated || result.has_more || result.page_has_more || result.large_value_cells?.length || result.columns.length !== columns.length || result.columns.some((name, index) => name !== columns[index])) {
+      throw new Error(t("tabs.batchExportUnavailable", { name: sheet.sheetName }));
+    }
+    return result;
+  }
+
+  function assertAmbiguousFullExportSheets(sheets: DataGridExportSheet[]) {
+    if (sheets.some((sheet) => queryResultAmbiguousIncompleteForFullExport(sheet.result))) throw new Error(t("grid.resultSourceAmbiguous"));
   }
 
   async function exportMemoryResultSheetsXlsx(sheetsToExport: DataGridExportSheet[] | undefined, includeSqlSheet: boolean): Promise<boolean> {
@@ -2086,38 +2209,44 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         }
       }
     }
+    // All-results export is a full export even for inactive sheets; an
+    // ambiguous sheet without a proven-complete snapshot must not be written.
+    if (sheetsToExport === undefined) assertAmbiguousFullExportSheets(sheets);
     // 补全后的激活 sheet 是重建对象（result 替换为全量结果），不再与
     // allExportResults 中任一原对象共享引用，但其"仍是当前激活结果集"已由
     // sourceCurrent() 通过 snapshotResult 引用一致性保证，故在此豁免，避免
     // 补全后误报 "Export result context changed"。
     const isSheetInAllExportResults = (sheet: DataGridExportSheet) => completedResultResults.has(sheet.result) || !!allExportResults?.value?.some((origin) => origin === sheet || origin.result === sheet.result);
-    const sourceCurrent = captureExportConfirmationSource();
+    const sourceCurrent = captureExportConfirmationSource(true);
     const sources = sheets.map((sheet) => ({ sheet, result: sheet.result, rows: sheet.result.rows }));
     const isCurrent = () => sourceCurrent() && sources.every(({ sheet, result, rows }) => sheet.result === result && sheet.result.rows === rows && (sheetsToExport !== undefined || isSheetInAllExportResults(sheet)));
     const settings = { ...useSettingsStore().editorSettings };
     const title = currentExportTitle();
     const fileName = exportFileName("query-results", "xlsx", { allResults: true });
-    const captured = sheets.map((sheet) => ({
-      sheetName: sheet.sheetName,
-      columns: [...sheet.result.columns],
-      columnTypes: [...(sheet.result.column_types ?? [])],
-      comments: commentsForExportColumns(sheet.result.columns),
-      rows: formatTemporalRowsForExport(
-        sheet.result.rows.map((row) => row.map((value) => (value !== null && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value))),
-        sheet.result.column_types ?? [],
-        settings.globalDateTimeExportFormat,
-      ),
-      sql: sheet.sql || sheet.result.sourceStatement || "",
-      legacyCells: sheet.result.large_value_cells?.filter((cell) => !cell.value_ref).map((cell) => ({ ...cell })) ?? [],
-      legacyRead: sheet.result.large_value_cells?.some((cell) => !cell.value_ref) ? sheet.captureSourceValues?.() : undefined,
-      snapshot: {
-        ...sheet.result,
-        rows: sheet.result.rows.map((row) => row.map((value) => (value !== null && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value))),
-        large_value_cells: sheet.result.large_value_cells?.map((cell) => ({ ...cell })),
-        large_value_context: sheet.result.large_value_context ? { ...sheet.result.large_value_context } : undefined,
-      },
-    }));
-    const lobSources = sources.filter(({ result }) => result.large_value_cells?.some((cell) => cell.value_ref));
+    // Requeried sheets do not depend on the visible page or its LOB locators.
+    const captured = sheets.map((sheet) => {
+      const result = sheet.result;
+      const cells = sheet.readFullResult ? undefined : result.large_value_cells;
+      const legacyCells = cells?.filter((cell) => !cell.value_ref).map((cell) => ({ ...cell })) ?? [];
+      const rows = sheet.readFullResult ? [] : result.rows.map((row) => row.map((value) => (value !== null && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value)));
+      return {
+        readFullResult: sheet.readFullResult,
+        sheetName: sheet.sheetName,
+        columns: [...result.columns],
+        columnTypes: [...(result.column_types ?? [])],
+        rows: formatTemporalRowsForExport(rows, result.column_types ?? [], settings.globalDateTimeExportFormat),
+        sql: sheet.sql || result.sourceStatement || "",
+        legacyCells,
+        legacyRead: legacyCells.length ? sheet.captureSourceValues?.() : undefined,
+        snapshot: {
+          ...result,
+          rows,
+          large_value_cells: cells?.map((cell) => ({ ...cell })),
+          large_value_context: result.large_value_context ? { ...result.large_value_context } : undefined,
+        },
+      };
+    });
+    const lobSources = sources.filter(({ sheet, result }) => !sheet.readFullResult && result.large_value_cells?.some((cell) => cell.value_ref));
     const connections = lobSources.length && getActivePinia() ? useConnectionStore() : undefined;
     const resources = lobSources.map(({ result }) => {
       const context = result.large_value_context;
@@ -2145,7 +2274,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       sheetName: sheet.sheetName,
       columns: sheet.columns,
       columnTypes: sheet.columnTypes,
-      columnComments: buildXlsxHeaderOverrides(sheet.columns, sheet.comments, exportOptions.headerMode),
+      columnComments: buildXlsxHeaderOverrides(sheet.columns, commentsForExportColumns(sheet.columns), exportOptions.headerMode),
       rows: sheet.rows,
       numericColumnRightAlign: settings.numericColumnRightAlign,
       autoFilter: exportOptions.autoFilter,
@@ -2153,9 +2282,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     }));
     const sqlWorksheet = includeSqlSheet ? buildXlsxSqlWorksheet(captured.map((sheet) => ({ resultName: sheet.sheetName, sql: sheet.sql }))) : undefined;
     const exportId = uuid();
-    const totalRows = worksheets.reduce((count, sheet) => count + sheet.rows.length, 0);
+    const hasFullReads = captured.some((sheet) => sheet.readFullResult);
+    let totalRows = worksheets.reduce((count, sheet) => count + sheet.rows.length, 0);
     const controller = new AbortController();
-    const hasDeferredReads = lobSources.length > 0 || captured.some((sheet) => sheet.legacyCells.length);
+    const hasDeferredReads = hasFullReads || lobSources.length > 0 || captured.some((sheet) => sheet.legacyCells.length);
     let userCancelled = false;
     let locatorReading = false;
     const cancel = async (user = true) => {
@@ -2171,7 +2301,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       outputPath,
       mode,
       openAfterExport: false,
-      initialTotalRows: totalRows,
+      initialTotalRows: hasFullReads ? null : totalRows,
       cancelDuringWrite: false,
       ...(hasDeferredReads
         ? {
@@ -2209,8 +2339,25 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         try {
           for (let index = 0; index < captured.length; index++) {
             const sheet = captured[index]!;
-            if (!sheet.snapshot.large_value_cells?.length) continue;
+            if (!sheet.readFullResult && !sheet.snapshot.large_value_cells?.length) continue;
             try {
+              if (controller.signal.aborted) throw controller.signal.reason;
+              if (sheet.readFullResult) {
+                const result = await readBatchSheet(
+                  sheet,
+                  sheet.columns,
+                  ({ rowsExported }) => {
+                    onProgress({ exportId, tableName: sheet.sheetName, rowsExported: totalRows + rowsExported, totalRows: null, status: "Running" });
+                  },
+                  controller.signal,
+                );
+                assertSnapshotXlsxCellLengths(result.rows);
+                const worksheet = worksheets[index]!;
+                worksheet.columnTypes = result.column_types ?? sheet.columnTypes;
+                worksheet.rows = formatTemporalRowsForExport(result.rows, worksheet.columnTypes, settings.globalDateTimeExportFormat);
+                totalRows += result.rows.length;
+                continue;
+              }
               if (sheet.legacyCells.length) {
                 let values;
                 try {
@@ -2239,6 +2386,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
               assertSnapshotXlsxCellLengths(rows);
               worksheets[index]!.rows = formatTemporalRowsForExport(rows, sheet.columnTypes, settings.globalDateTimeExportFormat);
             } catch (error) {
+              if (error instanceof SnapshotCompletionError && error.status === "unknown") unknown = true;
               if (unknown) throw error;
               const cancelled = userCancelled && ((error instanceof SnapshotCompletionError && error.status === "cancelled") || error === controller.signal.reason);
               const progress: api.TableExportProgress = { exportId, tableName: title, rowsExported: 0, totalRows, status: cancelled ? "Cancelled" : "Error", errorMessage: error instanceof Error ? error.message : String(error) };
@@ -2248,7 +2396,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           }
           onProgress({ exportId, tableName: title, rowsExported: totalRows, totalRows, status: "Writing" });
           try {
-            await api.exportQueryResultsXlsx(outputPath, sqlWorksheet ? [...worksheets, { ...sqlWorksheet, autoFilter: false }] : worksheets, exportOptions.autoFilter, settings.globalDateTimeExportFormat || undefined);
+            await api.exportQueryResultsXlsx(
+              outputPath,
+              sqlWorksheet ? [...worksheets, { ...sqlWorksheet, autoFilter: false }] : worksheets,
+              exportOptions.autoFilter,
+              settings.globalDateTimeExportFormat || undefined,
+              ...xlsxGridStyleArguments(exportOptions.bigintAsText, gridXlsxFontFamily(settings.tableFontFamily)),
+            );
           } catch (error) {
             unknown = true;
             throw error;
@@ -2306,6 +2460,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             }
           }
         }
+        if (sheetsToExport === undefined) assertAmbiguousFullExportSheets(sheets);
         // 补全后的激活 sheet 是重建对象，不再与 allExportResults 共享引用，但
         // snapshotResult 引用一致性已保证其仍为当前激活结果集，故豁免成员检查。
         const isSheetInAllExportResults = (sheet: DataGridExportSheet) => completedResultResults.has(sheet.result) || !!allExportResults?.value?.some((origin) => origin === sheet || origin.result === sheet.result);
@@ -2325,22 +2480,29 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const rightAlign = useSettingsStore().editorSettings.numericColumnRightAlign;
         const worksheets = [];
         for (const sheet of sheets) {
-          const sourceRows = sheet.result.rows;
-          const rows = await materializeExportSnapshot(sheet.result, () => sheet.result.rows === sourceRows && (sheetsToExport !== undefined || isSheetInAllExportResults(sheet)));
-          if (sheet.result.large_value_refs?.length || sheet.result.large_value_cells?.some((cell) => cell.value_ref)) assertSnapshotXlsxCellLengths(rows);
+          const result = sheet.readFullResult ? await readBatchSheet(sheet, sheet.result.columns) : sheet.result;
+          const sourceRows = result.rows;
+          const rows = sheet.readFullResult ? result.rows : await materializeExportSnapshot(result, () => result.rows === sourceRows && (sheetsToExport !== undefined || isSheetInAllExportResults(sheet)));
+          if (sheet.readFullResult || result.large_value_refs?.length || result.large_value_cells?.some((cell) => cell.value_ref)) assertSnapshotXlsxCellLengths(rows);
           worksheets.push({
             sheetName: sheet.sheetName,
-            columns: sheet.result.columns,
-            columnTypes: sheet.result.column_types ?? [],
-            columnComments: buildXlsxHeaderOverrides(sheet.result.columns, commentsForExportColumns(sheet.result.columns), exportOptions.headerMode),
-            rows: formatTemporalRowsForExport(rows, sheet.result.column_types ?? [], exportPattern),
+            columns: result.columns,
+            columnTypes: result.column_types ?? [],
+            columnComments: buildXlsxHeaderOverrides(result.columns, commentsForExportColumns(result.columns), exportOptions.headerMode),
+            rows: formatTemporalRowsForExport(rows, result.column_types ?? [], exportPattern),
             numericColumnRightAlign: rightAlign,
             autoFilter: exportOptions.autoFilter,
             headerCommentRows: xlsxHeaderUsesCommentRows(exportOptions.headerMode),
           });
         }
         const sqlWorksheet = includeSqlSheet ? buildXlsxSqlWorksheet(sheets.map((sheet) => ({ resultName: sheet.sheetName, sql: sheet.sql || sheet.result.sourceStatement || "" }))) : undefined;
-        await api.exportQueryResultsXlsx(outputPath, sqlWorksheet ? [...worksheets, { ...sqlWorksheet, autoFilter: false }] : worksheets, exportOptions.autoFilter, exportPattern || undefined);
+        await api.exportQueryResultsXlsx(
+          outputPath,
+          sqlWorksheet ? [...worksheets, { ...sqlWorksheet, autoFilter: false }] : worksheets,
+          exportOptions.autoFilter,
+          exportPattern || undefined,
+          ...xlsxGridStyleArguments(exportOptions.bigintAsText, gridXlsxFontFamily(useSettingsStore().editorSettings.tableFontFamily)),
+        );
         notifyExportSuccess(outputPath);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
@@ -2369,6 +2531,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       try {
         const sheets = (allExportResults?.value ?? []).filter((sheet) => sheet.result.columns.length > 0);
         if (sheets.length === 0) return;
+        assertAmbiguousFullExportSheets(sheets);
 
         let outputPath = exportFileName("query-results", "xlsx", { allResults: true });
         if (isTauriRuntime()) {
@@ -2417,7 +2580,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         };
 
         const sqlWorksheet = includeSqlSheet ? buildXlsxSqlWorksheet(sheets.map((sheet) => ({ resultName: sheet.sheetName, sql: sheet.sql || sheet.result.sourceStatement || "" }))) : undefined;
-        await api.exportQueryResultsXlsx(outputPath, sqlWorksheet ? [merged, { ...sqlWorksheet, autoFilter: false }] : [merged], false, exportPattern || undefined);
+        await api.exportQueryResultsXlsx(outputPath, sqlWorksheet ? [merged, { ...sqlWorksheet, autoFilter: false }] : [merged], false, exportPattern || undefined, ...xlsxGridStyleArguments(undefined, gridXlsxFontFamily(useSettingsStore().editorSettings.tableFontFamily)));
         notifyExportSuccess(outputPath);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
@@ -2513,6 +2676,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     openAfterExport = false,
     columnIndexes?: number[],
     selectedMode?: ManualExportMode,
+    bigintAsText?: boolean,
+    selectedBatchSize?: number,
   ): Promise<boolean> {
     const meta = tableMeta.value;
     // The backend table exporter currently builds two-part table names. External
@@ -2534,8 +2699,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     }
 
     const editorSettings = { ...useSettingsStore().editorSettings };
+    const xlsxFontFamily = gridXlsxFontFamily(editorSettings.tableFontFamily);
     const exportId = uuid();
     const exportedColumns = format === "sql" ? effectiveColumns(sourceColumns.value, columns.value).map((column, index) => column ?? columns.value[index]!) : (projectedColumns?.map((entry) => entry.name) ?? [...columns.value]);
+    const sourceTypes = columnTypes.value;
     const request: api.TableExportRequest = {
       exportId,
       connectionId: connectionId.value,
@@ -2554,19 +2721,21 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           }
         : {}),
       csvWithoutBom: editorSettings.csvWithoutBom,
-      csvQuoteMode: editorSettings.csvQuoteMode,
+      csvQuoteMode: csvExportMode(editorSettings),
       nullLiteral: csvNullLiteralForMode(editorSettings.csvNullMode),
       columns: exportedColumns,
-      columnTypes: columnTypes.value ? (projectedColumns?.map((entry) => columnTypes.value?.[entry.index]) ?? [...columnTypes.value]) : undefined,
+      columnTypes: sourceTypes ? (format === "sql" ? exportedColumns.map((_, index) => sourceTypes[index]) : (projectedColumns?.map((entry) => sourceTypes[entry.index]) ?? [...sourceTypes])) : undefined,
       ...(format === "sql" ? { columnExtras: sqlExportColumnExtras(exportedColumns) } : {}),
       columnComments: format === "xlsx" ? buildXlsxHeaderOverrides(projectedColumns?.map((entry) => entry.name) ?? columns.value, projectedColumns ? projectedColumns.map((entry) => visibleXlsxColumnComments.value?.[entry.index]) : visibleXlsxColumnComments.value, headerMode) : undefined,
       headerCommentRows: format === "xlsx" ? xlsxHeaderUsesCommentRows(headerMode) : undefined,
+      ...(format === "xlsx" && bigintAsText && { bigintAsText }),
+      ...(format === "xlsx" && xlsxFontFamily ? { xlsxFontFamily } : {}),
       primaryKeys: meta.primaryKeys ? [...meta.primaryKeys] : undefined,
       ...sqlExportPrimaryKeyOptions(format),
       whereInput: whereInput.value,
       orderBy: orderBy.value,
-      skipCount: false,
-      batchSize: exportBatchSize.value,
+      skipCount: skipMySqlViewExportCount(databaseType.value, meta.tableType),
+      batchSize: selectedBatchSize ?? sqlExportOptions?.batchSize ?? exportBatchSize.value,
       streamingCursor: editorSettings.tableExportStreamingEnabled && supportsStreamingTableExport(databaseType.value),
       rowLimit: editorSettings.exportRowLimitEnabled ? editorSettings.exportRowLimit : null,
       dateTimeFormat: editorSettings.globalDateTimeExportFormat || undefined,
@@ -2773,6 +2942,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     openAfterExport = false,
     columnIndexes?: number[],
     selectedMode?: ManualExportMode,
+    bigintAsText?: boolean,
+    selectedBatchSize?: number,
   ): Promise<boolean> {
     // SQL keeps the backend streaming path for a grid column subset: the
     // INSERT projection travels in `selectedColumns` and the query runs once.
@@ -2795,6 +2966,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const immediateBuilder = options.captureQueryResultExportRequest?.(false);
     const queuedBuilder = options.captureQueryResultExportRequest?.(true);
     const editorSettings = { ...useSettingsStore().editorSettings };
+    const xlsxFontFamily = gridXlsxFontFamily(editorSettings.tableFontFamily);
     const exportId = uuid();
     const insertTarget = format === "sql" ? sqlInsertTargetMeta() : undefined;
     const buildOptions = {
@@ -2807,16 +2979,22 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       exportColumnExtras: format === "sql" ? sqlExportColumnExtras(allColumns.value) : undefined,
       ...(format === "sql" && sqlExportOptions ? { insertMode: sqlExportOptions.insertMode } : {}),
     };
+    const pageSize = selectedBatchSize ?? sqlExportOptions?.batchSize;
     const requestOptions = {
+      ...(pageSize !== undefined ? { pageSize } : {}),
       ...(format === "sql" ? { selectedColumns: sqlExportOptions?.selectedColumns?.map((column) => ({ ...column })) } : {}),
       csvWithoutBom: editorSettings.csvWithoutBom,
-      csvQuoteMode: editorSettings.csvQuoteMode,
-      nullLiteral: csvNullLiteralForMode(editorSettings.csvNullMode),
+      csvQuoteMode: csvExportMode(editorSettings),
+      // #16284 only covers CSV: TXT keeps writing the configured marker. The local TXT fallback
+      // (`formatTsv`) has always used the default `\N` and is untouched by this issue.
+      nullLiteral: format === "csv" ? csvNullLiteralForExportContext(context.value, editorSettings.csvNullMode) : csvNullLiteralForMode(editorSettings.csvNullMode),
       ...sqlExportPrimaryKeyOptions(format),
       dateTimeFormat: editorSettings.globalDateTimeExportFormat || undefined,
       numericColumnRightAlign: editorSettings.numericColumnRightAlign ?? true,
       columnComments: format === "xlsx" ? buildXlsxHeaderOverrides(allColumns.value, allXlsxColumnComments.value, headerMode) : undefined,
       headerCommentRows: format === "xlsx" && xlsxHeaderUsesCommentRows(headerMode),
+      ...(format === "xlsx" && bigintAsText && { bigintAsText }),
+      ...(format === "xlsx" && xlsxFontFamily ? { xlsxFontFamily } : {}),
       autoFilter: format === "xlsx" ? autoFilter : undefined,
     };
     const fmt = FORMAT_META[format];
@@ -2935,10 +3113,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         true,
       );
       const chosenColumns = columnIndexes !== undefined ? columnIndexes.map((i) => columns.value[i]).filter((c): c is string => !!c) : undefined;
+      const canStreamTable = context.value === "table-data" && !!tableMeta.value && !tableMeta.value.catalog;
+      const canStreamQuery = isTauriRuntime() && context.value === "results" && !hasCompleteLocalResult?.value && databaseType.value !== "mongodb" && !!queryResultExportRequest;
       const selectedSqlExportOptions = (await showSqlInsertModeDialog({
         allowSplit: rowIds === undefined && columnIndexes === undefined && context.value === "table-data",
         columns: sqlExportChoices(rowIds === undefined, chosenColumns),
         showExecutionMode: isTauriRuntime(),
+        ...(rowIds === undefined && (canStreamTable || canStreamQuery) && supportsExportReadBatches(databaseType.value) ? { defaultBatchSize: exportBatchSize.value } : {}),
       })) as SqlExportOptions | SqlInsertMode | null;
       if (selectedSqlExportOptions === null) {
         logExportStage("cancelled", { stage: "insert-mode-dialog" });
@@ -3144,6 +3325,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     previewWithPreference,
     canCopyWithExtractor,
     exportWithExtractor,
+    exportTransposedTabular,
     exportCsv,
     exportCurrentPageCsv,
     exportJson,

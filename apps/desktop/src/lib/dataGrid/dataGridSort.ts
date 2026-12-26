@@ -92,18 +92,30 @@ export function sortDataGridRows<T extends DataGridRow>(rows: readonly T[], colu
   return sortDataGridRowIndexes(rows, columnIndex, direction, columnType).map((index) => rows[index]!);
 }
 
-export function sortDataGridRowIndexes(rows: readonly DataGridRow[], columnIndex: number, direction: DataGridSortDirection, columnType?: string): number[] {
+export function sortDataGridRowIndexes(rows: readonly DataGridRow[], columnIndex: number, direction: DataGridSortDirection, columnType?: string, sourceOrder?: readonly number[]): number[] {
   const directionMultiplier = direction === "asc" ? 1 : -1;
-  return rows
-    .map((row, index) => ({ row, index }))
-    .sort((left, right) => {
-      const emptyCompared = compareEmptyValues(left.row[columnIndex], right.row[columnIndex]);
-      if (emptyCompared !== null) return emptyCompared;
-      const compared = compareDataGridValues(left.row[columnIndex], right.row[columnIndex], columnType);
-      if (compared !== 0) return compared * directionMultiplier;
-      return left.index - right.index;
-    })
-    .map((item) => item.index);
+  // Parse expensive decimal/exponent and timestamp keys once per row rather
+  // than twice per comparison. Only the permutation changes, never source rows.
+  const values = rows.map((row) => row[columnIndex]);
+  // The native comparison is exact for homogeneous numbers and bigints.
+  // Avoid allocating decimal strings and BigInt keys for these common grids.
+  const native = values.every((value) => value == null || typeof value === "number") || values.every((value) => value == null || typeof value === "bigint");
+  const numeric = !native && (!columnType || isNumericColumnType(columnType));
+  const numbers = numeric ? values.map(parseNumericSortValue) : undefined;
+  const dates = native ? undefined : values.map((value, index) => (typeof value === "string" && !numbers?.[index] ? dateSortValue(value) : null));
+  const tie = (a: number, b: number) => (sourceOrder ? sourceOrder[a] - sourceOrder[b] : a - b);
+  return values
+    .map((_, index) => index)
+    .sort((a, b) => {
+      const left = values[a];
+      const right = values[b];
+      const empty = compareEmptyValues(left, right);
+      if (empty !== null) return empty || tie(a, b);
+      const l = numbers?.[a];
+      const r = numbers?.[b];
+      const compared = l && r ? compareParsedNumbers(l, r) : compareFallbackValues(left, right, dates?.[a] ?? null, dates?.[b] ?? null);
+      return compared === 0 ? tie(a, b) : compared * directionMultiplier;
+    });
 }
 
 export function compareDataGridValues(left: DataGridCellValue, right: DataGridCellValue, columnType?: string): number {
@@ -114,32 +126,21 @@ export function compareDataGridValues(left: DataGridCellValue, right: DataGridCe
     return leftEmpty ? 1 : -1;
   }
 
-  if (isNumericColumnType(columnType)) {
-    const numericCompared = compareNumericCellValues(left, right);
-    if (numericCompared !== null) return numericCompared;
+  if (typeof left === "number" && typeof right === "number") return compareNumbers(left, right);
+  if (typeof left === "bigint" && typeof right === "bigint") return compareBigInts(left, right);
+  if (!columnType || isNumericColumnType(columnType)) {
+    const l = parseNumericSortValue(left);
+    const r = parseNumericSortValue(right);
+    if (l && r) return compareParsedNumbers(l, r);
   }
+  return compareFallbackValues(left, right, typeof left === "string" ? dateSortValue(left) : null, typeof right === "string" ? dateSortValue(right) : null);
+}
 
-  if (typeof left === "number" && typeof right === "number") {
-    return compareNumbers(left, right);
-  }
-  if (typeof left === "bigint" && typeof right === "bigint") {
-    return compareBigInts(left, right);
-  }
-  if (typeof left === "boolean" && typeof right === "boolean") {
-    return Number(left) - Number(right);
-  }
-
-  // When columnType is not specified (e.g. untyped results, omitted columnType),
-  // if both values represent valid numbers/bigints, compare them numerically so
-  // numeric columns and primary keys do not fall back to string dictionary collation (#13668).
-  if (!columnType) {
-    const numericCompared = compareNumericCellValues(left, right);
-    if (numericCompared !== null) return numericCompared;
-  }
-
+function compareFallbackValues(left: DataGridCellValue, right: DataGridCellValue, leftDate: number | null, rightDate: number | null): number {
+  if (typeof left === "number" && typeof right === "number") return compareNumbers(left, right);
+  if (typeof left === "bigint" && typeof right === "bigint") return compareBigInts(left, right);
+  if (typeof left === "boolean" && typeof right === "boolean") return Number(left) - Number(right);
   if (typeof left === "string" && typeof right === "string") {
-    const leftDate = dateSortValue(left);
-    const rightDate = dateSortValue(right);
     if (leftDate !== null && rightDate !== null) return compareNumbers(leftDate, rightDate);
     return collator.compare(left, right);
   }
@@ -153,10 +154,7 @@ interface NumericSortValue {
   digits: string;
 }
 
-function compareNumericCellValues(left: DataGridCellValue, right: DataGridCellValue): number | null {
-  const leftNumber = parseNumericSortValue(left);
-  const rightNumber = parseNumericSortValue(right);
-  if (!leftNumber || !rightNumber) return null;
+function compareParsedNumbers(leftNumber: NumericSortValue, rightNumber: NumericSortValue): number {
   if (leftNumber.sign !== rightNumber.sign) return leftNumber.sign - rightNumber.sign;
   if (leftNumber.sign === 0) return 0;
 

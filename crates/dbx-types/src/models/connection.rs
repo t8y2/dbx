@@ -108,6 +108,53 @@ impl ConnectionTestResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OracleConnectVariant {
+    ServiceName,
+    Sid,
+    DescriptorServiceName,
+    DescriptorSid,
+    LegacyServiceName,
+}
+
+impl OracleConnectVariant {
+    pub fn from_config(config: &ConnectionConfig, database: &str) -> Option<Self> {
+        if config.db_type != DatabaseType::Oracle
+            || config.oracle_connection_type.as_deref().is_some_and(|mode| mode.eq_ignore_ascii_case("tns"))
+            || config.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty())
+            || database.trim().is_empty()
+        {
+            return None;
+        }
+        Some(match config.oracle_connection_type.as_deref() {
+            Some("sid") => Self::Sid,
+            Some("descriptor_service_name") => Self::DescriptorServiceName,
+            Some("descriptor_sid") => Self::DescriptorSid,
+            Some("legacy_service_name") => Self::LegacyServiceName,
+            _ => Self::ServiceName,
+        })
+    }
+
+    pub fn as_config_value(self) -> &'static str {
+        match self {
+            Self::ServiceName => "service_name",
+            Self::Sid => "sid",
+            Self::DescriptorServiceName => "descriptor_service_name",
+            Self::DescriptorSid => "descriptor_sid",
+            Self::LegacyServiceName => "legacy_service_name",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionConnectResult {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oracle_connect_variant: Option<OracleConnectVariant>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DatabaseInfoEnvelope {
@@ -237,6 +284,9 @@ pub struct ConnectionConfig {
     /// Schema changes (CREATE/ALTER/DROP/TRUNCATE) are never bounded by it.
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+    /// Zero keeps independent sessions. A positive limit shares one pool across tabs.
+    #[serde(default)]
+    pub mysql_connection_limit: u16,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -730,12 +780,26 @@ pub enum ProxyType {
 
 include!(concat!(env!("OUT_DIR"), "/database_type.rs"));
 
+impl DatabaseType {
+    /// Profiles that share PostgreSQL's catalog and SQL semantics. Other
+    /// engines may use the same wire protocol with different dialects.
+    pub fn is_native_postgres_profile(self, driver_profile: Option<&str>) -> bool {
+        self == Self::Postgres
+            && driver_profile.is_none_or(|profile| {
+                profile.is_empty()
+                    || profile.eq_ignore_ascii_case("postgres")
+                    || profile.eq_ignore_ascii_case("polardb-postgres")
+            })
+    }
+}
+
 /// A dialect fact that is safe to retain on a connection response after its URL is redacted.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum JdbcDialectHint {
     OceanbaseOracle,
     Oracle,
+    Redshift,
 }
 
 /// Connection data returned to a client, with response-only metadata flattened into the JSON.
@@ -773,6 +837,9 @@ pub fn jdbc_dialect_hint(config: &ConnectionConfig) -> Option<JdbcDialectHint> {
     }
     if url.get(.."jdbc:oracle:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:oracle:")) {
         return Some(JdbcDialectHint::Oracle);
+    }
+    if url.get(.."jdbc:redshift:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:redshift:")) {
+        return Some(JdbcDialectHint::Redshift);
     }
     None
 }
@@ -831,6 +898,8 @@ struct ConnectionConfigData {
     pub query_timeout_secs: u64,
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+    #[serde(default)]
+    pub mysql_connection_limit: u16,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -956,6 +1025,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             write_timeout_secs: data.write_timeout_secs,
             idle_timeout_secs: data.idle_timeout_secs,
             manual_transaction_timeout_secs: data.manual_transaction_timeout_secs,
+            mysql_connection_limit: data.mysql_connection_limit,
             idle_disconnect_secs: data.idle_disconnect_secs,
             keepalive_interval_secs: data.keepalive_interval_secs,
             ssl: data.ssl,
@@ -1446,12 +1516,13 @@ impl ConnectionConfig {
             DatabaseType::Vastbase => format!("vastbase://{host}:{port}{db_part}"),
             DatabaseType::Gbase8c => format!("gbase8c://{host}:{port}{db_part}"),
             DatabaseType::Goldendb => format!("goldendb://{host}:{port}{db_part}"),
-            DatabaseType::Gaussdb => {
+            DatabaseType::Gaussdb | DatabaseType::OpenGauss => {
+                let scheme = if self.db_type == DatabaseType::OpenGauss { "opengauss" } else { "gaussdb" };
                 if is_multi_host(raw_host) {
-                    format!("gaussdb://{raw_host}{db_part}")
+                    format!("{scheme}://{raw_host}{db_part}")
                 } else {
                     let (gaussdb_host, gaussdb_port) = gaussdb_single_host_port(raw_host, port);
-                    format!("gaussdb://{gaussdb_host}:{gaussdb_port}{db_part}")
+                    format!("{scheme}://{gaussdb_host}:{gaussdb_port}{db_part}")
                 }
             }
             DatabaseType::Kwdb => format!("kwdb://{host}:{port}{db_part}"),
@@ -1462,7 +1533,6 @@ impl ConnectionConfig {
             DatabaseType::Vertica => format!("vertica://{host}:{port}{db_part}"),
             DatabaseType::Firebird => format!("firebird://{host}:{port}{db_part}"),
             DatabaseType::Exasol => format!("exasol://{host}:{port}{db_part}"),
-            DatabaseType::OpenGauss => format!("opengauss://{host}:{port}{db_part}"),
             DatabaseType::OceanbaseOracle => {
                 let base = format!("oceanbase-oracle://{host}:{port}{db_part}");
                 if params.is_empty() {
@@ -1652,13 +1722,14 @@ impl ConnectionConfig {
             DatabaseType::Goldendb => {
                 format!("goldendb://{}:{}@{host}:{port}{db_part}", username, password)
             }
-            DatabaseType::Gaussdb => {
+            DatabaseType::Gaussdb | DatabaseType::OpenGauss => {
+                let scheme = if self.db_type == DatabaseType::OpenGauss { "opengauss" } else { "gaussdb" };
                 if is_multi_host(raw_host) {
                     // Multi-host: host1:port1,host2:port2 — each host already has its port embedded
-                    format!("gaussdb://{}:{}@{raw_host}{db_part}", username, password)
+                    format!("{scheme}://{}:{}@{raw_host}{db_part}", username, password)
                 } else {
                     let (gaussdb_host, gaussdb_port) = gaussdb_single_host_port(raw_host, port);
-                    format!("gaussdb://{}:{}@{gaussdb_host}:{gaussdb_port}{db_part}", username, password)
+                    format!("{scheme}://{}:{}@{gaussdb_host}:{gaussdb_port}{db_part}", username, password)
                 }
             }
             DatabaseType::Kwdb => {
@@ -1684,9 +1755,6 @@ impl ConnectionConfig {
             }
             DatabaseType::Exasol => {
                 format!("exasol://{}:{}@{host}:{port}{db_part}", username, password)
-            }
-            DatabaseType::OpenGauss => {
-                format!("opengauss://{}:{}@{host}:{port}{db_part}", username, password)
             }
             DatabaseType::OceanbaseOracle => {
                 let base = format!("oceanbase-oracle://{}:{}@{host}:{port}{db_part}", username, password);
@@ -2130,6 +2198,10 @@ fn mysql_url_params_tls_disabled(params: Option<&str>) -> bool {
         || (!has_native_tls_param && mysql_jdbc_tls_mode(Some(params)) == Some(MysqlJdbcTlsMode::Disabled))
 }
 
+pub fn is_mysql_tls_server_name_param(param: &str) -> bool {
+    url_param_key_is(param, "tlsServerName")
+}
+
 fn mysql_url_params_require_tls(params: Option<&str>) -> bool {
     let params = params.unwrap_or("").trim().trim_start_matches('?');
     let has_native_tls_param = params.split('&').any(|part| {
@@ -2137,6 +2209,9 @@ fn mysql_url_params_require_tls(params: Option<&str>) -> bool {
     });
     let native_requires_tls = params.split('&').any(|part| {
         let part = part.trim();
+        if is_mysql_tls_server_name_param(part) {
+            return true;
+        }
         if part.is_empty() {
             return false;
         }
@@ -2305,11 +2380,18 @@ fn normalize_mysql_url_params(value: &str, force_tls: bool, accept_invalid_certs
                 && !url_param_key_is(part, "require_ssl")
         });
         parts.insert(0, "require_ssl=true".to_string());
-        if accept_invalid_certs && !parts.iter().any(|part| url_param_key_is(part, "verify_ca")) {
-            parts.push("verify_ca=false".to_string());
-        }
-        if !parts.iter().any(|part| url_param_key_is(part, "verify_identity")) {
-            parts.push("verify_identity=false".to_string());
+        if parts.iter().any(|part| is_mysql_tls_server_name_param(part)) {
+            // An explicit server identity for a TCP forward always requires verified TLS.
+            parts.retain(|part| !url_param_key_is(part, "verify_ca") && !url_param_key_is(part, "verify_identity"));
+            parts.push("verify_ca=true".to_string());
+            parts.push("verify_identity=true".to_string());
+        } else {
+            if accept_invalid_certs && !parts.iter().any(|part| url_param_key_is(part, "verify_ca")) {
+                parts.push("verify_ca=false".to_string());
+            }
+            if !parts.iter().any(|part| url_param_key_is(part, "verify_identity")) {
+                parts.push("verify_identity=false".to_string());
+            }
         }
     } else if !parts.iter().any(|part| {
         url_param_key_is(part, "ssl-mode") || url_param_key_is(part, "sslmode") || url_param_key_is(part, "require_ssl")
@@ -3414,6 +3496,11 @@ mod tests {
         assert_eq!(oracle_value["jdbc_dialect"], "oracle");
         assert_eq!(oracle_value["db_type"], "jdbc");
 
+        config.connection_string = Some(" JDBC:REDSHIFT:iam://example.invalid:5439/demo ".into());
+        let redshift = serde_json::to_value(ConnectionResponse::from_config(config.clone())).unwrap();
+        assert_eq!(redshift["jdbc_dialect"], "redshift");
+        assert_eq!(redshift["db_type"], "jdbc");
+
         config.connection_string = Some("jdbc:mysql://host:3306/service".into());
         assert!(serde_json::to_value(ConnectionResponse::from_config(config.clone()))
             .unwrap()
@@ -3667,6 +3754,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: super::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: super::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: super::default_idle_disconnect_secs(),
             keepalive_interval_secs: super::default_keepalive_interval_secs(),
             ssl: false,
@@ -4069,11 +4157,14 @@ mod tests {
         }))
         .unwrap();
 
+        assert_eq!(config.mysql_connection_limit, 0);
         assert_eq!(config.idle_disconnect_secs, 0);
         // 显式配置后能正常往返，且不影响并存的 idle_timeout_secs。
         let mut value = serde_json::to_value(&config).unwrap();
+        value["mysql_connection_limit"] = serde_json::json!(1);
         value["idle_disconnect_secs"] = serde_json::json!(120);
         let configured: ConnectionConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(configured.mysql_connection_limit, 1);
         assert_eq!(configured.idle_disconnect_secs, 120);
         assert_eq!(configured.idle_timeout_secs, super::default_idle_timeout_secs());
     }
@@ -4896,6 +4987,24 @@ mod tests {
     }
 
     #[test]
+    fn mysql_forwarded_tls_pins_the_server_identity_and_keeps_the_forward_address() {
+        let mut config = mysql_config("root", "secret", Some("test"));
+        config.host = "127.0.0.1".to_string();
+        config.port = 13306;
+        for params in [
+            "tlsServerName=gateway.example.com",
+            "ssl-mode=preferred&tlsServerName=gateway.example.com&verify_ca=false&verify_identity=false",
+        ] {
+            config.url_params = Some(params.to_string());
+            assert!(config.mysql_uses_tls());
+            assert_eq!(
+                config.connection_url(),
+                "mysql://root:secret@127.0.0.1:13306/test?require_ssl=true&tlsServerName=gateway.example.com&verify_ca=true&verify_identity=true&charset=utf8mb4"
+            );
+        }
+    }
+
+    #[test]
     fn tidb_cloud_mysql_url_requires_tls() {
         let mut config = mysql_config("root", "secret", Some("test"));
         config.host = "gateway01.us-west-2.prod.aws.tidbcloud.com".to_string();
@@ -5050,6 +5159,21 @@ mod tests {
 
         config.host = "[2001:db8::1]:5433,[2001:db8::2]:5434".to_string();
         assert_eq!(config.connection_url(), "gaussdb://gaussdb:secret@[2001:db8::1]:5433,[2001:db8::2]:5434/postgres");
+    }
+
+    #[test]
+    fn opengauss_urls_support_single_and_multiple_endpoints() {
+        let mut config = mysql_config("tester", "secret", None);
+        config.db_type = DatabaseType::OpenGauss;
+        config.host = "db.example.test:15400".to_string();
+        assert_eq!(config.redacted_connection_url(), "opengauss://db.example.test:15400/postgres");
+
+        config.host = "db.example.test:15400,[2001:db8::1]:15401".to_string();
+        assert_eq!(config.redacted_connection_url(), "opengauss://db.example.test:15400,[2001:db8::1]:15401/postgres");
+        assert_eq!(
+            config.connection_url(),
+            "opengauss://tester:secret@db.example.test:15400,[2001:db8::1]:15401/postgres"
+        );
     }
 
     #[test]

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	_ "github.com/sijms/go-ora/v2"
 	go_ora "github.com/sijms/go-ora/v2"
@@ -40,6 +41,15 @@ const legacyAgentSessionID = "__legacy__"
 const maxAgentSessions = 256
 const oracleLegacyLOBMaxMajorVersion = 10
 const oracleDatabaseVersionProbeTimeout = 3 * time.Second
+
+// Oracle 自身的默认值，仅在旧客户端未下发 connect_timeout_secs 时兜底。
+// 配置值只受 maxOracleConnectTimeoutSecs 约束（与 Rust 侧
+// ConnectionConfig::effective_connect_timeout_secs 的 1..300 保持一致）。
+const (
+	defaultOracleConnectTimeout = 15 * time.Second
+	defaultOracleTestTimeout    = 5 * time.Second
+	maxOracleConnectTimeoutSecs = 300
+)
 
 const oracleDatabaseVersionSQL = `
 SELECT VERSION
@@ -155,14 +165,16 @@ FROM USER_MVIEWS mv
 const oracleListTablesOrderSQL = `ORDER BY OBJECT_NAME`
 const oracleListTablesSQL = oracleListTablesBaseSQL + "\n" + oracleListTablesOrderSQL
 const oracleListObjectsBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM ALL_TABLES t
 WHERE t.OWNER = :1
   AND t.NESTED = 'NO'
@@ -183,7 +195,9 @@ SELECT o.OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
        i.TABLE_NAME AS PARENT_NAME,
-       o.STATUS AS OBJECT_STATUS
+       o.STATUS AS OBJECT_STATUS,
+       TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT,
+       TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT
 FROM ALL_OBJECTS o
 LEFT JOIN ALL_INDEXES i
   ON o.OBJECT_TYPE = 'INDEX' AND i.OWNER = o.OWNER AND i.INDEX_NAME = o.OBJECT_NAME
@@ -195,19 +209,23 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM ALL_SYNONYMS s
 WHERE s.OWNER = :3
 )`
 const oracleListObjectsSessionUserBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM USER_TABLES t
 WHERE t.NESTED = 'NO'
   AND NOT EXISTS (
@@ -227,7 +245,9 @@ SELECT o.OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
        i.TABLE_NAME AS PARENT_NAME,
-       o.STATUS AS OBJECT_STATUS
+       o.STATUS AS OBJECT_STATUS,
+       TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT,
+       TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT
 FROM USER_OBJECTS o
 LEFT JOIN USER_INDEXES i ON o.OBJECT_TYPE = 'INDEX' AND i.INDEX_NAME = o.OBJECT_NAME
 WHERE o.OBJECT_TYPE IN ('VIEW', 'MATERIALIZED VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY')
@@ -237,7 +257,9 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS,
+       CAST(NULL AS VARCHAR2(19)) AS CREATED_AT,
+       CAST(NULL AS VARCHAR2(19)) AS UPDATED_AT
 FROM USER_SYNONYMS s
 )`
 const oracleListObjectsOrderSQL = `ORDER BY CASE OBJECT_TYPE
@@ -314,6 +336,23 @@ type connectParams struct {
 	ConnectionString string `json:"connection_string"`
 	// DriverProfile 由 DBX 下传；"oci" 走 OCI（thick）驱动，其余走内置的 thin 驱动。
 	DriverProfile string `json:"driver_profile"`
+	// ConnectTimeoutSecs 是 DBX 下发的有效连接超时（秒）。旧客户端不下发，
+	// 因此各建连入口仍保留自己的默认值作为兜底。
+	ConnectTimeoutSecs int `json:"connect_timeout_secs"`
+}
+
+// effectiveConnectTimeout 返回本次建连预算。传入的 fallback 只用于
+// ConnectTimeoutSecs 缺省/非法的旧客户端；配置值不会被 fallback 压低，
+// 只按 maxOracleConnectTimeoutSecs 截断。
+func (p connectParams) effectiveConnectTimeout(fallback time.Duration) time.Duration {
+	if p.ConnectTimeoutSecs <= 0 {
+		return fallback
+	}
+	secs := p.ConnectTimeoutSecs
+	if secs > maxOracleConnectTimeoutSecs {
+		secs = maxOracleConnectTimeoutSecs
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // usesOCIProfile 判断本次连接是否选择了 OCI（thick）驱动。
@@ -360,13 +399,14 @@ type completionAssistantResponse struct {
 }
 
 type queryOptions struct {
-	SQL         string `json:"sql"`
-	Database    string `json:"database"`
-	Schema      string `json:"schema"`
-	MaxRows     int    `json:"maxRows"`
-	FetchSize   int    `json:"fetchSize"`
-	TimeoutSecs int    `json:"timeoutSecs"`
-	DeferLOBs   bool   `json:"deferLobs"`
+	SQL          string `json:"sql"`
+	Database     string `json:"database"`
+	Schema       string `json:"schema"`
+	MaxRows      int    `json:"maxRows"`
+	FetchSize    int    `json:"fetchSize"`
+	MaxPageBytes int    `json:"maxPageBytes"`
+	TimeoutSecs  int    `json:"timeoutSecs"`
+	DeferLOBs    bool   `json:"deferLobs"`
 	// ReportCompilationErrors is opt-in because SQL file imports and transfers
 	// legitimately create objects that stay INVALID until their dependencies exist.
 	ReportCompilationErrors bool `json:"reportCompilationErrors"`
@@ -480,6 +520,7 @@ type querySession struct {
 	columnTypes    []string
 	pending        []any
 	remaining      int
+	maxPageBytes   int
 	outputIdentity any
 }
 
@@ -519,6 +560,8 @@ type objectInfo struct {
 	ObjectType   string       `json:"object_type"`
 	Schema       string       `json:"schema"`
 	Comment      *string      `json:"comment"`
+	CreatedAt    *string      `json:"created_at,omitempty"`
+	UpdatedAt    *string      `json:"updated_at,omitempty"`
 	Valid        *bool        `json:"valid,omitempty"`
 	ParentSchema *string      `json:"parent_schema,omitempty"`
 	ParentName   *string      `json:"parent_name,omitempty"`
@@ -665,44 +708,46 @@ type server struct {
 	legacyLOBFetchDeferred bool
 	// manualConn + manualTx pin one physical Oracle session for interactive
 	// commit/rollback control across multiple execute_query RPCs.
-	manualConn             *sql.Conn
-	manualTx               *sql.Tx
-	legacyJob              *legacyJobSession
-	datapumpMu             sync.Mutex
-	datapumps              map[string]*datapumpEntry
-	sessions               map[string]*querySession
-	tableReadSessions      map[string]*querySession
-	nextSessionID          int64
-	nextTableReadSessionID int64
-	activeCancelMu         sync.Mutex
-	activeCancel           context.CancelFunc
-	activeRows             map[*sql.Rows]context.CancelFunc
-	activeTimer            *time.Timer
-	activeTimedOut         bool
-	dbmsOutput             dbmsOutputTracker
-	dbmsOutputBinding      dbmsOutputBinding
-	statementCtx           context.Context
-	statementCancel        context.CancelFunc
-	statementConn          *sql.Conn
-	statementSchema        string
-	repinnedStatementConn  *sql.Conn
-	plDebugMu              sync.Mutex
-	plDebugSessions        map[string]*plDebugSession
-	plAllocation           *plDebugAllocation
-	plConnection           *sql.Conn
-	plConnector            func(connectParams) (driver.Connector, error)
-	plDebuggeeAllocation   *plDebugAllocation
-	plDebuggeeConnection   *sql.Conn
-	plDebuggeeDB           *sql.DB
-	plDebuggeeOpenDone     chan struct{}
-	plDebuggeeOpenErr      error
-	plRetiring             bool
-	plCleanupDeadline      time.Time
-	plDebuggeeTx           *sql.Tx
-	plTxBeginDone          chan struct{}
-	plTxBeginErr           error
-	plTxRollbackDone       chan struct{}
-	plTxRollbackErr        error
+	manualConn                 *sql.Conn
+	manualTx                   *sql.Tx
+	legacyJob                  *legacyJobSession
+	datapumpMu                 sync.Mutex
+	datapumps                  map[string]*datapumpEntry
+	sessions                   map[string]*querySession
+	tableReadSessions          map[string]*querySession
+	nextSessionID              int64
+	nextTableReadSessionID     int64
+	activeCancelMu             sync.Mutex
+	activeCancel               context.CancelFunc
+	activeRows                 map[*sql.Rows]context.CancelFunc
+	activeTimer                *time.Timer
+	activeTimedOut             bool
+	indexVisibilityMu          sync.Mutex
+	indexVisibilityUnsupported bool
+	dbmsOutput                 dbmsOutputTracker
+	dbmsOutputBinding          dbmsOutputBinding
+	statementCtx               context.Context
+	statementCancel            context.CancelFunc
+	statementConn              *sql.Conn
+	statementSchema            string
+	repinnedStatementConn      *sql.Conn
+	plDebugMu                  sync.Mutex
+	plDebugSessions            map[string]*plDebugSession
+	plAllocation               *plDebugAllocation
+	plConnection               *sql.Conn
+	plConnector                func(connectParams) (driver.Connector, error)
+	plDebuggeeAllocation       *plDebugAllocation
+	plDebuggeeConnection       *sql.Conn
+	plDebuggeeDB               *sql.DB
+	plDebuggeeOpenDone         chan struct{}
+	plDebuggeeOpenErr          error
+	plRetiring                 bool
+	plCleanupDeadline          time.Time
+	plDebuggeeTx               *sql.Tx
+	plTxBeginDone              chan struct{}
+	plTxBeginErr               error
+	plTxRollbackDone           chan struct{}
+	plTxRollbackErr            error
 
 	// sessionSchemas lets consecutive internal queries skip an identical
 	// CURRENT_SCHEMA switch; see internal_query.go.
@@ -860,7 +905,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1"},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -1140,7 +1185,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1"},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -1153,7 +1198,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		if err := decodeParams(params, &cp); err != nil {
 			return nil, false, err
 		}
-		db, err := openAndPingDB(cp, 5*time.Second)
+		db, err := openAndPingDB(cp, cp.effectiveConnectTimeout(defaultOracleTestTimeout))
 		if err != nil {
 			return nil, false, err
 		}
@@ -1349,6 +1394,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 }
 
 func (s *server) connect(params connectParams) error {
+	s.resetIndexVisibility()
 	if s.plAllocation != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), plDebugOpenTimeout)
 		defer cancel()
@@ -1361,14 +1407,19 @@ func (s *server) connect(params connectParams) error {
 		return nil
 	}
 	_ = s.disconnect()
-	db, err := openConfiguredSessionDB(params, 15*time.Second)
+	timeout := params.effectiveConnectTimeout(defaultOracleConnectTimeout)
+	db, err := openConfiguredSessionDB(params, timeout)
 	if err != nil {
 		return err
 	}
-	majorVersion, versionKnown := oracleServerMajorVersion(db, 15*time.Second)
+	majorVersion, versionKnown := oracleServerMajorVersion(db, timeout)
 	s.db = db
 	s.params = params
 	s.legacyLOBFetchDeferred = shouldUseLegacyOracleLOBFetch(params, majorVersion, versionKnown)
+	// Invisible indexes arrived in 11g; skip the doomed query on 10g altogether.
+	if versionKnown && majorVersion < 11 {
+		s.markIndexVisibilityUnsupported()
+	}
 	return nil
 }
 
@@ -1495,7 +1546,10 @@ func (s *server) ensureLegacyOracleLOBFetch() error {
 		s.legacyLOBFetchDeferred = false
 		return nil
 	}
-	db, err := openConfiguredSessionDB(effectiveParams, 15*time.Second)
+	db, err := openConfiguredSessionDB(
+		effectiveParams,
+		effectiveParams.effectiveConnectTimeout(defaultOracleConnectTimeout),
+	)
 	if err != nil {
 		return err
 	}
@@ -1551,6 +1605,7 @@ func withOracleLOBFetchPost(params connectParams) connectParams {
 }
 
 func (s *server) disconnect() error {
+	s.resetIndexVisibility()
 	if s.plDebuggeeConnection != nil {
 		_ = s.plDebuggeeConnection.Close()
 		s.plDebuggeeConnection = nil
@@ -1672,6 +1727,12 @@ func openDBWithStringConverter(params connectParams, stringConverter converters.
 }
 
 func openAndPingDB(params connectParams, timeout time.Duration) (*sql.DB, error) {
+	// OCI（godror）的 Ping 只认连接串里的 connect_timeout，不认 context
+	// deadline（godror README），因此把本次实际预算写回参数，供
+	// buildOCIDSN 注入。thin 路径由 pingDB 的 ctx 约束，不读取该值。
+	if secs := int(timeout / time.Second); secs > 0 {
+		params.ConnectTimeoutSecs = secs
+	}
 	db, err := openDB(params)
 	if err != nil {
 		return nil, err
@@ -1765,12 +1826,14 @@ func buildDSN(params connectParams) string {
 		}
 		values := parsed.Query()
 		setOracleDefaultPrefetchRows(values)
+		setOracleDefaultConnectTimeoutValues(values, params.ConnectTimeoutSecs)
 		parsed.RawQuery = values.Encode()
 		return parsed.String()
 	}
 	username := params.Username
 	options := parseURLParams(params.URLParams)
 	setOracleDefaultPrefetchRowsMap(options)
+	setOracleDefaultConnectTimeoutMap(options, params.ConnectTimeoutSecs)
 	if params.SysDBA {
 		options["AUTH TYPE"] = "SYSDBA"
 	}
@@ -1813,6 +1876,82 @@ func setOracleDefaultPrefetchRowsMap(options map[string]string) {
 		}
 	}
 	options["PREFETCH_ROWS"] = oracleDefaultPrefetchRows
+}
+
+// go-ora 的 Dialer 默认只给 60s 建连超时（configurations.ParseConfig），
+// 用户配置更大的预算必须在 DSN 里显式下发，否则 TCP 建连会先被截断。
+const oracleConnectTimeoutOption = "CONNECTION TIMEOUT"
+
+type oracleConnectTimeoutKeyKind int
+
+const (
+	oracleTimeoutKeyNone oracleConnectTimeoutKeyKind = iota
+	oracleTimeoutKeyCanonical
+	// go-ora 只解析带空格的 CONNECT/CONNECTION TIMEOUT；下划线写法是常见
+	// 笔误，识别后按原值改写成驱动可读的键，避免既忽略用户意图又覆盖配置。
+	oracleTimeoutKeyAlias
+)
+
+func setOracleDefaultConnectTimeoutValues(values url.Values, secs int) {
+	var aliasValue []string
+	hasAlias, hasCanonical := false, false
+	for key, entries := range values {
+		switch classifyOracleConnectTimeoutKey(key) {
+		case oracleTimeoutKeyCanonical:
+			hasCanonical = true
+		case oracleTimeoutKeyAlias:
+			if !hasAlias {
+				aliasValue = entries
+			}
+			hasAlias = true
+			// go-ora 会把不认识的键当成致命错误，必须先移除再改写。
+			delete(values, key)
+		}
+	}
+	switch {
+	case hasCanonical:
+	case hasAlias:
+		values[oracleConnectTimeoutOption] = aliasValue
+	case secs > 0:
+		values.Set(oracleConnectTimeoutOption, strconv.Itoa(secs))
+	}
+}
+
+func setOracleDefaultConnectTimeoutMap(options map[string]string, secs int) {
+	var aliasValue string
+	hasAlias, hasCanonical := false, false
+	for key, value := range options {
+		switch classifyOracleConnectTimeoutKey(key) {
+		case oracleTimeoutKeyCanonical:
+			hasCanonical = true
+		case oracleTimeoutKeyAlias:
+			if !hasAlias {
+				aliasValue = value
+			}
+			hasAlias = true
+			delete(options, key)
+		}
+	}
+	switch {
+	case hasCanonical:
+	case hasAlias:
+		options[oracleConnectTimeoutOption] = aliasValue
+	case secs > 0:
+		options[oracleConnectTimeoutOption] = strconv.Itoa(secs)
+	}
+}
+
+func classifyOracleConnectTimeoutKey(key string) oracleConnectTimeoutKeyKind {
+	normalized := strings.ToUpper(strings.TrimSpace(key))
+	switch normalized {
+	case "CONNECT TIMEOUT", "CONNECTION TIMEOUT":
+		return oracleTimeoutKeyCanonical
+	}
+	normalized = strings.ReplaceAll(normalized, "_", " ")
+	if normalized == "CONNECT TIMEOUT" || normalized == "CONNECTION TIMEOUT" {
+		return oracleTimeoutKeyAlias
+	}
+	return oracleTimeoutKeyNone
 }
 
 func oracleConnectionDatabaseName(database string) string {
@@ -2240,7 +2379,9 @@ SELECT o.OBJECT_NAME,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
-       o.STATUS AS OBJECT_STATUS
+       o.STATUS AS OBJECT_STATUS,
+       TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT,
+       TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT
 FROM ALL_OBJECTS o
 WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	if constraints.Exact {
@@ -2248,7 +2389,7 @@ WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		[]any{schema, schema, schema, typeOwner},
@@ -2266,7 +2407,7 @@ func oracleListSessionUserObjectsQuery(constraints metadataListConstraints) orac
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		nil,
@@ -2411,11 +2552,13 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 	var result []objectInfo
 	for rows.Next() {
 		var item objectInfo
-		var status sql.NullString
-		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName, &status); err != nil {
+		var status, createdAt, updatedAt sql.NullString
+		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName, &status, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
 		item.Valid = oracleObjectValidStatus(status)
+		item.CreatedAt = oracleObjectTimestamp(createdAt)
+		item.UpdatedAt = oracleObjectTimestamp(updatedAt)
 		item.Schema = schema
 		if strings.EqualFold(item.ObjectType, "TYPE") || strings.EqualFold(item.ObjectType, "TYPE_BODY") {
 			item.Schema = rawTypeOwner
@@ -2427,6 +2570,7 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 	}
 	s.closeRows(rows)
 	s.enrichObjectComments(result, schema, useSessionUser)
+	s.enrichObjectTimestamps(result, schema, useSessionUser)
 	if constraints.Exact {
 		s.enrichExactTriggerObjects(result, schema)
 	}
@@ -3112,12 +3256,20 @@ func (s *server) getColumnsWithIdentity(schema, table string, exactIdentity bool
 	if exactIdentity {
 		return s.getColumnsByName(schema, table)
 	}
+	_, columns, err := s.resolveTableColumns(schema, table)
+	return columns, err
+}
+
+// Return the dictionary name that supplied the columns so dependent DDL
+// cannot accidentally use a different spelling of the same request.
+func (s *server) resolveTableColumns(schema, table string) (string, []columnInfo, error) {
 	exact, uppercase, hasUppercaseFallback := oracleObjectNameCandidates(table)
-	result, err := s.getColumnsByName(schema, exact)
-	if err != nil || len(result) > 0 || !hasUppercaseFallback {
-		return result, err
+	columns, err := s.getColumnsByName(schema, exact)
+	if err != nil || len(columns) > 0 || !hasUppercaseFallback {
+		return exact, columns, err
 	}
-	return s.getColumnsByName(schema, uppercase)
+	columns, err = s.getColumnsByName(schema, uppercase)
+	return uppercase, columns, err
 }
 
 func (s *server) getColumnsByName(schema, table string) ([]columnInfo, error) {
@@ -3262,6 +3414,59 @@ func (s *server) listIndexes(schema, table string) ([]indexInfo, error) {
 	return s.listIndexesWithIdentity(schema, table, false)
 }
 
+// ALL_INDEXES.VISIBILITY only exists from Oracle 11g onwards, because invisible indexes
+// are an 11g feature; on 10g any reference to the column fails the whole Index tab with
+// ORA-00904 (t8y2/dbx#16742). Rather than parsing version strings or paying an extra
+// dictionary round trip on every server, run the modern query and retry once with a
+// literal when the dictionary rejects the column.
+func (s *server) indexVisibilityColumn() string {
+	s.indexVisibilityMu.Lock()
+	defer s.indexVisibilityMu.Unlock()
+	if s.indexVisibilityUnsupported {
+		return "'VISIBLE' AS VISIBILITY"
+	}
+	return "i.VISIBILITY"
+}
+
+func (s *server) markIndexVisibilityUnsupported() {
+	s.indexVisibilityMu.Lock()
+	defer s.indexVisibilityMu.Unlock()
+	s.indexVisibilityUnsupported = true
+}
+
+// resetIndexVisibility forgets the cached negative answer: the same handle can be
+// reconnected (validate_session, an upgraded server), and 10g->11g must regain
+// invisible-index reporting.
+func (s *server) resetIndexVisibility() {
+	s.indexVisibilityMu.Lock()
+	defer s.indexVisibilityMu.Unlock()
+	s.indexVisibilityUnsupported = false
+}
+
+var oracleIndexVisibilityMissingRegexp = regexp.MustCompile(`(?i)\bORA-00904:[ \t]*(?:(?:"(?:[^"\r\n]|"")*"|[A-Z0-9_$#]+)\.)*(?:"VISIBILITY"|VISIBILITY)[ \t]*:`)
+
+// indexVisibilityMissing reports whether err is the dictionary rejecting the
+// VISIBILITY column itself. An ORA-00904 about another column, or about a column
+// whose name merely starts with VISIBILITY (VISIBILITY_FLAG), must not flip a
+// healthy 11g+ handle onto the 10g literal.
+func indexVisibilityMissing(err error) bool {
+	if err == nil {
+		return false
+	}
+	return oracleIndexVisibilityMissingRegexp.MatchString(err.Error())
+}
+
+func (s *server) queryIndexMetadata(queryTemplate string, args []any) (*sql.Rows, error) {
+	query := strings.Replace(queryTemplate, "__DBX_INDEX_VISIBILITY__", s.indexVisibilityColumn(), 1)
+	rows, err := s.queryRows(query, args)
+	if !indexVisibilityMissing(err) {
+		return rows, err
+	}
+	s.markIndexVisibilityUnsupported()
+	fallback := strings.Replace(queryTemplate, "__DBX_INDEX_VISIBILITY__", "'VISIBLE' AS VISIBILITY", 1)
+	return s.queryRows(fallback, args)
+}
+
 func (s *server) listIndexesWithIdentity(schema, table string, exactIdentity bool) ([]indexInfo, error) {
 	schema, err := s.metadataSchema(schema, exactIdentity)
 	if err != nil {
@@ -3270,14 +3475,14 @@ func (s *server) listIndexesWithIdentity(schema, table string, exactIdentity boo
 	if !exactIdentity {
 		table = strings.TrimSpace(table)
 	}
-	rows, err := s.queryRows(`
+	rows, err := s.queryIndexMetadata(`
 SELECT i.INDEX_NAME,
        ic.COLUMN_NAME,
        i.UNIQUENESS,
        CASE WHEN pk.CONSTRAINT_NAME IS NULL THEN 0 ELSE 1 END AS IS_PRIMARY,
        i.INDEX_TYPE,
 	       i.PARTITIONED,
-       i.VISIBILITY,
+       __DBX_INDEX_VISIBILITY__,
        ic.DESCEND,
        ie.COLUMN_EXPRESSION,
        ic.COLUMN_POSITION, i.OWNER
@@ -3421,11 +3626,11 @@ func oracleSystemNotNullConstraint(kind string, generated sql.NullString, defini
 	return strings.EqualFold(matches[2], column.String)
 }
 
-// listConstraints returns primary key, unique, and check constraints for a
-// table. Oracle represents every NOT NULL column as a system-generated CHECK
-// constraint (e.g. "COL" IS NOT NULL); those are excluded here so the result
-// only contains constraints a user would recognize as such, matching how
-// tools like DBeaver/Navicat present Oracle constraints.
+// listConstraints returns primary key, unique, check, and system-generated
+// NOT NULL constraints for a table. Oracle represents every NOT NULL column as
+// a system-generated CHECK constraint (e.g. "COL" IS NOT NULL); those are
+// reported as "NOT NULL" so the constraints tab can show them alongside
+// user-defined CHECK constraints without mixing them into CHECK.
 func (s *server) listConstraints(schema, table string) ([]constraintInfo, error) {
 	return s.listConstraintsWithIdentity(schema, table, false)
 }
@@ -3475,7 +3680,6 @@ ORDER BY ac.CONSTRAINT_NAME, acc.POSITION`, []any{schema, table})
 	defer s.closeRows(rows)
 
 	byName := map[string]*constraintInfo{}
-	skipped := map[string]bool{}
 	order := []string{}
 	for rows.Next() {
 		var name, kind string
@@ -3484,22 +3688,19 @@ ORDER BY ac.CONSTRAINT_NAME, acc.POSITION`, []any{schema, table})
 		if err := rows.Scan(&name, &kind, &condition, &generated, &status, &deferrable, &deferred, &validated, &rely, &indexOwner, &indexName, &column, &position, &nullable); err != nil {
 			return nil, err
 		}
-		if skipped[name] {
-			continue
-		}
 		item := byName[name]
 		if item == nil {
 			definition := ""
 			if condition.Valid {
 				definition = strings.TrimSpace(condition.String)
 			}
+			constraintType := oracleConstraintTypeName(kind)
 			if oracleSystemNotNullConstraint(kind, generated, definition, column, nullable) {
-				skipped[name] = true
-				continue
+				constraintType = "NOT NULL"
 			}
 			item = &constraintInfo{
 				Name:              name,
-				ConstraintType:    oracleConstraintTypeName(kind),
+				ConstraintType:    constraintType,
 				Definition:        definition,
 				Columns:           []string{},
 				RefColumns:        []string{},
@@ -3569,9 +3770,9 @@ func (s *server) oracleUniqueIndexMetadata(tableOwner, tableName string, indexOw
 	if !indexOwner.Valid || !indexName.Valid || indexOwner.String == "" || indexName.String == "" {
 		return nil, nil
 	}
-	rows, err := s.queryRows(`
+	rows, err := s.queryIndexMetadata(`
 SELECT i.OWNER, i.TABLE_OWNER, i.TABLE_NAME, i.INDEX_TYPE, i.UNIQUENESS,
-	   i.STATUS, i.PARTITIONED, i.VISIBILITY, i.SECONDARY,
+	   i.STATUS, i.PARTITIONED, __DBX_INDEX_VISIBILITY__, i.SECONDARY,
 	   ic.COLUMN_NAME, ic.DESCEND, ie.COLUMN_EXPRESSION, ic.COLUMN_POSITION
 FROM ALL_INDEXES i
 JOIN ALL_IND_COLUMNS ic ON ic.INDEX_OWNER = i.OWNER AND ic.INDEX_NAME = i.INDEX_NAME
@@ -3870,12 +4071,21 @@ func (s *server) loadObjectSourceText(schema, name, objectType string) (string, 
 	return s.loadObjectSourceTextRows(schema, name, objectType)
 }
 
+// loadAggregatedObjectSourceText reads the whole source in one round trip.
+//
+// XMLAGG is fast but not faithful: XML whitespace handling drops text nodes that
+// hold only whitespace, so an ALL_SOURCE row whose TEXT is a bare newline (a blank
+// line inside the body) can disappear from the aggregate. The loss is silent and
+// proportional to the source, and a lost blank line changes the stored definition
+// that strict routine readback compares against. The dictionary's own character
+// count travels with the aggregate so the caller can fall back to the row-by-row
+// read instead of returning a shorter source.
 func (s *server) loadAggregatedObjectSourceText(schema, name, objectType string) (string, bool, error) {
 	rows, err := s.queryRows(`
 SELECT DBMS_XMLGEN.CONVERT(
   XMLAGG(XMLELEMENT(E, TEXT) ORDER BY LINE).EXTRACT('//text()').GETCLOBVAL(),
   1
-)
+) AS SOURCE, SUM(LENGTH4(TEXT)) AS SOURCE_CHARS
 FROM ALL_SOURCE
 WHERE OWNER = :1 AND NAME = :2 AND TYPE = :3`, []any{schema, name, objectType})
 	if err != nil {
@@ -3886,11 +4096,15 @@ WHERE OWNER = :1 AND NAME = :2 AND TYPE = :3`, []any{schema, name, objectType})
 		return "", false, rows.Err()
 	}
 	var source sql.NullString
-	if err := rows.Scan(&source); err != nil {
+	var expectedChars sql.NullInt64
+	if err := rows.Scan(&source, &expectedChars); err != nil {
 		return "", false, err
 	}
 	if err := rows.Err(); err != nil {
 		return "", false, err
+	}
+	if source.Valid && expectedChars.Valid && int64(utf8.RuneCountInString(source.String)) != expectedChars.Int64 {
+		return "", false, errors.New("aggregated object source lost characters; reading it line by line")
 	}
 	return source.String, source.Valid, nil
 }
@@ -3983,7 +4197,9 @@ func (s *server) getTableDDLWithIdentity(schema, table, objectType string, porta
 				table,
 				schema,
 			).Scan(&ddl)
-			indexDDLs, _ = loadTableIndexDDLsFromConn(conn, schema, table)
+			if metadataErr == nil && strings.TrimSpace(ddl) != "" {
+				indexDDLs, _ = loadTableIndexDDLsFromConn(conn, schema, table)
+			}
 			return nil
 		})
 		if err != nil {
@@ -4009,14 +4225,27 @@ func (s *server) getTableDDLWithIdentity(schema, table, objectType string, porta
 			}
 			return "", errors.New("exact table DDL is unavailable")
 		}
-		fallback, fallbackErr := s.buildTableDDL(schema, table)
-		if fallbackErr != nil {
-			return "", fallbackErr
+		resolved, columns, err := s.resolveTableColumns(schema, table)
+		if err != nil {
+			return "", err
 		}
+		if len(columns) == 0 {
+			return "", fmt.Errorf("table not found: %s.%s", schema, table)
+		}
+		fallback := s.buildTableDDL(schema, resolved, columns)
 		if portable {
-			return s.appendTableDependentDDLWithIndexes(schema, table, fallback, indexDDLs), nil
+			// Resolve columns outside the pinned session so a single-connection
+			// pool can also load portable indexes for the resolved name.
+			err = withOraclePortableMetadataSession(db, func(conn *sql.Conn) error {
+				indexDDLs, _ = loadTableIndexDDLsFromConn(conn, schema, resolved)
+				return nil
+			})
+			if err != nil {
+				return "", err
+			}
+			return s.appendTableDependentDDLWithIndexes(schema, resolved, fallback, indexDDLs), nil
 		}
-		return s.appendTableDependentDDL(schema, table, fallback), nil
+		return s.appendTableDependentDDL(schema, resolved, fallback), nil
 	}
 	return "", err
 }
@@ -4375,14 +4604,63 @@ func (s *server) getViewSource(schema, name string) (string, error) {
 	return "", fmt.Errorf("view source not found: %s.%s", schema, viewName)
 }
 
-func (s *server) buildTableDDL(schema, table string) (string, error) {
-	columns, err := s.getColumns(schema, table)
+const oracleTableSupportingConstraintsSQL = `
+SELECT ac.CONSTRAINT_NAME, ac.CONSTRAINT_TYPE, ac.STATUS, acc.COLUMN_NAME
+FROM ALL_CONSTRAINTS ac
+JOIN ALL_CONS_COLUMNS acc ON acc.OWNER = ac.OWNER AND acc.CONSTRAINT_NAME = ac.CONSTRAINT_NAME
+WHERE ac.OWNER = :1 AND ac.TABLE_NAME = :2 AND ac.CONSTRAINT_TYPE IN ('P', 'U')
+ORDER BY CASE ac.CONSTRAINT_TYPE WHEN 'P' THEN 0 ELSE 1 END, ac.CONSTRAINT_NAME, acc.POSITION`
+
+type oracleTableSupportingConstraint struct {
+	name           string
+	constraintType string
+	disabled       bool
+	columns        []string
+}
+
+func (s *server) oracleTableSupportingConstraints(schema, table string) []oracleTableSupportingConstraint {
+	rows, err := s.queryRows(oracleTableSupportingConstraintsSQL, []any{schema, table})
 	if err != nil {
-		return "", err
+		return nil
 	}
-	if len(columns) == 0 {
-		return "", fmt.Errorf("table not found: %s.%s", schema, table)
+	defer s.closeRows(rows)
+	byName := map[string]*oracleTableSupportingConstraint{}
+	order := make([]string, 0)
+	for rows.Next() {
+		var name, kind, status, column sql.NullString
+		if err := rows.Scan(&name, &kind, &status, &column); err != nil {
+			return nil
+		}
+		if !name.Valid || !kind.Valid {
+			continue
+		}
+		item := byName[name.String]
+		if item == nil {
+			item = &oracleTableSupportingConstraint{
+				name:           name.String,
+				constraintType: strings.ToUpper(strings.TrimSpace(kind.String)),
+				disabled:       status.Valid && strings.EqualFold(strings.TrimSpace(status.String), "DISABLED"),
+			}
+			byName[name.String] = item
+			order = append(order, name.String)
+		}
+		if column.Valid && strings.TrimSpace(column.String) != "" {
+			item.columns = append(item.columns, column.String)
+		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	result := make([]oracleTableSupportingConstraint, 0, len(order))
+	for _, name := range order {
+		if len(byName[name].columns) > 0 {
+			result = append(result, *byName[name])
+		}
+	}
+	return result
+}
+
+func (s *server) buildTableDDL(schema, table string, columns []columnInfo) string {
 	var builder strings.Builder
 	builder.WriteString("CREATE TABLE ")
 	builder.WriteString(quoteIdentifier(schema))
@@ -4405,19 +4683,45 @@ func (s *server) buildTableDDL(schema, table string) (string, error) {
 			builder.WriteString(" NOT NULL")
 		}
 	}
-	primary := make([]string, 0)
-	for _, column := range columns {
-		if column.IsPrimaryKey {
-			primary = append(primary, quoteIdentifier(column.Name))
+	// Keep the real constraint names: system-generated names such as
+	// SYS_C... are what ALL_CONSTRAINTS reports, and independent-index
+	// separation matches the DDL's constraints against that dictionary.
+	constraints := s.oracleTableSupportingConstraints(schema, table)
+	for _, constraint := range constraints {
+		kind := "UNIQUE"
+		if constraint.constraintType == "P" {
+			kind = "PRIMARY KEY"
+		}
+		quoted := make([]string, len(constraint.columns))
+		for i, column := range constraint.columns {
+			quoted[i] = quoteIdentifier(column)
+		}
+		builder.WriteString(",\n  CONSTRAINT ")
+		builder.WriteString(quoteIdentifier(constraint.name))
+		builder.WriteByte(' ')
+		builder.WriteString(kind)
+		builder.WriteString(" (")
+		builder.WriteString(strings.Join(quoted, ", "))
+		builder.WriteByte(')')
+		if constraint.disabled {
+			builder.WriteString(" DISABLE")
 		}
 	}
-	if len(primary) > 0 {
-		builder.WriteString(",\n  PRIMARY KEY (")
-		builder.WriteString(strings.Join(primary, ", "))
-		builder.WriteByte(')')
+	if len(constraints) == 0 {
+		primary := make([]string, 0)
+		for _, column := range columns {
+			if column.IsPrimaryKey {
+				primary = append(primary, quoteIdentifier(column.Name))
+			}
+		}
+		if len(primary) > 0 {
+			builder.WriteString(",\n  PRIMARY KEY (")
+			builder.WriteString(strings.Join(primary, ", "))
+			builder.WriteByte(')')
+		}
 	}
 	builder.WriteString("\n)")
-	return builder.String(), nil
+	return builder.String()
 }
 
 func oracleColumnTypeDDL(column columnInfo) string {
@@ -4851,7 +5155,10 @@ func (s *server) runPagedOracleSelect(sqlText string, opts queryOptions, pageSiz
 		if maxRows <= 0 {
 			maxRows = defaultMaxRows
 		}
-		session := &querySession{rows: rows, columns: columns, columnTypes: columnTypes, remaining: maxRows, outputIdentity: s.currentDBMSOutputIdentity()}
+		session := &querySession{
+			rows: rows, columns: columns, columnTypes: columnTypes, remaining: maxRows,
+			maxPageBytes: opts.MaxPageBytes, outputIdentity: s.currentDBMSOutputIdentity(),
+		}
 		result, err := readQuerySessionPage(session, pageSize)
 		result.ExecutionTimeMS = time.Since(start).Milliseconds()
 		if err != nil {
@@ -4912,7 +5219,7 @@ func oraclePagedRetrySQL(sqlText string, loadColumns oracleColumnMetaLoader, err
 func (s *server) fetchQueryPage(sessionID string, pageSize int) (queryPageResult, error) {
 	session := s.sessions[sessionID]
 	if session == nil {
-		return queryPageResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, SessionID: nil, HasMore: false}, nil
+		return queryPageResult{}, errors.New("Query session not found")
 	}
 	s.dbmsOutput.markDirty(session.outputIdentity)
 	result, err := readQuerySessionPage(session, pageSize)
@@ -4961,7 +5268,7 @@ func (s *server) startTableRead(opts queryOptions, pageSize int) (queryPageResul
 func (s *server) fetchTableReadPage(sessionID string, pageSize int) (queryPageResult, error) {
 	session := s.tableReadSessions[sessionID]
 	if session == nil {
-		return queryPageResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, SessionID: nil, HasMore: false}, nil
+		return queryPageResult{}, errors.New("Table read session not found")
 	}
 	s.dbmsOutput.markDirty(session.outputIdentity)
 	result, err := readQuerySessionPage(session, pageSize)
@@ -5033,19 +5340,28 @@ func readQuerySessionPage(session *querySession, pageSize int) (result queryPage
 		pageSize = defaultMaxRows
 	}
 	result = queryPageResult{Columns: session.columns, ColumnTypes: session.columnTypes, Rows: [][]any{}, SessionID: nil, HasMore: false}
-	for len(result.Rows) < pageSize && session.remaining > 0 {
-		if session.pending != nil {
-			result.Rows = append(result.Rows, session.pending)
+	pageBytes := int64(0)
+	for len(result.Rows) < pageSize && session.remaining > 0 &&
+		(session.maxPageBytes <= 0 || pageBytes < int64(session.maxPageBytes)) {
+		row := session.pending
+		if row != nil {
 			session.pending = nil
-			session.remaining--
-			continue
+		} else {
+			if !session.rows.Next() {
+				return result, session.rows.Err()
+			}
+			row, err = scanRow(session.rows, len(session.columns), session.columnTypes)
+			if err != nil {
+				return queryPageResult{}, err
+			}
 		}
-		if !session.rows.Next() {
-			return result, session.rows.Err()
-		}
-		row, err := scanRow(session.rows, len(session.columns), session.columnTypes)
-		if err != nil {
-			return queryPageResult{}, err
+		if session.maxPageBytes > 0 {
+			pageBytes = addPageBytes(pageBytes, pageRowBytes(row))
+			if len(result.Rows) > 0 && pageBytes > int64(session.maxPageBytes) {
+				session.pending = row
+				result.HasMore = true
+				return result, nil
+			}
 		}
 		result.Rows = append(result.Rows, row)
 		session.remaining--
@@ -5057,7 +5373,7 @@ func readQuerySessionPage(session *querySession, pageSize int) (result queryPage
 	// A full page is enough evidence that another page may exist. Do not read
 	// one extra row just to decide has_more: with a prefetch boundary this
 	// forces another Oracle round trip before the first page can be displayed.
-	if len(result.Rows) >= pageSize {
+	if len(result.Rows) >= pageSize || (session.maxPageBytes > 0 && pageBytes >= int64(session.maxPageBytes)) {
 		result.HasMore = true
 		return result, nil
 	}
@@ -5380,24 +5696,25 @@ func isOracleExtprocAgentFailure(err error) bool {
 // isOracleSpatialUnavailable reports whether err shows that the server cannot
 // run Oracle Spatial code, so SDO_UTIL.TO_WKTGEOMETRY fails for every value.
 // A missing or invalid MDSYS.SDO_GEOMETRY type body is reported as ORA-04067
-// with ORA-06508 (issue #13827). Matching stays deliberately narrow: one of
-// those ORA codes must appear together with an MDSYS.SDO_ unit name, so an
-// ORA-13xxx error about a single geometry does not match.
+// with ORA-06508 (issue #13827). ORA-06598 identifies a missing inheritance
+// grant when the stack names MDSYS.SDO_UTIL. Errors about an individual
+// geometry or inheritance failures in unrelated packages do not match.
 func isOracleSpatialUnavailable(err error) bool {
 	if err == nil {
 		return false
 	}
 	message := strings.ToUpper(err.Error())
-	if !strings.Contains(message, "MDSYS.SDO_") {
-		return false
+	if strings.Contains(message, "ORA-06598") && strings.Contains(message, `"MDSYS.SDO_UTIL"`) {
+		return true
 	}
-	return strings.Contains(message, "ORA-04067") || strings.Contains(message, "ORA-06508")
+	return strings.Contains(message, "MDSYS.SDO_") &&
+		(strings.Contains(message, "ORA-04067") || strings.Contains(message, "ORA-06508"))
 }
 
 // isOracleGeometryFunctionFailure reports whether a value-rewritten statement
 // failed because the server cannot run the geometry conversion it calls:
 // SDE.ST_AsText behind a broken extproc agent, or SDO_UTIL.TO_WKTGEOMETRY
-// without a usable Oracle Spatial installation.
+// when Oracle Spatial is unavailable or the session lacks the required grant.
 func isOracleGeometryFunctionFailure(err error) bool {
 	return isOracleExtprocAgentFailure(err) || isOracleSpatialUnavailable(err)
 }

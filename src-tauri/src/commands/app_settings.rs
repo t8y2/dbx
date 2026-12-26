@@ -6,13 +6,14 @@ use std::{
 
 use dbx_core::storage::{
     AppAppearanceSettings, AppAppearanceSettingsPatch, DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState,
+    SavedSqlEditorPositionsUpdate,
 };
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use super::connection::AppState;
 use crate::{
     apply_debug_log_level, apply_desktop_settings, clear_startup_probe_after_frontend_ready,
-    emit_workspace_close_request, hide_main_window_for_close, other_workspace_window_labels,
+    emit_workspace_close_request, hide_main_window_for_close, is_workspace_window_label, other_workspace_window_labels,
     promoted_build::PromotedBuildState, refresh_native_menus, AppLocaleState, CloseBehaviorState, WindowOwnershipState,
 };
 
@@ -21,6 +22,7 @@ const DETACHED_TABS_STATE_KEY: &str = "detached_tabs";
 static DETACHED_TABS_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static APPROVED_DETACHED_CLOSES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static EDITOR_SETTINGS_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static WORKSPACE_WINDOW_NAMES_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn detached_tabs_lock() -> &'static tokio::sync::Mutex<()> {
     DETACHED_TABS_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
@@ -49,6 +51,62 @@ fn open_tabs_state_key(debug_build: bool) -> &'static str {
     } else {
         "open_tabs"
     }
+}
+
+fn workspace_window_names_key() -> &'static str {
+    if cfg!(debug_assertions) {
+        "development_workspace_window_names"
+    } else {
+        "workspace_window_names"
+    }
+}
+
+async fn load_workspace_window_names(state: &AppState) -> Result<std::collections::BTreeMap<String, String>, String> {
+    state
+        .storage
+        .load_open_tabs_state_with_key(workspace_window_names_key())
+        .await?
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| error.to_string())
+        .map(Option::unwrap_or_default)
+}
+
+#[tauri::command]
+pub async fn list_workspace_window_names(
+    state: State<'_, Arc<AppState>>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    load_workspace_window_names(state.inner()).await
+}
+
+#[tauri::command]
+pub async fn rename_workspace_window(
+    app: AppHandle,
+    window: Window,
+    state: State<'_, Arc<AppState>>,
+    label: String,
+    name: String,
+) -> Result<(), String> {
+    let name = name.trim();
+    if name.chars().count() > 48 || name.chars().any(char::is_control) {
+        return Err("Invalid workspace window name".into());
+    }
+    let _guard = WORKSPACE_WINDOW_NAMES_LOCK.lock().await;
+    if !is_workspace_window_label(window.label())
+        || !is_workspace_window_label(&label)
+        || app.get_webview_window(&label).is_none()
+    {
+        return Err("Workspace window is no longer available".into());
+    }
+    let mut names = load_workspace_window_names(state.inner()).await?;
+    if name.is_empty() {
+        names.remove(&label);
+    } else {
+        names.insert(label.clone(), name.to_string());
+    }
+    state.storage.save_open_tabs_state_with_key(workspace_window_names_key(), &serde_json::json!(names)).await?;
+    let _ = app.emit("dbx:workspace-windows-changed", &label);
+    Ok(())
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -141,7 +199,7 @@ pub async fn set_promoted_build(
     if build_version.is_empty() || build_version != normalize(env!("CARGO_PKG_VERSION")) {
         return Ok(());
     }
-    if !promoted_build.replace(Some(build_version.clone())) {
+    if !promoted_build.record(&build_version) {
         return Ok(());
     }
     // `AppState` only exists once setup reaches storage; the renderer may call
@@ -300,6 +358,16 @@ pub async fn complete_window_close(app: AppHandle, window: Window) -> Result<(),
         }
     }
     if window.label() != "main" {
+        if let Some(state) = app.try_state::<Arc<AppState>>() {
+            let _guard = WORKSPACE_WINDOW_NAMES_LOCK.lock().await;
+            let mut names = load_workspace_window_names(state.inner()).await?;
+            if names.remove(window.label()).is_some() {
+                state
+                    .storage
+                    .save_open_tabs_state_with_key(workspace_window_names_key(), &serde_json::json!(names))
+                    .await?;
+            }
+        }
         log::info!("[WINDOW] child workspace window destroyed: {}", window.label());
     }
     Ok(())
@@ -442,6 +510,20 @@ pub async fn save_mcp_global_policy(state: State<'_, Arc<AppState>>, policy: Mcp
     state.storage.save_mcp_global_policy(&policy).await?;
     super::mcp_bridge::clear_mcp_sql_approvals();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn load_startup_ssh_forward_ids(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
+    state.storage.load_startup_ssh_forward_ids().await
+}
+
+#[tauri::command]
+pub async fn set_startup_ssh_forward(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    state.storage.set_startup_ssh_forward(&connection_id, enabled).await
 }
 
 #[tauri::command]
@@ -599,9 +681,9 @@ pub async fn save_sql_document_bookmarks(
 #[tauri::command]
 pub async fn save_saved_sql_editor_positions(
     state: State<'_, Arc<AppState>>,
-    positions: serde_json::Value,
+    update: SavedSqlEditorPositionsUpdate,
 ) -> Result<(), String> {
-    state.storage.save_saved_sql_editor_positions(&positions).await
+    state.storage.save_saved_sql_editor_positions(update).await
 }
 
 #[tauri::command]
@@ -615,6 +697,65 @@ pub async fn save_transfer_task_library(
     library: serde_json::Value,
 ) -> Result<(), String> {
     state.storage.save_transfer_task_library(&library).await
+}
+
+async fn frontend_log_task<T: Send + 'static>(
+    state: State<'_, Arc<AppState>>,
+    task: impl FnOnce(&Path) -> std::io::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let dir = state.storage.data_dir().join("logs");
+    tauri::async_runtime::spawn_blocking(move || task(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn append_frontend_debug_logs(state: State<'_, Arc<AppState>>, batch: String) -> Result<(), String> {
+    frontend_log_task(state, move |dir| crate::frontend_logs::append(dir, &batch)).await
+}
+
+#[tauri::command]
+pub async fn export_frontend_debug_logs(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    header: String,
+    footer: String,
+) -> Result<bool, String> {
+    use std::io::Write;
+    use tauri_plugin_dialog::DialogExt;
+    let dir = state.storage.data_dir().join("logs");
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let Some(destination) = app
+            .dialog()
+            .file()
+            .set_file_name(format!("dbx-debug-log-{}.txt", chrono::Local::now().format("%Y%m%d-%H%M%S")))
+            .add_filter("Text", &["txt", "log"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = destination.into_path().map_err(|e| e.to_string())?;
+        let parent = path.parent().ok_or("Invalid export directory")?;
+        let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        writeln!(output, "{header}").map_err(|e| e.to_string())?;
+        crate::frontend_logs::export(&dir, &mut output).map_err(|e| e.to_string())?;
+        output.write_all(footer.as_bytes()).map_err(|e| e.to_string())?;
+        output.persist(path).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn read_frontend_debug_logs(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    frontend_log_task(state, crate::frontend_logs::read).await
+}
+
+#[tauri::command]
+pub async fn clear_frontend_debug_logs(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    frontend_log_task(state, crate::frontend_logs::clear).await
 }
 
 #[tauri::command]

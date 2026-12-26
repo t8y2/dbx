@@ -2,6 +2,7 @@ import type { QueryResultSourceLabelKind, QueryTab, TabOutputView } from "@/type
 import { sanitizeTabUiState } from "@/lib/tabs/tabUiState";
 import { restoreOracleTypeManagementDraft } from "@/lib/table/oracleTypeManagement";
 import { normalizePersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
+import { restoreSavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
 
 export const OPEN_TABS_STORAGE_KEY = "dbx-open-tabs";
 export const ACTIVE_TAB_STORAGE_KEY = "dbx-active-tab";
@@ -59,6 +60,7 @@ export interface SavedOpenTab {
   editorSelection?: QueryTab["editorSelection"];
   editorBookmarks?: number[];
   editorBookmarksUpdatedAt?: number;
+  editorFolds?: QueryTab["editorFolds"];
   originalSql?: string;
   savedSqlId?: string;
   isDefaultQuery?: boolean;
@@ -198,6 +200,25 @@ function restoredTabUiState(tab: SavedOpenTab): QueryTab["uiState"] {
   return Object.keys(restored).length > 0 ? restored : undefined;
 }
 
+function serializeDdlViewer(viewer: NonNullable<QueryTab["ddlViewer"]>): NonNullable<QueryTab["ddlViewer"]> {
+  // Omit the raw/formatted runtime caches from open-tabs.json so huge DDLs are not duplicated on disk.
+  const { originalSource: _originalSource, formattedSource: _formattedSource, ...persisted } = viewer;
+  return {
+    ...persisted,
+    ...(persisted.preferences ? { preferences: { ...persisted.preferences } } : {}),
+  };
+}
+
+function restoreDdlViewer(viewer: QueryTab["ddlViewer"]): QueryTab["ddlViewer"] {
+  if (!viewer) return undefined;
+  const { originalSource: _originalSource, formattedSource: _formattedSource, displayMode, ...rest } = viewer;
+  return {
+    ...rest,
+    ...(displayMode === "formatted" || displayMode === "original" ? { displayMode } : {}),
+    ...(rest.preferences ? { preferences: { ...rest.preferences } } : {}),
+  };
+}
+
 function truncateForPersistence(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   return value.length > MAX_PERSISTED_TAB_SQL_CHARS ? value.slice(0, MAX_PERSISTED_TAB_SQL_CHARS) : value;
@@ -222,6 +243,7 @@ function persistedTabSql(tab: QueryTab): Pick<SavedOpenTab, "sql" | "sqlTruncate
 export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
   return tabs.filter(shouldPersistOpenTab).map((tab) => {
     const persistedSql = persistedTabSql(tab);
+    const activeResultRunId = tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId;
     return {
       id: tab.id,
       ...(typeof tab.createdAt === "number" ? { createdAt: tab.createdAt } : {}),
@@ -240,6 +262,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.editorSelection ? { editorSelection: tab.editorSelection } : {}),
       ...(tab.editorBookmarks?.length ? { editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks) } : {}),
       ...(tab.editorBookmarksUpdatedAt !== undefined ? { editorBookmarksUpdatedAt: tab.editorBookmarksUpdatedAt } : {}),
+      ...(tab.savedSqlId && tab.editorFolds ? { editorFolds: tab.editorFolds } : {}),
       // File-backed drafts retain their baseline, including when the edited SQL is empty.
       // Clean file-backed tabs omit it so startup can hydrate the current file content.
       ...(tab.originalSql !== undefined && ((!tab.savedSqlId && !tab.externalSqlPath) || tab.sql !== tab.originalSql) ? { originalSql: tab.originalSql } : {}),
@@ -280,7 +303,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.typeManagementDraft ? { typeManagementDraft: JSON.parse(JSON.stringify(tab.typeManagementDraft)) } : {}),
       ...(tab.objectDetails ? { objectDetails: { ...tab.objectDetails } } : {}),
       ...(tab.sourceView ? { sourceView: true } : {}),
-      ...(tab.ddlViewer ? { ddlViewer: { ...tab.ddlViewer } } : {}),
+      ...(tab.ddlViewer ? { ddlViewer: serializeDdlViewer(tab.ddlViewer) } : {}),
       ...(tab.tableComment !== undefined ? { tableComment: tab.tableComment } : {}),
       tableMeta: tab.tableMeta,
       ...(tab.mongoEditTarget !== undefined ? { mongoEditTarget: tab.mongoEditTarget } : {}),
@@ -307,7 +330,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
             })),
           }
         : {}),
-      ...(tab.mode === "query" && tab.activeResultRunId !== undefined ? { activeResultRunId: tab.activeResultRunId } : {}),
+      ...(tab.mode === "query" && activeResultRunId !== undefined ? { activeResultRunId } : {}),
       ...(tab.mode === "query" && typeof tab.resultAutoSave === "boolean" ? { resultAutoSave: tab.resultAutoSave } : {}),
       ...(tab.pluginWorkbench ? { pluginWorkbench: tab.pluginWorkbench } : {}),
       ...(tab.pluginFilesystem ? { pluginFilesystem: tab.pluginFilesystem } : {}),
@@ -348,6 +371,12 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
     });
     const tabs: QueryTab[] = filtered.map((tab) => {
       const mode = tab.mode ?? "query";
+      const sql = typeof tab.sql === "string" ? tab.sql : "";
+      const awaitingSavedSql = !!tab.savedSqlId && !sql && tab.originalSql === undefined;
+      let editorFolds: QueryTab["editorFolds"];
+      if (mode === "query" && tab.savedSqlId) {
+        editorFolds = awaitingSavedSql ? tab.editorFolds : restoreSavedSqlEditorFoldSnapshot(tab.editorFolds, sql);
+      }
       const resultRuns =
         mode === "query"
           ? tab.resultRuns?.map((run) => ({
@@ -361,7 +390,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         ...tab,
         mode,
         mongoQueryLanguage: tab.mongoQueryLanguage === "sql" ? "sql" : undefined,
-        sql: typeof tab.sql === "string" ? tab.sql : "",
+        sql,
         isExecuting: false,
         redisMonitorActive: false,
         isCancelling: false,
@@ -369,15 +398,18 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         // sourceLoad 是纯运行期态（serializeOpenTabs 不落盘）。这里显式清空，
         // 让「恢复后的 tab 不会停在加载中」成为不变量，而不是依赖白名单的副作用。
         sourceLoad: undefined,
+        ddlViewer: restoreDdlViewer(tab.ddlViewer),
         typeManagementDraft: mode === "query" ? restoreOracleTypeManagementDraft(tab.typeManagementDraft) : undefined,
         typeSourceEditing: false,
         executingResultRunId: undefined,
+        pendingResultRun: undefined,
         editorViewport: restoredEditorViewport(tab),
-        editorSelection: restoredEditorSelection(tab, typeof tab.sql === "string" ? tab.sql.length : 0),
+        editorSelection: restoredEditorSelection(tab, sql.length),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),
         editorBookmarksUpdatedAt: Number.isSafeInteger(tab.editorBookmarksUpdatedAt) && tab.editorBookmarksUpdatedAt! >= 0 ? tab.editorBookmarksUpdatedAt : undefined,
+        editorFolds,
         isExplaining: false,
-        originalSql: restoredOriginalSql(tab, mode, typeof tab.sql === "string" ? tab.sql : ""),
+        originalSql: restoredOriginalSql(tab, mode, sql),
         resultEvicted: mode === "data" ? undefined : tab.resultEvicted,
         resultCacheKey: mode === "data" ? undefined : tab.resultCacheKey,
         resultCacheState: mode !== "data" && tab.resultCacheKey ? "disk" : undefined,

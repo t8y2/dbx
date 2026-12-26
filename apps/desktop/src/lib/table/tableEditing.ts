@@ -14,10 +14,11 @@ export const DBX_TDENGINE_TBNAME_COLUMN = "tbname";
  * string; before that probe lands the connection degrades on first
  * rejection and is remembered per session.
  */
-export function postgresTupleLocatorUnsupportedEngine(connection: Pick<ConnectionConfig, "db_type" | "database_info"> | undefined): boolean {
-  if (connection?.db_type !== "postgres") return false;
-  const version = `${connection.database_info?.productName ?? ""} ${connection.database_info?.productVersion ?? ""}`.toLowerCase();
-  return version.includes("greenplum") || version.includes("cloudberry") || version.includes("hologres");
+export function postgresTupleLocatorUnsupportedEngine(connection: (Pick<ConnectionConfig, "db_type" | "database_info"> & Partial<Pick<ConnectionConfig, "driver_profile" | "driver_label">>) | undefined): boolean {
+  if (!connection) return false;
+  if (connection.db_type !== "postgres" && connection.db_type !== "jdbc" && connection.db_type !== "plugin") return false;
+  const fingerprint = `${connection.driver_profile ?? ""} ${connection.driver_label ?? ""} ${connection.database_info?.productName ?? ""} ${connection.database_info?.productVersion ?? ""} ${connection.database_info?.serverComment ?? ""}`.toLowerCase();
+  return fingerprint.includes("greenplum") || fingerprint.includes("cloudberry") || fingerprint.includes("hologres");
 }
 
 export function isViewTableType(tableType?: string): boolean {
@@ -209,12 +210,19 @@ export function usesSyntheticRowIdKey(databaseType: DatabaseType | undefined, pr
   return syntheticKey === "neo4j-element-id" && primaryKeys[0] === DBX_NEO4J_ELEMENT_ID_COLUMN;
 }
 
+/** Keep the usual locator retry for access methods whose capabilities are unknown. */
+export function postgresAccessMethodSupportsTupleLocator(accessMethod?: string | null): boolean {
+  const normalized = accessMethod?.trim().toLowerCase();
+  return normalized !== "polar_duckdb" && normalized !== "ao_column";
+}
+
 /** Requests a hidden physical locator only when the backend knows the object type supports it. */
-export function shouldIncludeSyntheticRowId(databaseType: DatabaseType | undefined, primaryKeys: string[], tableType?: string): boolean {
+export function shouldIncludeSyntheticRowId(databaseType: DatabaseType | undefined, primaryKeys: string[], tableType?: string, accessMethod?: string): boolean {
   if (isViewTableType(tableType)) return false;
   const syntheticKey = getDatabaseCapability(databaseType).syntheticKey;
   if (syntheticKey === "oracle-rowid" && !isKnownOracleBaseTableType(tableType)) return false;
   if (syntheticKey === "postgres-ctid" && !isKnownPostgresBaseTableType(tableType)) return false;
+  if (syntheticKey === "postgres-ctid" && !postgresAccessMethodSupportsTupleLocator(accessMethod)) return false;
   if (usesSyntheticRowIdKey(databaseType, primaryKeys, tableType)) return true;
   return (databaseType === "xugu" || syntheticKey === "postgres-ctid") && primaryKeys.length === 0;
 }

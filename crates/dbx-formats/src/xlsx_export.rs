@@ -7,6 +7,8 @@ use crate::temporal_format::{excel_temporal_serial, ExcelTemporalKind};
 use crate::xlsx_pictures::{picture_row_height, SheetPictures, WORKSHEET_DRAWING};
 
 pub const XLSX_MAX_DATA_ROWS: usize = 1_048_575;
+/// Excel's hard limit on rows per worksheet, header rows included.
+const XLSX_MAX_SHEET_ROWS: usize = 1_048_576;
 const XLSX_DATE_STYLE: usize = 2;
 const XLSX_DATETIME_STYLE: usize = 3;
 const NUMERIC_RIGHT_ALIGN_STYLE: usize = 4;
@@ -169,6 +171,7 @@ pub struct StreamingXlsxWriter<W: Write + Seek> {
     zip: zip::ZipWriter<W>,
     columns: Vec<String>,
     column_types: Vec<String>,
+    text_bigint_columns: Vec<bool>,
     next_row_number: usize,
     current_data_rows: usize,
     max_data_rows_per_sheet: usize,
@@ -181,6 +184,7 @@ pub struct StreamingXlsxWriter<W: Write + Seek> {
     column_comments: Vec<Option<String>>,
     header_comment_rows: bool,
     date_time_format: Option<String>,
+    font_family: Option<String>,
     numeric_right_align: bool,
     auto_filter: bool,
     row_buffer: String,
@@ -294,6 +298,7 @@ fn push_data_row_xml(
     row: &[Value],
     date_time_format: Option<&str>,
     numeric_right_align: bool,
+    text_bigint_columns: &[bool],
     pictures: &mut SheetPictures,
 ) -> Result<(), String> {
     let embedded = pictures.record_row(row_number - 1, row).map_err(|error| error.to_string())?;
@@ -318,7 +323,15 @@ fn push_data_row_xml(
             _ => false,
         };
         let style = if is_sql_col || is_multiline { Some(XLSX_WRAP_TEXT_STYLE) } else { align_style };
-        push_typed_cell_xml(output, val, col_type, row_number - 1, col_index, style, date_time_format);
+        if text_bigint_columns.get(col_index) == Some(&true) {
+            let number_as_text = val.and_then(|value| match value {
+                Value::Number(number) => Some(Value::String(number.to_string())),
+                _ => None,
+            });
+            push_cell_xml(output, number_as_text.as_ref().or(val), row_number - 1, col_index, style);
+        } else {
+            push_typed_cell_xml(output, val, col_type, row_number - 1, col_index, style, date_time_format);
+        }
     }
     output.push_str("</row>");
     Ok(())
@@ -399,6 +412,12 @@ struct XlsxSheetRenderOptions {
     header_comment_rows: bool,
 }
 
+/// Data rows that fit on one sheet once the header rows are counted, so a second
+/// (comment) header row does not push the last data row past Excel's limit.
+pub fn clamp_data_rows_to_sheet_limit(max_data_rows_per_sheet: usize, header_rows: usize) -> usize {
+    max_data_rows_per_sheet.min(XLSX_MAX_SHEET_ROWS.saturating_sub(header_rows))
+}
+
 /// Start a new streaming XLSX workbook with full options. Metadata files
 /// ([Content_Types].xml, workbook.xml, styles.xml, etc.) are deferred to
 /// [`StreamingXlsxWriter::finish`] so that the final sheet count is known
@@ -422,6 +441,8 @@ fn start_xlsx_writer_inner<W: Write + Seek>(
     // The comment row only renders when at least one comment is non-empty; an
     // all-empty second row would shift the data down for nothing.
     let header_comment_rows = header_comment_rows && header_row_count(column_comments, true) > 1;
+    let max_data_rows_per_sheet =
+        clamp_data_rows_to_sheet_limit(max_data_rows_per_sheet, header_row_count(column_comments, header_comment_rows));
     let width_cache = estimate_header_widths(columns, column_comments, header_comment_rows);
     let sheet_name_allocator = SheetNameAllocator::new(sheet_name, trailing_sheets);
 
@@ -456,6 +477,7 @@ fn start_xlsx_writer_inner<W: Write + Seek>(
         zip,
         columns: columns.to_vec(),
         column_types: column_types.to_vec(),
+        text_bigint_columns: Vec::new(),
         next_row_number: header_rows + 1,
         current_data_rows: 0,
         max_data_rows_per_sheet,
@@ -466,6 +488,7 @@ fn start_xlsx_writer_inner<W: Write + Seek>(
         column_comments: column_comments.to_vec(),
         header_comment_rows,
         date_time_format,
+        font_family: None,
         numeric_right_align,
         auto_filter,
         row_buffer: String::with_capacity(columns.len().saturating_mul(48)),
@@ -524,6 +547,16 @@ pub fn start_streaming_xlsx_workbook_with_max_rows<W: Write + Seek>(
 }
 
 impl<W: Write + Seek> StreamingXlsxWriter<W> {
+    pub fn with_font_family(mut self, font_family: Option<&str>) -> Self {
+        self.font_family = font_family.map(str::to_owned);
+        self
+    }
+
+    pub fn with_bigint_as_text(mut self, enabled: bool) -> Self {
+        self.text_bigint_columns = bigint_text_columns(&self.column_types, enabled);
+        self
+    }
+
     /// Append a single data row to the current worksheet. If the current sheet
     /// has reached [`self.max_data_rows_per_sheet`] data rows, this method
     /// automatically closes the sheet and opens a new one before writing the row.
@@ -541,6 +574,7 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
             row,
             self.date_time_format.as_deref(),
             self.numeric_right_align,
+            &self.text_bigint_columns,
             &mut self.pictures,
         )?;
         self.zip.write_all(self.row_buffer.as_bytes()).map_err(|err| err.to_string())?;
@@ -653,7 +687,11 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
             "xl/_rels/workbook.xml.rels",
             &workbook_rels_xml_for_sheet_count(total_sheet_count),
         )?;
-        write_zip_entry(&mut self.zip, "xl/styles.xml", &styles_xml(self.date_time_format.as_deref()))?;
+        write_zip_entry(
+            &mut self.zip,
+            "xl/styles.xml",
+            &styles_xml(self.date_time_format.as_deref(), self.font_family.as_deref()),
+        )?;
 
         // 4. Finalize the ZIP.
         self.zip.finish().map_err(|err| err.to_string())
@@ -875,8 +913,8 @@ fn push_cell_xml(output: &mut String, value: Option<&Value>, row_index: usize, c
     }
 }
 
-fn is_numeric_column_type(column_type: Option<&String>) -> bool {
-    let mut normalized = column_type.map(|value| value.trim().to_ascii_lowercase()).unwrap_or_default();
+fn normalized_column_type(column_type: &str) -> String {
+    let mut normalized = column_type.trim().to_ascii_lowercase();
     while normalized.ends_with(')') {
         let Some(open_index) = normalized.find('(') else {
             break;
@@ -886,6 +924,29 @@ fn is_numeric_column_type(column_type: Option<&String>) -> bool {
         }
         normalized = normalized[open_index + 1..normalized.len() - 1].trim().to_string();
     }
+    normalized
+}
+
+fn bigint_text_columns(column_types: &[String], enabled: bool) -> Vec<bool> {
+    if !enabled {
+        return Vec::new();
+    }
+    column_types
+        .iter()
+        .map(|column_type| {
+            let column_type = normalized_column_type(column_type);
+            !column_type.contains('[')
+                && matches!(
+                    column_type.split(['(', ' ']).next(),
+                    Some("bigint" | "ubigint" | "bigserial" | "int8" | "int64" | "uint64")
+                )
+        })
+        .collect()
+}
+
+fn is_numeric_column_type(column_type: Option<&String>) -> bool {
+    let Some(column_type) = column_type else { return false };
+    let normalized = normalized_column_type(column_type);
     let base = normalized.split(['(', ' ', '[']).next().unwrap_or_default();
     matches!(
         base,
@@ -1046,6 +1107,16 @@ fn write_worksheet_xml<W: Write>(
     auto_filter: bool,
     date_time_format: Option<&str>,
 ) -> Result<SheetPictures, String> {
+    write_worksheet_xml_with_bigint_as_text(writer, segment, auto_filter, date_time_format, false)
+}
+
+fn write_worksheet_xml_with_bigint_as_text<W: Write>(
+    writer: &mut W,
+    segment: &WorksheetSegment,
+    auto_filter: bool,
+    date_time_format: Option<&str>,
+    bigint_as_text: bool,
+) -> Result<SheetPictures, String> {
     let mut pictures = SheetPictures::new(segment.column_types, segment.columns.len());
     let header_rows = header_row_count(segment.column_comments, segment.header_comment_rows);
     let total_rows = segment.rows.len() + header_rows;
@@ -1079,6 +1150,7 @@ fn write_worksheet_xml<W: Write>(
         .map_err(|err| err.to_string())?;
 
     let mut row_buffer = String::with_capacity(segment.columns.len().saturating_mul(48));
+    let text_bigint_columns = bigint_text_columns(segment.column_types, bigint_as_text);
     for (row_index, row) in segment.rows.iter().enumerate() {
         let excel_row = row_index + header_rows + 1;
         row_buffer.clear();
@@ -1090,6 +1162,7 @@ fn write_worksheet_xml<W: Write>(
             row,
             date_time_format,
             segment.numeric_column_right_align,
+            &text_bigint_columns,
             &mut pictures,
         )?;
         writer.write_all(row_buffer.as_bytes()).map_err(|err| err.to_string())?;
@@ -1245,7 +1318,9 @@ fn dayjs_to_excel_number_format(pattern: &str) -> Option<(String, bool, bool)> {
     (has_date && !output.is_empty()).then_some((output, has_date, has_time))
 }
 
-fn styles_xml(date_time_format: Option<&str>) -> String {
+fn styles_xml(date_time_format: Option<&str>, font_family: Option<&str>) -> String {
+    let font_family = escape_xml(font_family.map(str::trim).filter(|font| !font.is_empty()).unwrap_or("Calibri"));
+    let font_family = if font_family.is_empty() { "Calibri" } else { &font_family };
     let default_date = "yyyy-mm-dd".to_string();
     let default_datetime = "yyyy-mm-dd hh:mm:ss".to_string();
     let (date_format, datetime_format) = date_time_format
@@ -1283,7 +1358,7 @@ fn styles_xml(date_time_format: Option<&str>) -> String {
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
             "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
             "<numFmts count=\"{}\"><numFmt numFmtId=\"164\" formatCode=\"{}\"/><numFmt numFmtId=\"165\" formatCode=\"{}\"/>{}</numFmts>",
-            "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>",
+            "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"{}\"/></font><font><b/><sz val=\"11\"/><name val=\"{}\"/></font></fonts>",
             "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>",
             "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>",
             "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>",
@@ -1295,6 +1370,8 @@ fn styles_xml(date_time_format: Option<&str>) -> String {
         escape_xml(&date_format),
         escape_xml(&datetime_format),
         scale_numfmts,
+        font_family,
+        font_family,
         7 + MAX_NUMERIC_SCALE_FORMAT * 2,
         scale_xfs
     )
@@ -1349,9 +1426,14 @@ fn split_sheets_for_max_rows<'a>(
     // `slice::chunks` panics on a zero chunk size. No caller passes 0 today
     // (production uses XLSX_MAX_DATA_ROWS), but this is pub-reachable
     // through build_xlsx_workbook_multi_with_max_rows, so guard defensively.
-    let max_data_rows_per_sheet = max_data_rows_per_sheet.max(1);
+    let requested_max_data_rows = max_data_rows_per_sheet.max(1);
     let mut expanded = Vec::with_capacity(sheets.len());
     for sheet in sheets {
+        let max_data_rows_per_sheet = clamp_data_rows_to_sheet_limit(
+            requested_max_data_rows,
+            header_row_count(&sheet.column_comments, sheet.header_comment_rows),
+        )
+        .max(1);
         if sheet.rows.len() <= max_data_rows_per_sheet {
             expanded.push(WorksheetSegment {
                 name: sheet.sheet_name.clone(),
@@ -1415,10 +1497,33 @@ pub fn build_xlsx_workbook_multi_with_auto_filter(
     auto_filter: bool,
     date_time_format: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    if auto_filter {
-        return build_xlsx_workbook_multi_with_max_rows(sheets, XLSX_MAX_DATA_ROWS, date_time_format);
-    }
-    build_xlsx_workbook_multi_with_max_rows_and_auto_filter(sheets, XLSX_MAX_DATA_ROWS, auto_filter, date_time_format)
+    build_xlsx_workbook_multi_with_options(sheets, auto_filter, date_time_format, false)
+}
+
+pub fn build_xlsx_workbook_multi_with_options(
+    sheets: &[XlsxWorksheetData],
+    auto_filter: bool,
+    date_time_format: Option<&str>,
+    bigint_as_text: bool,
+) -> Result<Vec<u8>, String> {
+    build_xlsx_workbook_multi_with_font_family(sheets, auto_filter, date_time_format, bigint_as_text, None)
+}
+
+pub fn build_xlsx_workbook_multi_with_font_family(
+    sheets: &[XlsxWorksheetData],
+    auto_filter: bool,
+    date_time_format: Option<&str>,
+    bigint_as_text: bool,
+    font_family: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    build_xlsx_workbook_multi_inner(
+        sheets,
+        XLSX_MAX_DATA_ROWS,
+        auto_filter,
+        date_time_format,
+        bigint_as_text,
+        font_family,
+    )
 }
 
 /// Build an in-memory XLSX workbook with an explicit per-sheet data-row limit.
@@ -1430,14 +1535,16 @@ pub fn build_xlsx_workbook_multi_with_max_rows(
     max_data_rows_per_sheet: usize,
     date_time_format: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    build_xlsx_workbook_multi_with_max_rows_and_auto_filter(sheets, max_data_rows_per_sheet, true, date_time_format)
+    build_xlsx_workbook_multi_inner(sheets, max_data_rows_per_sheet, true, date_time_format, false, None)
 }
 
-fn build_xlsx_workbook_multi_with_max_rows_and_auto_filter(
+fn build_xlsx_workbook_multi_inner(
     sheets: &[XlsxWorksheetData],
     max_data_rows_per_sheet: usize,
     auto_filter: bool,
     date_time_format: Option<&str>,
+    bigint_as_text: bool,
+    font_family: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     if sheets.is_empty() {
         return Err("At least one worksheet is required".to_string());
@@ -1448,7 +1555,7 @@ fn build_xlsx_workbook_multi_with_max_rows_and_auto_filter(
         ("_rels/.rels", root_rels_xml().to_string()),
         ("xl/workbook.xml", workbook_xml_for_sheets(&sheet_names)),
         ("xl/_rels/workbook.xml.rels", workbook_rels_xml_for_sheet_count(segments.len())),
-        ("xl/styles.xml", styles_xml(date_time_format)),
+        ("xl/styles.xml", styles_xml(date_time_format, font_family)),
     ];
 
     let cursor = Cursor::new(Vec::<u8>::new());
@@ -1463,7 +1570,8 @@ fn build_xlsx_workbook_multi_with_max_rows_and_auto_filter(
     for (index, segment) in segments.iter().enumerate() {
         let sheet = index + 1;
         zip.start_file(format!("xl/worksheets/sheet{sheet}.xml"), options).map_err(|err| err.to_string())?;
-        let mut pictures = write_worksheet_xml(&mut zip, segment, auto_filter, date_time_format)?;
+        let mut pictures =
+            write_worksheet_xml_with_bigint_as_text(&mut zip, segment, auto_filter, date_time_format, bigint_as_text)?;
         if pictures.has_pictures() {
             pictures.write_parts(&mut zip, sheet).map_err(|err| err.to_string())?;
             drawing_sheets.push(sheet);
@@ -1544,6 +1652,40 @@ mod tests {
                 "entry {} should be Deflate-compressed",
                 entry.name()
             );
+        }
+    }
+
+    #[test]
+    fn grid_font_applies_to_header_and_body_in_both_workbook_writers() {
+        let sheet = XlsxWorksheetData {
+            sheet_name: Some("Data".to_string()),
+            columns: vec!["name".to_string()],
+            column_types: vec![],
+            column_comments: vec![],
+            rows: vec![vec![json!("Ada")]],
+            numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
+        };
+        for (font, expected) in [(None, "Calibri"), (Some("  "), "Calibri"), (Some(" 宋体 & Co "), "宋体 &amp; Co")]
+        {
+            let memory = super::build_xlsx_workbook_multi_with_font_family(
+                std::slice::from_ref(&sheet),
+                true,
+                None,
+                false,
+                font,
+            )
+            .unwrap();
+            let mut stream = start_streaming_xlsx_workbook(Cursor::new(Vec::new()), Some("Data"), &sheet.columns, &[])
+                .unwrap()
+                .with_font_family(font);
+            stream.write_row(&sheet.rows[0]).unwrap();
+            for bytes in [memory, stream.finish().unwrap().into_inner()] {
+                let styles = read_zip_entry(&bytes, "xl/styles.xml");
+                let name = format!(r#"<name val="{}"/>"#, expected);
+                assert_eq!(styles.matches(&name).count(), 2, "{styles}");
+            }
         }
     }
 
@@ -2773,6 +2915,26 @@ mod tests {
                 assert_eq!(actual, expected, "value={value:?}, style={style:?}");
             }
         }
+    }
+
+    #[test]
+    fn split_sheets_reserves_room_for_the_comment_header_row() {
+        let sheet = |header_comment_rows: bool| super::XlsxWorksheetData {
+            sheet_name: Some("t".to_string()),
+            columns: vec!["id".to_string()],
+            column_types: vec![],
+            column_comments: vec![Some("Identifier".to_string())],
+            rows: vec![Vec::new(); super::XLSX_MAX_DATA_ROWS],
+            numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows,
+        };
+        let with = [sheet(true)];
+        let segments = super::split_sheets_for_max_rows(&with, super::XLSX_MAX_DATA_ROWS);
+        assert_eq!(segments.iter().map(|s| s.rows.len()).collect::<Vec<_>>(), vec![1_048_574, 1]);
+        let without = [sheet(false)];
+        let segments = super::split_sheets_for_max_rows(&without, super::XLSX_MAX_DATA_ROWS);
+        assert_eq!(segments.len(), 1);
     }
 
     #[test]

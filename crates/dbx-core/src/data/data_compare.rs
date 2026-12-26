@@ -12,8 +12,8 @@ use crate::query::{execute_sql_statement_with_options, QueryExecutionOptions};
 use crate::schema::get_columns_core;
 use crate::sql_dialect::{
     build_count_table_sql, build_iris_table_select_sql, firebird_rows_clause, pagination_strategy,
-    qualified_table_name, quote_iris_identifier, quote_table_identifier, table_data_qualified_table_name,
-    uses_single_row_insert_statements, PaginationContext, TablePaginationStrategy,
+    qualified_table_name, quote_iris_identifier, quote_table_identifier, row_limit_clause, sqlserver_select_top_clause,
+    table_data_qualified_table_name, uses_single_row_insert_statements, PaginationContext, TablePaginationStrategy,
 };
 use crate::transfer::{
     generate_comment_ddl, generate_create_table_ddl, is_identity_column_extra,
@@ -373,14 +373,27 @@ pub fn prepare_data_compare(options: DataComparePreparationOptions) -> Result<Da
     Ok(DataComparePreparation { result, sync_statements: sync_plan.sync_statements, sync_sql: sync_plan.sync_sql })
 }
 
+// Count, sampling and row queries receive only a schema. TDengine uses the
+// selected database as that namespace, including when the sidebar has no schema.
+fn compare_table_schema(database_type: DatabaseType, database: &str, schema: String) -> String {
+    if database_type == DatabaseType::Tdengine {
+        return crate::sql_dialect::tdengine_table_database(Some(database), Some(&schema))
+            .unwrap_or_default()
+            .to_owned();
+    }
+    schema
+}
+
 pub async fn prepare_data_compare_from_tables(
     state: &AppState,
-    options: DataCompareFromTablesOptions,
+    mut options: DataCompareFromTablesOptions,
 ) -> Result<DataCompareFromTablesPreparation, String> {
     let source_database_type = connection_database_type(state, &options.source_connection_id).await?;
     let target_database_type = connection_database_type(state, &options.target_connection_id).await?;
     ensure_data_compare_supported(source_database_type, "source")?;
     ensure_data_compare_supported(target_database_type, "target")?;
+    options.source_schema = compare_table_schema(source_database_type, &options.source_database, options.source_schema);
+    options.target_schema = compare_table_schema(target_database_type, &options.target_database, options.target_schema);
     let fetch_batch_size = options.fetch_batch_size.unwrap_or(DEFAULT_FETCH_BATCH_SIZE).max(1);
 
     let source_count_sql =
@@ -517,16 +530,14 @@ pub async fn prepare_data_compare_from_tables(
     // Checksums must judge the same scope the diff judges: an ignored column's value
     // difference is tolerated by the diff, so it cannot flip the checksum verdict.
     let ignored_set = resolve_ignored_columns(&options.columns, &options.ignored_columns, &options.key_columns);
-    let checksum_columns =
-        options.columns.iter().filter(|column| !ignored_set.contains(column.as_str())).cloned().collect::<Vec<_>>();
 
     let source_checksums = if enable_checksum && !source_rows.is_empty() {
-        Some(compute_column_checksums(&checksum_columns, &source_rows))
+        Some(compute_column_checksums(&options.columns, &source_rows, &ignored_set))
     } else {
         None
     };
     let target_checksums = if enable_checksum && !target_rows.is_empty() {
-        Some(compute_column_checksums(&checksum_columns, &target_rows))
+        Some(compute_column_checksums(&options.columns, &target_rows, &ignored_set))
     } else {
         None
     };
@@ -572,12 +583,14 @@ pub async fn prepare_data_compare_from_tables(
 
 pub async fn prepare_data_compare_missing_target(
     state: &AppState,
-    options: DataCompareMissingTargetOptions,
+    mut options: DataCompareMissingTargetOptions,
 ) -> Result<DataCompareFromTablesPreparation, String> {
     let source_database_type = connection_database_type(state, &options.source_connection_id).await?;
     let target_database_type = connection_database_type(state, &options.target_connection_id).await?;
     ensure_data_compare_supported(source_database_type, "source")?;
     ensure_data_compare_supported(target_database_type, "target")?;
+    options.source_schema = compare_table_schema(source_database_type, &options.source_database, options.source_schema);
+    options.target_schema = compare_table_schema(target_database_type, &options.target_database, options.target_schema);
     let fetch_batch_size = options.fetch_batch_size.unwrap_or(DEFAULT_FETCH_BATCH_SIZE).max(1);
     let source_columns = get_columns_core(
         state,
@@ -1252,7 +1265,7 @@ async fn connection_database_type(state: &AppState, connection_id: &str) -> Resu
         .read()
         .await
         .get(connection_id)
-        .map(|config| config.db_type)
+        .map(super::table_read_dialect)
         .ok_or_else(|| format!("Connection config not found: {connection_id}"))
 }
 
@@ -1344,6 +1357,13 @@ fn build_data_compare_select_sql(
             let offset_sql = if offset > 0 { format!(" OFFSET {offset} ROWS") } else { String::new() };
             format!("SELECT {select_columns} FROM {table}{order_by}{offset_sql} FETCH FIRST {row_limit} ROWS ONLY")
         }
+        // Trino/PrestoDB clause order: `OFFSET` precedes the row limit, and
+        // `FETCH FIRST` is missing from PrestoDB releases older than 0.280
+        // (#16800).
+        TablePaginationStrategy::OffsetLimit => {
+            let offset_sql = if offset > 0 { format!(" OFFSET {offset}") } else { String::new() };
+            format!("SELECT {select_columns} FROM {table}{order_by}{offset_sql} LIMIT {row_limit}")
+        }
         TablePaginationStrategy::Rownum => build_rownum_data_compare_select_sql(
             database_type,
             &table,
@@ -1355,7 +1375,10 @@ fn build_data_compare_select_sql(
         ),
         TablePaginationStrategy::SqlServerTop => {
             if offset == 0 {
-                return format!("SELECT TOP ({row_limit}) {select_columns} FROM {table}{order_by}");
+                return format!(
+                    "SELECT {} {select_columns} FROM {table}{order_by}",
+                    sqlserver_select_top_clause(row_limit)
+                );
             }
             let page_alias = quote_table_identifier(Some(DatabaseType::SqlServer), "dbx_page");
             let row_number_alias = quote_table_identifier(Some(DatabaseType::SqlServer), "__dbx_row_num");
@@ -1652,9 +1675,15 @@ fn build_keyset_data_compare_select_sql(
         .unwrap_or_default();
 
     if database_type == DatabaseType::SqlServer {
-        format!("SELECT TOP ({row_limit}) {select_columns} FROM {table}{where_sql} ORDER BY {order_by}")
+        format!(
+            "SELECT {} {select_columns} FROM {table}{where_sql} ORDER BY {order_by}",
+            sqlserver_select_top_clause(row_limit)
+        )
     } else {
-        format!("SELECT {select_columns} FROM {table}{where_sql} ORDER BY {order_by} LIMIT {row_limit};")
+        format!(
+            "SELECT {select_columns} FROM {table}{where_sql} ORDER BY {order_by} {};",
+            row_limit_clause(Some(database_type), row_limit, None)
+        )
     }
 }
 
@@ -1900,7 +1929,7 @@ fn build_limited_sampling_select_sql(
         }
         TablePaginationStrategy::SqlServerTop => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
-            format!("SELECT TOP ({row_limit}) {select_columns} FROM {table}{order}")
+            format!("SELECT {} {select_columns} FROM {table}{order}", sqlserver_select_top_clause(row_limit))
         }
         TablePaginationStrategy::InformixFirst => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
@@ -1908,7 +1937,10 @@ fn build_limited_sampling_select_sql(
         }
         _ => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
-            format!("SELECT {select_columns} FROM {table}{order} LIMIT {row_limit}")
+            format!(
+                "SELECT {select_columns} FROM {table}{order} {}",
+                row_limit_clause(Some(database_type), row_limit, None)
+            )
         }
     }
 }
@@ -1987,7 +2019,10 @@ fn build_sampling_select_sql(
                 format!("SELECT {select_columns} FROM {table} TABLESAMPLE SYSTEM (1) LIMIT {sample_size}")
             }
             DatabaseType::SqlServer => {
-                format!("SELECT TOP ({sample_size}) {select_columns} FROM {table} TABLESAMPLE ({sample_size} ROWS)")
+                format!(
+                    "SELECT {} {select_columns} FROM {table} TABLESAMPLE ({sample_size} ROWS)",
+                    sqlserver_select_top_clause(sample_size)
+                )
             }
             DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::Goldendb => {
                 format!("SELECT {select_columns} FROM {table} ORDER BY RAND() LIMIT {sample_size}")
@@ -2012,14 +2047,20 @@ fn build_sampling_select_sql(
             }
             _ => {
                 if key_columns.is_empty() {
-                    format!("SELECT {select_columns} FROM {table} LIMIT {sample_size}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} {}",
+                        row_limit_clause(Some(database_type), sample_size, None)
+                    )
                 } else {
                     let order_by = key_columns
                         .iter()
                         .map(|column| format!("{} ASC", quote_table_identifier(Some(database_type), column)))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!("SELECT {select_columns} FROM {table} ORDER BY {order_by} LIMIT {sample_size}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} ORDER BY {order_by} {}",
+                        row_limit_clause(Some(database_type), sample_size, None)
+                    )
                 }
             }
         },
@@ -2077,7 +2118,8 @@ fn build_sampling_select_sql(
                 }
                 DatabaseType::SqlServer => {
                     format!(
-                        "SELECT TOP ({random_count}) {select_columns} FROM {table} TABLESAMPLE ({random_count} ROWS)"
+                        "SELECT {} {select_columns} FROM {table} TABLESAMPLE ({random_count} ROWS)",
+                        sqlserver_select_top_clause(random_count)
                     )
                 }
                 DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::Goldendb => {
@@ -2108,7 +2150,10 @@ fn build_sampling_select_sql(
                     format!("SELECT FIRST {random_count} {select_columns} FROM {table} ORDER BY RAND()")
                 }
                 _ => {
-                    format!("SELECT {select_columns} FROM {table} LIMIT {random_count}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} {}",
+                        row_limit_clause(Some(database_type), random_count, None)
+                    )
                 }
             };
             let head =
@@ -2163,10 +2208,18 @@ async fn fetch_sampled_compare_rows(
     }
 }
 
-fn compute_column_checksums(columns: &[String], rows: &[Vec<Value>]) -> HashMap<String, String> {
-    let mut column_hashers: HashMap<String, Sha256> = columns.iter().map(|col| (col.clone(), Sha256::new())).collect();
-
+fn compute_column_checksums(
+    columns: &[String],
+    rows: &[Vec<Value>],
+    ignored_columns: &HashSet<String>,
+) -> HashMap<String, String> {
+    // Rows still follow the full SELECT column order after exclusions.
     let column_indexes = column_index_map(columns);
+    let mut column_hashers: HashMap<String, Sha256> = columns
+        .iter()
+        .filter(|column| !ignored_columns.contains(column.as_str()))
+        .map(|column| (column.clone(), Sha256::new()))
+        .collect();
 
     for row in rows {
         for (column_name, index) in &column_indexes {
@@ -2320,6 +2373,73 @@ mod tests {
         // silently dropping the timeout.
         let unknown = compare_query_options(&state, "missing", Some(500)).await;
         assert_eq!(unknown.timeout_secs, None);
+    }
+
+    #[tokio::test]
+    async fn verification_checksums_use_original_positions_after_ignored_columns() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, directory.path().join("plugins"));
+        let path = directory.path().join("compare.db");
+        crate::db::sqlite::connect_path_create_if_missing(path.to_str().unwrap()).await.unwrap();
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "compare", "name": "compare", "db_type": "sqlite", "host": path.to_str().unwrap(),
+            "port": 0, "username": "", "password": "", "database": null,
+            "one_time": false, "save_password": false, "read_only": false,
+        }))
+        .unwrap();
+        state.configs.write().await.insert(config.id.clone(), config);
+
+        for sql in [
+            "CREATE TABLE source (note TEXT, id INTEGER PRIMARY KEY, stamp TEXT, amount INTEGER)",
+            "CREATE TABLE target (note TEXT, id INTEGER PRIMARY KEY, stamp TEXT, amount INTEGER)",
+            "INSERT INTO source VALUES ('before', 1, 'older', 9007199254740995)",
+            "INSERT INTO target VALUES ('after', 1, 'newer', 9007199254740995)",
+        ] {
+            execute_sql_statement_with_options(&state, "compare", "main", sql, None, None, Default::default())
+                .await
+                .unwrap();
+        }
+
+        let options: VerifyDataOptions = serde_json::from_value(json!({
+            "sourceConnectionId": "compare", "sourceDatabase": "main", "sourceSchema": "main", "sourceTable": "source",
+            "targetConnectionId": "compare", "targetDatabase": "main", "targetSchema": "main", "targetTable": "target",
+            "columns": ["note", "id", "stamp", "amount"], "keyColumns": ["id"], "ignoredColumns": ["NOTE", "id", "stamp"],
+        }))
+        .unwrap();
+        let ignored_change = verify_data(&state, options.clone()).await.unwrap();
+
+        execute_sql_statement_with_options(
+            &state,
+            "compare",
+            "main",
+            "UPDATE target SET note = 'before', stamp = 'older', amount = 9007199254740996",
+            None,
+            None,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        let amount_change = verify_data(&state, options).await.unwrap();
+
+        assert_eq!((ignored_change.checksums_match, amount_change.checksums_match), (Some(true), Some(false)));
+        let checksums = ignored_change.preparation.source_checksums.unwrap();
+        assert_eq!(checksums.len(), 2);
+        assert!(checksums.contains_key("id"));
+        assert!(checksums.contains_key("amount"));
+        assert_eq!(ignored_change.preparation.result.ignored_only_count, 1);
+        let changes = &amount_change.preparation.result.modified[0].changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].column, "amount");
+        assert_eq!(changes[0].source, json!("9007199254740995"));
+        assert_eq!(changes[0].target, json!("9007199254740996"));
+    }
+
+    #[test]
+    fn checksums_distinguish_adjacent_full_width_unsigned_integers() {
+        let columns = vec!["amount".to_string()];
+        let checksums = |amount: u64| compute_column_checksums(&columns, &[vec![json!(amount)]], &HashSet::new());
+        assert_ne!(checksums(u64::MAX - 1), checksums(u64::MAX));
     }
 
     #[test]
@@ -3701,7 +3821,7 @@ mod tests {
         let keys = vec!["id".to_string()];
         assert_eq!(
             build_keyset_data_compare_select_sql(DatabaseType::SqlServer, "dbo", "users", &columns, &keys, 500, None),
-            "SELECT TOP (500) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
+            "SELECT TOP 500 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
         );
         let boundary = keyset_boundary_literals(DatabaseType::SqlServer, &[json!(42), json!("x")], &[0]).unwrap();
         assert_eq!(
@@ -3714,7 +3834,7 @@ mod tests {
                 500,
                 Some(&boundary)
             ),
-            "SELECT TOP (500) [id], [name] FROM [dbo].[users] WHERE [id] > 42 ORDER BY [id] ASC"
+            "SELECT TOP 500 [id], [name] FROM [dbo].[users] WHERE [id] > 42 ORDER BY [id] ASC"
         );
     }
 
@@ -3726,7 +3846,7 @@ mod tests {
         let mssql = keyset_boundary_literals(DatabaseType::SqlServer, &row, &[0, 1]).unwrap();
         assert_eq!(
             build_keyset_data_compare_select_sql(DatabaseType::SqlServer, "dbo", "t", &columns, &keys, 10, Some(&mssql)),
-            "SELECT TOP (10) [a], [b], [v] FROM [dbo].[t] WHERE ([a] > 1) OR ([a] = 1 AND [b] > N'o''k') ORDER BY [a] ASC, [b] ASC"
+            "SELECT TOP 10 [a], [b], [v] FROM [dbo].[t] WHERE ([a] > 1) OR ([a] = 1 AND [b] > N'o''k') ORDER BY [a] ASC, [b] ASC"
         );
         let pg = keyset_boundary_literals(DatabaseType::Postgres, &row, &[0, 1]).unwrap();
         assert_eq!(
@@ -3751,6 +3871,31 @@ mod tests {
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[Value::Null], &[0]), None);
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[json!({"a": 1})], &[0]), None);
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[json!(1)], &[3]), None);
+    }
+
+    #[tokio::test]
+    async fn tdengine_jdbc_comparison_uses_the_selected_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("state.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "compare", "name": "compare", "db_type": "jdbc", "driver_profile": "tdengine",
+            "host": "localhost", "port": 6041, "username": "", "password": "", "database": ""
+        }))
+        .unwrap();
+        state.configs.write().await.insert(config.id.clone(), config);
+        let dialect = connection_database_type(&state, "compare").await.unwrap();
+        assert_eq!(dialect, DatabaseType::Tdengine);
+        ensure_data_compare_supported(dialect, "source").unwrap();
+        let schema = compare_table_schema(dialect, "metrics", String::new());
+        for sql in [
+            build_count_table_sql(Some(dialect), Some(&schema), "meters"),
+            build_data_compare_select_sql(dialect, &schema, "meters", &[], &[], 20, 0),
+            build_sampling_select_sql(dialect, &schema, "meters", &[], &[], &SamplingStrategy::Hybrid, 20),
+        ] {
+            assert!(sql.contains("FROM `metrics`.`meters`"), "{sql}");
+        }
+        assert_eq!(compare_table_schema(DatabaseType::Postgres, "metrics", "public".into()), "public");
     }
 
     #[test]
@@ -3781,7 +3926,7 @@ mod tests {
                 50,
                 0,
             ),
-            "SELECT TOP (50) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
+            "SELECT TOP 50 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
         );
     }
 
@@ -4044,11 +4189,10 @@ mod tests {
         );
 
         assert!(sql.contains("TABLESAMPLE (5 ROWS)"));
+        assert!(sql
+            .contains("SELECT TOP 2 [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] ASC, [tenant_id] ASC"));
         assert!(sql.contains(
-            "SELECT TOP (2) [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] ASC, [tenant_id] ASC"
-        ));
-        assert!(sql.contains(
-            "SELECT TOP (3) [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] DESC, [tenant_id] DESC"
+            "SELECT TOP 3 [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] DESC, [tenant_id] DESC"
         ));
         assert!(!sql.contains(" LIMIT "));
     }

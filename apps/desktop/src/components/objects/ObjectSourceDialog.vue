@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Clipboard, Loader2, PencilLine, RefreshCw } from "@lucide/vue";
 import { useToast } from "@/composables/useToast";
@@ -17,12 +17,16 @@ import OracleTriggerStatus from "@/components/objects/OracleTriggerStatus.vue";
 import { assertSourceIdentity, beginSourceSave, captureSourceIdentity, renewSourceIdentity, type SourceIdentitySnapshot } from "@/lib/table/objectSourceIdentity";
 import { jdbcRoutineMetadata, xuguRoutineMetadataFromDefinition, type RoutineMetadata } from "@/lib/table/routineParameters";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
+import { buildReplayableObjectSourceSql, objectSourceExportFileName, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
+import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
 import * as api from "@/lib/backend/api";
 import QueryEditor from "@/components/editor/QueryEditor.vue";
 import RoutineMetadataPanel from "@/components/objects/RoutineMetadataPanel.vue";
 import ObjectSourceSqlPreview from "@/components/objects/ObjectSourceSqlPreview.vue";
+import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
 import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import { useQueryStore } from "@/stores/queryStore";
@@ -64,6 +68,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   "update:open": [value: boolean];
   saved: [];
+  "dirty-change": [dirty: boolean];
   "open-object": [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
   "trigger-read": [snapshot: OracleTriggerSnapshot];
   "trigger-result": [target: Readonly<OracleTriggerTarget>, result: OracleTriggerExecutionResult];
@@ -74,6 +79,7 @@ const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const settingsStore = useSettingsStore();
 const queryStore = useQueryStore();
+const toolbarActions = inject(EDITOR_TOOLBAR_ACTIONS, null);
 const section = ref<ObjectDetailsSection>(props.initialSection || "source");
 const dependencyTarget = computed(() =>
   props.createTrigger && !triggerSnapshot.value?.exists
@@ -165,7 +171,10 @@ onBeforeUnmount(() => {
   ++loadSerial;
 });
 
+const isReadOnlyConnection = computed(() => connectionIsEffectivelyReadOnly(connectionStore.getConfig(props.connectionId)));
 const canEdit = computed(() => sourceEditable.value && (props.objectType !== "SEQUENCE" || props.databaseType === "oceanbase-oracle"));
+const activeDialogSourceText = computed(() => (editing.value ? draft.value : content.value));
+const canSaveDialogSourceCopy = computed(() => !loading.value && !!activeDialogSourceText.value.trim());
 const managedType = computed(() => isOracleFamilyTypeSource(props.databaseType, resolvedObjectType.value));
 const isViewLike = computed(() => props.objectType === "VIEW" || props.objectType === "MATERIALIZED_VIEW");
 const editLabel = computed(() => (isViewLike.value ? t("contextMenu.editView") : t("contextMenu.editObject")));
@@ -323,6 +332,53 @@ async function copySource() {
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
   }
+}
+
+function buildDialogExportPayload(): ObjectSourceSavePayload | undefined {
+  const source = activeDialogSourceText.value;
+  if (!source.trim()) return undefined;
+  return {
+    connectionId: props.connectionId,
+    database: props.database,
+    catalog: props.catalog,
+    schema: triggerOwner.value || props.schema || props.database,
+    name: triggerName.value || props.name,
+    objectType: resolvedObjectType.value,
+    signature: props.signature,
+    sql: source,
+    databaseType: props.databaseType,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+  };
+}
+
+async function saveSourceToLocal() {
+  const payload = buildDialogExportPayload();
+  if (!payload) return;
+  const replayableSql = buildReplayableObjectSourceSql({
+    databaseType: payload.databaseType,
+    objectType: payload.objectType,
+    schema: payload.schema,
+    name: payload.name,
+    source: payload.sql,
+    identifierQuote: payload.identifierQuote,
+  });
+  if (!replayableSql.trim()) return;
+  try {
+    const result = await saveObjectSourceToLocalFile({
+      connectionId: payload.connectionId,
+      fileName: objectSourceExportFileName(payload.name, payload.objectType),
+      sql: replayableSql,
+    });
+    if (result === "saved") toast(t("savedSql.saved"), 2000);
+  } catch (e: any) {
+    toast(t("toolbar.sqlSaveFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+function saveSourceToLibrary() {
+  const payload = buildDialogExportPayload();
+  if (!payload) return;
+  toolbarActions?.saveObjectSourcePayloadToLibrary?.(payload);
 }
 
 function editSource() {
@@ -516,7 +572,17 @@ function closeDialog() {
   emit("update:open", false);
 }
 
-defineExpose({ hasUnsavedDraft: () => editing.value && draft.value !== editableText.value });
+const hasUnsavedDraft = computed(() => editing.value && draft.value !== editableText.value);
+watch(
+  hasUnsavedDraft,
+  (dirty) => {
+    emit("dirty-change", dirty);
+  },
+  { immediate: true, flush: "sync" },
+);
+onBeforeUnmount(() => emit("dirty-change", false));
+
+defineExpose({ hasUnsavedDraft: () => hasUnsavedDraft.value });
 </script>
 
 <template>
@@ -623,7 +689,8 @@ defineExpose({ hasUnsavedDraft: () => editing.value && draft.value !== editableT
           <Clipboard class="h-4 w-4" />
           {{ t("grid.copy") }}
         </Button>
-        <Button v-if="!editing && canEdit && section === 'source'" variant="outline" :disabled="!editableText" @click="editSource">
+        <ObjectSourceSaveMenu v-if="section === 'source'" variant="outline" size="default" icon-class="h-4 w-4" :disabled="!canSaveDialogSourceCopy" :show-library="!!toolbarActions?.saveObjectSourcePayloadToLibrary" @save-local="saveSourceToLocal" @save-library="saveSourceToLibrary" />
+        <Button v-if="!editing && canEdit && section === 'source'" variant="outline" :disabled="!editableText || isReadOnlyConnection" @click="editSource">
           <PencilLine class="h-4 w-4" />
           {{ editLabel }}
         </Button>
@@ -636,7 +703,7 @@ defineExpose({ hasUnsavedDraft: () => editing.value && draft.value !== editableT
           :context-key="JSON.stringify([props.connectionId, props.database, props.catalog])"
           :disabled="saving || loading || !canEdit"
         />
-        <Button v-if="editing && section === 'source'" :disabled="saving || loading || !draft.trim()" @click="saveSource">
+        <Button v-if="editing && section === 'source'" data-test="object-source-save-db" :disabled="saving || loading || !draft.trim() || isReadOnlyConnection" @click="saveSource">
           <Loader2 v-if="saving" class="h-4 w-4 animate-spin" />
           {{ t(managedType ? "objects.typeManagementPreviewSave" : "objects.saveSource") }}
         </Button>

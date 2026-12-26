@@ -488,6 +488,7 @@ async fn live_mysql_query_result_export_xlsx_streams_single_query_without_duplic
         export_column_extras: None,
         column_comments: None,
         header_comment_rows: false,
+        bigint_as_text: false,
         auto_filter: None,
         identifier_quote: None,
         numeric_column_right_align: false,
@@ -589,6 +590,7 @@ async fn live_mysql_csv_temporal_export_round_trip_preserves_dbx_force_text_valu
         export_column_extras: None,
         column_comments: None,
         header_comment_rows: false,
+        bigint_as_text: false,
         auto_filter: None,
         identifier_quote: None,
         numeric_column_right_align: false,
@@ -715,6 +717,7 @@ async fn live_mysql_xlsx_export_can_outlive_query_timeout_while_rows_keep_arrivi
         export_column_extras: None,
         column_comments: None,
         header_comment_rows: false,
+        bigint_as_text: false,
         auto_filter: None,
         identifier_quote: None,
         numeric_column_right_align: false,
@@ -1387,6 +1390,7 @@ INSERT INTO install_check (id) VALUES (1), (2);
         skip_relational_constraints: false,
         failure_log_enabled: true,
         resolve_includes: false,
+        mysql_disable_autocommit: false,
         encoding: Default::default(),
     };
 
@@ -1480,6 +1484,7 @@ INSERT INTO children (parent_id) VALUES (LAST_INSERT_ID());
         skip_relational_constraints: false,
         failure_log_enabled: true,
         resolve_includes: false,
+        mysql_disable_autocommit: false,
         encoding: Default::default(),
     };
 
@@ -1557,6 +1562,7 @@ async fn live_sql_file_import_preserves_raw_mysql_binary_literal_bytes() {
         skip_relational_constraints: false,
         failure_log_enabled: true,
         resolve_includes: false,
+        mysql_disable_autocommit: false,
         encoding: Default::default(),
     };
 
@@ -1594,4 +1600,175 @@ async fn live_sql_file_import_preserves_raw_mysql_binary_literal_bytes() {
     result.expect("binary SQL file import should succeed");
     let verify = verify.expect("verify imported binary bytes");
     assert_eq!(verify.rows, vec![vec![serde_json::json!("ACED0005")]]);
+}
+
+#[tokio::test]
+#[ignore = "requires DBX_LIVE_SQL_FILE_MYSQL_* with permission to create a scratch database"]
+async fn live_sql_file_mysql_disable_autocommit() {
+    use dbx_core::sql::SqlFileStatus;
+
+    let config = live_mysql_sql_file_config("sql-file-disable-autocommit");
+    let (state, storage_path) = app_state_with_config(config.clone()).await;
+    let database = format!("dbx_autocommit_{}", uuid::Uuid::new_v4().simple());
+    execute_sql_statement(&state, &config.id, "", &format!("CREATE DATABASE `{database}`"), None, None).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("restore.sql");
+    let mut request: SqlFileRequest = serde_json::from_value(serde_json::json!({
+        "executionId": "file-autocommit",
+        "connectionId": config.id,
+        "database": database,
+        "filePath": path,
+        "mysqlDisableAutocommit": true,
+        "continueOnError": false
+    }))
+    .unwrap();
+
+    let insert = |id: u32| format!("INSERT INTO t VALUES ({id}, @@session.autocommit);");
+    let cases = [
+        (
+            format!("CREATE TABLE t(id INT PRIMARY KEY, autocommit_setting INT) ENGINE=InnoDB; {}", insert(1)),
+            false,
+            false,
+            true,
+            SqlFileStatus::Done,
+            vec![(1, 0)],
+        ),
+        (
+            format!("{} CREATE TABLE commits_prefix(id INT); {} {}", insert(2), insert(3), insert(1)),
+            false,
+            false,
+            true,
+            SqlFileStatus::Error,
+            vec![(1, 0), (2, 0)],
+        ),
+        (format!("{} {}", insert(3), insert(4)), false, true, true, SqlFileStatus::Cancelled, vec![(1, 0), (2, 0)]),
+        (
+            format!("{} {} {}", insert(5), insert(1), insert(6)),
+            true,
+            false,
+            true,
+            SqlFileStatus::Done,
+            vec![(1, 0), (2, 0), (5, 0), (6, 0)],
+        ),
+        (insert(7), false, false, false, SqlFileStatus::Done, vec![(1, 0), (2, 0), (5, 0), (6, 0), (7, 1)]),
+    ];
+    for (script, continue_on_error, cancel, disable_autocommit, expected_status, expected_rows) in cases {
+        std::fs::write(&path, script).unwrap();
+        request.mysql_disable_autocommit = disable_autocommit;
+        request.continue_on_error = continue_on_error;
+        let token = CancellationToken::new();
+        let mut status = None;
+        let result = execute_sql_file_path(&state, &request, &path, token.clone(), Instant::now(), |event| {
+            if cancel && event.status == SqlFileStatus::StatementDone {
+                token.cancel();
+            }
+            status = Some(event.status);
+        })
+        .await;
+        assert_eq!(result.is_err(), expected_status == SqlFileStatus::Error, "{result:?}");
+        assert_eq!(status, Some(expected_status));
+        let rows = execute_sql_statement(
+            &state,
+            &config.id,
+            &database,
+            "SELECT id, autocommit_setting, @@session.autocommit FROM t ORDER BY id",
+            None,
+            None,
+        )
+        .await
+        .unwrap()
+        .rows;
+        let actual: Vec<Vec<_>> = rows.iter().map(|row| row.iter().map(json_cell_text).collect()).collect();
+        let expected: Vec<_> = expected_rows
+            .into_iter()
+            .map(|(id, autocommit)| vec![id.to_string(), autocommit.to_string(), "1".into()])
+            .collect();
+        assert_eq!(actual, expected);
+    }
+    execute_sql_statement(&state, &config.id, "", &format!("DROP DATABASE `{database}`"), None, None).await.unwrap();
+    let _ = std::fs::remove_file(storage_path);
+}
+
+#[tokio::test]
+#[ignore = "requires DBX_LIVE_SQL_FILE_MYSQL_* with permission to create a scratch database"]
+async fn live_sql_file_mysql_insert_packet_error_boundaries() {
+    use dbx_core::sql::SqlFileStatus;
+
+    let config = live_mysql_sql_file_config("file-insert-packets");
+    let (state, storage) = app_state_with_config(config.clone()).await;
+    let database = format!("dbx_packets_{}", uuid::Uuid::new_v4().simple());
+    execute_sql_statement(&state, &config.id, "", &format!("CREATE DATABASE `{database}`"), None, None).await.unwrap();
+    execute_sql_statement(
+        &state,
+        &config.id,
+        &database,
+        "CREATE TABLE t(id INT AUTO_INCREMENT PRIMARY KEY, v INT UNIQUE) ENGINE=InnoDB",
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inserts.sql");
+    let duplicate = "INSERT INTO t(v) VALUES (1)";
+    std::fs::write(
+        &path,
+        format!(
+            "INSERT INTO t(v) VALUES (1);
+         INSERT INTO t(v) VALUES (2);
+         {duplicate};
+         INSERT INTO t(v) VALUES (3);
+         INSERT INTO t(v) VALUES (4);
+         INSERT INTO t(v) VALUES (LAST_INSERT_ID() + 100);"
+        ),
+    )
+    .unwrap();
+
+    for (resume, cancel) in [(false, false), (true, true), (true, false)] {
+        let request: SqlFileRequest = serde_json::from_value(serde_json::json!({
+            "executionId": uuid::Uuid::new_v4().to_string(),
+            "connectionId": config.id,
+            "database": database,
+            "filePath": path,
+            "mysqlDisableAutocommit": true,
+            "continueOnError": resume
+        }))
+        .unwrap();
+        let token = CancellationToken::new();
+        let mut failed = Vec::new();
+        let mut last = None;
+        let result = execute_sql_file_path(&state, &request, &path, token.clone(), Instant::now(), |event| {
+            if event.status == SqlFileStatus::StatementFailed {
+                failed.push((event.statement_index, event.failure_sql.clone()));
+                if cancel {
+                    token.cancel();
+                }
+            }
+            last = Some(event);
+        })
+        .await;
+        assert_eq!(failed, vec![(3, Some(duplicate.to_string()))]);
+        assert_eq!(result.is_ok(), resume, "{result:?}");
+        let last = last.unwrap();
+        let rows = execute_sql_statement(&state, &config.id, &database, "SELECT v, id FROM t ORDER BY id", None, None)
+            .await
+            .unwrap()
+            .rows;
+        assert_eq!(last.failure_count, 1);
+        if !resume || cancel {
+            assert_eq!(last.status, if cancel { SqlFileStatus::Cancelled } else { SqlFileStatus::Error });
+            assert_eq!((last.success_count, last.affected_rows), (2, 2));
+            assert!(rows.is_empty(), "{rows:?}");
+        } else {
+            assert_eq!(last.status, SqlFileStatus::Done);
+            assert_eq!((last.statement_index, last.success_count, last.affected_rows), (6, 5, 5));
+            assert_eq!(rows.len(), 5);
+            let values: Vec<_> = rows.iter().map(|row| json_cell_text(&row[0])).collect();
+            assert_eq!(values[..4], ["1", "2", "3", "4"]);
+            let last_id = json_cell_text(&rows[3][1]).parse::<u64>().unwrap();
+            assert_eq!(values[4], (last_id + 100).to_string());
+        }
+    }
+    execute_sql_statement(&state, &config.id, "", &format!("DROP DATABASE `{database}`"), None, None).await.unwrap();
+    let _ = std::fs::remove_file(storage);
 }

@@ -1877,8 +1877,7 @@ func (s *server) getObjectSource(schema, name, objectType string) (map[string]an
 		if s.mode.postgresCatalog {
 			catalog, prefix, function = "pg_catalog", "pg", "pg_get_functiondef"
 		}
-		query := fmt.Sprintf("SELECT %s(p.oid) FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid=p.pronamespace WHERE n.nspname=%s AND p.proname=%s ORDER BY CASE WHEN p.prorettype=2278 THEN 0 ELSE 1 END LIMIT 1", function, catalog, prefix, catalog, prefix, quoteLiteral(effective), quoteLiteral(name))
-		err = s.requireDBQueryRow(query, &source)
+		source, err = s.routineSource(function, catalog, prefix, effective, name, kind)
 	} else if kind == "PACKAGE" || kind == "PACKAGE_BODY" {
 		source, err = s.packageSource(effective, name, kind)
 	}
@@ -1887,6 +1886,33 @@ func (s *server) getObjectSource(schema, name, objectType string) (map[string]an
 	}
 	source = normalizeAgentObjectSource(source)
 	return map[string]any{"name": name, "object_type": objectType, "schema": effective, "source": source}, nil
+}
+
+// routineSource reads the definition of the routine matching the requested
+// object type. Selecting by prokind keeps a procedure and a same-named function
+// apart even when the procedure returns a row type instead of void; catalogs
+// without prokind fall back to the legacy prorettype ordering.
+func (s *server) routineSource(function, catalog, prefix, schema, name, kind string) (string, error) {
+	for {
+		useProkind := !s.routineKindUnsupported
+		kindFilter := ""
+		order := "ORDER BY CASE WHEN p.prorettype=2278 THEN 0 ELSE 1 END, p.oid"
+		if useProkind {
+			prokind := "f"
+			if kind == "PROCEDURE" {
+				prokind = "p"
+			}
+			kindFilter = " AND p.prokind = " + quoteLiteral(prokind)
+			order = "ORDER BY p.oid"
+		}
+		query := fmt.Sprintf("SELECT %s(p.oid) FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid=p.pronamespace WHERE n.nspname=%s AND p.proname=%s%s %s LIMIT 1", function, catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(name), kindFilter+s.routinePackageFilter(), order)
+		var source string
+		err := s.requireDBQueryRow(query, &source)
+		if s.retryRoutineQuery(err) {
+			continue
+		}
+		return source, err
+	}
 }
 
 func (s *server) getTableDDL(schema, table string) (string, error) {
@@ -2369,44 +2395,72 @@ func constraintsAllowPackages(constraints metadataListConstraints) bool {
 	return false
 }
 
-// vastbaseRoutineListQuery builds the function/procedure listing. Oracle
-// compatibility stores package members in the same catalog, so those rows are
-// filtered out to keep them from showing up twice (once under their PACKAGE
-// node, once as a top-level routine); kernels without pg_proc.propackage fall
-// back to the unfiltered variant.
-func vastbaseRoutineListQuery(mode vastbaseMode, schema string, excludePackageMembers bool) string {
-	catalog := "sys_catalog"
-	function := "sys"
-	if mode.postgresCatalog {
-		catalog, function = "pg_catalog", "pg"
+// vastbaseRoutineKind returns the SELECT expression that labels a routine and
+// the optional WHERE predicate that keeps only procedures and functions.
+// openGauss kernels, including Vastbase G100, expose pg_proc.prokind ('p'
+// procedure, 'f' function); older catalogs without the column fall back to the
+// historical void-return check on prorettype.
+func vastbaseRoutineKind(useProkind bool) (string, string) {
+	if useProkind {
+		return "CASE p.prokind WHEN 'p' THEN 'PROCEDURE' WHEN 'f' THEN 'FUNCTION' END", "p.prokind IN ('p', 'f')"
 	}
-	packageFilter := ""
-	if excludePackageMembers {
-		packageFilter = " AND COALESCE(p.propackage, false) = false"
-	}
-	return fmt.Sprintf(`SELECT p.proname, CASE WHEN p.prorettype = 2278 THEN 'PROCEDURE' ELSE 'FUNCTION' END, d.description
-FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid = p.pronamespace
-LEFT JOIN %s.%s_description d ON d.objoid = p.oid AND d.objsubid = 0
-WHERE n.nspname = %s%s ORDER BY p.proname`, catalog, function, catalog, function, catalog, function, quoteLiteral(schema), packageFilter)
+	return "CASE WHEN p.prorettype = 2278 THEN 'PROCEDURE' ELSE 'FUNCTION' END", ""
 }
 
-// listRoutines reads the functions and procedures of a schema, excluding
-// package members when the kernel exposes pg_proc.propackage.
-func (s *server) listRoutines(schema string) ([]objectInfo, error) {
-	queries := make([]string, 0, 2)
-	if s.mode.compatibilityMode == "oracle" {
-		queries = append(queries, vastbaseRoutineListQuery(s.mode, schema, true))
+// List and source lookups must use the same scope. Otherwise a package
+// member with a smaller oid can shadow the standalone routine in the tree.
+func (s *server) routinePackageFilter() string {
+	if s.mode.compatibilityMode == "oracle" && !s.routinePackageUnsupported {
+		return " AND COALESCE(p.propackage, false) = false"
 	}
-	queries = append(queries, vastbaseRoutineListQuery(s.mode, schema, false))
-	var firstErr error
-	for _, query := range queries {
-		rows, queryErr := s.metadataQuery(query)
-		if queryErr != nil {
-			if firstErr == nil {
-				firstErr = queryErr
-			}
+	return ""
+}
+
+// Each retry disables one missing column for this connection. Permission
+// and other catalog errors must not broaden the set of matching routines.
+func (s *server) retryRoutineQuery(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch {
+	case !s.routineKindUnsupported && isUndefinedColumn(err, "prokind"):
+		s.routineKindUnsupported = true
+	case s.routinePackageFilter() != "" && isUndefinedColumn(err, "propackage"):
+		s.routinePackageUnsupported = true
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *server) routineListQuery(schema string) string {
+	catalog := "sys_catalog"
+	function := "sys"
+	if s.mode.postgresCatalog {
+		catalog, function = "pg_catalog", "pg"
+	}
+	kindExpression, kindFilter := vastbaseRoutineKind(!s.routineKindUnsupported)
+	filters := ""
+	if kindFilter != "" {
+		filters += " AND " + kindFilter
+	}
+	filters += s.routinePackageFilter()
+	return fmt.Sprintf(`SELECT p.proname, %s, d.description
+FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid = p.pronamespace
+LEFT JOIN %s.%s_description d ON d.objoid = p.oid AND d.objsubid = 0
+WHERE n.nspname = %s%s ORDER BY p.proname`, kindExpression, catalog, function, catalog, function, catalog, function, quoteLiteral(schema), filters)
+}
+
+func (s *server) listRoutines(schema string) ([]objectInfo, error) {
+	for {
+		rows, err := s.metadataQuery(s.routineListQuery(schema))
+		if s.retryRoutineQuery(err) {
 			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
 		routines := []objectInfo{}
 		for rows.Next() {
 			var name, kind string
@@ -2415,16 +2469,11 @@ func (s *server) listRoutines(schema string) ([]objectInfo, error) {
 				routines = append(routines, objectInfo{Name: name, ObjectType: kind, Schema: schema, Comment: nullStringPtr(comment)})
 			}
 		}
-		readErr := rows.Err()
-		_ = rows.Close()
-		if readErr == nil {
-			return routines, nil
+		if err := rows.Err(); err != nil {
+			return nil, err
 		}
-		if firstErr == nil {
-			firstErr = readErr
-		}
+		return routines, nil
 	}
-	return nil, firstErr
 }
 
 // listPackages reads the A-mode packages of a schema. Package members are
@@ -2456,14 +2505,22 @@ func (s *server) listPackages(schema string) ([]objectInfo, error) {
 // vastbasePackageListQueries prefers pg_catalog, which every openGauss-derived
 // kernel exposes directly, and falls back to the sys_catalog mirror used by
 // instances that only publish the system catalogs there. The mirror renames the
-// table as well (sys_package), not just the catalog schema.
+// package table (sys_package) together with the namespace and description
+// tables, so each candidate keeps its own catalog family.
+//
+// The body probe must not compare with '': A-compatibility kernels evaluate ''
+// as NULL (Oracle semantics), which turns `COALESCE(col, '') <> ''` into NULL
+// for every row and fails the boolean scan. length() is NULL-safe in every
+// compatibility mode.
 func vastbasePackageListQueries(schema string) []string {
 	queries := make([]string, 0, 2)
-	for _, catalogs := range [][2]string{{"pg_catalog", "gs"}, {"sys_catalog", "sys"}} {
-		catalog, prefix := catalogs[0], catalogs[1]
+	for _, catalogs := range [][3]string{
+		{"pg_catalog.gs_package", "pg_catalog.pg_namespace", "pg_catalog.pg_description"},
+		{"sys_catalog.sys_package", "sys_catalog.sys_namespace", "sys_catalog.sys_description"},
+	} {
 		queries = append(queries, fmt.Sprintf(
-			"SELECT p.pkgname, d.description, (COALESCE(p.pkgbodydeclsrc, '') <> '' OR COALESCE(p.pkgbodyinitsrc, '') <> '') FROM %s.%s_package p JOIN %s.%s_namespace n ON n.oid = p.pkgnamespace LEFT JOIN %s.%s_description d ON d.objoid = p.oid AND d.objsubid = 0 WHERE n.nspname = %s ORDER BY p.pkgname",
-			catalog, prefix, catalog, prefix, catalog, prefix, quoteLiteral(schema)))
+			"SELECT p.pkgname, d.description, (COALESCE(length(p.pkgbodydeclsrc), 0) > 0 OR COALESCE(length(p.pkgbodyinitsrc), 0) > 0) FROM %s p JOIN %s n ON n.oid = p.pkgnamespace LEFT JOIN %s d ON d.objoid = p.oid AND d.objsubid = 0 WHERE n.nspname = %s ORDER BY p.pkgname",
+			catalogs[0], catalogs[1], catalogs[2], quoteLiteral(schema)))
 	}
 	return queries
 }
@@ -2518,13 +2575,19 @@ func (s *server) packageSource(schema, name, kind string) (string, error) {
 	return "", firstErr
 }
 
+// vastbasePackageSourceQueries mirrors the catalog pairing of the list queries:
+// pg_catalog.gs_package lives next to pg_namespace/pg_description (there is no
+// gs_namespace on a real G100 kernel), while the sys_catalog mirror keeps the
+// sys_* spellings for every table.
 func vastbasePackageSourceQueries(schema, name string) []string {
 	queries := make([]string, 0, 2)
-	for _, catalogs := range [][2]string{{"pg_catalog", "gs"}, {"sys_catalog", "sys"}} {
-		catalog, prefix := catalogs[0], catalogs[1]
+	for _, catalogs := range [][2]string{
+		{"pg_catalog.gs_package", "pg_catalog.pg_namespace"},
+		{"sys_catalog.sys_package", "sys_catalog.sys_namespace"},
+	} {
 		queries = append(queries, fmt.Sprintf(
-			"SELECT p.pkgspecsrc, p.pkgbodydeclsrc, p.pkgbodyinitsrc, p.pkgsecdef FROM %s.%s_package p JOIN %s.%s_namespace n ON n.oid = p.pkgnamespace WHERE n.nspname = %s AND p.pkgname = %s LIMIT 1",
-			catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(name)))
+			"SELECT p.pkgspecsrc, p.pkgbodydeclsrc, p.pkgbodyinitsrc, p.pkgsecdef FROM %s p JOIN %s n ON n.oid = p.pkgnamespace WHERE n.nspname = %s AND p.pkgname = %s LIMIT 1",
+			catalogs[0], catalogs[1], quoteLiteral(schema), quoteLiteral(name)))
 	}
 	return queries
 }
@@ -2567,7 +2630,7 @@ func vastbasePackageSpecSource(schema, name, spec string, secdef bool) string {
 		authid = " AUTHID DEFINER"
 	}
 	return fmt.Sprintf("CREATE OR REPLACE PACKAGE %s.%s%s AS\n%s\nEND %s;",
-		quoteIdentifier(schema), quoteIdentifier(name), authid, decl, quoteIdentifier(name))
+		packageDDLIdentifier(schema), packageDDLIdentifier(name), authid, decl, packageDDLIdentifier(name))
 }
 
 // vastbasePackageBodySource rebuilds a complete CREATE OR REPLACE PACKAGE BODY.
@@ -2581,7 +2644,7 @@ func vastbasePackageBodySource(schema, name, declFragment, initFragment string) 
 		return strings.TrimSpace(strings.Join([]string{declFragment, initFragment}, "\n"))
 	}
 	var source strings.Builder
-	fmt.Fprintf(&source, "CREATE OR REPLACE PACKAGE BODY %s.%s AS\n", quoteIdentifier(schema), quoteIdentifier(name))
+	fmt.Fprintf(&source, "CREATE OR REPLACE PACKAGE BODY %s.%s AS\n", packageDDLIdentifier(schema), packageDDLIdentifier(name))
 	if decl != "" {
 		source.WriteString(decl)
 		source.WriteString("\n")
@@ -2590,8 +2653,41 @@ func vastbasePackageBodySource(schema, name, declFragment, initFragment string) 
 		source.WriteString(init)
 		source.WriteString("\n")
 	}
-	fmt.Fprintf(&source, "END %s;", quoteIdentifier(name))
+	fmt.Fprintf(&source, "END %s;", packageDDLIdentifier(name))
 	return source.String()
+}
+
+// packageDDLIdentifier renders an identifier for a CREATE PACKAGE [BODY]
+// header. A-compatibility kernels reject quoted package names — the parser
+// reads the quoted token as the start of the member list and the statement
+// fails with "package ... not terminated" — so plain identifiers must stay
+// unquoted to keep the rebuilt DDL runnable. Names that genuinely need quoting
+// (mixed case, spaces, reserved words) have no runnable spelling and keep the
+// quoted form.
+func packageDDLIdentifier(value string) string {
+	if isPlainVastbaseIdentifier(value) {
+		return value
+	}
+	return quoteIdentifier(value)
+}
+
+// isPlainVastbaseIdentifier reports whether the value round-trips unquoted:
+// starts with a lowercase letter or underscore, continues with lowercase
+// letters, digits or underscores, and stays within the 63-byte name limit.
+func isPlainVastbaseIdentifier(value string) bool {
+	if value == "" || len(value) > 63 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_':
+		default:
+			return false
+		}
+	}
+	first := value[0]
+	return first == '_' || (first >= 'a' && first <= 'z')
 }
 
 func constraintsMatch(constraints metadataListConstraints, name, kind string) bool {

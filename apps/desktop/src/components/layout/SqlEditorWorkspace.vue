@@ -5,6 +5,7 @@ import { FocusScope } from "reka-ui";
 import { Splitpanes, Pane } from "splitpanes";
 import "splitpanes/dist/splitpanes.css";
 import "./sqlEditorWorkspace.css";
+import { createQuerySearchScope, QUERY_SEARCH_SCOPE } from "@/composables/useQuerySearchScope";
 import { useQueryStore } from "@/stores/queryStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -65,6 +66,7 @@ defineExpose({
   copyActiveResult,
   focusResultGrid,
   focusSqlEditor,
+  focusActiveTabSurface,
   focusSearch: (target: Element | null = null) => {
     const element = commandTargetElement(target);
     if (sharedResultOwnsTarget(element)) {
@@ -201,6 +203,10 @@ const showResultPane = computed({
 });
 const isResultPaneVisible = computed(() => hasSharedOutput.value && showResultPane.value && !isObjectDependencySection(sharedResultTab.value!));
 const resultFullscreen = ref(false);
+provide(
+  QUERY_SEARCH_SCOPE,
+  createQuerySearchScope((tabId) => !props.contentSuppressed && isResultPaneVisible.value && !resultFullscreen.value && sharedResultTab.value?.id === tabId),
+);
 let resultFullscreenButton: HTMLElement | undefined;
 
 function closeResultFullscreen(restoreFocus = false) {
@@ -293,6 +299,13 @@ function focusSqlEditor(): boolean {
   ++focusRequest;
   resultSurfaceRef.value?.cancelResultGridFocus();
   return withResultFullscreenClosed(() => activeEditorGroup()?.focusSqlEditor() ?? false);
+}
+
+function focusActiveTabSurface(tabId: string): boolean {
+  if (props.contentSuppressed || queryStore.activeTabId !== tabId) return false;
+  ++focusRequest;
+  resultSurfaceRef.value?.cancelResultGridFocus();
+  return withResultFullscreenClosed(() => queryStore.activeTabId === tabId && (activeEditorGroup()?.focusActiveSurface() ?? false));
 }
 
 // Restores the pre-split "running a query re-expands the results pane"
@@ -465,7 +478,15 @@ function handleFocusErrorOffset(tabId: string, offset: number): boolean {
           @detach-tab="emit('detach-tab', $event)"
         />
       </template>
-      <Splitpanes v-else horizontal class="sql-editor-workspace-split flex-1 min-h-0" :class="{ 'result-pane-collapsed': resultPaneTargetSize === 0 }" @mousedown.capture="onWorkspaceSplitterStart" @touchstart.capture="onWorkspaceSplitterStart" @resized="onSharedResultResized">
+      <Splitpanes
+        v-else
+        :horizontal="!settingsStore.editorSettings.queryResultsOnRight"
+        class="sql-editor-workspace-split flex-1 min-h-0"
+        :class="{ 'result-pane-collapsed': resultPaneTargetSize === 0 }"
+        @mousedown.capture="onWorkspaceSplitterStart"
+        @touchstart.capture="onWorkspaceSplitterStart"
+        @resized="onSharedResultResized"
+      >
         <Pane class="min-h-0 min-w-0" :size="editorPaneSize" :min-size="100 - SHARED_RESULT_PANE_MAX_SIZE">
           <Splitpanes
             :horizontal="queryStore.orientation === 'horizontal'"
@@ -501,7 +522,7 @@ function handleFocusErrorOffset(tabId: string, offset: number): boolean {
             </Pane>
           </Splitpanes>
         </Pane>
-        <Pane class="min-h-0" :size="resultPaneTargetSize" :min-size="resultPaneTargetSize > 0 ? SHARED_RESULT_PANE_MIN_SIZE : 0" :max-size="SHARED_RESULT_PANE_MAX_SIZE">
+        <Pane class="min-h-0 min-w-0" :size="resultPaneTargetSize" :min-size="resultPaneTargetSize > 0 ? SHARED_RESULT_PANE_MIN_SIZE : 0" :max-size="SHARED_RESULT_PANE_MAX_SIZE">
           <Teleport v-if="isResultPaneVisible" to="body" :disabled="!resultFullscreen">
             <FocusScope as-child :present="resultFullscreen" :trapped="resultFullscreen" :loop="resultFullscreen" @mount-auto-focus.prevent @unmount-auto-focus.prevent>
               <div

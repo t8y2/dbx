@@ -1,7 +1,21 @@
+import { sqlBlockCommentEnd } from "./sqlBlockComments";
 import { RangeSet, RangeValue, type ChangeSet, type Text } from "@codemirror/state";
 import type { DatabaseType } from "@/types/database";
-import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
-import { executableStatementRanges, findSqlBlockCommentEnd, mysqlDelimiterAt, mysqlDelimiterPrefixAt, startsHashLineComment, statementParsingDatabaseType, type MysqlDelimiterCommand, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import type { SqlParameterOptions, SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
+import {
+  executableRangesFromStatements,
+  firstStatementStartingAfter,
+  splitSqlStatementRanges,
+  type RawStatement,
+  executableStatementRanges,
+  mysqlDelimiterAt,
+  mysqlDelimiterPrefixAt,
+  startsLineComment,
+  statementParsingDatabaseType,
+  type MysqlDelimiterCommand,
+  type SqlTextRange,
+} from "@/lib/sql/sqlStatementRanges";
 import { cursorBelongsToTrailingStatementDelimiter } from "@/lib/sql/statementDelimiter";
 
 export interface ExecutableStatementRangeCache {
@@ -12,6 +26,8 @@ export interface ExecutableStatementRangeCache {
   byStart: Map<number, SqlTextRange>;
   byExecutableLineStart: Map<number, SqlTextRange>;
   ranges: SqlTextRange[];
+  // The picker distinguishes hard delimiters from soft starts and needs hitFrom.
+  statements?: RawStatement[];
   mysqlDelimiterCommands: MysqlDelimiterCommand[];
 }
 
@@ -63,6 +79,14 @@ function rangeSetHasPointAt(ranges: RangeSet<StatementGutterStartMarker>, positi
 
 export type ExecutableStatementRangeParser = (sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions) => SqlTextRange[];
 
+function syntaxKey(options?: SqlParameterOptions): string {
+  return JSON.stringify([options?.enabledSyntaxes, options?.compatibilityMode?.trim().toUpperCase(), options?.syntaxDialect, options?.databaseType, options?.preserveQuotedBracedParameters]);
+}
+
+export function matchingStatementCache(cache: ExecutableStatementRangeCache | null, doc: Text, databaseType?: DatabaseType, options?: SqlParameterOptions) {
+  return cache?.doc === doc && cache.databaseType === databaseType && cache.parameterSyntaxKey === syntaxKey(options) ? cache : null;
+}
+
 export function executableStatementRangeCacheForDoc(
   cache: ExecutableStatementRangeCache | null,
   doc: Text,
@@ -72,14 +96,16 @@ export function executableStatementRangeCacheForDoc(
 ): ExecutableStatementRangeCache {
   const parameterOptions = typeof parameterOptionsOrParse === "function" ? undefined : parameterOptionsOrParse;
   const parse = typeof parameterOptionsOrParse === "function" ? parameterOptionsOrParse : customParse;
-  const parameterSyntaxKey = `${parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "*"}|compat=${parameterOptions?.compatibilityMode?.trim().toUpperCase() ?? ""}`;
+  const parameterSyntaxKey = syntaxKey(parameterOptions);
   if (cache?.doc === doc && cache.databaseType === databaseType && cache.parameterSyntaxKey === parameterSyntaxKey) return cache;
 
   const byStart = new Map<number, SqlTextRange>();
   const byExecutableLineStart = new Map<number, SqlTextRange>();
-  const sql = doc.toString();
+  const sql = sqlDocumentText(doc);
   const mysqlDelimiterCommands: MysqlDelimiterCommand[] = [];
-  const ranges = parse === executableStatementRanges ? executableStatementRanges(sql, databaseType, parameterOptions, mysqlDelimiterCommands) : parse(sql, databaseType, parameterOptions);
+  const dialect = statementParsingDatabaseType(databaseType, parameterOptions);
+  const statements = parse === executableStatementRanges && dialect !== "redis" && dialect !== "mongodb" ? splitSqlStatementRanges(sql, dialect, parameterOptions, mysqlDelimiterCommands) : undefined;
+  const ranges = statements ? executableRangesFromStatements(sql, statements, dialect, parameterOptions) : parse(sql, databaseType, parameterOptions);
   let currentLine = doc.lines > 0 ? doc.line(1) : null;
   for (const range of ranges) {
     byStart.set(range.from, range);
@@ -94,7 +120,7 @@ export function executableStatementRangeCacheForDoc(
       byExecutableLineStart.set(doc.lineAt(executableStart).from, range);
     }
   }
-  return { doc, databaseType, parameterOptions, parameterSyntaxKey, byStart, byExecutableLineStart, ranges, mysqlDelimiterCommands };
+  return { doc, databaseType, parameterOptions, parameterSyntaxKey, byStart, byExecutableLineStart, ranges, statements, mysqlDelimiterCommands };
 }
 
 export function executableScriptFromStatement(cache: ExecutableStatementRangeCache, startIndex: number, position: number): SqlTextRange | null {
@@ -127,21 +153,14 @@ function executableStartAfterLeadingComments(sql: string, range: SqlTextRange, d
     while (/\s/.test(text[offset] ?? "")) offset += 1;
 
     if (text.startsWith("/*", offset)) {
-      const close = findSqlBlockCommentEnd(text, offset, databaseType);
+      const close = sqlBlockCommentEnd(text, offset, databaseType, parameterOptions?.syntaxDialect);
       if (close < 0) return null;
       offset = close + 2;
       continue;
     }
 
-    if (text.startsWith("--", offset)) {
-      const newline = text.indexOf("\n", offset + 2);
-      if (newline < 0) return null;
-      offset = newline + 1;
-      continue;
-    }
-
-    if (startsHashLineComment(sql, range.from + offset, databaseType, parameterOptions)) {
-      const newline = text.indexOf("\n", offset + 1);
+    if (startsLineComment(sql, range.from + offset, databaseType, parameterOptions)) {
+      const newline = text.indexOf("\n", offset);
       if (newline < 0) return null;
       offset = newline + 1;
       continue;
@@ -162,10 +181,16 @@ export function executableStatementRangeAtCursor(cache: ExecutableStatementRange
   const line = cache.doc.lineAt(pos);
   const lineText = line.text.trim();
   const lineContentStart = line.from + line.text.search(/\S|$/);
-  const startsHashComment = lineText.startsWith("#") && startsHashLineComment(cache.doc.toString(), lineContentStart, statementParsingDatabaseType(cache.databaseType, cache.parameterOptions), cache.parameterOptions);
-  if (!lineText || lineText.startsWith("--") || startsHashComment || isCursorOnLeadingBlockComment(line.text, pos - line.from)) return null;
+  // Only a potentially multiline MyBatis placeholder needs the whole document.
+  // Ordinary cursor movement must not flatten a large document on every lookup.
+  const databaseType = statementParsingDatabaseType(cache.databaseType, cache.parameterOptions);
+  const needsDocument = lineText.startsWith("#{");
+  const commentSource = needsDocument ? sqlDocumentText(cache.doc) : line.text;
+  const commentOffset = needsDocument ? lineContentStart : lineContentStart - line.from;
+  if (!lineText || startsLineComment(commentSource, commentOffset, databaseType, cache.parameterOptions) || isCursorOnLeadingBlockComment(line.text, pos - line.from, databaseType, cache.parameterOptions?.syntaxDialect)) return null;
 
-  for (let index = 0; index < cache.ranges.length; index += 1) {
+  const start = Math.max(0, firstStatementStartingAfter(cache.ranges, pos) - 1);
+  for (let index = start; index < cache.ranges.length && index <= start + 1; index += 1) {
     const range = cache.ranges[index];
     if (pos >= range.from && pos <= range.to) return range;
 
@@ -184,11 +209,11 @@ export function executableStatementRangeAtCursor(cache: ExecutableStatementRange
   return null;
 }
 
-function isCursorOnLeadingBlockComment(lineText: string, lineOffset: number): boolean {
+function isCursorOnLeadingBlockComment(lineText: string, lineOffset: number, databaseType?: DatabaseType, syntaxDialect?: SqlStatementSyntaxDialect): boolean {
   const commentStart = lineText.search(/\S/);
   if (commentStart < 0 || !lineText.startsWith("/*", commentStart)) return false;
 
-  const commentEnd = lineText.indexOf("*/", commentStart + 2);
+  const commentEnd = sqlBlockCommentEnd(lineText, commentStart, databaseType, syntaxDialect);
   if (commentEnd < 0) return true;
   const afterComment = lineText.slice(commentEnd + 2);
   if (!afterComment.trim()) return true;

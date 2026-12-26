@@ -9,6 +9,7 @@ export interface XlsxWorksheetData {
   columnComments?: readonly (string | null)[] | undefined;
   rows: readonly (readonly XlsxCellValue[])[];
   numericColumnRightAlign?: boolean;
+  bigintAsText?: boolean;
   autoFilter?: boolean;
   /** Render comments as a second header row (names row 1, comments row 2, data from row 3). */
   headerCommentRows?: boolean;
@@ -31,6 +32,7 @@ type ZipEntry = {
 const encoder = new TextEncoder();
 const CRC_TABLE = buildCrcTable();
 const XLSX_MAX_DATA_ROWS = 1_048_575;
+const XLSX_MAX_SHEET_ROWS = 1_048_576;
 
 function buildCrcTable(): number[] {
   const table: number[] = [];
@@ -184,6 +186,14 @@ function cellXml(value: XlsxCellValue, rowIndex: number, colIndex: number, style
   return `<c r="${ref}" t="inlineStr"${styleAttr}><is><t${spaceAttr}>${escapeXml(String(value))}</t></is></c>`;
 }
 
+function isXlsxBigintColumn(dataType?: string): boolean {
+  let normalized = dataType?.trim().toLowerCase() ?? "";
+  while (/^(?:nullable|lowcardinality)\s*\(.*\)$/.test(normalized)) {
+    normalized = normalized.slice(normalized.indexOf("(") + 1, -1).trim();
+  }
+  return !normalized.includes("[") && /^(?:bigint|ubigint|bigserial|int8|int64|uint64)(?:[ (]|$)/.test(normalized);
+}
+
 function worksheetXml(segment: XlsxWorksheetSegment): string {
   const data = segment.worksheet;
   const columns = data.columns;
@@ -194,6 +204,7 @@ function worksheetXml(segment: XlsxWorksheetSegment): string {
   const range = sheetRange(columns.length, totalRows);
   const widths = estimateColumnWidths(columns, rows, segment.rowStart, segment.rowEnd, data.columnComments, hasCommentRow);
   const rightAlignEnabled = data.numericColumnRightAlign !== false;
+  const textBigintColumns = data.bigintAsText ? data.columnTypes?.map(isXlsxBigintColumn) : undefined;
   const colsXml = widths.map((width, index) => `<col min="${index + 1}" max="${index + 1}" width="${width}" customWidth="1"/>`).join("");
   const headerXml = `<row r="1">${columns.map((column, index) => cellXml(hasCommentRow ? column : data.columnComments?.[index] || column, 0, index, 1)).join("")}</row>${
     hasCommentRow ? `<row r="2">${columns.map((_, index) => cellXml(data.columnComments?.[index] ?? null, 1, index, 1)).join("")}</row>` : ""
@@ -201,7 +212,17 @@ function worksheetXml(segment: XlsxWorksheetSegment): string {
   const bodyXml = Array.from({ length: segment.rowEnd - segment.rowStart }, (_, rowIndex) => {
     const row = rows[segment.rowStart + rowIndex]!;
     const excelRowIndex = rowIndex + headerRows + 1;
-    const cells = columns.map((colName, colIndex) => cellXml(row[colIndex], excelRowIndex - 1, colIndex, numericColumnStyle(data.columnTypes?.[colIndex], rightAlignEnabled), data.columnTypes?.[colIndex], colName)).join("");
+    const cells = columns
+      .map((colName, colIndex) => {
+        const columnType = data.columnTypes?.[colIndex];
+        const value = row[colIndex];
+        const style = numericColumnStyle(columnType, rightAlignEnabled);
+        if (textBigintColumns?.[colIndex]) {
+          return cellXml(typeof value === "number" ? String(value) : value, excelRowIndex - 1, colIndex, style, undefined, colName);
+        }
+        return cellXml(value, excelRowIndex - 1, colIndex, style, columnType, colName);
+      })
+      .join("");
     return `<row r="${excelRowIndex}">${cells}</row>`;
   }).join("");
 
@@ -218,10 +239,12 @@ function worksheetXml(segment: XlsxWorksheetSegment): string {
 }
 
 function splitWorksheetsForMaxRows(sheets: readonly XlsxWorksheetData[], maxDataRowsPerSheet: number): XlsxWorksheetSegment[] {
-  const maxRows = Number.isFinite(maxDataRowsPerSheet) ? Math.max(1, Math.floor(maxDataRowsPerSheet)) : XLSX_MAX_DATA_ROWS;
+  const requestedMaxRows = Number.isFinite(maxDataRowsPerSheet) ? Math.max(1, Math.floor(maxDataRowsPerSheet)) : XLSX_MAX_DATA_ROWS;
   const segments: XlsxWorksheetSegment[] = [];
 
   for (const worksheet of sheets) {
+    const hasCommentRow = worksheet.headerCommentRows === true && worksheet.columnComments?.some((comment) => !!comment?.trim());
+    const maxRows = Math.max(1, Math.min(requestedMaxRows, XLSX_MAX_SHEET_ROWS - (hasCommentRow ? 2 : 1)));
     if (worksheet.rows.length <= maxRows) {
       segments.push({ worksheet, sheetName: worksheet.sheetName, rowStart: 0, rowEnd: worksheet.rows.length });
       continue;
@@ -277,10 +300,11 @@ ${worksheetRels}
 </Relationships>`;
 }
 
-function stylesXml(): string {
+function stylesXml(fontFamily?: string): string {
+  const font = escapeXml(fontFamily || "Calibri") || "Calibri";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
+  <fonts count="2"><font><sz val="11"/><name val="${font}"/></font><font><b/><sz val="11"/><name val="${font}"/></font></fonts>
   <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
   <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
@@ -343,15 +367,15 @@ function createZip(files: Array<{ path: string; content: string }>): Uint8Array 
   return concatBytes([...localParts, central, end]);
 }
 
-export function buildXlsxWorkbook(data: XlsxWorksheetData): Uint8Array {
-  return buildXlsxWorkbookMulti([data]);
+export function buildXlsxWorkbook(data: XlsxWorksheetData, fontFamily?: string): Uint8Array {
+  return buildXlsxWorkbookMulti([data], fontFamily);
 }
 
-export function buildXlsxWorkbookMulti(sheets: readonly XlsxWorksheetData[]): Uint8Array {
-  return buildXlsxWorkbookMultiWithMaxRows(sheets, XLSX_MAX_DATA_ROWS);
+export function buildXlsxWorkbookMulti(sheets: readonly XlsxWorksheetData[], fontFamily?: string): Uint8Array {
+  return buildXlsxWorkbookMultiWithMaxRows(sheets, XLSX_MAX_DATA_ROWS, fontFamily);
 }
 
-export function buildXlsxWorkbookMultiWithMaxRows(sheets: readonly XlsxWorksheetData[], maxDataRowsPerSheet: number): Uint8Array {
+export function buildXlsxWorkbookMultiWithMaxRows(sheets: readonly XlsxWorksheetData[], maxDataRowsPerSheet: number, fontFamily?: string): Uint8Array {
   if (sheets.length === 0) throw new Error("At least one worksheet is required");
   const segments = splitWorksheetsForMaxRows(sheets, maxDataRowsPerSheet);
   const sheetNames = normalizeUniqueSheetNames(segments);
@@ -360,7 +384,7 @@ export function buildXlsxWorkbookMultiWithMaxRows(sheets: readonly XlsxWorksheet
     { path: "_rels/.rels", content: rootRelsXml() },
     { path: "xl/workbook.xml", content: workbookXml(sheetNames) },
     { path: "xl/_rels/workbook.xml.rels", content: workbookRelsXml(segments.length) },
-    { path: "xl/styles.xml", content: stylesXml() },
+    { path: "xl/styles.xml", content: stylesXml(fontFamily) },
     ...segments.map((segment, index) => ({ path: `xl/worksheets/sheet${index + 1}.xml`, content: worksheetXml(segment) })),
   ]);
 }

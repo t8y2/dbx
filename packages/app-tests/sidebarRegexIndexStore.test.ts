@@ -93,6 +93,35 @@ test.each(["PROCEDURE", "FUNCTION"])("remote fallback finds %s past the first pa
   });
 });
 
+test("remote fallback projects consecutive cached pages once and still streams fresh pages", async () => {
+  await withRemoteSearchFixture(async (store, group, controller) => {
+    const rows = ["a", "b", "c", "d", "e"].map((name) => ({ name, object_type: "PROCEDURE", schema: "public" }));
+    listObjectsMock.mockImplementation(async (_connection, _database, _schema, _types, _query, limit, offset) => rows.slice(offset, offset + limit));
+    await store.searchSidebarObjects(group, "target", controller.signal);
+    rows.splice(3);
+    const snapshots: string[][] = [];
+    const pending = store.searchSidebarObjects(group, "target", controller.signal, (children) => snapshots.push(children.map((child) => child.label)));
+    expect(snapshots).toEqual([["a", "b", "c", "d", "e"]]);
+    expect((await pending).map((child) => child.label)).toEqual(["a", "b", "c"]);
+    expect(snapshots.slice(1)).toEqual([
+      ["a", "b"],
+      ["a", "b", "c"],
+    ]);
+    expect(listObjectsMock.mock.calls.map((call) => call[6])).toEqual([0, 2, 4, 0, 2]);
+  });
+});
+
+test("cancelling on the cached snapshot skips revalidation, including an empty cache hit", async () => {
+  await withRemoteSearchFixture(async (store, group, controller) => {
+    listObjectsMock.mockResolvedValue([]);
+    await store.searchSidebarObjects(group, "missing", controller.signal);
+    const progress = vi.fn(() => controller.abort());
+    expect(await store.searchSidebarObjects(group, "missing", controller.signal, progress)).toEqual([]);
+    expect(progress).toHaveBeenCalledWith([]);
+    expect(listObjectsMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 test("remote fallback publishes a cached first page before loading a missing page", async () => {
   await withRemoteSearchFixture(async (store, group) => {
     const firstPage = ["Photos", "Photos_Album"].map((name) => ({ name, object_type: "PROCEDURE", schema: "public" }));

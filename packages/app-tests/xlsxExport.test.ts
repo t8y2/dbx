@@ -68,6 +68,22 @@ test("writes MySQL 5.7 numeric strings as numeric cells", () => {
   assert.match(text, /<c r="E2" t="inlineStr" s="3"><is><t>9007199254740992<\/t><\/is><\/c>/);
 });
 
+test("can write bigint columns as text while retaining other cell types", () => {
+  const sheet = {
+    columns: ["id", "external_id", "amount", "missing"],
+    columnTypes: ["BIGINT(20) UNSIGNED", "Nullable(LowCardinality(UInt64))", "integer", "int8"],
+    rows: [[875637000000001, "875637000000002", 42, null]],
+  };
+  const entry = "xl/worksheets/sheet1.xml";
+  const defaultXml = readStoredZipEntry(buildXlsxWorkbook(sheet), entry);
+  assert.match(defaultXml, /<c r="A2"[^>]*><v>875637000000001<\/v><\/c>/);
+  const textXml = readStoredZipEntry(buildXlsxWorkbook({ ...sheet, bigintAsText: true }), entry);
+  assert.match(textXml, /<c r="A2" t="inlineStr"[^>]*><is><t>875637000000001<\/t><\/is><\/c>/);
+  assert.match(textXml, /<c r="B2" t="inlineStr"[^>]*><is><t>875637000000002<\/t><\/is><\/c>/);
+  assert.match(textXml, /<c r="C2"[^>]*><v>42<\/v><\/c>/);
+  assert.match(textXml, /<c r="D2"[^>]*\/>/);
+});
+
 test("ignores fractional trailing zeros when checking Excel numeric precision", () => {
   const workbook = buildXlsxWorkbook({
     sheetName: "Numeric precision",
@@ -328,4 +344,16 @@ test("header comment rows are skipped when every comment is empty", () => {
   assert.match(sheet, /ySplit="1" topLeftCell="A2"/);
   assert.match(sheet, /<c r="A2"><v>1<\/v><\/c>/);
   assert.doesNotMatch(sheet, /<row r="2"><c r="A2"[^>]*><is><t[^>]*>/);
+});
+
+test("escapes the grid font for both header and data styles", () => {
+  const sheet = { sheetName: "Grid", columns: ["id"], rows: [[1]] };
+  for (const [font, expected] of [
+    [undefined, "Calibri"],
+    ["宋体 & Co", "宋体 &amp; Co"],
+  ] as const) {
+    const workbook = buildXlsxWorkbook(sheet, font);
+    const styles = readStoredZipEntry(workbook, "xl/styles.xml");
+    assert.equal(styles.split('<name val="' + expected + '"/>').length - 1, 2);
+  }
 });

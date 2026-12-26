@@ -30,6 +30,7 @@ function semanticCompletion(markedSql: string, input: Partial<SqlCompletionProvi
     databaseType: options.databaseType,
     keywordCase: input.keywordCase,
     autoAliasTables: input.autoAliasTables,
+    qualifyColumnCompletions: input.qualifyColumnCompletions,
     tableCompletionSchemaQualification: input.tableCompletionSchemaQualification,
   });
   return { sql, cursor, model, context, items };
@@ -101,14 +102,16 @@ WHERE b.Workcenter_ID = :workcenter_ID`;
     expect(items.filter((item) => item.type === "column").map((item) => item.label)).not.toContain("legacy_id");
   });
 
-  it.each(["postgres", "mysql", "sqlserver"] as const)("shows the column comment inline in the %s completion detail", (databaseType) => {
-    const columnsByTable = new Map<string, SqlCompletionColumn[]>([["users", [{ name: "nickname", table: "users", schema: "public", dataType: "text", comment: "用户昵称" }]]]);
+  it("shows the column comment inline in the %s completion detail", () => {
+    for (const databaseType of ["postgres", "mysql", "sqlserver"] as const) {
+      const columnsByTable = new Map<string, SqlCompletionColumn[]>([["users", [{ name: "nickname", table: "users", schema: "public", dataType: "text", comment: "用户昵称" }]]]);
 
-    const { items } = semanticCompletion("SELECT nick| FROM users", { columnsByTable }, { databaseType, dialect: databaseType });
+      const { items } = semanticCompletion("SELECT nick| FROM users", { columnsByTable }, { databaseType, dialect: databaseType });
 
-    const nickname = items.find((item) => item.type === "column" && item.label === "nickname");
-    expect(nickname?.detail).toContain("-- 用户昵称");
-    expect(nickname?.comment).toBe("用户昵称");
+      const nickname = items.find((item) => item.type === "column" && item.label === "nickname");
+      expect(nickname?.detail).toContain("-- 用户昵称");
+      expect(nickname?.comment).toBe("用户昵称");
+    }
   });
 
   it("ignores line-comment semicolons after a real statement boundary", () => {
@@ -157,14 +160,16 @@ WHERE b.Workcenter_ID = :workcenter_ID`;
     expect(items).toEqual(expect.arrayContaining([expect.objectContaining({ label: "tb2", type: "table" })]));
   });
 
-  it.each([
-    ["ordinary lowercase", "SELECT * FROM orders_alias a WHERE a.|", "ORDERS_ALIAS", false],
-    ["quoted lowercase", 'SELECT * FROM "orders_alias" a WHERE a.|', "orders_alias", true],
-    ["quoted mixed case", 'SELECT * FROM "Orders_Alias" a WHERE a.|', "Orders_Alias", true],
-  ] as const)("preserves Oracle identifier semantics for %s aliases", (_label, markedSql, expectedName, expectedQuoted) => {
-    const { context } = semanticCompletion(markedSql, {}, { databaseType: "oracle" });
+  it("preserves Oracle identifier semantics for %s aliases", () => {
+    for (const [_label, markedSql, expectedName, expectedQuoted] of [
+      ["ordinary lowercase", "SELECT * FROM orders_alias a WHERE a.|", "ORDERS_ALIAS", false],
+      ["quoted lowercase", 'SELECT * FROM "orders_alias" a WHERE a.|', "orders_alias", true],
+      ["quoted mixed case", 'SELECT * FROM "Orders_Alias" a WHERE a.|', "Orders_Alias", true],
+    ] as const) {
+      const { context } = semanticCompletion(markedSql, {}, { databaseType: "oracle" });
 
-    expect(context.referencedTables).toEqual([expect.objectContaining({ name: expectedName, nameQuoted: expectedQuoted, alias: "A" })]);
+      expect(context.referencedTables).toEqual([expect.objectContaining({ name: expectedName, nameQuoted: expectedQuoted, alias: "A" })]);
+    }
   });
 
   it("isolates SQL Server columns for database-qualified tables with the same schema and name", () => {
@@ -235,26 +240,30 @@ WHERE b.Workcenter_ID = :workcenter_ID`;
     expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(["target_marker"]);
   });
 
-  it.each([
-    ["MySQL ORDER BY", "SELECT * FROM t LIMIT 100 or|", "mysql", "mysql", "ORDER BY"],
-    ["PostgreSQL ON CONFLICT", "INSERT INTO t VALUES (1) on|", "postgres", "postgres", "ON CONFLICT"],
-    ["Oracle EXECUTE IMMEDIATE", "exec|", "oracle", undefined, "EXECUTE IMMEDIATE"],
-  ] as const)("keeps the longer %s keyword available before the current token is committed", (_label, sql, databaseType, dialect, expectedKeyword) => {
-    const { context, items } = semanticCompletion(sql, {}, { databaseType, dialect });
+  it("keeps the longer %s keyword available before the current token is committed", () => {
+    for (const [_label, sql, databaseType, dialect, expectedKeyword] of [
+      ["MySQL ORDER BY", "SELECT * FROM t LIMIT 100 or|", "mysql", "mysql", "ORDER BY"],
+      ["PostgreSQL ON CONFLICT", "INSERT INTO t VALUES (1) on|", "postgres", "postgres", "ON CONFLICT"],
+      ["Oracle EXECUTE IMMEDIATE", "exec|", "oracle", undefined, "EXECUTE IMMEDIATE"],
+    ] as const) {
+      const { context, items } = semanticCompletion(sql, {}, { databaseType, dialect });
 
-    expect(context.suggestKeywords).toBe(false);
-    expect(items).toEqual(expect.arrayContaining([expect.objectContaining({ label: expectedKeyword, type: "keyword" })]));
+      expect(context.suggestKeywords).toBe(false);
+      expect(items).toEqual(expect.arrayContaining([expect.objectContaining({ label: expectedKeyword, type: "keyword" })]));
+    }
   });
 
-  it.each([
-    ["UPDATE", "update|", "sqlserver"],
-    ["FROM", "select * from|", "mysql"],
-    ["JOIN", "select * from t1 join|", "mysql"],
-  ] as const)("keeps a fully typed table introducer keyword (%s) in the candidate list", (keyword, sql, databaseType) => {
-    const { context, items } = semanticCompletion(sql, {}, { databaseType });
+  it("keeps a fully typed table introducer keyword (%s) in the candidate list", () => {
+    for (const [keyword, sql, databaseType] of [
+      ["UPDATE", "update|", "sqlserver"],
+      ["FROM", "select * from|", "mysql"],
+      ["JOIN", "select * from t1 join|", "mysql"],
+    ] as const) {
+      const { context, items } = semanticCompletion(sql, {}, { databaseType });
 
-    expect(context.suggestKeywords).toBe(true);
-    expect(items).toEqual(expect.arrayContaining([expect.objectContaining({ label: keyword, type: "keyword" })]));
+      expect(context.suggestKeywords).toBe(true);
+      expect(items).toEqual(expect.arrayContaining([expect.objectContaining({ label: keyword, type: "keyword" })]));
+    }
   });
 
   it("offers tables once a table introducer keyword is committed with whitespace", () => {
@@ -323,31 +332,35 @@ WHERE b.Workcenter_ID = :workcenter_ID`;
     expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(["id", "name", "email"]);
   });
 
-  it.each([
-    ["table name", "SELECT orders.| FROM orders"],
-    ["schema-qualified table name", "SELECT public.orders.| FROM public.orders"],
-  ] as const)("completes PostgreSQL columns through a %s qualifier", (_label, markedSql) => {
-    const columnsByTable = new Map<string, SqlCompletionColumn[]>([["orders", ["id", "customer_name", "total_amount"].map((name) => ({ name, table: "orders", schema: "public" }))]]);
+  it("completes PostgreSQL columns through a %s qualifier", () => {
+    for (const [_label, markedSql] of [
+      ["table name", "SELECT orders.| FROM orders"],
+      ["schema-qualified table name", "SELECT public.orders.| FROM public.orders"],
+    ] as const) {
+      const columnsByTable = new Map<string, SqlCompletionColumn[]>([["orders", ["id", "customer_name", "total_amount"].map((name) => ({ name, table: "orders", schema: "public" }))]]);
 
-    const { context, items } = semanticCompletion(markedSql, { columnsByTable }, { databaseType: "postgres", dialect: "postgres" });
+      const { context, items } = semanticCompletion(markedSql, { columnsByTable }, { databaseType: "postgres", dialect: "postgres" });
 
-    expect(context.contextKind).toBe("alias_column");
-    expect(context.exclusiveColumnSuggestions).toBe(true);
-    expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(["id", "customer_name", "total_amount"]);
+      expect(context.contextKind).toBe("alias_column");
+      expect(context.exclusiveColumnSuggestions).toBe(true);
+      expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(["id", "customer_name", "total_amount"]);
+    }
   });
 
-  it.each([
-    ["PostgreSQL", "postgres", "postgres"],
-    ["SQL Server", "sqlserver", "sqlserver"],
-  ] as const)("uses row-source aliases for %s self-join column collisions", (_label, databaseType, dialect) => {
-    const columnsByTable = new Map<string, SqlCompletionColumn[]>([["users", ["id", "name"].map((name) => ({ name, table: "users" }))]]);
+  it("uses row-source aliases for %s self-join column collisions", () => {
+    for (const [_label, databaseType, dialect] of [
+      ["PostgreSQL", "postgres", "postgres"],
+      ["SQL Server", "sqlserver", "sqlserver"],
+    ] as const) {
+      const columnsByTable = new Map<string, SqlCompletionColumn[]>([["users", ["id", "name"].map((name) => ({ name, table: "users" }))]]);
 
-    const { items } = semanticCompletion("SELECT * FROM users u JOIN users v ON u.id = v.id WHERE |", { columnsByTable }, { databaseType, dialect });
-    const columns = items.filter((item) => item.type === "column");
+      const { items } = semanticCompletion("SELECT * FROM users u JOIN users v ON u.id = v.id WHERE |", { columnsByTable }, { databaseType, dialect });
+      const columns = items.filter((item) => item.type === "column");
 
-    expect(columns.map((item) => item.label)).toEqual(expect.arrayContaining(["u.id", "u.name", "v.id", "v.name"]));
-    expect(columns.find((item) => item.label === "u.id")?.apply).toBe("u.id");
-    expect(columns.find((item) => item.label === "v.id")?.apply).toBe("v.id");
+      expect(columns.map((item) => item.label)).toEqual(expect.arrayContaining(["u.id", "u.name", "v.id", "v.name"]));
+      expect(columns.find((item) => item.label === "u.id")?.apply).toBe("u.id");
+      expect(columns.find((item) => item.label === "v.id")?.apply).toBe("v.id");
+    }
   });
 
   it("prioritizes matching table aliases over matching columns", () => {
@@ -588,21 +601,23 @@ FROM (
     expect(star?.apply).toBe("id, u.name");
   });
 
-  it.each([
-    ["Oracle", "oracle", "mysql", 'ID, o."created at", o."SELECT", o."safe_name", o."OrderId", o."order_id"'],
-    ["MySQL", "mysql", "mysql", "`ID`, o.`created at`, o.`SELECT`, o.safe_name, o.`OrderId`, o.order_id"],
-    ["ClickHouse", "clickhouse", "mysql", "ID, o.`created at`, o.`SELECT`, o.safe_name, o.OrderId, o.order_id"],
-    ["PostgreSQL", "postgres", "postgres", '"ID", o."created at", o."SELECT", o.safe_name, o."OrderId", o.order_id'],
-    ["SQL Server", "sqlserver", "sqlserver", "[ID], o.[created at], o.[SELECT], o.safe_name, o.[OrderId], o.order_id"],
-    ["dialect fallback", undefined, "mysql", "`ID`, o.`created at`, o.`SELECT`, o.safe_name, o.`OrderId`, o.order_id"],
-  ] as const)("uses %s identifier quoting in qualified star completion items", (_label, databaseType, dialect, expected) => {
-    const columnsByTable = new Map<string, SqlCompletionColumn[]>([["orders", ["ID", "created at", "SELECT", "safe_name", "OrderId", "order_id"].map((name) => ({ name, table: "orders" }))]]);
+  it("uses %s identifier quoting in qualified star completion items", () => {
+    for (const [_label, databaseType, dialect, expected] of [
+      ["Oracle", "oracle", "mysql", 'ID, o."created at", o."SELECT", o."safe_name", o."OrderId", o."order_id"'],
+      ["MySQL", "mysql", "mysql", "`ID`, o.`created at`, o.`SELECT`, o.safe_name, o.`OrderId`, o.order_id"],
+      ["ClickHouse", "clickhouse", "mysql", "ID, o.`created at`, o.`SELECT`, o.safe_name, o.OrderId, o.order_id"],
+      ["PostgreSQL", "postgres", "postgres", '"ID", o."created at", o."SELECT", o.safe_name, o."OrderId", o.order_id'],
+      ["SQL Server", "sqlserver", "sqlserver", "[ID], o.[created at], o.[SELECT], o.safe_name, o.[OrderId], o.order_id"],
+      ["dialect fallback", undefined, "mysql", "`ID`, o.`created at`, o.`SELECT`, o.safe_name, o.`OrderId`, o.order_id"],
+    ] as const) {
+      const columnsByTable = new Map<string, SqlCompletionColumn[]>([["orders", ["ID", "created at", "SELECT", "safe_name", "OrderId", "order_id"].map((name) => ({ name, table: "orders" }))]]);
 
-    const starItems = semanticCompletion("SELECT o.*| FROM orders o", { columnsByTable }, { databaseType, dialect }).items;
-    const selectAllItems = semanticCompletion("SELECT o.| FROM orders o", { columnsByTable }, { databaseType, dialect }).items;
+      const starItems = semanticCompletion("SELECT o.*| FROM orders o", { columnsByTable }, { databaseType, dialect }).items;
+      const selectAllItems = semanticCompletion("SELECT o.| FROM orders o", { columnsByTable }, { databaseType, dialect }).items;
 
-    expect(starItems.find((item) => item.label === "* \u2192 columns")?.apply).toBe(expected);
-    expect(selectAllItems.find((item) => item.label === "o.*")?.apply).toBe(expected);
+      expect(starItems.find((item) => item.label === "* \u2192 columns")?.apply).toBe(expected);
+      expect(selectAllItems.find((item) => item.label === "o.*")?.apply).toBe(expected);
+    }
   });
 
   it("quotes non-ASCII/Chinese and reserved columns with backticks while leaving bare English identifiers unquoted for ClickHouse", () => {
@@ -749,6 +764,34 @@ FROM (
     expect(queried.items.find((item) => item.label === "DH_MODEL_CAP")?.apply).toBe("DH_MODEL_CAP dmc");
   });
 
+  it("qualifies single-table SELECT columns using semantic aliases, including quoted aliases", () => {
+    const columnsByTable = new Map<string, SqlCompletionColumn[]>([
+      [
+        "user_detail",
+        [
+          { name: "user_id", table: "user_detail", dataType: "bigint" },
+          { name: "created_at", table: "user_detail", dataType: "datetime" },
+        ],
+      ],
+    ]);
+
+    const quoted = semanticCompletion('SELECT * FROM user_detail "T" WHERE |', { columnsByTable, autoAliasTables: true, qualifyColumnCompletions: true }, { databaseType: "postgres", dialect: "postgres" });
+    expect(quoted.items.filter((item) => item.type === "column")).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: '"T".user_id',
+          filterText: "user_id",
+          apply: '"T".user_id',
+        }),
+        expect.objectContaining({
+          label: '"T".created_at',
+          filterText: "created_at",
+          apply: '"T".created_at',
+        }),
+      ]),
+    );
+  });
+
   it("preserves dialect-aware identifier quoting in apply text", () => {
     const columnsByTable = new Map<string, SqlCompletionColumn[]>([["Order Details", [{ name: "User Name", table: "Order Details" }]]]);
 
@@ -834,20 +877,22 @@ FROM (
     expect(items.filter((item) => item.type === "table").map((item) => item.label)).toEqual(["orders"]);
   });
 
-  it.each([
-    ["PostgreSQL quoted table", 'SELECT * FROM "users" wh|', "postgres", "postgres"],
-    ["PostgreSQL quoted schema.table", 'SELECT * FROM "public"."users" wh|', "postgres", "postgres"],
-    ["PostgreSQL quoted keyword table", 'SELECT * FROM "from" wh|', "postgres", "postgres"],
-    ["PostgreSQL quoted schema.keyword table", 'SELECT * FROM "public"."from" wh|', "postgres", "postgres"],
-    ["MySQL backtick table", "SELECT * FROM `users` wh|", "mysql", "mysql"],
-    ["MySQL backtick keyword table", "SELECT * FROM `join` wh|", "mysql", "mysql"],
-    ["SQL Server bracket table", "SELECT * FROM [users] wh|", "sqlserver", "sqlserver"],
-    ["SQL Server bracket keyword table", "SELECT * FROM [update] wh|", "sqlserver", "sqlserver"],
-  ] as const)("offers WHERE keyword completion after a quoted prefilled table (%s)", (_label, markedSql, databaseType, dialect) => {
-    const { context, items } = semanticCompletion(markedSql, {}, { databaseType, dialect });
+  it("offers WHERE keyword completion after a quoted prefilled table (%s)", () => {
+    for (const [_label, markedSql, databaseType, dialect] of [
+      ["PostgreSQL quoted table", 'SELECT * FROM "users" wh|', "postgres", "postgres"],
+      ["PostgreSQL quoted schema.table", 'SELECT * FROM "public"."users" wh|', "postgres", "postgres"],
+      ["PostgreSQL quoted keyword table", 'SELECT * FROM "from" wh|', "postgres", "postgres"],
+      ["PostgreSQL quoted schema.keyword table", 'SELECT * FROM "public"."from" wh|', "postgres", "postgres"],
+      ["MySQL backtick table", "SELECT * FROM `users` wh|", "mysql", "mysql"],
+      ["MySQL backtick keyword table", "SELECT * FROM `join` wh|", "mysql", "mysql"],
+      ["SQL Server bracket table", "SELECT * FROM [users] wh|", "sqlserver", "sqlserver"],
+      ["SQL Server bracket keyword table", "SELECT * FROM [update] wh|", "sqlserver", "sqlserver"],
+    ] as const) {
+      const { context, items } = semanticCompletion(markedSql, {}, { databaseType, dialect });
 
-    expect(context.suggestKeywords).toBe(true);
-    expect(items.filter((item) => item.type === "keyword").map((item) => item.label)).toEqual(expect.arrayContaining(["WHERE", "WHEN", "WITH"]));
+      expect(context.suggestKeywords).toBe(true);
+      expect(items.filter((item) => item.type === "keyword").map((item) => item.label)).toEqual(expect.arrayContaining(["WHERE", "WHEN", "WITH"]));
+    }
   });
 });
 
@@ -857,28 +902,32 @@ describe("implicit join table lists end at the next clause (#14445)", () => {
     ["dept", ["id", "dept_name"].map((name) => ({ name, table: "dept" }))],
   ]);
 
-  it.each([
-    ["MySQL", { databaseType: "mysql", dialect: "mysql" }],
-    ["PostgreSQL", { databaseType: "postgres", dialect: "postgres" }],
-    ["Oracle", { databaseType: "oracle" }],
-  ] as const)("offers columns after WHERE in a %s comma join", (_label, options) => {
-    const { context, items } = semanticCompletion("SELECT * FROM emp e, dept d WHERE |", { columnsByTable }, options);
+  it("offers columns after WHERE in a %s comma join", () => {
+    for (const [_label, options] of [
+      ["MySQL", { databaseType: "mysql", dialect: "mysql" }],
+      ["PostgreSQL", { databaseType: "postgres", dialect: "postgres" }],
+      ["Oracle", { databaseType: "oracle" }],
+    ] as const) {
+      const { context, items } = semanticCompletion("SELECT * FROM emp e, dept d WHERE |", { columnsByTable }, options);
 
-    expect(context.contextKind).toBe("column");
-    expect(context.suggestColumns).toBe(true);
-    const labels = items.filter((item) => item.type === "column").map((item) => item.label);
-    expect(labels).toEqual(expect.arrayContaining(["e.emp_name", "d.dept_name"]));
+      expect(context.contextKind).toBe("column");
+      expect(context.suggestColumns).toBe(true);
+      const labels = items.filter((item) => item.type === "column").map((item) => item.label);
+      expect(labels).toEqual(expect.arrayContaining(["e.emp_name", "d.dept_name"]));
+    }
   });
 
-  it.each([
-    ["WHERE", "SELECT * FROM emp e, dept d WHERE e.id = 1 AND |"],
-    ["ORDER BY", "SELECT * FROM emp e, dept d ORDER BY |"],
-    ["GROUP BY", "SELECT * FROM emp e, dept d GROUP BY |"],
-  ] as const)("keeps column completion after %s in a comma join", (_label, markedSql) => {
-    const { context } = semanticCompletion(markedSql, { columnsByTable }, { databaseType: "mysql", dialect: "mysql" });
+  it("keeps column completion after %s in a comma join", () => {
+    for (const [_label, markedSql] of [
+      ["WHERE", "SELECT * FROM emp e, dept d WHERE e.id = 1 AND |"],
+      ["ORDER BY", "SELECT * FROM emp e, dept d ORDER BY |"],
+      ["GROUP BY", "SELECT * FROM emp e, dept d GROUP BY |"],
+    ] as const) {
+      const { context } = semanticCompletion(markedSql, { columnsByTable }, { databaseType: "mysql", dialect: "mysql" });
 
-    expect(context.contextKind).toBe("column");
-    expect(context.suggestColumns).toBe(true);
+      expect(context.contextKind).toBe("column");
+      expect(context.suggestColumns).toBe(true);
+    }
   });
 
   it("still treats the slot after a FROM-list comma as a table name", () => {
@@ -893,26 +942,30 @@ describe("DROP TABLE IF EXISTS completion (#14113)", () => {
   const mysql = { databaseType: "mysql", dialect: "mysql" } as const;
   const tables = [{ name: "oblist_partition", type: "table" as const }];
 
-  it.each([
-    ["DROP TABLE IF EXISTS |", "oblist_partition"],
-    ["DROP TABLE IF EXISTS obl|", "oblist_partition"],
-    ["drop temporary table if exists |", "oblist_partition"],
-  ])("suggests table names after IF EXISTS: %s", (markedSql, expected) => {
-    const { context, items } = semanticCompletion(markedSql, { tables }, mysql);
+  it("suggests table names after IF EXISTS: %s", () => {
+    for (const [markedSql, expected] of [
+      ["DROP TABLE IF EXISTS |", "oblist_partition"],
+      ["DROP TABLE IF EXISTS obl|", "oblist_partition"],
+      ["drop temporary table if exists |", "oblist_partition"],
+    ]) {
+      const { context, items } = semanticCompletion(markedSql, { tables }, mysql);
 
-    expect(context.suggestTables).toBe(true);
-    expect(items.some((item) => item.type === "table" && item.label === expected)).toBe(true);
+      expect(context.suggestTables).toBe(true);
+      expect(items.some((item) => item.type === "table" && item.label === expected)).toBe(true);
+    }
   });
 
-  it.each([
-    ["DROP TABLE |", "IF"],
-    ["DROP TABLE I|", "IF"],
-    ["DROP TABLE IF |", "EXISTS"],
-    ["DROP TABLE IF E|", "EXISTS"],
-  ])("offers the optional %s keyword", (markedSql, keyword) => {
-    const { items } = semanticCompletion(markedSql, { tables }, mysql);
+  it("offers the optional %s keyword", () => {
+    for (const [markedSql, keyword] of [
+      ["DROP TABLE |", "IF"],
+      ["DROP TABLE I|", "IF"],
+      ["DROP TABLE IF |", "EXISTS"],
+      ["DROP TABLE IF E|", "EXISTS"],
+    ]) {
+      const { items } = semanticCompletion(markedSql, { tables }, mysql);
 
-    expect(items.some((item) => item.type === "keyword" && item.label === keyword)).toBe(true);
+      expect(items.some((item) => item.type === "keyword" && item.label === keyword)).toBe(true);
+    }
   });
 
   it("does not offer IF EXISTS words once a table name has been written", () => {

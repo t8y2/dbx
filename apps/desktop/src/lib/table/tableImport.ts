@@ -71,6 +71,7 @@ export const TABLE_IMPORT_ENCODING_OPTIONS: ReadonlyArray<{ value: TableImportTe
   { value: "auto", labelKey: "tableImport.encodingAuto" },
   { value: "utf8", labelKey: "tableImport.encodingUtf8" },
   { value: "gbk", labelKey: "tableImport.encodingGbk" },
+  { value: "windows1252", labelKey: "tableImport.encodingWindows1252" },
   { value: "utf16Le", labelKey: "tableImport.encodingUtf16Le" },
   { value: "utf16Be", labelKey: "tableImport.encodingUtf16Be" },
 ];
@@ -80,10 +81,11 @@ export const TABLE_IMPORT_WIZARD_STEPS: TableImportWizardStep[] = ["source", "op
 export function formatTableImportElapsed(ms: number): string {
   const elapsedMs = Math.max(0, Number.isFinite(ms) ? Math.round(ms) : 0);
   if (elapsedMs < 1000) return `${elapsedMs} ms`;
-  const seconds = elapsedMs / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)} s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m ${Math.round(seconds % 60)}s`;
+  // Round before picking the unit, so 59.96 s reads "1m 0s" and 119.6 s "2m 0s", never "60.0 s" or "1m 60s".
+  const tenths = Math.round(elapsedMs / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)} s`;
+  const seconds = Math.round(elapsedMs / 1000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
 export function resolveTableImportElapsed(liveElapsedMs: number, backendElapsedMs: number | undefined, terminal: boolean): number {
@@ -373,7 +375,7 @@ export function importDataTypeForDatabase(inferredType: ImportInferredType, data
     case "text":
     default:
       if (databaseType === "sqlserver") return "NVARCHAR(MAX)";
-      if (databaseType === "oracle" || databaseType === "oceanbase-oracle" || databaseType === "dameng") return "CLOB";
+      if (databaseType === "oracle" || databaseType === "oceanbase-oracle" || databaseType === "dameng" || databaseType === "oscar") return "CLOB";
       if (databaseType === "clickhouse") return "String";
       if (["hive", "argo", "trino", "prestosql", "databricks"].includes(databaseType || "")) return "STRING";
       return "TEXT";

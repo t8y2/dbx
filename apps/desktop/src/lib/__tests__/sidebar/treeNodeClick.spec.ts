@@ -13,6 +13,8 @@ import {
   shouldBrowseObjectsOnDatabaseActivation,
   shouldOpenQueryOnTreeNodeActivation,
   shouldRunTreeNodeRowAction,
+  sidebarTablePointerClickPolicy,
+  sidebarTablePointerDoubleClickPolicy,
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
@@ -91,6 +93,18 @@ describe("treeNodeClick", () => {
     expect(isDirectNavigationTreeNode("meilisearch-system")).toBe(true);
     expect(shouldActivateTreeNodeOnSingleClick("meilisearch-system", "double")).toBe(true);
     expect(treeNodeRowAction("meilisearch-system", false, "double")).toBe("toggle");
+  });
+
+  it("honors the sidebar single/double-click activation preference for native job admin nodes like user-admin", () => {
+    for (const type of ["user-admin", "database-job-admin", "dameng-job-admin"] as const) {
+      expect(isDirectNavigationTreeNode(type), type).toBe(false);
+      expect(shouldActivateTreeNodeOnSingleClick(type, "single"), type).toBe(true);
+      expect(shouldActivateTreeNodeOnSingleClick(type, "double"), type).toBe(false);
+      expect(treeNodeRowAction(type, false, "single", "oracle"), type).toBe("toggle");
+      expect(treeNodeRowDoubleClickAction(type, false, "single", false, "oracle"), type).toBe("none");
+      expect(treeNodeRowAction(type, false, "double", "oracle"), type).toBe("none");
+      expect(treeNodeRowDoubleClickAction(type, false, "double", false, "oracle"), type).toBe("toggle");
+    }
   });
 
   it("opens etcd workspaces on one click regardless of object activation preference", () => {
@@ -282,6 +296,13 @@ describe("treeNodeClick", () => {
     });
   });
 
+  it("opens MongoDB fields in the collection browser once per activation", () => {
+    expect(treeNodeRowAction("column", false, "single", "mongodb")).toBe("open-mongo-field");
+    expect(treeNodeRowDoubleClickAction("column", false, "single", false, "mongodb")).toBe("none");
+    expect(treeNodeRowAction("column", false, "double", "mongodb")).toBe("none");
+    expect(treeNodeRowDoubleClickAction("column", false, "double", false, "mongodb")).toBe("open-mongo-field");
+  });
+
   it("keeps column single-click navigation and opens structure editor on double click", () => {
     expect(treeNodeRowAction("column", false, "single")).toBe("locate-column");
     expect(treeNodeRowAction("column", false, "double")).toBe("none");
@@ -321,5 +342,18 @@ describe("treeNodeClick", () => {
     for (const invalid of ["open", "", 0, 1, null, {}]) {
       expect(normalizeSidebarTableDoubleClickAction(invalid)).toBe("default");
     }
+  });
+
+  it("maps sidebar table double-click preferences to pointer click and double-click policies", () => {
+    expect(sidebarTablePointerClickPolicy("default")).toBe("default");
+    expect(sidebarTablePointerClickPolicy("new-tab")).toBe("locate-only");
+    expect(sidebarTablePointerClickPolicy("structure")).toBe("locate-only");
+
+    expect(sidebarTablePointerDoubleClickPolicy("default", true)).toBe("default");
+    expect(sidebarTablePointerDoubleClickPolicy("default", false)).toBe("default");
+    expect(sidebarTablePointerDoubleClickPolicy("new-tab", true)).toBe("open-data-reuse");
+    expect(sidebarTablePointerDoubleClickPolicy("new-tab", false)).toBe("open-data-reuse");
+    expect(sidebarTablePointerDoubleClickPolicy("structure", true)).toBe("open-structure");
+    expect(sidebarTablePointerDoubleClickPolicy("structure", false)).toBe("open-data-reuse");
   });
 });

@@ -1,3 +1,6 @@
+mod transfer;
+pub use transfer::{transfer_keys, RedisTransfer, RedisTransferResult};
+
 use base64::Engine;
 use dbx_driver_support::db::{connection_timeout, json_value_for_js, safe_i64_to_json, CONNECTION_TIMEOUT_SECS};
 use dbx_types::models::connection::{ConnectionConfig, DatabaseConnectionInfo};
@@ -16,6 +19,7 @@ use std::{
     time::Instant,
 };
 use tokio::sync::{Mutex, MutexGuard};
+use tokio_util::sync::CancellationToken;
 
 const STREAM_ENTRY_PAGE_SIZE: usize = 50;
 const STREAM_PENDING_PAGE_SIZE: usize = 100;
@@ -60,6 +64,7 @@ const MAX_SAFE_INTEGER_CURSOR: u64 = (1 << 53) - 1;
 /// commands (one TYPE and one TTL per key, interleaved), which keeps the
 /// single-threaded server responsive for the other clients of the instance.
 const SCAN_METADATA_PIPELINE_CHUNK: usize = 1000;
+const VALUE_SCAN_BATCH_SIZE: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RedisDatabaseInfo {
@@ -101,6 +106,52 @@ pub struct RedisScanResult {
     pub cursor: u64,
     pub keys: Vec<RedisKeyInfo>,
     pub total_keys: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RedisValueScanPage {
+    #[serde(flatten)]
+    pub result: RedisScanResult,
+    pub cancelled: bool,
+}
+
+impl RedisValueScanPage {
+    pub fn cancelled(cursor: u64, total_keys: u64) -> Self {
+        Self { result: RedisScanResult { cursor, total_keys, keys: Vec::new() }, cancelled: true }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct RedisValueScanControl<'a> {
+    cancellation: Option<&'a CancellationToken>,
+    progress: Option<&'a (dyn Fn(usize, usize) + Send + Sync)>,
+}
+
+impl<'a> RedisValueScanControl<'a> {
+    pub fn new(cancellation: &'a CancellationToken, progress: &'a (dyn Fn(usize, usize) + Send + Sync)) -> Self {
+        Self { cancellation: Some(cancellation), progress: Some(progress) }
+    }
+
+    pub async fn wait<F: Future>(&self, request: F) -> Option<F::Output> {
+        match self.cancellation {
+            Some(cancellation) => tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => None,
+                result = request => Some(result),
+            },
+            None => Some(request.await),
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancellation.is_some_and(CancellationToken::is_cancelled)
+    }
+
+    fn report(&self, checked: usize, matched: usize) {
+        if let Some(progress) = self.progress {
+            progress(checked, matched);
+        }
+    }
 }
 
 /// Per-key metadata (type + TTL) resolved for an explicit list of keys.
@@ -412,8 +463,65 @@ pub struct PubSubMessage {
 }
 
 pub enum RedisConnection {
-    Direct(Mutex<redis::aio::MultiplexedConnection>),
+    Direct(RedisDirectConnection),
     Cluster(RedisClusterPool),
+}
+
+struct InteractiveConnection {
+    connection: redis::aio::MultiplexedConnection,
+    scan_db: Option<u32>,
+}
+
+pub struct RedisDirectConnection {
+    interactive: Mutex<InteractiveConnection>,
+    client: redis::Client,
+    timeout: Duration,
+}
+
+impl RedisDirectConnection {
+    async fn new(client: redis::Client, timeout: Duration) -> Result<Self, String> {
+        let connection = connect_client_with_timeout(&client, timeout, "Redis").await?;
+        Ok(Self { interactive: Mutex::new(InteractiveConnection { connection, scan_db: None }), client, timeout })
+    }
+
+    pub async fn lock(&self) -> tokio::sync::MappedMutexGuard<'_, redis::aio::MultiplexedConnection> {
+        // Arbitrary operations (including console commands) may change SELECT.
+        MutexGuard::map(self.interactive.lock().await, |state| {
+            state.scan_db = None;
+            &mut state.connection
+        })
+    }
+
+    /// Only consecutive key scans may reuse SELECT. Keep the selection under
+    /// the same lock as the socket, and invalidate it before awaiting a switch
+    /// so cancellation or a refused SELECT cannot leave a stale database.
+    pub async fn scan_keys_in_db(
+        &self,
+        db: u32,
+        cursor: u64,
+        pattern: &str,
+        count: usize,
+        max_iterations: usize,
+        include_types: bool,
+        limit: &mut RedisScanCountLimit,
+    ) -> Result<RedisScanResult, String> {
+        let mut state = self.interactive.lock().await;
+        if state.scan_db != Some(db) {
+            state.scan_db = None;
+            select_db(&mut state.connection, db).await?;
+            state.scan_db = Some(db);
+        }
+        scan_keys_batch_with_limit(&mut state.connection, cursor, pattern, count, max_iterations, include_types, limit)
+            .await
+    }
+
+    pub async fn value_scan_connection(&self, db: u32) -> Result<redis::aio::MultiplexedConnection, String> {
+        // A cloned MultiplexedConnection would share SELECT and the request queue.
+        // The client retains the authenticated endpoint, including any DBX tunnel.
+        let mut connection = connect_client_with_timeout(&self.client, self.timeout, "Redis").await?;
+        select_db(&mut connection, db).await?;
+        Ok(connection)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -733,20 +841,20 @@ impl ConnectionLike for RedisClusterConnectionGuard<'_> {
 
 pub async fn connect(url: &str, timeout: std::time::Duration) -> Result<redis::aio::MultiplexedConnection, String> {
     let client = redis::Client::open(url).map_err(|e| format!("Redis connection failed: {e}"))?;
-    connect_client_with_timeout(client, timeout, "Redis").await
+    connect_client_with_timeout(&client, timeout, "Redis").await
 }
 
 pub async fn connect_standalone(
     config: &ConnectionConfig,
     host: &str,
     port: u16,
-    timeout: std::time::Duration,
-) -> Result<redis::aio::MultiplexedConnection, String> {
+    timeout: Duration,
+) -> Result<RedisDirectConnection, String> {
     let certificates = load_redis_tls_certificates(config)?;
     let mut last_error = None;
     for info in standalone_connection_infos(config, host, port)? {
         let client = build_redis_client(info, certificates.as_ref())?;
-        match connect_client_with_timeout(client, timeout, "Redis").await {
+        match RedisDirectConnection::new(client, timeout).await {
             Ok(con) => return Ok(con),
             Err(err) if last_error.is_none() || is_redis_auth_error(&err) => {
                 let should_retry = is_redis_auth_error(&err);
@@ -783,7 +891,7 @@ fn standalone_connection_infos(
 }
 
 async fn connect_client_with_timeout(
-    client: redis::Client,
+    client: &redis::Client,
     timeout: std::time::Duration,
     label: &str,
 ) -> Result<redis::aio::MultiplexedConnection, String> {
@@ -808,14 +916,14 @@ async fn connect_client_with_timeout(
     Ok(con)
 }
 
-pub async fn connect_sentinel(config: &ConnectionConfig) -> Result<redis::aio::MultiplexedConnection, String> {
+pub async fn connect_sentinel(config: &ConnectionConfig) -> Result<RedisDirectConnection, String> {
     connect_sentinel_with_timeout(config, connection_timeout()).await
 }
 
 async fn connect_sentinel_with_timeout(
     config: &ConnectionConfig,
     lookup_timeout: Duration,
-) -> Result<redis::aio::MultiplexedConnection, String> {
+) -> Result<RedisDirectConnection, String> {
     let service_name = config.redis_sentinel_master.trim();
     if service_name.is_empty() {
         return Err("Redis Sentinel master name is required".to_string());
@@ -827,7 +935,7 @@ async fn connect_sentinel_with_timeout(
         .map_err(|_| format!("Redis Sentinel lookup timed out ({}s)", lookup_timeout.as_secs()))?
         .map_err(|e| format!("Redis Sentinel master lookup failed: {e}"))?;
 
-    connect_client(client).await
+    RedisDirectConnection::new(client, connection_timeout()).await
 }
 
 // redis-rs 1.x does not expose timeout configuration for Sentinel's private
@@ -966,7 +1074,7 @@ pub async fn discover_sentinel_master(
         certificates.as_ref(),
     )
     .map_err(|e| format!("Redis Sentinel connect failed: {e}"))?;
-    let mut con = connect_client_with_timeout(client, connection_timeout(), "Redis Sentinel").await?;
+    let mut con = connect_client_with_timeout(&client, connection_timeout(), "Redis Sentinel").await?;
     let raw = tokio::time::timeout(
         connection_timeout(),
         redis::cmd("SENTINEL").arg("get-master-addr-by-name").arg(service_name).query_async::<RedisRawValue>(&mut con),
@@ -1459,7 +1567,7 @@ fn redis_async_connection_config() -> redis::AsyncConnectionConfig {
 }
 
 async fn connect_client(client: redis::Client) -> Result<redis::aio::MultiplexedConnection, String> {
-    connect_client_with_timeout(client, connection_timeout(), "Redis").await
+    connect_client_with_timeout(&client, connection_timeout(), "Redis").await
 }
 
 pub async fn connect_direct_node(
@@ -2225,7 +2333,37 @@ pub async fn scan_cluster_values_page_in_db_with_limit(
     count: usize,
     limit: &mut RedisScanCountLimit,
 ) -> Result<RedisScanResult, String> {
-    ensure_cluster_database(pool, db).await?;
+    Ok(scan_cluster_values_page_controlled(
+        pool,
+        db,
+        cursor,
+        pattern,
+        query,
+        include_key_matches,
+        count,
+        limit,
+        RedisValueScanControl::default(),
+    )
+    .await?
+    .result)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn scan_cluster_values_page_controlled(
+    pool: &RedisClusterPool,
+    db: u32,
+    cursor: u64,
+    pattern: &str,
+    query: &str,
+    include_key_matches: bool,
+    count: usize,
+    limit: &mut RedisScanCountLimit,
+    control: RedisValueScanControl<'_>,
+) -> Result<RedisValueScanPage, String> {
+    let Some(database) = control.wait(ensure_cluster_database(pool, db)).await else {
+        return Ok(RedisValueScanPage::cancelled(cursor, 0));
+    };
+    database?;
     scan_cluster_values_page_with(
         &pool.scan_sessions,
         || async { cluster_master_nodes(pool).await },
@@ -2237,10 +2375,12 @@ pub async fn scan_cluster_values_page_in_db_with_limit(
         include_key_matches,
         count,
         limit,
+        control,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn scan_cluster_values_page_with<C, Discover, DiscoverFuture, Connect, ConnectFuture>(
     sessions: &Mutex<RedisClusterScanSessions>,
     mut discover: Discover,
@@ -2252,7 +2392,8 @@ async fn scan_cluster_values_page_with<C, Discover, DiscoverFuture, Connect, Con
     include_key_matches: bool,
     count: usize,
     limit: &mut RedisScanCountLimit,
-) -> Result<RedisScanResult, String>
+    control: RedisValueScanControl<'_>,
+) -> Result<RedisValueScanPage, String>
 where
     C: ConnectionLike + Send + Sync + Unpin,
     Discover: FnMut() -> DiscoverFuture,
@@ -2262,7 +2403,10 @@ where
 {
     let filter = Some((query.to_string(), include_key_matches));
     let mut session = if cursor == 0 {
-        let mut session = RedisClusterKeyScanSession::new(canonical_cluster_master_nodes(discover().await?), pattern);
+        let Some(nodes) = control.wait(discover()).await else {
+            return Ok(RedisValueScanPage::cancelled(cursor, 0));
+        };
+        let mut session = RedisClusterKeyScanSession::new(canonical_cluster_master_nodes(nodes?), pattern);
         session.db = db;
         session.value_filter = filter.clone();
         session
@@ -2282,9 +2426,14 @@ where
         if cursor == 0 {
             for (index, endpoint) in session.master_nodes.iter().cloned().enumerate() {
                 // Counts are best-effort metadata, not a prerequisite for value search.
-                if let Ok(mut con) = connect(endpoint).await {
-                    let keys = redis::cmd("DBSIZE").query_async::<u64>(&mut con).await.unwrap_or(0);
-                    session.total_keys += keys;
+                let Some(connection) = control.wait(connect(endpoint)).await else {
+                    return Ok((Vec::new(), session.total_keys, true));
+                };
+                if let Ok(mut con) = connection {
+                    let Some(keys) = control.wait(redis::cmd("DBSIZE").query_async::<u64>(&mut con)).await else {
+                        return Ok((Vec::new(), session.total_keys, true));
+                    };
+                    session.total_keys += keys.unwrap_or(0);
                     connections[index] = Some(con);
                 }
             }
@@ -2292,7 +2441,10 @@ where
         let mut keys = Vec::new();
         while let Some(index) = session.next_unfinished_node_index() {
             if connections[index].is_none() {
-                connections[index] = Some(connect(session.master_nodes[index].clone()).await?);
+                let Some(connection) = control.wait(connect(session.master_nodes[index].clone())).await else {
+                    return Ok((keys, session.total_keys, true));
+                };
+                connections[index] = Some(connection?);
             }
             let con = connections[index].as_mut().ok_or("Redis cluster node connection unavailable")?;
             let page = scan_values_page_inner(
@@ -2304,27 +2456,39 @@ where
                 count,
                 false,
                 limit,
+                control,
             )
             .await?;
+            let cancelled = page.cancelled;
+            let page = page.result;
+            keys.extend(page.keys);
+            if cancelled {
+                return Ok((keys, session.total_keys, true));
+            }
             session.node_cursors[index] = page.cursor;
             session.node_complete[index] = page.cursor == 0;
             session.advance_after(index);
-            keys.extend(page.keys);
             if !keys.is_empty() || page.cursor != 0 {
                 break;
             }
         }
-        Ok::<_, String>((keys, session.total_keys))
+        Ok::<_, String>((keys, session.total_keys, false))
     }
     .await;
     match result {
-        Ok((keys, total_keys)) => {
+        Ok((keys, total_keys, true)) => {
+            if cursor != 0 {
+                sessions.lock().await.insert(Some(cursor), retry);
+            }
+            Ok(RedisValueScanPage { result: RedisScanResult { cursor, keys, total_keys }, cancelled: true })
+        }
+        Ok((keys, total_keys, false)) => {
             let cursor = if session.is_complete() {
                 0
             } else {
                 sessions.lock().await.insert((cursor != 0).then_some(cursor), session)
             };
-            Ok(RedisScanResult { cursor, keys, total_keys })
+            Ok(RedisValueScanPage { result: RedisScanResult { cursor, keys, total_keys }, cancelled: false })
         }
         Err(error) => {
             if cursor != 0 {
@@ -3312,6 +3476,7 @@ async fn scan_command_with_server_count_limit<C>(
     pattern: &str,
     count: usize,
     limit: &mut RedisScanCountLimit,
+    mut total: Option<&mut u64>,
 ) -> Result<RedisRawValue, String>
 where
     C: ConnectionLike + Send + Sync + Unpin,
@@ -3319,8 +3484,24 @@ where
     let mut requested = limit.wanted(count);
     let mut negotiated = false;
     loop {
-        let response: redis::RedisResult<RedisRawValue> =
-            redis::cmd("SCAN").arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(requested).query_async(con).await;
+        let mut scan = redis::cmd("SCAN");
+        scan.arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(requested);
+        let response = if let Some(total) = total.take() {
+            // Read raw replies separately: an ACL may deny DBSIZE while allowing
+            // SCAN. Only a refused SCAN should trigger COUNT negotiation.
+            let mut pipe = redis::pipe();
+            pipe.cmd("DBSIZE").add_command(scan);
+            match con.req_packed_commands(&pipe, 0, 2).await {
+                Ok(replies) => {
+                    let mut replies = replies.into_iter();
+                    *total = replies.next().and_then(|v| u64::from_redis_value(v).ok()).unwrap_or(0);
+                    replies.next().ok_or("Missing Redis SCAN response")?.extract_error()
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            scan.query_async::<RedisRawValue>(con).await
+        };
         match response {
             Ok(raw) => {
                 if negotiated {
@@ -3515,10 +3696,11 @@ where
     C: ConnectionLike + Send + Sync + Unpin,
 {
     let iterations = max_iterations.max(1);
-    let total_keys: u64 =
-        if include_total_keys && cursor == 0 { redis::cmd("DBSIZE").query_async(con).await.unwrap_or(0) } else { 0 };
-
     let is_exact_match = !pattern.contains('*') && !pattern.contains('?') && !pattern.contains('[');
+    let need_total = include_total_keys && cursor == 0;
+    let pipeline_total = need_total && !include_types && !is_exact_match && iterations == 1;
+    let mut total_keys: u64 =
+        if need_total && !pipeline_total { redis::cmd("DBSIZE").query_async(con).await.unwrap_or(0) } else { 0 };
     if cursor == 0 && is_exact_match && !pattern.is_empty() {
         match redis::cmd("EXISTS").arg(pattern).query_async::<bool>(con).await {
             Ok(true) => {
@@ -3559,7 +3741,15 @@ where
     let mut current_cursor = cursor;
 
     for iteration in 0..iterations {
-        let raw = scan_command_with_server_count_limit(con, current_cursor, pattern, count, limit).await?;
+        let raw = scan_command_with_server_count_limit(
+            con,
+            current_cursor,
+            pattern,
+            count,
+            limit,
+            pipeline_total.then_some(&mut total_keys),
+        )
+        .await?;
 
         let (next_cursor, keys) = parse_scan_keys(raw)?;
 
@@ -3655,14 +3845,13 @@ pub async fn scan_values_page<C>(
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
-    scan_values_page_inner(
+    scan_values_page_with_limit(
         con,
         cursor,
         pattern,
         query,
         include_key_matches,
         count,
-        true,
         &mut RedisScanCountLimit::new(),
     )
     .await
@@ -3681,9 +3870,38 @@ pub async fn scan_values_page_with_limit<C>(
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
-    scan_values_page_inner(con, cursor, pattern, query, include_key_matches, count, true, limit).await
+    Ok(scan_values_page_controlled(
+        con,
+        cursor,
+        pattern,
+        query,
+        include_key_matches,
+        count,
+        limit,
+        RedisValueScanControl::default(),
+    )
+    .await?
+    .result)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn scan_values_page_controlled<C>(
+    con: &mut C,
+    cursor: u64,
+    pattern: &str,
+    query: &str,
+    include_key_matches: bool,
+    count: usize,
+    limit: &mut RedisScanCountLimit,
+    control: RedisValueScanControl<'_>,
+) -> Result<RedisValueScanPage, String>
+where
+    C: ConnectionLike + Send + Sync + Unpin,
+{
+    scan_values_page_inner(con, cursor, pattern, query, include_key_matches, count, true, limit, control).await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn scan_values_page_inner<C>(
     con: &mut C,
     cursor: u64,
@@ -3693,82 +3911,102 @@ async fn scan_values_page_inner<C>(
     count: usize,
     include_total_keys: bool,
     limit: &mut RedisScanCountLimit,
-) -> Result<RedisScanResult, String>
+    control: RedisValueScanControl<'_>,
+) -> Result<RedisValueScanPage, String>
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
-    // Only call DBSIZE on the first page (cursor == 0) to avoid redundant work.
-    let total_keys: u64 =
-        if include_total_keys && cursor == 0 { redis::cmd("DBSIZE").query_async(con).await.unwrap_or(0) } else { 0 };
-    if query.trim().is_empty() {
-        return Ok(RedisScanResult { cursor, keys: Vec::new(), total_keys });
-    }
-
-    let raw = scan_command_with_server_count_limit(con, cursor, pattern, count, limit).await?;
-
-    let (next_cursor, keys) = parse_scan_keys(raw)?;
-    let mut result = Vec::new();
-    let keys: Vec<_> = keys
-        .into_iter()
-        .map(|key| {
-            let key_display = redis_key_bytes_to_display(&key);
-            let key_raw = redis_key_bytes_to_raw(&key);
-            let key_matches = include_key_matches && redis_key_matches_query(&key_display, &key_raw, query);
-            (key, key_display, key_raw, key_matches)
-        })
-        .collect();
-
-    let mut key_match_types = Vec::new();
-    if include_key_matches {
-        let mut pipe = redis::pipe();
-        let mut key_match_count = 0usize;
-        for (key, _, _, key_matches) in &keys {
-            if *key_matches {
-                pipe.cmd("TYPE").arg(key);
-                key_match_count += 1;
-            }
-        }
-        if key_match_count > 0 {
-            key_match_types = pipe.query_async(con).await.unwrap_or_default();
-        }
-    }
-
-    let mut key_match_type_index = 0usize;
-    for (key, key_display, key_raw, key_matches) in keys {
-        if key_matches {
-            let key_type = key_match_types.get(key_match_type_index).cloned().unwrap_or_else(|| "unknown".to_string());
-            key_match_type_index += 1;
-            result.push(RedisKeyInfo {
-                key_display,
-                key_raw,
-                value_preview: redis_key_value_preview(&key_type),
-                key_type,
-                ttl: -2,
-                size: 0,
-            });
-            continue;
-        }
-
-        let Ok(value) = get_value(con, &key).await else {
-            continue;
+    let total_keys = if include_total_keys && cursor == 0 {
+        let Some(total_keys) = control.wait(redis::cmd("DBSIZE").query_async::<u64>(con)).await else {
+            return Ok(RedisValueScanPage::cancelled(cursor, 0));
         };
-        if !redis_value_matches_query(&value, query) {
-            continue;
-        }
-
-        let value_preview = redis_search_value_preview(&value.data);
-        let size = redis_search_value_size(&value);
-        result.push(RedisKeyInfo {
-            key_display: value.key_display,
-            key_raw: value.key_raw,
-            key_type: value.redis_type,
-            ttl: value.ttl,
-            size,
-            value_preview,
+        total_keys.unwrap_or(0)
+    } else {
+        0
+    };
+    if query.trim().is_empty() {
+        return Ok(RedisValueScanPage {
+            result: RedisScanResult { cursor, keys: Vec::new(), total_keys },
+            cancelled: false,
         });
     }
 
-    Ok(RedisScanResult { cursor: next_cursor, keys: result, total_keys })
+    let Some(raw) = control.wait(scan_command_with_server_count_limit(con, cursor, pattern, count, limit, None)).await
+    else {
+        return Ok(RedisValueScanPage::cancelled(cursor, total_keys));
+    };
+    let (next_cursor, candidates) = parse_scan_keys(raw?)?;
+    let mut result = Vec::new();
+
+    for batch in candidates.chunks(VALUE_SCAN_BATCH_SIZE) {
+        if control.is_cancelled() {
+            break;
+        }
+        let mut pipe = redis::pipe();
+        let keys: Vec<_> = batch
+            .iter()
+            .map(|key| {
+                let key_display = redis_key_bytes_to_display(key);
+                let key_raw = redis_key_bytes_to_raw(key);
+                let key_matches = include_key_matches && redis_key_matches_query(&key_display, &key_raw, query);
+                if key_matches {
+                    pipe.cmd("TYPE").arg(key);
+                }
+                (key, key_display, key_raw, key_matches)
+            })
+            .collect();
+        let key_match_types: Vec<String> = if pipe.is_empty() {
+            Vec::new()
+        } else {
+            let Some(types) = control.wait(pipe.query_async(con)).await else { break };
+            types.unwrap_or_default()
+        };
+
+        let mut key_match_types = key_match_types.into_iter();
+        let matched_before = result.len();
+        let mut checked = 0;
+        for (key, key_display, key_raw, key_matches) in keys {
+            if control.is_cancelled() {
+                break;
+            }
+            if key_matches {
+                let key_type = key_match_types.next().unwrap_or_else(|| "unknown".to_string());
+                result.push(RedisKeyInfo {
+                    key_display,
+                    key_raw,
+                    value_preview: redis_key_value_preview(&key_type),
+                    key_type,
+                    ttl: -2,
+                    size: 0,
+                });
+                checked += 1;
+                continue;
+            }
+
+            let Some(value) = control.wait(get_value(con, key)).await else { break };
+            checked += 1;
+            let Ok(value) = value else { continue };
+            if redis_value_matches_query(&value, query) {
+                let value_preview = redis_search_value_preview(&value.data);
+                let size = redis_search_value_size(&value);
+                result.push(RedisKeyInfo {
+                    key_display: value.key_display,
+                    key_raw: value.key_raw,
+                    key_type: value.redis_type,
+                    ttl: value.ttl,
+                    size,
+                    value_preview,
+                });
+            }
+        }
+        control.report(checked, result.len() - matched_before);
+    }
+
+    let cancelled = control.is_cancelled();
+    // A Redis cursor advances past the whole SCAN reply. Replay the interrupted
+    // page on resume so no unchecked candidate is skipped.
+    let cursor = if cancelled { cursor } else { next_cursor };
+    Ok(RedisValueScanPage { result: RedisScanResult { cursor, keys: result, total_keys }, cancelled })
 }
 
 pub async fn get_value<C>(con: &mut C, key: &[u8]) -> Result<RedisValue, String>
@@ -5908,6 +6146,22 @@ fn take_vec_page<T>(items: &mut Vec<T>, count: usize) -> Vec<T> {
     std::mem::replace(items, overflow)
 }
 
+// Older Redis versions echo arguments verbatim in unknown-command errors.
+// Discover support with ASCII arguments first: invalid UTF-8 or CRLF in
+// the echoed data would prevent redis-rs from parsing the error response.
+fn unsafe_error_arg(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_err() || bytes.windows(2).any(|pair| pair == b"\r\n")
+}
+
+async fn command_available<C>(con: &mut C, name: &str) -> redis::RedisResult<bool>
+where
+    C: ConnectionLike + Send + Sync + Unpin,
+{
+    let info: RedisRawValue = redis::cmd("COMMAND").arg("INFO").arg(name).query_async(con).await?;
+    Ok(!matches!(info, RedisRawValue::Nil)
+        && !matches!(&info, RedisRawValue::Array(commands) if commands.is_empty() || matches!(commands.first(), Some(RedisRawValue::Nil))))
+}
+
 async fn attach_hash_field_ttls<C>(con: &mut C, key: &[u8], items: &mut [RedisHashItem]) -> Result<(), String>
 where
     C: ConnectionLike + Send + Sync + Unpin,
@@ -5925,22 +6179,12 @@ where
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Redis < 7.4 echoes command arguments verbatim in unknown-command errors.
-    // Binary arguments can make that RESP error invalid UTF-8 (or inject CRLF),
-    // so redis-rs fails to parse it before the optional-error fallback can run.
-    // Discover support using ASCII-only arguments before sending unsafe bytes.
-    let unsafe_error_arg =
-        |bytes: &[u8]| std::str::from_utf8(bytes).is_err() || bytes.windows(2).any(|pair| pair == b"\r\n");
     if unsafe_error_arg(key) || fields.iter().any(|field| unsafe_error_arg(field)) {
-        let info: RedisRawValue = match redis::cmd("COMMAND").arg("INFO").arg("HTTL").query_async(con).await {
-            Ok(info) => info,
+        match command_available(con, "HTTL").await {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
             Err(error) if is_optional_hash_field_expiry_error(&error) => return Ok(()),
             Err(error) => return Err(error.to_string()),
-        };
-        if matches!(info, RedisRawValue::Nil)
-            || matches!(&info, RedisRawValue::Array(commands) if commands.is_empty() || matches!(commands.first(), Some(RedisRawValue::Nil)))
-        {
-            return Ok(());
         }
     }
 
@@ -6363,9 +6607,11 @@ mod tests {
             true,
             1,
             &mut super::RedisScanCountLimit::new(),
+            super::RedisValueScanControl::default(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .result;
         assert_eq!(first.total_keys, 60);
         assert_eq!(first.keys.len(), 1);
         assert_ne!(first.cursor, 0);
@@ -6380,9 +6626,11 @@ mod tests {
             true,
             1,
             &mut super::RedisScanCountLimit::new(),
+            super::RedisValueScanControl::default(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .result;
         assert_eq!(next.total_keys, 60);
         assert_eq!(next.cursor, 0);
     }
@@ -6412,9 +6660,11 @@ mod tests {
             false,
             1,
             &mut super::RedisScanCountLimit::new(),
+            super::RedisValueScanControl::default(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .result;
         assert_eq!(page.total_keys, 0);
         assert_eq!(page.keys.len(), 1);
         assert_eq!(page.keys[0].value_preview, "needle value");
@@ -6450,13 +6700,14 @@ mod tests {
                 true,
                 1,
                 &mut super::RedisScanCountLimit::new(),
+                super::RedisValueScanControl::default(),
             )
             .await;
             assert_eq!(attempts, 2);
             if scan_failure {
                 assert_eq!(result.unwrap_err(), noperm("scan").to_string());
             } else {
-                let page = result.unwrap();
+                let page = result.unwrap().result;
                 assert_eq!(page.total_keys, 0);
                 assert_eq!(page.keys.len(), 1);
             }
@@ -6479,6 +6730,7 @@ mod tests {
             true,
             1,
             &mut super::RedisScanCountLimit::new(),
+            super::RedisValueScanControl::default(),
         )
         .await
         .unwrap_err();
@@ -6554,6 +6806,7 @@ mod tests {
                 include_keys,
                 1,
                 &mut super::RedisScanCountLimit::new(),
+                super::RedisValueScanControl::default(),
             )
             .await
             .unwrap_err();
@@ -6571,6 +6824,7 @@ mod tests {
             false,
             1,
             &mut super::RedisScanCountLimit::new(),
+            super::RedisValueScanControl::default(),
         )
         .await
         .unwrap_err();
@@ -6587,9 +6841,11 @@ mod tests {
             false,
             1,
             &mut super::RedisScanCountLimit::new(),
+            super::RedisValueScanControl::default(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .result;
         assert_eq!(result.cursor, 0);
     }
 
@@ -8493,7 +8749,9 @@ mod tests {
         let mut config = redis_test_connection_config();
         config.redis_sentinel_nodes = listener.local_addr().unwrap().to_string();
         config.redis_sentinel_master = "dbx1271master".to_string();
-        let error = super::connect_sentinel_with_timeout(&config, Duration::from_millis(30)).await.unwrap_err();
+        let Err(error) = super::connect_sentinel_with_timeout(&config, Duration::from_millis(30)).await else {
+            panic!("Sentinel lookup exceeded its deadline");
+        };
         assert!(error.contains("Redis Sentinel lookup timed out"));
     }
 
@@ -10185,6 +10443,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn key_only_scan_keeps_dbsize_when_only_the_pipelined_scan_is_refused() {
+        let refused = redis::parse_redis_value(b"-ERR Server.Common.MaxItemsReturned(1000)\r\n").unwrap();
+        let mut con = FakeRedisConnection::new(vec![
+            RedisRawValue::Int(331_000),
+            refused,
+            scan_response("41", vec!["session:a"]),
+        ]);
+        let mut limit = super::RedisScanCountLimit::new();
+
+        let result =
+            super::scan_keys_batch_with_limit(&mut con, 0, "*session*", 10_000, 1, false, &mut limit).await.unwrap();
+
+        assert_eq!(result.total_keys, 331_000);
+        assert_eq!(result.cursor, 41);
+        assert_eq!(result.keys[0].key_display, "session:a");
+        assert_eq!(limit.max_count(), Some(1000));
+        assert_eq!(con.commands.len(), 2);
+        assert!(con.commands[0].contains("\r\nDBSIZE\r\n"));
+        assert!(con.commands[0].contains("\r\n10000\r\n"));
+        assert!(!con.commands[1].contains("\r\nDBSIZE\r\n"));
+        assert!(con.commands[1].contains("\r\n1000\r\n"));
+    }
+
+    #[tokio::test]
     async fn scan_keys_batch_starts_at_a_limit_learned_earlier() {
         let mut con = FakeRedisConnection::new(vec![RedisRawValue::Int(2), scan_response("0", vec!["session:a"])]);
         let mut limit = super::RedisScanCountLimit::with_max_count(Some(10000));
@@ -10229,6 +10511,152 @@ mod tests {
         let scans: Vec<&String> = con.commands.iter().filter(|packed| packed.contains("\r\nSCAN\r\n")).collect();
         assert_eq!(scans.len(), 2);
         assert!(scans[1].contains("\r\n10000\r\n"), "{:?}", scans[1]);
+    }
+
+    #[tokio::test]
+    async fn key_only_scan_pipelines_optional_dbsize_and_keeps_the_first_matches() {
+        let denied = redis::parse_redis_value(b"-NOPERM cannot read DBSIZE\r\n").unwrap();
+        let mut con = FakeRedisConnection::new(vec![denied, scan_response("41", vec!["session:a"])]);
+        let result = super::scan_keys_batch(&mut con, 0, "*session*", 10_000, 1, false).await.unwrap();
+        assert_eq!(con.commands.len(), 1);
+        assert!(con.commands[0].contains("\r\nDBSIZE\r\n"));
+        assert!(con.commands[0].contains("\r\nSCAN\r\n"));
+        assert_eq!(result.total_keys, 0);
+        assert_eq!(result.cursor, 41);
+        assert_eq!(result.keys[0].key_display, "session:a");
+        assert!(result.keys[0].key_type.is_empty());
+    }
+
+    #[tokio::test]
+    async fn consecutive_key_scans_reselect_after_switch_failure_or_console_access() {
+        let (address, server) = sentinel_mock(
+            None,
+            vec![vec![
+                SentinelMockReply::immediate("PING", b"+PONG\r\n"),
+                SentinelMockReply::immediate("SELECT", b"+OK\r\n"),
+                SentinelMockReply::immediate("SCAN", b"*2\r\n$1\r\n2\r\n*0\r\n"),
+                SentinelMockReply::immediate("SCAN", b"*2\r\n$1\r\n0\r\n*0\r\n"),
+                SentinelMockReply::immediate("SELECT", b"+OK\r\n"),
+                SentinelMockReply::immediate("SCAN", b"*2\r\n$1\r\n0\r\n*0\r\n"),
+                SentinelMockReply::immediate("SELECT", b"-ERR invalid DB index\r\n"),
+                SentinelMockReply::immediate("SELECT", b"+OK\r\n"),
+                SentinelMockReply::immediate("SCAN", b"*2\r\n$1\r\n0\r\n*0\r\n"),
+                SentinelMockReply::immediate("SELECT", b"+OK\r\n"),
+                SentinelMockReply::immediate("SCAN", b"*2\r\n$1\r\n0\r\n*0\r\n"),
+            ]],
+        )
+        .await;
+        let client = redis::Client::open(format!("redis://{address}")).unwrap();
+        let direct = super::RedisDirectConnection::new(client, Duration::from_secs(2)).await.unwrap();
+        let mut limit = super::RedisScanCountLimit::new();
+        for (db, cursor) in [(0, 1), (0, 2), (1, 1), (999, 1), (1, 2), (1, 3)] {
+            if cursor == 3 {
+                drop(direct.lock().await);
+            }
+            let result = direct.scan_keys_in_db(db, cursor, "*session*", 10_000, 1, false, &mut limit).await;
+            assert_eq!(result.is_err(), db == 999, "{result:?}");
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn value_scan_matches_a_reply_slower_than_the_connect_timeout() {
+        let connect_timeout = Duration::from_secs(1);
+        let (address, server) = sentinel_mock(
+            None,
+            vec![
+                vec![SentinelMockReply::immediate("PING", b"+PONG\r\n")],
+                vec![
+                    SentinelMockReply::immediate("PING", b"+PONG\r\n"),
+                    SentinelMockReply::immediate("SELECT", b"+OK\r\n"),
+                    SentinelMockReply::immediate("DBSIZE", b":1\r\n"),
+                    SentinelMockReply::immediate("SCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$8\r\nslow:key\r\n"),
+                    SentinelMockReply::immediate("TYPE", b"+string\r\n"),
+                    SentinelMockReply::immediate("TTL", b":-1\r\n"),
+                    SentinelMockReply {
+                        command: "GETRANGE",
+                        response: b"$6\r\nneedle\r\n".to_vec(),
+                        delay: connect_timeout + Duration::from_millis(250),
+                    },
+                ],
+            ],
+        )
+        .await;
+        let client = redis::Client::open(format!("redis://{address}")).unwrap();
+        let direct = super::RedisDirectConnection::new(client, connect_timeout).await.unwrap();
+        let mut connection = direct.value_scan_connection(0).await.unwrap();
+
+        let result = super::scan_values_page(&mut connection, 0, "*", "needle", false, 1000).await.unwrap();
+
+        server.await.unwrap();
+        assert_eq!(result.keys.iter().map(|key| key.key_display.as_str()).collect::<Vec<_>>(), ["slow:key"]);
+    }
+
+    #[tokio::test]
+    async fn cancelling_value_scan_interrupts_a_pending_read_and_keeps_the_current_cursor() {
+        struct SlowValueRead {
+            redis: FakeRedisConnection,
+            reading: Arc<tokio::sync::Notify>,
+        }
+
+        impl ConnectionLike for SlowValueRead {
+            fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, RedisRawValue> {
+                let packed = cmd.get_packed_command();
+                if packed == redis::cmd("TYPE").arg("key:slow").get_packed_command() {
+                    self.redis.commands.push(String::from_utf8(packed).unwrap());
+                    self.reading.notify_one();
+                    return Box::pin(std::future::pending());
+                }
+                self.redis.req_packed_command(cmd)
+            }
+
+            fn req_packed_commands<'a>(
+                &'a mut self,
+                cmd: &'a Pipeline,
+                offset: usize,
+                count: usize,
+            ) -> RedisFuture<'a, Vec<RedisRawValue>> {
+                self.redis.req_packed_commands(cmd, offset, count)
+            }
+
+            fn get_db(&self) -> i64 {
+                self.redis.get_db()
+            }
+        }
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let reading = Arc::new(tokio::sync::Notify::new());
+        let mut con = SlowValueRead {
+            redis: FakeRedisConnection::new(vec![
+                scan_response("99", vec!["key:found", "key:slow", "key:later"]),
+                bulk("string"),
+                RedisRawValue::Int(-1),
+                bulk("needle"),
+            ]),
+            reading: reading.clone(),
+        };
+        let progress = StdMutex::new(Vec::new());
+        let report = |checked, matched| progress.lock().unwrap().push((checked, matched));
+        let control = super::RedisValueScanControl::new(&cancel, &report);
+        let mut limit = super::RedisScanCountLimit::new();
+        let (page, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(
+                super::scan_values_page_controlled(&mut con, 7, "*", "needle", false, 1000, &mut limit, control),
+                async {
+                    reading.notified().await;
+                    cancel.cancel();
+                },
+            )
+        })
+        .await
+        .expect("cancellation should return while Redis is silent");
+        let page = page.unwrap();
+
+        assert!(page.cancelled);
+        assert_eq!(page.result.cursor, 7);
+        assert_eq!(page.result.keys.iter().map(|key| key.key_display.as_str()).collect::<Vec<_>>(), ["key:found"]);
+        assert_eq!(con.redis.command_count("TYPE"), 2);
+        assert_eq!(*progress.lock().unwrap(), [(1, 1)]);
     }
 
     /// Live check that a keyspace scan survives a server with a hard
@@ -12911,19 +13339,20 @@ mod tests {
         let mut config = redis_test_connection_config();
         config.host = "127.0.0.1".to_string();
         config.port = port("DBX_TEST_REDIS_PORT");
-        let mut con = super::connect_standalone(&config, &config.host, config.port, timeout).await.unwrap();
+        let con_pool = super::connect_standalone(&config, &config.host, config.port, timeout).await.unwrap();
+        let mut con = con_pool.lock().await;
         let mut pubsub = super::connect_pubsub(&config, &config.host, config.port, timeout).await.unwrap();
         let channel = format!("dbx1271:migration:{}", std::process::id());
         pubsub.subscribe(&channel).await.unwrap();
         let payload = b"\x00\xffmigration";
-        redis::cmd("PUBLISH").arg(&channel).arg(payload).query_async::<usize>(&mut con).await.unwrap();
+        redis::cmd("PUBLISH").arg(&channel).arg(payload).query_async::<usize>(&mut *con).await.unwrap();
         let message = tokio::time::timeout(timeout, pubsub.on_message().next()).await.unwrap().unwrap();
         assert_eq!(message.get_payload_bytes(), payload);
         pubsub.unsubscribe(&channel).await.unwrap();
         drop(pubsub);
 
         let mut monitor = super::connect_monitor(&config, &config.host, config.port, timeout).await.unwrap();
-        redis::cmd("PING").arg(&channel).query_async::<String>(&mut con).await.unwrap();
+        redis::cmd("PING").arg(&channel).query_async::<String>(&mut *con).await.unwrap();
         let mut stream = monitor.on_message::<String>();
         tokio::time::timeout(timeout, async {
             loop {
@@ -12941,9 +13370,10 @@ mod tests {
 
         config.redis_sentinel_nodes = format!("127.0.0.1:{}", port("DBX_TEST_REDIS_SENTINEL_PORT"));
         config.redis_sentinel_master = "dbx1271master".to_string();
-        let mut master = super::connect_sentinel(&config).await.unwrap();
-        assert_eq!(redis::cmd("PING").query_async::<String>(&mut master).await.unwrap(), "PONG");
-        let role: RedisRawValue = redis::cmd("ROLE").query_async(&mut master).await.unwrap();
+        let master_pool = super::connect_sentinel(&config).await.unwrap();
+        let mut master = master_pool.lock().await;
+        assert_eq!(redis::cmd("PING").query_async::<String>(&mut *master).await.unwrap(), "PONG");
+        let role: RedisRawValue = redis::cmd("ROLE").query_async(&mut *master).await.unwrap();
         let RedisRawValue::Array(role) = role else { panic!("expected ROLE array") };
         assert_eq!(role[0], bulk("master"));
 
@@ -12951,8 +13381,9 @@ mod tests {
         let tls_port = port("DBX_TEST_REDIS_TLS_PORT");
         assert!(super::connect_standalone(&config, &config.host, tls_port, timeout).await.is_err());
         config.url_params = Some("tls_insecure=true".to_string());
-        let mut tls = super::connect_standalone(&config, &config.host, tls_port, timeout).await.unwrap();
-        assert_eq!(redis::cmd("PING").query_async::<String>(&mut tls).await.unwrap(), "PONG");
+        let tls_pool = super::connect_standalone(&config, &config.host, tls_port, timeout).await.unwrap();
+        let mut tls = tls_pool.lock().await;
+        assert_eq!(redis::cmd("PING").query_async::<String>(&mut *tls).await.unwrap(), "PONG");
     }
 
     #[test]
@@ -12989,7 +13420,7 @@ mod tests {
         let mut config = redis_test_connection_config();
         config.ssl = true;
         config.client_cert_path = "/tmp/only-cert.pem".to_string();
-        let error = load_redis_tls_certificates(&config).err().expect("expected certificate error");
+        let error = load_redis_tls_certificates(&config).map(|_| ()).expect_err("expected certificate error");
         assert!(error.contains("configured together"), "{error}");
     }
 
@@ -12998,7 +13429,7 @@ mod tests {
         let mut config = redis_test_connection_config();
         config.ssl = true;
         config.ca_cert_path = "/tmp/dbx-missing-ca-certificate.pem".to_string();
-        let error = load_redis_tls_certificates(&config).err().expect("expected certificate error");
+        let error = load_redis_tls_certificates(&config).map(|_| ()).expect_err("expected certificate error");
         assert!(error.contains("Failed to read Redis TLS CA certificate"), "{error}");
         assert!(error.contains("/tmp/dbx-missing-ca-certificate.pem"), "{error}");
     }
@@ -13040,6 +13471,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: dbx_types::models::connection::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: dbx_types::models::connection::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: dbx_types::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: dbx_types::models::connection::default_keepalive_interval_secs(),
             ssl: false,

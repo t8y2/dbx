@@ -129,6 +129,10 @@ import { treeNodePinKey } from "@/lib/app/pinnedItems";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
 
+// Keep the rich detail hover panel from flashing while the pointer crosses the
+// tree; plain overflow-label tooltips still open immediately.
+const SIDEBAR_DETAIL_TOOLTIP_DELAY_MS = 3000;
+
 const { t } = useI18n();
 
 const labelRef = ref<HTMLElement>();
@@ -1763,7 +1767,7 @@ function onKeydown(event: KeyboardEvent) {
   </div>
 
   <div v-else @contextmenu="onTreeItemContextMenu">
-    <LightTooltip :text="visibleLabel(node)" :disabled="isTooltipDisabled()" side="right" :side-offset="8" :delay="0" :close-delay="30" :surface="detailTooltip ? 'popover' : 'foreground'">
+    <LightTooltip :text="visibleLabel(node)" :disabled="isTooltipDisabled()" side="right" :side-offset="8" :delay="detailTooltip?.rows.length ? SIDEBAR_DETAIL_TOOLTIP_DELAY_MS : 0" :focus-delay="0" :close-delay="30" :surface="detailTooltip ? 'popover' : 'foreground'">
       <div
         ref="rowRef"
         class="group flex cursor-default items-center gap-2 px-2 relative outline-none"

@@ -10,6 +10,8 @@ const props = withDefaults(
     side?: FloatingSide;
     sideOffset?: number;
     delay?: number;
+    /** Delay for keyboard-focus opens; falls back to `delay` when unset. */
+    focusDelay?: number;
     closeDelay?: number;
     openOnFocus?: boolean;
     nowrap?: boolean;
@@ -299,7 +301,8 @@ function scheduleOpen(source: "hover" | "focus" = "hover") {
   if (Date.now() < suppressOpenUntil) return;
   if (isDisabled() || !hasContent.value) return;
   clearTimer();
-  timer = setTimeout(() => open(source), props.delay);
+  const delay = source === "focus" ? (props.focusDelay ?? props.delay) : props.delay;
+  timer = setTimeout(() => open(source), delay);
 }
 
 function scheduleFocusOpen() {

@@ -8,7 +8,8 @@ export function effortSelectionEquals(left: AiEffortSelection | null, right: AiE
   return !!left && left.kind === right.kind && ("value" in left ? left.value === ("value" in right ? right.value : undefined) : !("value" in right));
 }
 
-function effortSelectionSupported(capability: AiEffortCapability, selection: AiEffortSelection): boolean {
+/** Whether one effort selection is offered by a model's resolved capability. */
+export function effortSelectionSupported(capability: AiEffortCapability, selection: AiEffortSelection): boolean {
   if (selection.kind === "providerDefault") return true;
   if (capability.kind === "enum") {
     return capability.options.some((option) => effortSelectionEquals(option.selection, selection));

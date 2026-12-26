@@ -20,6 +20,7 @@ const request = { connectionId: "conn%1", database: "app", schema: "public", tab
 function makeStore() {
   return {
     invalidateMetadataCache: vi.fn(),
+    invalidateCompletionCache: vi.fn(),
     loadDatabases: vi.fn(async () => undefined),
     refreshObjectListTreeNode: vi.fn(async () => undefined),
   } satisfies SqlMetadataRefreshStore;
@@ -55,6 +56,7 @@ describe("refreshMetadataAfterSqlExecution", () => {
     await refreshMetadataAfterSqlExecution(store, request.connectionId, request.database, "ALTER TABLE public.users ADD COLUMN email TEXT");
 
     expect(store.invalidateMetadataCache).toHaveBeenCalledWith(request.connectionId, request.database, "public");
+    expect(store.invalidateCompletionCache).toHaveBeenCalledWith(request.connectionId, request.database);
     expect(store.refreshObjectListTreeNode).toHaveBeenCalledWith(request.connectionId, request.database, "public");
     expect(mocks.persisted.size).toBe(0);
 
@@ -84,9 +86,32 @@ describe("refreshMetadataAfterSqlExecution", () => {
     await refreshMetadataAfterSqlExecution(store, request.connectionId, request.database, "DROP DATABASE legacy", "public");
 
     expect(store.invalidateMetadataCache).toHaveBeenCalledWith(request.connectionId);
+    expect(store.invalidateCompletionCache).toHaveBeenCalledWith(request.connectionId);
     expect(store.loadDatabases).toHaveBeenCalledWith(request.connectionId, { force: true });
     expect(store.refreshObjectListTreeNode).not.toHaveBeenCalled();
     expect(mocks.persisted.size).toBe(0);
+  });
+
+  it("refreshes the database selected by a USE statement in the same batch", async () => {
+    const store = makeStore();
+    await refreshMetadataAfterSqlExecution(store, request.connectionId, "app", "USE inventory; ALTER TABLE dbo.products ADD qty int;", "dbo", {
+      databaseType: "sqlserver",
+    });
+
+    expect(store.invalidateMetadataCache).toHaveBeenCalledWith(request.connectionId, "inventory", "dbo");
+    expect(store.invalidateCompletionCache).toHaveBeenCalledWith(request.connectionId, "inventory");
+    expect(store.refreshObjectListTreeNode).toHaveBeenCalledWith(request.connectionId, "inventory", "dbo");
+  });
+
+  it("refreshes a cross-database DDL target resolved by the dialect", async () => {
+    const store = makeStore();
+    await refreshMetadataAfterSqlExecution(store, request.connectionId, "app", "ALTER TABLE db2.users ADD COLUMN email varchar(255)", undefined, {
+      databaseType: "mysql",
+    });
+
+    expect(store.invalidateMetadataCache).toHaveBeenCalledWith(request.connectionId, "db2", undefined);
+    expect(store.invalidateCompletionCache).toHaveBeenCalledWith(request.connectionId, "db2");
+    expect(store.refreshObjectListTreeNode).toHaveBeenCalledWith(request.connectionId, "db2", undefined);
   });
 
   it("ignores read-only SQL", async () => {
@@ -97,9 +122,22 @@ describe("refreshMetadataAfterSqlExecution", () => {
     await refreshMetadataAfterSqlExecution(store, request.connectionId, request.database, "SELECT * FROM users");
 
     expect(store.invalidateMetadataCache).not.toHaveBeenCalled();
+    expect(store.invalidateCompletionCache).not.toHaveBeenCalled();
     expect(store.refreshObjectListTreeNode).not.toHaveBeenCalled();
     expect(store.loadDatabases).not.toHaveBeenCalled();
     expect(mocks.deleteSchemaCachePrefix).not.toHaveBeenCalled();
     await expect(loadObjectDdl(request)).resolves.toMatchObject({ ddl: "cached ddl", cacheStatus: "memory" });
+  });
+
+  it("ignores DDL text inside string literals", async () => {
+    const store = makeStore();
+    await refreshMetadataAfterSqlExecution(store, request.connectionId, request.database, "SELECT 'DROP DATABASE legacy; ALTER TABLE public.users ADD email text'", "public", {
+      databaseType: "postgres",
+    });
+
+    expect(store.invalidateMetadataCache).not.toHaveBeenCalled();
+    expect(store.invalidateCompletionCache).not.toHaveBeenCalled();
+    expect(store.refreshObjectListTreeNode).not.toHaveBeenCalled();
+    expect(store.loadDatabases).not.toHaveBeenCalled();
   });
 });

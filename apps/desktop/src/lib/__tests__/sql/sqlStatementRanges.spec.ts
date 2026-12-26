@@ -749,6 +749,35 @@ END`;
     expect(ranges[0].sql).not.toContain("\n/");
   });
 
+  it.each(["", "\n/"])("keeps compound Oracle trigger timing sections inside the outer END (delimiter %j)", (delimiter) => {
+    const trigger = `CREATE OR REPLACE EDITIONABLE TRIGGER "APP"."TR_COUNT"
+FOR INSERT OR UPDATE ON "APP"."ORDERS"
+COMPOUND /* timing sections */ TRIGGER
+  order_count PLS_INTEGER := 0;
+  PROCEDURE increment_count IS
+  BEGIN
+    order_count := order_count + 1;
+  END increment_count;
+
+  BEFORE EACH ROW IS
+  BEGIN
+    IF INSERTING THEN
+      increment_count;
+    END IF;
+  END BEFORE EACH ROW;
+
+  AFTER STATEMENT IS
+  BEGIN
+    NULL;
+  END AFTER STATEMENT;
+END "TR_COUNT";`;
+    const sql = `${trigger}${delimiter}\nALTER TRIGGER "APP"."TR_COUNT" ENABLE;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "oracle"))).toEqual([trigger, 'ALTER TRIGGER "APP"."TR_COUNT" ENABLE']);
+    expect(rangeSqlTexts(executableStatementRanges(sql, "oracle"))).toEqual([trigger, 'ALTER TRIGGER "APP"."TR_COUNT" ENABLE']);
+    expect(statementRangeAtCursor(sql, sql.indexOf("NULL;"), "oracle")?.sql).toBe(trigger);
+  });
+
   it("keeps issue #2405 Oracle PL/SQL block together without a slash delimiter", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges(oracleIssue2405PlSql, "oracle"))).toEqual([oracleIssue2405PlSql]);
   });
@@ -1994,6 +2023,28 @@ COMMENT = '测试';`;
 
     expect(statementRangeAtCursor(sql, indexOf(sql, "TRUNCATE"), "mysql")?.sql.trim()).toBe(sql.slice(0, -1));
     expect(rangeSqlTexts(executableStatementRanges(sql, "mysql"))).toEqual([sql.slice(0, -1)]);
+  });
+
+  it.each(['ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table\nPROPERTIES ("swap" = "true");', "ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table;", "ALTER TABLE t\nREPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);"])(
+    "keeps Doris ALTER TABLE replace clauses with the statement: %s",
+    (ddl) => {
+      const sql = `SELECT 1;\n${ddl}\nSELECT 2;`;
+
+      expect(statementRangeAtCursor(sql, indexOf(sql, "REPLACE"), "doris")?.sql.trim()).toBe(ddl.slice(0, -1));
+      expect(rangeSqlTexts(executableStatementRanges(sql, "doris"))).toEqual(["SELECT 1", ddl.slice(0, -1), "SELECT 2"]);
+    },
+  );
+
+  it("keeps StarRocks ALTER TABLE replace partition clauses with the statement", () => {
+    const sql = "ALTER TABLE t\nREPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);";
+
+    expect(rangeSqlTexts(executableStatementRanges(sql, "starrocks"))).toEqual([sql.slice(0, -1)]);
+  });
+
+  it("keeps REPLACE INTO separate from a preceding Doris alter statement", () => {
+    const sql = "ALTER TABLE t ADD COLUMN c INT\nREPLACE INTO t VALUES (1);";
+
+    expect(rangeSqlTexts(executableStatementRanges(sql, "doris"))).toEqual(["ALTER TABLE t ADD COLUMN c INT", "REPLACE INTO t VALUES (1)"]);
   });
 
   it("keeps standalone truncate table statements separate from preceding alter statements", () => {

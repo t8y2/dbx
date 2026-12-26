@@ -122,6 +122,26 @@ public final class DdlBuilder {
         boolean defaultBeforeNotNull,
         boolean inlineComments
     ) {
+        return buildTableDdl(
+            schema, table, columns, indexes, foreignKeys, checkConstraints,
+            useBacktick, includeColumnComments, tableComment, defaultBeforeNotNull, inlineComments, false
+        );
+    }
+
+    public static String buildTableDdl(
+        String schema,
+        String table,
+        List<ColumnInfo> columns,
+        List<IndexInfo> indexes,
+        List<ForeignKeyInfo> foreignKeys,
+        List<CheckConstraintInfo> checkConstraints,
+        boolean useBacktick,
+        boolean includeColumnComments,
+        String tableComment,
+        boolean defaultBeforeNotNull,
+        boolean inlineComments,
+        boolean moneyTakesPrecision
+    ) {
         String tableRef = qualifiedName(schema, table, useBacktick);
         List<String> columnLines = new ArrayList<>();
         for (ColumnInfo column : columns) {
@@ -129,7 +149,7 @@ public final class DdlBuilder {
             line.append("  ");
             line.append(quoteIdent(column.getName(), useBacktick));
             line.append(" ");
-            line.append(columnTypeSql(column));
+            line.append(columnTypeSql(column, moneyTakesPrecision));
             String identityClause = sqlServerIdentityClause(column.getExtra());
             if (identityClause != null) {
                 line.append(" ").append(identityClause);
@@ -472,14 +492,15 @@ public final class DdlBuilder {
         return quoteIdent(schema, useBacktick) + "." + quoteIdent(name, useBacktick);
     }
 
-    private static String columnTypeSql(ColumnInfo column) {
+    private static String columnTypeSql(ColumnInfo column, boolean moneyTakesPrecision) {
         String type = column.getData_type();
         String normalized = type.toLowerCase(Locale.ROOT);
         Integer characterLength = column.getCharacter_maximum_length();
         if (isCharacterType(normalized) && characterLength != null && characterLength > 0) {
             return type + "(" + characterLength + ")";
         }
-        if (isNumericType(normalized) && column.getNumeric_precision() != null) {
+        boolean takesPrecision = isNumericType(normalized) || (moneyTakesPrecision && "money".equals(normalized));
+        if (takesPrecision && column.getNumeric_precision() != null) {
             if (column.getNumeric_scale() != null) {
                 return type + "(" + column.getNumeric_precision() + ", " + column.getNumeric_scale() + ")";
             }
@@ -491,6 +512,7 @@ public final class DdlBuilder {
     private static boolean isCharacterType(String normalized) {
         return "character varying".equals(normalized)
             || "varchar".equals(normalized)
+            || "lvarchar".equals(normalized)
             || "varchar2".equals(normalized)
             || "nvarchar".equals(normalized)
             || "nvarchar2".equals(normalized)

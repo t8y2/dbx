@@ -111,6 +111,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   const persistedCompletionTablesMemo = new Map<string, PersistedCompletionTables | null>();
   const persistedCompletionTablesInFlight = new Map<string, Promise<PersistedCompletionTables | null>>();
   const persistedCompletionColumnsInFlight = new Map<string, Promise<SqlCompletionColumn[]>>();
+  const pendingSchemaCacheDeletes = new Map<string, Promise<void>>();
+  const pendingSchemaCacheWrites = new Map<string, Promise<void>>();
   const PERSISTED_COMPLETION_TABLES_MEMO_MAX = 32;
   // A persisted column/Mongo snapshot is served immediately and revalidated in
   // the background once per session, so an external ALTER or a newly added
@@ -288,13 +290,22 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     }
   }
 
-  async function deleteSchemaCachePrefixBestEffort(prefix: string): Promise<void> {
-    try {
-      const method = (api as unknown as Record<string, unknown>).deleteSchemaCachePrefix;
-      if (typeof method === "function") await (method as (cachePrefix: string) => Promise<void>)(prefix);
-    } catch {
-      // Best effort for persisted metadata.
-    }
+  function deleteSchemaCachePrefixBestEffort(prefix: string): Promise<void> {
+    // Let older writes finish before deleting them. Reads bypass this scope
+    // until deletion settles, while fresh writes wait behind it.
+    const previousDeletes = [...pendingSchemaCacheDeletes].filter(([other]) => prefix.startsWith(other) || other.startsWith(prefix)).map(([, pending]) => pending);
+    const previousWrites = [...pendingSchemaCacheWrites].filter(([key]) => key.startsWith(prefix)).map(([, pending]) => pending);
+    const deletion = Promise.all([...previousDeletes, ...previousWrites])
+      .then(async () => {
+        const method = (api as unknown as Record<string, unknown>).deleteSchemaCachePrefix;
+        if (typeof method === "function") await (method as (cachePrefix: string) => Promise<void>)(prefix);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingSchemaCacheDeletes.get(prefix) === deletion) pendingSchemaCacheDeletes.delete(prefix);
+      });
+    pendingSchemaCacheDeletes.set(prefix, deletion);
+    return deletion;
   }
   async function deletePersistedCompletionForConnection(connectionId: string): Promise<void> {
     const prefix = completionCachePrefixForConnection(connectionId);
@@ -473,6 +484,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   }
 
   async function loadSchemaCacheOptional<T>(cacheKey: string): Promise<T | null> {
+    if ([...pendingSchemaCacheDeletes.keys()].some((prefix) => cacheKey.startsWith(prefix))) return null;
     let method: unknown;
     try {
       // Vitest module mocks throw on missing exports; production bundles simply
@@ -509,7 +521,16 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       return;
     }
     if (typeof method !== "function") return;
-    void (method as (key: string, value: unknown) => Promise<void>)(cacheKey, payload).catch(() => undefined);
+    const previousDeletes = [...pendingSchemaCacheDeletes].filter(([prefix]) => cacheKey.startsWith(prefix)).map(([, pending]) => pending);
+    const previousWrite = pendingSchemaCacheWrites.get(cacheKey);
+    const save = method as (key: string, value: unknown) => Promise<void>;
+    const write = Promise.all([...previousDeletes, previousWrite])
+      .then(() => save(cacheKey, payload))
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingSchemaCacheWrites.get(cacheKey) === write) pendingSchemaCacheWrites.delete(cacheKey);
+      });
+    pendingSchemaCacheWrites.set(cacheKey, write);
   }
 
   async function loadPersistedCompletionTables(connectionId: string, database: string, schema?: string, catalog?: string): Promise<PersistedCompletionTables | null> {

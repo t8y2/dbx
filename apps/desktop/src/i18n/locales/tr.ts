@@ -1641,6 +1641,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent başlatma hatası, güvenlik yazılımının DBX Agent dosyalarını tarıyor veya engelliyor olmasından kaynaklanabilir. Lütfen aşağıdaki dizini güvenlik yazılımınızın güvenilen bölgelerine (beyaz listesine) ekleyin ve ardından yeniden deneyin: {dir}",
     disconnectSelectedPartialFailures: "{succeeded} bağlantı kesildi, {failed} başarısız oldu: {failures}",
     disconnectAllFailed: "Bağlantı kesilemedi: {failures}",
+    oraclePasswordExpiredHint: "Bu Oracle hesabının parolasının süresi dolmuş (ORA-28001). Lütfen açılır pencerede yeni bir parola belirleyin veya parolayı sunucu tarafında sıfırladıktan sonra yeniden deneyin.",
   },
   editor: {
     duckdbDraining: "Önceki DuckDB sorgusu hâlâ durduruluyor. Lütfen birazdan tekrar deneyin.",

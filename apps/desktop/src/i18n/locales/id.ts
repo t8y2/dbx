@@ -1903,6 +1903,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent gagal dimulai mungkin karena perangkat lunak keamanan sedang memindai atau memblokir file Agent DBX. Tambahkan direktori berikut ke daftar tepercaya (whitelist) perangkat lunak keamanan, lalu coba lagi: {dir}",
     disconnectSelectedPartialFailures: "Berhasil memutus {succeeded} koneksi, {failed} gagal: {failures}",
     disconnectAllFailed: "Gagal memutus: {failures}",
+    oraclePasswordExpiredHint: "Kata sandi akun Oracle ini telah kedaluwarsa (ORA-28001), silakan atur kata sandi baru di dialog pop-up atau reset kata sandi di server lalu coba lagi.",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

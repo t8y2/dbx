@@ -2448,6 +2448,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Сбой запуска агента может быть вызван тем, что программа безопасности сканирует или блокирует файлы агента DBX. Добавьте следующий каталог в доверенную зону (белый список) программы безопасности и повторите попытку: {dir}",
     disconnectSelectedPartialFailures: "Отключено {succeeded} подключений, {failed} не удалось: {failures}",
     disconnectAllFailed: "Ошибка отключения: {failures}",
+    oraclePasswordExpiredHint: "Срок действия пароля этой учётной записи Oracle истёк (ORA-28001). Задайте новый пароль в диалоговом окне или сбросьте пароль на сервере и повторите попытку.",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",

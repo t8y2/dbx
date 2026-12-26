@@ -1715,6 +1715,7 @@ pub enum AgentMethod {
     ValidateSession,
     CancelSession,
     TestConnection,
+    ChangeExpiredPassword,
     ValidateConnection,
     ConnectionInfo,
     ListDatabases,
@@ -1761,7 +1762,7 @@ pub enum AgentMethod {
 }
 
 impl AgentMethod {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::Handshake,
         Self::Connect,
         Self::OpenSession,
@@ -1769,6 +1770,7 @@ impl AgentMethod {
         Self::ValidateSession,
         Self::CancelSession,
         Self::TestConnection,
+        Self::ChangeExpiredPassword,
         Self::ValidateConnection,
         Self::ConnectionInfo,
         Self::ListDatabases,
@@ -1820,6 +1822,7 @@ impl AgentMethod {
             Self::ValidateSession => "validate_session",
             Self::CancelSession => "cancel_session",
             Self::TestConnection => "test_connection",
+            Self::ChangeExpiredPassword => "change_expired_password",
             Self::ValidateConnection => "validate_connection",
             Self::ConnectionInfo => "connection_info",
             Self::ListDatabases => "list_databases",

@@ -2538,6 +2538,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "El inicio del Agent falló, posiblemente porque el software de seguridad está escaneando o bloqueando los archivos del Agent de DBX. Añada el siguiente directorio a la zona de confianza (lista blanca) del software de seguridad y vuelva a intentarlo: {dir}",
     disconnectSelectedPartialFailures: "Se desconectaron {succeeded} conexiones, {failed} fallidas: {failures}",
     disconnectAllFailed: "Error al desconectar: {failures}",
+    oraclePasswordExpiredHint: "La contraseña de esta cuenta de Oracle ha caducado (ORA-28001). Establezca una nueva contraseña en el cuadro de diálogo o restablézcala en el servidor y vuelva a intentarlo.",
   },
   editor: {
     duckdbDraining: "La consulta anterior de DuckDB aún se está deteniendo. Vuelva a intentarlo en breve.",

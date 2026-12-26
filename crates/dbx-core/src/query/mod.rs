@@ -7129,7 +7129,7 @@ async fn exec_tx_pg_statements(
         .map_err(|_| {
             format!("Failed to begin transaction: timed out after {} seconds", budget.recycle_timeout.as_secs())
         })?
-        .map_err(|e| format!("Failed to begin transaction: {}", e))?;
+        .map_err(|e| format!("Failed to begin transaction: {}", db::postgres::pg_error_to_string_plain(e)))?;
     let mut total_affected: u64 = 0;
     for (i, sql) in statements.iter().enumerate() {
         let pg_cancel_token = tx.client().cancel_token();
@@ -7142,7 +7142,7 @@ async fn exec_tx_pg_statements(
             async {
                 tx.execute(sql, &[]).await.map_err(|error| {
                     is_server_error = error.as_db_error().is_some();
-                    error.to_string()
+                    db::postgres::pg_error_to_string_plain(error)
                 })
             },
         )
@@ -7153,7 +7153,7 @@ async fn exec_tx_pg_statements(
     tokio::time::timeout(budget.cleanup_timeout, tx.commit())
         .await
         .map_err(|_| format!("COMMIT timed out after {} seconds", budget.cleanup_timeout.as_secs()))?
-        .map_err(|e| format!("COMMIT failed: {}", e))?;
+        .map_err(|e| format!("COMMIT failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
     Ok(total_affected)
 }
 
@@ -15037,6 +15037,19 @@ done
         )
         .await
         .expect("empty schema executes via PG transaction without SET/RESET search_path");
+
+        let refused = exec_tx_pg_inner(
+            pool.clone(),
+            Some(DatabaseType::Postgres),
+            &["SELECT 1".to_string()],
+            None,
+            std::time::Instant::now(),
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect_err("the mock server refuses every SELECT");
+        assert!(refused.to_string().contains("ERROR: probe unavailable (SQLSTATE 42601)"), "{refused}");
 
         {
             let client = pool.get().await.expect("checkout client for empty snapshot rotation");

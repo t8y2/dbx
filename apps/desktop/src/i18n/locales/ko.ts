@@ -11272,6 +11272,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: { title: "검색 및 컨텍스트", description: "연결과 데이터베이스를 나열하고 모델에 제공할 스키마 정보를 가져옵니다." },
+      dataTransfer: { title: "데이터베이스 마이그레이션", description: "MySQL 호환 데이터베이스 마이그레이션을 미리 보고 실행, 모니터링, 취소할 수 있습니다." },
       sqlQuery: { title: "SQL 쿼리", description: "쿼리와 스크립트를 실행합니다. 각 문장의 위험은 호출마다 분류합니다." },
       sqlSession: { title: "세션 및 트랜잭션", description: "호출 간에 세션을 유지하고 트랜잭션을 제어합니다." },
       sqlSchema: { title: "스키마 개체", description: "테이블, 열 및 루틴 소스를 살펴봅니다." },
@@ -11738,6 +11739,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server 연결된 서버 미리 로드",
     sidebarPreloadSqlServerLinkedServersDescription: "끄면 SQL Server 연결을 펼칠 때 연결된 서버 열거를 건너뛰고, '연결된 서버' 그룹을 펼칠 때 로드합니다.",
+    mcpToolPrepareTransfer: "데이터베이스 마이그레이션 준비",
+    mcpToolStartTransfer: "데이터베이스 마이그레이션 시작",
+    mcpToolTransferStatus: "마이그레이션 상태 확인",
+    mcpToolCancelTransfer: "데이터베이스 마이그레이션 취소",
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",

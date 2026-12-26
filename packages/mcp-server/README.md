@@ -17,7 +17,7 @@ The MCP protocol, connection loading, SQL safety, schema access, Redis support, 
 
 ## Features
 
-- **18 MCP tools** for connection and database discovery, schemas, SQL, Redis, sessions, messages, and DBX UI integration
+- **58 MCP tools in the default build** for connection and database discovery, schemas, SQL, Redis, sessions, transfers, messages, product providers, plugins, and DBX UI integration
 - **Precompiled native binaries** with no local Rust, Cargo, Python, or C/C++ build requirement
 - **No `better-sqlite3` runtime dependency** and no Node native-addon ABI coupling
 - **Local, Web, and Docker modes** using the same tool interface
@@ -159,6 +159,10 @@ Ask the MCP client to:
 | `dbx_query` | Run one read-only SQL statement (SELECT, SHOW, DESC/DESCRIBE, EXPLAIN or WITH), with optional per-call `timeout_secs` (1–3600); writes, DDL, multi-statement scripts, EXPLAIN ANALYZE and locking reads are rejected |
 | `dbx_explain_query` | Return the dialect-aware estimated execution plan (structured summary and raw plan) for one read-only SQL query without executing it (no EXPLAIN ANALYZE), with optional `timeout_secs` (1–60) |
 | `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script), with optional per-call `timeout_secs` (1–3600) |
+| `dbx_prepare_transfer` | Validate a MySQL-compatible transfer, including OceanBase MySQL mode, and return a non-destructive preview |
+| `dbx_start_transfer` | Start a confirmed MySQL-compatible transfer, including OceanBase MySQL mode, and return a `transfer_id` |
+| `dbx_transfer_status` | Read transfer status and item results by `transfer_id` |
+| `dbx_cancel_transfer` | Request cancellation of a running transfer |
 | `dbx_open_session` | Open a stateful SQL query session pinned to one backend connection |
 | `dbx_close_session` | Close a session and release its pinned connection resources |
 | `dbx_execute_redis_command` | Execute a Redis command |
@@ -182,6 +186,24 @@ When connection scoping is enabled, mutating connection tools and desktop UI too
 - Optional `payload_char_limit` (1–65536 characters) trims previews to fit the remaining 256 KiB JSON budget. Binary previews use complete Base64 groups. Trimming preserves message metadata and sets `payloadTruncated: true` and `payloadBytes`. The response reports broker partial reads with `incomplete` and whole-message omissions with `outputTruncated`.
 
 `dbx_list_databases` returns only database names allowed by the selected connection's MCP database scope. `dbx_send_message` is available when message-queue support is included in the server build.
+
+For a MySQL-to-MySQL transfer, call `dbx_prepare_transfer` first, review the result, then call `dbx_start_transfer` with the same source and target and `confirm: true`:
+
+```json
+{
+  "source": { "connection_id": "mysql-source", "database": "app", "schema": "app" },
+  "target": { "connection_id": "mysql-target", "database": "app_copy", "schema": "app_copy" },
+  "tables": ["users", "orders"],
+  "create_table": true,
+  "content": "structure_and_data",
+  "mode": "append",
+  "confirm": true
+}
+```
+
+For MySQL and OceanBase MySQL mode, set `source.schema` to `source.database`. Optional `table_filters` keys must name selected tables. Each value can be a predicate or a single read-only `SELECT` or `WITH` query. Local and Web MCP check all filter reads against the selected source database before preview and start, including reads in joins and subqueries.
+
+The returned `transfer_id` can be passed to `dbx_transfer_status` or `dbx_cancel_transfer`. Status responses include the task state and persisted table-level items such as pending, running, succeeded, failed, or cancelled.
 
 Salesforce connections take SOQL through `dbx_execute_query` and list objects through `dbx_list_tables`. `dbx_execute_batch` and `dbx_open_session` are refused: SOQL is read-only, and every call is a stateless REST request with no session to pin. A record write is a two-step confirmed operation — `dbx_salesforce_prepare_write` returns a summary plus a single-use `confirm_token` that expires after 5 minutes, a person approves that summary, and `dbx_salesforce_apply_write` sends exactly the prepared statement. Preparing needs the per-connection **Allow DML** switch in DBX Settings → MCP, which is off by default, and Salesforce cannot roll an applied write back.
 
@@ -472,7 +494,7 @@ MCP 协议、连接读取、SQL 安全检查、Schema、Redis、MongoDB、Web �
 
 ### 主要能力
 
-- 18 个 MCP 工具，涵盖连接和数据库发现、Schema、SQL、Redis、会话、消息队列和 DBX 桌面集成
+- 默认构建包含 58 个 MCP 工具，涵盖连接和数据库发现、Schema、SQL、Redis、会话、数据库迁移、消息队列、Nacos、Consul、插件和 DBX 桌面集成
 - 不依赖 `better-sqlite3`，没有 Node 原生模块 ABI 问题
 - 支持本地 DBX、DBX Web 和 Docker
 - 可选 Streamable HTTP 传输，使用 Bearer Token 保护；stdio 仍为默认方式
@@ -565,6 +587,10 @@ MCP 配置：
 | `dbx_get_schema_context` | 获取适合 AI 使用的紧凑 Schema 上下文 |
 | `dbx_execute_query` | 执行 SQL 或支持的 MongoDB Shell 命令，默认返回 100 行，可用 `max_rows` 参数提高到最多 1000 行 |
 | `dbx_execute_batch` | 一次执行包含多条语句的 SQL 脚本，按语句返回结果（多语句脚本搭配 `use_transaction` 时返回单个合并结果） |
+| `dbx_prepare_transfer` | 校验 MySQL 兼容数据库迁移并返回不修改目标库的预览，支持 OceanBase MySQL 模式 |
+| `dbx_start_transfer` | 在确认后启动 MySQL 兼容数据库迁移并返回 `transfer_id`，支持 OceanBase MySQL 模式 |
+| `dbx_transfer_status` | 按 `transfer_id` 查询迁移状态和项目结果 |
+| `dbx_cancel_transfer` | 请求取消正在运行的迁移 |
 | `dbx_open_session` | 为 SQL 连接打开固定后端连接的有状态查询会话 |
 | `dbx_close_session` | 关闭会话并释放固定连接资源 |
 | `dbx_execute_redis_command` | 执行 Redis 命令 |
@@ -575,6 +601,8 @@ MCP 配置：
 | `dbx_send_message` | 向支持的消息队列 Topic 发送消息 |
 | `dbx_open_table` | 在 DBX 桌面端打开表 |
 | `dbx_execute_and_show` | 执行查询并在 DBX 桌面端展示结果 |
+
+迁移 MySQL 或 OceanBase MySQL 模式的数据时，`source.schema` 必须与 `source.database` 一致。可选的 `table_filters` 以选中的表名为键，值可以是筛选条件或单条只读 `SELECT`、`WITH` 查询。本地和 Web MCP 都会在预览和启动前校验读取范围，联表和子查询也只能读取本次选定的源库。
 
 `dbx_execute_query` 支持可选参数 `max_rows`（取值 1–1000，默认 100；越界值会被夹取到范围内，而不是报错）。该参数仅对 SQL 连接生效：MongoDB shell 命令始终最多返回 100 行，路由到批量执行器的多语句脚本每条语句最多返回 100 行。
 

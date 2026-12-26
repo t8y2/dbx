@@ -471,11 +471,25 @@ pub struct TransferRequest {
     pub oracle_packages: Option<crate::schema::oracle_routines::OraclePackageTransferRequest>,
 }
 
+/// Whether executing a transfer can change target structure or otherwise
+/// perform a destructive operation that requires the Full/dangerous tier.
+///
+/// Keep this predicate in the transfer engine so MCP and CLI authorization
+/// enforce the same boundary. Data-only append, upsert and duplicate-skipping
+/// transfers need only Write access.
+pub fn transfer_requires_full_access(request: &TransferRequest, skip_target_foreign_key_checks: bool) -> bool {
+    request.create_table
+        || matches!(request.content, TransferContent::StructureOnly)
+        || matches!(request.mode, TransferMode::Overwrite)
+        || request.drop_target_before_create
+        || skip_target_foreign_key_checks
+}
+
 fn default_quote_target_column_names() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferOwnershipPreview {
     pub missing_owners: Vec<String>,
@@ -487,7 +501,7 @@ pub struct TransferOwnershipPreview {
     /// re-reads source and target metadata before executing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structure: Option<TransferStructurePreview>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", skip_deserializing)]
     pub oracle_packages: Option<crate::schema::oracle_routines::OraclePackageTransferPreview>,
 }
 
@@ -496,7 +510,7 @@ pub struct TransferOwnershipPreview {
 /// Built without executing any DDL: it reuses the same resolution and DDL planning the
 /// actual pass runs, so the confirmation dialog shows the real rename/create/cleanup
 /// statements and the real source→target→backup mapping.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferRebuildPreview {
     pub sql: String,
@@ -510,7 +524,7 @@ pub struct TransferRebuildPreview {
     pub cleanup_sql: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferRebuildPreviewTable {
     pub source_table: String,
@@ -524,7 +538,7 @@ pub struct TransferRebuildPreviewTable {
 /// Plans rather than executes: every statement comes from the generator the execution pass
 /// uses for the same operation, so preview and execution can never disagree on the DDL they
 /// render. It is still a preview — the target is re-inspected when the transfer starts.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferStructurePreview {
     pub sql: String,
@@ -536,7 +550,7 @@ pub struct TransferStructurePreview {
 }
 
 /// One user-facing logical operation produced by the structure transfer planner.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum TransferStructureOperationKind {
     CreateSchema,
@@ -550,7 +564,7 @@ pub enum TransferStructureOperationKind {
     AddComment,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferStructureOperation {
     pub kind: TransferStructureOperationKind,
@@ -596,7 +610,7 @@ impl TransferStructureOperation {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferStructurePreviewTable {
     #[serde(skip)]
@@ -20164,6 +20178,25 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_table_names: Default::default(),
                 oracle_packages: None,
             }
+        }
+
+        #[test]
+        fn structural_transfer_requires_full_access() {
+            let mut request = base_request();
+            request.create_table = false;
+            request.content = TransferContent::DataOnly;
+            assert!(!transfer_requires_full_access(&request, false));
+
+            request.create_table = true;
+            assert!(transfer_requires_full_access(&request, false));
+            request.create_table = false;
+            request.content = TransferContent::StructureOnly;
+            assert!(transfer_requires_full_access(&request, false));
+            request.content = TransferContent::DataOnly;
+            request.mode = TransferMode::Overwrite;
+            assert!(transfer_requires_full_access(&request, false));
+            request.mode = TransferMode::Append;
+            assert!(transfer_requires_full_access(&request, true));
         }
 
         #[test]

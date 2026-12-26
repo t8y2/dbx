@@ -9195,6 +9195,10 @@ export default withEnglishFallback({
     sidebarAutoExpandOnDatabaseActivationDescription: "啟用「啟用資料庫節點時瀏覽物件」後，控制是否同時展開側邊清單。關閉後，僅開啟或聚焦「瀏覽物件」分頁，側邊清單維持原有展開狀態。",
     sidebarPreloadSqlServerLinkedServers: "預先載入 SQL Server 連結伺服器",
     sidebarPreloadSqlServerLinkedServersDescription: "關閉後，展開 SQL Server 連線時略過列舉連結伺服器，展開「連結伺服器」群組時再載入。",
+    mcpToolPrepareTransfer: "準備資料庫遷移",
+    mcpToolStartTransfer: "開始資料庫遷移",
+    mcpToolTransferStatus: "查看遷移狀態",
+    mcpToolCancelTransfer: "取消資料庫遷移",
     sidebarTableDoubleClickAction: "資料表節點雙擊動作",
     sidebarTableDoubleClickActionDescription: "單擊定位到已開啟的同表資料分頁，雙擊依此處選擇的動作執行。僅影響側邊欄中的資料表。",
     sidebarTableDoubleClickDefault: "預設行為（跟隨側邊欄開啟方式與資料分頁重用設定）",
@@ -10420,6 +10424,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: { title: "探索與上下文", description: "列出連線和資料庫，為模型取得 Schema 上下文。" },
+      dataTransfer: { title: "資料庫遷移", description: "預覽、執行、監控及取消 MySQL 相容資料庫遷移。" },
       sqlQuery: { title: "SQL 查詢", description: "執行查詢和指令碼，每條語句的風險逐次判定。" },
       sqlSession: { title: "工作階段與交易", description: "跨呼叫固定工作階段，並控制交易。" },
       sqlSchema: { title: "物件結構", description: "瀏覽資料表、欄位和預存程序原始碼。" },

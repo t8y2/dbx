@@ -599,6 +599,34 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, call);
         Err("This MCP backend does not support product tools.".to_string())
     }
+    /// Preview a cross-connection database transfer without writing to the target.
+    async fn preview_transfer(
+        &self,
+        request: dbx_core::transfer::TransferRequest,
+    ) -> Result<dbx_core::transfer::TransferOwnershipPreview, String> {
+        let _ = request;
+        Err("Database transfers are not supported by this MCP backend.".to_string())
+    }
+    /// Start a cross-connection database transfer. The returned object contains
+    /// at least `transferId` and is intentionally JSON so local and Web backends
+    /// can preserve their transport-specific metadata.
+    async fn start_transfer(
+        &self,
+        request: dbx_core::transfer::TransferRequest,
+        operation_timeout_secs: Option<u64>,
+        skip_target_foreign_key_checks: bool,
+    ) -> Result<Value, String> {
+        let _ = (request, operation_timeout_secs, skip_target_foreign_key_checks);
+        Err("Database transfers are not supported by this MCP backend.".to_string())
+    }
+    async fn cancel_transfer(&self, transfer_id: &str) -> Result<(), String> {
+        let _ = transfer_id;
+        Err("Database transfers are not supported by this MCP backend.".to_string())
+    }
+    async fn transfer_status(&self, transfer_id: &str) -> Result<Option<Value>, String> {
+        let _ = transfer_id;
+        Err("Database transfers are not supported by this MCP backend.".to_string())
+    }
     /// Asks the desktop user to confirm one high-risk non-SQL tool call
     /// (a plugin tool declared `full`, a dangerous Redis command). Returns
     /// once the person answered: `Ok(())` to proceed, `Err` with a
@@ -1381,6 +1409,169 @@ impl DbxBackend for LocalBackend {
         crate::products::dispatch_local(&self.state, &connection.id, call).await
     }
 
+    async fn preview_transfer(
+        &self,
+        request: dbx_core::transfer::TransferRequest,
+    ) -> Result<dbx_core::transfer::TransferOwnershipPreview, String> {
+        dbx_core::transfer::validate_transfer_request(&request)?;
+        let source_db_type = dbx_core::transfer::get_db_type(&self.state, &request.source_connection_id).await?;
+        let target_db_type = dbx_core::transfer::get_db_type(&self.state, &request.target_connection_id).await?;
+        dbx_core::transfer::validate_transfer_database_pair(&request, &source_db_type, &target_db_type)?;
+        let source_pool_key = dbx_core::transfer::ensure_transfer_pool(
+            &self.state,
+            &request.source_connection_id,
+            &request.source_database,
+            request.source_catalog.as_deref(),
+        )
+        .await?;
+        let target_pool_key = dbx_core::transfer::ensure_transfer_pool(
+            &self.state,
+            &request.target_connection_id,
+            &request.target_database,
+            request.target_catalog.as_deref(),
+        )
+        .await?;
+        dbx_core::transfer::preview_transfer_ownership(
+            &self.state,
+            &request,
+            &source_db_type,
+            &target_db_type,
+            &source_pool_key,
+            &target_pool_key,
+        )
+        .await
+    }
+
+    async fn start_transfer(
+        &self,
+        request: dbx_core::transfer::TransferRequest,
+        operation_timeout_secs: Option<u64>,
+        skip_target_foreign_key_checks: bool,
+    ) -> Result<Value, String> {
+        dbx_core::transfer::check_data_charset_transfer(&self.state, &request).await?;
+        dbx_core::transfer::validate_transfer_request(&request)?;
+        dbx_core::transfer::validate_transfer_operation_timeout(operation_timeout_secs)?;
+        dbx_core::transfer::validate_transfer_target_foreign_key_checks(
+            &self.state,
+            &request,
+            skip_target_foreign_key_checks,
+        )
+        .await?;
+
+        let target = {
+            let configs = self.state.configs.read().await;
+            configs
+                .get(&request.target_connection_id)
+                .cloned()
+                .ok_or_else(|| format!("Connection not found: {}", request.target_connection_id))?
+        };
+        if target.read_only {
+            return Err(format!(
+                "Read-only mode: target connection '{}' has read-only protection enabled. Transfer blocked.",
+                target.name
+            ));
+        }
+
+        let source_db_type = dbx_core::transfer::get_db_type(&self.state, &request.source_connection_id).await?;
+        let target_db_type = dbx_core::transfer::get_db_type(&self.state, &request.target_connection_id).await?;
+        dbx_core::transfer::validate_transfer_database_pair(&request, &source_db_type, &target_db_type)?;
+        dbx_core::transfer_rebuild::ensure_drop_target_allowed(
+            &self.state,
+            &request.target_connection_id,
+            &request.target_database,
+            target_db_type,
+            request.drop_target_before_create,
+            request.drop_target_confirmed,
+        )
+        .await?;
+
+        let source_pool_key = dbx_core::transfer::ensure_transfer_pool(
+            &self.state,
+            &request.source_connection_id,
+            &request.source_database,
+            request.source_catalog.as_deref(),
+        )
+        .await?;
+        let target_pool_key = dbx_core::transfer::ensure_transfer_pool(
+            &self.state,
+            &request.target_connection_id,
+            &request.target_database,
+            request.target_catalog.as_deref(),
+        )
+        .await?;
+        dbx_core::transfer::with_transfer_operation_timeout(
+            operation_timeout_secs,
+            dbx_core::transfer::ensure_transfer_source_types_supported(&self.state, &request, &source_pool_key),
+        )
+        .await?;
+
+        let transfer_id = request.transfer_id.clone();
+        let task_transfer_id = transfer_id.clone();
+        let history = match dbx_core::persistence::task_history::TransferTaskJournal::accept(
+            &self.state.storage,
+            &self.state,
+            &request,
+            dbx_core::persistence::task_history::TaskLifecycleOwner::Tauri,
+        )
+        .await
+        {
+            Ok(history) => history,
+            Err(error) => return Err(error.code().to_string()),
+        };
+        let state = self.state.clone();
+        tokio::spawn(async move {
+            let checks_disabled_pool = skip_target_foreign_key_checks.then_some(target_pool_key.clone());
+            let terminal = dbx_core::transfer::with_transfer_target_foreign_key_checks_disabled(
+                checks_disabled_pool,
+                dbx_core::transfer_runner::run_transfer(
+                    state,
+                    request,
+                    source_db_type,
+                    target_db_type,
+                    source_pool_key,
+                    target_pool_key,
+                    history.clone(),
+                    operation_timeout_secs,
+                    |_progress| {},
+                ),
+            )
+            .await;
+            if let Some(history) = history {
+                history.finish(&terminal).await;
+            }
+            dbx_core::transfer::clear_cancelled(&task_transfer_id).await;
+        });
+        Ok(json!({ "transferId": transfer_id }))
+    }
+
+    async fn cancel_transfer(&self, transfer_id: &str) -> Result<(), String> {
+        dbx_core::transfer::set_cancelled(transfer_id).await;
+        Ok(())
+    }
+
+    async fn transfer_status(&self, transfer_id: &str) -> Result<Option<Value>, String> {
+        let detail =
+            self.state.storage.get_task_run_detail(transfer_id).await.map_err(|error| error.code().to_string())?;
+        let Some(detail) = detail else {
+            return Ok(None);
+        };
+        let items = self
+            .state
+            .storage
+            .list_task_run_items(
+                transfer_id,
+                dbx_core::persistence::task_history::TaskRunItemsQuery { limit: Some(200), after_item_index: None },
+            )
+            .await
+            .map_err(|error| error.code().to_string())?;
+        Ok(Some(json!({
+            "run": detail.run,
+            "transfer": detail.transfer,
+            "items": items.items,
+            "nextAfterItemIndex": items.next_after_item_index,
+        })))
+    }
+
     async fn approve_high_risk_tool(&self, request: &crate::approval::ToolApprovalRequest) -> Result<(), String> {
         let port = tokio::fs::read_to_string(self.data_dir.join("mcp-bridge-port"))
             .await
@@ -2135,6 +2326,74 @@ impl DbxBackend for WebBackend {
             .json()
             .await
             .map_err(|error| format!("Invalid connection list response: {error}"))
+    }
+
+    async fn preview_transfer(
+        &self,
+        request: dbx_core::transfer::TransferRequest,
+    ) -> Result<dbx_core::transfer::TransferOwnershipPreview, String> {
+        self.request(reqwest::Method::POST, "/api/transfer/ownership-preview", Some(json!({ "request": request })))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid transfer preview response: {error}"))
+    }
+
+    async fn start_transfer(
+        &self,
+        request: dbx_core::transfer::TransferRequest,
+        operation_timeout_secs: Option<u64>,
+        skip_target_foreign_key_checks: bool,
+    ) -> Result<Value, String> {
+        self.request(
+            reqwest::Method::POST,
+            "/api/transfer/start",
+            Some(json!({
+                "request": request,
+                "operationTimeoutSecs": operation_timeout_secs,
+                "skipTargetForeignKeyChecks": skip_target_foreign_key_checks,
+            })),
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|error| format!("Invalid transfer start response: {error}"))
+    }
+
+    async fn cancel_transfer(&self, transfer_id: &str) -> Result<(), String> {
+        self.request(reqwest::Method::POST, "/api/transfer/cancel", Some(json!({ "transferId": transfer_id }))).await?;
+        Ok(())
+    }
+
+    async fn transfer_status(&self, transfer_id: &str) -> Result<Option<Value>, String> {
+        match self.request(reqwest::Method::GET, &format!("/api/task-runs/{}", url_encode(transfer_id)), None).await {
+            Ok(response) if response.status().is_success() => {
+                let mut status = response
+                    .json::<Value>()
+                    .await
+                    .map_err(|error| format!("Invalid transfer status response: {error}"))?;
+                let items = self
+                    .request(
+                        reqwest::Method::GET,
+                        &format!("/api/task-runs/{}/items?limit=200", url_encode(transfer_id)),
+                        None,
+                    )
+                    .await?
+                    .json::<Value>()
+                    .await
+                    .map_err(|error| format!("Invalid transfer item response: {error}"))?;
+                if let Some(object) = status.as_object_mut() {
+                    object.insert("items".to_string(), items.get("items").cloned().unwrap_or_else(|| json!([])));
+                    if let Some(next) = items.get("nextAfterItemIndex") {
+                        object.insert("nextAfterItemIndex".to_string(), next.clone());
+                    }
+                }
+                Ok(Some(status))
+            }
+            Err(error) if error.contains("404") || error.contains("TASK_RUN_NOT_FOUND") => Ok(None),
+            Err(error) => Err(error),
+            Ok(_) => Ok(None),
+        }
     }
 
     async fn save_history_entry(&self, entry: &HistoryEntry) -> Result<(), String> {

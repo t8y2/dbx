@@ -12762,6 +12762,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: { title: "Обнаружение и контекст", description: "Просмотр подключений и баз данных, получение контекста схемы для модели." },
+      dataTransfer: { title: "Миграция базы данных", description: "Просматривайте, запускайте, отслеживайте и отменяйте миграции баз данных, совместимых с MySQL." },
       sqlQuery: { title: "SQL-запрос", description: "Выполнение запросов и скриптов. Риск каждой инструкции определяется при вызове." },
       sqlSession: { title: "Сеансы и транзакции", description: "Сохранение одной сессии между вызовами и управление транзакциями." },
       sqlSchema: { title: "Объекты схемы", description: "Просмотр таблиц, столбцов и исходного кода процедур." },
@@ -13238,6 +13239,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
     sidebarPreloadSqlServerLinkedServers: "Предзагружать связанные серверы SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Если отключено, при разворачивании подключения SQL Server перечисление связанных серверов пропускается, а загрузка выполняется при разворачивании группы «Связанные серверы».",
+    mcpToolPrepareTransfer: "Подготовить миграцию базы данных",
+    mcpToolStartTransfer: "Начать миграцию базы данных",
+    mcpToolTransferStatus: "Просмотреть статус миграции",
+    mcpToolCancelTransfer: "Отменить миграцию базы данных",
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",

@@ -9542,6 +9542,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: { title: "Keşif ve bağlam", description: "Bağlantıları ve veritabanlarını listeleyin, model için şema bağlamını alın." },
+      dataTransfer: { title: "Veritabanı geçişi", description: "MySQL uyumlu veritabanı geçişlerini önizleyin, çalıştırın, izleyin ve iptal edin." },
       sqlQuery: { title: "SQL sorgusu", description: "Sorguları ve betikleri çalıştırın. Her ifadenin riski her çağrıda sınıflandırılır." },
       sqlSession: { title: "Oturumlar ve işlemler", description: "Çağrılar arasında aynı oturumu koruyun ve işlemleri yönetin." },
       sqlSchema: { title: "Şema nesneleri", description: "Tabloları, sütunları ve rutin kaynak kodunu inceleyin." },
@@ -9914,6 +9915,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Otomatik olarak sıra numarası veya bağlantı adı son eki eklemez; özgün başlığı korur (manuel olarak ayarlanmış özel son ekler yine de görüntülenir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server Bağlı Sunucularını Önceden Yükle",
     sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
+    mcpToolPrepareTransfer: "Veritabanı geçişini hazırlayın",
+    mcpToolStartTransfer: "Veritabanı geçişini başlatın",
+    mcpToolTransferStatus: "Geçiş durumunu görüntüleyin",
+    mcpToolCancelTransfer: "Veritabanı geçişini iptal edin",
     searchFontStack: "Yazı tiplerini arayın veya girin, virgülle ayrılmış",
     queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",
     queryResultsOnRightDescription: "Sorgu sonuçlarını SQL düzenleyicisinin sağ tarafında gösterir. Kapatıldığında düzenleyicinin altında gösterilir.",

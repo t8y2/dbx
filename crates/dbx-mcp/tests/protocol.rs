@@ -504,11 +504,12 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     assert_eq!(metadata["type"], "object");
     assert!(!nacos_registration.input_schema["required"].as_array().unwrap().contains(&json!("metadata")));
     let names = tools.tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
-    // Includes the 22 product-provider tools (14 Nacos + 8 Consul).
+    // Includes the 22 product-provider tools (14 Nacos + 8 Consul) and the
+    // four transfer tools.
     #[cfg(feature = "mq-admin")]
-    assert_eq!(names.len(), 51);
+    assert_eq!(names.len(), 55);
     #[cfg(not(feature = "mq-admin"))]
-    assert_eq!(names.len(), 49);
+    assert_eq!(names.len(), 53);
     #[cfg(feature = "mq-admin")]
     assert!(names.contains(&"dbx_peek_messages"));
     #[cfg(not(feature = "mq-admin"))]
@@ -527,6 +528,10 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     assert!(names.contains(&"dbx_explain_query"));
     assert!(names.contains(&"dbx_list_routines"));
     assert!(names.contains(&"dbx_get_routine_source"));
+    assert!(names.contains(&"dbx_prepare_transfer"));
+    assert!(names.contains(&"dbx_start_transfer"));
+    assert!(names.contains(&"dbx_transfer_status"));
+    assert!(names.contains(&"dbx_cancel_transfer"));
     assert!(names.contains(&"dbx_open_session"));
     assert!(names.contains(&"dbx_begin_transaction"));
     assert!(names.contains(&"dbx_commit_transaction"));

@@ -11111,6 +11111,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: { title: "Individuazione e contesto", description: "Elenca connessioni e database e ottieni il contesto dello schema per il modello." },
+      dataTransfer: { title: "Migrazione del database", description: "Anteprima, esecuzione, monitoraggio e annullamento delle migrazioni di database compatibili con MySQL." },
       sqlQuery: { title: "Query SQL", description: "Esegui query e script. Il rischio di ogni istruzione viene classificato a ogni chiamata." },
       sqlSession: { title: "Sessioni e transazioni", description: "Mantieni una sessione tra le chiamate e controlla le transazioni." },
       sqlSchema: { title: "Oggetti schema", description: "Esplora tabelle, colonne e codice sorgente delle routine." },
@@ -11634,6 +11635,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Non aggiunge automaticamente un numero progressivo o un suffisso con il nome della connessione; mantiene il titolo originale (i suffissi personalizzati impostati manualmente continuano a essere visualizzati).",
     sidebarPreloadSqlServerLinkedServers: "Precarica server collegati di SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Se disattivato, quando si espande una connessione SQL Server si salta l'enumerazione dei server collegati e li si carica quando si espande il gruppo «Server collegati».",
+    mcpToolPrepareTransfer: "Prepara migrazione del database",
+    mcpToolStartTransfer: "Avvia migrazione del database",
+    mcpToolTransferStatus: "Visualizza stato della migrazione",
+    mcpToolCancelTransfer: "Annulla migrazione del database",
     searchFontStack: "Cerca o inserisci font, separati da virgola",
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",

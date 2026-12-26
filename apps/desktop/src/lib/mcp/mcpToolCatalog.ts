@@ -16,7 +16,7 @@ export const MCP_ACCESS_LEVELS: readonly McpAccessLevel[] = ["read", "write", "f
 
 /** Product navigation is presentation metadata, independent of policy scopes. */
 export const MCP_CAPABILITY_CATEGORIES = [
-  { id: "database", toolsetIds: ["sql.query", "sql.session", "sql.schema", "redis"] },
+  { id: "database", toolsetIds: ["sql.query", "sql.session", "sql.schema", "data.transfer", "redis"] },
   { id: "nacos", toolsetIds: ["nacos.config", "nacos.service"] },
   { id: "consul", toolsetIds: ["consul.kv", "consul.service"] },
   { id: "mq", toolsetIds: ["mq"] },

@@ -26,6 +26,8 @@ pub enum ToolApprovalKind {
     ProductTool,
     /// A destructive host operation such as removing a connection.
     ConnectionManagement,
+    /// A high-risk database transfer that can change target structure or data.
+    Transfer,
 }
 
 /// What the desktop shows and the person confirms.

@@ -10,7 +10,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useSidebarMenuPresentation } from "@/composables/useSidebarMenuPresentation";
 import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
 import { useToast } from "@/composables/useToast";
-import type { ColumnInfo, ObjectSourceKind, QueryTab, TableInfo, TableNameFilter, TreeNode, TreeNodeType } from "@/types/database";
+import type { ColumnInfo, ConnectionConfig, ObjectSourceKind, QueryTab, TableInfo, TableNameFilter, TreeNode, TreeNodeType } from "@/types/database";
 import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { listEventTriggers } from "@/lib/backend/api";
 import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
@@ -92,7 +92,7 @@ import { sidebarTreeIconSize } from "@/lib/sidebar/connectionBadge";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
 import { createSidebarTreeRuntime, sidebarTreeRuntimeKey, type SidebarTreeRuntimeHostInstance } from "@/lib/sidebar/sidebarTreeRuntime";
 import { createSidebarPasteHandlerRegistry } from "@/lib/sidebar/sidebarPasteHandlerRegistry";
-import { insertSidebarTableSearchControls, isSidebarTableSearchControlNode, parentHasSearchableTableList, resolveLocalTableSearchParent, sidebarSearchableObjectGroupTypes, tableSearchControlId } from "@/lib/sidebar/sidebarTableSearchControl";
+import { findNodePathById, insertSidebarTableSearchControls, isSidebarTableSearchControlNode, parentHasSearchableTableList, resolveLocalTableSearchParent, sidebarSearchableObjectGroupTypes, tableSearchControlId } from "@/lib/sidebar/sidebarTableSearchControl";
 import { createSidebarTableSearchDebouncer, scheduleExclusiveSidebarTableSearchDebounce } from "@/lib/sidebar/sidebarTableSearchIndex";
 import TreeItem from "./TreeItem.vue";
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
@@ -107,6 +107,10 @@ import SidebarTreeItemDialogs from "./SidebarTreeItemDialogs.vue";
 import SidebarTableVGroupDialog from "./SidebarTableVGroupDialog.vue";
 import InstallExtensionDialog from "@/components/objects/InstallExtensionDialog.vue";
 import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.vue";
+import SqlServerSecurityCreateDialog from "@/components/sqlserver/SqlServerSecurityCreateDialog.vue";
+import SqlServerSecurityDropDialog from "@/components/sqlserver/SqlServerSecurityDropDialog.vue";
+import SqlServerSecurityPropertiesDialog from "@/components/sqlserver/SqlServerSecurityPropertiesDialog.vue";
+import { sqlServerSecurityFolderFor, type SqlServerSecurityObject } from "@/lib/sqlserver/sqlServerSecurityCreate";
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
 import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
 import { RecycleScroller } from "vue-virtual-scroller";
@@ -213,6 +217,12 @@ const sidebarInstallExtensionTarget = ref<TreeNode | null>(null);
 const sidebarInstallExtensionDialogRef = ref<InstanceType<typeof InstallExtensionDialog> | null>(null);
 const sidebarExtensionDetailsTarget = ref<TreeNode | null>(null);
 const sidebarExtensionDetailsDialogRef = ref<InstanceType<typeof ExtensionDetailsDialog> | null>(null);
+const sidebarSqlServerSecurityTarget = ref<{ node: TreeNode; connection: ConnectionConfig } | null>(null);
+const sidebarSqlServerSecurityDialogRef = ref<InstanceType<typeof SqlServerSecurityPropertiesDialog> | null>(null);
+const sidebarSqlServerSecurityDrop = ref<{ node: TreeNode; connection: ConnectionConfig } | null>(null);
+const sidebarSqlServerSecurityDropRef = ref<InstanceType<typeof SqlServerSecurityDropDialog> | null>(null);
+const sidebarSqlServerSecurityCreate = ref<{ node: TreeNode; object: SqlServerSecurityObject; connection: ConnectionConfig } | null>(null);
+const sidebarSqlServerSecurityCreateRef = ref<InstanceType<typeof SqlServerSecurityCreateDialog> | null>(null);
 const sidebarEventTriggerDetailsTarget = ref<TreeNode | null>(null);
 const sidebarEventTriggerDetailsDialogRef = ref<InstanceType<typeof EventTriggerDetailsDialog> | null>(null);
 const sidebarTreeRuntimeHostRef = ref<SidebarTreeRuntimeHostInstance | null>(null);
@@ -2710,6 +2720,94 @@ async function openSidebarExtensionDetails(node: TreeNode) {
   sidebarExtensionDetailsDialogRef.value?.show();
 }
 
+async function openSidebarSqlServerSecurityDetails(node: TreeNode) {
+  const connection = node.connectionId ? store.getConfig(node.connectionId) : undefined;
+  if (!connection) return;
+  sidebarSqlServerSecurityTarget.value = { node: createSidebarActionTarget(node), connection };
+  await nextTick();
+  void sidebarSqlServerSecurityDialogRef.value?.show();
+}
+
+function openSqlServerSecurityPropertiesScript(sql: string, title: string) {
+  const target = sidebarSqlServerSecurityTarget.value;
+  if (!target) return;
+  queryStore.createTab(target.connection.id, target.node.database ?? "master", title, "query", undefined, sql, undefined, { forceNew: true });
+}
+
+/** Folders that were never opened load fresh rows anyway. */
+async function refreshSqlServerSecurityFolders(ids: string[]) {
+  for (const id of new Set(ids)) {
+    const folder = findNodePathById(store.treeNodes, id)?.slice(-1)[0];
+    if (!folder || !(folder.isExpanded || folder.children?.length)) continue;
+    try {
+      await store.refreshTreeNode(folder);
+    } catch (error: any) {
+      toast(error?.message || String(error), 5000);
+    }
+  }
+}
+
+/** A schema is also listed directly below its database. */
+async function reloadSqlServerSchemas(node: TreeNode) {
+  if (!node.connectionId || !node.database) return;
+  try {
+    await store.loadSqlServerDatabaseObjects(node.connectionId, node.database, { force: true });
+  } catch (error: any) {
+    toast(error?.message || String(error), 5000);
+  }
+}
+
+/** Without a name only a part of the changes was applied, which the dialog explains. */
+async function handleSqlServerSecuritySaved(name: string, folders: string[]) {
+  if (name) toast(t("sqlServerSecurity.edit.saved", { name }), 3000);
+  await refreshSqlServerSecurityFolders(folders);
+}
+
+async function openSidebarSqlServerSecurityDrop(node: TreeNode) {
+  const connection = node.connectionId ? store.getConfig(node.connectionId) : undefined;
+  if (!connection) return;
+  sidebarSqlServerSecurityDrop.value = { node: createSidebarActionTarget(node), connection };
+  await nextTick();
+  void sidebarSqlServerSecurityDropRef.value?.show();
+}
+
+async function handleSqlServerSecurityDropped(name: string) {
+  const node = sidebarSqlServerSecurityDrop.value?.node;
+  toast(t("sqlServerSecurity.drop.dropped", { name }), 3000);
+  if (!node) return;
+  await refreshSqlServerSecurityFolders([node.id.slice(0, node.id.lastIndexOf(":item:"))]);
+  if (node.sqlServerSecurityKind === "schemas") await reloadSqlServerSchemas(node);
+}
+
+async function openSidebarSqlServerSecurityCreate(node: TreeNode, object: SqlServerSecurityObject) {
+  const connection = node.connectionId ? store.getConfig(node.connectionId) : undefined;
+  if (!connection) return;
+  sidebarSqlServerSecurityCreate.value = { node: createSidebarActionTarget(node), object, connection };
+  await nextTick();
+  void sidebarSqlServerSecurityCreateRef.value?.show();
+}
+
+function openSqlServerSecurityScript(sql: string, database: string) {
+  const target = sidebarSqlServerSecurityCreate.value;
+  if (!target) return;
+  queryStore.createTab(target.connection.id, database, t(`sqlServerSecurity.create.actions.${target.object}`), "query", undefined, sql, undefined, { forceNew: true });
+}
+
+async function handleSqlServerSecurityCreated(name: string) {
+  const target = sidebarSqlServerSecurityCreate.value;
+  if (!target) return;
+  if (name) toast(t("sqlServerSecurity.create.created", { name }), 3000);
+  const folder = sqlServerSecurityFolderFor(target.node, target.object);
+  const node = findNodePathById(store.treeNodes, folder.id)?.slice(-1)[0];
+  if (!node) return;
+  try {
+    await store.refreshTreeNode(node);
+  } catch (error: any) {
+    toast(error?.message || String(error), 5000);
+  }
+  if (target.object === "schema") await reloadSqlServerSchemas(target.node);
+}
+
 async function openSidebarEventTriggerDetails(node: TreeNode) {
   sidebarEventTriggerDetailsTarget.value = createSidebarActionTarget(node);
   await nextTick();
@@ -3640,6 +3738,9 @@ defineExpose({
       @open-dialog-controller="updateSidebarTreeItemDialogController"
       @open-install-extension="openSidebarInstallExtension"
       @open-extension-details="openSidebarExtensionDetails"
+      @open-sqlserver-security-details="openSidebarSqlServerSecurityDetails"
+      @open-sqlserver-security-create="openSidebarSqlServerSecurityCreate"
+      @open-sqlserver-security-drop="openSidebarSqlServerSecurityDrop"
       @open-event-trigger-details="openSidebarEventTriggerDetails"
     />
     <div class="connection-tree-search sticky top-0 z-10 bg-background px-2 py-1">
@@ -4045,6 +4146,24 @@ defineExpose({
     <SidebarTreeItemDialogs v-if="sidebarTreeItemDialogController" :key="sidebarTreeItemDialogController.node?.id" :controller="sidebarTreeItemDialogController" @closed="sidebarTreeItemDialogController = null" />
     <SidebarTableVGroupDialog @created="focusCreatedTableVGroup" />
     <InstallExtensionDialog v-if="sidebarInstallExtensionTarget" ref="sidebarInstallExtensionDialogRef" :node="sidebarInstallExtensionTarget" @close="refreshSidebarActionTarget" @changed="refreshSidebarActionTarget" />
+    <SqlServerSecurityPropertiesDialog
+      v-if="sidebarSqlServerSecurityTarget"
+      ref="sidebarSqlServerSecurityDialogRef"
+      :node="sidebarSqlServerSecurityTarget.node"
+      :connection="sidebarSqlServerSecurityTarget.connection"
+      @script="openSqlServerSecurityPropertiesScript"
+      @saved="handleSqlServerSecuritySaved"
+    />
+    <SqlServerSecurityDropDialog v-if="sidebarSqlServerSecurityDrop" ref="sidebarSqlServerSecurityDropRef" :node="sidebarSqlServerSecurityDrop.node" :connection="sidebarSqlServerSecurityDrop.connection" @dropped="handleSqlServerSecurityDropped" />
+    <SqlServerSecurityCreateDialog
+      v-if="sidebarSqlServerSecurityCreate"
+      ref="sidebarSqlServerSecurityCreateRef"
+      :connection="sidebarSqlServerSecurityCreate.connection"
+      :database="sidebarSqlServerSecurityCreate.node.database"
+      :object="sidebarSqlServerSecurityCreate.object"
+      @script="openSqlServerSecurityScript"
+      @created="handleSqlServerSecurityCreated"
+    />
     <ExtensionDetailsDialog v-if="sidebarExtensionDetailsTarget" ref="sidebarExtensionDetailsDialogRef" :node="sidebarExtensionDetailsTarget" />
     <EventTriggerDetailsDialog v-if="sidebarEventTriggerDetailsTarget" ref="sidebarEventTriggerDetailsDialogRef" :node="sidebarEventTriggerDetailsTarget" />
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">

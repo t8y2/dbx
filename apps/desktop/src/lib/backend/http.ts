@@ -153,6 +153,7 @@ import type {
   SshAgentIdentity,
   TunnelProfile,
 } from "@/types/database";
+import type { SqlServerLoginMappings, SqlServerSecurables, SqlServerSecurityDetail, SqlServerSecurityKind, SqlServerSecurityListing } from "@/types/sqlServerSecurity";
 import type { DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
 import { normalizeRustMongoCommand, type MongoCommand } from "@/lib/mongo/mongoShellCommand";
 import type { MongoBulkWriteResult } from "@/lib/mongo/mongoShellCommand";
@@ -1363,6 +1364,22 @@ export async function listDorisCatalogs(connectionId: string): Promise<CatalogIn
 
 export async function listDorisCatalogDatabases(connectionId: string, catalog: string): Promise<DatabaseInfo[]> {
   return get(`/api/schema/doris/catalog-databases?${qs({ connection_id: connectionId, catalog })}`);
+}
+
+export async function listSqlServerSecurityItems(connectionId: string, kind: SqlServerSecurityKind, database?: string): Promise<SqlServerSecurityListing> {
+  return get(`/api/schema/sqlserver/security-items?${qs({ connection_id: connectionId, kind, database })}`);
+}
+
+export async function getSqlServerSecurityDetail(connectionId: string, kind: SqlServerSecurityKind, name: string, database?: string): Promise<SqlServerSecurityDetail> {
+  return get(`/api/schema/sqlserver/security-detail?${qs({ connection_id: connectionId, kind, name, database })}`);
+}
+
+export async function listSqlServerSecurityPermissions(connectionId: string, kind: SqlServerSecurityKind, name: string, database?: string, search?: string): Promise<SqlServerSecurables> {
+  return get(`/api/schema/sqlserver/security-permissions?${qs({ connection_id: connectionId, kind, name, database, search })}`);
+}
+
+export async function listSqlServerLoginMappings(connectionId: string, login: string): Promise<SqlServerLoginMappings> {
+  return get(`/api/schema/sqlserver/login-mappings?${qs({ connection_id: connectionId, login })}`);
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

@@ -42,6 +42,11 @@ mod oracle_type_data;
 mod oracle_type_details;
 mod oracle_type_evolution;
 mod oracle_type_management;
+mod sqlserver_security;
+pub use sqlserver_security::{
+    get_sqlserver_security_detail_core, list_sqlserver_login_mappings_core, list_sqlserver_security_items_core,
+    list_sqlserver_security_permissions_core,
+};
 #[cfg(test)]
 mod oracle_type_transport_tests;
 pub mod plugin_metadata;

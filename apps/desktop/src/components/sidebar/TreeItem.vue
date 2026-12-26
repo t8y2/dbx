@@ -32,6 +32,7 @@ import {
   UsersRound,
   CalendarClock,
   Gauge,
+  Info,
   ShieldCheck,
   Archive,
   Square,
@@ -294,6 +295,14 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
       return { icon: Database, colorClass: "text-orange-500" };
     case "datafile":
       return { icon: FileCode, colorClass: "text-slate-500" };
+    case "sqlserver-security":
+      return { icon: ShieldCheck, colorClass: "text-teal-500" };
+    case "sqlserver-security-group":
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-teal-500" };
+    case "sqlserver-security-item":
+      return { icon: node.sqlServerSecurityKind === "users" || node.sqlServerSecurityKind === "logins" ? UsersRound : node.sqlServerSecurityKind === "credentials" ? Key : ShieldCheck, colorClass: node.sqlServerSecurityKind === "credentials" ? "text-amber-500" : "text-teal-400" };
+    case "sqlserver-security-notice":
+      return { icon: Info, colorClass: "text-muted-foreground" };
     case "linked-server-root":
       return { icon: Network, colorClass: "text-blue-500" };
     case "linked-server":

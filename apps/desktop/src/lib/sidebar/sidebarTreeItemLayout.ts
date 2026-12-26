@@ -46,6 +46,8 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "table-search-control",
   "load-more",
   "extension",
+  "sqlserver-security-item",
+  "sqlserver-security-notice",
   "datafile",
 ]);
 
@@ -79,7 +81,25 @@ const pinnableTypes: Set<TreeNodeType> = new Set([
   "oracle-db-links",
 ]);
 
-const commentTypes: Set<TreeNodeType> = new Set(["connection", "schema", "table", "view", "materialized_view", "column", "procedure", "function", "trigger", "sequence", "synonym", "package", "mongo-collection", "dynamodb-table", "vector-collection", "elasticsearch-index"]);
+const commentTypes: Set<TreeNodeType> = new Set([
+  "connection",
+  "schema",
+  "table",
+  "view",
+  "materialized_view",
+  "column",
+  "procedure",
+  "function",
+  "trigger",
+  "sequence",
+  "synonym",
+  "package",
+  "mongo-collection",
+  "dynamodb-table",
+  "vector-collection",
+  "elasticsearch-index",
+  "sqlserver-security-item",
+]);
 
 export const SIDEBAR_INDENT_DEFAULT_PX = 16;
 

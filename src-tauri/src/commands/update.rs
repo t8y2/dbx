@@ -173,6 +173,15 @@ enum ReadyUpdate {
     Portable { archive: Vec<u8>, version: Version },
 }
 
+impl ReadyUpdate {
+    fn package_bytes(&self) -> &[u8] {
+        match self {
+            Self::Installer { bytes, .. } => bytes,
+            Self::Portable { archive, .. } => archive,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PortableAssetCandidate {
     archive_url: String,
@@ -296,14 +305,10 @@ impl PendingUpdateState {
         root: &std::path::Path,
     ) -> Result<(), String> {
         let guard = self.begin_commit(cancellation)?;
-        let bytes = match &update.ready {
-            ReadyUpdate::Installer { bytes, .. } => bytes,
-            ReadyUpdate::Portable { archive, .. } => archive,
-        };
         // `commit` retries while security software scans the package. That wait must not run
         // under the state lock: cancel and a later download both need the lock, and holding it
         // across the scan would publish a package the user had already canceled.
-        let committed = update_cache::commit(root, &update.record, bytes);
+        let committed = update_cache::commit(root, &update.record, update.ready.package_bytes());
         self.finish_commit(guard, update, root, committed)
     }
 
@@ -847,10 +852,7 @@ pub async fn download_update(
             release_tag: Some(release_tag),
             is_promoted: matches!(channel, UpdateChannel::Stable),
         };
-        let bytes = match &ready {
-            ReadyUpdate::Installer { bytes, .. } => bytes,
-            ReadyUpdate::Portable { archive, .. } => archive,
-        };
+        let bytes = ready.package_bytes();
         let cached = CachedUpdate {
             record: CacheRecord {
                 schema_version: 1,
@@ -1278,7 +1280,18 @@ pub fn install_downloaded_update(
 ) -> Result<(), String> {
     let cached = state.take_ready(&cache_id, &expected_version)?;
     // Read and reverify disk bytes immediately before installation; never trust memory alone.
-    let refreshed = match restore_cached(&app) {
+    let restored = restore_cached(&app).and_then(|restored| {
+        #[cfg(target_os = "macos")]
+        if restored.is_none() {
+            // The system cache may be removed while DBX still holds the downloaded package.
+            // Commit the original bytes again, then use the same disk and signature checks as usual.
+            println!("[DBX updater] restoring removed update cache for {}", cached.record.info.version);
+            update_cache::commit(&update_cache::root(&app)?, &cached.record, cached.ready.package_bytes())?;
+            return restore_cached(&app);
+        }
+        Ok(restored)
+    });
+    let refreshed = match restored {
         Ok(Some(ready)) if ready.record.info.cache_id == cache_id && ready.record.info.version == expected_version => {
             ready
         }

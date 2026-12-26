@@ -484,7 +484,7 @@ const compileErrorMessage = ref("");
 // --- Right-side panel state ---
 // Unified panel: either "table-info" (for tables) or "source" (for views/procedures/etc.)
 const sidePanelRow = ref<ObjectBrowserRow | null>(null);
-const { target: structurePeekTarget, columns: structurePeekColumns, loading: structurePeekLoading, error: structurePeekError, open: openStructurePeek, close: closeStructurePeek } = useTableStructurePeek();
+const { target: structurePeekTarget, metadataRequest: structurePeekMetadataRequest, columns: structurePeekColumns, loading: structurePeekLoading, error: structurePeekError, open: openStructurePeek, close: closeStructurePeek } = useTableStructurePeek();
 watch([() => props.connection.id, () => props.database, () => props.catalog, selectedSchema], closeStructurePeek);
 onDeactivated(closeStructurePeek);
 onBeforeUnmount(closeStructurePeek);
@@ -9019,6 +9019,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     :key="structurePeekTarget.id"
     :table-name="structurePeekTarget.label"
     :schema="structurePeekTarget.schema"
+    :metadata-request="structurePeekMetadataRequest"
     :columns="structurePeekColumns"
     :loading="structurePeekLoading"
     :error="structurePeekError"

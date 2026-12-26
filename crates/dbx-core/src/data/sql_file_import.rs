@@ -698,6 +698,11 @@ async fn set_relational_constraints_enabled(
     token: &CancellationToken,
     enabled: bool,
 ) -> Result<(), String> {
+    // The SQL Server batch enumerates sys.tables in the current catalog. Never
+    // disable or restore constraints against an implicit shared-pool database.
+    if kind == RelationalConstraintBypassKind::SqlServer && request.database.trim().is_empty() {
+        return Err("SQL Server constraint bypass requires an explicit database".to_string());
+    }
     let sql = match (kind, enabled) {
         (RelationalConstraintBypassKind::Postgres, false) => POSTGRES_DISABLE_ALL_RELATIONAL_TRIGGERS_SQL,
         (RelationalConstraintBypassKind::Postgres, true) => POSTGRES_ENABLE_ALL_RELATIONAL_TRIGGERS_SQL,
@@ -4930,6 +4935,47 @@ mod tests {
             Some(RelationalConstraintBypassKind::SqlServer)
         );
         assert_eq!(relational_constraint_bypass_kind(&target(DatabaseType::Oracle)), None);
+    }
+
+    #[tokio::test]
+    async fn sqlserver_jdbc_file_rejects_constraint_bypass_without_a_database_before_execution() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "jdbc-sqlserver",
+            "name": "SQL Server JDBC",
+            "db_type": "jdbc",
+            "host": "localhost",
+            "port": 1433,
+            "username": "",
+            "password": "",
+            "connection_string": "jdbc:sqlserver://localhost:1433",
+            "database": "Sales"
+        }))
+        .unwrap();
+        let request = SqlFileRequest {
+            execution_id: "blank-catalog".to_string(),
+            connection_id: config.id.clone(),
+            database: "  ".to_string(),
+            schema: None,
+            file_path: String::new(),
+            continue_on_error: false,
+            txn_session_id: None,
+            selected_tables: None,
+            part_cooldown_ms: 0,
+            skip_relational_constraints: true,
+            failure_log_enabled: true,
+            resolve_includes: false,
+            mysql_disable_autocommit: false,
+            encoding: Default::default(),
+        };
+        state.configs.write().await.insert(config.id.clone(), config);
+        let error =
+            execute_sql_file_content(&state, &request, "SELECT 1", CancellationToken::new(), Instant::now(), |_| {})
+                .await
+                .unwrap_err();
+        assert_eq!(error, "SQL Server constraint bypass requires an explicit database");
     }
 
     #[test]

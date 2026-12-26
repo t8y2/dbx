@@ -27,12 +27,12 @@ describe("isolated session diagnostic reads", () => {
     const api = backend();
     const reader = createSessionDiagnosticReader({ connectionId: "ob", database: "APP" }, api);
     await reader.query("SELECT 1 FROM DUAL", 2);
-    await reader.query("SELECT 2 FROM DUAL", 4);
+    await reader.query("SELECT 2 FROM DUAL", 4, 15);
     const [first, second] = api.executeQuery.mock.calls;
     expect(first?.slice(0, 4)).toEqual(["ob", "APP", "SELECT 1 FROM DUAL", undefined]);
     expect(first?.[4]).not.toBe(second?.[4]);
     expect(first?.[5]).toMatchObject({ clientSessionId: expect.stringMatching(/^session-diagnostics:/), maxRows: 2, timeoutSecs: 10 });
-    expect(second?.[5].clientSessionId).toBe(first?.[5].clientSessionId);
+    expect(second?.[5]).toMatchObject({ clientSessionId: first?.[5].clientSessionId, maxRows: 4, timeoutSecs: 15 });
     reader.close();
     await vi.waitFor(() => expect(api.closeClientConnectionSession).toHaveBeenCalledOnce());
   });

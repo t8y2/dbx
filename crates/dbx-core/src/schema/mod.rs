@@ -351,7 +351,7 @@ pub async fn get_sqlserver_completion_context_core(
                     "executeQuery",
                     serde_json::json!({
                         "connection": config.as_ref(),
-                        "database": database,
+                        "database": shared_sqlserver_jdbc_database(db_config.as_ref().unwrap_or(&config), database, None),
                         "sql": completion_context_sql,
                         "maxRows": 1
                     }),
@@ -3903,13 +3903,14 @@ mod tests {
         oracle_table_comments_sql, presto_like_columns_from_query_result, presto_like_information_schema_columns_sql,
         presto_like_information_schema_tables_sql, presto_like_tables_from_query_result,
         reference_key_columns_from_indexes, reference_keys_from_indexes, replace_metadata_runtime,
-        should_append_oracle_style_comment_ddl, should_query_oracle_columns_via_sql_first,
-        single_table_comment_from_query_result, split_oracle_database_link, table_comments_from_query_result,
-        table_name_filter_matches, tdengine_table_comment_like_pattern, tdengine_table_comment_sql,
-        tdengine_table_comments_sql, uses_mongodb_agent_collection_listing, visible_schema_filter,
-        ExternalDriverStatisticsDialect, MetadataErrorAction, MysqlTableListSource, OracleObjectRef,
-        OracleSynonymResolver, ReferenceKeyInfo, TableNameFilter, ORACLE_CURRENT_SCHEMA_SQL, ORACLE_SYNONYM_MAX_DEPTH,
-        TABLE_COMMENT_UNSUPPORTED_ERROR, TDENGINE_COMMENT_SEARCH_TIMEOUT, TDENGINE_LIKE_PATTERN_MAX_BYTES,
+        shared_sqlserver_jdbc_database, should_append_oracle_style_comment_ddl,
+        should_query_oracle_columns_via_sql_first, single_table_comment_from_query_result, split_oracle_database_link,
+        table_comments_from_query_result, table_name_filter_matches, tdengine_table_comment_like_pattern,
+        tdengine_table_comment_sql, tdengine_table_comments_sql, uses_mongodb_agent_collection_listing,
+        visible_schema_filter, ExternalDriverStatisticsDialect, MetadataErrorAction, MysqlTableListSource,
+        OracleObjectRef, OracleSynonymResolver, ReferenceKeyInfo, TableNameFilter, ORACLE_CURRENT_SCHEMA_SQL,
+        ORACLE_SYNONYM_MAX_DEPTH, TABLE_COMMENT_UNSUPPORTED_ERROR, TDENGINE_COMMENT_SEARCH_TIMEOUT,
+        TDENGINE_LIKE_PATTERN_MAX_BYTES,
     };
     use super::{list_databases_core, list_tables_core};
     use super::{
@@ -4486,6 +4487,20 @@ done
 
         config.db_type = DatabaseType::Oracle;
         assert!(!is_oracle_external_driver_config(&config));
+    }
+
+    #[test]
+    fn sqlserver_jdbc_completion_context_prefers_the_configured_catalog_for_blank_requests() {
+        let mut config = test_connection_config(DatabaseType::Jdbc);
+        config.connection_string = Some("jdbc:jtds:sqlserver://localhost:1433/Sales".to_string());
+        config.database = Some("Sales".to_string());
+        assert_eq!(shared_sqlserver_jdbc_database(&config, "  ", None), "Sales");
+        assert_eq!(shared_sqlserver_jdbc_database(&config, "Inventory", None), "Inventory");
+        config.database = None;
+        assert_eq!(shared_sqlserver_jdbc_database(&config, "", None), "");
+        config.database = Some("Inventory".to_string());
+        config.connection_string = Some("jdbc:postgresql://localhost:5432/Inventory".to_string());
+        assert_eq!(shared_sqlserver_jdbc_database(&config, "", None), "");
     }
 
     #[test]
@@ -13318,6 +13333,22 @@ pub(crate) fn jdbc_common_external_driver_database_type(config: &ConnectionConfi
         return Some(DatabaseType::Firebird);
     }
     None
+}
+
+/// An empty catalog leaves JDBC on the last database used by this shared connection.
+/// A tab-scoped session can intentionally retain the effect of USE across queries.
+pub(crate) fn shared_sqlserver_jdbc_database<'a>(
+    config: &'a ConnectionConfig,
+    database: &'a str,
+    client_session_id: Option<&str>,
+) -> &'a str {
+    if database.trim().is_empty()
+        && client_session_id.is_none_or(|id| id.trim().is_empty())
+        && is_sqlserver_external_driver_config(config)
+    {
+        return config.effective_database().unwrap_or(database);
+    }
+    database
 }
 
 /// SQL Server over a generic JDBC connection runs T-SQL through the JDBC

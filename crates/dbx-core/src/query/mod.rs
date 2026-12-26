@@ -2249,13 +2249,21 @@ async fn do_execute_typed(
     state.touch_pool_activity(pool_key).await;
     let _activity_touch = state.pool_activity_touch(pool_key);
 
-    let (statement_read_secs, statement_write_secs, statement_db_type) = {
+    let (statement_read_secs, statement_write_secs, statement_db_type, shared_database) = {
         let configs = state.configs.read().await;
         let config = crate::connection::config_for_pool_key(pool_key, &configs);
+        // A pool's runtime config can contain the catalog from its first request.
+        // Resolve blank shared requests against the saved connection instead.
+        let shared_database = database.filter(|db| db.trim().is_empty()).and_then(|db| {
+            let resolved =
+                crate::schema::shared_sqlserver_jdbc_database(config?, db, options.client_session_id.as_deref());
+            (resolved != db).then(|| resolved.to_owned())
+        });
         (
             options.timeout_secs.or_else(|| config.map(|config| config.query_timeout_secs)),
             config.and_then(|config| config.effective_write_timeout_secs()),
             config.map(statement_split_database_type),
+            shared_database,
         )
     };
     let pool_db_type = connection_database_type_for_pool_key(state, pool_key).await;
@@ -2885,7 +2893,8 @@ async fn do_execute_typed(
             let session = session.clone();
             let sql = sql.to_string();
             let schema = schema.map(str::to_string);
-            let database = database.unwrap_or_else(|| config.effective_database().unwrap_or("")).to_string();
+            let database = shared_database
+                .unwrap_or_else(|| database.unwrap_or_else(|| config.effective_database().unwrap_or("")).to_string());
             let max_rows = options.max_rows;
             let plugin_timeout = query_timeout;
             wait_for_query_opt(cancel_token, query_timeout, async move {
@@ -14675,6 +14684,17 @@ done
             std::slice::from_ref(&connection_error),
             true,
         ));
+    }
+
+    #[test]
+    fn sqlserver_jdbc_shared_queries_reset_blank_catalogs_but_tabs_keep_session_context() {
+        let mut config = test_connection_config(DatabaseType::Jdbc);
+        config.connection_string = Some("jdbc:sqlserver://localhost:1433".to_string());
+        config.database = Some("Sales".to_string());
+        let resolve = |database, session| crate::schema::shared_sqlserver_jdbc_database(&config, database, session);
+        assert_eq!(resolve("", None), "Sales");
+        assert_eq!(resolve("master", None), "master");
+        assert_eq!(resolve("", Some("tab-1")), "");
     }
 
     #[test]

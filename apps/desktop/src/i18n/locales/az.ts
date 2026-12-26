@@ -6504,6 +6504,9 @@ export default withEnglishFallback({
         scriptingEngines: "Skript mühərrikləri",
       },
     },
+    keyDetailPreview: "Önizləmə",
+    openKeyDetailTab: "Yeni tabda bax",
+    closeKeyDetailTab: "{key} tabını bağla",
   },
   mongo: {
     documents: "{count} sənəd",

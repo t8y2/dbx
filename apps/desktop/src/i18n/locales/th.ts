@@ -9505,6 +9505,9 @@ export default withEnglishFallback({
       formatCsv: "CSV (ตารางแบน)",
       success: "บันทึกแล้ว",
     },
+    keyDetailPreview: "ดูตัวอย่าง",
+    openKeyDetailTab: "ดูในแท็บใหม่",
+    closeKeyDetailTab: "ปิดแท็บ {key}",
   },
   mongoDump: {
     selectAll: "เลือก Collections ทั้งหมด",

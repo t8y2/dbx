@@ -7970,6 +7970,9 @@ export default withEnglishFallback({
       formatCsv: "CSV (tabella piatta)",
       success: "Salvato",
     },
+    keyDetailPreview: "Anteprima",
+    openKeyDetailTab: "Visualizza in una nuova scheda",
+    closeKeyDetailTab: "Chiudi la scheda {key}",
   },
   mongo: {
     documents: "{count} documenti",

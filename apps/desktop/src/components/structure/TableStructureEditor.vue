@@ -174,6 +174,7 @@ import { hasTableStructureRefreshWork, unloadedTableStructureRefreshScope, visib
 import {
   canAddTableStructureColumn,
   getTableStructureCapabilities,
+  getTableStructureTriggerDialect,
   hasLocalTableColumnOrderChange,
   hasTableStructureDatabaseContext,
   isPhysicalTableColumnOrderChange,
@@ -273,6 +274,7 @@ import { EditorView } from "@codemirror/view";
 
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
 const TriggerStatementEditor = defineAsyncComponent(() => import("./TriggerStatementEditor.vue"));
+const TriggerParameterFields = defineAsyncComponent(() => import("./TriggerParameterFields.vue"));
 const { t } = useI18n();
 const { isDark, themePalette, activeCustomUiColors } = useTheme();
 const store = useConnectionStore();
@@ -703,7 +705,8 @@ async function fetchDdl(force = false, options?: { preserveDraft?: boolean }) {
     ddlLoadError.value = String(e?.message || e);
     ddlFetched.value = false;
   } finally {
-    if (current()) ddlLoading.value = false;
+    // A disconnect invalidates the result, but the latest request still owns the loading state.
+    if (requestId === ddlLoadRequestId) ddlLoading.value = false;
   }
 }
 const errorMessage = ref("");
@@ -2618,8 +2621,6 @@ const filteredIndexRowIds = computed(() => {
 });
 const indexSearchMatchCount = computed(() => (indexSearchText.value.trim() ? filteredIndexRowIds.value.size : 0));
 const foreignKeyActionOptions = computed(() => (structureDialect.value === "sqlserver" ? ["", "CASCADE", "SET NULL", "NO ACTION"] : ["", "CASCADE", "SET NULL", "RESTRICT", "NO ACTION"]));
-const triggerTimingOptions = computed(() => (databaseType.value === "sqlserver" ? ["AFTER", "INSTEAD OF"] : ["BEFORE", "AFTER"]));
-const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
 const hasStructureDatabaseContext = computed(() => hasTableStructureDatabaseContext(databaseType.value, props.database, props.schema));
 const refreshVersion = computed(() => (props.connectionId && props.tableName ? queryStore.tableStructureRefreshVersion(props.connectionId, props.database, props.schema, props.tableName, props.exactIdentity === true, props.catalog) : 0));
@@ -6829,7 +6830,16 @@ const isOracleForeignKeyEditor = computed(() => databaseType.value === "oracle" 
 const canEditForeignKeys = computed(() => (isOracleForeignKeyEditor.value ? true : structureCapabilities.value.foreignKey));
 const canEditTriggers = computed(() => structureDialect.value === "mysql" || structureDialect.value === "oracle" || structureDialect.value === "sqlserver");
 const isOracleTriggerEditor = computed(() => structureDialect.value === "oracle");
-const isSqlServerTriggerEditor = computed(() => structureDialect.value === "sqlserver");
+const triggerDialect = computed(() => getTableStructureTriggerDialect(databaseType.value));
+const isSqlServerTriggerEditor = computed(() => triggerDialect.value === "sqlserver");
+const isOracleTriggerView = computed(() => databaseType.value === "oracle" && props.tableType === "view");
+const isEditioningTriggerView = computed(
+  () => isOracleTriggerView.value && (triggers.value.some((trigger) => /^(?:BEFORE|AFTER)(?:\s+(?:EACH\s+ROW|STATEMENT))?$/i.test(trigger.original?.timing.trim() ?? "")) || /^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NO\s*)?FORCE\s+)?(?:EDITIONABLE\s+)?EDITIONING\s+VIEW\b/i.test(rawDdlContent.value)),
+);
+const insteadOfTriggerView = computed(() => props.tableType === "view" && !isEditioningTriggerView.value);
+const needsOracleTriggerViewDdl = computed(() => isOracleTriggerView.value && !isEditioningTriggerView.value && (!ddlFetched.value || !rawDdlContent.value.trim()) && !triggers.value.some((trigger) => /^INSTEAD OF\b/i.test(trigger.original?.timing.trim() ?? "")));
+const triggerViewDdlError = computed(() => !triggersLoading.value && !secondaryMetadataErrors.value.triggers && needsOracleTriggerViewDdl.value && ddlLoadError.value);
+const canAddTrigger = computed(() => canEditTriggers.value && !triggersLoading.value && !(isOracleTriggerView.value && ddlLoading.value));
 const supportsTriggerEnableToggle = computed(() => isOracleTriggerEditor.value || isSqlServerTriggerEditor.value);
 
 function generatedForeignKeyName(column = ""): string {
@@ -6986,13 +6996,27 @@ function setOracleForeignKeyState(foreignKey: EditableStructureForeignKey, key: 
   if (foreignKey.oracleState.validated) foreignKey.oracleState.rely = false;
 }
 
-function addTrigger() {
-  if (!canEditTriggers.value || triggersLoading.value) return;
+async function addTrigger() {
+  if (!canAddTrigger.value) return;
+  // An existing BEFORE/AFTER trigger identifies an Oracle editioning view. Read the view DDL
+  // when creating its first trigger so it also gets the table-style timing options.
+  if (needsOracleTriggerViewDdl.value) {
+    const target = triggerStructureKey();
+    // Bypass a cached empty definition on retry.
+    await fetchDdl(ddlFetched.value);
+    if (primaryKeyUnmounted || target !== triggerStructureKey() || activeTab.value !== "triggers" || !canAddTrigger.value) return;
+    if (!ddlFetched.value) return;
+    if (!rawDdlContent.value.trim()) {
+      ddlLoadError.value = t("diff.noDdlAvailable");
+      return;
+    }
+  }
   activeTab.value = "triggers";
+  const useInsteadOf = insteadOfTriggerView.value && (isSqlServerTriggerEditor.value || triggerDialect.value === "oracle" || triggerDialect.value === "dameng");
   const draft: EditableStructureTrigger = {
     id: `new:${uuid()}`,
     name: "",
-    timing: isOracleTriggerEditor.value ? "BEFORE EACH ROW" : isSqlServerTriggerEditor.value ? "AFTER" : "BEFORE",
+    timing: useInsteadOf ? "INSTEAD OF" : isOracleTriggerEditor.value ? "BEFORE EACH ROW" : isSqlServerTriggerEditor.value ? "AFTER" : "BEFORE",
     event: "INSERT",
     statement: isOracleTriggerEditor.value ? "BEGIN\n  NULL;\nEND" : isSqlServerTriggerEditor.value ? "BEGIN\n  SET NOCOUNT ON;\nEND" : "BEGIN\n  \nEND",
     enabled: true,
@@ -8318,8 +8342,8 @@ function addItemForActiveTab(): boolean {
     addForeignKey();
     return true;
   }
-  if (activeTab.value === "triggers" && canEditTriggers.value && !triggersLoading.value) {
-    addTrigger();
+  if (activeTab.value === "triggers" && canAddTrigger.value) {
+    void addTrigger();
     return true;
   }
   return false;
@@ -9015,6 +9039,8 @@ async function loadActiveTableStructureMetadataIfNeeded() {
   }
   if (loading.value || secondaryMetadataLoading.value) return;
   const scope = withRequiredPostgresPrimaryKeyMetadata(unloadedTableStructureRefreshScope(activeTab.value, loadedMetadataFacets));
+  // A facet the database cannot load must not schedule another metadata request.
+  if (!structureCapabilities.value.comment) scope.tableComment = false;
   if (scope.columns && columnsMetadataReadError.value) {
     errorMessage.value = columnsMetadataReadError.value;
     return;
@@ -9569,7 +9595,7 @@ watch(
                   ><Plus :class="structureIconClass" /><span class="structure-toolbar-label">{{ t("structureEditor.addUniqueConstraint") }}</span></Button
                 >
               </template>
-              <Button v-if="activeTab === 'triggers'" size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canEditTriggers || triggersLoading" :title="t('structureEditor.addTrigger')" :aria-label="t('structureEditor.addTrigger')" @click="addTrigger">
+              <Button v-if="activeTab === 'triggers'" size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canAddTrigger" :title="t('structureEditor.addTrigger')" :aria-label="t('structureEditor.addTrigger')" @click="addTrigger">
                 <Plus :class="structureIconClass" />
                 <span class="structure-toolbar-label">{{ t("structureEditor.addTrigger") }}</span>
               </Button>
@@ -10703,6 +10729,9 @@ watch(
           </TabsContent>
 
           <TabsContent ref="triggersScrollerRef" v-if="tableMetadataCapabilities.triggers" value="triggers" class="col-start-1 row-start-2 structure-card-scroller m-0 min-h-0 flex-1 overflow-auto p-[var(--structure-cell-px)]" @scroll.passive="onStructureContentScroll('triggers', $event)">
+            <div v-if="triggerViewDdlError" role="alert" class="mb-1.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+              {{ triggerViewDdlError }}
+            </div>
             <div v-if="triggersLoading" class="flex items-center justify-center gap-2 py-10 text-muted-foreground">
               <Loader2 class="h-4 w-4 animate-spin" />
               {{ t("common.loading") }}
@@ -10710,11 +10739,11 @@ watch(
             <div v-else-if="secondaryMetadataErrors.triggers" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {{ secondaryMetadataErrors.triggers }}
             </div>
-            <div v-else-if="triggers.length === 0" class="py-10 text-center text-muted-foreground">
+            <div v-else-if="triggers.length === 0 && !triggerViewDdlError" class="py-10 text-center text-muted-foreground">
               {{ t("structureEditor.emptyReadonly") }}
             </div>
-            <div v-else class="flex h-full min-h-0 flex-col gap-1.5">
-              <!-- Trigger list (master): compact rows with inline timing/event editors -->
+            <div v-else-if="triggers.length" class="flex h-full min-h-0 flex-col gap-1.5">
+              <!-- Trigger list (master) -->
               <div v-show="!triggerEditorExpanded || !selectedTrigger" class="min-h-24 shrink-0 overflow-auto rounded-md border" :class="selectedTrigger ? 'max-h-[35%]' : 'max-h-full'">
                 <div
                   v-for="trigger in triggers"
@@ -10743,24 +10772,7 @@ watch(
                   <Button v-else variant="ghost" size="sm" :class="structureToolbarButtonClass" :disabled="!canEditTriggerDraft(trigger)" :title="t('structureEditor.triggerName')" @click.stop="startRenameTrigger(trigger)">
                     <Pencil :class="structureIconClass" />
                   </Button>
-                  <Input v-if="isOracleTriggerEditor" v-model="trigger.timing" class="h-[var(--structure-control-height)] w-28 shrink-0 rounded-[6px] px-[var(--structure-control-px)]" :disabled="!canEditTriggerDraft(trigger)" @click.stop />
-                  <Select v-else v-model="trigger.timing" :disabled="!canEditTriggerDraft(trigger)">
-                    <SelectTrigger class="w-28 shrink-0" @click.stop>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="timing in triggerTimingOptions" :key="timing" :value="timing">{{ timing }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Input v-if="isOracleTriggerEditor || isSqlServerTriggerEditor" v-model="trigger.event" class="h-[var(--structure-control-height)] w-28 shrink-0 rounded-[6px] px-[var(--structure-control-px)]" :disabled="!canEditTriggerDraft(trigger)" @click.stop />
-                  <Select v-else v-model="trigger.event" :disabled="!canEditTriggerDraft(trigger)">
-                    <SelectTrigger class="w-24 shrink-0" @click.stop>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="event in triggerEventOptions" :key="event" :value="event">{{ event }}</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <span class="max-w-[45%] truncate font-mono text-muted-foreground" :title="[trigger.timing, trigger.event].join(' / ')">{{ [trigger.timing, trigger.event].join(" / ") }}</span>
                   <Button
                     v-if="supportsTriggerEnableToggle && trigger.enabled !== undefined"
                     variant="outline"
@@ -10795,6 +10807,17 @@ watch(
                   <Button v-if="exactOracleTriggerMetadata(selectedTrigger.original)" variant="outline" size="sm" class="ml-auto shrink-0 font-sans" :disabled="saving || triggersLoading" @click="openTriggerFullSource(selectedTrigger)">{{ t("oracleTrigger.editFullSource") }}</Button>
                   <Button v-if="triggerSourceRefreshRequired.has(selectedTrigger.id)" variant="outline" size="sm" class="shrink-0 font-sans" :disabled="saving || triggersLoading" @click="reloadTriggerDraftAfterSource(selectedTrigger)">{{ t("oracleTrigger.refreshDraft") }}</Button>
                 </div>
+                <TriggerParameterFields
+                  v-show="!triggerEditorExpanded"
+                  :key="selectedTrigger.id"
+                  v-model:timing="selectedTrigger.timing"
+                  v-model:event="selectedTrigger.event"
+                  :database-type="databaseType"
+                  :level="selectedTrigger.original?.level"
+                  :view="insteadOfTriggerView"
+                  :disabled="!canEditTriggerDraft(selectedTrigger)"
+                  class="mt-2"
+                />
                 <TriggerStatementEditor :key="selectedTrigger.id" v-model="selectedTrigger.statement" v-model:expanded="triggerEditorExpanded" :database-type="databaseType" :syntax-dialect="codeMirrorSqlDialectForConnection(connection)" :read-only="!canEditTriggerDraft(selectedTrigger)" />
               </div>
             </div>

@@ -130,12 +130,12 @@ function sqlImportHexLiteral(value: unknown): string | null {
   return Object.keys(marker).length === 1 && typeof hex === "string" ? hex : null;
 }
 
-export function formatTableImportPreviewCell(value: unknown, generator?: string | null, rowIndex = 0): string {
+export function formatTableImportPreviewCell(value: unknown, generator?: string | null, rowIndex = 0, sqlSource = false): string {
   if (generator) {
     return previewValueForGenerator(generator, rowIndex + 1);
   }
   if (value === null) return "NULL";
-  const hexLiteral = sqlImportHexLiteral(value);
+  const hexLiteral = sqlSource ? sqlImportHexLiteral(value) : null;
   if (hexLiteral !== null) return `X'${hexLiteral}'`;
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     const marker = value as Record<string, unknown>;
@@ -336,12 +336,12 @@ function mergeInferredType(current: ImportInferredType | null, next: ImportInfer
   return "text";
 }
 
-function inferColumnType(rows: unknown[][], sourceIndex: number): ImportInferredType {
+function inferColumnType(rows: unknown[][], sourceIndex: number, sqlSource: boolean): ImportInferredType {
   let inferred: ImportInferredType | null = null;
   for (const row of rows) {
     const value = row[sourceIndex];
     // 二进制列可以保存文本（转储常把空 BLOB 写成 ''），反过来则会损坏数据，因此二进制优先。
-    if (sqlImportHexLiteral(value) !== null) return "binary";
+    if (sqlSource && sqlImportHexLiteral(value) !== null) return "binary";
     if (inferred === "text") continue;
     const valueType = inferValueType(value);
     if (valueType) inferred = mergeInferredType(inferred, valueType);
@@ -397,8 +397,8 @@ export function importDataTypeForDatabase(inferredType: ImportInferredType, data
   }
 }
 
-export function suggestImportTargetDataTypes(columns: string[], rows: unknown[][], databaseType?: DatabaseType): Record<string, string> {
-  return Object.fromEntries(columns.map((column, index) => [column, importDataTypeForDatabase(inferColumnType(rows, index), databaseType)]));
+export function suggestImportTargetDataTypes(columns: string[], rows: unknown[][], databaseType?: DatabaseType, sqlSource = false): Record<string, string> {
+  return Object.fromEntries(columns.map((column, index) => [column, importDataTypeForDatabase(inferColumnType(rows, index, sqlSource), databaseType)]));
 }
 
 export function suggestDataTypeForGenerator(generator: string, databaseType?: DatabaseType): string {

@@ -85,11 +85,11 @@ describe("tableImport", () => {
   });
 
   it("shows SQL hex literal markers as literals", () => {
-    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "ACED0005" })).toBe("X'ACED0005'");
-    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "" })).toBe("X''");
-    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "ACED…" })).toBe("X'ACED…'");
-    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: 1 })).toBe('{"$dbxSqlImportHexLiteral":1}');
-    expect(formatTableImportPreviewCell("0x41")).toBe("0x41");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "ACED0005" }, null, 0, true)).toBe("X'ACED0005'");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "" }, null, 0, true)).toBe("X''");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "ACED…" }, null, 0, true)).toBe("X'ACED…'");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: 1 }, null, 0, true)).toBe('{"$dbxSqlImportHexLiteral":1}');
+    expect(formatTableImportPreviewCell("0x41", null, 0, true)).toBe("0x41");
   });
 
   it("suggests a binary column when any sampled value is a hex literal", () => {
@@ -99,9 +99,15 @@ describe("tableImport", () => {
       [{ $dbxSqlImportHexLiteral: "ACED" }, "plain"],
       [null, "text"],
     ];
-    expect(suggestImportTargetDataTypes(["bytes", "note"], rows, "mysql")).toEqual({ bytes: "LONGBLOB", note: "TEXT" });
-    expect(suggestImportTargetDataTypes(["bytes"], rows, "goldendb")).toEqual({ bytes: "LONGBLOB" });
-    expect(suggestImportTargetDataTypes(["bytes"], rows, "starrocks")).toEqual({ bytes: "VARBINARY" });
+    expect(suggestImportTargetDataTypes(["bytes", "note"], rows, "mysql", true)).toEqual({ bytes: "LONGBLOB", note: "TEXT" });
+    expect(suggestImportTargetDataTypes(["bytes"], rows, "goldendb", true)).toEqual({ bytes: "LONGBLOB" });
+    expect(suggestImportTargetDataTypes(["bytes"], rows, "starrocks", true)).toEqual({ bytes: "VARBINARY" });
+  });
+
+  it("preserves SQL hexadecimal marker-shaped data in JSON imports", () => {
+    const value = { $dbxSqlImportHexLiteral: "4142" };
+    expect(formatTableImportPreviewCell(value)).toBe(JSON.stringify(value));
+    expect(suggestImportTargetDataTypes(["payload"], [[value]], "mysql")).toEqual({ payload: "JSON" });
   });
 
   it("uses the backend elapsed time as the terminal source of truth", () => {

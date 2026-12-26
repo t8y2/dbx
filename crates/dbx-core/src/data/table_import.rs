@@ -114,7 +114,16 @@ pub struct ParsedImportFile {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
     pub total_rows: usize,
+    // Only SQL parsing can assign this meaning to otherwise ordinary JSON objects.
+    sql_hex_literals: bool,
     pub effective_encoding: Option<TableImportTextEncoding>,
+}
+
+impl ParsedImportFile {
+    /// Build input from already materialized data rows without SQL literals.
+    pub fn from_rows(columns: Vec<String>, rows: Vec<Vec<serde_json::Value>>) -> Self {
+        Self { columns, total_rows: rows.len(), rows, sql_hex_literals: false, effective_encoding: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,9 +192,15 @@ struct CompiledImportPlan {
     column_sources: Vec<ImportColumnSource>,
     target_columns: Vec<String>,
     column_types: Vec<Option<String>>,
+    sql_hex_literals: bool,
 }
 
 impl CompiledImportPlan {
+    fn with_sql_hex_literals(mut self, enabled: bool) -> Self {
+        self.sql_hex_literals = enabled;
+        self
+    }
+
     #[cfg(test)]
     pub fn from_source_indexes(
         mapped_source_indexes: Vec<usize>,
@@ -196,6 +211,7 @@ impl CompiledImportPlan {
             column_sources: mapped_source_indexes.into_iter().map(ImportColumnSource::SourceIndex).collect(),
             target_columns,
             column_types,
+            sql_hex_literals: false,
         }
     }
 
@@ -205,7 +221,7 @@ impl CompiledImportPlan {
         column_sources: Vec<ImportColumnSource>,
         column_types: Vec<Option<String>>,
     ) -> Self {
-        Self { column_sources, target_columns, column_types }
+        Self { column_sources, target_columns, column_types, sql_hex_literals: false }
     }
 }
 
@@ -1467,7 +1483,13 @@ fn parse_csv_reader_inner<R: IoRead>(
     if total_rows == 0 {
         return Err("Import file has no data rows in the selected row range".to_string());
     }
-    Ok(ParsedImportFile { columns, rows, total_rows, effective_encoding: Some(effective_encoding) })
+    Ok(ParsedImportFile {
+        columns,
+        rows,
+        total_rows,
+        sql_hex_literals: false,
+        effective_encoding: Some(effective_encoding),
+    })
 }
 
 fn parse_delimited_preview_file_with_options(
@@ -1577,7 +1599,13 @@ pub fn parse_json_bytes_with_options(
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        return Ok(ParsedImportFile { columns, rows, total_rows: items.len(), effective_encoding: None });
+        return Ok(ParsedImportFile {
+            columns,
+            rows,
+            total_rows: items.len(),
+            sql_hex_literals: false,
+            effective_encoding: None,
+        });
     }
 
     if all_arrays {
@@ -1596,7 +1624,13 @@ pub fn parse_json_bytes_with_options(
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        return Ok(ParsedImportFile { columns, rows, total_rows: items.len(), effective_encoding: None });
+        return Ok(ParsedImportFile {
+            columns,
+            rows,
+            total_rows: items.len(),
+            sql_hex_literals: false,
+            effective_encoding: None,
+        });
     }
 
     Err(JSON_IMPORT_MIXED_ROW_SHAPES.to_string())
@@ -1856,7 +1890,13 @@ fn parse_json_file_streaming(
     let (scan, preview_rows) = scan_json_file_rows(path, options, preview_limit, None)?;
     let (layout, columns) = json_scan_layout_and_columns(&scan)?;
     let rows = preview_rows.iter().map(|value| project_json_row(value, &columns, layout)).collect::<Vec<_>>();
-    Ok(ParsedImportFile { columns, rows, total_rows: scan.total_rows, effective_encoding: None })
+    Ok(ParsedImportFile {
+        columns,
+        rows,
+        total_rows: scan.total_rows,
+        sql_hex_literals: false,
+        effective_encoding: None,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1865,7 +1905,7 @@ fn parse_json_file_streaming(
 
 #[derive(Debug, Clone)]
 struct SqlInsertTarget {
-    table: String,
+    table: Vec<String>,
     columns: Vec<String>,
     columns_generated: bool,
 }
@@ -1971,7 +2011,7 @@ fn sql_import_ident_display(ident: &Ident, family: SqlImportDialectFamily) -> St
     }
 }
 
-/// 判断两组列名是否指向同一列清单。
+/// 按方言比较表名和列名的各个标识符。
 /// - PostgreSQL：未加引号已折叠为小写、加引号保留原样，精确比较即可区分 "Foo" 与 foo。
 /// - 其它方言（MySQL/SQLite/…）：列名大小写不敏感。
 fn sql_import_names_match(a: &[String], b: &[String], family: SqlImportDialectFamily) -> bool {
@@ -1985,11 +2025,47 @@ fn sql_import_names_match(a: &[String], b: &[String], family: SqlImportDialectFa
         })
 }
 
-fn sql_import_table_matches(a: &str, b: &str, family: SqlImportDialectFamily) -> bool {
-    if family == SqlImportDialectFamily::Postgres {
-        a == b
-    } else {
-        a.eq_ignore_ascii_case(b)
+fn sql_import_object_name_parts(name: &ObjectName, family: SqlImportDialectFamily) -> Option<Vec<String>> {
+    name.0.iter().map(|part| part.as_ident().map(|ident| sql_import_ident_display(ident, family))).collect()
+}
+
+/// Database context belongs to the source script, not to the selected destination table.
+#[derive(Clone)]
+struct SqlImportNamespace {
+    family: SqlImportDialectFamily,
+    database: Option<Vec<String>>,
+}
+
+impl SqlImportNamespace {
+    fn new(family: SqlImportDialectFamily) -> Self {
+        Self { family, database: None }
+    }
+
+    fn apply_use(&mut self, statement: &sqlparser::ast::Use) {
+        use sqlparser::ast::Use;
+        if !matches!(
+            self.family,
+            SqlImportDialectFamily::MySql | SqlImportDialectFamily::SqlServer | SqlImportDialectFamily::Generic
+        ) {
+            return;
+        }
+        if let Use::Object(name) | Use::Database(name) = statement {
+            self.database = sql_import_object_name_parts(name, self.family).filter(|parts| !parts.is_empty());
+        }
+    }
+
+    fn table_identity(&self, parts: Vec<String>) -> Vec<String> {
+        let Some(database) = self.database.as_ref() else {
+            return parts;
+        };
+        match (self.family, parts.len()) {
+            (SqlImportDialectFamily::SqlServer, 1) => {
+                // An empty schema denotes the session user's default schema.
+                database.iter().cloned().chain([String::new()]).chain(parts).collect()
+            }
+            (SqlImportDialectFamily::SqlServer, 2) | (_, 1) => database.iter().cloned().chain(parts).collect(),
+            _ => parts,
+        }
     }
 }
 
@@ -2218,8 +2294,14 @@ fn sql_import_unsupported_expression(context: &str) -> String {
 }
 
 /// 前端按这条文案的前缀把整库导出转交给「执行 SQL 文件」，修改时需同步 TableImportDialog.vue。
-fn sql_import_multiple_tables_error(first: &str, second: &str) -> String {
-    format!("SQL import supports one table per file; found '{first}' and '{second}'")
+fn sql_import_multiple_tables_error(first: &[String], second: &[String], family: SqlImportDialectFamily) -> String {
+    let first_name = first.last().expect("first table name");
+    let second_name = second.last().expect("second table name");
+    if sql_import_names_match(std::slice::from_ref(first_name), std::slice::from_ref(second_name), family) {
+        format!("SQL import supports one table per file; found '{}' and '{}'", first.join("."), second.join("."))
+    } else {
+        format!("SQL import supports one table per file; found '{first_name}' and '{second_name}'")
+    }
 }
 
 /// 解析单条 INSERT 语句，把值行登记到 `target`/`rows`。
@@ -2227,7 +2309,7 @@ fn sql_import_multiple_tables_error(first: &str, second: &str) -> String {
 /// 普通 INSERT 无损表达的构造一律拒绝。
 fn parse_sql_insert_statement(
     insert: &Insert,
-    family: SqlImportDialectFamily,
+    namespace: &SqlImportNamespace,
     hex_literals: bool,
     target: &mut Option<SqlInsertTarget>,
     rows: &mut Vec<Vec<serde_json::Value>>,
@@ -2262,12 +2344,16 @@ fn parse_sql_insert_statement(
             return Err("SQL import only supports INSERT into a named table".to_string());
         }
     };
-    let table_ident = sql_import_object_name_ident(table_ref, "table")?;
-    let table_name = sql_import_ident_display(table_ident, family);
+    let family = namespace.family;
+    let table = sql_import_object_name_parts(table_ref, family)
+        .filter(|parts| !parts.is_empty())
+        .ok_or_else(|| "SQL import only supports INSERT into a named table".to_string())?;
+    let table = namespace.table_identity(table);
+    let table_name = table.last().expect("table name is nonempty");
 
     if let Some(existing) = target.as_ref() {
-        if !sql_import_table_matches(&existing.table, &table_name, family) {
-            return Err(sql_import_multiple_tables_error(&existing.table, &table_name));
+        if !sql_import_names_match(&existing.table, &table, family) {
+            return Err(sql_import_multiple_tables_error(&existing.table, &table, family));
         }
     }
 
@@ -2291,11 +2377,8 @@ fn parse_sql_insert_statement(
     if !explicit_columns.is_empty() {
         match target.as_mut() {
             None => {
-                *target = Some(SqlInsertTarget {
-                    table: table_name.clone(),
-                    columns: explicit_columns,
-                    columns_generated: false,
-                });
+                *target =
+                    Some(SqlInsertTarget { table: table.clone(), columns: explicit_columns, columns_generated: false });
             }
             Some(existing) => {
                 if !sql_import_names_match(&existing.columns, &explicit_columns, family) {
@@ -2303,10 +2386,7 @@ fn parse_sql_insert_statement(
                         existing.columns = explicit_columns;
                         existing.columns_generated = false;
                     } else {
-                        return Err(format!(
-                            "INSERT statements use different column lists for table '{}'",
-                            existing.table
-                        ));
+                        return Err(format!("INSERT statements use different column lists for table '{}'", table_name));
                     }
                 }
             }
@@ -2320,7 +2400,7 @@ fn parse_sql_insert_statement(
                 return Err("INSERT statement has an empty value tuple".to_string());
             }
             let columns = (0..values.len()).map(|index| format!("column_{}", index + 1)).collect::<Vec<_>>();
-            *target = Some(SqlInsertTarget { table: table_name.clone(), columns, columns_generated: true });
+            *target = Some(SqlInsertTarget { table: table.clone(), columns, columns_generated: true });
         }
         let columns = &target.as_ref().expect("insert target registered above").columns;
         if values.len() != columns.len() {
@@ -2392,7 +2472,11 @@ fn sql_import_leading_keyword(statement: &str) -> Option<String> {
 }
 
 /// 只从语句开头取出 INSERT / REPLACE 的目标表名，不要求整条语句可以导入。
-fn sql_import_insert_table_name(statement: &str, family: SqlImportDialectFamily) -> Option<String> {
+fn sql_import_insert_table_name(
+    statement: &str,
+    dialect: &dyn sqlparser::dialect::Dialect,
+    family: SqlImportDialectFamily,
+) -> Option<Vec<String>> {
     let keyword = sql_import_leading_keyword(statement)?;
     if !keyword.eq_ignore_ascii_case("INSERT") && !keyword.eq_ignore_ascii_case("REPLACE") {
         return None;
@@ -2402,10 +2486,9 @@ fn sql_import_insert_table_name(statement: &str, family: SqlImportDialectFamily)
     while !body.is_char_boundary(end) {
         end -= 1;
     }
-    let dialect = sql_import_parser_dialect(family);
     let mut tokens = Vec::new();
     // 截断可能落在字符串中间；出错前已经识别的 token 足够取得表名。
-    let _ = Tokenizer::new(dialect.as_ref(), &body[..end]).tokenize_with_location_into_buf(&mut tokens);
+    let _ = Tokenizer::new(dialect, &body[..end]).tokenize_with_location_into_buf(&mut tokens);
     let mut tokens =
         tokens.into_iter().map(|token| token.token).filter(|token| !matches!(token, Token::Whitespace(_))).peekable();
 
@@ -2432,20 +2515,27 @@ fn sql_import_insert_table_name(statement: &str, family: SqlImportDialectFamily)
         .is_some()
     {}
 
-    // `db.schema.table` 取最后一段，与 `sql_import_object_name_ident` 一致。
-    let mut table = None;
-    while let Some(Token::Word(word)) = tokens.next() {
-        table = Some(word);
-        if tokens.next_if(|token| *token == Token::Period).is_none() {
-            break;
+    let mut parts = Vec::new();
+    loop {
+        if parts.len() == 1
+            && family == SqlImportDialectFamily::SqlServer
+            && tokens.next_if_eq(&Token::Period).is_some()
+        {
+            parts.push(String::new());
+            continue;
+        }
+        let Token::Word(word) = tokens.next()? else {
+            return None;
+        };
+        let ident = match word.quote_style {
+            Some(quote) => Ident::with_quote(quote, word.value),
+            None => Ident::new(word.value),
+        };
+        parts.push(sql_import_ident_display(&ident, family));
+        if tokens.next_if_eq(&Token::Period).is_none() {
+            return Some(parts);
         }
     }
-    let word = table?;
-    let ident = match word.quote_style {
-        Some(quote) => Ident::with_quote(quote, word.value),
-        None => Ident::new(word.value),
-    };
-    Some(sql_import_ident_display(&ident, family))
 }
 
 /// 被拒绝脚本的目标表探测。
@@ -2454,26 +2544,44 @@ fn sql_import_insert_table_name(statement: &str, family: SqlImportDialectFamily)
 /// 第二张表。只报告那条内容会让用户误以为文件坏了，前端也无从转交「执行 SQL 文件」，
 /// 因此预览在放弃之前先确认文件里是否还有其它表。
 struct SqlImportTableProbe {
-    first: Option<String>,
-    second: Option<String>,
+    first: Option<Vec<String>>,
+    second: Option<Vec<String>>,
+    namespace: SqlImportNamespace,
 }
 
 impl SqlImportTableProbe {
-    fn new(target: Option<&SqlInsertTarget>) -> Self {
-        Self { first: target.map(|target| target.table.clone()), second: None }
+    fn new(target: Option<&SqlInsertTarget>, namespace: &SqlImportNamespace) -> Self {
+        Self { first: target.map(|target| target.table.clone()), second: None, namespace: namespace.clone() }
     }
 
-    fn observe<'a>(&mut self, statements: impl IntoIterator<Item = &'a str>, family: SqlImportDialectFamily) {
+    fn observe<'a>(
+        &mut self,
+        statements: impl IntoIterator<Item = &'a str>,
+        dialect: &dyn sqlparser::dialect::Dialect,
+    ) {
         for statement in statements {
             if self.second.is_some() {
                 return;
             }
-            let Some(table) = sql_import_insert_table_name(statement, family) else {
+            if sql_import_leading_keyword(statement).is_some_and(|keyword| keyword.eq_ignore_ascii_case("USE")) {
+                if let Ok(statements) = Parser::parse_sql(dialect, statement) {
+                    for statement in statements {
+                        if let Statement::Use(context) = statement {
+                            self.namespace.apply_use(&context);
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(table) = sql_import_insert_table_name(statement, dialect, self.namespace.family) else {
                 continue;
             };
+            let table = self.namespace.table_identity(table);
             match &self.first {
                 None => self.first = Some(table),
-                Some(first) if !sql_import_table_matches(first, &table, family) => self.second = Some(table),
+                Some(first) if !sql_import_names_match(first, &table, self.namespace.family) => {
+                    self.second = Some(table)
+                }
                 Some(_) => {}
             }
         }
@@ -2482,7 +2590,7 @@ impl SqlImportTableProbe {
     /// 找到第二张表时返回多表错误，否则保留原始的拒绝原因。
     fn into_error(self, rejection: String) -> String {
         match (self.first, self.second) {
-            (Some(first), Some(second)) => sql_import_multiple_tables_error(&first, &second),
+            (Some(first), Some(second)) => sql_import_multiple_tables_error(&first, &second, self.namespace.family),
             _ => rejection,
         }
     }
@@ -2496,6 +2604,7 @@ pub fn parse_sql_bytes_with_options(
     let (text, encoding) = decode_sql_script_bytes(bytes, options.encoding)?;
     let family = options.sql_dialect.map(sql_import_dialect_family).unwrap_or(SqlImportDialectFamily::Generic);
     let dialect = sql_import_parser_dialect(family);
+    let hex_literals = options.sql_dialect.is_some_and(sql_import_supports_hex_literals);
 
     // 复用 sql.rs 的方言感知拆分器：正确处理 MySQL DELIMITER、PostgreSQL 美元引用、
     // SQL Server GO、Oracle / 等，替代原来按分号裸切的实现。
@@ -2505,25 +2614,32 @@ pub fn parse_sql_bytes_with_options(
     };
 
     let mut target: Option<SqlInsertTarget> = None;
+    let mut namespace = SqlImportNamespace::new(family);
     let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut total_rows = 0usize;
     if let Err(rejection) = collect_sql_import_rows(
         statements.iter().map(String::as_str),
         dialect.as_ref(),
-        family,
-        options.sql_dialect.is_some_and(sql_import_supports_hex_literals),
+        &mut namespace,
+        hex_literals,
         &mut target,
         &mut rows,
         preview_limit,
         &mut total_rows,
     ) {
-        let mut probe = SqlImportTableProbe::new(target.as_ref());
-        probe.observe(statements.iter().skip(rejection.statement_index).map(String::as_str), family);
+        let mut probe = SqlImportTableProbe::new(target.as_ref(), &namespace);
+        probe.observe(statements.iter().skip(rejection.statement_index).map(String::as_str), dialect.as_ref());
         return Err(probe.into_error(rejection.message));
     }
 
     let target = target.ok_or_else(|| "No INSERT statements found in SQL file".to_string())?;
-    Ok(ParsedImportFile { columns: target.columns, rows, total_rows, effective_encoding: Some(encoding) })
+    Ok(ParsedImportFile {
+        columns: target.columns,
+        rows,
+        total_rows,
+        sql_hex_literals: hex_literals,
+        effective_encoding: Some(encoding),
+    })
 }
 
 /// 无法导入的语句，以及它在本批语句中的位置。
@@ -2540,7 +2656,7 @@ struct SqlImportRejection {
 fn collect_sql_import_rows<'a>(
     statements: impl IntoIterator<Item = &'a str>,
     dialect: &dyn sqlparser::dialect::Dialect,
-    family: SqlImportDialectFamily,
+    namespace: &mut SqlImportNamespace,
     hex_literals: bool,
     target: &mut Option<SqlInsertTarget>,
     rows: &mut Vec<Vec<serde_json::Value>>,
@@ -2565,11 +2681,22 @@ fn collect_sql_import_rows<'a>(
             }
         };
         for statement in parsed {
-            let Statement::Insert(insert) = statement else {
-                continue;
-            };
-            parse_sql_insert_statement(&insert, family, hex_literals, target, rows, preview_limit, total_rows)
-                .map_err(reject)?;
+            match statement {
+                Statement::Insert(insert) => {
+                    parse_sql_insert_statement(
+                        &insert,
+                        namespace,
+                        hex_literals,
+                        target,
+                        rows,
+                        preview_limit,
+                        total_rows,
+                    )
+                    .map_err(reject)?;
+                }
+                Statement::Use(context) => namespace.apply_use(&context),
+                _ => {}
+            }
         }
     }
     Ok(())
@@ -2592,7 +2719,7 @@ struct SqlImportRowStream {
     decoder: SqlFileStreamDecoder,
     /// `None` 表示已经读到 EOF 并取走了 `finish()` 的收尾语句。
     splitter: Option<StreamingSqlFileSplitter>,
-    family: SqlImportDialectFamily,
+    namespace: SqlImportNamespace,
     hex_literals: bool,
     target: Option<SqlInsertTarget>,
     rows: Vec<Vec<serde_json::Value>>,
@@ -2624,7 +2751,7 @@ impl SqlImportRowStream {
         Ok(Self {
             decoder,
             splitter: Some(StreamingSqlFileSplitter::new(options.sql_dialect, parsing_options, false)),
-            family,
+            namespace: SqlImportNamespace::new(family),
             hex_literals: options.sql_dialect.is_some_and(sql_import_supports_hex_literals),
             target: None,
             rows: Vec::new(),
@@ -2670,12 +2797,13 @@ impl SqlImportRowStream {
         let Some(mut probe) = self.rejected_tables.take() else {
             return rejection;
         };
+        let dialect = sql_import_parser_dialect(self.namespace.family);
         while probe.second.is_none() && self.splitter.is_some() {
             // 余下内容无法解码时，原始的拒绝原因仍然是最有用的信息。
             let Ok(statements) = self.next_statements().await else {
                 break;
             };
-            probe.observe(statements.iter().map(|statement| statement.sql.as_str()), self.family);
+            probe.observe(statements.iter().map(|statement| statement.sql.as_str()), dialect.as_ref());
         }
         probe.into_error(rejection)
     }
@@ -2689,12 +2817,12 @@ impl SqlImportRowStream {
     }
 
     fn consume_statements(&mut self, statements: &[crate::sql::SqlStatementWithControl]) -> Result<(), String> {
-        let dialect = sql_import_parser_dialect(self.family);
+        let dialect = sql_import_parser_dialect(self.namespace.family);
         let sql = || statements.iter().map(|statement| statement.sql.as_str());
         collect_sql_import_rows(
             sql(),
             dialect.as_ref(),
-            self.family,
+            &mut self.namespace,
             self.hex_literals,
             &mut self.target,
             &mut self.rows,
@@ -2702,8 +2830,8 @@ impl SqlImportRowStream {
             &mut self.total_rows,
         )
         .map_err(|rejection| {
-            let mut probe = SqlImportTableProbe::new(self.target.as_ref());
-            probe.observe(sql().skip(rejection.statement_index), self.family);
+            let mut probe = SqlImportTableProbe::new(self.target.as_ref(), &self.namespace);
+            probe.observe(sql().skip(rejection.statement_index), dialect.as_ref());
             self.rejected_tables = Some(probe);
             rejection.message
         })
@@ -2927,6 +3055,10 @@ impl ImportRowSource {
         Ok(Self::Materialized { columns: parsed.columns, rows: parsed.rows.into_iter(), total_rows: parsed.total_rows })
     }
 
+    fn sql_hex_literals(&self) -> bool {
+        matches!(self, Self::Sql { stream, .. } if stream.hex_literals)
+    }
+
     fn columns(&self) -> Result<Vec<String>, String> {
         match self {
             Self::Materialized { columns, .. } => Ok(columns.clone()),
@@ -3014,6 +3146,7 @@ async fn parse_sql_streaming_preview(
         columns,
         rows,
         total_rows: stream.total_rows(),
+        sql_hex_literals: stream.hex_literals,
         effective_encoding: Some(stream.effective_encoding()),
     })
 }
@@ -4129,7 +4262,13 @@ fn parse_xlsx_preview_file_with_options(
     let shared_strings = read_xlsx_shared_strings(&mut zip, &needed_shared_strings)?;
     if observed_min_row == usize::MAX || observed_min_column == usize::MAX {
         return Ok((
-            ParsedImportFile { columns: Vec::new(), rows: Vec::new(), total_rows: 0, effective_encoding: None },
+            ParsedImportFile {
+                columns: Vec::new(),
+                rows: Vec::new(),
+                total_rows: 0,
+                sql_hex_literals: false,
+                effective_encoding: None,
+            },
             sheets,
         ));
     }
@@ -4185,7 +4324,16 @@ fn parse_xlsx_preview_file_with_options(
     let first_preview_row = row_range.data_start_row.max(start_row);
     let last_preview_row = requested_last_row.min(observed_max_row);
     if last_preview_row < first_preview_row {
-        return Ok((ParsedImportFile { columns, rows: Vec::new(), total_rows: 0, effective_encoding: None }, sheets));
+        return Ok((
+            ParsedImportFile {
+                columns,
+                rows: Vec::new(),
+                total_rows: 0,
+                sql_hex_literals: false,
+                effective_encoding: None,
+            },
+            sheets,
+        ));
     }
     // Rows made of style-only cells (blank rows inserted by a spreadsheet app) carry no
     // data and are skipped here as well so the preview matches what the import writes (#8604).
@@ -4206,7 +4354,10 @@ fn parse_xlsx_preview_file_with_options(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    Ok((ParsedImportFile { columns, total_rows: rows.len(), rows, effective_encoding: None }, sheets))
+    Ok((
+        ParsedImportFile { columns, total_rows: rows.len(), rows, sql_hex_literals: false, effective_encoding: None },
+        sheets,
+    ))
 }
 
 fn xlsx_cell_styles(
@@ -5115,7 +5266,7 @@ where
     if total_rows == 0 {
         return Err("Import file has no data rows in the selected row range".to_string());
     }
-    Ok(ParsedImportFile { columns, rows, total_rows, effective_encoding: None })
+    Ok(ParsedImportFile { columns, rows, total_rows, sql_hex_literals: false, effective_encoding: None })
 }
 
 pub fn parse_xlsx_file(path: &str, preview_limit: usize) -> Result<ParsedImportFile, String> {
@@ -5261,7 +5412,13 @@ async fn parse_duckdb_parquet_preview(
     if total_rows > 0 && result.rows.is_empty() {
         return Err("DuckDB Parquet scan returned no rows for a non-empty file".to_string());
     }
-    Ok(ParsedImportFile { columns: result.columns, rows: result.rows, total_rows, effective_encoding: None })
+    Ok(ParsedImportFile {
+        columns: result.columns,
+        rows: result.rows,
+        total_rows,
+        sql_hex_literals: false,
+        effective_encoding: None,
+    })
 }
 
 async fn parse_import_preview_file_with_context(
@@ -5361,7 +5518,7 @@ fn compile_import_plan(
                 .map(|(_, data_type)| data_type.clone())
         })
         .collect::<Vec<_>>();
-    Ok(CompiledImportPlan { column_sources, target_columns, column_types })
+    Ok(CompiledImportPlan { column_sources, target_columns, column_types, sql_hex_literals: false })
 }
 
 pub fn build_import_insert_batch_from_rows(
@@ -5541,8 +5698,9 @@ fn import_value_rows_sql(
                         values.push_str(sql_import_current_timestamp_sql(db_type));
                         continue;
                     }
+                    // 只有 SQL 解析器创建的标记可还原为字面量；JSON 对象保持原样。
                     // 各目标通用的写法：StarRocks 不认识 `0x..`。
-                    if let Some(hex) = sql_import_hex_literal(source_value) {
+                    if let Some(hex) = plan.sql_hex_literals.then_some(source_value).and_then(sql_import_hex_literal) {
                         values.push_str("X'");
                         values.push_str(hex);
                         values.push('\'');
@@ -5966,7 +6124,8 @@ fn build_import_insert_batches_with_format(
             0,
         );
     }
-    let plan = compile_import_plan(&data.columns, mappings, target_column_types)?;
+    let plan =
+        compile_import_plan(&data.columns, mappings, target_column_types)?.with_sql_hex_literals(data.sql_hex_literals);
     let batch_size = effective_import_batch_size(db_type, batch_size);
     let mut batches = Vec::new();
     let mut start_row_offset = 0usize;
@@ -6105,11 +6264,15 @@ fn infer_value_type(value: &serde_json::Value) -> Option<ImportInferredType> {
     }
 }
 
-fn infer_column_type(rows: &[Vec<serde_json::Value>], source_index: usize) -> ImportInferredType {
+fn infer_column_type(
+    rows: &[Vec<serde_json::Value>],
+    source_index: usize,
+    sql_hex_literals: bool,
+) -> ImportInferredType {
     let mut inferred = None;
     for value in rows.iter().filter_map(|row| row.get(source_index)) {
         // 二进制列可以保存文本（转储常把空 BLOB 写成 ''），反过来则会损坏数据，因此二进制优先。
-        if sql_import_hex_literal_marker(value).is_some() {
+        if sql_hex_literals && sql_import_hex_literal_marker(value).is_some() {
             return ImportInferredType::Binary;
         }
         if inferred == Some(ImportInferredType::Text) {
@@ -6345,7 +6508,7 @@ fn build_import_create_table_plan_with_identifier_quote(
             Some(data_type) => data_type,
             None => {
                 let inferred_type = match source_index {
-                    Some(idx) => infer_column_type(&data.rows, idx),
+                    Some(idx) => infer_column_type(&data.rows, idx, data.sql_hex_literals),
                     None => match mapping.generator.as_deref().and_then(TableImportGenerator::parse) {
                         Some(TableImportGenerator::Uuid | TableImportGenerator::UuidSimple) => ImportInferredType::Text,
                         Some(TableImportGenerator::CurrentTimestamp) => ImportInferredType::Timestamp,
@@ -6461,8 +6624,13 @@ pub async fn preview_table_import_create_sql(
     } else {
         state.configs.read().await.get(&request.connection_id).and_then(jdbc_import_identifier_quote).map(str::to_owned)
     };
-    let sample =
-        ParsedImportFile { columns: request.source_columns, rows: Vec::new(), total_rows: 0, effective_encoding: None };
+    let sample = ParsedImportFile {
+        columns: request.source_columns,
+        rows: Vec::new(),
+        total_rows: 0,
+        sql_hex_literals: false,
+        effective_encoding: None,
+    };
     build_import_create_table_plan_with_identifier_quote(
         &sample,
         &request.mappings,
@@ -8025,6 +8193,8 @@ fn validated_prepared_import_source(
         columns: prepared.columns.clone(),
         rows: prepared.rows.clone(),
         total_rows: prepared.total_rows,
+        sql_hex_literals: format == TableImportSourceFormat::Sql
+            && request.parse_options.sql_dialect.is_some_and(sql_import_supports_hex_literals),
         effective_encoding: prepared.effective_encoding,
     })
 }
@@ -9916,7 +10086,7 @@ where
         None
     } else {
         match compile_import_plan(&source_columns, &request.mappings, &target_column_types) {
-            Ok(plan) => Some(plan),
+            Ok(plan) => Some(plan.with_sql_hex_literals(row_source.sql_hex_literals())),
             Err(error) => {
                 return Err(emit_import_error(&mut progress_callback, request, 0, total_rows, started_at, error));
             }
@@ -10533,6 +10703,7 @@ mod tests {
             columns: preview.columns,
             rows: preview.rows,
             total_rows: preview.total_rows,
+            sql_hex_literals: false,
             effective_encoding: preview.effective_encoding,
         };
         assert!(prepared_create_table_sample(Some(&prepared), true).is_none());
@@ -12854,13 +13025,93 @@ second</t></si>
     fn sql_import_never_emits_unvalidated_hex_markers() {
         // 标记会经过前端往返，伪造的内容只能作为普通文本写入。
         let columns = vec!["a".to_string()];
-        let plan = compile_import_plan(&columns, &sql_import_identity_mappings(&columns), &[]).unwrap();
+        let plan = compile_import_plan(&columns, &sql_import_identity_mappings(&columns), &[])
+            .unwrap()
+            .with_sql_hex_literals(true);
         for forged in ["41'); DROP TABLE t; -- ", "414", "AC…"] {
             let rows = vec![vec![serde_json::json!({ SQL_IMPORT_HEX_LITERAL_KEY: forged })]];
             let values = import_value_rows_sql(&rows, &plan, &DatabaseType::Mysql, false, None, 0);
             assert!(!values[0].contains("X'"), "{}", values[0]);
             assert!(values[0].starts_with("('{"), "{}", values[0]);
         }
+    }
+
+    #[test]
+    fn sql_import_hex_marker_shaped_json_remains_json() {
+        let parsed = parse_json_bytes(br#"[{"payload":{"$dbxSqlImportHexLiteral":"4142"}}]"#, 10).unwrap();
+        let mappings = sql_import_identity_mappings(&parsed.columns);
+        let target_types = [("payload".to_string(), "TEXT".to_string())];
+        let batches =
+            build_import_insert_batches(&parsed, &mappings, &target_types, "t", "", &DatabaseType::Mysql, 10).unwrap();
+        assert!(batches[0].sql.contains(r#"'{"$dbxSqlImportHexLiteral":"4142"}'"#), "{}", batches[0].sql);
+
+        let plan = build_import_create_table_plan(&parsed, &mappings, "t", "", &DatabaseType::Mysql).unwrap();
+        assert_eq!(plan.columns[0].data_type, "JSON");
+    }
+
+    #[tokio::test]
+    async fn sql_import_distinguishes_qualified_table_names_in_preview_and_import() {
+        let cases = [
+            (
+                DatabaseType::Mysql,
+                "INSERT INTO one.t VALUES (X'41'); INSERT INTO two.t VALUES (X'42');",
+                "one.t",
+                "two.t",
+            ),
+            (
+                DatabaseType::Mysql,
+                "USE one; INSERT INTO t VALUES (X'41'); USE two; INSERT INTO t VALUES (X'42');",
+                "one.t",
+                "two.t",
+            ),
+            (
+                DatabaseType::SqlServer,
+                "USE [one]; INSERT INTO dbo.t VALUES (1); USE [two]; INSERT INTO dbo.t VALUES (2);",
+                "one.dbo.t",
+                "two.dbo.t",
+            ),
+        ];
+        for (database_type, script, first, second) in cases {
+            let options = sql_import_options(database_type);
+            let expected = format!("SQL import supports one table per file; found '{first}' and '{second}'");
+            let error = parse_sql_bytes_with_options(script.as_bytes(), &options, 10).unwrap_err();
+            assert_eq!(error, expected);
+
+            let path = write_sql_import_script(script.as_bytes());
+            let file_path = path.to_string_lossy();
+            let error = parse_sql_streaming_preview(&file_path, &options, 10).await.unwrap_err();
+            assert_eq!(error, expected);
+            let mut stream = SqlImportRowStream::open(&file_path, &options, None).await.unwrap();
+            let error = stream.next_batch(10).await.unwrap_err();
+            assert_eq!(error, expected);
+            let _ = std::fs::remove_file(path);
+        }
+
+        let same = b"USE `one`; INSERT INTO t VALUES (X'41'); INSERT INTO `one`.t VALUES (X'42');";
+        let parsed = parse_sql_bytes_with_options(same, &sql_import_options(DatabaseType::Mysql), 10).unwrap();
+        assert_eq!(parsed.total_rows, 2);
+    }
+
+    #[tokio::test]
+    async fn sql_import_probe_carries_use_context_across_chunks() {
+        let mut script = String::from("USE one; INSERT INTO t VALUES (UUID());\n");
+        while script.len() < 3 * crate::sql_file_import::SQL_FILE_READ_CHUNK_BYTES {
+            script.push_str("INSERT INTO t VALUES (1);\n");
+        }
+        script.push_str("USE two; INSERT INTO t VALUES (2);");
+        let options = sql_import_options(DatabaseType::Mysql);
+        let expected = "SQL import supports one table per file; found 'one.t' and 'two.t'";
+        let error = parse_sql_bytes_with_options(script.as_bytes(), &options, 10).unwrap_err();
+        assert_eq!(error, expected);
+
+        let path = write_sql_import_script(script.as_bytes());
+        let file_path = path.to_string_lossy();
+        let error = parse_sql_streaming_preview(&file_path, &options, 10).await.unwrap_err();
+        assert_eq!(error, expected);
+        let mut stream = SqlImportRowStream::open(&file_path, &options, None).await.unwrap();
+        let error = stream.next_batch(10).await.unwrap_err();
+        assert!(error.contains("expressions"), "{error}");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
@@ -12912,18 +13163,30 @@ second</t></si>
         for padding in 0..3 {
             let statement = format!("INSERT {}{}", " ".repeat(padding), &statement["INSERT ".len()..]);
             assert_eq!(
-                sql_import_insert_table_name(&statement, SqlImportDialectFamily::MySql).as_deref(),
-                Some("订单")
+                sql_import_insert_table_name(&statement, &MySqlDialect {}, SqlImportDialectFamily::MySql),
+                Some(vec!["订单".to_string()])
             );
         }
-        for (statement, family, expected) in [
-            ("INSERT INTO [dbo].[Order Items] VALUES (1)", SqlImportDialectFamily::SqlServer, Some("Order Items")),
-            ("INSERT INTO Users VALUES (1)", SqlImportDialectFamily::Postgres, Some("users")),
-            ("INSERT INTO \"Users\" VALUES (1)", SqlImportDialectFamily::Postgres, Some("Users")),
+        let cases: [(&str, SqlImportDialectFamily, Option<&[&str]>); 6] = [
+            (
+                "INSERT INTO [dbo].[Order Items] VALUES (1)",
+                SqlImportDialectFamily::SqlServer,
+                Some(&["dbo", "Order Items"]),
+            ),
+            ("INSERT INTO [one]..[Items] VALUES (1)", SqlImportDialectFamily::SqlServer, Some(&["one", "", "Items"])),
+            ("INSERT INTO Users VALUES (1)", SqlImportDialectFamily::Postgres, Some(&["users"])),
+            ("INSERT INTO \"Users\" VALUES (1)", SqlImportDialectFamily::Postgres, Some(&["Users"])),
             ("CREATE TABLE t (id INT)", SqlImportDialectFamily::MySql, None),
             ("INSERT", SqlImportDialectFamily::MySql, None),
-        ] {
-            assert_eq!(sql_import_insert_table_name(statement, family).as_deref(), expected, "{statement}");
+        ];
+        for (statement, family, expected) in cases {
+            let dialect = sql_import_parser_dialect(family);
+            let parsed = sql_import_insert_table_name(statement, dialect.as_ref(), family);
+            assert_eq!(
+                parsed,
+                expected.map(|parts| parts.iter().map(|part| part.to_string()).collect()),
+                "{statement}"
+            );
         }
     }
 
@@ -14285,6 +14548,7 @@ second</t></si>
             columns: target_types.iter().map(|(column, _)| column.to_string()).collect(),
             rows,
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = target_types
@@ -15033,6 +15297,7 @@ second</t></si>
                 ],
             ],
             total_rows: 2,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = data
@@ -15072,6 +15337,7 @@ second</t></si>
             columns: vec!["id".to_string()],
             rows: vec![vec![serde_json::json!(1)]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = vec![TableImportColumnMapping {
@@ -15092,6 +15358,7 @@ second</t></si>
             columns: vec!["notes".to_string()],
             rows: vec![vec![serde_json::json!("long text")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = vec![TableImportColumnMapping {
@@ -15112,6 +15379,7 @@ second</t></si>
             columns: vec!["id".to_string(), "notes".to_string()],
             rows: vec![vec![serde_json::json!(1), serde_json::json!("long text")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = data
@@ -15136,6 +15404,7 @@ second</t></si>
             columns: vec!["id".to_string(), "notes".to_string()],
             rows: vec![vec![serde_json::json!(1), serde_json::json!("long text")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = data
@@ -15174,6 +15443,7 @@ second</t></si>
                 serde_json::json!("long text"),
             ]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = data
@@ -15213,6 +15483,7 @@ second</t></si>
                 serde_json::json!("invoice"),
             ]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = data
@@ -15245,6 +15516,7 @@ second</t></si>
             columns: vec!["code".to_string(), "amount".to_string()],
             rows: vec![vec![serde_json::json!("1001"), serde_json::json!("12.5")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = vec![
@@ -15280,6 +15552,7 @@ second</t></si>
             columns: vec!["name".to_string()],
             rows: vec![vec![serde_json::json!("Ada")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = vec![TableImportColumnMapping {
@@ -15392,8 +15665,13 @@ second</t></si>
         };
 
         assert_eq!(insert_sql(Some("`")), vec!["INSERT INTO `table_b` (`id`, `col_name`) VALUES\n('1', 'Ada')"]);
-        let data =
-            ParsedImportFile { columns: columns.clone(), rows: rows.clone(), total_rows: 1, effective_encoding: None };
+        let data = ParsedImportFile {
+            columns: columns.clone(),
+            rows: rows.clone(),
+            total_rows: 1,
+            sql_hex_literals: false,
+            effective_encoding: None,
+        };
         let typed_mappings = mappings
             .iter()
             .map(|mapping| TableImportColumnMapping {
@@ -15422,6 +15700,7 @@ second</t></si>
             columns: vec!["name".to_string()],
             rows: vec![vec![serde_json::json!("Ada")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = vec![TableImportColumnMapping {
@@ -15460,6 +15739,7 @@ second</t></si>
                 vec![serde_json::json!(3), serde_json::Value::Null, serde_json::json!("z")],
             ],
             total_rows: 3,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -15501,6 +15781,7 @@ second</t></si>
                 vec![serde_json::json!(2), serde_json::json!("Grace")],
             ],
             total_rows: 2,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -15629,6 +15910,7 @@ second</t></si>
                 vec![serde_json::json!(2), serde_json::json!("Grace")],
             ],
             total_rows: 2,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -15681,6 +15963,7 @@ second</t></si>
                 vec![serde_json::json!(2), serde_json::json!(false), serde_json::json!("Grace")],
             ],
             total_rows: 2,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -15739,6 +16022,7 @@ second</t></si>
                 })
                 .collect(),
             total_rows: 205,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let batches =
@@ -16191,6 +16475,7 @@ second</t></si>
             columns: vec!["id".to_string()],
             rows: vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]],
             total_rows: 2,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -16216,6 +16501,7 @@ second</t></si>
             columns: vec!["id".to_string()],
             rows: vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)], vec![serde_json::json!(3)]],
             total_rows: 3,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -16243,6 +16529,7 @@ second</t></si>
             columns: vec!["id".to_string()],
             rows: vec![vec![serde_json::json!(1)]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -17858,6 +18145,7 @@ second</t></si>
                 vec![serde_json::json!(3), serde_json::Value::Null],
             ],
             total_rows: 3,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -17876,6 +18164,7 @@ second</t></si>
             columns: vec!["payload".to_string()],
             rows: (0..4).map(|index| vec![serde_json::json!(format!("{index}{}", "x".repeat(180 * 1024)))]).collect(),
             total_rows: 4,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -17929,6 +18218,7 @@ second</t></si>
                 serde_json::json!("2026-05-12T00:00:00+00:00"),
             ]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -17964,6 +18254,7 @@ second</t></si>
             columns: vec!["created_at".to_string()],
             rows: vec![vec![serde_json::json!("2024/2/25 13:02:15")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -18028,6 +18319,7 @@ second</t></si>
                 vec![serde_json::json!(2), serde_json::json!("Grace")],
             ],
             total_rows: 2,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -18065,6 +18357,7 @@ second</t></si>
             columns: vec!["created_at".to_string()],
             rows: vec![vec![imported_value]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -18163,6 +18456,7 @@ second</t></si>
             columns: vec!["name".to_string()],
             rows: vec![vec![serde_json::json!("Tiếng Việt")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
 
@@ -18212,6 +18506,7 @@ second</t></si>
                 vec![serde_json::json!(""), serde_json::Value::Null, serde_json::Value::Null],
             ],
             total_rows: 2,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let batches =
@@ -18313,6 +18608,7 @@ second</t></si>
             columns: vec!["username".to_string()],
             rows: vec![vec![serde_json::json!("alice")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = vec![
@@ -18415,6 +18711,7 @@ second</t></si>
             columns: vec!["username".to_string()],
             rows: vec![vec![serde_json::json!("alice")]],
             total_rows: 1,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = vec![
@@ -18584,6 +18881,7 @@ second</t></si>
                 vec![serde_json::json!("d")],
             ],
             total_rows: 4,
+            sql_hex_literals: false,
             effective_encoding: None,
         };
         let mappings = vec![

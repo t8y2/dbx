@@ -6979,6 +6979,8 @@ export default withEnglishFallback({
     manageIndexes: "인덱스 편집",
     regenerateIndexName: "인덱스 이름 다시 생성",
     indexSelectedColumns: "{count}개 컬럼 선택됨",
+    toggleKeyOrder: "{name}: {order}. 인덱스 정렬 방향 전환",
+    indexOrderUnavailable: "인덱스 정렬 방향을 안전하게 유지할 수 없습니다. 인덱스를 새로 고치고 MySQL 8 InnoDB 지원 여부와 클라이언트 및 서버 버전을 확인하세요.",
     noMatchingIndexColumns: "일치하는 컬럼이 없습니다",
     clearColumnSearch: "컬럼 검색 지우기",
     specialIndexUnique: "전문 인덱스와 공간 인덱스에는 고유 제약 조건을 설정할 수 없습니다.",

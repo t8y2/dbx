@@ -6203,6 +6203,8 @@ export default withEnglishFallback({
     indexName: "Indeks",
     indexColumns: "Kolom",
     indexColumnsPlaceholder: "Pilih kolom...",
+    toggleKeyOrder: "{name}: {order}. Ubah arah pengurutan indeks",
+    indexOrderUnavailable: "Arah pengurutan indeks tidak dapat dipertahankan dengan aman. Segarkan indeks dan periksa dukungan MySQL 8 InnoDB serta versi klien dan server.",
     unique: "Unique",
     indexType: "Tipe",
     includedColumns: "Disertakan",

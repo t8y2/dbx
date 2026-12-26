@@ -6,6 +6,7 @@ import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
+import { formatIndexKeys } from "@/lib/table/mysqlIndexOrder";
 import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation";
 import { mongoCollectionKindFromNode } from "@/lib/sidebar/mongoCollectionMutation";
 import { loadTableIndexes } from "@/lib/metadata/tableMetadataCache";
@@ -149,7 +150,7 @@ export function createTableDetails({
         targetNode,
         indexes.map((idx) => ({
           id: `${parentId}:${idx.name}`,
-          label: `${idx.name} (${idx.columns.join(", ")})`,
+          label: `${idx.name} (${formatIndexKeys(idx.columns, idx.key_directions)})`,
           type: "index" as const,
           connectionId,
           database,

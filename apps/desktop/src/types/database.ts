@@ -1629,9 +1629,9 @@ export interface IndexInfo {
   comment?: string | null;
   /** Parallel to `columns`: true at index i means columns[i] is a raw expression, not a plain column name. */
   key_is_expression?: boolean[] | null;
-  /** Parallel to `columns`: Oracle-family key ordering (`ASC` or `DESC`). */
+  /** Parallel to `columns`: MySQL or Oracle-family key ordering (`ASC` or `DESC`). */
   key_directions?: string[] | null;
-  /** Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
+  /** MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
   visibility?: string | null;
   /** True only when expression, direction and visibility metadata are aligned and complete. */
   key_metadata_complete?: boolean;

@@ -979,6 +979,8 @@ fn mysql_table_engine_rejects_non_mysql_and_unsafe_values() {
 
 fn index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
+        key_directions: None,
+        mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
         columns: columns.iter().map(|column| column.to_string()).collect(),
@@ -1171,6 +1173,88 @@ fn builds_mysql_column_and_index_changes() {
             "CREATE UNIQUE INDEX `uniq_users_email` ON `users` (`email`);",
         ]
     );
+}
+
+fn mixed_mysql_index() -> EditableStructureIndex {
+    serde_json::from_value(serde_json::json!({
+        "id": "existing:ix_mix", "name": "ix_mix", "columns": ["tenant_id", "score"], "indexType": "BTREE",
+        "keyDirections": ["ASC", "DESC"],
+        "mysqlOrderContext": {"version": "8.4.6", "engine": "InnoDB"},
+        "original": {"name": "ix_mix", "columns": ["tenant_id", "score"], "index_type": "BTREE",
+          "key_directions": ["ASC", "DESC"], "key_is_expression": [false, false],
+          "visibility": "VISIBLE", "key_metadata_complete": true}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn mysql_rebuild_index_preserves_mixed_order_and_ignores_default_opclass_padding() {
+    let mut options = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    options.indexes[0].comment = "probe".into();
+    let plan = build_table_structure_change_sql(options.clone());
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert_eq!(plan.statements, ["ALTER TABLE `USERS` DROP INDEX `ix_mix`, ADD INDEX `ix_mix` USING BTREE (`tenant_id`, `score` DESC) COMMENT 'probe';"]);
+    options.indexes[0].comment.clear();
+    options.indexes[0].column_opclasses = vec![None, None];
+    assert!(build_table_structure_change_sql(options).statements.is_empty());
+}
+
+#[test]
+fn mysql_index_order_direction_only_reorder_and_new_keys() {
+    use MysqlIndexDirection::{Asc, Desc};
+    let mut options = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    assert!(build_table_structure_change_sql(options.clone()).statements.is_empty());
+    options.indexes[0].key_directions = Some(vec![Asc, Asc]);
+    let plan = build_table_structure_change_sql_plan(options.clone(), None);
+    assert_eq!(plan.mysql_index_order_contract, Some(1));
+    assert_eq!(
+        plan.sql.statements,
+        ["ALTER TABLE `USERS` DROP INDEX `ix_mix`, ADD INDEX `ix_mix` USING BTREE (`tenant_id`, `score`);"]
+    );
+    options.indexes[0].key_directions = Some(vec![Desc, Asc]);
+    options.indexes[0].columns.swap(0, 1);
+    assert!(build_table_structure_change_sql(options.clone()).statements[0].contains("(`score` DESC, `tenant_id`)"));
+    options.indexes[0].original = None;
+    options.indexes[0].is_unique = true;
+    options.indexes[0].columns = vec![" a`b".into(), "score DESC".into()];
+    assert_eq!(
+        build_table_structure_change_sql(options.clone()).statements,
+        ["CREATE UNIQUE INDEX `ix_mix` USING BTREE ON `USERS` (` a``b` DESC, `score DESC`);"]
+    );
+    let mut create = mysql_auto_increment_create_options();
+    create.indexes = options.indexes;
+    create.indexes[0].columns = vec!["id".into(), "name".into()];
+    create.indexes[0].key_directions = Some(vec![Asc, Desc]);
+    let result = build_create_table_sql(create);
+    assert_eq!(result.statements.len(), 1);
+    assert!(result.statements[0].contains("UNIQUE INDEX `ix_mix` USING BTREE (`id`, `name` DESC)"));
+}
+
+#[test]
+fn mysql_index_order_rejects_lossy_replacements_before_any_ddl() {
+    let mut base = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    base.indexes[0].comment = "probe".into();
+    base.indexes[0].key_directions = None;
+    assert!(build_table_structure_change_sql(base.clone()).statements[0].contains("`score` DESC"));
+    for mutate in [
+        (|o: &mut TableStructureSqlOptions| o.indexes[0].columns.swap(0, 1)) as fn(&mut TableStructureSqlOptions),
+        |o| o.indexes[0].key_directions = Some(vec![MysqlIndexDirection::Asc]),
+        |o| o.indexes[0].original.as_mut().unwrap().key_metadata_complete = false,
+        |o| o.indexes[0].original.as_mut().unwrap().visibility = Some("INVISIBLE".into()),
+        |o| o.indexes[0].original.as_mut().unwrap().key_is_expression[1] = true,
+        |o| o.indexes[0].mysql_order_context = None,
+        |o| o.indexes[0].mysql_order_context.as_mut().unwrap().version = "5.7.42".into(),
+        |o| o.indexes[0].mysql_order_context.as_mut().unwrap().engine = "MyISAM".into(),
+        |o| o.mysql_engine = Some("MyISAM".into()),
+        |o| o.indexes[0].index_type = "FULLTEXT".into(),
+        |o| o.is_gaussdb_m_mode = true,
+        |o| o.driver_profile = Some("tidb".into()),
+    ] {
+        let mut options = base.clone();
+        mutate(&mut options);
+        let result = build_table_structure_change_sql(options);
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    }
 }
 
 #[test]
@@ -12081,6 +12165,8 @@ fn gaussdb_m_options(columns: Vec<EditableStructureColumn>) -> TableStructureSql
 
 fn gaussdb_m_index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
+        key_directions: None,
+        mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
         columns: columns.iter().map(|c| c.to_string()).collect(),

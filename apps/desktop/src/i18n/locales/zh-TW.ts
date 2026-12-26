@@ -6316,6 +6316,8 @@ export default withEnglishFallback({
     manageIndexes: "編輯索引",
     regenerateIndexName: "重新產生索引名稱",
     indexSelectedColumns: "已選 {count} 個欄位",
+    toggleKeyOrder: "{name} 目前為 {order}，點選切換索引排序方向",
+    indexOrderUnavailable: "無法安全保留索引排序方向。請重新整理索引，確認 MySQL 8 InnoDB 支援及用戶端與伺服器版本。",
     noMatchingIndexColumns: "沒有符合的欄位",
     clearColumnSearch: "清除欄位搜尋",
     specialIndexUnique: "全文索引和空間索引不支援唯一約束。",

@@ -1,4 +1,5 @@
 import type { ColumnInfo, DatabaseConnectionInfo, DatabaseType, ForeignKeyInfo, IndexInfo, TriggerInfo } from "@/types/database.ts";
+import { originalMysqlDirections } from "./mysqlIndexOrder";
 import type { ColumnExtra, EditableStructureColumn, EditableStructureForeignKey, EditableStructureIndex, EditableStructureTrigger } from "@/lib/table/tableStructureEditorSql.ts";
 import { getStarRocksCapabilities, STARROCKS_DATA_TYPES } from "@/lib/table/starrocksCapabilities";
 import { exactOracleTriggerMetadata, oracleTriggerIdentityKey } from "@/lib/database/oracleTriggerIdentity";
@@ -1336,7 +1337,7 @@ export function sortStructureIndexColumnOptions<T extends { name: string }>(opti
   return [...picked, ...unpicked];
 }
 
-export function createIndexDrafts(indexes: IndexInfo[]): EditableStructureIndex[] {
+export function createIndexDrafts(indexes: IndexInfo[], mysql = false): EditableStructureIndex[] {
   return indexes.map((index) => ({
     id: index.owner == null ? `existing:${index.name}` : `existing-owned-index:${JSON.stringify([index.owner, index.name])}`,
     name: index.name,
@@ -1350,6 +1351,7 @@ export function createIndexDrafts(indexes: IndexInfo[]): EditableStructureIndex[
     includedColumns: index.included_columns ? [...index.included_columns] : [],
     comment: index.comment ?? "",
     columnOpclasses: index.column_opclasses ? [...index.column_opclasses] : [],
+    ...(mysql ? { keyDirections: originalMysqlDirections(index) } : {}),
     original: index,
     markedForDrop: false,
   }));

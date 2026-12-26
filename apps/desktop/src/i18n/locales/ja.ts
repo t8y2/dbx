@@ -7203,6 +7203,8 @@ export default withEnglishFallback({
     manageIndexes: "インデックスを編集",
     regenerateIndexName: "インデックス名を再生成",
     indexSelectedColumns: "{count} 列を選択中",
+    toggleKeyOrder: "{name}: {order}。インデックスの並び順を切り替える",
+    indexOrderUnavailable: "インデックスの並び順を安全に維持できません。再読み込みし、MySQL 8 InnoDB の対応状況とクライアント・サーバーのバージョンを確認してください。",
     noMatchingIndexColumns: "一致する列がありません",
     clearColumnSearch: "列の検索をクリア",
     specialIndexUnique: "全文インデックスと空間インデックスに一意制約は設定できません。",

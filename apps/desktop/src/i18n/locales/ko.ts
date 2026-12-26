@@ -4004,6 +4004,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "LIKE 패턴과 일치",
     filterBuilderNotLikePattern: "LIKE 패턴과 일치하지 않음",
     appendNextPage: "다음 페이지 추가",
+    exportDuckDbTableParquet: "테이블 데이터를 Parquet로 내보내기",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",

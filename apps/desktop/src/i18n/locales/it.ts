@@ -4045,6 +4045,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Corrisponde al modello LIKE",
     filterBuilderNotLikePattern: "Non corrisponde al modello LIKE",
     appendNextPage: "Aggiungi pagina successiva",
+    exportDuckDbTableParquet: "Esporta i dati della tabella in Parquet",
   },
   exportProgress: {
     recoveryTitle: "Eliminare l'esportazione di cui non è stata confermata la fine?",

@@ -32,6 +32,7 @@ pub async fn start_table_export(
     let (ext, mime) = match req.format.to_ascii_lowercase().as_str() {
         "csv" => ("csv", "text/csv; charset=utf-8"),
         "xlsx" => ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "parquet" => ("parquet", "application/vnd.apache.parquet"),
         "json" => ("json", "application/json; charset=utf-8"),
         "txt" => ("txt", "text/plain; charset=utf-8"),
         "markdown" | "md" => ("md", "text/markdown; charset=utf-8"),

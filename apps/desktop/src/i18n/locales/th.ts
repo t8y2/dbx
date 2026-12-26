@@ -4311,6 +4311,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "ตรงกับรูปแบบ LIKE",
     filterBuilderNotLikePattern: "ไม่ตรงกับรูปแบบ LIKE",
     appendNextPage: "ต่อท้ายหน้าถัดไป",
+    exportDuckDbTableParquet: "ส่งออกข้อมูลตารางเป็น Parquet",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

@@ -3557,6 +3557,7 @@ export default withEnglishFallback({
     exportCurrentResultHtml: "导出当前结果集全部数据 HTML",
     exportCurrentResultSql: "导出当前结果集全部数据 SQL INSERT",
     exportCurrentResultTxt: "导出当前结果集全部数据 TXT",
+    exportDuckDbTableParquet: "导出表数据为 Parquet",
     exportAllResultsXlsx: "导出本次执行全部结果集为 XLSX",
     exportAllResultsXlsxWithSql: "导出本次执行全部结果集为 XLSX（含 SQL）",
     exportAllResultsXlsxSingleSheet: "导出本次执行全部结果集到单个工作表 (XLSX)",

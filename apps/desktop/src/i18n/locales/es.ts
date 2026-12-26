@@ -4183,6 +4183,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Coincide con el patrón LIKE",
     filterBuilderNotLikePattern: "No coincide con el patrón LIKE",
     appendNextPage: "Añadir página siguiente",
+    exportDuckDbTableParquet: "Exportar datos de la tabla a Parquet",
   },
   exportProgress: {
     recoveryTitle: "¿Eliminar la exportación cuyo final no se ha confirmado?",

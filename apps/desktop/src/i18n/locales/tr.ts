@@ -1641,6 +1641,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent başlatma hatası, güvenlik yazılımının DBX Agent dosyalarını tarıyor veya engelliyor olmasından kaynaklanabilir. Lütfen aşağıdaki dizini güvenlik yazılımınızın güvenilen bölgelerine (beyaz listesine) ekleyin ve ardından yeniden deneyin: {dir}",
     disconnectSelectedPartialFailures: "{succeeded} bağlantı kesildi, {failed} başarısız oldu: {failures}",
     disconnectAllFailed: "Bağlantı kesilemedi: {failures}",
+    sshKeyPathPlaceholder: "Boş bırakılırsa otomatik seçim denenir",
+    sshKeyPathAutomatic: "Bağlanırken {path} otomatik olarak kullanılır",
   },
   editor: {
     duckdbDraining: "Önceki DuckDB sorgusu hâlâ durduruluyor. Lütfen birazdan tekrar deneyin.",

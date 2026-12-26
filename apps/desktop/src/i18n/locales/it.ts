@@ -2448,6 +2448,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "L'avvio dell'Agent potrebbe non riuscire perché un software di sicurezza sta scansionando o bloccando i file Agent di DBX. Aggiungi la seguente directory all'area di fiducia (whitelist) del software di sicurezza, quindi riprova: {dir}",
     disconnectSelectedPartialFailures: "Disconnesse {succeeded} connessioni, {failed} non riuscite: {failures}",
     disconnectAllFailed: "Disconnessione non riuscita: {failures}",
+    sshKeyPathPlaceholder: "Se lasciato vuoto, prova la selezione automatica",
+    sshKeyPathAutomatic: "Usa automaticamente {path} durante la connessione",
   },
   editor: {
     duckdbDraining: "La query DuckDB precedente è ancora in fase di arresto. Riprova a breve.",

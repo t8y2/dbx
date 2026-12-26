@@ -1903,6 +1903,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent gagal dimulai mungkin karena perangkat lunak keamanan sedang memindai atau memblokir file Agent DBX. Tambahkan direktori berikut ke daftar tepercaya (whitelist) perangkat lunak keamanan, lalu coba lagi: {dir}",
     disconnectSelectedPartialFailures: "Berhasil memutus {succeeded} koneksi, {failed} gagal: {failures}",
     disconnectAllFailed: "Gagal memutus: {failures}",
+    sshKeyPathPlaceholder: "Jika dikosongkan, coba pilih otomatis",
+    sshKeyPathAutomatic: "Gunakan {path} secara otomatis saat terhubung",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

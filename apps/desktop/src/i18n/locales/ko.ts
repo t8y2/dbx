@@ -2375,6 +2375,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent 시작에 실패한 것은 보안 소프트웨어가 DBX의 Agent 파일을 검사하거나 차단하고 있기 때문일 수 있습니다. 아래 디렉터리를 보안 소프트웨어의 신뢰 영역(화이트리스트)에 추가한 후 다시 시도하세요: {dir}",
     disconnectSelectedPartialFailures: "연결 {succeeded}개를 해제했고 {failed}개가 실패했습니다: {failures}",
     disconnectAllFailed: "연결 해제 실패: {failures}",
+    sshKeyPathPlaceholder: "비워 두면 자동 선택을 시도합니다",
+    sshKeyPathAutomatic: "연결 시 {path}을(를) 자동으로 사용합니다",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",

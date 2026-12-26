@@ -1,3 +1,5 @@
+import type { SqlFormatDialect } from "./sqlFormatter";
+
 export const SQL_FORMATTER_CONFIG_VERSION = 2;
 export const SQL_FORMATTER_CONFIG_FORMATTER = "sql-formatter";
 
@@ -408,9 +410,14 @@ export function sqlKeywordCaseText(value: string, keywordCase?: SqlFormatterCase
   return keywordCase === "lower" ? value.toLowerCase() : value.toUpperCase();
 }
 
-export function sqlFormatterOptions(settings: unknown) {
+export function sqlFormatterOptions(settings: unknown, dialect: SqlFormatDialect = "generic") {
   const normalized = sqlFormatterOptionSettings(settings);
   const paramTypes = normalized.paramTypes ?? {};
+  const positional = paramTypes.positional ?? true;
+  const custom = [...(paramTypes.custom ?? []), ...DBX_CUSTOM_PARAM_TYPES];
+  // sql-formatter 先匹配占位符，再匹配运算符。让 PostgreSQL 识别 ?|、?&、?# 和 ?-，
+  // 同时保留 ?-- 注释和 ?-1 减法中的位置参数
+  if (dialect === "postgres" && positional) custom.push({ regex: String.raw`\?(?![|&#]|-(?![-\d]))` });
   return {
     keywordCase: normalized.keywordCase,
     dataTypeCase: normalized.dataTypeCase,
@@ -431,9 +438,9 @@ export function sqlFormatterOptions(settings: unknown) {
     newlineBeforeSemicolon: normalized.newlineBeforeSemicolon,
     paramTypes: {
       ...paramTypes,
-      positional: paramTypes.positional ?? true,
+      positional: dialect !== "postgres" && positional,
       named: paramTypes.named ?? [":", "@"],
-      custom: [...(paramTypes.custom ?? []), ...DBX_CUSTOM_PARAM_TYPES],
+      custom,
     },
   };
 }

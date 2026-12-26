@@ -453,6 +453,18 @@ impl SqlDialectProfile {
             keeps_sqlserver_module_batch_at_cursor: true,
             keeps_sqlserver_control_flow_batches: true,
             supports_nested_block_comments: true,
+            // T-SQL escapes a quote only by doubling it (`'it''s'`); a backslash
+            // is an ordinary character, so `'C:\temp\'` is a complete string.
+            supports_backslash_escaped_quotes: false,
+            ..Self::default()
+        }
+    }
+
+    /// The `;` split inside one SQL Server batch for "run statement at cursor".
+    /// It keeps the generic rules, but T-SQL strings have no backslash escapes.
+    fn sql_server_batch_statements() -> Self {
+        Self {
+            supports_backslash_escaped_quotes: Self::sql_server().supports_backslash_escaped_quotes,
             ..Self::default()
         }
     }
@@ -2562,7 +2574,11 @@ fn find_sqlserver_statement_at_cursor(sql: &str, cursor_pos: usize) -> String {
                 return statement;
             }
             let relative_cursor = sql[..cursor].encode_utf16().count() - sql[..batch.start].encode_utf16().count();
-            return find_statement_at_cursor_with_options(&batch.text, relative_cursor, SqlParsingOptions::default());
+            return find_statement_at_cursor_with_options(
+                &batch.text,
+                relative_cursor,
+                SqlParsingOptions::from_profile(SqlDialectProfile::sql_server_batch_statements()),
+            );
         }
 
         if cursor < batch.start {
@@ -2577,7 +2593,7 @@ fn find_sqlserver_statement_at_cursor(sql: &str, cursor_pos: usize) -> String {
                 return find_statement_at_cursor_with_options(
                     &prev.text,
                     relative_cursor,
-                    SqlParsingOptions::default(),
+                    SqlParsingOptions::from_profile(SqlDialectProfile::sql_server_batch_statements()),
                 );
             }
             return batch.text.clone();
@@ -6273,6 +6289,48 @@ END PKG1;"#;
         assert_eq!(
             split_sql_statements_for_database(sql, DatabaseType::Postgres),
             vec![r#"SELECT 'dir\'"#, "DELETE FROM users"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_plain_string_ends_before_a_trailing_backslash() {
+        // T-SQL escapes a quote only by doubling it, so `ESCAPE '\'` and
+        // `'C:\exports\'` are complete strings.
+        let sql = "SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\';\nUPDATE settings SET export_dir = 'C:\\exports\\', note = 'x;y' WHERE id = 1;";
+        let expected = vec![
+            r#"SELECT * FROM products WHERE code LIKE 'A\_%' ESCAPE '\'"#,
+            r#"UPDATE settings SET export_dir = 'C:\exports\', note = 'x;y' WHERE id = 1"#,
+        ];
+
+        assert_eq!(split_sql_statements_for_database(sql, DatabaseType::SqlServer), expected);
+
+        let mut splitter =
+            SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::SqlServer));
+        let mut streamed = splitter.push_chunk(sql);
+        streamed.extend(splitter.finish());
+        assert_eq!(streamed, expected);
+
+        for (marker, statement) in [("ESCAPE", expected[0]), ("export_dir", expected[1])] {
+            let cursor = sql[..sql.find(marker).unwrap()].encode_utf16().count();
+            assert_eq!(
+                find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer),
+                statement,
+                "cursor on {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlserver_go_batches_split_after_a_string_with_a_trailing_backslash() {
+        let sql = "SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\'\nGO\nCREATE VIEW v AS SELECT 'C:\\exports\\' AS dir\nGO\nSELECT 1";
+
+        assert_eq!(
+            super::split_sql_batches(sql),
+            vec![
+                r#"SELECT * FROM products WHERE code LIKE 'A\_%' ESCAPE '\'"#,
+                r#"CREATE VIEW v AS SELECT 'C:\exports\' AS dir"#,
+                "SELECT 1",
+            ]
         );
     }
 

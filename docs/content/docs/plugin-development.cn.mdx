@@ -725,7 +725,7 @@ await ft.closeFolderHandle(folderHandleId);
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pickFolder({ readOnly?, defaultRef? })`           | 原生目录对话框；返回 `{ folderHandleId, name, id, label }`，用户取消时为 `null`。`id` 是历史授权的不透明引用，`label` 是脱敏展示路径，`defaultRef` 让对话框定位到该目录；`readOnly: true` 会拒绝后续写入。 |
 | `folderList(folderHandleId, { subPath?, extensions? })` | 递归列出条目 `{ name, relativePath, kind, size?, modifiedAt? }` 及 `truncated`。跳过点开头条目、符号链接与特殊文件；`extensions` 大小写不敏感；上限 2000 条、深度 8 层。      |
-| `folderReadText(folderHandleId, relativePath)`     | 以 UTF-8 文本读取文件。超过 10 MiB 时会先弹出原生确认框，用户拒绝则调用失败。                                                                                                  |
+| `folderReadText(folderHandleId, relativePath)`     | 以 UTF-8 文本读取文件。超过 10 MiB 时会先弹出原生确认框，用户拒绝则调用失败；超过 32 MiB 直接拒绝，因为文本结果会作为单个字符串通过桥传输。 |
 | `folderReadBinary(folderHandleId, relativePath)`   | 以 base64 读取文件原始字节（图片、XLSX），沿用相同的包含性校验与 10 MiB 确认阈值。                                                                                          |
 | `openFolderFile(folderHandleId, relativePath, target)` | 在插件之外打开条目：`"app"` 把 SQL/脚本文件以编辑器标签打开，`"system"` 交给系统默认程序。不返回值；绝对路径只保留在宿主内部。                                            |
 | `folderWriteText(folderHandleId, relativePath, content, { create? })` | 通过 temp+fsync+rename 原子替换文件内容，失败时原文件保持完好。自动创建缺失的父目录。不返回值；渲染层永远不会获知绝对路径。对同一文件的并发保存由 rename 串行化：最后完成的写入生效，读方不会看到写了一半的文件。 |

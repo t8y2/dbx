@@ -45,6 +45,13 @@ pub const SAVE_CHUNK_BYTES: usize = 1024 * 1024;
 /// of silently loading a huge file into memory.
 const LARGE_READ_CONFIRM_BYTES: u64 = 10 * 1024 * 1024;
 
+/// Hard ceiling for one `folderReadText` response. The confirmation above asks
+/// the user, but this bounds what a single IPC can return: a text response
+/// crosses the bridge as one UTF-8 string, so a pathological file must fail
+/// instead of exhausting the renderer — the same reasoning as the bounded
+/// folder listing.
+const MAX_FOLDER_TEXT_BYTES: u64 = 32 * 1024 * 1024;
+
 const MAX_OPEN_HANDLES: usize = 64;
 
 /// A dropped folder expands to at most this many contained files. Entries are
@@ -614,8 +621,9 @@ async fn confirm_large_read(app: &tauri::AppHandle, relative_path: &str, size: u
     }
 }
 
-/// Opens the entry once and sizes it through that same descriptor, then asks the
-/// user when it exceeds the confirmation threshold.
+/// Opens the entry once and sizes it through that same descriptor, then enforces
+/// the caller's hard ceiling and asks the user when it exceeds the confirmation
+/// threshold.
 ///
 /// Returning the descriptor is the point: the read that follows is applied to
 /// the file that was checked, so a swap between sizing and reading cannot
@@ -625,6 +633,7 @@ async fn open_folder_entry_gated(
     plugin_id: &str,
     folder_handle_id: &str,
     relative_path: &str,
+    hard_limit: Option<u64>,
 ) -> Result<(File, u64), String> {
     let (file, size) = {
         let app = app.clone();
@@ -639,6 +648,14 @@ async fn open_folder_entry_gated(
         .await
         .map_err(|error| error.to_string())??
     };
+    // Refuse before prompting: a text response crosses the bridge as one string,
+    // so files past the text ceiling are rejected instead of asking the user to
+    // approve a read that cannot be delivered.
+    if let Some(limit) = hard_limit {
+        if size > limit {
+            return Err("text file exceeds the folder text read limit".to_string());
+        }
+    }
     if size > LARGE_READ_CONFIRM_BYTES {
         confirm_large_read(app, relative_path, size).await?;
     }
@@ -652,7 +669,9 @@ pub async fn plugin_file_folder_read_text(
     folder_handle_id: String,
     relative_path: String,
 ) -> Result<String, String> {
-    let (file, size) = open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path).await?;
+    let (file, size) =
+        open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path, Some(MAX_FOLDER_TEXT_BYTES))
+            .await?;
     tauri::async_runtime::spawn_blocking(move || folder::read_entry_text(file, size))
         .await
         .map_err(|error| error.to_string())?
@@ -667,7 +686,7 @@ pub async fn plugin_file_folder_read_binary(
 ) -> Result<String, String> {
     // No hard payload cap: large files are allowed once the user confirms the
     // size prompt above, and the read itself stays bounded by the checked size.
-    let (file, size) = open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path).await?;
+    let (file, size) = open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path, None).await?;
     let bytes = tauri::async_runtime::spawn_blocking(move || folder::read_entry_binary(file, size))
         .await
         .map_err(|error| error.to_string())??;

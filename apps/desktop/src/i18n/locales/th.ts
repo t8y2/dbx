@@ -2604,6 +2604,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent อาจเริ่มทำงานไม่สำเร็จ เนื่องจากซอฟต์แวร์ความปลอดภัยกำลังสแกนหรือบล็อกไฟล์ Agent ของ DBX โปรดเพิ่มไดเรกทอรีต่อไปนี้ในพื้นที่ที่เชื่อถือได้ (รายการขาว) ของซอฟต์แวร์ความปลอดภัย แล้วลองอีกครั้ง: {dir}",
     disconnectSelectedPartialFailures: "ตัดการเชื่อมต่อแล้ว {succeeded} รายการ ล้มเหลว {failed} รายการ: {failures}",
     disconnectAllFailed: "ตัดการเชื่อมต่อล้มเหลว: {failures}",
+    elasticsearchSkipVerify: "ข้ามการตรวจสอบใบรับรอง",
+    elasticsearchSkipVerifyHint: "เมื่อเปิดใช้งานจะไม่ตรวจสอบใบรับรอง TLS — ใช้สำหรับที่อยู่ที่ใช้ใบรับรองที่ลงนามเองหรือ CA ส่วนตัว (เช่น URL ทางเข้า http ถูกเปลี่ยนเส้นทางด้วย 30x ไปยัง https) ควรเปิดใช้งานเฉพาะในเครือข่ายที่เชื่อถือได้เท่านั้น",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",

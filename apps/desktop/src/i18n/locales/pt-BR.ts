@@ -2540,6 +2540,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "A falha na inicialização do Agent pode ocorrer porque o software de segurança está verificando ou bloqueando os arquivos do Agent do DBX. Adicione o diretório a seguir à zona de confiança (lista de permissões) do software de segurança e tente novamente: {dir}",
     disconnectSelectedPartialFailures: "{succeeded} conexões desconectadas, {failed} falharam: {failures}",
     disconnectAllFailed: "Falha ao desconectar: {failures}",
+    elasticsearchSkipVerify: "Ignorar verificação de certificado",
+    elasticsearchSkipVerifyHint: "Quando ativado, não verifica certificados TLS — use para endereços com certificados autoassinados ou CA privada (por exemplo, entrada http redirecionada com 30x para https). Ative somente em redes confiáveis.",
   },
   editor: {
     duckdbDraining: "A consulta anterior do DuckDB ainda está sendo interrompida. Tente novamente em breve.",

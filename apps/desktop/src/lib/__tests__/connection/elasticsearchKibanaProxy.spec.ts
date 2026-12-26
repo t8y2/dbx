@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildElasticsearchExternalConfig, elasticsearchConnectivityCheckDisabledFromConfig } from "@/lib/connection/elasticsearchKibanaProxy";
+import { buildElasticsearchExternalConfig, elasticsearchConnectivityCheckDisabledFromConfig, elasticsearchSkipVerifyFromConfig } from "@/lib/connection/elasticsearchKibanaProxy";
 
 describe("Elasticsearch connectivity-check configuration", () => {
   it.each([true, "true", "TRUE", "1", "yes", "YES", "on", "ON"])("reads enabled value %j", (value) => {
@@ -16,5 +16,21 @@ describe("Elasticsearch connectivity-check configuration", () => {
 
     expect(saved).toEqual({ connectivityCheckDisabled: true });
     expect(elasticsearchConnectivityCheckDisabledFromConfig(saved)).toBe(true);
+  });
+});
+
+describe("Elasticsearch skip-verify configuration", () => {
+  it.each([true, "true", "TRUE", "1", "yes", "on"])("reads enabled value %j", (value) => {
+    expect(elasticsearchSkipVerifyFromConfig({ skipVerify: value })).toBe(true);
+  });
+
+  it.each([false, "false", "0", "", null, 1])("rejects disabled value %j", (value) => {
+    expect(elasticsearchSkipVerifyFromConfig({ skipVerify: value })).toBe(false);
+  });
+
+  it("round-trips skipVerify through buildElasticsearchExternalConfig", () => {
+    const saved = buildElasticsearchExternalConfig("direct", "", "", "", false, "basic", true);
+    expect(saved).toEqual({ skipVerify: true });
+    expect(elasticsearchSkipVerifyFromConfig(saved)).toBe(true);
   });
 });

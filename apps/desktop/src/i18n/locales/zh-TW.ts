@@ -2436,6 +2436,8 @@ export default withEnglishFallback({
     expiredPasswordSubmitting: "正在更新密碼...",
     disconnectSelectedPartialFailures: "已中斷 {succeeded} 個連線，{failed} 個失敗：{failures}",
     disconnectAllFailed: "中斷失敗：{failures}",
+    elasticsearchSkipVerify: "略過憑證驗證",
+    elasticsearchSkipVerifyHint: "開啟後不驗證 TLS 憑證——用於自簽憑證或私有 CA 的位址（例如 http 入口被 30x 重新導向到 https）。僅在可信任網路下開啟。",
   },
   editor: {
     duckdbDraining: "上一筆 DuckDB 查詢仍在停止，請稍後重試。",

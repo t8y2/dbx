@@ -2714,6 +2714,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent の起動に失敗した場合、セキュリティソフトが DBX の Agent ファイルをスキャンまたはブロックしている可能性があります。次のディレクトリをセキュリティソフトの信頼ゾーン（ホワイトリスト）に追加してから、再試行してください：{dir}",
     disconnectSelectedPartialFailures: "{succeeded} 個の接続を切断しました。{failed} 個が失敗しました：{failures}",
     disconnectAllFailed: "切断に失敗しました：{failures}",
+    elasticsearchSkipVerify: "証明書の検証をスキップ",
+    elasticsearchSkipVerifyHint: "有効にすると TLS 証明書を検証しません——自己署名証明書やプライベート CA のアドレス向け（例：http エントリが 30x リダイレクトで https に転送される場合）。信頼できるネットワークでのみ有効にしてください。",
   },
   editor: {
     duckdbDraining: "前回の DuckDB クエリはまだ停止処理中です。しばらくしてから再試行してください。",

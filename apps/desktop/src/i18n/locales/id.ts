@@ -1909,6 +1909,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent gagal dimulai mungkin karena perangkat lunak keamanan sedang memindai atau memblokir file Agent DBX. Tambahkan direktori berikut ke daftar tepercaya (whitelist) perangkat lunak keamanan, lalu coba lagi: {dir}",
     disconnectSelectedPartialFailures: "Berhasil memutus {succeeded} koneksi, {failed} gagal: {failures}",
     disconnectAllFailed: "Gagal memutus: {failures}",
+    elasticsearchSkipVerify: "Lewati verifikasi sertifikat",
+    elasticsearchSkipVerifyHint: "Jika diaktifkan, sertifikat TLS tidak diverifikasi—untuk alamat dengan sertifikat self-signed atau CA privat (misalnya entri http dialihkan dengan 30x ke https). Aktifkan hanya di jaringan tepercaya.",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

@@ -1648,6 +1648,8 @@ export default withEnglishFallback({
       "Agent başlatma uğursuzluğu təhlükəsizlik proqramının DBX-in Agent fayllarını skan etməsi və ya bloklaması səbəbindən baş verə bilər. Zəhmət olmasa aşağıdakı qovluğu təhlükəsizlik proqramının etibarlı zonalarına (ağ siyahıya) əlavə edin və sonra yenidən cəhd edin: {dir}",
     disconnectSelectedPartialFailures: "{succeeded} bağlantı ayrıldı, {failed} uğursuz oldu: {failures}",
     disconnectAllFailed: "Bağlantıların ayrılması uğursuz oldu: {failures}",
+    elasticsearchSkipVerify: "Sertifikat yoxlamasını atla",
+    elasticsearchSkipVerifyHint: "Aktivləşdirdikdən sonra TLS sertifikatı yoxlanılmır — öz imzalı sertifikatlar və ya xüsusi CA ünvanları üçün (məsələn, http girişi 30x ilə https-ə yönləndirilir). Yalnız etibarlı şəbəkədə aktivləşdirin.",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",

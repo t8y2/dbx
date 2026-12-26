@@ -2453,6 +2453,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "L'avvio dell'Agent potrebbe non riuscire perché un software di sicurezza sta scansionando o bloccando i file Agent di DBX. Aggiungi la seguente directory all'area di fiducia (whitelist) del software di sicurezza, quindi riprova: {dir}",
     disconnectSelectedPartialFailures: "Disconnesse {succeeded} connessioni, {failed} non riuscite: {failures}",
     disconnectAllFailed: "Disconnessione non riuscita: {failures}",
+    elasticsearchSkipVerify: "Salta verifica certificato",
+    elasticsearchSkipVerifyHint: "Se attivato, non verifica i certificati TLS — per indirizzi con certificati autofirmati o CA privata (ad esempio un endpoint http reindirizzato con 30x a https). Attivare solo su reti affidabili.",
   },
   editor: {
     duckdbDraining: "La query DuckDB precedente è ancora in fase di arresto. Riprova a breve.",

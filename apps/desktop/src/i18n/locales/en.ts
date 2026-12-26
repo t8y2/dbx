@@ -6204,7 +6204,7 @@ export default {
     searchMatchCount: "{count} matching",
     selectedCount: "{selected}/{total} selected",
     patternsPlaceholder: "Wildcards, e.g. %n1%, comma separated",
-    patternsHint: "Databases matching these patterns are always shown together with the checked ones; clear the checks to show only matches (% = any characters, _ = single character)",
+    patternsHint: "Both pattern matches and manually selected databases are shown. To show only matches, move all manually selected databases from right to left (% matches any number of characters, _ matches one).",
     patternsMatchCount: "{count} matching",
     patternsNoMatch: "No database matches the patterns yet. After saving, this connection shows no databases until one matches.",
     selectAll: "Select all",

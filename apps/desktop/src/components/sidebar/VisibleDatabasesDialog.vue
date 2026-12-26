@@ -153,7 +153,7 @@ async function saveSelection() {
     emit("update:open", false);
     return;
   }
-  // 勾选等于"默认可见库"且没有通配符时等价于不筛选：不能存成当时的库名快照，
+  // 手动选择与默认可见库一致且没有通配符时等价于不筛选，不能存成当时的库名快照，
   // 否则之后新建的库永远不会出现在侧边栏（用户视角就是"库丢了"）。
   const action = resolveVisibleDatabaseSaveAction({
     selection: selectedNames.value,
@@ -186,7 +186,7 @@ async function saveSelection() {
         </p>
       </DialogHeader>
 
-      <!-- 通配符模式：与勾选取并集，命中的库（含之后新建的）始终显示（#7164） -->
+      <!-- 通配符命中的库（含之后新建的）与手动选择取并集，待移动的勾选项不参与计算。 -->
       <div v-if="!isSchemaFilterMode" class="space-y-1">
         <div class="flex items-center gap-2 rounded-md border bg-background px-2" :title="t('visibleDatabases.patternsHint')">
           <Asterisk class="h-4 w-4 shrink-0 text-muted-foreground" />

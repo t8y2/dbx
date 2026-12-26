@@ -5897,7 +5897,7 @@ export default withEnglishFallback({
     searchMatchCount: "{count} correspondências",
     selectedCount: "{selected}/{total} selecionados",
     patternsPlaceholder: "Curingas, ex.: %n1%, separados por vírgula",
-    patternsHint: "Bancos de dados que correspondem a estes padrões são sempre exibidos junto com os marcados; desmarque todos para exibir apenas as correspondências (% = quaisquer caracteres, _ = um caractere)",
+    patternsHint: "São exibidos os bancos de dados que correspondem aos padrões e os selecionados manualmente. Para exibir apenas as correspondências, mova todos os bancos selecionados manualmente da direita para a esquerda (% = qualquer quantidade de caracteres, _ = um caractere).",
     patternsMatchCount: "{count} correspondem",
     patternsNoMatch: "Nenhum banco de dados corresponde aos padrões ainda. Depois de salvar, esta conexão não exibirá bancos de dados até que algum corresponda.",
     selectAll: "Selecionar todos",

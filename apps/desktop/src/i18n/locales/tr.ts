@@ -4538,7 +4538,7 @@ export default withEnglishFallback({
     searchMatchCount: "{count} eşleşme",
     selectedCount: "{selected}/{total} seçildi",
     patternsPlaceholder: "Joker karakterler, örn. %n1%, virgülle ayrılmış",
-    patternsHint: "Bu desenlerle eşleşen veritabanları, işaretlenenlerle birlikte her zaman gösterilir; yalnızca eşleşenleri göstermek için işaretleri temizleyin (% = herhangi bir karakter, _ = tek karakter)",
+    patternsHint: "Desenlerle eşleşen ve elle seçilen veritabanları birlikte gösterilir. Yalnızca eşleşenleri göstermek için elle seçtiğiniz tüm veritabanlarını sağdan sola taşıyın (% herhangi bir sayıda karakterle, _ tek bir karakterle eşleşir).",
     patternsMatchCount: "{count} eşleşme",
     patternsNoMatch: "Henüz desenlerle eşleşen veritabanı yok. Kaydettikten sonra, bir veritabanı eşleşene kadar bu bağlantıda hiçbir veritabanı gösterilmez.",
     selectAll: "Tümünü seç",

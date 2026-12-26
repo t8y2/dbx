@@ -6065,7 +6065,7 @@ export default withEnglishFallback({
     searchMatchCount: "{count} 件一致",
     selectedCount: "{selected}/{total}件選択中",
     patternsPlaceholder: "ワイルドカード（例: %n1%）カンマ区切り",
-    patternsHint: "これらのパターンに一致するデータベースは、チェックしたものと合わせて常に表示されます。一致するものだけを表示するにはチェックをクリアしてください（% は任意の文字列、_ は任意の 1 文字）",
+    patternsHint: "パターンに一致するデータベースと手動で選択したデータベースが表示されます。一致するものだけを表示するには、手動で選択したデータベースをすべて右側から左側に戻してください（% は任意の文字列、_ は任意の 1 文字に一致します）。",
     patternsMatchCount: "{count} 件が一致",
     patternsNoMatch: "現在パターンに一致するデータベースはありません。保存すると、一致するデータベースができるまでこの接続にはデータベースが表示されません。",
     selectAll: "すべて選択",

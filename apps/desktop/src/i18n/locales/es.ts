@@ -5898,7 +5898,7 @@ export default withEnglishFallback({
     searchMatchCount: "{count} coincidencias",
     selectedCount: "{selected}/{total} seleccionadas",
     patternsPlaceholder: "Comodines, p. ej. %n1%, separados por comas",
-    patternsHint: "Las bases de datos que coincidan con estos patrones se muestran siempre junto con las marcadas; desmarca todo para mostrar solo las coincidencias (% = cualquier caracteres, _ = un carácter)",
+    patternsHint: "Se muestran las bases de datos que coinciden con los patrones y las seleccionadas manualmente. Para ver solo las coincidencias, mueve todas las seleccionadas manualmente de derecha a izquierda (% = cualquier cantidad de caracteres, _ = un carácter).",
     patternsMatchCount: "{count} coinciden",
     patternsNoMatch: "Ninguna base de datos coincide todavía con los patrones. Al guardar, esta conexión no mostrará bases de datos hasta que alguna coincida.",
     selectAll: "Seleccionar todo",

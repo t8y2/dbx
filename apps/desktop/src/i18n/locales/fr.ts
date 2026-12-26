@@ -5813,7 +5813,7 @@ export default withEnglishFallback({
     searchPlaceholder: "Rechercher des bases de données...",
     selectedCount: "{selected}/{total} sélectionnée(s)",
     patternsPlaceholder: "Jokers, p. ex. %n1%, séparés par des virgules",
-    patternsHint: "Les bases de données correspondant à ces motifs sont toujours affichées (% = n'importe quels caractères, _ = un seul caractère)",
+    patternsHint: "Les bases de données qui correspondent aux motifs et celles sélectionnées manuellement sont affichées. Pour ne voir que les correspondances, déplacez toutes les bases sélectionnées manuellement de droite à gauche (% = un nombre quelconque de caractères, _ = un caractère).",
     patternsMatchCount: "{count} correspondante(s)",
     selectAll: "Tout sélectionner",
     selectFiltered: "Sélectionner les résultats de la recherche",

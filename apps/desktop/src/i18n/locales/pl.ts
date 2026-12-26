@@ -4936,7 +4936,7 @@ export default withEnglishFallback({
     searchMatchCount: "Dopasowania: {count}",
     selectedCount: "Zaznaczono {selected} z {total}",
     patternsPlaceholder: "Wzorce wieloznaczne, np. %n1%, rozdzielone przecinkami",
-    patternsHint: "Bazy danych pasujące do tych wzorców są zawsze wyświetlane razem z zaznaczonymi; wyczyść zaznaczenie, aby pokazać tylko dopasowania (% = dowolne znaki, _ = pojedynczy znak)",
+    patternsHint: "Wyświetlane są bazy danych pasujące do wzorców oraz te wybrane ręcznie. Aby wyświetlić tylko pasujące bazy, przenieś wszystkie ręcznie wybrane bazy z prawej strony na lewą (% = dowolna liczba znaków, _ = jeden znak).",
     patternsMatchCount: "Dopasowania: {count}",
     patternsNoMatch: "Żadna baza danych nie pasuje jeszcze do wzorców. Po zapisaniu to połączenie nie pokaże żadnej bazy, dopóki któraś nie będzie pasować.",
     selectAll: "Zaznacz wszystko",

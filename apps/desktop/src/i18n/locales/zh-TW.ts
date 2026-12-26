@@ -5693,7 +5693,7 @@ export default withEnglishFallback({
     searchMatchCount: "符合 {count} 個",
     selectedCount: "已選擇 {selected}/{total}",
     patternsPlaceholder: "萬用字元，如 %n1%，逗號分隔",
-    patternsHint: "符合這些模式的資料庫一律顯示，與勾選的資料庫合併；只想顯示符合項目請先清除勾選（% 任意字元，_ 單一字元）",
+    patternsHint: "符合規則的資料庫和手動選取的資料庫都會顯示。若只想顯示符合規則的項目，請將右側手動選取的資料庫全部移回左側（% 符合任意長度的字串，_ 符合單一字元）。",
     patternsMatchCount: "符合 {count} 個",
     patternsNoMatch: "目前沒有資料庫符合萬用字元，儲存後側邊欄不會顯示這個連線下的任何資料庫，直到有資料庫符合為止。",
     selectAll: "全選",

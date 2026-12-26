@@ -5701,7 +5701,7 @@ export default withEnglishFallback({
     searchMatchCount: "{count} corrispondenze",
     selectedCount: "{selected}/{total} selezionati",
     patternsPlaceholder: "Wildcard, es. %n1%, separate da virgole",
-    patternsHint: "I database che corrispondono a questi pattern vengono sempre mostrati insieme a quelli selezionati; deseleziona tutto per mostrare solo le corrispondenze (% = qualsiasi caratteri, _ = un singolo carattere)",
+    patternsHint: "Vengono mostrati i database che corrispondono ai pattern e quelli selezionati manualmente. Per mostrare solo le corrispondenze, sposta tutti i database selezionati manualmente da destra a sinistra (% = un numero qualsiasi di caratteri, _ = un carattere).",
     patternsMatchCount: "{count} corrispondono",
     patternsNoMatch: "Nessun database corrisponde ancora ai pattern. Dopo il salvataggio, questa connessione non mostrerà database finché uno non corrisponde.",
     selectAll: "Seleziona tutto",

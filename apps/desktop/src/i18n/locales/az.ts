@@ -4566,7 +4566,7 @@ export default withEnglishFallback({
     searchMatchCount: "{count} uyğunluq",
     selectedCount: "{selected}/{total} seçilib",
     patternsPlaceholder: "Əvəzedici simvollar, məsələn, %n1%, vergüllə ayrılmış",
-    patternsHint: "Bu şablonlara uyğun verilənlər bazaları seçilənlərlə birlikdə həmişə göstərilir; yalnız uyğun olanları göstərmək üçün seçimi təmizləyin (% = istənilən simvollar, _ = bir simvol)",
+    patternsHint: "Şablonlara uyğun gələn və əl ilə seçilmiş verilənlər bazaları göstərilir. Yalnız şablonlara uyğun olanları göstərmək üçün əl ilə seçilmiş bütün verilənlər bazalarını sağdan sola qaytarın (% istənilən sayda simvola, _ bir simvola uyğun gəlir).",
     patternsMatchCount: "{count} uyğunluq",
     patternsNoMatch: "Hələ şablonlara uyğun verilənlər bazası yoxdur. Yadda saxladıqdan sonra uyğun baza yaranana qədər bu bağlantıda heç bir verilənlər bazası göstərilməyəcək.",
     selectAll: "Hamısını seç",

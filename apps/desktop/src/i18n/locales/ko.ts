@@ -5637,7 +5637,7 @@ export default withEnglishFallback({
     searchMatchCount: "{count}개 일치",
     selectedCount: "{selected}/{total} 선택됨",
     patternsPlaceholder: "와일드카드(예: %n1%), 쉼표로 구분",
-    patternsHint: "이 패턴과 일치하는 데이터베이스는 선택한 항목과 함께 항상 표시됩니다. 일치하는 항목만 표시하려면 선택을 지우세요(% = 임의의 문자, _ = 단일 문자)",
+    patternsHint: "패턴과 일치하는 데이터베이스와 직접 선택한 데이터베이스가 함께 표시됩니다. 패턴과 일치하는 항목만 표시하려면 직접 선택한 데이터베이스를 모두 오른쪽에서 왼쪽으로 옮기세요(%는 길이에 관계없이 모든 문자열과, _는 한 문자와 일치합니다).",
     patternsMatchCount: "{count}개 일치",
     patternsNoMatch: "아직 패턴과 일치하는 데이터베이스가 없습니다. 저장하면 일치하는 데이터베이스가 생길 때까지 이 연결에 데이터베이스가 표시되지 않습니다.",
     selectAll: "모두 선택",

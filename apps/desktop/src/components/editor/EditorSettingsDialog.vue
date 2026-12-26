@@ -443,6 +443,7 @@ import {
   DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
   DEFAULT_WEB_DAV_REMOTE_PATH,
   MAX_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
+  clearWebDavConfig,
   formatWebDavAutoUploadInterval,
   normalizedWebDavAutoUploadInterval,
   readWebDavLastSuccessfulSync,
@@ -6087,7 +6088,7 @@ const webdavAutoUploadIntervalHint = computed(() => {
   const key = formatted.approximate ? "settings.syncAutoUploadScheduleHintApproximate" : "settings.syncAutoUploadScheduleHint";
   return t(key, { interval: formatted.interval });
 });
-const webdavBusy = ref<"" | "test" | "upload" | "download">("");
+const webdavBusy = ref<"" | "test" | "upload" | "download" | "clear">("");
 const webdavMessage = ref("");
 const webdavError = ref(false);
 const webdavLastSuccessfulSyncAt = ref<string | null>(null);
@@ -6203,6 +6204,19 @@ onMounted(() => window.addEventListener(SNIPPET_LAST_UPLOAD_CHANGED_EVENT, refre
 onUnmounted(() => window.removeEventListener(SNIPPET_LAST_UPLOAD_CHANGED_EVENT, refreshSnippetLastUploadTime));
 
 const webdavReady = computed(() => !!webdavEndpoint.value.trim() && !webdavBusy.value);
+const webdavHasConfig = computed(
+  () =>
+    !!webdavEndpoint.value.trim() ||
+    !!webdavUsername.value.trim() ||
+    !!webdavPassword.value ||
+    !!webdavUserAgent.value.trim() ||
+    (!!webdavRemotePath.value.trim() && webdavRemotePath.value.trim() !== DEFAULT_WEB_DAV_REMOTE_PATH) ||
+    webdavRememberPassword.value ||
+    webdavHasSavedPassword.value ||
+    webdavAutoUploadEnabled.value ||
+    webdavAutoUploadIntervalMinutes.value !== DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES ||
+    !!webdavLastSuccessfulSyncAt.value,
+);
 const localBackupCanIncludeSecrets = computed(() => !!localBackupSecretsPassphrase.value.trim());
 const snippetReady = computed(() => !snippetSyncSettingsLoading.value && !snippetBusy.value && (snippetProvider.value !== "gitlab" || (!snippetInstanceError.value && snippetInstanceUrl.value === activeSnippetInstanceUrl.value)) && (!!snippetToken.value.trim() || snippetHasSavedToken.value));
 const snippetUploadReady = computed(() => snippetReady.value && (!!snippetPassphrase.value.trim() || snippetHasSavedPassphrase.value));
@@ -6632,6 +6646,47 @@ async function clearWebDavSyncSecretsPassphrase() {
     webdavSecretsPassphrase.value = "";
   } catch (e: any) {
     setWebDavResult(e?.message || String(e), true);
+  }
+}
+
+async function clearWebDavSettings() {
+  if (webdavBusy.value) return;
+  webdavBusy.value = "clear";
+  webdavMessage.value = "";
+  webdavError.value = false;
+  let passwordError: string | null = null;
+  try {
+    const candidates = [readWebDavAutoUploadConfig().webDavConfig, webdavEndpoint.value.trim() ? currentWebDavAccountConfig() : null].filter((cfg): cfg is WebDavConfig => !!cfg?.endpoint.trim());
+    const seen = new Set<string>();
+    for (const cfg of candidates) {
+      const key = webDavSyncTarget(cfg);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        await forgetWebdavSavedPassword({ ...cfg, password: undefined });
+      } catch (e: any) {
+        if (webdavHasSavedPassword.value) passwordError = e?.message || String(e);
+      }
+    }
+    webdavEndpoint.value = "";
+    webdavUsername.value = "";
+    webdavPassword.value = "";
+    webdavRememberPassword.value = false;
+    webdavHasSavedPassword.value = false;
+    webdavRemotePath.value = DEFAULT_WEB_DAV_REMOTE_PATH;
+    webdavUserAgent.value = "";
+    webdavAutoUploadEnabled.value = false;
+    webdavAutoUploadIntervalMinutes.value = DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES;
+    webdavLastSuccessfulSyncAt.value = null;
+    await nextTick();
+    clearWebDavConfig();
+    if (passwordError) {
+      setWebDavResult(passwordError, true);
+    } else {
+      setWebDavResult(t("settings.syncWebDavCleared"));
+    }
+  } finally {
+    webdavBusy.value = "";
   }
 }
 
@@ -7138,6 +7193,9 @@ watch([webdavEndpoint, webdavUsername], () => {
   void refreshWebDavPasswordStatus();
 });
 watch([webdavEndpoint, webdavUsername, webdavRemotePath], refreshWebDavLastSuccessfulSync);
+watch([webdavEndpoint, webdavUsername, webdavRemotePath, webdavUserAgent], () => {
+  rememberWebDavFields();
+});
 watch(webdavRememberPassword, (val) => {
   localStorage.setItem("dbx-webdav-remember-password", String(val));
 });
@@ -13177,7 +13235,12 @@ LIMIT 100;</pre>
                   <div v-if="webdavMessage" class="text-xs" :class="webdavError ? 'text-destructive' : 'text-green-600 dark:text-green-400'">
                     {{ webdavMessage }}
                   </div>
-                  <div class="flex flex-wrap justify-end gap-2">
+                  <div class="flex flex-wrap items-center justify-end gap-2">
+                    <Button variant="outline" size="sm" class="mr-auto" :disabled="!!webdavBusy || !webdavHasConfig" @click="clearWebDavSettings">
+                      <Loader2 v-if="webdavBusy === 'clear'" class="mr-1 h-3 w-3 animate-spin" />
+                      <Trash2 v-else class="mr-1 h-3 w-3" />
+                      {{ t("settings.syncClearConfig") }}
+                    </Button>
                     <Button variant="outline" size="sm" :disabled="!webdavReady" @click="testWebDav">
                       <Loader2 v-if="webdavBusy === 'test'" class="mr-1 h-3 w-3 animate-spin" />
                       {{ t("settings.syncTest") }}

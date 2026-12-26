@@ -179,6 +179,11 @@ export interface BuildTableStructureChangeSqlOptions {
   tableComment?: string;
   originalTableComment?: string;
   mysqlEngine?: string;
+  /** MySQL only: engine of the persisted table before this edit. `mysqlEngine`
+   * is the requested target and is omitted when unchanged, so ALTER-time
+   * validation (e.g. MyISAM grouped AUTO_INCREMENT keys) needs the persisted
+   * engine separately. */
+  originalMysqlEngine?: string;
   mysqlAutoIncrementValue?: string;
   transwarpCreate?: TranswarpCreateTableOptions;
   /** MySQL only: the table's current default collation. Columns whose collation merely
@@ -204,6 +209,11 @@ export interface BuildTableStructureChangeSqlOptions {
    * auto-name the constraint. Ignored when the draft only replaces an
    * existing primary key (renaming is out of scope). */
   primaryKeyName?: string;
+  /** Ordered primary-key column names (draft SQL names, exactly the active
+   * `isPrimaryKey` columns). When present, primary-key DDL is emitted in this
+   * order and a pure reorder against the persisted key order is a change.
+   * Omitted by legacy callers, which keep table-order generation. */
+  primaryKeyColumns?: string[];
   oracleForeignKeyChanges?: OracleForeignKeyChange[];
   oracleConstraintChanges?: OracleConstraintChange[];
   /** Ordered change to an existing Oracle-family primary key; an empty target removes it. */

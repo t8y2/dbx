@@ -22,6 +22,7 @@ use super::validation::{
     validate_columns, validate_concurrent_index_scope, validate_dameng_identity, validate_mysql_literal_defaults,
 };
 use crate::models::connection::DatabaseType;
+use std::collections::HashMap;
 
 fn is_sqlite_integer_family_type(data_type: &str) -> bool {
     let normalized = data_type.trim().to_ascii_lowercase();
@@ -157,12 +158,31 @@ fn build_create_table_sql_impl(
         warnings.push("Table name is required.".to_string());
     }
     let mut active_columns: Vec<_> = options.columns.iter().filter(|column| !column.marked_for_drop).collect();
-    if create_dialect.primary_key_columns_first() {
-        // Stable partition of references only: never mutate the editor draft or primary-key membership.
-        active_columns.sort_by_key(|column| !column.is_primary_key);
-    }
     if active_columns.is_empty() {
         warnings.push("At least one column is required.".to_string());
+    }
+    // Explicit primary-key order (when supplied) controls the column placement for
+    // key-first dialects, the `PRIMARY KEY (...)` list, and the MySQL AUTO_INCREMENT
+    // leading-column check below.
+    let ordered_primary_key_members = match super::columns::ordered_primary_key_columns(&options) {
+        Ok(members) => members,
+        Err(message) => return TableStructureSqlResult { statements: Vec::new(), warnings: vec![message] }.into(),
+    };
+    if create_dialect.primary_key_columns_first() {
+        // Stable partition of references only: never mutate the editor draft or primary-key membership.
+        // Key columns keep the configured key order so StarRocks' key prefix matches `PRIMARY KEY (...)`.
+        let key_positions: HashMap<&str, usize> = ordered_primary_key_members
+            .iter()
+            .enumerate()
+            .map(|(position, column)| (column.id.as_str(), position))
+            .collect();
+        active_columns.sort_by_key(|column| {
+            if column.is_primary_key {
+                (0usize, key_positions.get(column.id.as_str()).copied().unwrap_or(usize::MAX))
+            } else {
+                (1usize, 0usize)
+            }
+        });
     }
     // MySQL requires the supporting key to exist in the CREATE itself. A later
     // CREATE INDEX cannot rescue a table rejected for ERROR 1075.
@@ -179,9 +199,10 @@ fn build_create_table_sql_impl(
             // a later key part; InnoDB requires the leading key part.
             let grouped =
                 options.mysql_engine.as_deref().is_some_and(|engine| engine.trim().eq_ignore_ascii_case("MyISAM"));
-            let primary: Vec<_> = active_columns.iter().filter(|column| column.is_primary_key).collect();
-            let primary_supports =
-                primary.iter().enumerate().any(|(position, key)| (grouped || position == 0) && key.name == column.name);
+            let primary_supports = ordered_primary_key_members
+                .iter()
+                .enumerate()
+                .any(|(position, key)| (grouped || position == 0) && key.name == column.name);
             if !primary_supports {
                 inline_auto_index = options.indexes.iter().enumerate().find_map(|(position, index)| {
                     if index.marked_for_drop
@@ -354,11 +375,10 @@ fn build_create_table_sql_impl(
         column_definitions.push(parts.join(" "));
     }
 
-    let pk_columns: Vec<_> = active_columns
-        .iter()
+    let pk_columns: Vec<_> = ordered_primary_key_members
+        .into_iter()
         .filter(|column| {
-            column.is_primary_key
-                && dialect != StructureDialect::ManticoreSearch
+            dialect != StructureDialect::ManticoreSearch
                 && !(dialect == StructureDialect::Sqlite
                     && column.extra.as_ref().is_some_and(|e| e.auto_increment.unwrap_or(false)))
         })

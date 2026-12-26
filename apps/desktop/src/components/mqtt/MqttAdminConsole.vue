@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { ref, computed, defineAsyncComponent, onMounted, onUnmounted, watch, nextTick } from "vue";
 import { getActivePinia } from "pinia";
 import { useI18n } from "vue-i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -13,9 +13,11 @@ import TopicTreeNode from "./TopicTreeNode.vue";
 import MqttPublishPanel from "./MqttPublishDialog.vue";
 import { decodePayload, PAYLOAD_ENCODINGS, PAYLOAD_ENCODING_LABELS, type PayloadEncoding } from "@/lib/mqtt/mqttPayloadCodec";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
-import { ChevronDown, ChevronUp, Clock, Copy, ListFilter, Pause, Play, Trash2 } from "@lucide/vue";
+import { ChartLine, ChevronDown, ChevronUp, Clock, Copy, ListFilter, Pause, Play, Trash2 } from "@lucide/vue";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
+
+const MqttMetricChart = defineAsyncComponent(() => import("./MqttMetricChart.vue"));
 
 interface Props {
   connectionId: string;
@@ -28,6 +30,9 @@ interface MqttTabUiState {
   selectedTopic?: string;
   selectedMessageTopics?: string[];
   messagesPaused?: boolean;
+  metricsOpen?: boolean;
+  metricTopic?: string;
+  metricPaths?: string[];
   displayEncoding?: PayloadEncoding;
   topicSearch?: string;
   payloadSearch?: string;
@@ -89,6 +94,9 @@ const pollingTimer = ref<ReturnType<typeof setInterval> | null>(null);
 const messageListRef = ref<HTMLElement | null>(null);
 const contextMenuMessage = ref<MqttMessagePreview | null>(null);
 const messagesPaused = ref(restoredUiState.messagesPaused ?? false);
+const metricsOpen = ref(restoredUiState.metricsOpen ?? false);
+const metricTopic = ref(restoredUiState.metricTopic ?? "");
+const metricPaths = ref(restoredUiState.metricPaths ?? []);
 const displayEncoding = ref<PayloadEncoding>(restoredUiState.displayEncoding ?? "plaintext");
 const encodingOptions = PAYLOAD_ENCODINGS.map((value) => ({ value, label: PAYLOAD_ENCODING_LABELS[value], role: "menuitemradio" as const }));
 const topicSearch = ref(restoredUiState.topicSearch ?? "");
@@ -139,6 +147,9 @@ trackUiState(() => ({
   selectedTopic: selectedTopic.value,
   selectedMessageTopics: selectedMessageTopics.value,
   messagesPaused: messagesPaused.value,
+  metricsOpen: metricsOpen.value,
+  metricTopic: metricTopic.value,
+  metricPaths: metricPaths.value,
   displayEncoding: displayEncoding.value,
   topicSearch: topicSearch.value,
   payloadSearch: payloadSearch.value,
@@ -799,6 +810,7 @@ onUnmounted(stopPolling);
                 <template v-else>{{ messages.length }}</template>
               </span>
               <LightDropdown
+                v-if="!metricsOpen"
                 :model-value="displayEncoding"
                 :items="encodingOptions"
                 :aria-label="t('connection.mqttPayloadEncoding')"
@@ -820,11 +832,35 @@ onUnmounted(stopPolling);
                 <Pause v-else class="h-3.5 w-3.5" />
                 <span>{{ messagesPaused ? t("connection.mqttResumeMessages") : t("connection.mqttPauseMessages") }}</span>
               </Button>
-              <Button type="button" size="sm" variant="ghost" data-testid="mqtt-message-payload-collapse-all" class="h-6 gap-1 px-2 text-[11px] font-normal normal-case" :disabled="filteredMessages.length === 0" :title="t('connection.mqttCollapseAllPayloads')" @click="collapseAllMessagePayloads">
+              <Button type="button" size="sm" :variant="metricsOpen ? 'secondary' : 'ghost'" class="h-6 gap-1 px-2 text-[11px] font-normal normal-case" :aria-pressed="metricsOpen" @click="metricsOpen = !metricsOpen">
+                <ChartLine class="h-3.5 w-3.5" />
+                {{ t("connection.mqttMetricChart") }}
+              </Button>
+              <Button
+                v-if="!metricsOpen"
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="mqtt-message-payload-collapse-all"
+                class="h-6 gap-1 px-2 text-[11px] font-normal normal-case"
+                :disabled="filteredMessages.length === 0"
+                :title="t('connection.mqttCollapseAllPayloads')"
+                @click="collapseAllMessagePayloads"
+              >
                 <ChevronUp class="h-3.5 w-3.5" />
                 <span>{{ t("connection.mqttCollapseAllPayloads") }}</span>
               </Button>
-              <Button type="button" size="sm" variant="ghost" data-testid="mqtt-message-payload-expand-all" class="h-6 gap-1 px-2 text-[11px] font-normal normal-case" :disabled="filteredMessages.length === 0" :title="t('connection.mqttExpandAllPayloads')" @click="expandAllMessagePayloads">
+              <Button
+                v-if="!metricsOpen"
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="mqtt-message-payload-expand-all"
+                class="h-6 gap-1 px-2 text-[11px] font-normal normal-case"
+                :disabled="filteredMessages.length === 0"
+                :title="t('connection.mqttExpandAllPayloads')"
+                @click="expandAllMessagePayloads"
+              >
                 <ChevronDown class="h-3.5 w-3.5" />
                 <span>{{ t("connection.mqttExpandAllPayloads") }}</span>
               </Button>
@@ -843,7 +879,8 @@ onUnmounted(stopPolling);
               </Button>
             </div>
           </div>
-          <CustomContextMenu :items="messageContextMenuItems" v-slot="{ onContextMenu }">
+          <MqttMetricChart v-if="metricsOpen" v-model:topic="metricTopic" v-model:paths="metricPaths" :messages="filteredMessages" />
+          <CustomContextMenu v-else :items="messageContextMenuItems" v-slot="{ onContextMenu }">
             <div ref="messageListRef" data-testid="mqtt-message-list" class="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-3">
               <div v-if="messages.length === 0" class="p-4 text-center text-xs text-muted-foreground">{{ t("connection.mqttNoMessages") }}</div>
               <div v-else-if="filteredMessages.length === 0" data-testid="mqtt-no-matching-messages" class="p-4 text-center text-xs text-muted-foreground">{{ t("connection.mqttNoMatchingMessages") }}</div>

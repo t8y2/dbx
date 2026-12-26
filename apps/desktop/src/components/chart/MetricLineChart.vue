@@ -22,6 +22,7 @@ const props = defineProps<{
   labels: string[];
   series: Series[];
   height?: number;
+  showSymbol?: boolean;
   valueFormatter?: (value: number) => string;
 }>();
 
@@ -58,7 +59,7 @@ const chartOption = computed(() => {
       data: s.data,
       connectNulls: false,
       smooth: true,
-      showSymbol: false,
+      showSymbol: props.showSymbol ?? false,
       lineStyle: s.color ? { color: s.color, width: 2 } : { width: 2 },
       itemStyle: s.color ? { color: s.color } : undefined,
       areaStyle: props.series.length === 1 ? { opacity: 0.12 } : undefined,

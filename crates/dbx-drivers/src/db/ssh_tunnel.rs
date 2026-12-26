@@ -2383,7 +2383,7 @@ async fn bind_tunnel_listener(
 ) -> Result<(TcpListener, u16), String> {
     let local_port = match requested_local_port {
         Some(port) => port,
-        None => portpicker::pick_unused_port().ok_or("No available port")?,
+        None => dbx_driver_support::pick_local_port().ok_or("No available port")?,
     };
 
     let bind_addr = if expose_to_lan { "0.0.0.0" } else { "127.0.0.1" };

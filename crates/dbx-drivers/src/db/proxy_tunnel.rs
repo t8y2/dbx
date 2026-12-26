@@ -45,7 +45,7 @@ impl ProxyTunnelManager {
             return Ok(local_port);
         }
 
-        let local_port = portpicker::pick_unused_port().ok_or("No available port")?;
+        let local_port = dbx_driver_support::pick_local_port().ok_or("No available port")?;
         let listener = TcpListener::bind(("127.0.0.1", local_port))
             .await
             .map_err(|e| format!("Failed to bind proxy tunnel local port: {e}"))?;

@@ -90,7 +90,7 @@ impl HttpTunnelManager {
         if let Some(local_port) = self.local_port(connection_id).await {
             return Ok(local_port);
         }
-        let local_port = portpicker::pick_unused_port().ok_or("No available port")?;
+        let local_port = crate::pick_local_port().ok_or("No available port")?;
         log::info!(
             "[http-tunnel] starting navicat_mysql connection_id={} local_port={} url={} target={}:{} timeout_secs={}",
             connection_id,
@@ -136,7 +136,7 @@ impl HttpTunnelManager {
         if let Some(local_port) = self.local_port(connection_id).await {
             return Ok(local_port);
         }
-        let local_port = portpicker::pick_unused_port().ok_or("No available port")?;
+        let local_port = crate::pick_local_port().ok_or("No available port")?;
         log::info!(
             "[http-tunnel] starting sqlyog_mysql connection_id={} local_port={} url={} target={}:{} timeout_secs={}",
             connection_id,

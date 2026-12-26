@@ -12,6 +12,7 @@ import {
   Table2,
   AlignLeft,
   GitBranch,
+  DatabaseArrowUp,
   Save,
   FolderOpen,
   X,
@@ -415,7 +416,9 @@ const showMysqlReplacement = computed(() => {
   return props.activeConnection?.db_type === "mysql" && isEditableObjectSourceTab.value && !isReadOnlyObjectSourceDbSave.value && !source?.draft && (source?.objectType === "PROCEDURE" || source?.objectType === "FUNCTION");
 });
 const showSaveRoutineToDatabase = computed(() => canSaveRoutineToDatabase(props.activeTab, props.activeConnection));
-watch([showSaveRoutineToDatabase, isObjectSourceTab], () => void nextTick(scheduleToolbarMeasurement));
+const showPrimaryLabels = computed(() => settingsStore.editorSettings.toolbarItems.showPrimaryLabels);
+const databaseSaveButtonClass = computed(() => ["h-6 shrink-0 text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200", showPrimaryLabels.value ? "gap-1 px-2 text-xs" : "w-6 p-0"]);
+watch([showSaveRoutineToDatabase, isObjectSourceTab, showPrimaryLabels], () => void nextTick(scheduleToolbarMeasurement));
 const keywordCaseIsLower = computed(() => props.sqlKeywordCase === "lower");
 const keywordCaseToggleTooltip = computed(() => (keywordCaseIsLower.value ? t("toolbar.keywordCaseUpper") : t("toolbar.keywordCaseLower")));
 const wordWrapEnabled = computed(() => props.activeTab.forceWordWrap === true || settingsStore.editorSettings.wordWrap);
@@ -917,18 +920,22 @@ defineExpose({
         </TooltipTrigger>
         <TooltipContent>{{ t("toolbar.blockDangerousRedisCommands") }}</TooltipContent>
       </Tooltip>
-      <Button
-        v-if="showSaveRoutineToDatabase"
-        variant="ghost"
-        size="sm"
-        class="h-6 shrink-0 gap-1 px-2 text-xs text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200"
-        :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining"
-        :aria-label="t('toolbar.saveRoutineToDatabase')"
-        @click="emit('saveRoutineToDatabase', props.activeTab.id)"
-      >
-        <Save class="h-3.5 w-3.5" />
-        {{ t("toolbar.saveRoutineToDatabase") }}
-      </Button>
+      <Tooltip v-if="showSaveRoutineToDatabase">
+        <TooltipTrigger as-child>
+          <Button
+            variant="ghost"
+            :size="showPrimaryLabels ? 'sm' : 'icon'"
+            :class="databaseSaveButtonClass"
+            :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining"
+            :aria-label="t('toolbar.saveRoutineToDatabase')"
+            @click="emit('saveRoutineToDatabase', props.activeTab.id)"
+          >
+            <DatabaseArrowUp class="h-3.5 w-3.5" />
+            <span v-if="showPrimaryLabels">{{ t("toolbar.saveRoutineToDatabase") }}</span>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ t("toolbar.saveRoutineToDatabase") }}</TooltipContent>
+      </Tooltip>
       <Tooltip v-if="!isObjectSourceTab">
         <TooltipTrigger as-child>
           <Button variant="ghost" size="icon" class="h-6 w-6 text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200" :disabled="!canSavePrimary" @click="emit('saveSql', props.activeTab.id)">
@@ -939,23 +946,16 @@ defineExpose({
       </Tooltip>
       <Tooltip v-if="isEditableObjectSourceTab">
         <TooltipTrigger as-child>
-          <Button
-            variant="ghost"
-            size="sm"
-            class="h-6 shrink-0 gap-1 px-2 text-xs text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200"
-            data-test="object-source-save-db"
-            :aria-label="t('objects.writeToDatabase')"
-            :disabled="!canSavePrimary"
-            @click="emit('saveSql', props.activeTab.id)"
-          >
-            <Save class="h-3.5 w-3.5" />
-            {{ t("objects.writeToDatabase") }}
+          <Button variant="ghost" :size="showPrimaryLabels ? 'sm' : 'icon'" :class="databaseSaveButtonClass" data-test="object-source-save-db" :aria-label="t('objects.writeToDatabase')" :disabled="!canSavePrimary" @click="emit('saveSql', props.activeTab.id)">
+            <DatabaseArrowUp class="h-3.5 w-3.5" />
+            <span v-if="showPrimaryLabels">{{ t("objects.writeToDatabase") }}</span>
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ saveTooltip }}</TooltipContent>
       </Tooltip>
       <ObjectSourceSaveMenu
         v-if="isObjectSourceTab"
+        :icon-only="!showPrimaryLabels"
         :disabled="!canExportObjectSource"
         trigger-class="h-6 shrink-0 gap-1 px-2 text-xs text-sky-600 hover:bg-sky-500/10 hover:text-sky-700 dark:text-sky-300 dark:hover:text-sky-200"
         :show-mysql-replacement="showMysqlReplacement"

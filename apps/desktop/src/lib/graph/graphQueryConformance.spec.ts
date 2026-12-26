@@ -74,7 +74,10 @@ describe.each(graphQueryDatabases)("%s graph completion conformance", (type) => 
     for (const name of profile.keywords.filter((word) => !profile.reservedWords.includes(word))) {
       const source = `MATCH ()-[${name}:Knows]->() WITH ${name} AS edgeRef LIMIT 1 RETURN edgeRef.`;
       expect(context(source, type).objects, name).toEqual(["Knows"]);
+      const expression = `UNWIND [1] AS ${name} WITH 1 + ${name} AS total LIMIT 1 RETURN total`;
+      expect(context(expression, type).variables, name).toEqual(["total"]);
     }
+    expect(context("MATCH (n:Person) WITH DISTINCT * LIMIT 1 RETURN n.", type).objects).toEqual(["Person"]);
   });
 
   it("resolves labels, arrows and property-map keys", () => {

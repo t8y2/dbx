@@ -1,4 +1,5 @@
 import type { GraphQueryToken } from "./graphQueryLanguage";
+import type { GraphQueryProfile } from "./graphQueryProfile";
 
 export interface GraphCompletionBinding {
   objects: string[];
@@ -12,6 +13,7 @@ export function graphIdentifier(token: GraphQueryToken | undefined): string | un
 }
 
 const CLAUSES = new Set(["MATCH", "CREATE", "MERGE", "WHERE", "WITH", "RETURN", "UNWIND", "CALL", "YIELD", "ORDER", "SKIP", "LIMIT", "SET", "REMOVE", "DELETE", "UNION", "GO", "LOOKUP", "FETCH"]);
+const BEFORE_OPERAND = new Set([",", "AS", "DISTINCT", "AND", "OR", "XOR", "NOT", "IN", "CONTAINS", "CASE", "WHEN", "THEN", "ELSE", "WITH"]);
 const emptyBinding = (): GraphCompletionBinding => ({ objects: [], relationship: false });
 
 function projections(tokens: GraphQueryToken[], bindings: Map<string, GraphCompletionBinding>) {
@@ -38,7 +40,7 @@ function projections(tokens: GraphQueryToken[], bindings: Map<string, GraphCompl
   return output;
 }
 
-export function graphCompletionScope(tokens: GraphQueryToken[], reservedWords: readonly string[]) {
+export function graphCompletionScope(tokens: GraphQueryToken[], { databaseType, reservedWords }: GraphQueryProfile) {
   let bindings = new Map<string, GraphCompletionBinding>();
   let clause = "";
   let projection: { kind: string; start: number } | undefined;
@@ -52,9 +54,16 @@ export function graphCompletionScope(tokens: GraphQueryToken[], reservedWords: r
     if (token.kind === "string" || token.kind === "comment") continue;
     const word = token.text.toUpperCase();
     const previous = tokens[index - 1];
-    // In "WITH limit AS x LIMIT 1" only the second LIMIT starts a clause.
-    const projectionName = projection && (index === projection.start || [",", "AS", "DISTINCT"].includes(previous?.text.toUpperCase() ?? "")) && !reservedWords.includes(word);
-    if (stack.length === 0 && !projectionName && previous?.text !== "." && token.kind === "keyword" && CLAUSES.has(word)) {
+    if (stack.length === 0 && previous?.text !== "." && token.kind === "keyword" && CLAUSES.has(word)) {
+      const prior = previous?.text.toUpperCase() ?? "";
+      const preceding = tokens[index - 2]?.text.toUpperCase() ?? "";
+      if (word === "WITH" && (prior === "STARTS" || prior === "ENDS") && preceding !== "." && preceding !== "WHERE" && !BEFORE_OPERAND.has(preceding)) continue;
+      // In "WITH 1 + limit AS x LIMIT 1" only the second LIMIT starts a clause.
+      if (projection && !reservedWords.includes(word)) {
+        const wildcard = prior === "*" && (index - 1 === projection.start || preceding === "," || preceding === "DISTINCT");
+        const operator = /^[+*/%^<>=!~-]+$/.test(prior) && !wildcard;
+        if (word === "LOOKUP" || index === projection.start || operator || (preceding !== "." && BEFORE_OPERAND.has(prior))) continue;
+      }
       if (projection) {
         const projected = projections(tokens.slice(projection.start, index), bindings);
         if (projection.kind === "WITH") bindings = projected;
@@ -68,7 +77,7 @@ export function graphCompletionScope(tokens: GraphQueryToken[], reservedWords: r
       const name = graphIdentifier(tokens[index + 1]);
       if (name) bindings.set(name, emptyBinding());
     }
-    if (stack.length === 0 && token.text === "|") {
+    if (databaseType === "nebula" && stack.length === 0 && token.text === "|") {
       // Sorting and pagination change the rows but keep the input columns.
       const stage = tokens[stageStart]?.text.toUpperCase();
       if (projection) bindings = projections(tokens.slice(projection.start, index), bindings);
@@ -111,5 +120,6 @@ export function graphCompletionScope(tokens: GraphQueryToken[], reservedWords: r
   }
   const tail = tokens[tokens.length - 1]?.text;
   const frame = stack[stack.length - 1];
-  return { bindings, pipelineFields, atPipelineStart: !frame && tail === "|", propertyMapObjects: frame?.kind === "properties" && ["{", ","].includes(tail ?? "") ? frame.objects : undefined };
+  const pipelineStageLength = stageStart && !frame ? tokens.length - stageStart : undefined;
+  return { bindings, pipelineFields, pipelineStageLength, propertyMapObjects: frame?.kind === "properties" && ["{", ","].includes(tail ?? "") ? frame.objects : undefined };
 }

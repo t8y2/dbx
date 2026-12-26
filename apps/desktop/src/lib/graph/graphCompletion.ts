@@ -1,7 +1,7 @@
 import type { SqlCompletionColumn, SqlCompletionItem, SqlCompletionTable, SqlKeywordCase } from "@/lib/sql/sqlCompletion";
 import type { SqlSnippet } from "@/types/database";
 import { graphFunctionDefinitions } from "./graphQueryFunctions";
-import { graphQueryKeywords, graphQueryTokens, type GraphQueryDatabase } from "./graphQueryLanguage";
+import { graphQueryKeywords, graphQueryTokens, type GraphQueryDatabase, type GraphQueryToken } from "./graphQueryLanguage";
 import { graphQueryProfile } from "./graphQueryProfiles";
 import { graphCompletionScope, graphIdentifier as identifier } from "./graphCompletionScope";
 
@@ -12,7 +12,7 @@ export interface GraphCompletionContext {
   prefix: string;
   quoted: boolean;
   openingParenAfterCursor?: boolean;
-  contextualKeyword?: "RELATIONSHIP" | "OFFSET";
+  contextualKeyword?: "RELATIONSHIP" | "OFFSET" | "LIMIT";
   replacedIdentifier?: string;
   replaceClosingQuote?: "`";
   objects: string[];
@@ -20,6 +20,24 @@ export interface GraphCompletionContext {
   functionNamespace?: string;
   localProperties?: string[];
   propertyMap?: boolean;
+}
+
+function cypherRelationshipPosition(tokens: GraphQueryToken[]) {
+  const word = (i: number) => tokens[i]?.text.toUpperCase();
+  let i = tokens.length - 1;
+  if (word(i - 1) !== "." && (word(i) === "SHOW" || word(i) === "IS")) return true;
+  // Cypher 5 type predicates accept IS [NOT] TYPED or ::, including nested list and union types.
+  if (word(i) === "ANY") i--;
+  if (word(i) === "|" || (word(i) === "<" && word(i - 1) === "LIST")) {
+    while (i >= 0 && word(i) !== "TYPED" && word(i) !== ":") {
+      if (!/^(?:[A-Z]+|[<>|]+)$/.test(word(i) ?? "") || ["AND", "OR", "RETURN", "WHERE", "IN", "AS"].includes(word(i) ?? "")) return false;
+      i--;
+    }
+  }
+  if (word(i) === ":" && word(i - 1) === ":") return true;
+  if (word(i) !== "TYPED") return false;
+  i -= word(i - 1) === "NOT" ? 2 : 1;
+  return word(i) === "IS" && word(i - 1) !== ".";
 }
 
 export function getGraphCompletionContext(text: string, cursor: number, databaseType: GraphQueryDatabase): GraphCompletionContext {
@@ -45,12 +63,16 @@ export function getGraphCompletionContext(text: string, cursor: number, database
   let statementStart = tokens.length - 1;
   while (statementStart >= 0 && tokens[statementStart]?.text !== ";") statementStart--;
   const before = tokens.slice(statementStart + 1).filter((token) => token.kind !== "comment");
-  const { bindings, pipelineFields, atPipelineStart, propertyMapObjects } = graphCompletionScope(before, graphQueryProfile(databaseType).reservedWords);
+  const { bindings, pipelineFields, pipelineStageLength, propertyMapObjects } = graphCompletionScope(before, graphQueryProfile(databaseType));
   result.variables = [...bindings.keys()];
   const tail = before[before.length - 1];
   const previous = before[before.length - 2];
-  if (databaseType === "neo4j" && tail?.kind === "keyword" && previous?.text !== "." && ["SHOW", "IS"].includes(tail.text.toUpperCase())) result.contextualKeyword = "RELATIONSHIP";
-  if (databaseType === "nebula" && atPipelineStart) result.contextualKeyword = "OFFSET";
+  if (databaseType === "neo4j" && cypherRelationshipPosition(before)) result.contextualKeyword = "RELATIONSHIP";
+  if (pipelineStageLength === 0) result.contextualKeyword = "OFFSET";
+  if (pipelineStageLength === 2 && /^\d+$/.test(tail?.text ?? "")) {
+    if (previous?.text.toUpperCase() === "LIMIT") result.contextualKeyword = "OFFSET";
+    if (previous?.text.toUpperCase() === "OFFSET") result.contextualKeyword = "LIMIT";
+  }
   if (tail?.text === ".") {
     const qualifier = identifier(previous);
     result.mode = "property";
@@ -78,7 +100,7 @@ export function getGraphCompletionContext(text: string, cursor: number, database
         result.localProperties = pipelineFields;
       }
     }
-  } else if (tail?.text === ":") {
+  } else if (tail?.text === ":" && !result.contextualKeyword) {
     const stack: string[] = [];
     for (const token of before) {
       if (["(", "[", "{"].includes(token.text)) stack.push(token.text);
@@ -163,7 +185,7 @@ export function buildGraphCompletionItems(context: GraphCompletionContext, datab
       .map((table) => nameItem(table.name, "table", databaseType === "neo4j" ? "Cypher label" : table.type === "view" ? "nGQL edge" : "nGQL tag"));
   } else {
     const keywords = context.mode === "function" ? [] : graphQueryKeywords(databaseType);
-    const variables = context.mode === "function" || context.openingParenAfterCursor ? [] : context.variables;
+    const variables = context.mode === "function" || context.openingParenAfterCursor || context.contextualKeyword ? [] : context.variables;
     const hasRelationship = databaseType === "neo4j" && variables.some((name) => name.toUpperCase() === "RELATIONSHIP");
     items = [
       ...keywords.filter((word) => (word !== "RELATIONSHIP" && word !== "OFFSET") || word === context.contextualKeyword).map((word): SqlCompletionItem => ({ label: applyCase(word, options.keywordCase), type: "keyword", detail: language, boost: word === context.contextualKeyword ? 500 : 40 })),
@@ -202,7 +224,7 @@ export function buildGraphCompletionItems(context: GraphCompletionContext, datab
     const word = original.toLowerCase();
     const rank = (item: SqlCompletionItem) => {
       const label = (item.filterText ?? item.label).toLowerCase();
-      if (item.label === original && !context.contextualKeyword && item.type !== "keyword" && item.type !== "function") return 4;
+      if (item.label === original) return 4;
       if (label === word) return 3;
       if (label.startsWith(word)) return 2;
       return 1;

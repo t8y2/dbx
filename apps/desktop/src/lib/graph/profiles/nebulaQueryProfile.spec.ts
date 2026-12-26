@@ -47,10 +47,24 @@ describe("NebulaGraph nGQL completion profile", () => {
     expect(items(source + "YIELD $-.offset AS next | YIELD $-.").map((item) => item.label)).toEqual(["next"]);
   });
 
+  it("completes both pagination orders without replacing a clause with an output name", () => {
+    const pipeline = 'GO FROM "1" OVER follow YIELD dst(edge) AS limit | ';
+    expect(items(pipeline + "LIMIT 2 off")[0]).toMatchObject({ type: "keyword", label: "OFFSET" });
+    expect(items(pipeline + "OFFSET 2 lim")[0]).toMatchObject({ type: "keyword", label: "LIMIT" });
+    expect(items(pipeline + "LIMIT 1, 2 off")).toEqual([]);
+    const context = getGraphCompletionContext(pipeline + "LIMIT 10", pipeline.length + 3, "nebula");
+    expect(buildGraphCompletionItems(context, "nebula")[0]).toMatchObject({ type: "keyword", label: "LIMIT" });
+  });
+
   it("keeps the original pipeline column when editing a shared prefix", () => {
     const source = 'GO FROM "1" OVER follow YIELD edge AS other, dst(edge) AS offset | YIELD $-.offset';
     const context = getGraphCompletionContext(source, source.lastIndexOf("offset") + 1, "nebula");
     expect(buildGraphCompletionItems(context, "nebula")[0]).toMatchObject({ type: "column", apply: "offset" });
+  });
+
+  it("distinguishes WITH projections from string operators", () => {
+    const source = "MATCH ()-[starts:follow]->() WITH starts WITH starts AS r WHERE r.name STARTS WITH 'a' RETURN r.";
+    expect(getGraphCompletionContext(source, source.length, "nebula").objects).toEqual(["follow"]);
   });
 
   it("keeps tags, edges, comma-separated traversals and spaces separate", () => {

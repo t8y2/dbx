@@ -4,6 +4,13 @@ export interface McpLaunchConfig {
   env?: Readonly<Record<string, string>>;
 }
 
+export function mcpProfileEnv(status?: { data_dir?: string | null; local_key_policy?: "platform" | "managed" | null } | null): Record<string, string> | undefined {
+  const env: Record<string, string> = {};
+  if (status?.data_dir) env.DBX_DATA_DIR = status.data_dir;
+  if (status?.local_key_policy) env.DBX_LOCAL_KEY_POLICY = status.local_key_policy;
+  return Object.keys(env).length ? env : undefined;
+}
+
 const DEFAULT_MCP_LAUNCH_CONFIG: McpLaunchConfig = {
   command: "dbx-mcp-server",
 };

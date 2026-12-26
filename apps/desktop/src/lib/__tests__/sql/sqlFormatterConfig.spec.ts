@@ -40,6 +40,11 @@ describe("sqlFormatterConfig shortcut storage", () => {
     });
   });
 
+  it("does not register a PostgreSQL question-mark parameter when positional parameters are disabled", () => {
+    const settings = { paramTypes: { positional: false } };
+    expect(sqlFormatterOptions(settings, "postgres").paramTypes).toEqual(sqlFormatterOptions(settings).paramTypes);
+  });
+
   it("recognizes DBX positional and named parameter syntaxes by default", () => {
     expect(sqlFormatterOptions({}).paramTypes).toEqual({
       positional: true,

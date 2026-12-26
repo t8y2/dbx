@@ -90,6 +90,13 @@ describe("Oracle table DDL previews (#16982)", () => {
     expect(applyTableDdlPreviewPreferences(ddl, "postgres", preferences)).toBe(ddl);
   });
 
+  it.each(["oracle", "oceanbase-oracle"] as const)("aligns %s types by display width for mixed Chinese and ASCII names", (databaseType) => {
+    const ddl = 'CREATE TABLE T ("ID" NUMBER, "姓名" VARCHAR2(20), "A组" NUMBER);';
+    const result = applyTableDdlPreviewPreferences(ddl, databaseType, preferences);
+    expect(result).toBe('CREATE TABLE T (\n  "ID"    NUMBER,\n  "姓名"  VARCHAR2(20),\n  "A组"   NUMBER\n);');
+    expect(applyTableDdlPreviewPreferences(result, databaseType, preferences)).toBe(result);
+  });
+
   it("leaves views and incomplete table definitions untouched", () => {
     for (const ddl of ["CREATE VIEW v AS SELECT a, b FROM t", "CREATE TABLE t (id NUMBER, customer_name VARCHAR2(10)"]) {
       expect(applyTableDdlPreviewPreferences(ddl, "oracle", preferences)).toBe(ddl);

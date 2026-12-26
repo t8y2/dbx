@@ -573,8 +573,10 @@ export function applyTableDdlPreviewPreferences(ddl: string, databaseType: Datab
 
   const newline = sql.includes("\r\n") ? "\r\n" : "\n";
   const indent = sql.slice(0, body.start - 1).match(/(?:^|[\r\n])([ \t]*)$/)?.[1] ?? "";
-  const width = Math.max(...columns.map((column) => column.name.length)) + 2;
-  const spans = columns.map(({ start, name, end }) => ({ start, end, text: newline + indent + "  " + name.padEnd(width) }));
+  // 等宽排版中按两格估算汉字宽度，只调整列名后的空格。
+  const widths = columns.map(({ name }) => name.replace(/\p{Script=Han}/gu, "  ").length);
+  const width = Math.max(...widths) + 2;
+  const spans = columns.map(({ start, name, end }, index) => ({ start, end, text: newline + indent + "  " + name + " ".repeat(width - widths[index]!) }));
   if (!/[\r\n]\s*$/.test(sql.slice(body.start, body.end))) spans.push({ start: body.end, end: body.end, text: newline + indent });
   return applyDdlSpans(sql, spans);
 }

@@ -17,6 +17,7 @@ export interface DataGenerateTarget extends GenerateResult {
   schema: string;
   database: string;
   tableType?: string;
+  nebula?: TableGenerateConfig["nebula"];
   targetRowCount: number;
   isSample: boolean;
   resolvedColumns: ColumnGenerateConfig[];
@@ -34,7 +35,9 @@ export interface DataGenerateRunOptions {
 export interface DataGenerateTableResult {
   table: string;
   total: number;
-  ok: number;
+  processedRows: number;
+  /** NebulaGraph 执行 IF NOT EXISTS 时不会返回实际新增数量 */
+  insertedRows: number | null;
   err: number;
   error?: string;
   cancelled?: boolean;
@@ -44,7 +47,7 @@ export interface DataGenerateSessionProgress {
   tableName: string;
   tableIndex: number;
   tableCount: number;
-  insertedRows: number;
+  processedRows: number;
   totalRows: number;
   elapsedMs: number;
 }
@@ -84,7 +87,7 @@ export interface DataGenerateSessionDependencies {
 }
 
 interface TableInsertOutcome {
-  ok: number;
+  processedRows: number;
   attempted: number;
   error: string;
   cancelled: boolean;
@@ -142,11 +145,11 @@ function totalTargetRows(session: DataGenerateSession): number {
   return session.config.targets.reduce((sum, target) => sum + target.targetRowCount, 0);
 }
 
-function insertedRows(session: DataGenerateSession, currentRows = 0): number {
-  return session.results.reduce((sum, result) => sum + result.ok, 0) + currentRows;
+function totalProcessedRows(session: DataGenerateSession, currentRows = 0): number {
+  return session.results.reduce((sum, result) => sum + result.processedRows, 0) + currentRows;
 }
 
-function publishProgress(session: MutableDataGenerateSession, progress: DataGenerateSessionProgress, currentRows = progress.insertedRows): void {
+function publishProgress(session: MutableDataGenerateSession, progress: DataGenerateSessionProgress, currentRows = progress.processedRows): void {
   session.version += 1;
   session.progress = progress;
   useExportTracker().updateDataGenerationTask(session.id, {
@@ -154,38 +157,45 @@ function publishProgress(session: MutableDataGenerateSession, progress: DataGene
     tableIndex: progress.tableIndex,
     totalTables: progress.tableCount,
     currentTable: progress.tableName,
-    rowsGenerated: insertedRows(session, currentRows),
+    rowsGenerated: totalProcessedRows(session, currentRows),
     totalRows: totalTargetRows(session),
   });
 }
 
-async function streamInsertTable(session: MutableDataGenerateSession, target: DataGenerateTarget, dependencies: DataGenerateSessionDependencies, onRows: (insertedRows: number) => void): Promise<TableInsertOutcome> {
-  const { connectionId, database, databaseType, options, prefillSchema } = session.config;
-  const config: TableGenerateConfig = {
+export function targetGenerateConfig(target: DataGenerateTarget, database: string): TableGenerateConfig {
+  return {
     tableName: target.tableName,
     schema: target.schema,
     database: target.database || database,
     tableType: target.tableType,
+    nebula: target.nebula,
     rowCount: target.targetRowCount,
     columns: target.resolvedColumns,
   };
+}
+
+async function streamInsertTable(session: MutableDataGenerateSession, target: DataGenerateTarget, dependencies: DataGenerateSessionDependencies, onRows: (processedRows: number) => void): Promise<TableInsertOutcome> {
+  const { connectionId, database, databaseType, options, prefillSchema } = session.config;
+  const config = targetGenerateConfig(target, database);
   const state = createTableGenerateState(config, databaseType);
   const schema = target.schema || prefillSchema;
   const forceSingleRow = !options.extendedInsert;
   const timeoutSecs = normalizeTimeoutSecs(options.timeoutSecs);
   const batchRows = Math.max(1, Math.floor(options.batchRows) || DEFAULT_BATCH_ROWS);
-  let ok = 0;
+  let processedRows = 0;
   let attempted = 0;
   let lastError = "";
   let cancelled = false;
 
-  const run = (sql: string): Promise<QueryResult[]> =>
-    api.executeMultiWithProgress(connectionId, database, sql, () => {}, schema, {
+  const run = async (sql: string): Promise<QueryResult[]> => {
+    if (state.nebula) return [await api.executeQuery(connectionId, database, sql, undefined, session.id, { timeoutSecs })];
+    return api.executeMultiWithProgress(connectionId, database, sql, () => {}, schema, {
       timeoutSecs,
       useTransaction: options.useTransaction,
       continueOnError: options.continueOnError,
       executionId: session.id,
     });
+  };
 
   const executeBatch = async (statements: string[], rowsPerStatement: number[]): Promise<boolean> => {
     const expectedRows = rowsPerStatement.reduce((sum, rows) => sum + rows, 0);
@@ -197,7 +207,7 @@ async function streamInsertTable(session: MutableDataGenerateSession, target: Da
         return options.continueOnError;
       }
       const outcome = summarizeBatchResults(results, rowsPerStatement);
-      ok += outcome.insertedRows;
+      processedRows += outcome.processedRows;
       if (!outcome.failed) return true;
       if (!lastError) lastError = outcome.error ?? "Statement failed";
       return options.continueOnError;
@@ -211,9 +221,9 @@ async function streamInsertTable(session: MutableDataGenerateSession, target: Da
     }
   };
 
-  const finish = (): TableInsertOutcome => ({ ok, attempted, error: cancelled ? "" : lastError, cancelled });
+  const finish = (): TableInsertOutcome => ({ processedRows, attempted, error: cancelled ? "" : lastError, cancelled });
 
-  if (options.truncate) {
+  if (options.truncate && !state.nebula) {
     const table = qualifiedTableName({ databaseType, schema: target.schema, tableName: target.tableName, database });
     if (!(await executeBatch([truncateTableStatement(databaseType, table)], [0]))) return finish();
   }
@@ -229,15 +239,17 @@ async function streamInsertTable(session: MutableDataGenerateSession, target: Da
       return finish();
     }
 
-    for (const group of splitValueRowsByByteBudget(state, valueRows, MAX_BATCH_BYTES)) {
+    // Send each nGQL statement intact, without the SQL splitter or transaction wrapper.
+    const groups = state.nebula && forceSingleRow ? valueRows.map((value) => [value]) : splitValueRowsByByteBudget(state, valueRows, MAX_BATCH_BYTES);
+    for (const group of groups) {
       if (session.cancelRequested) break;
       const { statements, rowsPerStatement } = generateInsertBatches(databaseType, state, group, forceSingleRow);
       if (statements.length === 0) continue;
       const keepGoing = await executeBatch(statements, rowsPerStatement);
-      onRows(ok);
+      onRows(processedRows);
       if (!keepGoing) return finish();
     }
-    onRows(ok);
+    onRows(processedRows);
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
@@ -257,7 +269,7 @@ function finishSession(session: MutableDataGenerateSession, status: "completed" 
     tableIndex: session.results.length,
     totalTables: session.config.targets.length,
     currentTable: lastResult?.table ?? "",
-    rowsGenerated: insertedRows(session),
+    rowsGenerated: totalProcessedRows(session),
     totalRows: totalTargetRows(session),
     errorMessage: error ?? session.results.find((result) => result.error)?.error ?? null,
   });
@@ -273,22 +285,22 @@ async function runDataGenerateSession(session: MutableDataGenerateSession, depen
         tableName: target.tableName,
         tableIndex: index + 1,
         tableCount: targets.length,
-        insertedRows: 0,
+        processedRows: 0,
         totalRows: target.targetRowCount,
         elapsedMs: Date.now() - session.startedAt,
       };
       publishProgress(session, initialProgress, 0);
 
-      let insertedSoFar = 0;
+      let processedSoFar = 0;
       let outcome: TableInsertOutcome;
       try {
         outcome = await streamInsertTable(session, target, dependencies, (rows) => {
-          insertedSoFar = rows;
+          processedSoFar = rows;
           publishProgress(
             session,
             {
               ...initialProgress,
-              insertedRows: rows,
+              processedRows: rows,
               elapsedMs: Date.now() - session.startedAt,
             },
             rows,
@@ -296,23 +308,24 @@ async function runDataGenerateSession(session: MutableDataGenerateSession, depen
         });
       } catch (error: unknown) {
         const wasCancelled = session.cancelRequested || isQueryCanceledError(error);
-        outcome = { ok: insertedSoFar, attempted: insertedSoFar, error: wasCancelled ? "" : errorMessage(error), cancelled: wasCancelled };
+        outcome = { processedRows: processedSoFar, attempted: processedSoFar, error: wasCancelled ? "" : errorMessage(error), cancelled: wasCancelled };
       }
 
-      const failedRows = Math.max(0, Math.max(outcome.attempted, outcome.ok) - outcome.ok);
+      const failedRows = Math.max(0, outcome.attempted - outcome.processedRows);
       session.results = [
         ...session.results,
         {
           table: target.tableName,
           total: target.targetRowCount,
-          ok: outcome.ok,
+          processedRows: outcome.processedRows,
+          insertedRows: session.config.databaseType === "nebula" ? null : outcome.processedRows,
           err: failedRows,
           error: outcome.error || undefined,
           cancelled: outcome.cancelled || undefined,
         },
       ];
       session.version += 1;
-      if (outcome.ok > 0) dependencies.invalidateMetadataCache(connectionId, database, target.schema || prefillSchema || undefined, target.tableName);
+      if (outcome.processedRows > 0) dependencies.invalidateMetadataCache(connectionId, database, target.schema || prefillSchema || undefined, target.tableName);
       if ((outcome.error && !options.continueOnError) || outcome.cancelled) stopAll = true;
     }
 
@@ -383,7 +396,7 @@ export async function cancelDataGenerateSession(id: string): Promise<boolean> {
     tableIndex: progress?.tableIndex ?? session.results.length,
     totalTables: session.config.targets.length,
     currentTable: progress?.tableName ?? "",
-    rowsGenerated: insertedRows(session, progress?.insertedRows ?? 0),
+    rowsGenerated: totalProcessedRows(session, progress?.processedRows ?? 0),
     totalRows: totalTargetRows(session),
   });
   if (session.activeExecutionId) await api.cancelQuery(session.activeExecutionId).catch(() => undefined);

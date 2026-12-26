@@ -1,3 +1,5 @@
+import { formatNebulaProperty, nebulaInsertPlan, nebulaPropertyType, type NebulaVidSequence } from "./nebulaGenerate";
+import { quoteNebulaIdentifier } from "@/lib/graph/nebulaGraph";
 import type { DatabaseType } from "@/types/database";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { generateTimeInRange } from "@/lib/dataGrid/generatorTimeRange";
@@ -214,6 +216,7 @@ export interface ColumnGenerateConfig extends ColumnAttrs {
 export interface TableGenerateConfig {
   tableName: string;
   tableType?: string;
+  nebula?: NebulaVidSequence;
   schema: string;
   database: string;
   rowCount: number;
@@ -1457,10 +1460,10 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
       }
     } else {
       params.numberType = "integer";
-      if (type.includes("tinyint") || (precision !== null && precision <= 3)) {
+      if (type.includes("tinyint") || (databaseType === "nebula" && type === "int8") || (precision !== null && precision <= 3)) {
         params.min = 0;
         params.max = 127;
-      } else if (type === "smallint" || (precision !== null && precision <= 5)) {
+      } else if (type === "smallint" || (databaseType === "nebula" && type === "int16") || (precision !== null && precision <= 5)) {
         params.min = 0;
         params.max = 32767;
       } else if (type === "bigint" || (precision !== null && precision >= 19)) {
@@ -1986,7 +1989,8 @@ function createColumnGenerator(column: Omit<ColumnGenerateConfig, "rowCount">, d
   const key = column.generatorKey ?? findGeneratorKey(columnName, dataType);
   const shape = key === "number" ? oracleNumberShape(column, databaseType) : null;
   let params = shape ? constrainOracleNumber(column.generatorParams ?? {}, shape) : column.generatorParams;
-  const limit = oracleCharacterLimit(column, databaseType);
+  const fixedString = databaseType === "nebula" ? nebulaPropertyType(dataType).limit : undefined;
+  const limit = fixedString ?? oracleCharacterLimit(column, databaseType);
   if (limit && key === "text") {
     const maxLength = Math.min(params?.maxLength ?? 500, limit.length);
     const minLength = Math.min(params?.minLength ?? 50, maxLength);
@@ -1994,13 +1998,16 @@ function createColumnGenerator(column: Omit<ColumnGenerateConfig, "rowCount">, d
     const textFormat = params?.textFormat ?? (params?.unique ? "alphanumeric" : "lorem");
     params = { ...params, minLength, maxLength, textFormat };
   }
-  const defaultValue = generatedDefaultValue(column.isAutoIncrement ? null : column.columnDefault, dataType);
+  // 定长属性先按实际写入的字符串裁剪，确保预览和唯一性检查使用同一个值
+  const fitFixedString = (value: unknown) => (fixedString && value != null && !isGeneratedSqlExpression(value) ? fitCharacterValue(String(value), fixedString) : value);
+  const defaultValue = fitFixedString(generatedDefaultValue(column.isAutoIncrement ? null : column.columnDefault, dataType));
   // Keep the existing retry path when the finite domain is exhausted or NULL/default values are mixed in.
   const uniqueValue = withoutReplacement && params?.unique && !params.includeNull && !params.includeDefault ? finiteUniqueGenerator(key, params, limit) : undefined;
   return (rowIndex: number) => {
     if (params?.includeNull && params.nullPercent && Math.random() * 100 < params.nullPercent) return null;
     if (defaultValue !== undefined && params?.includeDefault && Math.random() * 100 < (params.defaultPercent ?? 100)) return defaultValue;
     const value = uniqueValue?.() ?? generateColumnValue(columnName, dataType, key, rowIndex, params);
+    if (fixedString) return fitFixedString(value);
     return limit && typeof value === "string" ? fitCharacterValue(value, limit) : value;
   };
 }
@@ -2184,6 +2191,7 @@ function formatOracleTemporalValue(value: string, dataType: string): string | nu
 export function formatGeneratedValue(value: unknown, databaseType?: DatabaseType, dataType?: string): string {
   if (isGeneratedSqlExpression(value)) return value.sql;
   if (value === null || value === undefined) return "NULL";
+  if (databaseType === "nebula") return formatNebulaProperty(value, dataType);
   if (typeof value === "number" || typeof value === "bigint") return String(value);
   if (typeof value === "boolean") return value ? "1" : "0";
   const stringValue = String(value);
@@ -2316,6 +2324,7 @@ function generateTdengineChildTableName(): string {
  * child-table name) therefore has to live outside the chunk function.
  */
 export interface TableGenerateChunkState {
+  readonly nebula?: ReturnType<typeof nebulaInsertPlan>;
   readonly isTdengineStable: boolean;
   readonly shouldAddTbname: boolean;
   readonly tbname: string | null;
@@ -2334,16 +2343,19 @@ export function createTableGenerateState(config: TableGenerateConfig, databaseTy
   const hasTbnameColumn = config.columns.some((column) => column.columnName.toLowerCase() === "tbname");
   const shouldAddTbname = isTdengineStable && !hasTbnameColumn;
   const colNames = shouldAddTbname ? ["tbname", ...config.columns.map((c) => c.columnName)] : config.columns.map((c) => c.columnName);
-  const columnList = colNames.map((column) => quoteTableIdentifier(databaseType, column)).join(", ");
-  const targetTable = qualifiedTableName({ databaseType, schema: config.schema, tableName: config.tableName, database: config.database });
+  const nebula = databaseType === "nebula" ? nebulaInsertPlan(config.nebula, config.tableType, config.rowCount, colNames) : undefined;
+  const columnList = colNames.map((column) => (nebula ? quoteNebulaIdentifier(column) : quoteTableIdentifier(databaseType, column))).join(", ");
+  const targetTable = nebula ? quoteNebulaIdentifier(config.tableName) : qualifiedTableName({ databaseType, schema: config.schema, tableName: config.tableName, database: config.database });
+  const insert = nebula ? `INSERT ${nebula.kind} IF NOT EXISTS` : "INSERT INTO";
   return {
+    nebula,
     isTdengineStable,
     shouldAddTbname,
     tbname: shouldAddTbname ? generateTdengineChildTableName() : null,
-    colNames,
+    colNames: nebula ? [...nebula.keyColumns, ...colNames] : colNames,
     targetTable,
     columnList,
-    insertPrefix: `INSERT INTO ${targetTable} (${columnList}) VALUES`,
+    insertPrefix: `${insert} ${targetTable} (${columnList}) VALUES`,
     generators: config.columns.map((column) => createColumnGenerator(column, databaseType, true)),
     uniqueValues: config.columns.map((column) => (column.generatorParams?.unique ? new Set<string>() : null)),
     tagValues: new Map<string, unknown>(),
@@ -2386,20 +2398,29 @@ export function generateTableRowsChunk(config: TableGenerateConfig, state: Table
       }
       return value;
     });
-    rows.push(state.tbname !== null ? [state.tbname, ...row] : row);
+    if (state.nebula) rows.push([...state.nebula.keysAt(i), ...row]);
+    else rows.push(state.tbname !== null ? [state.tbname, ...row] : row);
   }
   state.nextIndex = end;
   return rows;
 }
 
 export function formatGeneratedRowValues(config: TableGenerateConfig, databaseType: DatabaseType | undefined, state: TableGenerateChunkState, row: unknown[]): string {
-  const values = row
+  const keyCount = state.nebula?.keyColumns.length ?? 0;
+  const key = keyCount
+    ? `${row
+        .slice(0, keyCount)
+        .map((vid) => JSON.stringify(vid))
+        .join("->")}:`
+    : "";
+  const properties = keyCount ? row.slice(keyCount) : row;
+  const values = properties
     .map((value, index) => {
       const configIndex = state.shouldAddTbname ? index - 1 : index;
       return formatGeneratedValue(value, databaseType, configIndex >= 0 ? config.columns[configIndex]?.dataType : undefined);
     })
     .join(", ");
-  return `(${values})`;
+  return `${key}(${values})`;
 }
 
 /**
@@ -2469,9 +2490,9 @@ export function splitValueRowsByByteBudget(state: TableGenerateChunkState, value
   return groups;
 }
 
-export function generateTableData(config: TableGenerateConfig, databaseType?: DatabaseType): GenerateResult {
+export function generateTableData(config: TableGenerateConfig, databaseType?: DatabaseType, limit = config.rowCount): GenerateResult {
   const state = createTableGenerateState(config, databaseType);
-  const rows = generateTableRowsChunk(config, state, config.rowCount);
+  const rows = generateTableRowsChunk(config, state, limit);
   const valueRows = rows.map((row) => formatGeneratedRowValues(config, databaseType, state, row));
   const statements = buildGenerateInsertStatements(databaseType, state, valueRows);
   return { columns: state.colNames, rows, sql: statements.join("\n"), statements };

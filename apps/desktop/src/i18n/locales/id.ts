@@ -7965,6 +7965,8 @@ export default withEnglishFallback({
     regenerate: "Buat Ulang",
     resultTitle: "Hasil Eksekusi",
     successLabel: "{count} berhasil",
+    processedLabel: "{count} diproses",
+    nebulaInsertHint: "Simpul atau sisi yang sudah ada mungkin dilewati. NebulaGraph tidak melaporkan jumlah data yang ditambahkan.",
     failLabel: "{count} gagal",
     totalLabel: "/ {count} entri",
     copySampleSql: "Salin contoh SQL",

@@ -9233,6 +9233,8 @@ export default withEnglishFallback({
     regenerate: "Régénérer",
     resultTitle: "Résultats d'exécution",
     successLabel: "{count} réussies",
+    processedLabel: "{count} traités",
+    nebulaInsertHint: "Les sommets ou arêtes existants peuvent être ignorés. NebulaGraph ne précise pas le nombre d’enregistrements ajoutés.",
     failLabel: "{count} échouées",
     totalLabel: "/ {count} entrées",
     copySampleSql: "Copier le SQL d'exemple",

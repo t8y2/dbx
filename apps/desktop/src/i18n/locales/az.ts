@@ -7276,6 +7276,8 @@ export default withEnglishFallback({
     regenerate: "Yenidən yarat",
     resultTitle: "İcra nəticələri",
     successLabel: "{count} uğurlu",
+    processedLabel: "{count} qeyd emal edildi",
+    nebulaInsertHint: "Mövcud təpələr və ya tillər ötürülə bilər. NebulaGraph əlavə edilmiş qeydlərin faktiki sayını bildirmir.",
     failLabel: "{count} uğursuz",
     totalLabel: "/ {count} qeyd",
     copySampleSql: "Nümunə SQL-i kopyala",

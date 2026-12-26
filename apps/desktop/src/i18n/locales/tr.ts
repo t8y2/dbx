@@ -7160,6 +7160,8 @@ export default withEnglishFallback({
     regenerate: "Yeniden üret",
     resultTitle: "Çalıştırma Sonuçları",
     successLabel: "{count} başarılı",
+    processedLabel: "{count} kayıt işlendi",
+    nebulaInsertHint: "Mevcut düğümler veya kenarlar atlanabilir. NebulaGraph gerçekte kaç kayıt eklendiğini bildirmez.",
     failLabel: "{count} başarısız",
     totalLabel: "/ {count} girdi",
     copySampleSql: "Örnek SQL'i kopyala",

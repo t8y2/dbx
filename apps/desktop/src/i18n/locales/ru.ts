@@ -10196,6 +10196,8 @@ export default withEnglishFallback({
     regenerate: "Сгенерировать заново",
     resultTitle: "Результаты выполнения",
     successLabel: "Успешно: {count}",
+    processedLabel: "Обработано {count}",
+    nebulaInsertHint: "Существующие вершины или рёбра могут быть пропущены. NebulaGraph не сообщает, сколько записей добавлено.",
     failLabel: "С ошибкой: {count}",
     totalLabel: "/ всего записей: {count}",
     copySampleSql: "Копировать пример SQL",

@@ -6,7 +6,9 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
 import { BackendErrorException } from "@/lib/backend/errorUtils";
 import type { ColumnGenerateConfig, TableGenerateConfig } from "@/lib/dataGrid/dataGenerate";
-import { defaultGeneratorParams, displayGeneratedValue, findGeneratorKey, formatGeneratedValue, generateTableData, nextIntegerSequenceStart, supportsGeneratedMultiRowValues, UniqueValueGenerationError } from "@/lib/dataGrid/dataGenerate";
+import { defaultGeneratorParams, displayGeneratedValue, findGeneratorKey, buildGenerateInsertStatements, createTableGenerateState, formatGeneratedRowValues, generateTableData, nextIntegerSequenceStart, supportsGeneratedMultiRowValues, UniqueValueGenerationError } from "@/lib/dataGrid/dataGenerate";
+import { nebulaVidSequence } from "@/lib/dataGrid/nebulaGenerate";
+import { quoteNebulaIdentifier } from "@/lib/graph/nebulaGraph";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { constrainMysqlGenerateColumns, mysqlGeneratePartitionQuery, MysqlGeneratePartitionError, type MysqlGeneratePartition } from "@/lib/dataGrid/mysqlGeneratePartitions";
 import { uniqueConstraintColumns } from "@/lib/table/uniqueConstraintColumns";
@@ -17,7 +19,7 @@ import { truncateTableStatement } from "@/lib/database/dbAdminSql";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import GeneratorParamsPanel from "./params/GeneratorParamsPanel.vue";
 import type { ColumnInfo, TableInfo } from "@/types/database";
-import { cancelDataGenerateSession, getDataGenerateSession, startDataGenerateSession, type DataGenerateTarget } from "@/composables/useDataGenerateSession";
+import { cancelDataGenerateSession, getDataGenerateSession, startDataGenerateSession, targetGenerateConfig, type DataGenerateTarget } from "@/composables/useDataGenerateSession";
 
 import { Dialog, DialogHeader, DialogTitle, DialogScrollContent, DialogContent, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -413,14 +415,23 @@ async function constrainPartitionColumns(cfg: TableGenerateConfig, columns: Colu
   return constrainMysqlGenerateColumns({ ...cfg, columns, rowCount: normalizeRowCount(cfg.rowCount) }, partitions);
 }
 
+async function readNebulaVidSequence() {
+  const db = props.prefillDatabase!;
+  const result = await api.executeQuery(props.prefillConnectionId!, db, `DESCRIBE SPACE ${quoteNebulaIdentifier(db)}`, undefined, undefined, { maxRows: 2 });
+  if (result.execution_error || result.error) throw new BackendErrorException(result.error || "NebulaGraph space metadata query failed.");
+  if (result.truncated || result.has_more) throw new Error("Incomplete NebulaGraph space metadata");
+  return nebulaVidSequence(result);
+}
+
 function buildSampleResult(cfg: TableGenerateConfig, columns: ColumnGenerateConfig[], targetRowCount: number): GeneratedTableResult {
   const sampleCount = Math.min(targetRowCount, PREVIEW_SAMPLE_ROWS);
-  const result = generateTableData({ ...cfg, columns, rowCount: sampleCount }, dbType.value);
+  const result = generateTableData({ ...cfg, columns, rowCount: targetRowCount }, dbType.value, sampleCount);
   return {
     tableName: cfg.tableName,
     schema: cfg.schema,
     database: cfg.database,
     tableType: cfg.tableType,
+    nebula: cfg.nebula,
     targetRowCount,
     isSample: targetRowCount > sampleCount,
     resolvedColumns: columns,
@@ -433,9 +444,10 @@ async function doGenerate() {
   generationError.value = "";
   const results: GeneratedTableResult[] = [];
   try {
+    const nebula = dbType.value === "nebula" ? await readNebulaVidSequence() : undefined;
     for (const cfg of selectedTables.value) {
       let columns = cfg.columns.filter((col) => checkedColumns[colKey(cfg.schema, cfg.tableName, col.columnName)] !== false);
-      if (columns.length === 0) continue;
+      if (columns.length === 0 && (!nebula || cfg.columns.length > 0)) continue;
       const aiStarts = await fetchMaxValues(cfg);
       if (Object.keys(aiStarts).length > 0) {
         columns = columns.map((col) => {
@@ -447,7 +459,7 @@ async function doGenerate() {
         });
       }
       columns = await constrainPartitionColumns(cfg, columns);
-      results.push(buildSampleResult(cfg, columns, normalizeRowCount(cfg.rowCount)));
+      results.push(buildSampleResult({ ...cfg, nebula }, columns, normalizeRowCount(cfg.rowCount)));
     }
   } catch (error) {
     generationError.value = generationErrorMessage(error);
@@ -463,7 +475,7 @@ async function regenerate() {
   const preview = generatedResults.value[index];
   const configured = currentPreviewConfig.value;
   if (!preview || !configured || regenerating.value || executing.value) return;
-  const cfg = { ...configured, rowCount: normalizeRowCount(configured.rowCount) };
+  const cfg = { ...configured, nebula: preview.nebula, rowCount: normalizeRowCount(configured.rowCount) };
   const current = () => generatedResults.value[index] === preview && open.value;
   regenerating.value = true;
   generationError.value = "";
@@ -537,7 +549,7 @@ const insertProgress = computed(() => activeSession.value?.progress ?? null);
 const insertPercent = computed(() => {
   const p = insertProgress.value;
   if (!p || p.totalRows <= 0) return 0;
-  return Math.min(100, Math.round((p.insertedRows / p.totalRows) * 100));
+  return Math.min(100, Math.round((p.processedRows / p.totalRows) * 100));
 });
 
 function cancelInsert() {
@@ -552,21 +564,17 @@ function normalizeTimeoutSecs(value: number): number {
 
 function sqlStatementsForTable(r: GeneratedTableResult): string[] {
   const stmts: string[] = [];
-  const targetTable = qualifiedTableName({ databaseType: dbType.value, schema: r.schema, tableName: r.tableName, database: props.prefillDatabase });
-  if (generateOptions.truncate) {
+  if (generateOptions.truncate && dbType.value !== "nebula") {
+    const targetTable = qualifiedTableName({ databaseType: dbType.value, schema: r.schema, tableName: r.tableName, database: props.prefillDatabase });
     stmts.push(truncateTableStatement(dbType.value, targetTable));
   }
   if (generateOptions.extendedInsert || !supportsGeneratedMultiRowValues(dbType.value)) {
     stmts.push(...r.statements);
   } else {
-    const colList = r.columns.map((c) => quoteTableIdentifier(dbType.value, c)).join(", ");
-    // Match by column name: rows may carry a leading tbname (TDengine stable),
-    // so positional indexes into resolvedColumns would drift.
-    const dataTypeByName = new Map(r.resolvedColumns.map((c) => [c.columnName.toLowerCase(), c.dataType]));
-    for (const row of r.rows) {
-      const vals = row.map((value, index) => formatGeneratedValue(value, dbType.value, dataTypeByName.get(r.columns[index]?.toLowerCase() ?? ""))).join(", ");
-      stmts.push(`INSERT INTO ${targetTable} (${colList}) VALUES (${vals});`);
-    }
+    const cfg = targetGenerateConfig(r, props.prefillDatabase ?? r.database);
+    const state = createTableGenerateState(cfg, dbType.value);
+    const values = r.rows.map((row) => formatGeneratedRowValues(cfg, dbType.value, state, row));
+    stmts.push(...buildGenerateInsertStatements(dbType.value, state, values, true));
   }
   return stmts;
 }
@@ -580,7 +588,7 @@ async function startInsert() {
   const cid = props.prefillConnectionId;
   const db = props.prefillDatabase;
   if (!cid || !db) return;
-  const targets = generatedResults.value.filter((r) => r.targetRowCount > 0 && r.resolvedColumns.length > 0);
+  const targets = generatedResults.value.filter((r) => r.targetRowCount > 0 && (r.nebula || r.resolvedColumns.length > 0));
   if (targets.length === 0) return;
   const guardSql = allSqlStatements().join("\n") || `INSERT INTO ${targets[0].tableName}`;
   try {
@@ -600,8 +608,8 @@ async function startInsert() {
             targets,
             options: {
               continueOnError: generateOptions.continueOnError,
-              truncate: generateOptions.truncate,
-              useTransaction: generateOptions.useTransaction,
+              truncate: dbType.value !== "nebula" && generateOptions.truncate,
+              useTransaction: dbType.value !== "nebula" && generateOptions.useTransaction,
               extendedInsert: generateOptions.extendedInsert,
               timeoutSecs: normalizeTimeoutSecs(generateOptions.timeoutSecs),
               batchRows: Math.max(1, Math.floor(generateOptions.batchRows) || DEFAULT_BATCH_ROWS),
@@ -1033,7 +1041,7 @@ async function onFileSelected(event: Event) {
                 <span class="truncate text-muted-foreground">
                   {{ t("dataGenerate.insertingTable", { table: insertProgress.tableName, index: insertProgress.tableIndex, count: insertProgress.tableCount }) }}
                 </span>
-                <span class="shrink-0 font-medium tabular-nums">{{ insertProgress.insertedRows.toLocaleString() }} / {{ insertProgress.totalRows.toLocaleString() }}</span>
+                <span class="shrink-0 font-medium tabular-nums">{{ insertProgress.processedRows.toLocaleString() }} / {{ insertProgress.totalRows.toLocaleString() }}</span>
               </div>
               <div class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
                 <div class="h-full bg-primary transition-[width] duration-150" :style="{ width: insertPercent + '%' }" />
@@ -1088,12 +1096,14 @@ async function onFileSelected(event: Event) {
       <template v-else-if="currentStep === 'result'">
         <div class="flex min-h-0 flex-col rounded-md border">
           <div class="border-b bg-muted/10 px-4 py-2 text-sm font-medium">{{ t("dataGenerate.resultTitle") }}</div>
+          <p v-if="executeResults.some((result) => result.insertedRows === null)" class="border-b px-4 py-2 text-xs leading-relaxed text-muted-foreground">{{ t("dataGenerate.nebulaInsertHint") }}</p>
           <div class="divide-y max-h-[400px] overflow-y-auto">
             <div v-for="r in executeResults" :key="r.table" class="px-4 py-3 text-xs">
               <div class="flex items-center justify-between">
                 <span class="font-medium truncate">{{ r.table }}</span>
                 <span class="flex items-center gap-3 shrink-0">
-                  <span class="text-green-600 dark:text-green-400">{{ t("dataGenerate.successLabel", { count: r.ok }) }}</span>
+                  <span v-if="r.insertedRows === null">{{ t("dataGenerate.processedLabel", { count: r.processedRows }) }}</span>
+                  <span v-else class="text-green-600 dark:text-green-400">{{ t("dataGenerate.successLabel", { count: r.insertedRows }) }}</span>
                   <span v-if="r.err > 0" class="text-destructive">{{ t("dataGenerate.failLabel", { count: r.err }) }}</span>
                   <span class="text-muted-foreground">{{ t("dataGenerate.totalLabel", { count: r.total }) }}</span>
                 </span>
@@ -1168,11 +1178,11 @@ async function onFileSelected(event: Event) {
             <input type="checkbox" v-model="generateOptions.continueOnError" class="h-4 w-4 accent-primary" />
             <span class="text-xs">{{ t("dataGenerate.errorContinue") }}</span>
           </label>
-          <label class="flex items-center gap-3 cursor-pointer">
+          <label v-if="dbType !== 'nebula'" class="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" v-model="generateOptions.truncate" class="h-4 w-4 accent-primary" />
             <span class="text-xs">{{ t("dataGenerate.truncateBefore") }}</span>
           </label>
-          <label class="flex items-center gap-3 cursor-pointer">
+          <label v-if="dbType !== 'nebula'" class="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" v-model="generateOptions.useTransaction" class="h-4 w-4 accent-primary" />
             <span class="text-xs">{{ t("dataGenerate.useTransaction") }}</span>
           </label>

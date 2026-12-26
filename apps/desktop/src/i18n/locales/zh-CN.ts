@@ -9978,6 +9978,8 @@ export default withEnglishFallback({
     regenerate: "重新生成",
     resultTitle: "执行结果",
     successLabel: "{count} 成功",
+    processedLabel: "已处理 {count} 条",
+    nebulaInsertHint: "已有的顶点或边可能被跳过。NebulaGraph 不返回实际新增条数。",
     failLabel: "{count} 失败",
     totalLabel: "/ {count} 条",
     copySampleSql: "复制样例 SQL",

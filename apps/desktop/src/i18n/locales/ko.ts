@@ -8748,6 +8748,8 @@ export default withEnglishFallback({
     regenerate: "다시 생성",
     resultTitle: "실행 결과",
     successLabel: "{count}개 성공",
+    processedLabel: "{count}개 처리됨",
+    nebulaInsertHint: "기존 정점이나 간선은 건너뛸 수 있습니다. NebulaGraph는 실제로 추가된 레코드 수를 반환하지 않습니다.",
     failLabel: "{count}개 실패",
     totalLabel: "/ {count}개 항목",
     copySampleSql: "샘플 SQL 복사",

@@ -128,6 +128,7 @@ export type ColumnFormatterConfig =
   | { kind: "json-path"; path: string }
   | { kind: "mask"; prefix: number; suffix: number }
   | { kind: "number"; useGrouping: boolean; decimalPlaces?: number }
+  | { kind: "enum-mapping"; labels: Record<string, string> }
   | { kind: BinaryColumnFormat }
   | {
       kind: "foreign-key-display";
@@ -265,6 +266,13 @@ export function normalizeColumnFormatter(value: unknown): ColumnFormatterConfig 
     if (typeof config.useGrouping !== "boolean") return undefined;
     if (config.decimalPlaces !== undefined && (!Number.isInteger(config.decimalPlaces) || config.decimalPlaces < 0 || config.decimalPlaces > 20)) return undefined;
     return { kind: "number", useGrouping: config.useGrouping, decimalPlaces: config.decimalPlaces };
+  }
+
+  if (config.kind === "enum-mapping") {
+    if (!config.labels || typeof config.labels !== "object" || Array.isArray(config.labels)) return undefined;
+    const entries = Object.entries(config.labels);
+    if (!entries.length || !entries.every((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].trim().length > 0)) return undefined;
+    return { kind: "enum-mapping", labels: Object.fromEntries(entries) };
   }
 
   if (isBinaryColumnFormat(config.kind)) return { kind: config.kind };
@@ -499,6 +507,9 @@ export function applyColumnFormatter(value: CellValue, formatter: ColumnFormatte
     if (formatter.kind === "json-path") return formatJsonPath(value, formatter.path);
     if (formatter.kind === "mask") return formatMask(value, formatter);
     if (formatter.kind === "number") return formatNumber(value, formatter);
+    if (formatter.kind === "enum-mapping" && (typeof value === "number" || typeof value === "string") && Object.prototype.hasOwnProperty.call(formatter.labels, value)) {
+      return `${value} (${formatter.labels[value]})`;
+    }
     if (isBinaryColumnFormat(formatter.kind)) return formatBinaryColumnValue(value, formatter.kind) ?? displayCellValue(value);
     if (formatter.kind === "custom-template") return formatCustomTemplate(value, formatter.template);
     return displayCellValue(value);

@@ -179,9 +179,11 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
             Connection connection = outputConnection;
             uncheckedVoid(() -> beforeQueryExecution(connection, options.getTimeoutSecs()));
             QueryTiming.record("session_prepare", prepareStarted);
-            QueryPageResult result = JdbcExecutor.current().executeBoundedPage(
-                connection, sql, schema, this::setSchemaSQL, this::resetSchemaSQL, options, resultValueReader(), statementMessageReader()
-            );
+            QueryPageResult result = options.getMaxPageBytes() > 0 && isSelectStatement(sql)
+                ? JdbcExecutor.current().executePreparedBoundedPage(
+                    connection, sql, schema, this::setSchemaSQL, this::resetSchemaSQL, options, resultValueReader(), statementMessageReader())
+                : JdbcExecutor.current().executeBoundedPage(
+                    connection, sql, schema, this::setSchemaSQL, this::resetSchemaSQL, options, resultValueReader(), statementMessageReader());
             markLobPage(result);
             result.setQuery_timings_ms(timing.finish());
             return result;
@@ -267,9 +269,13 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
 
     private void prepareLobExecution(String sql, boolean requested) {
         // Unproven statements may end the transaction or replace an object. Fail closed.
-        String leading = sql.replaceFirst("(?s)^(?:\\s|--[^\\r\\n]*(?:\\r?\\n|$)|/\\*.*?\\*/)*", "");
-        if (!leading.matches("(?is)^SELECT\\b.*") && !isSelectWithClause(leading)) lobValues.clear();
+        if (!isSelectStatement(sql)) lobValues.clear();
         deferCharacterLobs = requested;
+    }
+
+    private static boolean isSelectStatement(String sql) {
+        String leading = sql.replaceFirst("(?s)^(?:\\s|--[^\\r\\n]*(?:\\r?\\n|$)|/\\*.*?\\*/)*", "");
+        return leading.matches("(?is)^SELECT\\b.*") || isSelectWithClause(leading);
     }
 
     // Recognize ordinary subquery factoring only. PL/SQL declarations and unproven
@@ -2240,17 +2246,19 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
                         if (name == null) continue;
                         String column = rs.getString("COLUMN_NAME");
                         String condition = rs.getString("SEARCH_CONDITION");
-                        // NOT NULL already appears in the columns tab, as for native Oracle.
-                        if ("C".equals(rs.getString("CONSTRAINT_TYPE"))
+                        // Oracle represents every NOT NULL column as a system-generated
+                        // CHECK; report those as NOT NULL so the constraints tab can show
+                        // them beside user-defined CHECK constraints, as for native Oracle.
+                        boolean systemNotNull = "C".equals(rs.getString("CONSTRAINT_TYPE"))
                             && "GENERATED NAME".equals(rs.getString("GENERATED"))
                             && "N".equals(rs.getString("NULLABLE"))
                             && column != null && condition != null
                             && condition.matches("\\s*" + Pattern.quote(quoteIdentifier(column))
-                                + "\\s+(?i:IS\\s+NOT\\s+NULL)\\s*")) continue;
+                                + "\\s+(?i:IS\\s+NOT\\s+NULL)\\s*");
                         ConstraintInfo constraint = result.get(name);
                         if (constraint == null) {
                             String constraintType = rs.getString("CONSTRAINT_TYPE");
-                            String type = switch (rs.getString("CONSTRAINT_TYPE")) {
+                            String type = systemNotNull ? "NOT NULL" : switch (rs.getString("CONSTRAINT_TYPE")) {
                                 case "P" -> "PRIMARY KEY";
                                 case "U" -> "UNIQUE";
                                 default -> "CHECK";
@@ -2281,7 +2289,7 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
             return result.values().stream().map(constraint -> {
                 String definition = constraint.definition();
                 if (definition == null) definition = "";
-                if (!constraint.constraint_type().equals("CHECK")) {
+                if (!constraint.constraint_type().equals("CHECK") && !constraint.constraint_type().equals("NOT NULL")) {
                     definition = constraint.constraint_type() + " (" + String.join(", ",
                         constraint.columns().stream().map(OceanBaseOracleAgent::quoteIdentifier).toList()) + ")";
                 }

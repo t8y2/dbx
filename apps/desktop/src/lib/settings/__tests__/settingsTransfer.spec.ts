@@ -24,6 +24,12 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
+  it("preserves enabled caps from upstream and current exports", () => {
+    const cap = { exportRowLimitEnabled: true, exportRowLimit: 42000 };
+    expect(parseSettingsTransferFile(fileWith(cap))).toMatchObject({ ok: true, value: { editorSettings: cap } });
+    expect(parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, ...cap }))).toMatchObject({ ok: true, value: { editorSettings: cap } });
+  });
+
   it("round-trips common column visibility with $names", () => {
     for (const { names } of [{ names: null }, { names: [] }, { names: ["created_at"] }]) {
       const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));
@@ -69,6 +75,17 @@ describe("settingsTransfer", () => {
     expect(transferCategoryForKey("sidebarHoverDelay")).toBe("navigation");
     expect(parseSettingsTransferFile(fileWith({ sidebarHoverEnabled: "false" })).ok).toBe(false);
     for (const invalid of [0, 99, 2001, 500.5, "500", null]) expect(parseSettingsTransferFile(fileWith({ sidebarHoverDelay: invalid })).ok).toBe(false);
+  });
+
+  it("round-trips duplicateTabTitleMode values including none and rejects invalid values", () => {
+    for (const mode of ["ordinal", "connection", "none"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, duplicateTabTitleMode: mode }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.duplicateTabTitleMode).toBe(mode);
+      expect(transferCategoryForKey("duplicateTabTitleMode")).toBe("navigation");
+    }
+    expect(parseSettingsTransferFile(fileWith({ duplicateTabTitleMode: "hidden" })).ok).toBe(false);
+    expect(parseSettingsTransferFile(fileWith({ duplicateTabTitleMode: false })).ok).toBe(false);
   });
 
   it("does not export or reactivate the retired global user visibility setting", () => {

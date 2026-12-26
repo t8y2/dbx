@@ -35,7 +35,7 @@ async function measure(item: (typeof cases)[number]) {
   for (let iteration = 0; iteration < 14; iteration++) {
     try {
       const started = performance.now();
-      const result = await formatDataGripSql({ sql: item.sql, dialect: item.dialect, dialectOptions: dialectOptions[item.dialect], settings, paramTypes: null });
+      const result = await formatDataGripSql({ sql: item.sql, dialect: item.dialect, dialectOptions: dialectOptions[item.dialect], settings });
       durations.push(performance.now() - started);
       heapPeak = Math.max(heapPeak, process.memoryUsage().heapUsed);
       astNodes = result.metrics.astNodes;
@@ -95,7 +95,7 @@ describe("DataGrip formatter", () => {
       `${item.name} (${item.dialect})`,
       async () => {
         try {
-          await formatDataGripSql({ sql: item.sql, dialect: item.dialect as DataGripDialect, dialectOptions: dialectOptions[item.dialect], settings, paramTypes: null });
+          await formatDataGripSql({ sql: item.sql, dialect: item.dialect as DataGripDialect, dialectOptions: dialectOptions[item.dialect], settings });
         } catch (error) {
           if (!(error instanceof DataGripFormatBudgetError)) throw error;
         }

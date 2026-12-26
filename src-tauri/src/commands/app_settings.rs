@@ -513,6 +513,20 @@ pub async fn save_mcp_global_policy(state: State<'_, Arc<AppState>>, policy: Mcp
 }
 
 #[tauri::command]
+pub async fn load_startup_ssh_forward_ids(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
+    state.storage.load_startup_ssh_forward_ids().await
+}
+
+#[tauri::command]
+pub async fn set_startup_ssh_forward(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    state.storage.set_startup_ssh_forward(&connection_id, enabled).await
+}
+
+#[tauri::command]
 pub async fn load_editor_settings(state: State<'_, Arc<AppState>>) -> Result<Option<serde_json::Value>, String> {
     state.storage.load_editor_settings().await
 }
@@ -683,6 +697,65 @@ pub async fn save_transfer_task_library(
     library: serde_json::Value,
 ) -> Result<(), String> {
     state.storage.save_transfer_task_library(&library).await
+}
+
+async fn frontend_log_task<T: Send + 'static>(
+    state: State<'_, Arc<AppState>>,
+    task: impl FnOnce(&Path) -> std::io::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let dir = state.storage.data_dir().join("logs");
+    tauri::async_runtime::spawn_blocking(move || task(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn append_frontend_debug_logs(state: State<'_, Arc<AppState>>, batch: String) -> Result<(), String> {
+    frontend_log_task(state, move |dir| crate::frontend_logs::append(dir, &batch)).await
+}
+
+#[tauri::command]
+pub async fn export_frontend_debug_logs(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    header: String,
+    footer: String,
+) -> Result<bool, String> {
+    use std::io::Write;
+    use tauri_plugin_dialog::DialogExt;
+    let dir = state.storage.data_dir().join("logs");
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let Some(destination) = app
+            .dialog()
+            .file()
+            .set_file_name(format!("dbx-debug-log-{}.txt", chrono::Local::now().format("%Y%m%d-%H%M%S")))
+            .add_filter("Text", &["txt", "log"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = destination.into_path().map_err(|e| e.to_string())?;
+        let parent = path.parent().ok_or("Invalid export directory")?;
+        let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        writeln!(output, "{header}").map_err(|e| e.to_string())?;
+        crate::frontend_logs::export(&dir, &mut output).map_err(|e| e.to_string())?;
+        output.write_all(footer.as_bytes()).map_err(|e| e.to_string())?;
+        output.persist(path).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn read_frontend_debug_logs(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    frontend_log_task(state, crate::frontend_logs::read).await
+}
+
+#[tauri::command]
+pub async fn clear_frontend_debug_logs(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    frontend_log_task(state, crate::frontend_logs::clear).await
 }
 
 #[tauri::command]

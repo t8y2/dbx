@@ -664,85 +664,88 @@ describe("query execution ownership", () => {
     expect(api.executeQuery).not.toHaveBeenCalled();
   });
 
-  it("forces a single agent cursor for Xugu full-result exports without changing grid execution", async () => {
-    const { store, id, tab } = setupSql("xugu");
-    const sql = "SELECT id, grp FROM export_rows";
-    tab.sql = sql;
-    tab.lastExecutedSql = sql;
-    tab.result = {
-      ...emptyResult(),
-      columns: ["id", "grp"],
-      rows: [[1, "a"]],
-      truncated: true,
-      has_more: true,
-      page_has_more: true,
-      sourceStatementSql: sql,
-      query_base_sql: sql,
-    };
-    tab.results = [tab.result];
-    tab.resultPageLimit = 2;
+  it.each(["xugu", "oracle", "oceanbase-oracle"] as const)(
+    "forces a single agent cursor for %s full-result exports without changing grid execution",
+    async (databaseType) => {
+      const { store, id, tab } = setupSql(databaseType);
+      const sql = "SELECT id, grp FROM export_rows";
+      tab.sql = sql;
+      tab.lastExecutedSql = sql;
+      tab.result = {
+        ...emptyResult(),
+        columns: ["id", "grp"],
+        rows: [[1, "a"]],
+        truncated: true,
+        has_more: true,
+        page_has_more: true,
+        sourceStatementSql: sql,
+        query_base_sql: sql,
+      };
+      tab.results = [tab.result];
+      tab.resultPageLimit = 2;
 
-    const prepare = vi.mocked(api.prepareQueryPaginationExecutionPlan);
-    prepare.mockClear();
-    prepare.mockImplementation(async ({ sql: requestSql, pagination, forceAgentCursor }) => ({
-      sqlToExecute: requestSql,
-      pageLimit: pagination.limit,
-      pageOffset: pagination.offset,
-      useAgentResultSession: Boolean(forceAgentCursor || pagination.sessionId),
-    }));
+      const prepare = vi.mocked(api.prepareQueryPaginationExecutionPlan);
+      prepare.mockClear();
+      prepare.mockImplementation(async ({ sql: requestSql, pagination, forceAgentCursor }) => ({
+        sqlToExecute: requestSql,
+        pageLimit: pagination.limit,
+        pageOffset: pagination.offset,
+        useAgentResultSession: Boolean(forceAgentCursor || pagination.sessionId),
+      }));
 
-    const executeMulti = vi.mocked(api.executeMulti);
-    executeMulti.mockClear();
-    executeMulti
-      .mockResolvedValueOnce([
-        {
-          ...emptyResult(),
-          columns: ["id", "grp"],
-          rows: [
-            [1, "a"],
-            [2, "b"],
-          ],
-          has_more: true,
-          page_has_more: true,
-          session_id: "xugu-export-cursor-1",
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          ...emptyResult(),
-          columns: ["id", "grp"],
-          rows: [[3, "a"]],
-          has_more: false,
-          page_has_more: false,
-        },
+      const executeMulti = vi.mocked(api.executeMulti);
+      executeMulti.mockClear();
+      executeMulti
+        .mockResolvedValueOnce([
+          {
+            ...emptyResult(),
+            columns: ["id", "grp"],
+            rows: [
+              [1, "a"],
+              [2, "b"],
+            ],
+            has_more: true,
+            page_has_more: true,
+            session_id: `${databaseType}-export-cursor-1`,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            ...emptyResult(),
+            columns: ["id", "grp"],
+            rows: [[3, "a"]],
+            has_more: false,
+            page_has_more: false,
+          },
+        ]);
+
+      const exported = await store.fetchTabResultForExport(id);
+      expect(exported?.rows).toEqual([
+        [1, "a"],
+        [2, "b"],
+        [3, "a"],
       ]);
-
-    const exported = await store.fetchTabResultForExport(id);
-    expect(exported?.rows).toEqual([
-      [1, "a"],
-      [2, "b"],
-      [3, "a"],
-    ]);
-    expect(prepare).toHaveBeenCalledTimes(2);
-    expect(prepare).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        databaseType: "xugu",
-        useAgentCursor: true,
-        forceAgentCursor: true,
-        pagination: expect.objectContaining({ offset: 0, sessionId: undefined }),
-      }),
-    );
-    expect(prepare).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        databaseType: "xugu",
-        useAgentCursor: true,
-        forceAgentCursor: true,
-        pagination: expect.objectContaining({ offset: 2, sessionId: "xugu-export-cursor-1" }),
-      }),
-    );
-  });
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(prepare).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          databaseType,
+          useAgentCursor: true,
+          forceAgentCursor: true,
+          pagination: expect.objectContaining({ offset: 0, sessionId: undefined }),
+        }),
+      );
+      expect(prepare).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          databaseType,
+          useAgentCursor: true,
+          forceAgentCursor: true,
+          pagination: expect.objectContaining({ offset: 2, sessionId: `${databaseType}-export-cursor-1` }),
+        }),
+      );
+    },
+  );
 
   it.each([
     ["confirmed rollback", "DBX-TXN-1010", "backendErrors.transaction.executionFailed", "rolled_back"],

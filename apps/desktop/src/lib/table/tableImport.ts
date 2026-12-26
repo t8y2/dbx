@@ -122,11 +122,21 @@ export function previewValueForGenerator(generator: string, sequence = 1): strin
   }
 }
 
+/** 后端用单键标记承载 MySQL 系的十六进制字面量，与以 `0x` 开头的普通文本区分；预览里过长的值以 `…` 结尾。 */
+function sqlImportHexLiteral(value: unknown): string | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const marker = value as Record<string, unknown>;
+  const hex = marker.$dbxSqlImportHexLiteral;
+  return Object.keys(marker).length === 1 && typeof hex === "string" ? hex : null;
+}
+
 export function formatTableImportPreviewCell(value: unknown, generator?: string | null, rowIndex = 0): string {
   if (generator) {
     return previewValueForGenerator(generator, rowIndex + 1);
   }
   if (value === null) return "NULL";
+  const hexLiteral = sqlImportHexLiteral(value);
+  if (hexLiteral !== null) return `X'${hexLiteral}'`;
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     const marker = value as Record<string, unknown>;
     if (Object.keys(marker).length === 1 && marker.$dbxSqlImportExpression === "currentTimestamp") return "CURRENT_TIMESTAMP";
@@ -279,7 +289,7 @@ export function previousTableImportWizardStep(step: TableImportWizardStep): Tabl
   return TABLE_IMPORT_WIZARD_STEPS[Math.max(0, index - 1)];
 }
 
-type ImportInferredType = "boolean" | "integer" | "decimal" | "date" | "timestamp" | "json" | "text";
+type ImportInferredType = "boolean" | "integer" | "decimal" | "date" | "timestamp" | "json" | "binary" | "text";
 
 function hasNumericLeadingZero(value: string): boolean {
   const unsigned = value.trim().replace(/^[+-]/, "");
@@ -329,10 +339,12 @@ function mergeInferredType(current: ImportInferredType | null, next: ImportInfer
 function inferColumnType(rows: unknown[][], sourceIndex: number): ImportInferredType {
   let inferred: ImportInferredType | null = null;
   for (const row of rows) {
-    const valueType = inferValueType(row[sourceIndex]);
-    if (!valueType) continue;
-    inferred = mergeInferredType(inferred, valueType);
-    if (inferred === "text") break;
+    const value = row[sourceIndex];
+    // 二进制列可以保存文本（转储常把空 BLOB 写成 ''），反过来则会损坏数据，因此二进制优先。
+    if (sqlImportHexLiteral(value) !== null) return "binary";
+    if (inferred === "text") continue;
+    const valueType = inferValueType(value);
+    if (valueType) inferred = mergeInferredType(inferred, valueType);
   }
   return inferred || "text";
 }
@@ -372,6 +384,9 @@ export function importDataTypeForDatabase(inferredType: ImportInferredType, data
       if (["postgres", "gaussdb", "opengauss", "kingbase", "highgo", "uxdb", "kwdb", "vastbase"].includes(databaseType || "")) return "JSONB";
       if (databaseType === "mysql" || databaseType === "databend") return "JSON";
       return importDataTypeForDatabase("text", databaseType);
+    case "binary":
+      // 只有 MySQL 系脚本会产生二进制标记
+      return databaseType === "doris" || databaseType === "starrocks" ? "VARBINARY" : "LONGBLOB";
     case "text":
     default:
       if (databaseType === "sqlserver") return "NVARCHAR(MAX)";

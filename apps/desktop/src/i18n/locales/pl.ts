@@ -10918,6 +10918,8 @@ export default withEnglishFallback({
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
+    sidebarKeepMetadataSnapshot: "Zachowaj pamięć podręczną metadanych paska bocznego",
+    sidebarKeepMetadataSnapshotDescription: "Zapisana lista obiektów nie będzie automatycznie odświeżana z upływem czasu. Po zmianie struktury przez innych klientów można ręcznie odświeżyć drzewo obiektów.",
     mcpWindowsNative: "Instalacja bezpośrednio w aplikacji desktopowej, bez PowerShell lub CMD.",
     mcpManualCommands: "Polecenie instalacji ręcznej (tylko kopiuj)",
     mcpCmdUnavailable: "CMD obsługuje tylko Windows x64; najpierw pobierz stabilny numer wersji.",

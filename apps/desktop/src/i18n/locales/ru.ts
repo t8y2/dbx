@@ -13242,6 +13242,8 @@ export default withEnglishFallback({
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
+    sidebarKeepMetadataSnapshot: "Сохранять кэш метаданных боковой панели",
+    sidebarKeepMetadataSnapshotDescription: "Сохранённый список объектов не обновляется автоматически со временем. Если другой клиент изменил структуру, можно вручную обновить дерево объектов.",
     mcpWindowsNative: "Установка напрямую в настольном приложении, без PowerShell или CMD.",
     mcpManualCommands: "Команда ручной установки (только копирование)",
     mcpCmdUnavailable: "CMD поддерживается только в Windows x64; сначала нужно получить номер стабильной версии.",

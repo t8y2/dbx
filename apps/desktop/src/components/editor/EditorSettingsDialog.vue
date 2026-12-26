@@ -1135,6 +1135,7 @@ const editSidebarActivation = ref(settingsStore.editorSettings.sidebarActivation
 const editSidebarColumnDoubleClickAction = ref(settingsStore.editorSettings.sidebarColumnDoubleClickAction);
 const editSidebarObjectDisplay = ref(settingsStore.editorSettings.sidebarObjectDisplay);
 const editSidebarSimpleHideIndexes = ref(settingsStore.editorSettings.sidebarSimpleHideIndexes);
+const editSidebarKeepMetadataSnapshot = ref(settingsStore.editorSettings.sidebarKeepMetadataSnapshot);
 const sidebarObjectDisplayHelp = ref<"grouped" | "simple" | null>(null);
 const dataTabReuseModeHelp = ref<DataTabReuseMode | null>(null);
 const editRoutineSourceOpenMode = ref(settingsStore.editorSettings.routineSourceOpenMode);
@@ -1604,6 +1605,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction.value,
     sidebarObjectDisplay: editSidebarObjectDisplay.value,
     sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes.value,
+    sidebarKeepMetadataSnapshot: editSidebarKeepMetadataSnapshot.value,
     routineSourceOpenMode: editRoutineSourceOpenMode.value,
     sidebarTableSearchEnabled: editSidebarTableSearchEnabled.value,
     sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly.value,
@@ -2493,6 +2495,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarColumnDoubleClickAction.value = settingsStore.editorSettings.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = settingsStore.editorSettings.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = settingsStore.editorSettings.sidebarSimpleHideIndexes;
+  editSidebarKeepMetadataSnapshot.value = settingsStore.editorSettings.sidebarKeepMetadataSnapshot;
   editRoutineSourceOpenMode.value = settingsStore.editorSettings.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = settingsStore.editorSettings.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly;
@@ -2709,6 +2712,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction,
   sidebarObjectDisplay: editSidebarObjectDisplay,
   sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes,
+  sidebarKeepMetadataSnapshot: editSidebarKeepMetadataSnapshot,
   routineSourceOpenMode: editRoutineSourceOpenMode,
   sidebarTableSearchEnabled: editSidebarTableSearchEnabled,
   sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly,
@@ -3393,6 +3397,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
     editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
     editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
+    editSidebarKeepMetadataSnapshot.value = DEFAULT_EDITOR_SETTINGS.sidebarKeepMetadataSnapshot;
     editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
     editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
     editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -3668,6 +3673,7 @@ function resetAllDefaults() {
   editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
+  editSidebarKeepMetadataSnapshot.value = DEFAULT_EDITOR_SETTINGS.sidebarKeepMetadataSnapshot;
   editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -10872,6 +10878,15 @@ onUnmounted(() => {
                     </div>
                   </Button>
                 </div>
+              </div>
+              <div data-settings-search-id="sidebar-keep-metadata-snapshot" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('sidebar-keep-metadata-snapshot')]">
+                <div class="flex items-center gap-2">
+                  <Label for="sidebar-keep-metadata-snapshot">{{ t("settings.sidebarKeepMetadataSnapshot") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarKeepMetadataSnapshot')">
+                    {{ t("settings.sidebarKeepMetadataSnapshotDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Switch id="sidebar-keep-metadata-snapshot" v-model="editSidebarKeepMetadataSnapshot" />
               </div>
               <div v-if="editSidebarObjectDisplay === 'simple'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <Label for="sidebar-simple-hide-indexes">{{ t("settings.sidebarSimpleHideIndexes") }}</Label>

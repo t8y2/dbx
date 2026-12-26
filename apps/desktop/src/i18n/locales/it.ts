@@ -11638,6 +11638,8 @@ export default withEnglishFallback({
     searchFontStack: "Cerca o inserisci font, separati da virgola",
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",
+    sidebarKeepMetadataSnapshot: "Mantieni la cache dei metadati della barra laterale",
+    sidebarKeepMetadataSnapshotDescription: "L'elenco degli oggetti salvato non viene aggiornato automaticamente con il passare del tempo. Dopo che altri client hanno modificato la struttura, puoi aggiornare manualmente l'albero degli oggetti.",
     mcpWindowsNative: "Installazione diretta dall'app desktop, senza PowerShell o CMD.",
     mcpManualCommands: "Comando di installazione manuale (solo copia)",
     mcpCmdUnavailable: "CMD supporta solo Windows x64; è necessario prima ottenere un numero di versione stabile.",

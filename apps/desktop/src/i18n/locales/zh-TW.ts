@@ -9186,6 +9186,8 @@ export default withEnglishFallback({
     sidebarObjectDisplaySimple: "簡單檢視",
     sidebarObjectDisplaySimpleDescription: "直接在每個資料庫或 schema 下列出資料表與檢視，減少中間層級。",
     sidebarSimpleHideIndexes: "隱藏與資料表並列的索引",
+    sidebarKeepMetadataSnapshot: "保留側欄中繼資料快取",
+    sidebarKeepMetadataSnapshotDescription: "已儲存的物件清單不會隨時間自動更新。其他用戶端修改結構後，可手動重新整理物件樹。",
     autoSelectActiveSidebarNode: "一律選取已開啟項目",
     autoSelectActiveSidebarNodeDescription: "切換分頁時，在側邊欄選取相符的可見資料表、集合或 SQL 檔案。",
     sidebarPinDefaultDatabase: "預設資料庫置頂",

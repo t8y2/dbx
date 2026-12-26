@@ -12403,6 +12403,8 @@ export default withEnglishFallback({
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
+    sidebarKeepMetadataSnapshot: "Conserver le cache des métadonnées de la barre latérale",
+    sidebarKeepMetadataSnapshotDescription: "La liste des objets enregistrés ne s'actualise pas automatiquement avec le temps. Après que d'autres clients ont modifié la structure, vous pouvez actualiser manuellement l'arborescence des objets.",
     mcpWindowsNative: "Installation directe sur le bureau, sans PowerShell ni CMD.",
     mcpManualCommands: "Commande d'installation manuelle (copie uniquement)",
     mcpCmdUnavailable: "CMD ne prend en charge que Windows x64, vous devez d'abord obtenir un numéro de version stable.",

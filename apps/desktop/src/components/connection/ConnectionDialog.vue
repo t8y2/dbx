@@ -283,6 +283,7 @@ import {
   jdbcProductRuntimeSelectionId,
   visibleJdbcProductRuntimes,
   selectJdbcProductRuntimePaths,
+  selectImportedJdbcProductPaths,
   rememberJdbcProductConnectionFields,
   type JdbcProductConnectionFieldsByMode,
 } from "@/lib/database/jdbcProductProfile";
@@ -8052,8 +8053,10 @@ function onJdbcDriverSelect(id: any) {
   const item = jdbcDriverSelectItemById.value.get(id);
   if (!item) return;
   selectedJdbcDriverPath.value = id;
-  if (item.managedProductRuntime && activeJdbcProductProfile.value) {
-    jdbcDriverPathsInput.value = selectJdbcProductRuntimePaths(activeJdbcProductProfile.value, activeJdbcProductMode.value!.id, parsedJdbcDriverPaths(), item.paths).join("\n");
+  const profile = activeJdbcProductProfile.value;
+  const mode = activeJdbcProductMode.value;
+  if (item.managedProductRuntime && profile && mode) {
+    jdbcDriverPathsInput.value = selectJdbcProductRuntimePaths(profile, mode.id, parsedJdbcDriverPaths(), item.paths).join("\n");
   } else if (isJdbcxConnection.value && item.jdbcxRuntime) {
     const installedJdbcxRuntimePaths = new Set(jdbcDriverSelectItems.value.filter((candidate) => candidate.jdbcxRuntime).flatMap((candidate) => candidate.paths));
     const existingPaths = jdbcDriverPathsInput.value
@@ -8061,6 +8064,8 @@ function onJdbcDriverSelect(id: any) {
       .map((path) => path.trim())
       .filter((path) => path && !installedJdbcxRuntimePaths.has(path));
     jdbcDriverPathsInput.value = Array.from(new Set([...existingPaths, ...item.paths])).join("\n");
+  } else if (profile && mode) {
+    jdbcDriverPathsInput.value = selectImportedJdbcProductPaths(profile, mode.id, parsedJdbcDriverPaths(), item.paths).join("\n");
   } else {
     addJdbcDriverPaths(item.paths);
   }

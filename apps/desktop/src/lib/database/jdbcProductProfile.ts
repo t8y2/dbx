@@ -214,6 +214,23 @@ export function selectJdbcProductRuntimePaths(profile: JdbcProductProfileDefinit
   return Array.from(new Set([...resources, ...runtimePaths]));
 }
 
+// An imported driver replaces only the optional runtime's own artifacts. An
+// imported dependency is additive, even if its filename matches a companion JAR.
+export function selectImportedJdbcProductPaths(profile: JdbcProductProfileDefinition, modeId: string, configuredPaths: readonly string[], importedPaths: readonly string[]): string[] {
+  const runtime = jdbcProductConfiguredRuntime(profile, modeId, configuredPaths);
+  const paths = new Set(configuredPaths);
+  if (runtime.id && importedPaths.some((path) => profile.isCompatibleRuntimePath(path, modeId))) {
+    const bundleIds = runtime.managedCoordinates.map(mavenBundleId);
+    for (const path of paths) {
+      const parts = path.split(/[/\\]/);
+      const fileName = parts.pop();
+      if (fileName && runtime.requiredArtifactNames?.includes(fileName) && bundleIds.some((id) => parts.includes(id))) paths.delete(path);
+    }
+  }
+  for (const path of importedPaths) paths.add(path);
+  return Array.from(paths);
+}
+
 function mavenBundleId(coordinate: string): string {
   return coordinate
     .trim()

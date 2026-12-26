@@ -18779,7 +18779,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           @paste.stop="onCellEditTextareaPaste"
                         />
                       </div>
-                      <div v-if="canvasDetailButtonCell" class="absolute pointer-events-auto z-20 flex -translate-y-1/2 items-center gap-1" :style="canvasDetailButtonStyle" @mouseenter="keepCanvasDetailHover" @mouseleave="clearCanvasDetailHover">
+                      <div v-if="canvasDetailButtonCell" class="canvas-grid-actions absolute pointer-events-auto z-20 flex -translate-y-1/2 items-center gap-1" :style="canvasDetailButtonStyle" @mouseenter="keepCanvasDetailHover" @mouseleave="clearCanvasDetailHover">
                         <LightDropdownMenu
                           v-if="canvasDetailButtonCell.canQuickDownload"
                           :items="binaryCellDownloadMenuItems"
@@ -20549,6 +20549,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .canvas-grid-overlay {
   pointer-events: none;
+}
+
+.canvas-grid-actions button {
+  max-height: calc(var(--dbx-table-row-height) - 2px);
 }
 
 .transpose-grid-scroller {

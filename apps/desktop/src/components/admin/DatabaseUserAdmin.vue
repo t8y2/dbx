@@ -163,10 +163,13 @@ const createDatabasesLoadError = ref("");
 const createDatabaseAuthorizations = ref<DatabaseAuthorizationSelection[]>([]);
 // 权限编辑面板的授权范围选择，与新增用户弹窗复用同一个范围编辑器
 const privilegeAuthorizations = ref<DatabaseAuthorizationSelection[]>([]);
-const currentTableGrants = ref<DatabaseTablePrivilegeGrant[]>([]);
-const currentTableGrantsLoaded = ref(false);
+const tableGrantsFromShowGrants = ref<DatabaseTablePrivilegeGrant[]>();
+// PostgreSQL reads grants on separate connections. An empty result is known;
+// an absent entry or a failed read must never be used to compute a diff.
+type TableGrantRead = { grants: DatabaseTablePrivilegeGrant[]; error?: never } | { error: string; grants?: never };
+const postgresTableGrants = ref(new Map<string, TableGrantRead>());
 const currentTableGrantsLoading = ref(false);
-const tableGrantLoadError = ref("");
+const currentTableGrants = computed(() => tableGrantsFromShowGrants.value ?? Array.from(postgresTableGrants.value.values()).flatMap((read) => read.grants ?? []));
 let createPlanRequestId = 0;
 let tableGrantRequestId = 0;
 let databaseLoadPromise: Promise<void> | undefined;
@@ -236,7 +239,12 @@ const oracleObjectScope = computed(() => {
   };
 });
 const privilegeAuthorizationsValid = computed(() => authorizationSelectionsValid(privilegeAuthorizations.value));
-const tableGrantDiffReady = computed(() => isOracle.value || provider.value?.authorizationModel === "mysql" || currentTableGrantsLoaded.value);
+const tableGrantDiffReady = computed(() => {
+  if (isOracle.value || provider.value?.authorizationModel === "mysql") return true;
+  if (provider.value?.authorizationModel !== "postgres") return tableGrantsFromShowGrants.value !== undefined;
+  if (createDatabasesLoading.value || createDatabasesLoadError.value || !privilegeAuthorizations.value.length) return false;
+  return privilegeAuthorizations.value.every(({ database }) => postgresTableGrants.value.get(database)?.grants !== undefined);
+});
 const canPreviewHostChange = computed(() => {
   const host = newHost.value.trim();
   return !!host && host !== selectedUser.value?.host;
@@ -338,6 +346,13 @@ async function loadUsers() {
   }
 }
 
+function resetTableGrants() {
+  tableGrantRequestId++;
+  tableGrantsFromShowGrants.value = undefined;
+  postgresTableGrants.value.clear();
+  currentTableGrantsLoading.value = false;
+}
+
 async function loadGrants() {
   if (passwordReconnectRequired.value) return;
   const user = selectedUser.value;
@@ -356,12 +371,7 @@ async function loadGrants() {
   loadingGrants.value = true;
   grantsLoaded.value = false;
   grantError.value = "";
-  if (userProvider.authorizationModel !== "mysql") {
-    currentTableGrants.value = [];
-    currentTableGrantsLoaded.value = false;
-    currentTableGrantsLoading.value = false;
-    tableGrantLoadError.value = "";
-  }
+  if (userProvider.authorizationModel !== "mysql") resetTableGrants();
   try {
     const result = await api.executeQuery(connectionId, "", userProvider.showGrantsSql(user), undefined, undefined, {
       maxRows: 1000,
@@ -370,9 +380,7 @@ async function loadGrants() {
     grants.value = (userProvider.parseGrants ?? grantsFromQueryResult)(result);
     grantsLoaded.value = true;
     if (userProvider.tableGrantsFromShowGrants && userProvider.parseTableGrants) {
-      currentTableGrants.value = userProvider.parseTableGrants(result);
-      currentTableGrantsLoaded.value = true;
-      tableGrantLoadError.value = "";
+      tableGrantsFromShowGrants.value = userProvider.parseTableGrants(result);
       syncAuthorizationSelectionsFromTableGrants();
     }
     // Existing-user editing reflects the exact SHOW GRANTS scope; create-user defaults stay independent.
@@ -383,8 +391,7 @@ async function loadGrants() {
     grantError.value = error?.message || String(error);
     grants.value = [];
     grantsLoaded.value = false;
-    currentTableGrants.value = [];
-    currentTableGrantsLoaded.value = false;
+    resetTableGrants();
   } finally {
     if (current()) loadingGrants.value = false;
   }
@@ -399,29 +406,28 @@ async function loadCurrentTableGrants() {
   const identity = connectionIdentity.value;
   const connectionId = props.connection.id;
   const selectedKey = userKey(user);
+  const current = () => requestId === tableGrantRequestId && identity === connectionIdentity.value && selectedUserKey.value === selectedKey;
   currentTableGrantsLoading.value = true;
-  currentTableGrantsLoaded.value = false;
-  tableGrantLoadError.value = "";
+  postgresTableGrants.value.clear();
   try {
     if (createDatabases.value.length === 0) await loadDatabases();
-    if (createDatabasesLoadError.value) throw new Error(createDatabasesLoadError.value);
-    const grantsByDatabase = await Promise.all(
+    if (!current() || createDatabasesLoadError.value) return;
+    await Promise.all(
       createDatabases.value.map(async ({ database }) => {
-        const result = await api.executeQuery(connectionId, database, userProvider.tableGrantsSql!(user), undefined, undefined, { maxRows: 10000 });
-        return userProvider.parseTableGrants!(result, { database });
+        try {
+          const result = await api.executeQuery(connectionId, database, userProvider.tableGrantsSql!(user), undefined, undefined, { maxRows: 10000 });
+          if (!current()) return;
+          if (result.execution_error) throw result.error ?? new Error(String(result.rows[0]?.[0] ?? t("oracleSecurity.incomplete")));
+          if (result.truncated || result.has_more) throw new Error(t("oracleSecurity.incomplete"));
+          postgresTableGrants.value.set(database, { grants: userProvider.parseTableGrants!(result, { database }) });
+        } catch (error) {
+          if (current()) postgresTableGrants.value.set(database, { error: formatError(error) });
+        }
       }),
     );
-    if (requestId !== tableGrantRequestId || identity !== connectionIdentity.value || selectedUserKey.value !== selectedKey) return;
-    currentTableGrants.value = grantsByDatabase.flat();
-    currentTableGrantsLoaded.value = true;
-    syncAuthorizationSelectionsFromTableGrants();
-  } catch (error: any) {
-    if (requestId !== tableGrantRequestId || identity !== connectionIdentity.value || selectedUserKey.value !== selectedKey) return;
-    currentTableGrants.value = [];
-    currentTableGrantsLoaded.value = false;
-    tableGrantLoadError.value = error?.message || String(error);
+    if (current()) syncAuthorizationSelectionsFromTableGrants();
   } finally {
-    if (requestId === tableGrantRequestId && identity === connectionIdentity.value) currentTableGrantsLoading.value = false;
+    if (current()) currentTableGrantsLoading.value = false;
   }
 }
 
@@ -446,7 +452,7 @@ function authorizationDatabaseOptionKey(option: AuthorizationDatabaseOption): st
 
 async function preparePrivilegeScopeEditor() {
   if (createDatabases.value.length === 0) await loadDatabases();
-  if (provider.value?.authorizationModel === "postgres" && !currentTableGrantsLoaded.value) await loadCurrentTableGrants();
+  if (provider.value?.authorizationModel === "postgres" && createDatabases.value.some(({ database }) => !postgresTableGrants.value.get(database)?.grants)) await loadCurrentTableGrants();
 }
 
 function selectUser(user: DatabaseUserIdentity) {
@@ -549,7 +555,9 @@ function loadDatabases(): Promise<void> {
         if (!current()) return;
         createDatabases.value = databases.map((database) => ({ database }));
       }
-      if (currentTableGrantsLoaded.value) syncAuthorizationSelectionsFromTableGrants();
+      // Opening the new user dialog can refresh this list mid-read. Let the
+      // pending grant batch restore the selection once all databases settle.
+      if (!currentTableGrantsLoading.value && currentTableGrants.value.length) syncAuthorizationSelectionsFromTableGrants();
     } catch (error: any) {
       if (!current()) return;
       createDatabasesLoadError.value = error?.message || String(error);
@@ -1048,8 +1056,9 @@ async function previewGrant() {
   }
   if (usePrivilegeScopeEditor.value && userProvider) {
     if (!privilegeAuthorizationsValid.value || !tableGrantDiffReady.value) return;
-    const databases = await prepareAuthorizationSelections(privilegeAuthorizations.value);
-    if (identity !== connectionIdentity.value || selectedKey !== selectedUserKey.value) return;
+    const selections = privilegeAuthorizations.value;
+    const databases = await prepareAuthorizationSelections(selections);
+    if (identity !== connectionIdentity.value || selectedKey !== selectedUserKey.value || selections !== privilegeAuthorizations.value || !tableGrantDiffReady.value) return;
     previewPlan(
       buildGrantAuthorizationPlan({
         provider: userProvider,
@@ -1087,8 +1096,9 @@ async function previewRevoke() {
   }
   if (usePrivilegeScopeEditor.value && userProvider) {
     if (!privilegeAuthorizationsValid.value || !tableGrantDiffReady.value) return;
-    const databases = await prepareAuthorizationSelections(privilegeAuthorizations.value);
-    if (identity !== connectionIdentity.value || selectedKey !== selectedUserKey.value) return;
+    const selections = privilegeAuthorizations.value;
+    const databases = await prepareAuthorizationSelections(selections);
+    if (identity !== connectionIdentity.value || selectedKey !== selectedUserKey.value || selections !== privilegeAuthorizations.value || !tableGrantDiffReady.value) return;
     previewPlan(buildGrantAuthorizationPlan({ provider: userProvider, user, databases, revoke: true, currentGrants: userProvider.authorizationModel === "mysql" ? undefined : currentTableGrants.value }), { danger: true });
     return;
   }
@@ -1150,16 +1160,12 @@ watch(
     if (isOracle.value) {
       clearPendingSql();
       passwordDialogOpen.value = false;
-      grantOption.value = false;
     }
-    tableGrantRequestId += 1;
+    if (isOracle.value || provider.value?.authorizationModel === "postgres") grantOption.value = false;
     grantsLoaded.value = false;
     // 切换用户时清空上一位用户选择的授权范围，避免把权限误授给当前用户
     privilegeAuthorizations.value = [];
-    currentTableGrants.value = [];
-    currentTableGrantsLoaded.value = false;
-    currentTableGrantsLoading.value = false;
-    tableGrantLoadError.value = "";
+    resetTableGrants();
     void loadGrants();
   },
 );
@@ -1199,16 +1205,12 @@ watch(
     createDialogOpen.value = false;
     passwordReconnectRequired.value = false;
     passwordCleanupFailed.value = false;
-    tableGrantRequestId += 1;
     users.value = [];
     createDatabases.value = [];
     createDatabasesLoadError.value = "";
     createDatabaseAuthorizations.value = [];
     privilegeAuthorizations.value = [];
-    currentTableGrants.value = [];
-    currentTableGrantsLoaded.value = false;
-    currentTableGrantsLoading.value = false;
-    tableGrantLoadError.value = "";
+    resetTableGrants();
     selectedUserKey.value = "";
     accountStatusFilter.value = "all";
     grants.value = [];
@@ -1267,6 +1269,7 @@ onBeforeUnmount(() => {
   clearPendingSql();
   usersRequestId++;
   grantsRequestId++;
+  tableGrantRequestId++;
   databaseRequestId++;
 });
 </script>
@@ -1448,12 +1451,15 @@ onBeforeUnmount(() => {
                 <p v-if="isOracle" class="text-[11px] text-muted-foreground">{{ t("oracleSecurity.limited") }}</p>
                 <p v-if="createDatabasesLoadError" class="text-[11px] text-destructive">{{ createDatabasesLoadError }}</p>
                 <p v-if="isOracle && privilegeAuthorizations.length && !privilegeAuthorizationsValid" class="text-[11px] text-destructive">{{ t("oracleSecurity.invalidObjectSelection") }}</p>
-                <AuthorizationScopeEditor :key="connectionIdentity" v-model="privilegeAuthorizations" compact :provider="provider" :object-scope="oracleObjectScope" :databases="createDatabases" :databases-loading="createDatabasesLoading" :connection-id="connection.id" />
+                <AuthorizationScopeEditor :key="connectionIdentity" v-model="privilegeAuthorizations" compact :provider="provider" :object-scope="oracleObjectScope" :databases="createDatabases" :databases-loading="createDatabasesLoading" :connection-id="connection.id">
+                  <template #database-status="{ database }">
+                    <p v-if="postgresTableGrants.get(database)?.error" role="status" :aria-label="database" class="mt-1 break-words text-[11px] text-destructive">{{ postgresTableGrants.get(database)?.error }}</p>
+                  </template>
+                </AuthorizationScopeEditor>
                 <div v-if="currentTableGrantsLoading" class="flex items-center gap-2 text-[11px] text-muted-foreground">
                   <Loader2 class="h-3.5 w-3.5 animate-spin" />
                   {{ t("userAdmin.loadingGrants") }}
                 </div>
-                <p v-else-if="tableGrantLoadError" class="text-[11px] text-destructive">{{ tableGrantLoadError }}</p>
               </div>
               <template v-else-if="!isOracle">
                 <label class="mb-2 block text-xs font-medium">

@@ -42,18 +42,20 @@ describe("read-only write unlock", () => {
     expect(formatWriteUnlockRemaining(0)).toBe("0:00");
   });
 
+  it("distinguishes quoted DuckDB identifiers from write keywords", () => {
+    expect(sqlLooksLikeMutation('FROM orders SELECT "comment"', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('SELECT "into" FROM orders; FROM "delete" SELECT "a"";drop"', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('WITH "update" AS (SELECT 1) SELECT * FROM "update"', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('FROM orders SELECT "comment" INTO "archive"', "duckdb")).toBe(true);
+    expect(sqlLooksLikeMutation('FROM orders SELECT "comment"; DELETE FROM "orders"', "duckdb")).toBe(true);
+  });
+
   it("allows DuckDB reads and reports blocked operations even with a stale unlock", async () => {
     const connection = { id: "analytics", db_type: "duckdb" as const, read_only: true };
     const store = useReadOnlyUnlockStore();
     store.rememberWindow(connection.id, 60_000);
     expect(connectionIsEffectivelyReadOnly(connection)).toBe(true);
-    for (const sql of [
-      "SELECT 1",
-      "-- preview\nFROM orders",
-      "FROM orders SELECT id; SELECT 2",
-      "FROM orders SELECT replace(name, 'a', 'b')",
-      "WITH src AS (SELECT name FROM orders) SELECT replace (name, 'a', 'b') FROM src",
-    ]) {
+    for (const sql of ["SELECT 1", "-- preview\nFROM orders", "FROM orders SELECT id; SELECT 2", "FROM orders SELECT replace(name, 'a', 'b')", "WITH src AS (SELECT name FROM orders) SELECT replace (name, 'a', 'b') FROM src"]) {
       await expect(ensureReadOnlyWriteAccess({ connection, sql })).resolves.toBe(true);
     }
     expect(toast).not.toHaveBeenCalled();

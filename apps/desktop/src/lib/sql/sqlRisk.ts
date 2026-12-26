@@ -257,6 +257,8 @@ export function sqlSafetyText(sql: string, dialect?: DatabaseType | string): str
   const postgresEscapeStrings = usesPostgresEscapeStrings(dialect);
   const oracleAlternativeQuotes = usesOracleAlternativeQuotes(dialect);
   let output = "";
+  let statementStart = 0;
+  let duckdbQuery: boolean | undefined;
   let index = 0;
 
   while (index < sql.length) {
@@ -318,12 +320,25 @@ export function sqlSafetyText(sql: string, dialect?: DatabaseType | string): str
     if (char === '"' || char === "`" || char === "[") {
       const close = char === "[" ? "]" : char;
       const end = readQuotedEnd(sql, index, char, close, mysqlLexer);
+      // Keep DuckDB query identifiers opaque so names like "comment" and "into" cannot act as keywords.
+      if (dialect === "duckdb" && char === '"') {
+        duckdbQuery ??= /^[\s(]*(?:from|with|select)\b/i.test(output.slice(statementStart));
+        if (duckdbQuery) {
+          output += " _ ";
+          index = end;
+          continue;
+        }
+      }
       output += ` ${unquoteIdentifier(sql.slice(index, end), char, close).replace(/[;]/g, " ")} `;
       index = end;
       continue;
     }
 
     output += char;
+    if (char === ";") {
+      statementStart = output.length;
+      duckdbQuery = undefined;
+    }
     index += 1;
   }
 

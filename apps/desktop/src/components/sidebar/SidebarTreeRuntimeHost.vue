@@ -2033,7 +2033,7 @@ function onDoubleClick(event: MouseEvent) {
   const groupObjectFilter = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation ? objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName) : undefined;
   if (groupObjectFilter) {
     const requestId = beginNavigationRequest();
-    void openObjectBrowser(false, false, false, groupObjectFilter);
+    void openObjectBrowser(false, false, true, groupObjectFilter, requestId);
     if (settingsStore.editorSettings.sidebarActivation === "double" && settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation && canExpand.value && !activeNode.value.isExpanded) {
       void toggle(requestId);
     }
@@ -2306,11 +2306,12 @@ async function confirmDeleteSavedSqlFile() {
   releaseActiveNodeReference([node.id]);
 }
 
-async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, focusSearch = false, filterOverride?: import("@/types/database").ObjectBrowserFilter) {
+async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, focusSearch = false, filterOverride?: import("@/types/database").ObjectBrowserFilter, requestId?: number) {
   const node = activeNode.value;
   if (!node.connectionId) return;
   try {
     await connectionStore.ensureConnected(node.connectionId);
+    if (requestId !== undefined && !isCurrentNavigationRequest(requestId)) return;
     connectionStore.activeConnectionId = node.connectionId;
 
     const eventName = openEventEditor === true && node.type === "event" ? node.objectName || node.label : undefined;
@@ -2330,6 +2331,7 @@ async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean
       return;
     }
     const options = await getDatabaseOptions(node.connectionId);
+    if (requestId !== undefined && !isCurrentNavigationRequest(requestId)) return;
     const database = resolveDefaultDatabase(connection, options);
     if (database) {
       const tabId = queryStore.openObjectBrowser(node.connectionId, database, undefined, undefined, eventName, eventReadOnly, objectFilter, eventCreateRequestId);
@@ -2338,6 +2340,7 @@ async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean
       await toggle();
     }
   } catch (e: any) {
+    if (requestId !== undefined && !isCurrentNavigationRequest(requestId)) return;
     toastConnectFailed(node.connectionId, e);
     openDriverStoreForInstallError(e?.message || String(e));
   }

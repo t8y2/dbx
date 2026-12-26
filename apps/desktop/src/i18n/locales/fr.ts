@@ -4314,6 +4314,9 @@ export default withEnglishFallback({
     processing: "Traitement en cours...",
     default: "Par défaut",
     column: "Colonne",
+    searchHistory: "Historique de recherche",
+    searchHistoryEmpty: "Aucun historique de recherche",
+    clearSearchHistory: "Effacer l'historique de recherche",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

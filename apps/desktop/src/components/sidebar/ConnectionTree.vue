@@ -154,6 +154,7 @@ import { captureSidebarTreeScrollSnapshot, isSidebarVirtualScrollerReady, resolv
 import { createSidebarLayoutMonitor, type SidebarExpandedConnectionInfo } from "@/lib/sidebar/sidebarLayoutMonitor";
 import { disconnectSidebarConnections, sidebarDisconnectToast } from "@/lib/sidebar/sidebarConnectionDisconnect";
 import { compileSearchRegex } from "@/lib/common/searchPattern";
+import ObjectSearchHistory from "@/components/ui/ObjectSearchHistory.vue";
 import type { ObjectDependencyTarget, ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 
@@ -167,6 +168,7 @@ const connectionIndexSearchQueries = ref<Record<string, string>>({});
 const indexSearchConnectionIds = computed(() => new Set(store.connections.filter((connection) => connection.db_type === "elasticsearch" || connection.db_type === "easysearch").map((connection) => connection.id)));
 const { toast } = useToast();
 const searchQuery = ref("");
+const searchHistory = ref<InstanceType<typeof ObjectSearchHistory>>();
 const deferredSearchQuery = ref("");
 const regexMode = ref(false);
 // The saved preference applies to both the top search and database-inline table
@@ -3327,8 +3329,18 @@ function focusSearch(target: Element | null = null): boolean {
   return true;
 }
 
+function recordSearch() {
+  if (!regexMode.value || !compileSearchRegex(searchQuery.value).invalid) searchHistory.value?.record(searchQuery.value);
+}
+
+function selectSearchHistory(query: string) {
+  searchQuery.value = query;
+  focusSearchAtEnd();
+}
+
 function onSearchKeydown(event: KeyboardEvent) {
   if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) {
+    recordSearch();
     const node = firstSidebarSearchMatchDataNode(visibleNodes.value, hasActiveSidebarSearch(searchQuery.value, store.sidebarTableSearchQueries));
     if (node) {
       event.preventDefault();
@@ -3663,13 +3675,15 @@ defineExpose({
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
-            class="w-full h-6 pl-7 pr-[4.75rem] text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring dark:selection:bg-foreground dark:selection:text-background"
+            class="w-full h-6 pl-7 pr-24 text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring dark:selection:bg-foreground dark:selection:text-background"
             :class="regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border'"
             :aria-invalid="regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
             :placeholder="activeSearchDatabase ? t('sidebar.searchInSelectedDatabase', { name: activeSearchDatabase.label }) : t('grid.search')"
+            @change="recordSearch"
             @keydown="onSearchKeydown"
           />
           <div class="absolute inset-y-0 right-0.5 flex items-center">
+            <ObjectSearchHistory ref="searchHistory" :scope="regexMode ? 'sidebar-regex' : 'sidebar'" @select="selectSearchHistory" />
             <button v-if="searchQuery" type="button" class="flex h-5 w-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="t('common.clear')" @click="searchQuery = ''">
               <X class="h-3 w-3" />
             </button>

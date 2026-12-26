@@ -4192,6 +4192,9 @@ export default withEnglishFallback({
     disabled: "비활성화",
     back: "뒤로",
     actions: "작업",
+    searchHistory: "검색 기록",
+    searchHistoryEmpty: "검색 기록이 없습니다",
+    clearSearchHistory: "검색 기록 지우기",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

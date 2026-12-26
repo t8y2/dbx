@@ -4575,6 +4575,9 @@ export default withEnglishFallback({
     loadFailed: "无法加载 DBX，请重试。",
   },
   common: {
+    searchHistory: "搜索历史",
+    searchHistoryEmpty: "暂无搜索历史",
+    clearSearchHistory: "清空搜索历史",
     x11ClipboardTextTooLarge: "文本超过 X11 剪贴板大小上限，请将数据导出到文件。",
     fileNotFound: "文件不存在：{path}",
     loading: "加载中...",

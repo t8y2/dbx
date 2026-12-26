@@ -1023,8 +1023,8 @@ const HIGH_FREQUENCY_KEYWORDS = new Set([
 
 // `apply` is intentionally absent: a bare `apply` is a perfectly valid table name
 // (issue #13829); only CROSS/OUTER APPLY is the table-source operator — see isApplyOperatorTrigger.
-const TABLE_TRIGGER_KEYWORDS = new Set(["from", "join", "update", "into", "table", "describe", "explain"]);
-const EXCLUSIVE_TABLE_TRIGGER_KEYWORDS = new Set(["from", "join", "update", "into"]);
+const TABLE_TRIGGER_KEYWORDS = new Set(["from", "join", "straight_join", "update", "into", "table", "describe", "explain"]);
+const EXCLUSIVE_TABLE_TRIGGER_KEYWORDS = new Set(["from", "join", "straight_join", "update", "into"]);
 const JOIN_MODIFIERS = new Set(["left", "right", "inner", "outer", "cross", "full", "natural"]);
 const JOIN_MODIFIER_KEYWORD_PHRASES = ["LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "FULL JOIN", "CROSS JOIN", "NATURAL JOIN", "LEFT OUTER JOIN", "RIGHT OUTER JOIN", "FULL OUTER JOIN"];
 const PAIRED_KEYWORD_PREFIXES_BY_FOLLOWING: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -2521,6 +2521,7 @@ export function shouldAutoOpenSqlCompletion(sql: string, cursor: number, options
   if (context.suppressSqlServerTableAliasCompletion || context.showCreateTableTarget === "complete") return false;
   if (context.joinContinuation || context.updateContinuation) return true;
   if (previousChar === "(" && (context.insertTable || context.preferredValueKeywords?.length)) return true;
+  if (previousChar === "," && context.exclusiveTableSuggestions && /^\s*(?:[;)]|$)/.test(sql.slice(cursor, statementSpan.end))) return true;
   if (/[,;()[\]]/.test(previousChar)) return false;
   if (context.exclusiveTableSuggestions || context.exclusiveRoutineSuggestions || context.suggestTables) {
     return true;
@@ -2627,7 +2628,8 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
 
   const lastWord = last.kind === "word" ? last.normalized : "";
   const previousWord = tokens[tokens.length - 2]?.normalized;
-  const afterFrom = lastWord === "from" && active.from && (active.select || active.delete || active.update) && previousWord !== "distinct";
+  const nextTable = lastWord === "join" || lastWord === "straight_join" || (last.text === "," && isInTableListContext(statementPrefix, options.databaseType, options.parameterOptions));
+  const afterFrom = active.from && (active.select || active.delete || active.update) && ((lastWord === "from" && previousWord !== "distinct") || nextTable);
   const afterWhere = lastWord === "where" && ((active.from && (active.select || active.delete)) || active.update);
   if (afterFrom || afterWhere) {
     // A space inserted inside a gap before an existing token is a layout edit.
@@ -3783,7 +3785,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     referencedTables = normalizeUpdateReferencedTables(referencedTables, resolveSqlDialectId(options) === "sqlserver");
   }
   const tableAliasAfterCursor = hasTableAliasAfterCursor(sql, cursor);
-  const autoAliasTableCompletions = (lastWord === "from" || lastWord === "join" || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext) && !tableAliasAfterCursor;
+  const autoAliasTableCompletions = (lastWord === "from" || lastWord === "join" || lastWord === "straight_join" || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext) && !tableAliasAfterCursor;
   const sqlServerExecName = options.databaseType === "sqlserver" && /(?:^|[\s;)]|\*\/)exec(?:ute)?(?:\s+@[\p{ID_Start}_#][\p{ID_Continue}#$@]*\s*=)?$/iu.test(beforeToken);
   const exclusiveColumnSuggestions = !!qualifier && !exclusiveTableSuggestions && !insertInfo && !sqlServerExecName;
   const activePrefixIsCte = cteDefs.some((cte) => normalizeIdentifierPart(cte.name) === normalizeIdentifierPart(prefix));
@@ -7703,6 +7705,7 @@ function activeQueryBlockSql(sql: string): string {
       continue;
     }
     if (ch === ")") {
+      selectIndexes.delete(depth);
       depth = Math.max(0, depth - 1);
       continue;
     }
@@ -7712,8 +7715,9 @@ function activeQueryBlockSql(sql: string): string {
     }
   }
 
-  const activeDepth = Math.max(...[...selectIndexes.keys()].filter((selectDepth) => selectDepth <= depth), -1);
-  const activeSelectIndex = activeDepth >= 0 ? selectIndexes.get(activeDepth) : undefined;
+  // 函数参数的逗号不属于外层 FROM 列表，子查询只使用当前括号层级的 SELECT
+  if (depth > 0 && !selectIndexes.has(depth)) return "";
+  const activeSelectIndex = selectIndexes.get(depth);
   return activeSelectIndex == null ? sql : sql.slice(activeSelectIndex);
 }
 

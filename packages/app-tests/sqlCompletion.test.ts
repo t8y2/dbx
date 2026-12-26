@@ -2174,8 +2174,11 @@ test("auto-opens completion on space after column name in CREATE TABLE", () => {
   assert.equal(shouldAutoOpenSqlCompletion(afterTypeSql, afterTypeSql.length, { databaseType: "sqlserver" }), false);
 });
 
-test("does not auto-open completion after structural punctuation", () => {
-  for (const sql of ["select count(*)", "select * from users;", "select * from users,"]) {
+test("a comma opens table completion only in an unfinished table list", () => {
+  const nextTable = "select * from users,";
+  assert.equal(shouldAutoOpenSqlCompletion(nextTable, nextTable.length), true);
+  assert.equal(shouldAutoOpenSqlCompletion(nextTable + " orders", nextTable.length), false);
+  for (const sql of ["select count(*)", "select * from users;", "select id,", "select * from users order by id,", "select * from users where id in (1,", "select * from table_func(1,", "select * from t join u on f(t.id,"]) {
     assert.equal(shouldAutoOpenSqlCompletion(sql, sql.length), false, sql);
   }
 });

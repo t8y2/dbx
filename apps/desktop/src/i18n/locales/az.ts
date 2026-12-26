@@ -8582,6 +8582,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "Verilənlər xanalarında boşluqları ·, tabulyasiyaları → kimi göstərir. Kopyalanan və redaktə edilən dəyərlər dəyişmir.",
     dataGridRowPadding: "Cədvəl sətrində boşluq",
     dataGridRowPaddingDescription: "Mətnin üstündə və altında boşluğu piksellə təyin edin. İlkin sətir hündürlüyünü saxlamaq üçün standart seçimi seçin.",
+    dataGridConnectionColors: "Başlıqlar və sətir nömrələri üçün bağlantı rəngindən istifadə et",
+    dataGridConnectionColorsDescription: "Cədvəl məlumatlarında və sorğu nəticələrində qorunan istehsal verilənlər bazaları qırmızı rənglə göstərilir. Digərlərində təyin edilibsə, bağlantı rəngi istifadə olunur.",
     dataGridStripedRows: "Zebra zolaqları",
     dataGridStripedRowsDescription: "Aktiv olduqda verilənlər cədvəlində tək və cüt sətirlər fərqli fon rənglərində göstərilir.",
     flatteningMultiLineText: "Çoxsətirli mətnin bir sətrə birləşdirilməsi",

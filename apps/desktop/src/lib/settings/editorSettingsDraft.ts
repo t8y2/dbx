@@ -117,6 +117,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "dataGridCrosshairRowBg",
   "dataGridCrosshairColBg",
   "dataGridRowPadding",
+  "dataGridConnectionColors",
   "dataGridStripedRows",
   "dataGridZebraRowBg",
   "dataGridResultBackground",

@@ -9160,6 +9160,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "在資料儲存格中將空格顯示為 ·，定位字元顯示為 →。複製和編輯的值保持不變。",
     dataGridRowPadding: "資料表格列內距",
     dataGridRowPaddingDescription: "設定文字上、下各保留多少像素。選擇「預設」可保留原有列高。",
+    dataGridConnectionColors: "依連線顏色區分表頭和列號欄",
+    dataGridConnectionColorsDescription: "在資料表和查詢結果中，受正式環境保護的資料庫顯示淺紅色，其他資料庫使用連線顏色。未設定顏色時保留原樣。",
     dataGridStripedRows: "資料表格斑馬紋",
     dataGridStripedRowsDescription: "開啟後，資料表格奇偶列交替顯示不同背景色，便於橫向對齊瀏覽。",
     flatteningMultiLineText: "扁平多行文本",

@@ -337,7 +337,7 @@ import {
 import { resolveDataGridRowNumberLabel } from "@/lib/dataGrid/dataGridRowNumber";
 import { buildVisibleColumnSearchCandidates, computeColumnSearchScrollLeft, type DataGridSearchTarget } from "@/lib/dataGrid/dataGridColumnSearch";
 import { resolveCrosshairTarget, type CrosshairTarget } from "@/lib/dataGrid/crosshairHighlight";
-import { DATA_GRID_DARK_NEW_ROW_BG, DATA_GRID_DARK_STRIPED_ROW_BG, DATA_GRID_LIGHT_NEW_ROW_BG, DATA_GRID_LIGHT_STRIPED_ROW_BG, dataGridActiveRowBackground } from "@/lib/dataGrid/dataGridPaintTheme";
+import { DATA_GRID_DARK_NEW_ROW_BG, DATA_GRID_DARK_STRIPED_ROW_BG, DATA_GRID_LIGHT_NEW_ROW_BG, DATA_GRID_LIGHT_STRIPED_ROW_BG, dataGridActiveRowBackground, dataGridConnectionColors } from "@/lib/dataGrid/dataGridPaintTheme";
 import { createRowLowerTextCache } from "@/lib/dataGrid/dataGridRowLowerText";
 import { dataGridPreviewLabelKey, dataGridSaveActionMode, dataGridSaveToolbarState } from "@/lib/dataGrid/dataGridSaveUi";
 import { buildDataGridSavedRowRefreshPlan, dataGridSavedRowRefreshPatches, executeDataGridSavedRowRefreshQuery } from "@/lib/dataGrid/dataGridSavedRowRefresh";
@@ -673,6 +673,7 @@ interface DataGridProps {
   schema?: string;
   columnLayoutScopeKey?: string;
   context?: "results" | "table-data";
+  colorizeConnection?: boolean;
   pageSizePreference?: DataGridPageSizePreference;
   /** Per-query row-cap override confirmed by the user ("For now"). */
   queryResultMaxRowsOverride?: number;
@@ -1016,10 +1017,9 @@ const tableDependencyTarget = computed(() => {
 function viewRelationSql(context: ObjectDependencyTarget, sql: string) {
   queryStore.createTab(context.connectionId, context.database, t("objectDependencies.viewSql"), "query", context.schema, sql, context.catalog, { forceNew: true });
 }
-const watermark = computed(() => {
-  const connection = resolvedConnectionConfig.value;
-  return resolveConnectionWatermark(connection, productionContextForDatabase(connection, props.database).active);
-});
+const productionProtected = computed(() => productionContextForDatabase(resolvedConnectionConfig.value, props.database).active);
+const watermark = computed(() => resolveConnectionWatermark(resolvedConnectionConfig.value, productionProtected.value));
+const connectionColors = computed(() => (props.colorizeConnection ? dataGridConnectionColors(resolvedConnectionConfig.value?.color, productionProtected.value, isDark.value) : undefined));
 // The collection grid and Mongo query-result grids share the document-grid value
 // encoding (BSON null sentinel + JSON-prefixed containers), so every display,
 // editor and clipboard path must decode it whenever MongoDB values are on screen.
@@ -3556,6 +3556,8 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
 triggerGrowColumnWidths = growColumnWidthsToFitSamples;
 const resultGridBackground = computed(() => (props.context === "results" ? settingsStore.editorSettings.dataGridResultBackground : ""));
 const gridStyle = computed(() => ({
+  "--data-grid-connection-header-bg": connectionColors.value?.header,
+  "--data-grid-row-number-default-bg": connectionColors.value?.rowNumber,
   ...(resultGridBackground.value ? { "--data-grid-background": resultGridBackground.value } : {}),
   ...columnVars.value,
   "--header-total-w": dataGridHeaderContentWidth("var(--total-w)", gridScrollbarGutter.value),
@@ -7127,8 +7129,9 @@ const columnColorFills = computed(() =>
   }),
 );
 
-function columnColorFor(actualColIdx: number): string | undefined {
-  return columnColorFills.value.get(actualColIdx);
+function headerColumnColorFor(actualColIdx: number): string | undefined {
+  // Solid primary-key / NOT NULL fills would hide the connection tint. Keep them on data cells.
+  return connectionColors.value ? undefined : columnColorFills.value.get(actualColIdx);
 }
 
 /** DOM render mode: CSS variable for the column color layer, or nothing when a cell state owns the background. */
@@ -9621,9 +9624,7 @@ function dataGridRowStyle(item: RowItem): CSSProperties {
               : "rgb(255, 244, 244)"
             : isRowActive(item.displayIndex) && !item.isDeleted
               ? activeRowBg
-              : dark
-                ? "rgb(35, 37, 42)"
-                : "rgb(255, 255, 255)";
+              : "var(--data-grid-row-number-default-bg)";
   return {
     "--data-grid-cell-bg": rowBg,
     "--data-grid-row-number-bg": rowNumberBg,
@@ -9701,7 +9702,7 @@ const dataGridTypeColorKey = computed(() => {
 });
 const canvasRenderStyleKey = computed(
   () =>
-    `${settingsStore.editorSettings.theme}:${settingsStore.editorSettings.uiScale}:${canvasBackingPixelRatio.value}:${isDark.value}:${themePalette.value}:${tableFontFamily.value}:${tableFontSize.value}:${dataGridFontReadyTick.value}:${!!saveError.value}:${dataGridTypeColorKey.value}:${dataGridStripedRows.value}:${settingsStore.editorSettings.dataGridZebraRowBg}:${resultGridBackground.value}:${settingsStore.editorSettings.dataGridCrosshairRowBg}:${settingsStore.editorSettings.dataGridCrosshairColBg}`,
+    `${settingsStore.editorSettings.theme}:${settingsStore.editorSettings.uiScale}:${canvasBackingPixelRatio.value}:${isDark.value}:${themePalette.value}:${tableFontFamily.value}:${tableFontSize.value}:${dataGridFontReadyTick.value}:${!!saveError.value}:${dataGridTypeColorKey.value}:${dataGridStripedRows.value}:${settingsStore.editorSettings.dataGridZebraRowBg}:${resultGridBackground.value}:${connectionColors.value?.rowNumber}:${settingsStore.editorSettings.dataGridCrosshairRowBg}:${settingsStore.editorSettings.dataGridCrosshairColBg}`,
 );
 const CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER = 1.5;
 const CANVAS_TRACKPAD_DELTA_THRESHOLD = 40;
@@ -18206,7 +18207,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :formatter-label="columnHeaderLabels.formatterActive"
                     :highlight-active="columnHasHighlight(col.actualColIdx)"
                     :highlight-label="columnHeaderLabels.highlightActive"
-                    :column-color="columnColorFor(col.actualColIdx)"
+                    :column-color="headerColumnColorFor(col.actualColIdx)"
                     :filter-active="columnHasStructuredFilter(col.name)"
                     :filter-label="columnHeaderLabels.filterActive"
                     @pointerdown="startColumnHeaderDrag(col.visibleColIdx, $event)"
@@ -20165,12 +20166,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 }
 
 .data-grid-header-cell {
-  background-color: rgb(239, 239, 239);
+  background-color: var(--data-grid-connection-header-bg, rgb(239, 239, 239));
 }
 
 [data-grid-root].data-grid--dark .data-grid-header-cell,
 :global(.dark) [data-grid-root] .data-grid-header-cell {
-  background-color: rgb(32, 32, 34) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(32, 32, 34)) !important;
 }
 
 [data-grid-root].data-grid--dark .data-grid-header-row,

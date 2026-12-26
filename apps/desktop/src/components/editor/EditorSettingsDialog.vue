@@ -1014,6 +1014,7 @@ const editDataGridPrimaryKeyColumnColor = ref(settingsStore.editorSettings.dataG
 const editDataGridNotNullColumnColorEnabled = ref(settingsStore.editorSettings.dataGridNotNullColumnColorEnabled);
 const editDataGridNotNullColumnColor = ref(settingsStore.editorSettings.dataGridNotNullColumnColor);
 const editDataGridRowPadding = ref(settingsStore.editorSettings.dataGridRowPadding);
+const editDataGridConnectionColors = ref(settingsStore.editorSettings.dataGridConnectionColors);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
 const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
@@ -1582,6 +1583,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled.value,
     dataGridNotNullColumnColor: editDataGridNotNullColumnColor.value,
     dataGridRowPadding: editDataGridRowPadding.value,
+    dataGridConnectionColors: editDataGridConnectionColors.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
     dataGridResultBackground: editDataGridResultBackground.value,
@@ -2471,6 +2473,7 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridNotNullColumnColorEnabled.value = settingsStore.editorSettings.dataGridNotNullColumnColorEnabled;
   editDataGridNotNullColumnColor.value = settingsStore.editorSettings.dataGridNotNullColumnColor;
   editDataGridRowPadding.value = settingsStore.editorSettings.dataGridRowPadding;
+  editDataGridConnectionColors.value = settingsStore.editorSettings.dataGridConnectionColors;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
   editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
@@ -2693,6 +2696,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled,
   dataGridNotNullColumnColor: editDataGridNotNullColumnColor,
   dataGridRowPadding: editDataGridRowPadding,
+  dataGridConnectionColors: editDataGridConnectionColors,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
   dataGridResultBackground: editDataGridResultBackground,
@@ -3480,6 +3484,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
     editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
     editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
+    editDataGridConnectionColors.value = DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -3649,6 +3654,7 @@ function resetAllDefaults() {
   editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
   editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
   editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
+  editDataGridConnectionColors.value = DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
   editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -12194,6 +12200,13 @@ onUnmounted(() => {
                       <SelectItem v-for="index in DATA_GRID_ROW_PADDING_MAX + 1" :key="index" :value="index - 1">{{ index - 1 }} px</SelectItem>
                     </SelectContent>
                   </Select>
+                </div>
+                <div data-settings-search-id="data-grid-connection-colors" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-connection-colors">{{ t("settings.dataGridConnectionColors") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.dataGridConnectionColorsDescription") }}</p>
+                  </div>
+                  <Switch id="data-grid-connection-colors" v-model="editDataGridConnectionColors" />
                 </div>
                 <div data-settings-search-id="data-grid-striped-rows" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">

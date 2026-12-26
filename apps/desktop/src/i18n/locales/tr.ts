@@ -8469,6 +8469,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "Veri hücrelerinde boşlukları ·, sekmeleri → olarak gösterir. Kopyalanan ve düzenlenen değerler değişmez.",
     dataGridRowPadding: "Tablo satırı iç boşluğu",
     dataGridRowPaddingDescription: "Metnin üstündeki ve altındaki boşluğu piksel olarak ayarlayın. Varsayılan seçenek özgün satır yüksekliğini korur.",
+    dataGridConnectionColors: "Başlıklarda ve satır numaralarında bağlantı rengini kullan",
+    dataGridConnectionColorsDescription: "Tablo verilerinde ve sorgu sonuçlarında korumalı üretim veritabanları kırmızıyla gösterilir. Diğerlerinde ayarlanmışsa bağlantı rengi kullanılır.",
     dataGridStripedRows: "Zebra çizgileri",
     dataGridStripedRowsDescription: "Etkinleştirildiğinde veri tablosundaki tek ve çift satırlar farklı arka plan renkleriyle dönüşümlü olarak gösterilir.",
     flatteningMultiLineText: "Çok Satırlı Metni Düzleştirme",

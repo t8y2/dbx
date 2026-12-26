@@ -1,10 +1,9 @@
 import { requiresClickhouseIdentifierQuote, requiresDamengIdentifierQuote, requiresMysqlIdentifierQuote, requiresOracleIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier";
 import { tokenIsIdentifier, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
-import { formatSqlForDisplay, MAX_SQL_FORMAT_CHARS, sqlFormatDialectForDbType, sqlFormatterLinesBetweenQueries, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
-import { DEFAULT_SQL_FORMATTER_SETTINGS, normalizeSqlFormatterSettings, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
+import { formatSqlForDisplay, sqlFormatDialectForDbType, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import { DEFAULT_SQL_FORMATTER_SETTINGS, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
-import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { compactDdlSql } from "@/lib/sql/ddlCompact";
 import { formatStarRocksDdlForDisplay, formatStarRocksViewForDisplay } from "@/lib/sql/starrocksDdlDisplay";
@@ -638,33 +637,6 @@ export function applyDdlDisplayPreferences(sql: string, options: DdlDisplayForma
   return options.compactDdlSql ? compactDdlSql(filtered, options.databaseType) : filtered;
 }
 
-// The routine formatter recognizes a block only at the start of its input.
-// Isolate complete PL/SQL triggers, leaving ordinary DDL in contiguous batches.
-async function formatTableDdl(sql: string, dialect: SqlFormatDialect, settings: Partial<SqlFormatterSettings>): Promise<string> {
-  if ((dialect !== "oracle" && dialect !== "dameng") || sql.length > MAX_SQL_FORMAT_CHARS || !/\btrigger\b/i.test(sql)) return formatSqlForDisplay(sql, dialect, settings);
-
-  const ranges = splitSqlStatementRanges(sql, dialect);
-  const parts: string[] = [];
-  let cursor = 0;
-  for (const [index, range] of ranges.entries()) {
-    if (!/\btrigger\b/i.test(range.sql)) continue;
-    const tokens = tokenizeSqlSemantic(range.sql, dialect);
-    if (tokens[routineDefinitionPosition(tokens)]?.normalized !== "trigger") continue;
-    const before = sql.slice(cursor, range.from).trim();
-    if (before) parts.push(await formatSqlForDisplay(before, dialect, settings));
-    const trigger = await formatSqlForDisplay(range.sql, dialect, settings);
-    // The splitter excludes a standalone SQL*Plus slash. Keep it and any
-    // trailing comment out of the formatter for the following statement.
-    cursor = ranges[index + 1]?.hitFrom ?? sql.length;
-    parts.push(trigger + sql.slice(range.to, cursor).trimEnd());
-  }
-  if (!parts.length) return formatSqlForDisplay(sql, dialect, settings);
-  const after = sql.slice(cursor).trim();
-  if (after) parts.push(await formatSqlForDisplay(after, dialect, settings));
-  const blankLines = sqlFormatterLinesBetweenQueries(normalizeSqlFormatterSettings(settings));
-  return parts.join("\n".repeat(1 + blankLines));
-}
-
 /**
  * Canonical read-only DDL display pipeline shared by the DDL dialog, DDL viewer
  * tabs, and the structure editor's DDL tab: format the statement, apply the
@@ -672,6 +644,6 @@ async function formatTableDdl(sql: string, dialect: SqlFormatDialect, settings: 
  * result of the object DDL fetch straight through it.
  */
 export async function formatDdlForDisplay(ddl: string, options: DdlDisplayFormatOptions, formatter: Partial<SqlFormatterSettings> = DEFAULT_SQL_FORMATTER_SETTINGS): Promise<string> {
-  const formatted = options.databaseType === "starrocks" ? await formatStarRocksViewForDisplay(ddl, formatter) : await formatTableDdl(ddl, options.dialect, formatter);
+  const formatted = options.databaseType === "starrocks" ? await formatStarRocksViewForDisplay(ddl, formatter) : await formatSqlForDisplay(ddl, options.dialect, formatter);
   return applyDdlDisplayPreferences(formatted, options);
 }

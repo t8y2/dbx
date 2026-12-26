@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { formatSidebarDdlTemplateForDisplay } from "@/lib/sidebar/sidebarDdlTemplate";
+import { formatSqlForDisplay, formatSqlText } from "@/lib/sql/sqlFormatter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
 
 describe("table DDL with triggers (#17813)", () => {
@@ -25,6 +27,16 @@ END;`);
     expect(formatted).toContain('ALTER TRIGGER "TRI_AA_AEST" ENABLE;');
     expect(formatted).toContain(`COMMENT ON COLUMN "AA_AEST"."ID" IS 'MONDATA.TRI_AA_AEST';`);
     expect(await formatDdlForDisplay(formatted, options)).toBe(formatted);
+  });
+
+  it.each(["oracle", "dameng"] as const)("uses the same %s trigger layout in the sidebar and the SQL editor", async (dialect) => {
+    const formatted = await formatSqlForDisplay(ddl, dialect);
+    const sidebar = formatSidebarDdlTemplateForDisplay(formatted, dialect, dialect, false, "MONDATA", true, { includeDdlStorage: true, compactDdlSql: false });
+    expect(sidebar).toBe(await formatDdlForDisplay(ddl, { dialect, databaseType: dialect, includeDatabaseName: false, quoteIdentifiers: true }));
+
+    const editor = await formatSqlText(ddl, dialect);
+    expect(editor).toContain('CREATE OR REPLACE TRIGGER "MONDATA"."TRI_AA_AEST" BEFORE INSERT OR UPDATE ON AA_AEST FOR EACH ROW\nBEGIN\n  IF inserting THEN');
+    expect(await formatSqlText(editor, dialect)).toBe(editor);
   });
 
   it("keeps owner names when requested and respects the configured indentation", async () => {

@@ -3,7 +3,7 @@ import { formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptio
 import { looksLikeXml } from "@/lib/sql/autoFormat";
 import { formatDataGripSqlUsingWorker } from "@/lib/sql/sqlFormatterWorker";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
-import { indentRoutineBlocks, protectOracleRoutineComments } from "@/lib/sql/routineBlockLayout";
+import { indentRoutineBlocks, protectOracleRoutineComments, routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
 import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import { collectSqlDatabaseLinkRanges } from "@/lib/sql/sqlDatabaseLinks";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
@@ -793,6 +793,39 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     return restoreMysqlDelimiterBlocks(formatted, protectedBlocks.blocks, protectedBlocks.namespace);
   }
 
+  if ((dialect === "oracle" || dialect === "dameng") && /\btrigger\b/i.test(sql)) {
+    return formatTriggerScript(sql, dialect, normalizedSettings, onDiagnostic);
+  }
+  return formatSqlBatch(sql, dialect, normalizedSettings, onDiagnostic);
+}
+
+// The routine formatter recognizes a block only at the start of its input.
+// Isolate complete PL/SQL triggers, leaving ordinary DDL in contiguous batches.
+async function formatTriggerScript(sql: string, dialect: "oracle" | "dameng", settings: SqlFormatterSettings, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void): Promise<string> {
+  const formatPart = (part: string) => formatSqlBatch(part, dialect, settings, onDiagnostic);
+  const ranges = splitSqlStatementRanges(sql, dialect);
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const [index, range] of ranges.entries()) {
+    if (!/\btrigger\b/i.test(range.sql)) continue;
+    const tokens = tokenizeSqlSemantic(range.sql, dialect);
+    if (tokens[routineDefinitionPosition(tokens)]?.normalized !== "trigger") continue;
+    const before = sql.slice(cursor, range.from).trim();
+    if (before) parts.push(await formatPart(before));
+    const trigger = await formatPart(range.sql);
+    // The splitter excludes a standalone SQL*Plus slash. Keep it and any
+    // trailing comment out of the formatter for the following statement.
+    cursor = ranges[index + 1]?.hitFrom ?? sql.length;
+    parts.push(trigger + sql.slice(range.to, cursor).trimEnd());
+  }
+  if (!parts.length) return formatPart(sql);
+  const after = sql.slice(cursor).trim();
+  if (after) parts.push(await formatPart(after));
+  const blankLines = sqlFormatterLinesBetweenQueries(settings);
+  return parts.join("\n".repeat(1 + blankLines));
+}
+
+async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalizedSettings: SqlFormatterSettings, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void): Promise<string> {
   const sqlFormatter = await import("sql-formatter");
   const { format, formatDialect } = sqlFormatter;
   const language = formatterLanguage(dialect);

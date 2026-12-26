@@ -117,12 +117,14 @@ export function useFileSnapshotAutoUpload<Config>(adapter: FileSnapshotAutoUploa
       const includeSecrets = (selection?.includeSecrets ?? secretsStatus.enabled) && secretsStatus.enabled && secretsStatus.hasSavedPassphrase;
       const summary = await adapter.upload(requestConfig, settingsStore.editorSettings, includeSecrets, selection);
 
-      if (!isRunStillCurrent(startSequence, requestTarget)) return false;
+      const currentConfig = adapter.readConfig();
+      if (!currentConfig.target) return false;
+      const isStillCurrent = Boolean(startSequence === timerSequence && currentConfig.enabled && adapter.targetKey(currentConfig.target) === requestTarget);
 
       adapter.recordSuccess(requestConfig);
       adapter.writeLastUploadAt(requestConfig, Date.now(), false);
       appendDebugLog("info", `[DBX][${adapter.logTag}:auto-upload:success]`, summary);
-      return true;
+      return isStillCurrent;
     } catch (error) {
       appendDebugLog("error", `[DBX][${adapter.logTag}:auto-upload:error]`, error);
       return false;

@@ -359,10 +359,7 @@ final class PlDebugSession implements AutoCloseable {
             session.synchronizeDebuggee();
             session.debugBefore(request);
         } catch (Exception error) {
-            if (session.debuggeeFuture == null && session.abortRequested.get()) {
-                session.executionOutcome = "cancelled";
-                session.terminated = true;
-            }
+            if (session.debuggeeFuture == null) session.terminated = true;
             try { session.close(); }
             catch (Exception cleanupError) { error.addSuppressed(cleanupError); }
             throw error;
@@ -1542,7 +1539,10 @@ final class PlDebugSession implements AutoCloseable {
     }
 
     private void checkStartCancellation() {
-        if (abortRequested.get()) throw new CancellationException("PL debug start was cancelled before dispatch");
+        if (!abortRequested.get()) return;
+        // After submission only the target worker can confirm cancellation.
+        if (debuggeeFuture == null) executionOutcome = "cancelled";
+        throw new CancellationException("PL debug start was cancelled before dispatch");
     }
 
     /**
@@ -2351,7 +2351,11 @@ final class PlDebugSession implements AutoCloseable {
             if ("succeeded".equals(executionOutcome) || "failed".equals(executionOutcome)) {
                 resultError = message;
             } else if (!targetDispatched) {
-                executionOutcome = abortRequested.get() ? "cancelled" : "not_started";
+                // Startup cleanup can request an abort while JDBC setup is failing.
+                // Keep not_started or a cancellation already confirmed before statement close.
+                if (error instanceof CancellationException && abortRequested.get()) {
+                    executionOutcome = "cancelled";
+                }
                 terminated = true;
                 debuggeeError = message;
             } else if (error instanceof SQLException sqlError

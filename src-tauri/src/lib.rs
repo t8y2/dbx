@@ -21,6 +21,7 @@ mod startup_recovery;
 #[cfg(all(not(target_os = "windows"), not(test)))]
 #[path = "startup_recovery_noop.rs"]
 mod startup_recovery;
+mod temporary_workspace;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
@@ -2206,6 +2207,10 @@ pub fn run() {
         return;
     }
 
+    if temporary_workspace::run_supervisor_if_requested() {
+        return;
+    }
+    let temporary = temporary_workspace::active();
     // Parse `--data-dir` before anything resolves a profile or registers the
     // single-instance lock: a malformed flag must fail loudly, not silently
     // launch (and hand off to) the default instance (issue #17539). Backup
@@ -2215,7 +2220,12 @@ pub fn run() {
         Err(detail) => abort_for_data_dir_error("cli data-dir argument rejected", &detail),
     };
 
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    if temporary {
+        for window in &mut context.config_mut().app.windows {
+            window.incognito = true;
+        }
+    }
     #[cfg(target_os = "windows")]
     webview2_preflight::configure_bundled_runtime(&context.config().bundle.windows.webview_install_mode);
 
@@ -2421,6 +2431,7 @@ pub fn run() {
         .manage(WindowOwnershipState::new())
         .manage(workspace_session::WorkspaceSessionState::default())
         .manage(commands::tab_drag_preview::TabDragPreviewState::default())
+        .manage(commands::table_export::TableExportTasks::default())
         .manage(commands::plugin_file::PluginFileState::new())
         .manage(commands::plugin_media::PluginMediaState::new())
         .manage(commands::plugin_storage::PluginUiStorageState::new())
@@ -2517,10 +2528,14 @@ pub fn run() {
                 let mut s = match Storage::open_unmigrated(&db_path).await {
                     Ok(s) => s,
                     Err(error) => return Err(error),
+                };
+                if temporary {
+                    return Ok(s.with_secret_key_policy(SecretKeyPolicy::ManagedDataDir));
                 }
-                .with_desktop_credential_recovery();
+                s = s
+                    .with_secret_key_policy(data_dir_resolution.desktop_secret_key_policy())
+                    .with_desktop_credential_recovery();
                 if portable_mode {
-                    s = s.with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
                     match s.prepare_portable_secret_key().await {
                         Ok(true) => append_startup_probe("portable key copied from the platform credential store"),
                         Ok(false) => {}
@@ -2670,27 +2685,37 @@ pub fn run() {
             commands::plugins::install_host_observation_bridge(app.handle(), state.clone());
             commands::connection::install_connection_liveness_bridge(app.handle(), state.clone());
             commands::connection::install_connection_idle_closed_bridge(app.handle(), state.clone());
-            let app_identifier = app.config().identifier.clone();
-            let backups = tauri::async_runtime::block_on(async {
-                background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier)
-            });
-            match backups {
-                Ok(backups) => {
-                    if let Err(error) = backups.resume() {
-                        log::error!("[database-backup] background registration failed: {error}");
+            if !temporary {
+                let app_identifier = app.config().identifier.clone();
+                let secret_key_policy = app.state::<data_dir::DataDirResolution>().desktop_secret_key_policy();
+                let backups = tauri::async_runtime::block_on(async {
+                    background_backup::BackgroundBackup::new(
+                        state.clone(),
+                        data_dir.clone(),
+                        app_identifier,
+                        secret_key_policy,
+                    )
+                });
+                match backups {
+                    Ok(backups) => {
+                        if let Err(error) = backups.resume() {
+                            log::error!("[database-backup] background registration failed: {error}");
+                        }
+                        app.manage(backups);
                     }
-                    app.manage(backups);
+                    Err(error) => log::error!("[database-backup] worker startup failed: {error}"),
                 }
-                Err(error) => log::error!("[database-backup] worker startup failed: {error}"),
             }
             let mcp_http_server = Arc::new(commands::mcp_http_server::McpHttpServerState::new(data_dir.clone()));
             app.manage(mcp_http_server.clone());
-            let mcp_http_state = state.clone();
-            let mcp_gate = migration_gate.clone();
-            tauri::async_runtime::spawn(async move {
-                mcp_gate.wait().await;
-                commands::mcp_http_server::start_if_enabled(mcp_http_state, mcp_http_server).await;
-            });
+            if !temporary {
+                let mcp_http_state = state.clone();
+                let mcp_gate = migration_gate.clone();
+                tauri::async_runtime::spawn(async move {
+                    mcp_gate.wait().await;
+                    commands::mcp_http_server::start_if_enabled(mcp_http_state, mcp_http_server).await;
+                });
+            }
             app.manage(commands::redis_pubsub_server::start_pubsub_server(state.clone()));
             app.manage(commands::saved_sql::SavedSqlStorageState { data_dir: data_dir.clone() });
             app.manage(commands::external_sql::ExternalSqlOpenState::default());
@@ -2713,13 +2738,15 @@ pub fn run() {
             let startup_plugin_install_links = commands::deep_link::plugin_install_deep_links_from_args(&startup_args);
             open_plugin_install_deep_links(app.handle(), startup_plugin_install_links);
 
-            let app_handle = app.handle().clone();
-            #[cfg(target_os = "windows")]
-            tauri::async_runtime::spawn_blocking(commands::mcp::cleanup_mcp_installation_temp_files);
-            tauri::async_runtime::spawn(async move {
-                migration_gate.wait().await;
-                commands::mcp_bridge::start(app_handle, state, data_dir);
-            });
+            if !temporary {
+                let app_handle = app.handle().clone();
+                #[cfg(target_os = "windows")]
+                tauri::async_runtime::spawn_blocking(commands::mcp::cleanup_mcp_installation_temp_files);
+                tauri::async_runtime::spawn(async move {
+                    migration_gate.wait().await;
+                    commands::mcp_bridge::start(app_handle, state, data_dir);
+                });
+            }
             eprintln!("[STARTUP] setup complete in {:?} (total {:?})", setup_start.elapsed(), startup_begin.elapsed());
             append_startup_probe(format!(
                 "setup tasks complete in {:?} total {:?}",
@@ -2940,6 +2967,8 @@ pub fn run() {
             commands::mcp_http_server::save_mcp_http_server_settings,
             commands::mcp_http_server::mcp_http_server_status,
             commands::mcp_http_server::rotate_mcp_http_server_token,
+            commands::app_settings::load_startup_ssh_forward_ids,
+            commands::app_settings::set_startup_ssh_forward,
             commands::app_settings::load_editor_settings,
             commands::app_settings::save_editor_settings,
             commands::app_settings::load_global_search_settings,
@@ -2968,6 +2997,7 @@ pub fn run() {
             commands::support_info::get_app_support_info,
             commands::cloud_sync::webdav_sync_test,
             commands::cloud_sync::migration_status,
+            temporary_workspace::open_temporary_workspace,
             commands::cloud_sync::migration_start,
             commands::cloud_sync::migration_retry,
             commands::cloud_sync::migration_cleanup_backups,
@@ -3264,6 +3294,7 @@ pub fn run() {
             commands::deep_link::pending_open_ai_config_links,
             commands::deep_link::pending_open_plugin_install_links,
             commands::table_import::preview_table_import_file,
+            commands::table_import::preview_table_import_create_sql,
             commands::table_import::import_table_file,
             commands::table_import::cancel_table_import,
             commands::tab_drag_preview::start_tab_drag_preview,
@@ -3320,6 +3351,7 @@ pub fn run() {
             commands::redis_cmd::redis_check_json_module,
             commands::redis_cmd::redis_set_ttl,
             commands::redis_cmd::redis_set_expire_at,
+            commands::redis_cmd::redis_transfer_keys,
             commands::redis_cmd::redis_set_keys_ttl,
             commands::redis_cmd::redis_set_keys_expire_at,
             commands::redis_cmd::redis_delete_keys,
@@ -3403,8 +3435,10 @@ pub fn run() {
             commands::saved_sql::save_saved_sql_folder,
             commands::saved_sql::delete_saved_sql_folder,
             commands::saved_sql::save_saved_sql_file,
+            commands::saved_sql::update_saved_sql_targets,
             commands::saved_sql::save_default_query_content,
             commands::saved_sql::delete_saved_sql_file,
+            commands::saved_sql::restore_saved_sql_file_location,
             commands::saved_sql::saved_sql_storage_dir,
             commands::saved_sql::open_saved_sql_storage_dir,
             commands::saved_sql::sync_saved_sql_directory,
@@ -3681,6 +3715,8 @@ pub fn run() {
             #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_get_messages,
             #[cfg(feature = "mq-admin")]
+            commands::mqtt_cmd::mqtt_message_retention_minutes,
+            #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_clear_messages,
             #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_delete_message,
@@ -3739,6 +3775,7 @@ pub fn run() {
             commands::text_export::export_query_result_json,
             commands::text_export::export_query_result_markdown,
             commands::text_export::export_query_result_html,
+            commands::text_export::export_query_result_text,
             commands::agents::list_installed_agents,
             commands::agents::list_installed_agents_local,
             commands::agents::is_agent_installed,

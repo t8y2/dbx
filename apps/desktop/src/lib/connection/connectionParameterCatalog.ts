@@ -44,6 +44,13 @@ const MYSQL_PARAMETERS = [
   param("localInfilePath", "file", "Explicitly allow a file for LOAD DATA LOCAL INFILE. Repeat for multiple files.", "明确授权 LOAD DATA LOCAL INFILE 可读取的文件；多个文件可重复添加。", { repeatable: true, descriptionKey: "connection.localInfilePathHint" }),
   param("connect_timeout", "integer", "Connection timeout in seconds.", "连接超时时间，单位为秒。", { min: 1, max: 300, aliases: ["connectTimeout"] }),
   param("ssl-mode", "enum", "TLS mode, shared with the TLS/SSL tab.", "TLS 连接模式，与 TLS/SSL 页共用配置。", { aliases: ["sslmode"], choices: ["disabled", "preferred", "required", "verify_ca", "verify_identity"], managedBy: "tls" }),
+  param(
+    "tlsServerName",
+    "string",
+    "For TCP forwarding, enter the database DNS name for SNI and certificate verification. This forces Verify Identity and keeps the configured host and port.",
+    "使用 TCP 转发时，填写数据库的真实域名，用于 SNI 和证书校验。填写后强制验证 CA 和域名，连接地址和端口保持不变。",
+    { managedBy: "tls" },
+  ),
   param("ssl-cert", "file", "Client certificate path on the machine running DBX.", "运行 DBX 的主机上的客户端证书路径。", { aliases: ["sslcert"], managedBy: "tls" }),
   param("ssl-key", "file", "Client private key path on the machine running DBX.", "运行 DBX 的主机上的客户端私钥路径。", { aliases: ["sslkey"], managedBy: "tls", secret: true }),
   param("enable_cleartext_plugin", "boolean", "Allow the cleartext authentication plugin.", "允许明文密码认证插件。", { aliases: ["allowCleartextPasswords"] }),

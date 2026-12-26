@@ -16,15 +16,15 @@ function format(sql: string, overrides: Partial<SqlFormatterSettings> = {}): Pro
 }
 
 async function formatMysql(sql: string): Promise<string> {
-  const result = await formatDataGripSql({ sql, dialect: "mysql", dialectOptions: mysql, settings, paramTypes: null });
+  const result = await formatDataGripSql({ sql, dialect: "mysql", dialectOptions: mysql, settings });
   return result.formatted;
 }
 
 async function formatDialect(sql: string, dialect: DataGripDialect, overrides: Partial<SqlFormatterSettings> = {}): Promise<string> {
   const dialectOptions = { mysql, postgres: postgresql, sqlite }[dialect];
   const requestSettings = { ...settings, ...overrides };
-  const result = await formatDataGripSql({ sql, dialect, dialectOptions, settings: requestSettings, paramTypes: null });
-  const again = await formatDataGripSql({ sql: result.formatted, dialect, dialectOptions, settings: requestSettings, paramTypes: null });
+  const result = await formatDataGripSql({ sql, dialect, dialectOptions, settings: requestSettings });
+  const again = await formatDataGripSql({ sql: result.formatted, dialect, dialectOptions, settings: requestSettings });
   expect(again.formatted).toBe(result.formatted);
   return result.formatted;
 }
@@ -145,5 +145,17 @@ describe("DataGrip trigger formatting", () => {
     expect(output).toContain("FROM items");
     expect(output).toContain("WHERE active = 1");
     expect(output).toContain("ORDER BY name;");
+  });
+});
+
+describe("DataGrip formatter named parameters", () => {
+  it("accepts colon placeholders with the default settings", async () => {
+    const result = await formatDataGripSql({
+      sql: "select * from user where id = :id;",
+      dialect: "mysql",
+      dialectOptions: mysql,
+      settings: { ...DEFAULT_SQL_FORMATTER_SETTINGS, keywordCase: "preserve" },
+    });
+    expect(result.formatted).toContain(":id");
   });
 });

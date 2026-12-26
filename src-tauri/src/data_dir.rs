@@ -1,8 +1,12 @@
+use dbx_core::persistence::secret_codec::SecretKeyPolicy;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub const DATA_DIR_ARG: &str = "--data-dir";
+/// Internal launch flag for background backup workers carrying the desktop
+/// profile's credential policy (`managed` or `platform`).
+pub const WORKER_SECRET_KEY_POLICY_ARG: &str = "--secret-key-policy";
 
 #[cfg(target_os = "windows")]
 const PORTABLE_MARKER: &str = "portable.dbx";
@@ -57,6 +61,25 @@ impl DataDirResolution {
 
     pub fn custom_data_dir(&self) -> Option<&Path> {
         self.uses_custom_data_dir().then_some(self.data_dir.as_path())
+    }
+
+    pub fn desktop_secret_key_policy(&self) -> SecretKeyPolicy {
+        if self.is_portable_mode() {
+            SecretKeyPolicy::ManagedDataDir
+        } else {
+            SecretKeyPolicy::PlatformDefault
+        }
+    }
+
+    /// Workers receive an explicit, usually canonicalized --data-dir. Do not
+    /// apply a portable executable's key to a different registered profile.
+    pub fn backup_secret_key_policy(&self, worker_dir: &Path) -> SecretKeyPolicy {
+        if matches!((self.data_dir.canonicalize(), worker_dir.canonicalize()), (Ok(profile), Ok(worker)) if profile == worker)
+        {
+            self.desktop_secret_key_policy()
+        } else {
+            SecretKeyPolicy::PlatformDefault
+        }
     }
 
     pub fn is_portable_mode(&self) -> bool {
@@ -157,12 +180,183 @@ pub fn file_open_launch_args() -> Vec<String> {
     strip_data_dir_args(&args)
 }
 
+/// Record (under `database-backups/`) of the credential policy the desktop
+/// last selected for this data directory. A managed backup worker outlives the
+/// desktop, so its launch arguments go stale when the profile is relaunched in
+/// another mode; the worker re-reads this file to switch stores cleanly.
+pub const WORKER_SECRET_KEY_POLICY_FILE: &str = "secret-key-policy";
+
+pub fn worker_secret_key_policy_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("database-backups").join(WORKER_SECRET_KEY_POLICY_FILE)
+}
+
+/// Token carried by the worker launch flag for the desktop profile's
+/// credential policy. Only the mode is passed, never key material.
+pub fn worker_secret_key_policy_arg(policy: SecretKeyPolicy) -> &'static str {
+    match policy {
+        SecretKeyPolicy::ManagedDataDir => "managed",
+        // Every other policy (platform default, and the test-only/explicit
+        // variants that never reach a spawned worker) maps to the platform store.
+        _ => "platform",
+    }
+}
+
+fn parse_worker_secret_key_policy_token(value: &str) -> Option<SecretKeyPolicy> {
+    match value {
+        "managed" => Some(SecretKeyPolicy::ManagedDataDir),
+        "platform" => Some(SecretKeyPolicy::PlatformDefault),
+        _ => None,
+    }
+}
+
+/// Writes the record through a unique temp file in the same directory, so an
+/// unwritable directory fails at creation and never truncates an existing
+/// record; a failure leaves the previous record intact.
+pub fn write_worker_secret_key_policy(data_dir: &Path, policy: SecretKeyPolicy) -> std::io::Result<()> {
+    let path = worker_secret_key_policy_path(data_dir);
+    let parent =
+        path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let temp = parent.join(format!("{WORKER_SECRET_KEY_POLICY_FILE}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let mut created = false;
+    let result = (|| {
+        // `create_new` refuses an existing temp file (including a planted link).
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+        created = true;
+        let mut file = file;
+        std::io::Write::write_all(&mut file, format!("{}\n", worker_secret_key_policy_arg(policy)).as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        // `rename` replaces the directory entry itself (on Windows via
+        // MoveFileEx, which refuses to overwrite an existing directory), so an
+        // existing link at `path` is replaced rather than followed.
+        std::fs::rename(&temp, &path)
+    })();
+    if result.is_err() && created {
+        // Only remove the temp file this call created; an earlier failure may
+        // be someone else's entry at the same path.
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// Outcome of reading the recorded credential policy. The claim boundary and
+/// the worker poll must not treat a transient read failure or an unusable
+/// record as confirmation that the previous launch's policy still applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerSecretKeyPolicyRecord {
+    /// No record exists yet: an older registration that never wrote one.
+    Missing,
+    Policy(SecretKeyPolicy),
+    /// The path exists but is not a usable record (directory, link, oversized
+    /// or unrecognized content).
+    Invalid,
+    /// The record could not be inspected or read; the policy is unknown now.
+    Unreadable,
+}
+
+pub fn read_worker_secret_key_policy_record(data_dir: &Path) -> WorkerSecretKeyPolicyRecord {
+    use WorkerSecretKeyPolicyRecord::*;
+    let path = worker_secret_key_policy_path(data_dir);
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Missing,
+        Err(_) => return Unreadable,
+    };
+    if !metadata.file_type().is_file() || metadata.len() > 64 {
+        return Invalid;
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        // Removed between the metadata check and the read: report as missing
+        // so an old registration still falls back to its launch flag.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Missing,
+        Err(_) => return Unreadable,
+    };
+    match std::str::from_utf8(&bytes).ok().and_then(|text| parse_worker_secret_key_policy_token(text.trim())) {
+        Some(policy) => Policy(policy),
+        None => Invalid,
+    }
+}
+
+pub fn read_worker_secret_key_policy(data_dir: &Path) -> Option<SecretKeyPolicy> {
+    match read_worker_secret_key_policy_record(data_dir) {
+        WorkerSecretKeyPolicyRecord::Policy(policy) => Some(policy),
+        _ => None,
+    }
+}
+
+/// Policy for the claim boundary and the running worker's poll. An unreadable
+/// record returns `None` instead of falling back to launch arguments that may
+/// be stale, so a claim is refused and retried on a later tick. Missing records
+/// (older registrations) and invalid content keep the documented fallback.
+pub fn resolve_worker_secret_key_policy_strict(
+    data_dir: &Path,
+    args_policy: Option<SecretKeyPolicy>,
+    fallback: impl FnOnce() -> SecretKeyPolicy,
+) -> Option<SecretKeyPolicy> {
+    match read_worker_secret_key_policy_record(data_dir) {
+        WorkerSecretKeyPolicyRecord::Policy(policy) => Some(policy),
+        WorkerSecretKeyPolicyRecord::Missing | WorkerSecretKeyPolicyRecord::Invalid => {
+            Some(args_policy.unwrap_or_else(fallback))
+        }
+        WorkerSecretKeyPolicyRecord::Unreadable => None,
+    }
+}
+
+/// Directory containing the backup state, leases, worker logs, and the policy
+/// record above. An unwritable policy record must not disable the backup
+/// feature outright (the desktop can still query and stop it), so the desktop
+/// proceeds and logs a warning instead of failing construction when only the
+/// record cannot be persisted.
+pub fn write_worker_secret_key_policy_best_effort(data_dir: &Path, policy: SecretKeyPolicy) {
+    if let Err(error) = write_worker_secret_key_policy(data_dir, policy) {
+        log::warn!("[database-backup] credential policy record failed: {error}");
+    }
+}
+
+/// Parses the optional worker credential-policy flag. Returns `None` when the
+/// flag is absent or unrecognized so workers registered by older builds keep
+/// the previous marker-derived policy, and so a worker's own `--data-dir`
+/// never re-runs desktop CLI parsing: a portable install launched with
+/// `--data-dir` naming its own `data` directory is a CLI profile on the
+/// desktop, while the worker's argv would resolve back to the portable marker
+/// and read a different credential store.
+pub fn parse_worker_secret_key_policy_arg(args: &[OsString]) -> Option<SecretKeyPolicy> {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let value = if arg == WORKER_SECRET_KEY_POLICY_ARG {
+            iter.next().and_then(|value| value.to_str())
+        } else {
+            arg.to_str().and_then(|text| text.strip_prefix("--secret-key-policy="))
+        };
+        if let Some(value) = value {
+            return parse_worker_secret_key_policy_token(value);
+        }
+    }
+    None
+}
+
+/// Credential policy a worker process opens storage with. The desktop's
+/// recorded policy wins over the worker's own launch flag (the service
+/// definition may predate the latest desktop launch), then the flag, then the
+/// marker-derived fallback for registrations written by older builds.
+pub fn resolve_worker_secret_key_policy(
+    data_dir: &Path,
+    args_policy: Option<SecretKeyPolicy>,
+    fallback: impl FnOnce() -> SecretKeyPolicy,
+) -> SecretKeyPolicy {
+    read_worker_secret_key_policy(data_dir).or(args_policy).unwrap_or_else(fallback)
+}
+
 pub fn resolve_data_dir_with_mode(default_app_data_dir: PathBuf) -> DataDirResolution {
-    // Mid-run call sites (commands, updater, MCP config) resolve the active
-    // profile again; `run()` already rejected malformed flags, so a parse
-    // error here can only mean "no CLI override".
-    let cli_data_dir = parse_data_dir_arg(&std::env::args_os().collect::<Vec<_>>()).ok().flatten();
-    resolve_data_dir_with_mode_and_cli(default_app_data_dir, cli_data_dir)
+    // Desktop `--data-dir` is parsed at the desktop entry point (`run()`) and
+    // passed through `resolve_data_dir_with_mode_and_cli`. Shared callers such
+    // as the backup worker receive their own required `--data-dir` argument;
+    // treating that as a desktop override would turn a portable worker into a
+    // CLI profile and select the platform credential policy instead of the
+    // portable key.
+    resolve_data_dir_with_mode_and_cli(default_app_data_dir, None)
 }
 
 /// Desktop startup resolution with an already parsed `--data-dir` override, so
@@ -198,10 +392,6 @@ pub fn alternative_data_dir(resolution: &DataDirResolution) -> Option<PathBuf> {
         DataDirMode::Default => resolution.portable_data_dir.clone(),
         DataDirMode::CliOverride | DataDirMode::EnvOverride => None,
     }
-}
-
-pub fn is_portable_mode() -> bool {
-    resolve_data_dir_with_mode(PathBuf::new()).is_portable_mode()
 }
 
 #[cfg(target_os = "windows")]
@@ -283,7 +473,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        alternative_data_dir, parse_data_dir_arg, resolve_data_dir_from_inputs, strip_data_dir_args, DataDirMode,
+        alternative_data_dir, parse_data_dir_arg, parse_worker_secret_key_policy_arg, read_worker_secret_key_policy,
+        resolve_data_dir_from_inputs, resolve_worker_secret_key_policy, strip_data_dir_args,
+        worker_secret_key_policy_arg, write_worker_secret_key_policy, DataDirMode, SecretKeyPolicy,
     };
 
     fn os_args(args: &[&str]) -> Vec<OsString> {
@@ -391,6 +583,360 @@ mod tests {
         first.prepare().unwrap();
         alias.prepare().unwrap();
         assert_eq!(first.single_instance_secret(), alias.single_instance_secret());
+    }
+
+    #[test]
+    fn backup_worker_secret_key_policy_arg_round_trips_and_tolerates_old_registrations() {
+        assert_eq!(worker_secret_key_policy_arg(SecretKeyPolicy::ManagedDataDir), "managed");
+        assert_eq!(worker_secret_key_policy_arg(SecretKeyPolicy::PlatformDefault), "platform");
+        assert_eq!(
+            parse_worker_secret_key_policy_arg(&os_args(&[
+                "dbx.exe",
+                "--ui-backup-worker",
+                "--secret-key-policy",
+                "managed"
+            ])),
+            Some(SecretKeyPolicy::ManagedDataDir)
+        );
+        assert_eq!(
+            parse_worker_secret_key_policy_arg(&os_args(&["dbx.exe", "--secret-key-policy=platform"])),
+            Some(SecretKeyPolicy::PlatformDefault)
+        );
+        // Registered by an older build: fall back to the marker-derived policy.
+        assert_eq!(parse_worker_secret_key_policy_arg(&os_args(&["dbx.exe", "--data-dir", r"D:\DBX\data"])), None);
+        assert_eq!(parse_worker_secret_key_policy_arg(&os_args(&["dbx.exe", "--secret-key-policy", "other"])), None);
+    }
+
+    #[test]
+    fn worker_secret_key_policy_file_wins_over_stale_launch_args() {
+        let dir = tempfile::tempdir().unwrap();
+        // No record and no flag yet: registration from an older build falls back.
+        assert_eq!(read_worker_secret_key_policy(dir.path()), None);
+        assert_eq!(
+            resolve_worker_secret_key_policy(dir.path(), None, || SecretKeyPolicy::ManagedDataDir),
+            SecretKeyPolicy::ManagedDataDir
+        );
+        // A flag without a record is honored (the desktop wrote it right before launch).
+        assert_eq!(
+            resolve_worker_secret_key_policy(dir.path(), Some(SecretKeyPolicy::PlatformDefault), || {
+                SecretKeyPolicy::ManagedDataDir
+            }),
+            SecretKeyPolicy::PlatformDefault
+        );
+        // The desktop re-records its policy on every launch; an already-running
+        // managed worker whose service definition still says `managed` must
+        // follow the recorded `platform` policy instead.
+        write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::PlatformDefault).unwrap();
+        assert_eq!(read_worker_secret_key_policy(dir.path()), Some(SecretKeyPolicy::PlatformDefault));
+        assert_eq!(
+            resolve_worker_secret_key_policy(dir.path(), Some(SecretKeyPolicy::ManagedDataDir), || {
+                SecretKeyPolicy::ManagedDataDir
+            }),
+            SecretKeyPolicy::PlatformDefault
+        );
+        write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::ManagedDataDir).unwrap();
+        assert_eq!(
+            resolve_worker_secret_key_policy(dir.path(), Some(SecretKeyPolicy::PlatformDefault), || {
+                SecretKeyPolicy::PlatformDefault
+            }),
+            SecretKeyPolicy::ManagedDataDir
+        );
+        // Corrupt or unknown record falls back to the launch flag.
+        std::fs::write(super::worker_secret_key_policy_path(dir.path()), "bogus").unwrap();
+        assert_eq!(read_worker_secret_key_policy(dir.path()), None);
+        assert_eq!(
+            resolve_worker_secret_key_policy(dir.path(), Some(SecretKeyPolicy::PlatformDefault), || {
+                SecretKeyPolicy::ManagedDataDir
+            }),
+            SecretKeyPolicy::PlatformDefault
+        );
+    }
+
+    #[test]
+    fn worker_secret_key_policy_write_replaces_links_without_touching_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = super::worker_secret_key_policy_path(dir.path());
+        let sentinel = dir.path().join("sentinel.txt");
+        std::fs::write(&sentinel, "keep").unwrap();
+        std::fs::create_dir_all(dir.path().join("database-backups")).unwrap();
+        std::fs::hard_link(&sentinel, &path).unwrap();
+
+        write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::ManagedDataDir).unwrap();
+        // The record replaced the directory entry; the linked sentinel is intact.
+        assert_eq!(std::fs::read_to_string(&sentinel).unwrap(), "keep");
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_file());
+        assert_eq!(read_worker_secret_key_policy(dir.path()), Some(SecretKeyPolicy::ManagedDataDir));
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&path).unwrap();
+            let other = dir.path().join("other.txt");
+            std::fs::write(&other, "keep").unwrap();
+            std::os::unix::fs::symlink(&other, &path).unwrap();
+            write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::PlatformDefault).unwrap();
+            assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep");
+            assert!(!std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+            assert_eq!(read_worker_secret_key_policy(dir.path()), Some(SecretKeyPolicy::PlatformDefault));
+        }
+    }
+
+    #[test]
+    fn concurrent_policy_reads_only_observe_complete_values() {
+        let dir = tempfile::tempdir().unwrap();
+        write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::ManagedDataDir).unwrap();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_done = done.clone();
+        let reader_dir = dir.path().to_path_buf();
+        let reader = std::thread::spawn(move || {
+            while !reader_done.load(std::sync::atomic::Ordering::Relaxed) {
+                let policy = read_worker_secret_key_policy(&reader_dir);
+                assert!(
+                    matches!(policy, Some(SecretKeyPolicy::ManagedDataDir | SecretKeyPolicy::PlatformDefault)),
+                    "reader observed an incomplete record: {policy:?}"
+                );
+            }
+        });
+        for index in 0..200 {
+            let policy =
+                if index % 2 == 0 { SecretKeyPolicy::PlatformDefault } else { SecretKeyPolicy::ManagedDataDir };
+            write_worker_secret_key_policy(dir.path(), policy).unwrap();
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn failed_policy_replace_keeps_the_previous_record() {
+        let dir = tempfile::tempdir().unwrap();
+        write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::ManagedDataDir).unwrap();
+        #[cfg(unix)]
+        let parent = dir.path().join("database-backups");
+        let path = super::worker_secret_key_policy_path(dir.path());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // An exclusive handle on the existing record makes the rename fail
+            // deterministically (sharing violation) without relying on attributes.
+            let holder = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+            assert!(write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::PlatformDefault).is_err());
+            // The previous record is still readable once the holder closes; its
+            // contents were never replaced by a partial write.
+            drop(holder);
+            assert_eq!(read_worker_secret_key_policy(dir.path()), Some(SecretKeyPolicy::ManagedDataDir));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let original = std::fs::metadata(&parent).unwrap().permissions();
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+            assert!(write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::PlatformDefault).is_err());
+            assert_eq!(read_worker_secret_key_policy(dir.path()), Some(SecretKeyPolicy::ManagedDataDir));
+            std::fs::set_permissions(&parent, original).unwrap();
+        }
+        // Once the obstacle is gone the record updates normally.
+        assert!(write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::PlatformDefault).is_ok());
+        assert_eq!(read_worker_secret_key_policy(dir.path()), Some(SecretKeyPolicy::PlatformDefault));
+    }
+
+    #[test]
+    fn policy_record_classification_separates_missing_invalid_and_unreadable() {
+        use super::{
+            read_worker_secret_key_policy_record, resolve_worker_secret_key_policy_strict, WorkerSecretKeyPolicyRecord,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let record = super::worker_secret_key_policy_path(dir.path());
+        // Missing: older registration without a record keeps the fallback.
+        assert_eq!(read_worker_secret_key_policy_record(dir.path()), WorkerSecretKeyPolicyRecord::Missing);
+        assert_eq!(
+            resolve_worker_secret_key_policy_strict(dir.path(), None, || SecretKeyPolicy::ManagedDataDir),
+            Some(SecretKeyPolicy::ManagedDataDir)
+        );
+        assert_eq!(
+            resolve_worker_secret_key_policy_strict(dir.path(), Some(SecretKeyPolicy::PlatformDefault), || {
+                SecretKeyPolicy::ManagedDataDir
+            }),
+            Some(SecretKeyPolicy::PlatformDefault)
+        );
+        // Present record always wins over stale launch arguments.
+        write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::PlatformDefault).unwrap();
+        assert_eq!(
+            read_worker_secret_key_policy_record(dir.path()),
+            WorkerSecretKeyPolicyRecord::Policy(SecretKeyPolicy::PlatformDefault)
+        );
+        assert_eq!(
+            resolve_worker_secret_key_policy_strict(dir.path(), Some(SecretKeyPolicy::ManagedDataDir), || {
+                SecretKeyPolicy::ManagedDataDir
+            }),
+            Some(SecretKeyPolicy::PlatformDefault)
+        );
+        // Invalid content is classified separately and keeps the fallback.
+        std::fs::write(&record, "bogus").unwrap();
+        assert_eq!(read_worker_secret_key_policy_record(dir.path()), WorkerSecretKeyPolicyRecord::Invalid);
+        assert_eq!(
+            resolve_worker_secret_key_policy_strict(dir.path(), Some(SecretKeyPolicy::PlatformDefault), || {
+                SecretKeyPolicy::ManagedDataDir
+            }),
+            Some(SecretKeyPolicy::PlatformDefault)
+        );
+        // A non-regular entry (directory) is invalid, not missing.
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        assert_eq!(read_worker_secret_key_policy_record(dir.path()), WorkerSecretKeyPolicyRecord::Invalid);
+        std::fs::remove_dir(&record).unwrap();
+
+        // Unreadable: an I/O error while reading the record yields None so the
+        // claim boundary and the poll never fall back to stale launch arguments.
+        // On Windows an exclusive handle produces a sharing violation; on Unix a
+        // record whose parent directory forbids traversal is not readable.
+        #[cfg(windows)]
+        {
+            write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::ManagedDataDir).unwrap();
+            use std::os::windows::fs::OpenOptionsExt;
+            let holder = std::fs::OpenOptions::new().read(true).share_mode(0).open(&record).unwrap();
+            // Metadata is still readable on Windows; the read itself fails.
+            let record_state = read_worker_secret_key_policy_record(dir.path());
+            assert!(
+                matches!(record_state, WorkerSecretKeyPolicyRecord::Unreadable),
+                "expected unreadable, got {record_state:?}"
+            );
+            assert_eq!(
+                resolve_worker_secret_key_policy_strict(dir.path(), Some(SecretKeyPolicy::ManagedDataDir), || {
+                    SecretKeyPolicy::ManagedDataDir
+                }),
+                None
+            );
+            drop(holder);
+            assert_eq!(
+                read_worker_secret_key_policy_record(dir.path()),
+                WorkerSecretKeyPolicyRecord::Policy(SecretKeyPolicy::ManagedDataDir)
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::ManagedDataDir).unwrap();
+            let parent = dir.path().join("database-backups");
+            let original = std::fs::metadata(&parent).unwrap().permissions();
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let record_state = read_worker_secret_key_policy_record(dir.path());
+            let strict =
+                resolve_worker_secret_key_policy_strict(dir.path(), Some(SecretKeyPolicy::ManagedDataDir), || {
+                    SecretKeyPolicy::ManagedDataDir
+                });
+            std::fs::set_permissions(&parent, original).unwrap();
+            // Root ignores the permission bits and still reads the record.
+            if record_state == WorkerSecretKeyPolicyRecord::Unreadable {
+                assert_eq!(strict, None);
+            }
+            assert_eq!(
+                read_worker_secret_key_policy_record(dir.path()),
+                WorkerSecretKeyPolicyRecord::Policy(SecretKeyPolicy::ManagedDataDir)
+            );
+        }
+    }
+
+    #[test]
+    fn policy_record_read_rejects_non_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = super::worker_secret_key_policy_path(dir.path());
+        std::fs::create_dir_all(&path).unwrap();
+        // A directory (or link / oversized file) at the record path is ignored,
+        // and writing fails without following or truncating it.
+        assert_eq!(read_worker_secret_key_policy(dir.path()), None);
+        assert!(write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::ManagedDataDir).is_err());
+        assert!(path.is_dir());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "managed".repeat(16)).unwrap();
+        assert_eq!(read_worker_secret_key_policy(dir.path()), None);
+    }
+
+    #[test]
+    fn portable_cli_profile_and_its_worker_agree_on_credential_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().to_path_buf();
+        let data = exe.join("data");
+        std::fs::create_dir(&data).unwrap();
+
+        // Portable install, desktop launched without `--data-dir`: portable key.
+        let portable = resolve_data_dir_from_inputs(data.clone(), Some(exe.clone()), true, false, None, None);
+        let managed = worker_secret_key_policy_arg(portable.desktop_secret_key_policy());
+        // The worker independently resolves the portable profile from its own
+        // (CLI-free) resolver and canonical worker directory.
+        let worker_dir = data.canonicalize().unwrap();
+        let worker_portable = resolve_data_dir_from_inputs(data.clone(), Some(exe.clone()), true, false, None, None);
+        let worker_args = os_args(&["dbx.exe", "--ui-backup-worker", "--data-dir", worker_dir.to_str().unwrap()]);
+        assert_eq!(managed, "managed");
+        assert_eq!(
+            resolve_worker_secret_key_policy(&worker_dir, parse_worker_secret_key_policy_arg(&worker_args), || {
+                worker_portable.backup_secret_key_policy(&worker_dir)
+            },),
+            portable.desktop_secret_key_policy()
+        );
+
+        // Portable install, desktop launched with `--data-dir` at its own data dir:
+        // the desktop is a CLI profile (platform key), so the worker must use the
+        // same policy even though its own `--data-dir` resolves as portable.
+        let aliased = exe.join("data").join(".");
+        let cli = resolve_data_dir_from_inputs(data.clone(), Some(exe.clone()), true, false, None, Some(aliased));
+        let platform = worker_secret_key_policy_arg(cli.desktop_secret_key_policy());
+        assert_eq!(cli.desktop_secret_key_policy(), SecretKeyPolicy::PlatformDefault);
+        assert_eq!(platform, "platform");
+        let worker_args = os_args(&[
+            "dbx.exe",
+            "--ui-backup-worker",
+            "--data-dir",
+            worker_dir.to_str().unwrap(),
+            "--secret-key-policy",
+            platform,
+        ]);
+        assert_eq!(
+            resolve_worker_secret_key_policy(&worker_dir, parse_worker_secret_key_policy_arg(&worker_args), || {
+                worker_portable.backup_secret_key_policy(&worker_dir)
+            },),
+            SecretKeyPolicy::PlatformDefault
+        );
+        // The worker still reads only the canonicalized dir it was given.
+        assert_eq!(cli.backup_secret_key_policy(&worker_dir), SecretKeyPolicy::PlatformDefault);
+        // A worker registered by an older build (no flag, no record) still falls
+        // back to the marker-derived portable key for the active portable profile.
+        assert_eq!(
+            resolve_worker_secret_key_policy(&worker_dir, None, || worker_portable
+                .backup_secret_key_policy(&worker_dir)),
+            SecretKeyPolicy::ManagedDataDir
+        );
+        // A CLI launch at another directory is a platform profile whose worker
+        // must not inherit the portable key.
+        let other = resolve_data_dir_from_inputs(
+            data.clone(),
+            Some(exe.clone()),
+            true,
+            false,
+            None,
+            Some(dir.path().join("other-profile")),
+        );
+        assert_eq!(other.desktop_secret_key_policy(), SecretKeyPolicy::PlatformDefault);
+        assert_eq!(worker_secret_key_policy_arg(other.desktop_secret_key_policy()), "platform");
+    }
+
+    #[test]
+    fn backup_worker_uses_portable_key_only_for_the_active_portable_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().to_path_buf();
+        let data = exe.join("data");
+        std::fs::create_dir(&data).unwrap();
+        let worker_dir = data.canonicalize().unwrap();
+        let resolve =
+            |installer, env| resolve_data_dir_from_inputs(data.clone(), Some(exe.clone()), true, installer, env, None);
+        let portable = resolve(false, None);
+        assert_eq!(portable.backup_secret_key_policy(&worker_dir), SecretKeyPolicy::ManagedDataDir);
+        assert_eq!(portable.backup_secret_key_policy(&exe), SecretKeyPolicy::PlatformDefault);
+        assert_eq!(resolve(true, None).backup_secret_key_policy(&worker_dir), SecretKeyPolicy::PlatformDefault);
+        assert_eq!(
+            resolve(false, Some(data.clone())).backup_secret_key_policy(&worker_dir),
+            SecretKeyPolicy::PlatformDefault
+        );
+        let cli = resolve_data_dir_from_inputs(data.clone(), Some(exe.clone()), true, false, None, Some(data.clone()));
+        assert_eq!(cli.backup_secret_key_policy(&worker_dir), SecretKeyPolicy::PlatformDefault);
     }
 
     #[test]

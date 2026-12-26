@@ -387,36 +387,43 @@ function quoteMetadataSqlLiteral(value: string): string {
 }
 
 /**
- * Access-method probe for keyless PostgreSQL base tables. The tuple locator
- * decision needs `pg_class.relam -> pg_am.amname`: system columns exist in
- * `pg_attribute` even on column-store tables that reject them at execution
- * (PolarDB CSI `polar_duckdb`, #15865), so only the access method tells.
+ * Row identity depends on both pg_class.relkind and pg_am.amname. A foreign
+ * table cannot provide the heap tuple locator, even when the tree reports a
+ * generic TABLE type. Unqualified names must follow the session search path.
  */
-export function postgresAccessMethodProbeSql(schema: string | undefined, tableName: string): string {
-  const schemaPredicate = schema ? `n.nspname = ${quoteMetadataSqlLiteral(schema)}` : "n.nspname = current_schema()";
-  return `SELECT COALESCE(am.amname, '') FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam WHERE ${schemaPredicate} AND c.relname = ${quoteMetadataSqlLiteral(tableName)} AND c.relkind IN ('r', 'p', 'f')`;
+export function postgresRelationProbeSql(schema: string | undefined, tableName: string): string {
+  const schemaPredicate = schema ? `n.nspname = ${quoteMetadataSqlLiteral(schema)}` : "pg_catalog.pg_table_is_visible(c.oid)";
+  return `SELECT am.amname, c.relkind::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid = c.relam WHERE ${schemaPredicate} AND c.relname = ${quoteMetadataSqlLiteral(tableName)} AND c.relkind IN ('r', 'p', 'f', 'v', 'm')`;
 }
 
-export function postgresAccessMethodFromResult(result: { rows: readonly (readonly unknown[])[]; execution_error?: boolean } | undefined | null): string | undefined {
-  if (!result || result.execution_error) return undefined;
-  const value = result.rows[0]?.[0];
-  return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-async function withPostgresAccessMethod(request: TableMetadataRequest, metadata: TableMetadata, read?: <T>(request: () => Promise<T>) => Promise<T>): Promise<TableMetadata> {
-  // Only keyless base tables ever receive the locator, so keyed tables and
-  // other engines skip the probe round trip entirely.
+async function withPostgresRelationMetadata(request: TableMetadataRequest, metadata: TableMetadata, read?: <T>(request: () => Promise<T>) => Promise<T>): Promise<TableMetadata> {
   if (request.databaseType !== "postgres" || metadata.primaryKeys.length > 0 || metadata.columns.length === 0) return metadata;
-  const tableType = metadata.tableType?.trim().toUpperCase();
-  if (tableType !== "TABLE" && tableType !== "BASE TABLE") return metadata;
+  const typeHint = metadata.tableType?.trim().toUpperCase();
+  if (typeHint && typeHint !== "TABLE" && typeHint !== "BASE TABLE") return metadata;
   try {
-    const sql = postgresAccessMethodProbeSql(metadata.schema || request.schema || request.currentSchema, metadata.tableName);
-    const run = () => api.executeQuery(request.connectionId, request.database, sql, metadata.schema || request.schema, undefined, { maxRows: 1, pageSize: 1 });
-    const accessMethod = postgresAccessMethodFromResult(read ? await read(run) : await run());
-    return accessMethod ? { ...metadata, accessMethod } : metadata;
+    const schema = metadata.schema || request.schema || request.currentSchema;
+    const sql = postgresRelationProbeSql(schema, metadata.tableName);
+    const run = () => api.executeQuery(request.connectionId, request.database, sql, schema, undefined, { maxRows: 1, pageSize: 1 });
+    const result = read ? await read(run) : await run();
+    const row = !result?.execution_error ? result?.rows[0] : undefined;
+    if (!row) return metadata;
+    const [amname, relkind] = row;
+    const accessMethod = typeof amname === "string" ? amname.trim() : "";
+    switch (relkind) {
+      case "r":
+      case "p":
+        return { ...metadata, tableType: metadata.tableType?.trim() || "BASE TABLE", ...(accessMethod ? { accessMethod } : {}) };
+      case "f":
+        return { ...metadata, tableType: "FOREIGN TABLE" };
+      case "v":
+        return { ...metadata, tableType: "VIEW" };
+      case "m":
+        return { ...metadata, tableType: "MATERIALIZED_VIEW" };
+      default:
+        return metadata;
+    }
   } catch {
-    // A failed probe keeps the previous behavior: inject the locator and let
-    // the retry fallback handle engines that reject it.
+    // Retain the caller's metadata when the catalog cannot be read.
     return metadata;
   }
 }
@@ -426,7 +433,7 @@ export async function loadTableMetadataForExport(request: TableMetadataRequest, 
   const resolvedTarget = columnsResult.columns.find((column) => column.resolved_table);
   const indexRequest = { ...request, force: true, schema: resolvedTarget?.resolved_schema ?? (columnsResult.schema || request.schema || request.currentSchema), tableName: resolvedTarget?.resolved_table ?? request.tableName };
   const indexes = columnsResult.columns.length ? await read(() => loadTableIndexes(indexRequest)) : [];
-  const metadata = await withPostgresAccessMethod(request, tableMetadataFromFacets(request, columnsResult, indexes, true), read);
+  const metadata = await withPostgresRelationMetadata(request, tableMetadataFromFacets(request, columnsResult, indexes, true), read);
   const virtualPrimaryKeys = metadata.primaryKeys.length ? [] : (resolveRowIdentifierColumns(capturedVirtualPrimaryKeys, metadata.columns) ?? []);
   return virtualPrimaryKeys.length ? { ...metadata, primaryKeys: virtualPrimaryKeys, virtualPrimaryKeys } : metadata;
 }
@@ -483,7 +490,7 @@ export async function loadTableMetadata(request: TableMetadataRequest): Promise<
         const indexRequest = { ...request, schema: resolvedTarget?.resolved_schema ?? (resolvedSchema || request.currentSchema), tableName: resolvedTarget?.resolved_table ?? request.tableName };
         const loadedIndexes = columns.length > 0 ? await ((!resolvedTarget && indexesPromise) || indexesFor(indexRequest).catch(() => undefined)) : [];
         const indexes = loadedIndexes ?? indexFailure();
-        return withPostgresAccessMethod(request, tableMetadataFromFacets(request, columnsResult, indexes, rowIdentityResolved));
+        return withPostgresRelationMetadata(request, tableMetadataFromFacets(request, columnsResult, indexes, rowIdentityResolved));
       },
       { force: request.force, kind: scope.kind },
     );

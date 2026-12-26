@@ -1384,8 +1384,17 @@ async function restoreSidebarTreeScrollAfterRendererSwitch(virtual: boolean, sna
   }
 }
 
-watch(useVirtualTree, (virtual, wasVirtual) => {
+watch(useVirtualTree, async (virtual, wasVirtual) => {
   const token = ++rendererSwitchScrollRestoreToken;
+  // Background metadata changes can remount the focused search input even
+  // when no local query change is available to schedule focus restoration.
+  const active = document.activeElement;
+  const tableSearchParentId = active instanceof HTMLInputElement && rootRef.value?.contains(active) ? active.dataset.sidebarTableSearchParentId : undefined;
+  const focusRestore = tableSearchParentId ? captureTableSearchFocus(tableSearchParentId) : undefined;
+  if (focusRestore) {
+    latestTableSearchInteractionParentId = focusRestore.parentNodeId;
+    latestTableSearchInteractionId = focusRestore.interactionId;
+  }
   const previous = (wasVirtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
   const snapshot =
     pendingRendererSwitchScrollSnapshot ??
@@ -1396,9 +1405,10 @@ watch(useVirtualTree, (virtual, wasVirtual) => {
   if (!snapshot.scrollTop && !snapshot.scrollLeft) {
     rendererSwitchScrollRestoreInFlight = false;
     pendingRendererSwitchScrollSnapshot = null;
-    return;
+  } else {
+    await restoreSidebarTreeScrollAfterRendererSwitch(virtual, snapshot, token);
   }
-  void restoreSidebarTreeScrollAfterRendererSwitch(virtual, snapshot, token);
+  if (focusRestore && token === rendererSwitchScrollRestoreToken) restoreTableSearchInput(focusRestore);
 });
 const activeTab = computed(() => queryStore.tabs.find((tab) => tab.id === queryStore.activeTabId));
 const hasTreeMultiSelection = computed(() => store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1);

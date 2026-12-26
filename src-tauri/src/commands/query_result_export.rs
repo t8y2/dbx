@@ -329,7 +329,13 @@ pub async fn start_query_result_export(
     state: State<'_, Arc<AppState>>,
     request: QueryResultExportInvocation,
 ) -> Result<(), String> {
-    let QueryResultExportInvocation { mut request, source_client_session_id, xlsx_font_family } = request;
+    request.validate_source_identity()?;
+    let QueryResultExportInvocation {
+        mut request,
+        source_client_session_id,
+        source_client_session_token,
+        xlsx_font_family,
+    } = request;
     dbx_core::query::mysql_data_charset_policy::check_export(&state, &request.connection_id, &request.format).await?;
     let state = state.inner().clone();
     let export_id = request.export_id.clone();
@@ -363,7 +369,12 @@ pub async fn start_query_result_export(
                 });
             },
             true,
-            source_client_session_id.as_deref(),
+            source_client_session_id.as_deref().map(|client_session_id| {
+                dbx_core::query_result_export::MySqlExportSource {
+                    client_session_id,
+                    token: source_client_session_token,
+                }
+            }),
             xlsx_font_family.as_deref(),
         )
         .await;

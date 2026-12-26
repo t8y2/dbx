@@ -7228,6 +7228,11 @@ export default withEnglishFallback({
     partitionGroupWriteHint: "Las reglas de enumeración se guardan con la tabla. Al agregar filas en la cuadrícula de datos, se completará un valor de partición vacío; los valores no coincidentes se asignan a OTHER.",
     partitionConfiguredRange: "Partición de rango",
     partitionRangeWriteHint: "Las reglas de rango se guardan con la tabla. Al agregar filas en la cuadrícula de datos, se completará un valor de partición vacío. El rango incluye el límite inferior y excluye el superior; los valores no coincidentes se asignan a OTHER.",
+    copyColumnsSelectAllNew: "Seleccionar todos los campos nuevos",
+    copyColumnsClearNewSelection: "Deseleccionar campos nuevos",
+    copyColumnsCurrentType: "Tipo actual: {type}",
+    copyColumnsSyncType: "Sincronizar tipo",
+    copyColumnsApplyWithTypes: "Añadir {add} campos, sincronizar {sync} tipos",
   },
   diagram: {
     addTables: "Añadir tablas",

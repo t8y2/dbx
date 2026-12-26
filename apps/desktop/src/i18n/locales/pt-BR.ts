@@ -7319,6 +7319,11 @@ export default withEnglishFallback({
     partitionGroupWriteHint: "As regras de enumeração são salvas com a tabela. Ao adicionar linhas na grade de dados, valores de partição vazios serão preenchidos; valores não correspondentes serão classificados como OTHER.",
     partitionConfiguredRange: "Partição por intervalo",
     partitionRangeWriteHint: "As regras de intervalo são salvas com a tabela. Ao adicionar linhas na grade de dados, valores de partição vazios serão preenchidos. O intervalo inclui o limite inferior e exclui o limite superior; valores não correspondentes serão classificados como OTHER.",
+    copyColumnsSelectAllNew: "Selecionar todos os novos campos",
+    copyColumnsClearNewSelection: "Desmarcar novos campos",
+    copyColumnsCurrentType: "Tipo atual: {type}",
+    copyColumnsSyncType: "Sincronizar tipos",
+    copyColumnsApplyWithTypes: "Adicionar {add} campos, sincronizar {sync} tipos",
   },
   diagram: {
     addTables: "Adicionar tabelas",

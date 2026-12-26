@@ -7026,6 +7026,11 @@ export default withEnglishFallback({
     partitionConfiguredRange: "Partizione per intervallo",
     partitionRangeWriteHint:
       "Le regole di intervallo vengono salvate con la tabella. Quando si aggiungono nuove righe nella griglia dati, i valori di partizione vuoti vengono compilati. L'intervallo include il limite inferiore ed esclude quello superiore; i valori non corrispondenti vengono assegnati a OTHER.",
+    copyColumnsSelectAllNew: "Seleziona tutti i nuovi campi",
+    copyColumnsClearNewSelection: "Deseleziona i nuovi campi",
+    copyColumnsCurrentType: "Tipo corrente: {type}",
+    copyColumnsSyncType: "Sincronizza tipo",
+    copyColumnsApplyWithTypes: "Aggiungi {add} campi, sincronizza {sync} tipi",
   },
   diagram: {
     addTables: "Aggiungi tabelle",

@@ -717,10 +717,12 @@ await ft.closeFolderHandle(folderHandleId);
 | `folderWriteText(folderHandleId, relativePath, content, { create? })`      | 通过 temp+fsync+rename 原子替换文件内容，失败时原文件保持完好。自动创建缺失的父目录。不返回值；渲染层永远不会获知绝对路径。对同一文件的并发保存由 rename 串行化：最后完成的写入生效，读方不会看到写了一半的文件。                            |
 | `folderWriteBinary(folderHandleId, relativePath, dataBase64, { create? })` | 以包含性校验原子写入 base64 原始字节（PNG/XLSX 导出），失败时保留原文件。单请求上限 8 MiB base64（约 6 MiB 原始字节），更大的载荷在 IPC 之前就会被拒绝。暂不支持分块上传：带 `offset` 或 `finish` 的请求会直接失败，而不是被当作整文件替换。 |
 | `closeFolderHandle(folderHandleId)`                                        | 释放授权。只释放由当前工作台实例创建的句柄；同一插件的其他工作台仍可继续读写。插件卸载或应用退出时由宿主清扫全部残留句柄。                                                                                                                   |
+| `recentFolders()`                                                          | 本次应用运行期间已授权的工程目录，最新在前、最多 10 条：`[{ id, name, label }]`。仅存内存、不落盘，重启后为空。                                                                                                                              |
+| `openFolderRef(id)`                                                        | 免对话框重开上述目录，返回 `{ folderHandleId, name, id, label }`，id 未知或目录已变化时返回 `null`。恢复时复用授权当时打开的目录句柄，因此不会落到被替换的目录上。                                                                           |
 
 绝对路径不会进入插件沙箱：句柄与历史条目都是不透明 id，句柄操作一律使用相对路径，`openFolderFile` 仅在宿主内部解析目标路径。授权根目录在 pick 时一次性 canonicalize 并 **冻结**，每次调用前按稳定目录身份重新校验（Unix 为 device/inode，Windows 为卷序列号/文件索引）——同路径换成另一个目录或换成符号链接都会被拒绝。读写与列举随后都从授权时打开的目录句柄出发（Unix 用 `openat`，Windows 用带 `RootDirectory` 的 `NtCreateFile`），因此即使替换发生在身份校验与操作之间，操作也无法被改道：写入只会落在用户当初选中的那个目录里。每个相对路径先做词法校验（禁止绝对路径与 `..` 组件），再逐组件 no-follow 走查：任何位置的符号链接都会被拒绝，包括会被误当成"缺失父目录"重建的悬空链接。缺失父目录逐级创建；分块写入先暂存到隐藏的临时条目，只有最后一块到达时才替换目标文件。写入使用原子 temp+fsync+rename，失败时原工程文件完好无损；句柄被撤销后，后续读、写与列举都会失败。这是单文件句柄模型的增量扩展：`pick` / `beginSave` / `onDrop` 保持原有的一次性语义。
 
-授权生命周期：活动句柄归创建它的工作台实例所有，可由 `closeFolderHandle` 主动释放；某个工作台关闭时只释放该实例创建的句柄，同一插件的其他工作台（标签页、停靠面板、浮动窗口）仍可继续读写；插件卸载或应用退出时由宿主释放全部残留句柄。授权不会跨应用会话保留，重启后需要重新选择目录。
+授权生命周期：活动句柄归创建它的工作台实例所有，可由 `closeFolderHandle` 主动释放；某个工作台关闭时只释放该实例创建的句柄，同一插件的其他工作台（标签页、停靠面板、浮动窗口）仍可继续读写。目录授权不落盘，只在本次应用运行期间有效——`recentFolders()` / `openFolderRef()` 回放的就是它，使插件切换工程时无需重复授权；卸载插件或退出应用即丢弃，重启后需要重新选择目录。
 
 ### 持久化 UI 状态
 

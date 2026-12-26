@@ -126,6 +126,9 @@ pub struct PluginFileState {
     /// plugin silent list/read/write within the canonical root without ever
     /// exposing the absolute path to the renderer.
     pub(crate) folders: Mutex<HashMap<String, folder::OpenFolder>>,
+    /// Folders granted during this app run, in memory only: a plugin can switch
+    /// back to a project without another native dialog, and a restart asks again.
+    pub(crate) session_grants: Mutex<Vec<folder::SessionGrant>>,
 }
 
 impl PluginFileState {
@@ -272,7 +275,7 @@ use drop::open_dropped_plugin_files;
 pub(crate) use folder::close_all_plugin_folders;
 use folder::{
     close_folder, folder_list, folder_resolve_entry, folder_write_bytes, folder_write_text, open_folder,
-    FolderHandleMeta, FolderListResult,
+    recent_folder_metas, resume_folder, FolderHandleMeta, FolderListResult, RecentFolderMeta,
 };
 pub use registry::close_all_plugin_files;
 use registry::{
@@ -441,14 +444,16 @@ pub async fn plugin_file_close(app: tauri::AppHandle, plugin_id: String, handle_
 // ──────────────────────────────────────────────────────────────────────────────
 
 /// Opens the native folder picker and returns a directory handle for exactly
-/// the folder the user selected. The renderer provides nothing beyond its
-/// plugin id; the consent is anchored inside this Rust-side dialog.
+/// the folder the user selected. The renderer provides nothing beyond its plugin
+/// id (and optionally an opaque id recorded earlier in this app run to start the
+/// dialog in); the consent is anchored inside this Rust-side dialog.
 #[tauri::command]
 pub async fn plugin_file_pick_folder(
     app: tauri::AppHandle,
     plugin_id: String,
     session_id: String,
     read_only: Option<bool>,
+    default_ref: Option<String>,
 ) -> Result<Option<FolderHandleMeta>, String> {
     if plugin_id.trim().is_empty() {
         return Err("plugin id is required".to_string());
@@ -456,7 +461,23 @@ pub async fn plugin_file_pick_folder(
     if session_id.trim().is_empty() {
         return Err("workbench session id is required".to_string());
     }
-    let dialog = app.dialog().file();
+    let mut dialog = app.dialog().file();
+    // Start the picker in a folder this plugin already opened during this run.
+    // The id only moves the dialog; the user still picks, so nothing is granted
+    // by it, and an id this plugin never received is ignored.
+    if let Some(reference) = default_ref.as_deref() {
+        let state = app.state::<PluginFileState>();
+        let start = {
+            let grants = state.inner().session_grants.lock().ok();
+            grants
+                .as_ref()
+                .and_then(|grants| grants.iter().find(|item| item.plugin_id == plugin_id && item.id == reference))
+                .map(|item| item.root.clone())
+        };
+        if let Some(directory) = start.filter(|path| path.is_dir()) {
+            dialog = dialog.set_directory(&directory);
+        }
+    }
     let (sender, receiver) = tokio::sync::oneshot::channel();
     dialog.pick_folder(move |path| {
         let _ = sender.send(path);
@@ -474,6 +495,35 @@ pub async fn plugin_file_pick_folder(
     .await
     .map_err(|error| error.to_string())?
     .map(Some)
+}
+
+/// Lists the folders this plugin was granted during this app run, newest first.
+/// Entries carry an opaque id and a masked label; the absolute path never leaves
+/// the host and nothing is persisted, so a restart starts from an empty list.
+#[tauri::command]
+pub async fn plugin_file_recent_folders(
+    app: tauri::AppHandle,
+    plugin_id: String,
+) -> Result<Vec<RecentFolderMeta>, String> {
+    let state = app.state::<PluginFileState>();
+    Ok(recent_folder_metas(state.inner(), &plugin_id))
+}
+
+/// Reopens a folder granted earlier in this app run without a dialog. Only ids
+/// this plugin received are accepted, the resumed grant clones the descriptor
+/// captured at consent time, and a grant whose directory changed is refused.
+#[tauri::command]
+pub async fn plugin_file_open_folder_ref(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    session_id: String,
+    reference: String,
+) -> Result<Option<FolderHandleMeta>, String> {
+    if plugin_id.trim().is_empty() {
+        return Err("plugin id is required".to_string());
+    }
+    let state = app.state::<PluginFileState>();
+    resume_folder(state.inner(), &plugin_id, &session_id, &reference)
 }
 
 /// Releases every folder grant owned by one plugin. Called when its workbench

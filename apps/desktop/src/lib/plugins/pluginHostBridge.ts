@@ -334,8 +334,8 @@ export interface PluginHostBridgeApi {
   finishFileSave?(pluginId: string, handleId: string): Promise<void>;
   /** Close any file handle, discarding unsaved state. */
   closeFileHandle?(pluginId: string, handleId: string): Promise<void>;
-  /** Native folder-picker dialog; resolves a directory handle the plugin can later enumerate/read/write silently. Null means the user cancelled. */
-  pickFolder?(pluginId: string, options?: { readOnly?: boolean }): Promise<{ folderHandleId: string; name: string; label: string } | null>;
+  /** Native folder-picker dialog; resolves a directory handle the plugin can later enumerate/read/write silently. Null means the user cancelled. `defaultRef` starts the dialog in a folder this plugin already opened during this app run. */
+  pickFolder?(pluginId: string, options?: { readOnly?: boolean; defaultRef?: string }): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null>;
   /** Recursively list entries under a granted folder handle, optionally filtering by extension. */
   folderList?(pluginId: string, folderHandleId: string, options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: FolderEntry[]; truncated: boolean }>;
   /** Read a file inside a granted folder handle as UTF-8 text. */
@@ -356,6 +356,14 @@ export interface PluginHostBridgeApi {
   folderWriteBinary?(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, options?: { create?: boolean }): Promise<void>;
   /** Close a directory handle, releasing the grant. */
   closeFolderHandle?(pluginId: string, folderHandleId: string): Promise<void>;
+  /**
+   * Folders granted during this app run, newest first: opaque ids plus masked
+   * labels, no absolute paths. Nothing is persisted, so the list is empty after a
+   * restart and the plugin asks for a folder again.
+   */
+  recentFolders?(pluginId: string): Promise<Array<{ id: string; name: string; label: string }>>;
+  /** Reopen a folder granted earlier in this app run without a dialog; ids this plugin never received resolve to null. */
+  openFolderRef?(pluginId: string, reference: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null>;
   /** Whether this host receives OS file drops on the plugin's behalf (desktop only). */
   receiveOsDrops?: boolean;
   /** Whether this host can subscribe to host observation events; presence gates the `observations` capability. */
@@ -1155,10 +1163,8 @@ export class PluginHostBridge {
     if (method === "host.pickFolder") {
       if (!this.api.pickFolder) throw new Error("Host folder picking is unavailable");
       const input = requireRecord(params, "host.pickFolder params");
-      // `defaultRef` (start the dialog in a previously granted folder) needs the
-      // persisted grants that are not part of this release: it is ignored rather
-      // than rejected, so a plugin that used it still gets a working dialog.
-      return this.api.pickFolder(this.plugin.manifest.id, { readOnly: input.readOnly === true });
+      const defaultRef = typeof input.defaultRef === "string" && input.defaultRef ? input.defaultRef : undefined;
+      return this.api.pickFolder(this.plugin.manifest.id, { readOnly: input.readOnly === true, defaultRef });
     }
     if (method === "host.folderList") {
       const input = requireRecord(params, "host.folderList params");
@@ -1204,6 +1210,15 @@ export class PluginHostBridge {
       if (!this.api.closeFolderHandle) throw new Error("Host folder handle is unavailable");
       await this.api.closeFolderHandle(this.plugin.manifest.id, requireHandleId(input.folderHandleId));
       return null;
+    }
+    if (method === "host.recentFolders") {
+      if (!this.api.recentFolders) throw new Error("Host recent folders are unavailable");
+      return this.api.recentFolders(this.plugin.manifest.id);
+    }
+    if (method === "host.openFolderRef") {
+      const input = requireRecord(params, "host.openFolderRef params");
+      if (!this.api.openFolderRef) throw new Error("Host folder reopening is unavailable");
+      return this.api.openFolderRef(this.plugin.manifest.id, requireString(input.reference));
     }
     if (method === "host.storageGet") {
       this.requirePermission("host.storage");
@@ -1809,6 +1824,9 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
         folderWriteText: (folderHandleId, relativePath, content, options) => request('host.folderWriteText', { folderHandleId, relativePath, content, create: options?.create !== false }),
         folderWriteBinary: (folderHandleId, relativePath, dataBase64, options) => request('host.folderWriteBinary', { folderHandleId, relativePath, dataBase64, create: options?.create !== false }),
         closeFolderHandle: (folderHandleId) => request('host.closeFolderHandle', { folderHandleId }),
+        // Session-scoped recents: opaque ids only, valid until the app exits.
+        recentFolders: () => request('host.recentFolders'),
+        openFolderRef: (reference) => request('host.openFolderRef', { reference }),
         onDragState: (listener) => { listeners.dragstate.add(listener); return () => listeners.dragstate.delete(listener); },
         onDrop: (listener) => { listeners.filedrop.add(listener); return () => listeners.filedrop.delete(listener); },
       }),

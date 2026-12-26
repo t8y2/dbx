@@ -3007,6 +3007,8 @@ pub fn run() {
             commands::plugin_file::plugin_file_write,
             commands::plugin_file::plugin_file_close,
             commands::plugin_file::plugin_file_pick_folder,
+            commands::plugin_file::plugin_file_recent_folders,
+            commands::plugin_file::plugin_file_open_folder_ref,
             commands::plugin_file::plugin_file_folder_close_all,
             commands::plugin_file::plugin_file_folder_close_session,
             commands::plugin_file::plugin_file_folder_list,

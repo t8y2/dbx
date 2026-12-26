@@ -33,6 +33,10 @@ const MAX_DIR_CHILDREN: usize = 2000;
 /// entries that are filtered out or skipped, which keeps worst-case walk time
 /// bounded as a directory tree grows.
 const MAX_FOLDER_SCAN_ENTRIES: usize = 10_000;
+/// How many folders one plugin may keep open in the in-memory recent list. The
+/// list lives for the process only, so a few entries are enough for the usual
+/// project rotation while bounding retained descriptors.
+const MAX_SESSION_GRANTS: usize = 10;
 /// Ceiling for one `folderWriteBinary` request expressed as base64 characters,
 /// matching the bridge validator and the documented contract (8 MiB of base64,
 /// about 6 MiB of file bytes).
@@ -189,6 +193,34 @@ pub(crate) struct OpenFolder {
     read_only: bool,
 }
 
+/// A folder the user consented to during this app run, kept in memory so a
+/// plugin can switch back to a project without another native dialog.
+///
+/// Nothing is written to disk and nothing survives the process: a restart asks
+/// again, and uninstalling the plugin drops its entries. The resumed grant reuses
+/// the descriptor opened at consent time, so resuming never re-opens a path that
+/// could meanwhile point at a different directory.
+pub(crate) struct SessionGrant {
+    pub(crate) id: String,
+    pub(crate) plugin_id: String,
+    pub(crate) root: PathBuf,
+    pub(crate) name: String,
+    pub(crate) label: String,
+    pub(super) identity: DirIdentity,
+    pub(crate) handle: Arc<File>,
+    pub(crate) read_only: bool,
+}
+
+/// Plugin-facing entry for the in-memory recent list: an opaque id, a display
+/// name and a masked label. The absolute path never leaves the host.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RecentFolderMeta {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) label: String,
+}
+
 /// The verified anchor for one call: the frozen canonical path plus the
 /// directory descriptor every filesystem operation must start from. Returned by
 /// [`check_root_unchanged`] so no caller can fall back to opening the path
@@ -217,6 +249,10 @@ impl GrantRoot {
 pub(crate) struct FolderHandleMeta {
     pub(crate) folder_handle_id: String,
     pub(crate) name: String,
+    /// Opaque id of the in-memory recent entry, so the plugin can switch back to
+    /// this folder later in the same app run without another dialog.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<String>,
     /// Masked path label for the plugin's UI (see `display_label`).
     pub(crate) label: String,
 }
@@ -284,19 +320,139 @@ fn open_folder_impl(
     let name = canonical.file_name().and_then(|value| value.to_str()).unwrap_or("project").to_string();
     let label = display_label(&canonical);
     let folder_handle_id = Uuid::new_v4().to_string();
+    let handle = Arc::new(handle);
+    let recent_id = remember_session_grant(
+        state,
+        plugin_id,
+        SessionGrant {
+            id: String::new(),
+            plugin_id: plugin_id.to_string(),
+            root: canonical.clone(),
+            name: name.clone(),
+            label: label.clone(),
+            identity,
+            handle: handle.clone(),
+            read_only,
+        },
+    );
     let mut folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
     folders.insert(
         folder_handle_id.clone(),
         OpenFolder {
             root: canonical,
             identity,
-            handle: Arc::new(handle),
+            handle,
             plugin_id: plugin_id.to_string(),
             session_id: session_id.to_string(),
             read_only,
         },
     );
-    Ok(FolderHandleMeta { folder_handle_id, name, label })
+    Ok(FolderHandleMeta { folder_handle_id, name, id: Some(recent_id), label })
+}
+
+/// Records one consent in the in-memory recent list and returns its stable id.
+/// Records are keyed by (plugin, canonical root): selecting the same folder again
+/// keeps the id the plugin already knows.
+fn remember_session_grant(state: &PluginFileState, plugin_id: &str, mut grant: SessionGrant) -> String {
+    let Ok(mut grants) = state.session_grants.lock() else {
+        return Uuid::new_v4().to_string();
+    };
+    if let Some(existing) = grants.iter_mut().find(|item| item.plugin_id == plugin_id && item.root == grant.root) {
+        // Drop the stale entry and re-insert it at the front below, keeping the id.
+        grant.id = existing.id.clone();
+        existing.handle = grant.handle.clone();
+        existing.identity = grant.identity;
+        existing.read_only = grant.read_only;
+        let id = existing.id.clone();
+        let moved = grants.iter().position(|item| item.id == id).map(|index| grants.remove(index));
+        if let Some(moved) = moved {
+            grants.insert(0, moved);
+        }
+        return id;
+    }
+    if grant.id.is_empty() {
+        grant.id = Uuid::new_v4().to_string();
+    }
+    let id = grant.id.clone();
+    grants.insert(0, grant);
+    // Keep the list small: only this plugin's own entries are capped.
+    let mut seen = 0usize;
+    grants.retain(|item| {
+        if item.plugin_id != plugin_id {
+            return true;
+        }
+        seen += 1;
+        seen <= MAX_SESSION_GRANTS
+    });
+    id
+}
+
+/// Lists the folders this plugin was granted during this app run, newest first.
+pub(crate) fn recent_folder_metas(state: &PluginFileState, plugin_id: &str) -> Vec<RecentFolderMeta> {
+    let Ok(grants) = state.session_grants.lock() else {
+        return Vec::new();
+    };
+    grants
+        .iter()
+        .filter(|item| item.plugin_id == plugin_id)
+        .map(|item| RecentFolderMeta { id: item.id.clone(), name: item.name.clone(), label: item.label.clone() })
+        .collect()
+}
+
+/// Reopens a folder granted earlier in this app run without a dialog.
+///
+/// The resumed grant clones the descriptor captured at consent time, so the new
+/// handle references the very same directory object — resuming cannot land on a
+/// replacement directory, and no path is opened again.
+pub(super) fn resume_folder(
+    state: &PluginFileState,
+    plugin_id: &str,
+    session_id: &str,
+    reference: &str,
+) -> Result<Option<FolderHandleMeta>, String> {
+    if session_id.trim().is_empty() {
+        return Err("workbench session id is required".to_string());
+    }
+    let grant = {
+        let Ok(grants) = state.session_grants.lock() else {
+            return Ok(None);
+        };
+        let Some(found) = grants.iter().find(|item| item.plugin_id == plugin_id && item.id == reference) else {
+            return Ok(None);
+        };
+        SessionGrant {
+            id: found.id.clone(),
+            plugin_id: found.plugin_id.clone(),
+            root: found.root.clone(),
+            name: found.name.clone(),
+            label: found.label.clone(),
+            identity: found.identity,
+            handle: found.handle.clone(),
+            read_only: found.read_only,
+        }
+    };
+    // A grant the user revoked (folder deleted or replaced) must not be resumed.
+    let held = identity_of(&grant.handle).map_err(|_| "granted folder is no longer accessible".to_string())?;
+    if held != grant.identity {
+        log::warn!("plugin folder: refusing to resume a grant whose directory changed");
+        return Ok(None);
+    }
+    let folder_handle_id = Uuid::new_v4().to_string();
+    {
+        let mut folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
+        folders.insert(
+            folder_handle_id.clone(),
+            OpenFolder {
+                root: grant.root,
+                identity: grant.identity,
+                handle: grant.handle,
+                plugin_id: plugin_id.to_string(),
+                session_id: session_id.to_string(),
+                read_only: grant.read_only,
+            },
+        );
+    }
+    Ok(Some(FolderHandleMeta { folder_handle_id, name: grant.name, id: Some(grant.id), label: grant.label }))
 }
 
 /// Looks up a handle and enforces plugin ownership. Callers **must** invoke
@@ -1396,6 +1552,11 @@ pub(crate) fn close_all_plugin_folders(state: &PluginFileState, plugin_id: &str)
     if closed > 0 {
         log::info!("plugin folder sweep reclaimed {closed} entries for plugin \"{plugin_id}\"");
     }
+    // The in-memory recent list is part of the grant the user gave this plugin:
+    // unloading it keeps a reinstall from resuming folders silently.
+    if let Ok(mut grants) = state.session_grants.lock() {
+        grants.retain(|item| item.plugin_id != plugin_id);
+    }
     closed
 }
 
@@ -2224,6 +2385,53 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&mine);
         let _ = std::fs::remove_dir_all(&theirs);
+    }
+
+    /// The in-memory recent list is what lets a plugin switch projects without
+    /// another dialog: resuming clones the descriptor captured at consent time.
+    #[test]
+    fn session_recent_list_resumes_without_a_dialog() {
+        let dir = temp_dir("session-resume");
+        std::fs::write(dir.join("keep.erm"), "PROJECT").unwrap();
+        let state = PluginFileState::default();
+        let first = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+        let recent_id = first.id.clone().expect("pick returns an opaque recent id");
+
+        let metas = recent_folder_metas(&state, OWNER);
+        assert_eq!(metas.len(), 1);
+        assert_eq!(metas[0].id, recent_id);
+        // Another plugin never sees this entry.
+        assert!(recent_folder_metas(&state, OTHER).is_empty());
+
+        let resumed = resume_folder(&state, OWNER, "session-b", &recent_id).unwrap().expect("resume");
+        assert_ne!(resumed.folder_handle_id, first.folder_handle_id);
+        assert_eq!(resumed.id.as_deref(), Some(recent_id.as_str()));
+        assert_eq!(folder_read_text(&state, OWNER, &resumed.folder_handle_id, "keep.erm").unwrap(), "PROJECT");
+
+        // The resumed handle belongs to the requesting workbench and is swept
+        // with it, while the original stays usable.
+        assert!(resume_folder(&state, OTHER, SESSION, &recent_id).unwrap().is_none());
+        assert_eq!(close_session_folders(&state, OWNER, "session-b"), 1);
+        assert_eq!(folder_read_text(&state, OWNER, &first.folder_handle_id, "keep.erm").unwrap(), "PROJECT");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Uninstalling drops the in-memory grants, so a reinstall cannot resume a
+    /// folder the previous installation was allowed to use.
+    #[test]
+    fn uninstall_drops_session_grants() {
+        let dir = temp_dir("session-uninstall");
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+        let recent_id = meta.id.clone().expect("recent id");
+
+        crate::commands::plugin_file::folder::close_all_plugin_folders(&state, OWNER);
+        assert!(recent_folder_metas(&state, OWNER).is_empty());
+        assert!(resume_folder(&state, OWNER, SESSION, &recent_id).unwrap().is_none());
+        assert!(folder_list(&state, OWNER, &meta.folder_handle_id, None, None).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

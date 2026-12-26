@@ -9283,6 +9283,7 @@ export default withEnglishFallback({
     sidebarObjectInfoModeCommentInline: "註解（緊接名稱）",
     sidebarObjectInfoModeCommentAligned: "註解（同層對齊）",
     sidebarObjectInfoModeCommentRight: "註解（靠右對齊）",
+    sidebarObjectInfoModeCommentBelow: "註解（顯示於名稱下方）",
     sidebarObjectInfoModeSize: "物件大小",
     sidebarObjectInfoModeCommentAndSize: "註解 + 物件大小",
     sidebarObjectInfoModeHidden: "不顯示",

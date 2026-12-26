@@ -11638,6 +11638,7 @@ export default withEnglishFallback({
     searchFontStack: "Cerca o inserisci font, separati da virgola",
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",
+    sidebarObjectInfoModeCommentBelow: "Commento (visualizzato sotto il nome)",
     mcpWindowsNative: "Installazione diretta dall'app desktop, senza PowerShell o CMD.",
     mcpManualCommands: "Comando di installazione manuale (solo copia)",
     mcpCmdUnavailable: "CMD supporta solo Windows x64; è necessario prima ottenere un numero di versione stabile.",

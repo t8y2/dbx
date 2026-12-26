@@ -146,7 +146,7 @@ import { orderSidebarConnectionUtilitiesForDisplay } from "@/lib/sidebar/sidebar
 import { sidebarDisplayTableName } from "@/lib/sidebar/sidebarTableNameDisplay";
 import { refreshSidebarDatabaseAliases } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
-import { canTreeNodePin, sidebarPinnedActionSlotWidthPx, alignedSidebarCommentLabelWidths, isSidebarCommentAlignableNode, sidebarTreeNaturalContentWidth, sidebarTreeNodeComment, usesFullWidthTreeLabel } from "@/lib/sidebar/sidebarTreeItemLayout";
+import { canTreeNodePin, sidebarPinnedActionSlotWidthPx, alignedSidebarCommentLabelWidths, isSidebarCommentAlignableNode, sidebarTreeNaturalContentWidth, sidebarTreeCommentBelowName, sidebarTreeNodeComment, usesFullWidthTreeLabel } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarHorizontalWheelDelta } from "@/lib/sidebar/sidebarScrollbar";
 import { formatSidebarObjectStorage, sidebarTableStorageScopes, supportsSidebarTableStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { sidebarScrollbarGeometry as calculateSidebarScrollbarGeometry } from "@/lib/sidebar/sidebarScrollbar";
@@ -614,6 +614,7 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
         currentScrollTop: scroller.scrollTop,
         viewportHeight: scroller.clientHeight,
         scrollHeight: scroller.scrollHeight,
+        rowTop: sidebarRowOffset(searchIndex),
         rowHeight: sidebarTreeRowHeight.value,
         topOcclusionHeight: sidebarTreeRowHeight.value + connectionHeaderHeight,
         align: "nearest",
@@ -1061,8 +1062,27 @@ const flatNodes = computed<FlatTreeNode[]>(() => {
     sidebarObjectDisplay: settingsStore.editorSettings.sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,
   });
-  return isTreeSearchFiltering.value ? nodes : insertConnectionIndexSearchControls(nodes, indexSearchConnectionIds.value);
+  const visibleRows = isTreeSearchFiltering.value ? nodes : insertConnectionIndexSearchControls(nodes, indexSearchConnectionIds.value);
+  if (settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-below") return visibleRows;
+  const rowHeight = sidebarTreeRowHeight.value;
+  const fontSize = settingsStore.editorSettings.sidebarFontSize;
+  // A two-line row needs space for the name, scaled comment and row padding.
+  const commentRowHeight = Math.max(rowHeight + 12, Math.ceil(fontSize * 2.5 + 8));
+  let offset = 0;
+  return visibleRows.map((item) => {
+    const size = sidebarTreeCommentBelowName(item.node) ? commentRowHeight : rowHeight;
+    const row = { ...item, size, offset };
+    offset += size;
+    return row;
+  });
 });
+
+function sidebarRowOffset(index: number): number {
+  const rows = flatNodes.value;
+  const last = rows[rows.length - 1];
+  if (index === rows.length && last?.offset !== undefined) return last.offset + (last.size ?? sidebarTreeRowHeight.value);
+  return rows[index]?.offset ?? index * sidebarTreeRowHeight.value;
+}
 
 // Debug instrumentation for the "expanded tree leaves the scroll shell stuck
 // (e.g. Dameng connection expanded and the viewport froze near half height)"
@@ -1204,7 +1224,7 @@ const sidebarTreeNaturalWidthItems = computed(() => {
   return sidebarTreeLeadingWidthItems.value.map((item) => {
     const { depth, node } = item;
     const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
-    const comment = mode.startsWith("comment-") ? (sidebarTreeNodeComment(node, settingsStore.editorSettings.sidebarShowConnectionNotes) ?? undefined) : undefined;
+    const comment = mode.startsWith("comment-") && !(mode === "comment-below" && sidebarTreeCommentBelowName(node)) ? (sidebarTreeNodeComment(node, settingsStore.editorSettings.sidebarShowConnectionNotes) ?? undefined) : undefined;
     const config = node.connectionId ? store.getConfig(node.connectionId) : undefined;
     const leadingExtraWidth = item.leadingExtraWidth + (node.pinned || store.isTreeNodePinned(node) ? sidebarPinnedActionSlotWidthPx : 0);
     let trailingWidth = showSidebarRowProductionBadge(node, config) && !isSidebarProductionContainer(node) ? 24 : 0;
@@ -1354,6 +1374,7 @@ async function restoreSidebarTreeScrollAfterRendererSwitch(virtual: boolean, sna
       virtual,
       scroller: next,
       rowHeight: sidebarTreeRowHeight.value,
+      getRowOffset: sidebarRowOffset,
       getNodeIndex: (nodeId) => flatTreeIndex.value.flatNodeIndexById.get(nodeId),
     });
     if (snapshot.scrollLeft > 0) next.scrollLeft = snapshot.scrollLeft;
@@ -1566,26 +1587,34 @@ watch(
 );
 
 const stickyContainerIndex = computed(() => {
-  if (isTreeSearchFiltering.value) return -1;
-  if (!useVirtualTree.value) return plainStickyContainerIndex.value;
   const nodes = flatNodes.value;
-  const len = nodes.length;
-  if (len === 0) return -1;
-
-  const topIndex = Math.min(Math.floor(stickyScrollTop.value / sidebarTreeRowHeight.value), len - 1);
+  const rowHeight = sidebarTreeRowHeight.value;
+  const scrollTop = stickyScrollTop.value;
+  let topIndex = Math.min(Math.floor(scrollTop / rowHeight), nodes.length - 1);
+  if (nodes[0]?.offset !== undefined) {
+    let start = 0;
+    let end = nodes.length;
+    while (end - start > 1) {
+      const middle = Math.floor((start + end) / 2);
+      if (nodes[middle]!.offset! <= scrollTop) start = middle;
+      else end = middle;
+    }
+    topIndex = start;
+  }
+  if (isTreeSearchFiltering.value) return { index: -1, topIndex };
+  if (!useVirtualTree.value) return { index: plainStickyContainerIndex.value, topIndex };
   const containerIndex = flatTreeIndex.value.stickyContainerIndexByIndex[topIndex] ?? -1;
-  if (containerIndex < 0) return -1;
-  return stickyScrollTop.value > containerIndex * sidebarTreeRowHeight.value ? containerIndex : -1;
+  const containerTop = nodes[containerIndex]?.offset ?? containerIndex * rowHeight;
+  return { index: containerIndex >= 0 && scrollTop > containerTop ? containerIndex : -1, topIndex };
 });
 
-const stickyNode = computed<FlatTreeNode | null>(() => flatNodes.value[stickyContainerIndex.value] ?? null);
+const stickyNode = computed<FlatTreeNode | null>(() => flatNodes.value[stickyContainerIndex.value.index] ?? null);
 
 const stickyConnectionIndex = computed(() => {
   if (isTreeSearchFiltering.value || stickyScrollTop.value <= 0) return -1;
   if (!useVirtualTree.value) return plainStickyConnectionIndex.value;
-  const topIndex = Math.min(Math.floor(stickyScrollTop.value / sidebarTreeRowHeight.value), flatNodes.value.length - 1);
-  const index = flatTreeIndex.value.connectionIndexByIndex[topIndex] ?? -1;
-  return index >= 0 && stickyScrollTop.value > index * sidebarTreeRowHeight.value ? index : -1;
+  const index = flatTreeIndex.value.connectionIndexByIndex[stickyContainerIndex.value.topIndex] ?? -1;
+  return index >= 0 && stickyScrollTop.value > sidebarRowOffset(index) ? index : -1;
 });
 const stickyConnection = computed(() => {
   const connection = flatNodes.value[stickyConnectionIndex.value];
@@ -1596,7 +1625,7 @@ const stickyConnectionStyle = computed<CSSProperties>(() => {
   const height = sidebarTreeRowHeight.value;
   const nextBoundary = flatTreeIndex.value.nextBoundaryIndexByIndex[stickyConnectionIndex.value] ?? -1;
   if (nextBoundary < 0) return { height: `${height}px` };
-  let distance = nextBoundary * height - stickyScrollTop.value;
+  let distance = sidebarRowOffset(nextBoundary) - stickyScrollTop.value;
   if (!useVirtualTree.value) {
     const scroller = plainTreeScrollerRef.value;
     const nextId = flatNodes.value[nextBoundary]?.id;
@@ -1629,10 +1658,9 @@ function buildTableSearchScopeIndex(nodes: readonly FlatTreeNode[]): (StickyTabl
 const tableSearchScopeByIndex = computed(() => buildTableSearchScopeIndex(flatNodes.value));
 
 const stickyTableSearchScope = computed(() => {
-  const containerIndex = stickyContainerIndex.value;
+  const { index: containerIndex, topIndex } = stickyContainerIndex.value;
   if (containerIndex < 0) return null;
   // The search row pins as it reaches the bottom of the database header.
-  const topIndex = Math.min(Math.floor(stickyScrollTop.value / sidebarTreeRowHeight.value), flatNodes.value.length - 1);
   const nextNode = flatNodes.value[topIndex + 1];
   const index = nextNode && isSidebarTableSearchControlNode(nextNode.node) ? topIndex + 1 : topIndex;
   const scope = tableSearchScopeByIndex.value[index];
@@ -1641,7 +1669,8 @@ const stickyTableSearchScope = computed(() => {
   // Remove only the search row before it would cover that sibling. Database
   // and connection boundaries still push the complete overlay out below.
   const scopeEndsInSameContainer = flatTreeIndex.value.stickyContainerIndexByIndex[scope.endIndex] === containerIndex;
-  if (scopeEndsInSameContainer && scope.endIndex * sidebarTreeRowHeight.value - stickyScrollTop.value <= 2 * sidebarTreeRowHeight.value) return null;
+  const scopeEndTop = flatNodes.value[scope.endIndex]?.offset ?? scope.endIndex * sidebarTreeRowHeight.value;
+  if (scopeEndsInSameContainer && scopeEndTop - stickyScrollTop.value <= 2 * sidebarTreeRowHeight.value) return null;
   return scope;
 });
 const stickyTableSearchNode = computed(() => stickyTableSearchScope.value?.item ?? null);
@@ -1669,7 +1698,7 @@ watch(
 const stickyHeaderHeight = computed(() => sidebarTreeRowHeight.value * (stickyTableSearchNode.value ? 2 : 1));
 
 const stickyHeaderStyle = computed<CSSProperties>(() => {
-  const currentIndex = stickyContainerIndex.value;
+  const currentIndex = stickyContainerIndex.value.index;
   if (currentIndex < 0) return {};
   const node = flatNodes.value[currentIndex];
   if (!node) return {};
@@ -1677,7 +1706,8 @@ const stickyHeaderStyle = computed<CSSProperties>(() => {
   const nextBoundaryIndex = flatTreeIndex.value.nextBoundaryIndexByIndex[currentIndex] ?? -1;
   const nextCollisionIndex = nextContainerIndex < 0 ? nextBoundaryIndex : nextBoundaryIndex < 0 ? nextContainerIndex : Math.min(nextContainerIndex, nextBoundaryIndex);
   if (nextCollisionIndex < 0) return {};
-  let distanceToNext = nextCollisionIndex * sidebarTreeRowHeight.value - stickyScrollTop.value;
+  const nextTop = flatNodes.value[nextCollisionIndex]?.offset ?? nextCollisionIndex * sidebarTreeRowHeight.value;
+  let distanceToNext = nextTop - stickyScrollTop.value;
   if (!useVirtualTree.value) {
     const scroller = plainTreeScrollerRef.value;
     const nextNodeId = flatNodes.value[nextCollisionIndex]?.id;
@@ -1735,7 +1765,7 @@ watch(flatNodes, (nodes, previousNodes) => {
       sidebarContextMenuTarget.value = null;
     }
   }
-  stickyScrollTop.value = Math.min(stickyScrollTop.value, Math.max(0, nodes.length * sidebarTreeRowHeight.value - sidebarScrollMetrics.value.clientHeight));
+  stickyScrollTop.value = Math.min(stickyScrollTop.value, Math.max(0, sidebarRowOffset(nodes.length) - sidebarScrollMetrics.value.clientHeight));
   void nextTick(scheduleSidebarScrollMetricsUpdate);
   // After a structural change (list grew/shrunk, e.g. a Dameng connection
   // expands or collapses) or a same-length search projection replacement,
@@ -2063,7 +2093,8 @@ async function scrollToSidebarNode(nodeId: string, options?: { align?: SidebarNo
     currentScrollTop: scroller.scrollTop,
     viewportHeight: scroller.clientHeight,
     scrollHeight: scroller.scrollHeight,
-    rowHeight: sidebarTreeRowHeight.value,
+    rowTop: sidebarRowOffset(index),
+    rowHeight: flatNodes.value[index]?.size ?? sidebarTreeRowHeight.value,
     topOcclusionHeight: topOcclusionHeightForSidebarNode(nodeId),
     ...(options?.align ? { align: options.align } : {}),
   });
@@ -3171,7 +3202,8 @@ async function selectActiveTabSidebarNode(options: { scroll: boolean }): Promise
     currentScrollTop: scroller.scrollTop,
     viewportHeight: scroller.clientHeight,
     scrollHeight: scroller.scrollHeight,
-    rowHeight: sidebarTreeRowHeight.value,
+    rowTop: sidebarRowOffset(index),
+    rowHeight: flatNodes.value[index]?.size ?? sidebarTreeRowHeight.value,
     topOcclusionHeight: topOcclusionHeightForSidebarNode(match.id),
   });
   if (nextScrollTop !== scroller.scrollTop) {
@@ -3755,7 +3787,8 @@ defineExpose({
           @click="clearSidebarSelection"
           @wheel="onTreeWheel"
           :items="flatNodes"
-          :item-size="sidebarTreeRowHeight"
+          :item-size="flatNodes[0]?.size === undefined ? sidebarTreeRowHeight : null"
+          :min-item-size="sidebarTreeRowHeight"
           :buffer="SIDEBAR_TREE_SCROLL_BUFFER"
           :prerender="SIDEBAR_TREE_PRERENDER_COUNT"
           :skip-hover="true"
@@ -3772,6 +3805,7 @@ defineExpose({
               :pending-rename="pendingRenameNodeId === item.node.id"
               :highlighted="highlightedNodeId === item.node.id"
               :comment-label-width="sidebarCommentLabelWidths.get(item.node.id)"
+              :row-size="item.size"
               @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
               @rename-started="pendingRenameNodeId = null"
               @group-created="startRenamingCreatedGroup"
@@ -3834,6 +3868,7 @@ defineExpose({
               :pending-rename="pendingRenameNodeId === item.node.id"
               :highlighted="highlightedNodeId === item.id"
               :comment-label-width="sidebarCommentLabelWidths.get(item.node.id)"
+              :row-size="item.size"
               @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
               @rename-started="pendingRenameNodeId = null"
               @group-created="startRenamingCreatedGroup"
@@ -4123,6 +4158,10 @@ defineExpose({
      any overflow instead of letting the layout drift. */
   height: var(--sidebar-tree-row-height, 28px);
   overflow: clip;
+}
+
+.connection-tree-scroller :deep(.vue-recycle-scroller__item-view:has([data-sidebar-comment-below])) {
+  height: auto;
 }
 
 .connection-tree-scroller.sidebar-tree-horizontal-scroll :deep(.vue-recycle-scroller__item-view) {

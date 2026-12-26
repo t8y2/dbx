@@ -10,10 +10,11 @@ import {
   shouldFetchSchemaDiffDdl,
   type SchemaDiffMetadataApi,
   type SchemaDiffMetadataProgress,
+  type SchemaDiffTableMetadataBatch,
 } from "../../schema/schemaDiffMetadataLoad";
 import { getSchemaDiffNextProgressStep, shouldLoadSchemaDiffExtraObjectPhase, shouldLoadSchemaDiffExtraObjects, shouldLoadSchemaDiffRoutines } from "../../schema/schemaDiffProgress";
 import { DEFAULT_MYSQL_OPTIONS, DEFAULT_POSTGRES_OPTIONS } from "../../../types/schemaDiff";
-import type { TableInfo } from "../../../types/database";
+import type { ColumnInfo, IndexInfo, TableInfo } from "../../../types/database";
 
 const tableInfo = (name: string, table_type = "BASE TABLE") => ({ name, table_type }) as TableInfo;
 
@@ -38,6 +39,112 @@ describe("deferred SQL Server table DDL", () => {
     expect(getTableDdl.mock.calls.map((call) => call[3])).toEqual(["added"]);
     expect(getColumns).toHaveBeenCalledTimes(2);
     expect(details.map((detail) => detail.ddl)).toEqual(["", "CREATE TABLE added"]);
+  });
+});
+
+describe("batched SQL Server schema-diff metadata", () => {
+  const twelveTables = Array.from({ length: 12 }, (_, index) => tableInfo(`t${index}`));
+  const batchContext = { connectionId: "c", database: "d", schema: "dbo", dbType: "sqlserver", options: DEFAULT_MYSQL_OPTIONS };
+  const batch: SchemaDiffTableMetadataBatch = {
+    columns: { t0: [{ name: "id" } as ColumnInfo] },
+    indexes: { t1: [{ name: "idx" } as IndexInfo] },
+    foreignKeys: {},
+    triggers: {},
+  };
+
+  function batchApi(load: unknown) {
+    return {
+      getTableDdl: vi.fn(async () => ""),
+      getColumns: vi.fn(async () => []),
+      listIndexes: vi.fn(async () => []),
+      listForeignKeys: vi.fn(async () => []),
+      listTriggers: vi.fn(async () => []),
+      loadSchemaDiffMetadata: load as SchemaDiffMetadataApi["loadSchemaDiffMetadata"],
+    };
+  }
+
+  it("loads SQL Server metadata in one batch above the table threshold", async () => {
+    const load = vi.fn(async () => batch);
+    const api = batchApi(load);
+    const details = await loadSchemaDetails(twelveTables, batchContext, api);
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load.mock.calls[0].slice(0, 3)).toEqual(["c", "d", "dbo"]);
+    expect(api.getColumns).not.toHaveBeenCalled();
+    expect(api.listIndexes).not.toHaveBeenCalled();
+    expect(api.listForeignKeys).not.toHaveBeenCalled();
+    expect(api.listTriggers).not.toHaveBeenCalled();
+    expect(details).toHaveLength(12);
+    expect(details[0].columns).toEqual(batch.columns.t0);
+    expect(details[1].indexes).toEqual(batch.indexes.t1);
+  });
+
+  it("loads only DDL for views and keeps them out of the catalog batch", async () => {
+    const views = twelveTables.map((table) => tableInfo("v_" + table.name, "VIEW"));
+    const context = { ...batchContext, options: { ...batchContext.options, views: true } };
+    const load = vi.fn(async () => batch);
+    const api = batchApi(load);
+    await loadSchemaDetails(views, { ...context, options: { ...context.options, tables: false } }, api);
+    expect(load).not.toHaveBeenCalled();
+    expect(api.getTableDdl).toHaveBeenCalledTimes(views.length);
+    const details = await loadSchemaDetails([...views, ...twelveTables], context, api);
+    expect(load).toHaveBeenCalledWith(
+      "c",
+      "d",
+      "dbo",
+      twelveTables.map((table) => table.name),
+    );
+    expect(details[0].columns).toEqual([]);
+    expect(details[views.length].columns).toEqual(batch.columns.t0);
+  });
+
+  it("falls back to the per-table readers when the batch fails", async () => {
+    const load = vi.fn(async () => {
+      throw new Error("batch unavailable");
+    });
+    const api = batchApi(load);
+    const details = await loadSchemaDetails(twelveTables, batchContext, api);
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(api.getColumns).toHaveBeenCalledTimes(12);
+    expect(api.listIndexes).toHaveBeenCalledTimes(12);
+    expect(details).toHaveLength(12);
+    expect(details.every((detail) => detail.columns.length === 0)).toBe(true);
+  });
+
+  it("does not batch small schemas, other engines, or stubs without the batch", async () => {
+    const load = vi.fn(async () => batch);
+
+    const smallSchema = await loadSchemaDetails(twelveTables.slice(0, 11), batchContext, batchApi(load));
+    expect(load).not.toHaveBeenCalled();
+    expect(smallSchema).toHaveLength(11);
+
+    await loadSchemaDetails(twelveTables, { ...batchContext, dbType: "mysql" }, batchApi(load));
+    await loadSchemaDetails(twelveTables, { ...batchContext, driverProfile: "sqlserver-legacy" }, batchApi(load));
+    await loadSchemaDetails(twelveTables, { ...batchContext, options: { ...batchContext.options, refreshMetadata: false } }, batchApi(load));
+    expect(load).not.toHaveBeenCalled();
+
+    const apiWithoutBatch: SchemaDiffMetadataApi = { getTableDdl: vi.fn(async () => ""), getColumns: vi.fn(async () => []), listIndexes: vi.fn(async () => []), listForeignKeys: vi.fn(async () => []), listTriggers: vi.fn(async () => []) };
+    const details = await loadSchemaDetails(twelveTables, batchContext, apiWithoutBatch);
+    expect(details).toHaveLength(12);
+  });
+
+  it("keeps the lane lifecycle identical to the per-table path", async () => {
+    const load = vi.fn(async () => batch);
+    const api = batchApi(load);
+    await loadSchemaDetails(twelveTables, batchContext, api);
+    expect(schemaDiffMetadataLaneCountForTests()).toBe(0);
+
+    const controller = new AbortController();
+    const stalled = vi.fn(
+      () =>
+        new Promise<SchemaDiffTableMetadataBatch>((_, reject) => {
+          controller.abort();
+          reject(new Error("aborted"));
+        }),
+    );
+    await expect(loadSchemaDetails(twelveTables, { ...batchContext, signal: controller.signal }, batchApi(stalled))).rejects.toThrow();
+    expect(schemaDiffMetadataLaneCountForTests()).toBe(0);
   });
 });
 

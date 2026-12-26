@@ -385,8 +385,8 @@ export function importDataTypeForDatabase(inferredType: ImportInferredType, data
       if (databaseType === "mysql" || databaseType === "databend") return "JSON";
       return importDataTypeForDatabase("text", databaseType);
     case "binary":
-      // 只有 MySQL 系脚本会产生二进制标记
-      return databaseType === "doris" || databaseType === "starrocks" ? "VARBINARY" : "LONGBLOB";
+      // 后端只为 MySQL、GoldenDB、StarRocks 产生二进制标记（sql_import_supports_hex_literals）
+      return databaseType === "starrocks" ? "VARBINARY" : "LONGBLOB";
     case "text":
     default:
       if (databaseType === "sqlserver") return "NVARCHAR(MAX)";

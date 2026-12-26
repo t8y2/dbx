@@ -1941,6 +1941,15 @@ fn sql_import_dialect_family(db_type: DatabaseType) -> SqlImportDialectFamily {
     }
 }
 
+/// 目标表能否存储二进制，从而接受十六进制字面量。
+///
+/// 同属 MySQL 系的 Doris 不支持用 VARBINARY 建表和存储，ManticoreSearch 没有二进制类型：放行只会让导入
+/// 在建表或写入时才失败，因此预览阶段就拒绝。新增目标前需确认它有可以建表的二进制列类型，
+/// 并同步 [`binary_data_type`] 与前端的 `importDataTypeForDatabase`。
+fn sql_import_supports_hex_literals(db_type: DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb | DatabaseType::StarRocks)
+}
+
 fn sql_import_parser_dialect(family: SqlImportDialectFamily) -> Box<dyn sqlparser::dialect::Dialect> {
     match family {
         SqlImportDialectFamily::Postgres => Box::new(PostgreSqlDialect {}),
@@ -2090,11 +2099,7 @@ fn sql_import_current_timestamp_sql(db_type: &DatabaseType) -> &'static str {
     }
 }
 
-fn sql_import_expr_value(
-    expr: &Expr,
-    family: SqlImportDialectFamily,
-    context: &str,
-) -> Result<serde_json::Value, String> {
+fn sql_import_expr_value(expr: &Expr, hex_literals: bool, context: &str) -> Result<serde_json::Value, String> {
     match expr {
         Expr::Value(value) => match &value.value {
             SqlValue::Number(raw, _) => sql_import_number_value(raw.as_str(), context),
@@ -2108,11 +2113,11 @@ fn sql_import_expr_value(
                 Ok(serde_json::Value::String(raw.clone()))
             }
             // MySQL 系的 X'..' / 0x.. 是二进制串，写入时原样还原成字面量。
-            SqlValue::HexStringLiteral(raw) if family == SqlImportDialectFamily::MySql => {
+            SqlValue::HexStringLiteral(raw) if hex_literals => {
                 sql_import_hex_literal_value(raw).ok_or_else(|| format!("{context}: invalid hex literal"))
             }
-            // 其它方言的含义不同（如 PostgreSQL 的 X'..' 是位串），且无法无损地作为文本导入，
-            // 明确拒绝而非静默改写。
+            // 其它目标无法存储二进制，或字面量含义不同（如 PostgreSQL 的 X'..' 是位串），
+            // 且无法无损地作为文本导入，明确拒绝而非静默改写。
             SqlValue::HexStringLiteral(_)
             | SqlValue::SingleQuotedByteStringLiteral(_)
             | SqlValue::DoubleQuotedByteStringLiteral(_) => {
@@ -2223,6 +2228,7 @@ fn sql_import_multiple_tables_error(first: &str, second: &str) -> String {
 fn parse_sql_insert_statement(
     insert: &Insert,
     family: SqlImportDialectFamily,
+    hex_literals: bool,
     target: &mut Option<SqlInsertTarget>,
     rows: &mut Vec<Vec<serde_json::Value>>,
     preview_limit: usize,
@@ -2328,7 +2334,7 @@ fn parse_sql_insert_statement(
         let mut converted = Vec::with_capacity(values.len());
         for (index, value) in values.iter().enumerate() {
             let context = format!("SQL import: table '{table_name}', column {}", columns[index]);
-            converted.push(sql_import_expr_value(value, family, &context)?);
+            converted.push(sql_import_expr_value(value, hex_literals, &context)?);
         }
         *total_rows += 1;
         if rows.len() < preview_limit {
@@ -2505,6 +2511,7 @@ pub fn parse_sql_bytes_with_options(
         statements.iter().map(String::as_str),
         dialect.as_ref(),
         family,
+        options.sql_dialect.is_some_and(sql_import_supports_hex_literals),
         &mut target,
         &mut rows,
         preview_limit,
@@ -2534,6 +2541,7 @@ fn collect_sql_import_rows<'a>(
     statements: impl IntoIterator<Item = &'a str>,
     dialect: &dyn sqlparser::dialect::Dialect,
     family: SqlImportDialectFamily,
+    hex_literals: bool,
     target: &mut Option<SqlInsertTarget>,
     rows: &mut Vec<Vec<serde_json::Value>>,
     preview_limit: usize,
@@ -2560,7 +2568,8 @@ fn collect_sql_import_rows<'a>(
             let Statement::Insert(insert) = statement else {
                 continue;
             };
-            parse_sql_insert_statement(&insert, family, target, rows, preview_limit, total_rows).map_err(reject)?;
+            parse_sql_insert_statement(&insert, family, hex_literals, target, rows, preview_limit, total_rows)
+                .map_err(reject)?;
         }
     }
     Ok(())
@@ -2584,6 +2593,7 @@ struct SqlImportRowStream {
     /// `None` 表示已经读到 EOF 并取走了 `finish()` 的收尾语句。
     splitter: Option<StreamingSqlFileSplitter>,
     family: SqlImportDialectFamily,
+    hex_literals: bool,
     target: Option<SqlInsertTarget>,
     rows: Vec<Vec<serde_json::Value>>,
     total_rows: usize,
@@ -2615,6 +2625,7 @@ impl SqlImportRowStream {
             decoder,
             splitter: Some(StreamingSqlFileSplitter::new(options.sql_dialect, parsing_options, false)),
             family,
+            hex_literals: options.sql_dialect.is_some_and(sql_import_supports_hex_literals),
             target: None,
             rows: Vec::new(),
             total_rows: 0,
@@ -2684,6 +2695,7 @@ impl SqlImportRowStream {
             sql(),
             dialect.as_ref(),
             self.family,
+            self.hex_literals,
             &mut self.target,
             &mut self.rows,
             usize::MAX,
@@ -5529,7 +5541,7 @@ fn import_value_rows_sql(
                         values.push_str(sql_import_current_timestamp_sql(db_type));
                         continue;
                     }
-                    // MySQL 系通用写法：Doris / StarRocks 不认识 `0x..`。
+                    // 各目标通用的写法：StarRocks 不认识 `0x..`。
                     if let Some(hex) = sql_import_hex_literal(source_value) {
                         values.push_str("X'");
                         values.push_str(hex);
@@ -6110,10 +6122,10 @@ fn infer_column_type(rows: &[Vec<serde_json::Value>], source_index: usize) -> Im
     inferred.unwrap_or(ImportInferredType::Text)
 }
 
-/// 只有 MySQL 系脚本会产生二进制标记，其它数据库不会走到这里。
+/// 只有 [`sql_import_supports_hex_literals`] 接受的目标会产生二进制标记，其它数据库不会走到这里。
 fn binary_data_type(db_type: &DatabaseType) -> &'static str {
     match db_type {
-        DatabaseType::Doris | DatabaseType::StarRocks => "VARBINARY",
+        DatabaseType::StarRocks => "VARBINARY",
         _ => "LONGBLOB",
     }
 }
@@ -12798,7 +12810,7 @@ second</t></si>
         // 第三列是恰好以 0x 开头的普通文本，不能被当成二进制。
         let script = b"INSERT INTO t (id, bytes, note) VALUES \
             (1, X'ACED0005', '0x41'), (2, 0xabc, 'x'), (3, X'', ''), (4, NULL, NULL);";
-        for db_type in [DatabaseType::Mysql, DatabaseType::Goldendb, DatabaseType::Doris, DatabaseType::StarRocks] {
+        for db_type in [DatabaseType::Mysql, DatabaseType::Goldendb, DatabaseType::StarRocks] {
             let parsed = parse_sql_bytes_with_options(script, &sql_import_options(db_type), 10).unwrap();
             // 目标列类型未知、为文本或为 BIT 时也必须原样写回，由服务器解释。
             for bytes_type in ["longblob", "varchar(20)", "bit(32)", ""] {
@@ -12819,8 +12831,16 @@ second</t></si>
     }
 
     #[test]
-    fn sql_import_still_rejects_hex_literals_outside_the_mysql_family() {
-        for db_type in [DatabaseType::Postgres, DatabaseType::Sqlite, DatabaseType::SqlServer, DatabaseType::Oracle] {
+    fn sql_import_rejects_hex_literals_for_targets_without_binary_support() {
+        // Doris 与 ManticoreSearch 沿用 MySQL 词法，但没有可以建表的二进制列类型。
+        for db_type in [
+            DatabaseType::Doris,
+            DatabaseType::ManticoreSearch,
+            DatabaseType::Postgres,
+            DatabaseType::Sqlite,
+            DatabaseType::SqlServer,
+            DatabaseType::Oracle,
+        ] {
             let options = sql_import_options(db_type);
             let error = parse_sql_bytes_with_options(b"INSERT INTO t (a) VALUES (X'1A2B');", &options, 10).unwrap_err();
             assert!(error.contains("binary/hex"), "{db_type:?}: {error}");
@@ -12847,7 +12867,11 @@ second</t></si>
     fn sql_import_creates_binary_columns_for_hex_literals() {
         // 转储常把空 BLOB 写成 ''，不能因为先读到文本就建成 TEXT 列。
         let script = b"INSERT INTO t (id, bytes) VALUES (1, ''), (2, X'ACED');";
-        for (db_type, expected) in [(DatabaseType::Mysql, "LONGBLOB"), (DatabaseType::StarRocks, "VARBINARY")] {
+        for (db_type, expected) in [
+            (DatabaseType::Mysql, "LONGBLOB"),
+            (DatabaseType::Goldendb, "LONGBLOB"),
+            (DatabaseType::StarRocks, "VARBINARY"),
+        ] {
             let parsed = parse_sql_bytes_with_options(script, &sql_import_options(db_type), 10).unwrap();
             let mappings = sql_import_identity_mappings(&parsed.columns);
             let plan = build_import_create_table_plan(&parsed, &mappings, "t", "", &db_type).unwrap();
@@ -12922,6 +12946,26 @@ second</t></si>
         let error = parse_sql_streaming_preview(&path.to_string_lossy(), &options, 10).await.unwrap_err();
         assert_eq!(error, "SQL import supports one table per file; found 'a' and 'b'");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn streaming_sql_preview_rejects_binary_values_the_target_cannot_store() {
+        // mysqldump 默认写出的 `_binary '..'` 由解码器改写成 X'..'，流式路径必须同样拒绝。
+        let single = "INSERT INTO a (id, bytes) VALUES (1, X'ACED'), (2, _binary 'abc');\n";
+        for db_type in [DatabaseType::Doris, DatabaseType::ManticoreSearch] {
+            let options = sql_import_options(db_type);
+            for (script, expected) in [
+                (single.to_string(), "binary/hex literals"),
+                (single.replace("X'ACED'", "NULL"), "binary/hex literals"),
+                // 整库导出仍要能转交「执行 SQL 文件」。
+                (format!("{single}INSERT INTO b (id) VALUES (1);"), "one table per file; found 'a' and 'b'"),
+            ] {
+                let path = write_sql_import_script(script.as_bytes());
+                let error = parse_sql_streaming_preview(&path.to_string_lossy(), &options, 10).await.unwrap_err();
+                assert!(error.contains(expected), "{db_type:?}: {error}");
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 
     #[tokio::test]

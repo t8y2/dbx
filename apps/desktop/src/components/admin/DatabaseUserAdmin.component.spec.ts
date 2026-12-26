@@ -1,0 +1,103 @@
+// @vitest-environment happy-dom
+import { createApp, h, nextTick } from "vue";
+import { afterEach, expect, it, vi } from "vitest";
+import { postgresListRolesSql } from "@/lib/database/databaseUserAdmin";
+import { provideTabUiState } from "@/lib/tabs/tabUiState";
+import DatabaseUserAdmin from "./DatabaseUserAdmin.vue";
+
+const tableGrants = vi.hoisted(() => vi.fn());
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ensureConnected: async () => {} }) }));
+vi.mock("@/composables/useSqlHighlighter", () => ({ useSqlHighlighter: () => ({ highlight: (sql: string) => sql }) }));
+vi.mock("vue-i18n", async (original) => ({ ...(await original<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock("@/lib/backend/api", () => ({
+  listDatabases: async () => [{ name: "db_a" }, { name: "db_b" }],
+  listSchemas: async () => ["public"],
+  listTables: async () => [{ name: "orders" }],
+  executeQuery: async (_id: string, database: string, sql: string) => {
+    if (database) return tableGrants(database);
+    if (sql === postgresListRolesSql())
+      return {
+        columns: ["user", "host", "plugin"],
+        rows: [
+          ["reader", "ROLE", ""],
+          ["writer", "ROLE", ""],
+        ],
+      };
+    return { columns: ["line"], rows: [] };
+  },
+}));
+
+const connection = { id: "pg", name: "pg", db_type: "postgres" as const, host: "localhost", port: 5432, username: "editor", password: "" };
+const grants = (rows: string[][]) => ({ columns: ["schema", "table", "privilege", "grant_option"], rows });
+const button = (label: string) => Array.from(document.querySelectorAll("button")).find((item) => item.textContent?.trim() === label)!;
+
+let app: ReturnType<typeof createApp>;
+afterEach(() => {
+  app.unmount();
+  document.body.replaceChildren();
+  tableGrants.mockReset();
+});
+
+async function mountEditor(readGrants = () => Promise.resolve(grants([]))) {
+  tableGrants.mockImplementation(async (database: string) => {
+    if (database === "db_b") throw new Error("CONNECT denied");
+    return readGrants();
+  });
+  app = createApp({
+    setup() {
+      provideTabUiState(() => ({ snapshot: { DatabaseUserAdmin: { privilegeScope: "table" } }, update: () => {} }));
+      return () => h(DatabaseUserAdmin, { connection });
+    },
+  });
+  app.mount(document.body.appendChild(document.createElement("div")));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("CONNECT denied"));
+}
+
+it("previews a grant on a selected PostgreSQL table even if another database denies CONNECT (#17929)", async () => {
+  await mountEditor();
+  button("db_a").click();
+  await nextTick();
+  button("userAdmin.specificTables").click();
+  await nextTick();
+  button("userAdmin.chooseTables").click();
+  await vi.waitFor(() => expect(button("public.orders")).toBeTruthy());
+  button("public.orders").click();
+  await nextTick();
+  expect(button("userAdmin.grant").disabled).toBe(false);
+  expect(button("userAdmin.revoke").disabled).toBe(false);
+  expect(document.querySelector('[role="status"][aria-label="db_b"]')?.textContent).toContain("CONNECT denied");
+  button("db_b").click();
+  await nextTick();
+  expect(button("userAdmin.grant").disabled).toBe(true);
+  expect(button("userAdmin.revoke").disabled).toBe(true);
+  button("db_b").click();
+  await nextTick();
+  button("userAdmin.grant").click();
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"] pre')?.textContent).toContain('GRANT SELECT ON TABLE "public"."orders" TO "reader";'));
+  expect(document.querySelector('[role="dialog"] pre')?.textContent).not.toContain("db_b");
+});
+
+it("preserves readable PostgreSQL grants for automatic selection and revoke previews", async () => {
+  await mountEditor(async () => grants([["public", "orders", "SELECT", "NO"]]));
+  expect(button("userAdmin.revoke").disabled).toBe(false);
+  button("userAdmin.revoke").click();
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"] pre')?.textContent).toContain('REVOKE SELECT ON TABLE "public"."orders" FROM "reader";'));
+});
+
+it("does not apply a late grant read to the next role, or treat an incomplete read as no grants", async () => {
+  let finish!: (result: ReturnType<typeof grants>) => void;
+  const pending = new Promise<ReturnType<typeof grants>>((resolve) => (finish = resolve));
+  await mountEditor(() => pending);
+  button("db_a").click();
+  await nextTick();
+  expect(button("userAdmin.grant").disabled).toBe(true);
+  tableGrants.mockResolvedValue({ ...grants([]), truncated: true });
+  button("writerROLE").click();
+  await vi.waitFor(() => expect(document.querySelector('[role="status"][aria-label="db_a"]')).toBeTruthy());
+  finish(grants([["public", "orders", "SELECT", "NO"]]));
+  await nextTick();
+  button("db_a").click();
+  await nextTick();
+  expect(button("userAdmin.grant").disabled).toBe(true);
+  expect(button("userAdmin.revoke").disabled).toBe(true);
+});

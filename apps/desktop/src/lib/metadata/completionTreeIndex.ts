@@ -22,9 +22,10 @@ export function completionSchemasFromTree(nodes: readonly TreeNode[], connection
   return schemas;
 }
 
+// PostgreSQL catalog names are case-sensitive for both schemas and relations.
 export function completionTableIdentity(table: SqlCompletionTable, exactSchema: boolean, includeDatabase = false): string {
   const schema = exactSchema ? table.schema : table.schema?.toLowerCase();
-  return JSON.stringify([table.catalog?.toLowerCase() ?? "", includeDatabase ? table.database?.toLowerCase() : undefined, schema ?? "", table.name.toLowerCase()]);
+  return JSON.stringify([table.catalog?.toLowerCase() ?? "", includeDatabase ? table.database?.toLowerCase() : undefined, schema ?? "", exactSchema ? table.name : table.name.toLowerCase()]);
 }
 
 export function completionTablesFromTree(nodes: readonly TreeNode[], connectionId: string, database: string, schema?: string, catalog?: string, options?: { matchAnyDatabase?: boolean; exactSchema?: boolean }): SqlCompletionTable[] {

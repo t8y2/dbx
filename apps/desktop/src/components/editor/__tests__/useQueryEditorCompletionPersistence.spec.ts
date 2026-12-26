@@ -49,6 +49,30 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
 }
 
 describe("QueryEditor completion persistence", () => {
+  it("keeps PostgreSQL catalog names distinct and folds only bare SQL references", () => {
+    const { metadata } = createHarness({ schema: "public" });
+    const mixed = { name: "Users", schema: "public" };
+    const lower = { name: "users", schema: "public" };
+    const bare = { ...mixed, nameQuoted: false };
+    const quoted = { ...mixed, nameQuoted: true };
+    expect(metadata.completionCacheKey(mixed)).toBe(metadata.completionCacheKey(quoted));
+    expect(metadata.completionCacheKey(bare)).toBe(metadata.completionCacheKey(lower));
+    expect(metadata.completionCacheKey(quoted)).not.toBe(metadata.completionCacheKey(lower));
+    expect(metadata.completionTablesMatch(mixed, bare)).toBe(false);
+    expect(metadata.completionTablesMatch(lower, bare)).toBe(true);
+    expect(metadata.mergeCompletionTables([mixed], [lower])).toEqual([mixed, lower]);
+  });
+
+  it("retries PostgreSQL star expansion only against the matching table spelling", async () => {
+    const { metadata, store } = createHarness({ schema: undefined });
+    store.listCompletionTables.mockResolvedValue([
+      { name: "Users", schema: "other" },
+      { name: "users", schema: "public" },
+    ]);
+    await metadata.ensureColumnsForTable({ name: "users", nameQuoted: false });
+    expect(store.listCompletionColumns).toHaveBeenLastCalledWith("connection", "demo", "users", "public", expect.anything(), undefined);
+  });
+
   it("distinguishes selected and resolved PostgreSQL schemas from unquoted SQL identifiers", async () => {
     const { metadata, store } = createHarness({ schema: "Tenant" });
     const mixed = { name: "users", schema: "Tenant" };

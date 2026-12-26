@@ -1,5 +1,5 @@
 import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
-import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema } from "@/lib/sql/sqlCompletion";
+import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema, postgresCompletionTableName } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
 import { firstStatementStartingAfter, executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
@@ -821,9 +821,10 @@ function columnsForTable(table: SqlTableReference & { nameQuoted?: boolean; sche
     const exact = columnsByTable.get(postgresCompletionCacheKey(table, currentSchema));
     if (exact) return exact;
     if (owner) {
-      const scoped = columnsByTable.get(owner + "." + table.name);
+      const name = postgresCompletionTableName(table);
+      const scoped = columnsByTable.get(owner + "." + name);
       if (scoped) return scoped;
-      const bare = columnsByTable.get(table.name);
+      const bare = columnsByTable.get(name);
       return bare?.every((column) => !column.schema || column.schema === owner) ? bare : null;
     }
     // A global cache hit does not prove that the relation is visible on search_path.
@@ -860,7 +861,7 @@ function rangesIntersect(left: SqlSemanticDiagnosticVisibleRange, right: SqlSema
 export function tableReferenceKey(table: Pick<SqlTableReference, "name" | "database" | "schema"> & { schemaQuoted?: boolean; nameQuoted?: boolean }, databaseType?: DatabaseType): string {
   if (databaseType === "postgres") {
     const schema = postgresCompletionSchema(table);
-    const name = table.nameQuoted ? table.name : table.name.toLowerCase();
+    const name = postgresCompletionTableName(table);
     return schema ? JSON.stringify([table.database ?? null, schema, name]) : name;
   }
   return normalizeName(table.schema ? `${table.database ? `${table.database}.` : ""}${table.schema}.${table.name}` : table.name);

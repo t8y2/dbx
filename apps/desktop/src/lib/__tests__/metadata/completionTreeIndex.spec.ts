@@ -3,6 +3,12 @@ import { completionSchemasFromTree, completionTablesFromTree } from "@/lib/metad
 import type { TreeNode } from "@/types/database";
 
 describe("completionTreeIndex", () => {
+  it("preserves PostgreSQL table spelling within a single schema", () => {
+    const tree: TreeNode[] = ["Users", "users"].map((label) => ({ id: label, label, type: "table", connectionId: "conn", database: "app", schema: "public" }));
+    expect(completionTablesFromTree(tree, "conn", "app", "public", undefined, { exactSchema: true }).map((table) => table.name)).toEqual(["Users", "users"]);
+    expect(completionTablesFromTree(tree, "conn", "app", "public")).toHaveLength(1);
+  });
+
   it("retains same-named tables in distinct PostgreSQL schemas", () => {
     const tree: TreeNode[] = ["Tenant", "tenant"].map((schema) => ({
       id: schema,

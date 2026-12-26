@@ -101,6 +101,7 @@ import {
   type DisconnectTabHandlingMode,
   type DeleteConnectionTabHandlingMode,
   type DeepLinkConnectionConfirmMode,
+  type AutoConnectAfterCreateMode,
   type DuplicateTabTitleMode,
   type ConnectionTabTitleFormat,
   type DataTabReuseMode,
@@ -117,6 +118,8 @@ import {
   type AiSqlApplyTargetMode,
   type TabGroupMode,
   type TabGroupRowMode,
+  type TabOverflowScope,
+  type TabCloseJumpScope,
   type TabPlacement,
   type ConnectionTabColorScope,
   type TabSortMode,
@@ -949,6 +952,8 @@ const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
 const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
+const editTabOverflowScope = ref<TabOverflowScope>(settingsStore.editorSettings.tabOverflowScope);
+const editTabCloseJumpScope = ref<TabCloseJumpScope>(settingsStore.editorSettings.tabCloseJumpScope);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
 const LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS: Record<string, string> = {
   dmabuf_disabled: "settings.linuxFloatingFrameUnavailableDmabuf",
@@ -1154,6 +1159,7 @@ const editDisconnectTabHandlingMode = ref<DisconnectTabHandlingMode>(settingsSto
 const editDeleteConnectionTabHandlingMode = ref<DeleteConnectionTabHandlingMode>(settingsStore.editorSettings.deleteConnectionTabHandlingMode);
 const editRememberConnectionDatabaseOnDelete = ref(settingsStore.editorSettings.rememberConnectionDatabaseOnDelete);
 const editDeepLinkConnectionConfirmMode = ref<DeepLinkConnectionConfirmMode>(settingsStore.editorSettings.deepLinkConnectionConfirmMode);
+const editAutoConnectAfterCreateMode = ref<AutoConnectAfterCreateMode>(settingsStore.editorSettings.autoConnectAfterCreateMode);
 const editDuplicateTabTitleMode = ref<DuplicateTabTitleMode>(settingsStore.editorSettings.duplicateTabTitleMode);
 const editConnectionTabTitleFormat = ref<ConnectionTabTitleFormat>(settingsStore.editorSettings.connectionTabTitleFormat);
 // 「记住的连接名 → 数据库」是累积数据而非偏好设置，不进弹窗草稿；这里直接读写 store，
@@ -1290,6 +1296,18 @@ const deepLinkConnectionConfirmModeDescriptionKey = computed(() => {
   }
 
   return "deepLinkConnectionConfirmModeAlwaysDescription";
+});
+const autoConnectAfterCreateModeDescriptionKey = computed(() => {
+  switch (editAutoConnectAfterCreateMode.value) {
+    case "off":
+      return "autoConnectAfterCreateModeOffDescription";
+    case "deepLink":
+      return "autoConnectAfterCreateModeDeepLinkDescription";
+    case "all":
+      return "autoConnectAfterCreateModeAllDescription";
+  }
+
+  return "autoConnectAfterCreateModeAllDescription";
 });
 const duplicateTabTitleModeDescriptionKey = computed(() => {
   switch (editDuplicateTabTitleMode.value) {
@@ -1544,6 +1562,8 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
     tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
+    tabOverflowScope: editTabOverflowScope.value,
+    tabCloseJumpScope: editTabCloseJumpScope.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
     dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea.value,
     showColumnTypesInHeader: editShowColumnTypesInHeader.value,
@@ -1622,6 +1642,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     deleteConnectionTabHandlingMode: editDeleteConnectionTabHandlingMode.value,
     rememberConnectionDatabaseOnDelete: editRememberConnectionDatabaseOnDelete.value,
     deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode.value,
+    autoConnectAfterCreateMode: editAutoConnectAfterCreateMode.value,
     duplicateTabTitleMode: editDuplicateTabTitleMode.value,
     connectionTabTitleFormat: editConnectionTabTitleFormat.value,
     dataTabReuseMode: editDataTabReuseMode.value,
@@ -2433,6 +2454,8 @@ function syncEditorSettingsDraftFromStore() {
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
   editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
+  editTabOverflowScope.value = settingsStore.editorSettings.tabOverflowScope;
+  editTabCloseJumpScope.value = settingsStore.editorSettings.tabCloseJumpScope;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
   editDataGridColumnCommentsInInfoArea.value = settingsStore.editorSettings.dataGridColumnCommentsInInfoArea;
   editShowColumnTypesInHeader.value = settingsStore.editorSettings.showColumnTypesInHeader;
@@ -2512,6 +2535,7 @@ function syncEditorSettingsDraftFromStore() {
   editDeleteConnectionTabHandlingMode.value = settingsStore.editorSettings.deleteConnectionTabHandlingMode;
   editRememberConnectionDatabaseOnDelete.value = settingsStore.editorSettings.rememberConnectionDatabaseOnDelete;
   editDeepLinkConnectionConfirmMode.value = settingsStore.editorSettings.deepLinkConnectionConfirmMode;
+  editAutoConnectAfterCreateMode.value = settingsStore.editorSettings.autoConnectAfterCreateMode;
   editDuplicateTabTitleMode.value = settingsStore.editorSettings.duplicateTabTitleMode;
   editConnectionTabTitleFormat.value = settingsStore.editorSettings.connectionTabTitleFormat;
   editDataTabReuseMode.value = settingsStore.editorSettings.dataTabReuseMode;
@@ -2655,6 +2679,8 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
   tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
+  tabOverflowScope: editTabOverflowScope,
+  tabCloseJumpScope: editTabCloseJumpScope,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
   dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea,
   showColumnTypesInHeader: editShowColumnTypesInHeader,
@@ -2729,6 +2755,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   deleteConnectionTabHandlingMode: editDeleteConnectionTabHandlingMode,
   rememberConnectionDatabaseOnDelete: editRememberConnectionDatabaseOnDelete,
   deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode,
+  autoConnectAfterCreateMode: editAutoConnectAfterCreateMode,
   duplicateTabTitleMode: editDuplicateTabTitleMode,
   connectionTabTitleFormat: editConnectionTabTitleFormat,
   dataTabReuseMode: editDataTabReuseMode,
@@ -3385,6 +3412,8 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
+    editTabOverflowScope.value = DEFAULT_EDITOR_SETTINGS.tabOverflowScope;
+    editTabCloseJumpScope.value = DEFAULT_EDITOR_SETTINGS.tabCloseJumpScope;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
     editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
     editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
@@ -3413,6 +3442,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDeleteConnectionTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.deleteConnectionTabHandlingMode;
     editRememberConnectionDatabaseOnDelete.value = DEFAULT_EDITOR_SETTINGS.rememberConnectionDatabaseOnDelete;
     editDeepLinkConnectionConfirmMode.value = DEFAULT_EDITOR_SETTINGS.deepLinkConnectionConfirmMode;
+    editAutoConnectAfterCreateMode.value = DEFAULT_EDITOR_SETTINGS.autoConnectAfterCreateMode;
     editDuplicateTabTitleMode.value = DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
     editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
     editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
@@ -4334,6 +4364,14 @@ function setTabMaxWidth(value: number) {
 
 function setTabGroupRows(value: TabGroupRowMode) {
   editTabGroupRows.value = value;
+}
+
+function setTabOverflowScope(value: TabOverflowScope) {
+  editTabOverflowScope.value = value;
+}
+
+function setTabCloseJumpScope(value: TabCloseJumpScope) {
+  editTabCloseJumpScope.value = value;
 }
 
 function setSidebarActivation(value: "single" | "double") {
@@ -10460,6 +10498,19 @@ onUnmounted(() => {
                     </Select>
                   </div>
                   <div class="space-y-2">
+                    <Label>{{ t("settings.tabOverflowScope") }}</Label>
+                    <Select :model-value="editTabOverflowScope" @update:model-value="setTabOverflowScope($event as TabOverflowScope)">
+                      <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="group">{{ t("settings.tabOverflowScopeGroup") }}</SelectItem>
+                        <SelectItem value="group-and-sql">{{ t("settings.tabOverflowScopeGroupAndSql") }}</SelectItem>
+                        <SelectItem value="group-and-query">{{ t("settings.tabOverflowScopeGroupAndQuery") }}</SelectItem>
+                        <SelectItem value="all">{{ t("settings.tabOverflowScopeAll") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.tabOverflowScopeDescription") }}</p>
+                  </div>
+                  <div class="space-y-2">
                     <Label>{{ t("settings.tabMaxWidth") }}</Label>
                     <Select :model-value="String(editTabMaxWidth)" @update:model-value="setTabMaxWidth(Number($event))">
                       <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
@@ -10471,6 +10522,17 @@ onUnmounted(() => {
                         <SelectItem value="320">{{ t("settings.tabMaxWidthWide") }}</SelectItem>
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div v-if="editTabGroupRows === 'two-row'" class="space-y-2">
+                    <Label>{{ t("settings.tabCloseJumpScope") }}</Label>
+                    <Select :model-value="editTabCloseJumpScope" @update:model-value="setTabCloseJumpScope($event as TabCloseJumpScope)">
+                      <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="group">{{ t("settings.tabCloseJumpScopeGroup") }}</SelectItem>
+                        <SelectItem value="all">{{ t("settings.tabCloseJumpScopeAll") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.tabCloseJumpScopeDescription") }}</p>
                   </div>
                 </div>
                 <div v-if="editTabGroupRows === 'two-row' && (editTabGroupMode === 'connection' || editTabGroupMode === 'sidebar') && (editTabPlacement === 'top' || editTabPlacement === 'bottom')" class="settings-item flex items-center justify-between gap-4">
@@ -11124,6 +11186,27 @@ onUnmounted(() => {
                 </Select>
                 <p class="text-xs text-muted-foreground">
                   {{ t(`settings.${deepLinkConnectionConfirmModeDescriptionKey}`) }}
+                </p>
+              </div>
+              <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="flex items-center gap-2">
+                  <Label for="auto-connect-after-create-mode">{{ t("settings.autoConnectAfterCreateMode") }}</Label>
+                  <HelpTooltip :label="t('settings.autoConnectAfterCreateMode')">
+                    {{ t("settings.autoConnectAfterCreateModeDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Select :model-value="editAutoConnectAfterCreateMode" @update:model-value="(value) => (editAutoConnectAfterCreateMode = value as AutoConnectAfterCreateMode)">
+                  <SelectTrigger id="auto-connect-after-create-mode" class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="off">{{ t("settings.autoConnectAfterCreateModeOff") }}</SelectItem>
+                    <SelectItem value="deepLink">{{ t("settings.autoConnectAfterCreateModeDeepLink") }}</SelectItem>
+                    <SelectItem value="all">{{ t("settings.autoConnectAfterCreateModeAll") }}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p class="text-xs text-muted-foreground">
+                  {{ t(`settings.${autoConnectAfterCreateModeDescriptionKey}`) }}
                 </p>
               </div>
               <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">

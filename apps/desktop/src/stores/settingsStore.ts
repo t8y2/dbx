@@ -1,4 +1,7 @@
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
+import { normalizeTabOverflowScope, type TabOverflowScope } from "@/lib/tabs/tabListScope";
+import { normalizeTabCloseJumpScope, type TabCloseJumpScope } from "@/lib/tabs/tabCloseJump";
+export type { TabOverflowScope, TabCloseJumpScope };
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
 import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
@@ -980,6 +983,18 @@ const DEEP_LINK_CONNECTION_CONFIRM_MODES = ["always", "create", "update", "all"]
 export type DeepLinkConnectionConfirmMode = (typeof DEEP_LINK_CONNECTION_CONFIRM_MODES)[number];
 
 /**
+ * 连接弹窗保存后是否立即发起连接。
+ *
+ * - `off` 仅保存。
+ * - `deepLink` 仅在通过深链新建或更新时连接，方便及时使用堡垒机的临时凭据。
+ * - `all` 同时覆盖手动新建和深链新建、更新。
+ *
+ * 手动编辑、复制、粘贴连接配置和 JDBC 连接均不自动连接。
+ */
+const AUTO_CONNECT_AFTER_CREATE_MODES = ["off", "deepLink", "all"] as const;
+export type AutoConnectAfterCreateMode = (typeof AUTO_CONNECT_AFTER_CREATE_MODES)[number];
+
+/**
  * 标签页标题重名时，用哪种后缀区分。
  *
  * - `ordinal`：对象名 + 序号（`users 1`、`users 2`），历史默认行为
@@ -1210,6 +1225,10 @@ export interface EditorSettings {
   /** 分组标签在水平标签栏中的行数：single 为分组与标签混排一行，two-row 为分组独占一行。 */
   tabGroupRows: TabGroupRowMode;
   tabGroupFollowsSidebar: boolean;
+  /** 右上角标签页列表在两行分组布局下显示的范围：当前分组、当前分组加全部 SQL 标签页、整个窗格。 */
+  tabOverflowScope: TabOverflowScope;
+  /** 两行分组布局下关闭当前激活标签页后，下一个激活标签页的选择范围：当前分组内或整个窗格。 */
+  tabCloseJumpScope: TabCloseJumpScope;
   appLayout: "separated" | "classic";
   webLogoPosition: WebLogoPosition;
   pageSize: number;
@@ -1382,6 +1401,8 @@ export interface EditorSettings {
    * 哪些情况跳过确认直接保存。见 {@link DeepLinkConnectionConfirmMode}。
    */
   deepLinkConnectionConfirmMode: DeepLinkConnectionConfirmMode;
+  /** 新建连接保存后是否立即发起连接。见 {@link AutoConnectAfterCreateMode}。 */
+  autoConnectAfterCreateMode: AutoConnectAfterCreateMode;
   dataTabReuseMode: DataTabReuseMode;
   openDataTabsNextToActive: boolean;
   openTablesInDetachedWindow: boolean;
@@ -1704,6 +1725,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabDoubleClickAction: "default",
   tabGroupRows: "single",
   tabGroupFollowsSidebar: false,
+  tabOverflowScope: "group",
+  tabCloseJumpScope: "all",
   appLayout: "classic",
   webLogoPosition: "left",
   pageSize: 100,
@@ -1840,6 +1863,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   rememberConnectionDatabaseOnDelete: true,
   rememberedConnectionDatabases: {},
   deepLinkConnectionConfirmMode: "always",
+  // 老行为是「保存并连接」：新建连接保存后一律自动连接，升级后保持不变。
+  autoConnectAfterCreateMode: "all",
   dataTabReuseMode: DEFAULT_DATA_TAB_REUSE_MODE,
   openDataTabsNextToActive: false,
   openTablesInDetachedWindow: false,
@@ -2196,6 +2221,11 @@ function normalizeDeepLinkConnectionConfirmMode(value: unknown, legacyAutoCreate
   if (value === "update-only") return "update";
   if (legacyAutoCreate === true) return "create";
   return DEFAULT_EDITOR_SETTINGS.deepLinkConnectionConfirmMode;
+}
+
+/** 新建连接后自动连接模式：只接受白名单取值，老配置文件缺字段时保持「全部自动连接」。 */
+function normalizeAutoConnectAfterCreateMode(value: unknown): AutoConnectAfterCreateMode {
+  return AUTO_CONNECT_AFTER_CREATE_MODES.includes(value as AutoConnectAfterCreateMode) ? (value as AutoConnectAfterCreateMode) : DEFAULT_EDITOR_SETTINGS.autoConnectAfterCreateMode;
 }
 
 /** 重名标签页后缀策略：只接受白名单取值，其余一律回落默认（历史行为 = 序号）。 */
@@ -2563,6 +2593,8 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabDoubleClickAction: normalizeTabDoubleClickAction(settings.tabDoubleClickAction),
     tabGroupRows: normalizeTabGroupRows(settings.tabGroupRows),
     tabGroupFollowsSidebar: settings.tabGroupFollowsSidebar === true,
+    tabOverflowScope: normalizeTabOverflowScope(settings.tabOverflowScope),
+    tabCloseJumpScope: normalizeTabCloseJumpScope(settings.tabCloseJumpScope),
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
     webLogoPosition: normalizeWebLogoPosition(settings.webLogoPosition),
     pageSize: normalizeResultPageSize(settings.pageSize),
@@ -2726,6 +2758,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
       // 上一版布尔开关，已从类型里移除，只在这里读一次做迁移。
       (settings as { deepLinkConnectionAutoCreate?: unknown }).deepLinkConnectionAutoCreate,
     ),
+    autoConnectAfterCreateMode: normalizeAutoConnectAfterCreateMode(settings.autoConnectAfterCreateMode),
     duplicateTabTitleMode: normalizeDuplicateTabTitleMode(settings.duplicateTabTitleMode),
     connectionTabTitleFormat: normalizeConnectionTabTitleFormat(settings.connectionTabTitleFormat),
     dataTabReuseMode: normalizeDataTabReuseMode(
@@ -3655,6 +3688,8 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabDoubleClickAction !== undefined) editorSettings.value.tabDoubleClickAction = normalizeTabDoubleClickAction(partial.tabDoubleClickAction);
     if (partial.tabGroupRows !== undefined) editorSettings.value.tabGroupRows = normalizeTabGroupRows(partial.tabGroupRows);
     if (partial.tabGroupFollowsSidebar !== undefined) editorSettings.value.tabGroupFollowsSidebar = partial.tabGroupFollowsSidebar === true;
+    if (partial.tabOverflowScope !== undefined) editorSettings.value.tabOverflowScope = normalizeTabOverflowScope(partial.tabOverflowScope);
+    if (partial.tabCloseJumpScope !== undefined) editorSettings.value.tabCloseJumpScope = normalizeTabCloseJumpScope(partial.tabCloseJumpScope);
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;
     if (partial.webLogoPosition !== undefined) editorSettings.value.webLogoPosition = normalizeWebLogoPosition(partial.webLogoPosition);
     if (partial.pageSize !== undefined) editorSettings.value.pageSize = normalizeResultPageSize(partial.pageSize);
@@ -3799,6 +3834,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.rememberConnectionDatabaseOnDelete !== undefined) editorSettings.value.rememberConnectionDatabaseOnDelete = partial.rememberConnectionDatabaseOnDelete === true;
     if (partial.rememberedConnectionDatabases !== undefined) editorSettings.value.rememberedConnectionDatabases = normalizeRememberedConnectionDatabases(partial.rememberedConnectionDatabases);
     if (partial.deepLinkConnectionConfirmMode !== undefined) editorSettings.value.deepLinkConnectionConfirmMode = normalizeDeepLinkConnectionConfirmMode(partial.deepLinkConnectionConfirmMode);
+    if (partial.autoConnectAfterCreateMode !== undefined) editorSettings.value.autoConnectAfterCreateMode = normalizeAutoConnectAfterCreateMode(partial.autoConnectAfterCreateMode);
     if (partial.duplicateTabTitleMode !== undefined) editorSettings.value.duplicateTabTitleMode = normalizeDuplicateTabTitleMode(partial.duplicateTabTitleMode);
     if (partial.connectionTabTitleFormat !== undefined) editorSettings.value.connectionTabTitleFormat = normalizeConnectionTabTitleFormat(partial.connectionTabTitleFormat);
     if (partial.dataTabReuseMode !== undefined) editorSettings.value.dataTabReuseMode = normalizeDataTabReuseMode(partial.dataTabReuseMode);

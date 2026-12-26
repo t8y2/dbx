@@ -8408,6 +8408,26 @@ impl AppState {
     }
 
     pub async fn remove_connection_pools_detached_checked(&self, connection_id: &str) -> Result<(), String> {
+        self.remove_connection_pools_detached_impl(connection_id, false).await
+    }
+
+    /// Same as [`Self::remove_connection_pools_detached_checked`], but waits until the old pools
+    /// are really closed before returning.
+    ///
+    /// The MySQL connect path needs this: bastion/SSO proxies hand out one login per asset and
+    /// token generation, so a login that overlaps the still-open previous session is answered
+    /// with `ERROR 1043 (08S01): bad handshake`, and that failed attempt burns the fresh token.
+    /// Closing in the background leaves exactly that overlap: the login starts while
+    /// `pool.disconnect()` is still sending `COM_QUIT` to the old sessions.
+    pub async fn remove_connection_pools_detached_and_wait(&self, connection_id: &str) -> Result<(), String> {
+        self.remove_connection_pools_detached_impl(connection_id, true).await
+    }
+
+    async fn remove_connection_pools_detached_impl(
+        &self,
+        connection_id: &str,
+        wait_for_close: bool,
+    ) -> Result<(), String> {
         let debug_fence = crate::query::pl_debug::drain_connection(self, connection_id, "connection_removed").await?;
         self.invalidate_connection_lifecycle(connection_id);
         self.rollback_manual_transaction_sessions(connection_id).await;
@@ -8416,7 +8436,11 @@ impl AppState {
         self.clear_metadata_gates_for_connection(connection_id).await;
         #[cfg(feature = "mq-admin")]
         self.persist_removed_mqtt_history(&mut removed).await;
-        self.pool_routing_control().close_removed_in_background(removed);
+        if wait_for_close {
+            self.pool_routing_control().close_removed(removed).await;
+        } else {
+            self.pool_routing_control().close_removed_in_background(removed);
+        }
         debug_fence.complete();
         Ok(())
     }
@@ -9502,6 +9526,17 @@ pub fn connection_configs_pool_equivalent(a: &ConnectionConfig, b: &ConnectionCo
     b.redis_key_filter = None;
     a.watermark = None;
     b.watermark = None;
+    // `database_info` is server-derived metadata refreshed in the background after a
+    // successful connect; it is not a connection parameter. A later saveConnections
+    // persists every config and drifts it on an untouched live pool, forcing a reconnect
+    // that replays a consumed single-use SSO token -> ERROR 1043 bad handshake.
+    a.database_info = None;
+    b.database_info = None;
+    // `url_params` can drift between the persisted snapshot and the runtime config
+    // (form normalization / metadata fallbacks). The live session already applied them,
+    // so drift on an untouched connection must not tear down its pool.
+    a.url_params = None;
+    b.url_params = None;
     if !a.save_password && !b.save_password {
         a.password.clear();
         b.password.clear();
@@ -10214,8 +10249,8 @@ mod tests {
     use crate::db;
     use crate::models::connection::{
         default_connect_timeout_secs, default_redis_key_separator, AttachedDatabaseConfig, ConnectionConfig,
-        ConnectionLivenessFailureKind, ConnectionLivenessMessage, DatabaseType, HttpTunnelConfig, ProxyTunnelConfig,
-        ProxyType, SshTunnelConfig, TransportLayerConfig,
+        ConnectionLivenessFailureKind, ConnectionLivenessMessage, DatabaseConnectionInfo, DatabaseType,
+        HttpTunnelConfig, ProxyTunnelConfig, ProxyType, SshTunnelConfig, TransportLayerConfig,
     };
     use crate::plugins::PluginRuntimeProxy;
     use crate::query;
@@ -10516,6 +10551,58 @@ mod tests {
         let mut c = a.clone();
         c.password = "changed-secret".to_string();
         assert!(connection_configs_pool_equivalent(&a, &c));
+    }
+
+    #[test]
+    fn connection_configs_pool_equivalent_ignores_background_database_info_refresh() {
+        // Connection 1 is connected with a single-use bastion token. Its metadata refresh
+        // writes a server-derived `database_info` into the runtime config. Saving an
+        // unrelated connection 2 persists every config (including an untouched conn 1),
+        // and a racing refresh can leave database_info different between the persisted
+        // blob and the runtime config. That must NOT mark conn 1 as changed, otherwise
+        // its live pool is torn down and the forced reconnect replays the consumed token
+        // -> `ERROR 1043 bad handshake`.
+        let a = mysql_config(None);
+        let mut b = a.clone();
+        b.database_info = Some(DatabaseConnectionInfo {
+            product_name: Some("MySQL".to_string()),
+            product_version: Some("8.0".to_string()),
+            ..Default::default()
+        });
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+
+        // A real connection parameter change is still detected and reported.
+        let mut c = a.clone();
+        c.username = "another-bastion-token".to_string();
+        assert!(!connection_configs_pool_equivalent(&a, &c));
+    }
+
+    #[test]
+    fn connection_configs_pool_equivalent_ignores_url_params_drift_on_live_connection() {
+        // DBX.log real case: saving connection 2 re-persists every config, and an
+        // untouched live connection 1 drifted only in `url_params` (form normalization
+        // vs runtime canonicalization). That must NOT drop conn 1's pool, otherwise a
+        // forced reconnect replays the consumed single-use SSO token -> bad handshake.
+        let a = mysql_config(None);
+        let mut b = a.clone();
+        b.url_params = Some("?ssl-mode=disabled&charset=utf8mb4".to_string());
+        assert!(connection_configs_pool_equivalent(&a, &b));
+        assert!(connection_configs_pool_equivalent(&b, &a));
+
+        // Host / database / username / ssl / password changes still invalidate the pool.
+        for changed in ["host", "database", "username", "ssl", "port"] {
+            let mut c = a.clone();
+            match changed {
+                "host" => c.host = "other-host".to_string(),
+                "database" => c.database = Some("other_db".to_string()),
+                "username" => c.username = "other-token".to_string(),
+                "ssl" => c.ssl = true,
+                "port" => c.port = 63307,
+                _ => unreachable!(),
+            }
+            assert!(!connection_configs_pool_equivalent(&a, &c), "{changed} change must invalidate pool");
+        }
     }
 
     #[test]
@@ -11674,6 +11761,10 @@ mod tests {
         let detached = state.connection_lifecycle_snapshot("detached");
         state.remove_connection_pools_detached("detached").await;
         assert!(detached.cancellation().is_cancelled());
+
+        let waited = state.connection_lifecycle_snapshot("waited");
+        state.remove_connection_pools_detached_and_wait("waited").await.unwrap();
+        assert!(waited.cancellation().is_cancelled());
 
         let shutdown = state.connection_lifecycle_snapshot("shutdown");
         state.shutdown(Duration::from_millis(100)).await;

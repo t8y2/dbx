@@ -387,6 +387,7 @@ function handleSqlFormatError(tabId: string, detail?: SqlFormatErrorDetail) {
       : undefined;
   toast(message, duration, action);
 }
+
 const { isDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
 const { activeCount: activeBackgroundTaskCount, tasks: backgroundTasks, cancelTask: cancelBackgroundTask } = useExportTracker();
 const tableCopyTasks = useTableCopyTaskStore();
@@ -6750,7 +6751,6 @@ onUnmounted(() => {
           @update:show-sql-parameter-dialog="showSqlParameterDialog = $event"
           @danger-confirm="onDangerConfirm"
           @sql-parameters-confirm="onSqlParametersConfirm"
-          @connect-started="(name: string) => toast(t('connection.connecting', { name }), 30000)"
           @connect-succeeded="(name: string) => toast(t('connection.connectSuccess', { name }), 2000)"
           @connect-failed="
             (msg: string) =>

@@ -18,6 +18,9 @@ import { scrollbarGutterWidth } from "@/lib/dataGrid/dataGridScrollGutter";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
 import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
+import { useRoutineBackup, type RoutineBackupSource, type RoutineBackupTarget } from "@/composables/useRoutineBackup";
+import { supportsRoutineBackup, type RoutineBackupObjectType } from "@/lib/routine/routineBackup";
+import RoutineBackupDialog from "@/components/objects/RoutineBackupDialog.vue";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
 import { computed, createApp, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
@@ -350,6 +353,7 @@ const { t } = useI18n();
 const cloneDialog = useOceanbaseCloneDialog(t);
 const { state: cloneDialogState, open: cloneDialogOpen } = cloneDialog;
 const { toast, dismissToast } = useToast();
+const routineBackup = useRoutineBackup();
 const { highlight } = useSqlHighlighter();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
@@ -1118,6 +1122,9 @@ const viewMode = computed<ObjectBrowserViewMode>(() => settingsStore.editorSetti
 const isListView = computed(() => viewMode.value === "list");
 const isGridView = computed(() => viewMode.value === "grid");
 const isCompactView = computed(() => viewMode.value === "compact");
+// Clipboard-driven toolbar action: visible as soon as a MySQL procedure/function
+// was copied, whether from this tab or another one.
+const canPasteRoutineBackup = computed(() => routineBackupSourceFromClipboard() !== null);
 const compactCardWidth = computed(() => normalizeObjectBrowserCompactWidth(settingsStore.editorSettings.objectBrowserCompactWidth));
 const objectToolbarOverflowRef = ref<HTMLElement>();
 let openObjectColumnConfigAfterOverflow = false;
@@ -7236,8 +7243,63 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   ];
 }
 
+function routineBackupSourceForRow(item: ObjectBrowserRow): RoutineBackupSource | null {
+  if (item.type !== "PROCEDURE" && item.type !== "FUNCTION") return null;
+  if (!supportsRoutineBackup(effectiveDatabaseType.value)) return null;
+  return {
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: item.schema || selectedSchema.value || props.database,
+    name: item.name,
+    objectType: item.type,
+  };
+}
+
+function routineBackupTargetForBrowser(schema?: string): RoutineBackupTarget {
+  return {
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: schema || selectedSchema.value || props.database,
+  };
+}
+
+function routineNameExistsInRows(target: RoutineBackupTarget, objectType: RoutineBackupObjectType, name: string): boolean {
+  if (target.connectionId !== props.connection.id || target.database !== props.database) return false;
+  return rows.value.some((row) => row.type === objectType && row.name === name && (!target.schema || !row.schema || row.schema === target.schema));
+}
+
+async function refreshRoutineBackupList(target: RoutineBackupTarget) {
+  const schema = target.schema || selectedSchema.value || props.database;
+  const scope = { connectionId: props.connection.id, database: props.database, schema, tableName: "" };
+  await Promise.all([invalidateObjectMetadataCache(scope), invalidateObjectDdl(scope)]);
+  invalidateObjectBrowserRowsCache({ connectionId: props.connection.id, database: props.database, schema });
+  objectBrowserRowsLoadGuard.invalidate();
+  await loadObjects({ allowCached: false });
+}
+
+function pasteRoutineFromToolbar() {
+  const source = routineBackupSourceFromClipboard();
+  if (!source) return;
+  const target = routineBackupTargetForBrowser();
+  routineBackup.openBackup(source, target, { nameExists: (name) => routineNameExistsInRows(target, source.objectType, name), onSaved: () => void refreshRoutineBackupList(target) });
+}
+
+/** Read side only: the routine carried by the clipboard, regardless of paste destination. */
+function routineBackupSourceFromClipboard(): RoutineBackupSource | null {
+  const clipboard = connectionStore.treeClipboard;
+  if (clipboard?.kind !== "routine-copy" || !supportsRoutineBackup(effectiveDatabaseType.value)) return null;
+  return {
+    connectionId: clipboard.connectionId,
+    database: clipboard.database,
+    schema: clipboard.schema,
+    name: clipboard.objectName,
+    objectType: clipboard.objectType,
+    signature: clipboard.signature,
+  };
+}
+
 function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
-  return [
+  const items: ContextMenuItem[] = [
     ...oracleObjectCompileMenuItem(item),
     ...(supportsPlDebugRoutine(effectiveDatabaseType.value)
       ? [
@@ -7254,6 +7316,49 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
+  ];
+  const routineSource = routineBackupSourceForRow(item);
+  if (routineSource) {
+    const typeLabel = t(routineSource.objectType === "PROCEDURE" ? "objects.procedure" : "objects.function");
+    items.push(
+      {
+        sidebarActionId: "contextMenu.copyRoutine",
+        label: t("contextMenu.copyRoutine", { type: typeLabel }),
+        icon: Copy,
+        action: () => {
+          connectionStore.treeClipboard = {
+            kind: "routine-copy",
+            connectionId: routineSource.connectionId,
+            database: routineSource.database,
+            schema: routineSource.schema,
+            objectName: routineSource.name,
+            objectType: routineSource.objectType,
+          };
+          toast(t("connection.copied"), 2000);
+        },
+      },
+      {
+        sidebarActionId: "contextMenu.createRoutineBackup",
+        label: t("contextMenu.createRoutineBackup"),
+        icon: CopyPlus,
+        action: () => {
+          const target = routineBackupTargetForBrowser(routineSource.schema);
+          routineBackup.openBackup(routineSource, target, { nameExists: (name) => routineNameExistsInRows(target, routineSource.objectType, name), onSaved: () => void refreshRoutineBackupList(target) });
+        },
+      },
+    );
+  }
+  const pasteSource = routineBackupSourceFromClipboard();
+  if (pasteSource) {
+    const pasteTarget = routineBackupTargetForBrowser();
+    items.push({
+      sidebarActionId: "contextMenu.pasteRoutine",
+      label: t("contextMenu.pasteRoutine"),
+      icon: Clipboard,
+      action: () => routineBackup.openBackup(pasteSource, pasteTarget, { nameExists: (name) => routineNameExistsInRows(pasteTarget, pasteSource.objectType, name), onSaved: () => void refreshRoutineBackupList(pasteTarget) }),
+    });
+  }
+  items.push(
     ...(canRename(item) ? [{ label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { label: "", separator: true },
     {
@@ -7264,7 +7369,8 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     },
     { label: "", separator: true },
     { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
-  ];
+  );
+  return items;
 }
 
 function getTriggerMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
@@ -7423,6 +7529,16 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 </script>
 
 <template>
+  <RoutineBackupDialog
+    :open="routineBackup.state.open"
+    :initial-name="routineBackup.state.initialName"
+    :source-label="routineBackup.state.sourceLabel"
+    :object-type="routineBackup.state.objectType"
+    :busy="routineBackup.state.busy"
+    :error="routineBackup.state.error"
+    @update:open="routineBackup.state.open = $event"
+    @confirm="(name: string) => void routineBackup.confirm(name)"
+  />
   <DangerConfirmDialog
     v-model:open="cloneDialogOpen"
     :title="t(cloneDialogState?.failure ? 'oceanbaseCloneDialog.failed' : 'oceanbaseCloneDialog.title')"
@@ -7643,6 +7759,10 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingObjects || refreshingObjects }" />
       </Button>
       <Button v-if="canPasteTableClipboard()" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openPasteTableDialog">
+        <Clipboard class="mr-1.5 h-3.5 w-3.5" />
+        {{ t("objects.pasteTableSelected") }}
+      </Button>
+      <Button v-if="canPasteRoutineBackup" data-object-paste-routine variant="outline" size="sm" class="h-7 shrink-0 px-2 text-xs" :title="t('contextMenu.pasteRoutine')" @click="pasteRoutineFromToolbar">
         <Clipboard class="mr-1.5 h-3.5 w-3.5" />
         {{ t("objects.pasteTableSelected") }}
       </Button>

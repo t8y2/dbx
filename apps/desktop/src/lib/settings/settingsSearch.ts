@@ -489,6 +489,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.deepLinkConnectionConfirmModeAlways", "settings.deepLinkConnectionConfirmModeCreate", "settings.deepLinkConnectionConfirmModeUpdate", "settings.deepLinkConnectionConfirmModeAll"],
   },
   {
+    id: "navigation-auto-connect-after-create-mode",
+    category: "navigation",
+    titleKey: "settings.autoConnectAfterCreateMode",
+    descriptionKey: "settings.autoConnectAfterCreateModeDescription",
+    targetId: "navigation",
+    keywordKeys: ["settings.autoConnectAfterCreateModeOff", "settings.autoConnectAfterCreateModeDeepLink", "settings.autoConnectAfterCreateModeAll"],
+  },
+  {
     id: "navigation-duplicate-tab-title-mode",
     category: "navigation",
     titleKey: "settings.duplicateTabTitleMode",
@@ -917,6 +925,22 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "appearance-query-results-placement", category: "appearance", titleKey: "settings.queryResultsOnRight", descriptionKey: "settings.queryResultsOnRightDescription", targetId: "query-results-placement" },
   { id: "appearance-tab-group", category: "appearance", titleKey: "settings.tabGroup", targetId: "appearance", keywordKeys: ["settings.tabGroupNone", "settings.tabGroupDatabaseType", "settings.tabGroupDatabase", "settings.tabGroupConnection", "settings.tabGroupSidebar"] },
   { id: "appearance-tab-group-rows", category: "appearance", titleKey: "settings.tabGroupRows", descriptionKey: "settings.tabGroupRowsDescription", targetId: "appearance", keywordKeys: ["settings.tabGroupRowsSingle", "settings.tabGroupRowsTwoRow", "settings.tabGroupFollowsSidebar"] },
+  {
+    id: "appearance-tab-overflow-scope",
+    category: "appearance",
+    titleKey: "settings.tabOverflowScope",
+    descriptionKey: "settings.tabOverflowScopeDescription",
+    targetId: "appearance",
+    keywordKeys: ["settings.tabOverflowScopeGroup", "settings.tabOverflowScopeGroupAndSql", "settings.tabOverflowScopeGroupAndQuery", "settings.tabOverflowScopeAll"],
+  },
+  {
+    id: "appearance-tab-close-jump-scope",
+    category: "appearance",
+    titleKey: "settings.tabCloseJumpScope",
+    descriptionKey: "settings.tabCloseJumpScopeDescription",
+    targetId: "appearance",
+    keywordKeys: ["settings.tabCloseJumpScopeGroup", "settings.tabCloseJumpScopeAll"],
+  },
   { id: "appearance-tab-sort", category: "appearance", titleKey: "settings.tabSort", targetId: "appearance", keywordKeys: ["settings.tabSortManual", "settings.tabSortCreated", "settings.tabSortRecent", "settings.tabSortTitle"] },
   { id: "appearance-background-image", category: "appearance", titleKey: "settings.backgroundImage", descriptionKey: "settings.backgroundImageDescription", targetId: "appearance", visible: desktopOnly },
   {

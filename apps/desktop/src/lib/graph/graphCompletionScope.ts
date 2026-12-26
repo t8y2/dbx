@@ -14,18 +14,8 @@ export function graphIdentifier(token: GraphQueryToken | undefined): string | un
 
 const CLAUSES = new Set(["MATCH", "CREATE", "MERGE", "WHERE", "WITH", "RETURN", "UNWIND", "CALL", "YIELD", "ORDER", "SKIP", "LIMIT", "SET", "REMOVE", "DELETE", "UNION", "GO", "LOOKUP", "FETCH"]);
 const BEFORE_OPERAND = new Set([",", ".", "AS", "DISTINCT", "AND", "OR", "XOR", "NOT", "IN", "CASE", "WHEN", "WITH", "BY", "WHERE", "YIELD", "RETURN"]);
-const NON_RESERVED_OPERATORS = new Set(["LIMIT", "SKIP", "CONTAINS", "THEN", "ELSE"]);
-const OPERATOR = /^[+*/%^<>=!~&|-]+$/;
+const INFIX_WORDS = new Set(["LIMIT", "SKIP", "CONTAINS", "THEN", "ELSE"]);
 const emptyBinding = (): GraphCompletionBinding => ({ objects: [], relationship: false });
-
-// A name after an operator is its operand. In "WITH limit LIMIT 1" the first limit is a name.
-function expectsOperand(tokens: GraphQueryToken[], index: number) {
-  const previous = tokens[index - 1]?.text.toUpperCase() ?? "";
-  const preceding = tokens[index - 2]?.text.toUpperCase() ?? "";
-  if (preceding === ".") return false;
-  if (NON_RESERVED_OPERATORS.has(previous)) return !BEFORE_OPERAND.has(preceding) && !OPERATOR.test(preceding);
-  return BEFORE_OPERAND.has(previous) || OPERATOR.test(previous);
-}
 
 function projections(tokens: GraphQueryToken[], bindings: Map<string, GraphCompletionBinding>) {
   const output = new Map<string, GraphCompletionBinding>();
@@ -57,22 +47,30 @@ export function graphCompletionScope(tokens: GraphQueryToken[], { databaseType, 
   let projection: { kind: string; start: number } | undefined;
   let pipelineFields: string[] = [];
   let stageStart = 0;
+  let expectsOperand = true;
   const stack: Array<{ delimiter: string; kind?: "node" | "relationship" | "properties"; objects: string[] }> = [];
 
   // Use the native lexer's complete tokens; punctuation inside strings/comments never changes scope.
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index]!;
-    if (token.kind === "string" || token.kind === "comment") continue;
+    if (token.kind === "comment") continue;
     const word = token.text.toUpperCase();
     const previous = tokens[index - 1];
-    if (stack.length === 0 && previous?.text !== "." && token.kind === "keyword" && CLAUSES.has(word)) {
-      const prior = previous?.text.toUpperCase() ?? "";
-      const preceding = tokens[index - 2]?.text.toUpperCase() ?? "";
-      if (word === "WITH" && (prior === "STARTS" || prior === "ENDS") && !expectsOperand(tokens, index - 1)) continue;
-      if (projection && !reservedWords.includes(word)) {
-        const wildcard = prior === "*" && (index - 1 === projection.start || preceding === "," || preceding === "DISTINCT");
-        if (word === "LOOKUP" || index === projection.start || (!wildcard && expectsOperand(tokens, index))) continue;
+    // In "x CONTAINS limit LIMIT 1" the first limit is an operand.
+    // Only the second one can start a pagination clause.
+    const operand: boolean = expectsOperand;
+    if (stack.length === 0) {
+      if (!operand && (word === "STARTS" || word === "ENDS") && tokens[index + 1]?.text.toUpperCase() === "WITH") {
+        index++;
+        expectsOperand = true;
+        continue;
       }
+      const wildcard = word === "*" && operand;
+      expectsOperand = previous?.text !== "." && !wildcard && (BEFORE_OPERAND.has(word) || (!operand && INFIX_WORDS.has(word)) || /^[+*/%^<>=!~&|-]+$/.test(word));
+    }
+    if (token.kind === "string") continue;
+    if (stack.length === 0 && previous?.text !== "." && token.kind === "keyword" && CLAUSES.has(word)) {
+      if (projection && !reservedWords.includes(word) && (operand || word === "LOOKUP")) continue;
       if (projection) {
         const projected = projections(tokens.slice(projection.start, index), bindings);
         if (projection.kind === "WITH") bindings = projected;

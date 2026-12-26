@@ -67,6 +67,11 @@ describe("NebulaGraph nGQL completion profile", () => {
     expect(getGraphCompletionContext(source, source.length, "nebula").objects).toEqual(["follow"]);
   });
 
+  it.each(["limit", "skip"])("ends a projection after a CONTAINS operand named %s", (name) => {
+    const source = `MATCH ()-[${name}:follow]->() WITH ${name} AS r, x CONTAINS ${name} LIMIT 1`;
+    expect(getGraphCompletionContext(source, source.length, "nebula").variables).toEqual(["r"]);
+  });
+
   it("keeps tags, edges, comma-separated traversals and spaces separate", () => {
     expect(items("MATCH (n:").map((item) => item.label)).toEqual(["player", "TAG"]);
     expect(items('GO FROM "1" OVER ').map((item) => item.label)).toEqual(["follow", "serve"]);

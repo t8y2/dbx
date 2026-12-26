@@ -13,9 +13,9 @@ pub fn prepare_data_compare(
 #[tauri::command]
 pub async fn prepare_data_compare_from_tables(
     state: State<'_, Arc<AppState>>,
-    options: dbx_core::data_compare::DataCompareFromTablesOptions,
+    options: dbx_core::data_compare::DataCompareFromTablesRequest,
 ) -> Result<dbx_core::data_compare::DataCompareFromTablesPreparation, String> {
-    dbx_core::data_compare::prepare_data_compare_from_tables(&state, options).await
+    dbx_core::data_compare::prepare_data_compare_selection(&state, options).await
 }
 
 #[tauri::command]

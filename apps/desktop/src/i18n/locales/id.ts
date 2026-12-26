@@ -8802,6 +8802,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "Perbedaan diekspor: {path}",
     sideBySideDiff: "Perbandingan Berdampingan",
     noRowOnSide: "Tidak ada catatan",
+    rowFilters: "Filter baris",
+    noRowFilter: "Semua baris",
+    filterOperator: "Operator perbandingan",
+    filterValue: "Nilai pembanding",
+    filterEndValue: "Nilai akhir rentang",
+    compareOnlyScope: "Perbandingan view dan hasil filter hanya menampilkan perbedaan; hasil dalam cakupan ini tidak dapat disinkronkan.",
+    viewNeedsTarget: "Pilih tabel atau view yang sudah ada sebagai target perbandingan.",
   },
   settings: {
     historyRetentionLimit: "Retensi riwayat kueri",

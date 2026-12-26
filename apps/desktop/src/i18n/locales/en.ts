@@ -10868,6 +10868,13 @@ export default {
     noTables: "No tables available",
   },
   dataCompare: {
+    rowFilters: "Row filters",
+    noRowFilter: "All rows",
+    filterOperator: "Comparison operator",
+    filterValue: "Value",
+    filterEndValue: "End value",
+    compareOnlyScope: "View and filtered comparisons show differences only. Synchronization is unavailable for those results.",
+    viewNeedsTarget: "Choose an existing table or view to compare with this view.",
     configSelect: "Select or save a config",
     configNew: "Save as new config",
     configRename: "Rename config",

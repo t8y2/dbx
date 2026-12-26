@@ -9628,6 +9628,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "차이 내보내기 완료: {path}",
     sideBySideDiff: "좌우 비교",
     noRowOnSide: "레코드 없음",
+    rowFilters: "행 필터",
+    noRowFilter: "전체 행",
+    filterOperator: "비교 연산자",
+    filterValue: "비교 값",
+    filterEndValue: "범위 종료 값",
+    compareOnlyScope: "뷰 및 필터링된 비교는 차이만 표시하며, 이 범위의 결과는 동기화할 수 없습니다.",
+    viewNeedsTarget: "비교 대상으로 기존 테이블 또는 뷰를 선택하세요.",
   },
   settings: {
     snippetsImport: "가져오기",

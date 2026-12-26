@@ -9872,6 +9872,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "Diferenças exportadas: {path}",
     sideBySideDiff: "Comparação lado a lado",
     noRowOnSide: "Nenhum registro",
+    rowFilters: "Filtros de linhas",
+    noRowFilter: "Todas as linhas",
+    filterOperator: "Operador de comparação",
+    filterValue: "Valor de comparação",
+    filterEndValue: "Valor final do intervalo",
+    compareOnlyScope: "A comparação de visualizações e filtros exibe apenas diferenças; os resultados desse escopo não podem ser sincronizados.",
+    viewNeedsTarget: "Selecione uma tabela ou visualização existente como destino da comparação.",
   },
   settings: {
     snippetsImport: "Importar",

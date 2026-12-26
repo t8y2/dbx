@@ -11470,6 +11470,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "ส่งออกความแตกต่างแล้ว: {path}",
     sideBySideDiff: "เปรียบเทียบแบบเคียงข้าง",
     noRowOnSide: "ไม่มีเรกคอร์ด",
+    rowFilters: "ตัวกรองแถว",
+    noRowFilter: "แถวทั้งหมด",
+    filterOperator: "ตัวดำเนินการเปรียบเทียบ",
+    filterValue: "ค่าเปรียบเทียบ",
+    filterEndValue: "ค่าสิ้นสุดช่วง",
+    compareOnlyScope: "การเปรียบเทียบมุมมองและข้อมูลที่กรองแล้วจะแสดงเฉพาะความแตกต่าง และไม่สามารถซิงค์ผลลัพธ์ในขอบเขตนี้ได้",
+    viewNeedsTarget: "โปรดเลือกตารางหรือมุมมองที่มีอยู่เป็นเป้าหมายการเปรียบเทียบ",
   },
   settings: {
     snippetsImport: "นำเข้า",

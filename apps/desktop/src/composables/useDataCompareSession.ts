@@ -3,7 +3,18 @@ import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
 import { openDataCompareSession } from "@/composables/useDialogSources";
 import { useExportTracker } from "@/composables/useExportTracker";
-import { inferCompareKeyColumns, intersectCompareColumns, matchColumnNameIgnoreCase, normalizeKeyColumns, resolveEffectiveIgnoredColumns, type DataCompareFromTablesPreparation, type DataCompareResult, type DataCompareSyncPlan, type DataCompareSyncPlanTableOptions } from "@/lib/dataGrid/dataCompare";
+import {
+  inferCompareKeyColumns,
+  intersectCompareColumns,
+  matchColumnNameIgnoreCase,
+  normalizeKeyColumns,
+  resolveEffectiveIgnoredColumns,
+  type DataCompareFromTablesPreparation,
+  type DataCompareResult,
+  type DataCompareRowFilter,
+  type DataCompareSyncPlan,
+  type DataCompareSyncPlanTableOptions,
+} from "@/lib/dataGrid/dataCompare";
 import { createDataCompareSelection, selectedCompareRows, type DataCompareSelection } from "@/lib/dataGrid/dataCompareSelection";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 
@@ -59,6 +70,8 @@ export interface DataCompareSessionConfig {
   sourceDatabases: string[];
   sourceSchemas: string[];
   sourceTables: string[];
+  sourceViews?: string[];
+  sourceFilter?: DataCompareRowFilter;
   selectedSourceTables: string[];
   targetConnectionId: string;
   targetDatabase: string;
@@ -66,6 +79,8 @@ export interface DataCompareSessionConfig {
   targetDatabases: string[];
   targetSchemas: string[];
   targetTables: string[];
+  targetViews?: string[];
+  targetFilter?: DataCompareRowFilter;
   targetTable: string;
   /**
    * Explicit match columns per source table (keyed by the source table name).
@@ -93,7 +108,7 @@ export interface DataCompareSessionProgress {
 }
 
 export type DataCompareSessionStatus = "running" | "completed" | "failed";
-export type DataCompareSessionErrorKind = "noKeyColumns" | "missingKeyColumns" | "noCommonColumns";
+export type DataCompareSessionErrorKind = "noKeyColumns" | "missingKeyColumns" | "noCommonColumns" | "viewNeedsTarget";
 
 export interface DataCompareSession {
   id: string;
@@ -134,9 +149,13 @@ function cloneConfig(config: DataCompareSessionConfig): DataCompareSessionConfig
     sourceSchemas: [...config.sourceSchemas],
     sourceTables: [...config.sourceTables],
     selectedSourceTables: [...config.selectedSourceTables],
+    sourceViews: [...(config.sourceViews ?? [])],
+    sourceFilter: config.sourceFilter && { ...config.sourceFilter },
     targetDatabases: [...config.targetDatabases],
     targetSchemas: [...config.targetSchemas],
     targetTables: [...config.targetTables],
+    targetViews: [...(config.targetViews ?? [])],
+    targetFilter: config.targetFilter && { ...config.targetFilter },
     keyColumnsByTable: normalizeKeyColumnOverrides(config.keyColumnsByTable),
     globalIgnoredColumns: config.globalIgnoredColumns ? normalizeKeyColumns(config.globalIgnoredColumns) : [],
     ignoredColumnsByTable: normalizeIgnoredColumnOverrides(config.ignoredColumnsByTable),
@@ -179,6 +198,7 @@ function sessionError(error: unknown): string {
 function fallbackCompareErrorMessage(kind: DataCompareSessionErrorKind, columns?: string): string {
   if (kind === "missingKeyColumns") return `Missing key columns: ${columns ?? ""}`;
   if (kind === "noCommonColumns") return "No common columns";
+  if (kind === "viewNeedsTarget") return "Choose an existing table or view to compare with this view";
   return "No key columns available";
 }
 
@@ -371,6 +391,7 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
       const configuredKeys = configuredTaskKeyColumns(input, task);
       let keyColumns = configuredKeys ?? [];
       try {
+        const sourceIsView = input.sourceViews?.includes(task.sourceTable) ?? false;
         if (input.targetTables.includes(task.targetTable)) {
           const resolvedKeys = configuredKeys ?? (await inferKeyColumnsForTable(input, task.sourceTable, sourceColumnCache));
           if (resolvedKeys.length === 0) throw new Error(compareErrorMessage(dependencies, "noKeyColumns"));
@@ -410,10 +431,14 @@ async function runDataCompareSession(session: DataCompareSession, tasks: DataCom
               keyColumns: canonicalKeyColumns,
             }),
             sourceColumns: matched.sourceColumns,
+            ...(sourceIsView || input.targetViews?.includes(task.targetTable) ? { compareOnly: true } : {}),
+            ...(tasks.length === 1 && input.sourceFilter?.columnName ? { sourceFilters: [input.sourceFilter] } : {}),
+            ...(tasks.length === 1 && input.targetFilter?.columnName ? { targetFilters: [input.targetFilter] } : {}),
           });
           keyColumns = canonicalKeyColumns;
           results.push(buildTableResult(task, preparation, canonicalKeyColumns, columns, columnInfo, databaseType));
         } else {
+          if (sourceIsView) throw new Error(compareErrorMessage(dependencies, "viewNeedsTarget"));
           const sourceColumns = await loadColumnsWithCache(sourceColumnCache, input.sourceConnectionId, input.sourceDatabase, input.sourceSchema, task.sourceTable);
           const resolvedKeys = configuredTaskKeyColumns(input, task) ?? [];
           const sourceColumnNames = sourceColumns.map((column) => column.name);

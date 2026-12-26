@@ -13,12 +13,9 @@ pub async fn prepare_data_compare(
 
 pub async fn prepare_data_compare_from_tables(
     State(state): State<Arc<WebState>>,
-    Json(options): Json<dbx_core::data_compare::DataCompareFromTablesOptions>,
+    Json(options): Json<dbx_core::data_compare::DataCompareFromTablesRequest>,
 ) -> Result<Json<dbx_core::data_compare::DataCompareFromTablesPreparation>, AppError> {
-    dbx_core::data_compare::prepare_data_compare_from_tables(&state.app, options)
-        .await
-        .map(Json)
-        .map_err(AppError::from)
+    dbx_core::data_compare::prepare_data_compare_selection(&state.app, options).await.map(Json).map_err(AppError::from)
 }
 
 pub async fn prepare_data_compare_missing_target(

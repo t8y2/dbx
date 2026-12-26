@@ -11095,6 +11095,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "Различия экспортированы: {path}",
     sideBySideDiff: "Сравнение бок о бок",
     noRowOnSide: "Нет записей",
+    rowFilters: "Фильтры строк",
+    noRowFilter: "Все строки",
+    filterOperator: "Оператор сравнения",
+    filterValue: "Значение сравнения",
+    filterEndValue: "Конечное значение диапазона",
+    compareOnlyScope: "Сравнение представлений и отфильтрованных данных показывает только различия; результаты в этой области невозможно синхронизировать.",
+    viewNeedsTarget: "Выберите существующую таблицу или представление в качестве цели сравнения.",
   },
   settings: {
     snippetsImport: "Импорт",

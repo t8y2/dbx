@@ -19,6 +19,8 @@ Database Export creates reviewable SQL scripts for small backups, migrations, te
 
 When exporting only selected tables, structure and data are limited to that subset. Schema-wide routines are not pulled in merely because a few tables were selected. Object coverage always depends on the database and driver.
 
+In a single database or schema, enable **Table structure (DDL)** and **Table data (INSERT)**, then select **Structure only** next to a checked table. For example, DBX keeps a log table's DDL without reading its rows or writing its `INSERT` statements. Other tables export as usual. Unchecking the table itself omits its structure too. The choice resets when you change databases or schemas or reopen the dialog.
+
 openGauss exports currently omit `CREATE SEQUENCE`, `ALTER SEQUENCE ... OWNED BY`, and `setval`, so restored serial counters start at 1 and custom sequences are missing; the same PostgreSQL-only handling means schemas with cyclic foreign keys are not restorable.
 
 ## Single-Database Export

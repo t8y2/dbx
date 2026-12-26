@@ -12227,6 +12227,8 @@ export default withEnglishFallback({
     title: "Exportar banco de dados",
     options: "Opções",
     includeStructure: "Estrutura da tabela (DDL)",
+    structureOnly: "Somente estrutura",
+    structureOnlyHint: "Tabelas marcadas como “Somente estrutura”: {count}. Desmarque essa opção antes de desativar a exportação da estrutura.",
     includeCreateDatabase: "Incluir criação do banco (CREATE DATABASE / USE)",
     dropTableIfExists: "Adicionar DROP TABLE IF EXISTS antes do DDL",
     dropTableIfExistsWithoutObjects: "A restauração é interrompida e preserva os objetos existentes se o destino tiver uma visão dependente ausente na exportação.",

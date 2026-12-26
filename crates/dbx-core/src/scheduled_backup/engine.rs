@@ -424,6 +424,7 @@ impl BackupService {
                         selected_tables: selected_tables.clone(),
                         selected_objects: None,
                         excluded_tables: excluded_tables.clone(),
+                        structure_only_tables: Vec::new(),
                         include_structure: job.config.include_structure,
                         include_data: job.config.include_data,
                         include_objects: job.config.include_objects,

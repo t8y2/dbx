@@ -11106,6 +11106,8 @@ export default withEnglishFallback({
     title: "Eksportuj bazę danych",
     options: "Opcje",
     includeStructure: "Struktura tabel (DDL)",
+    structureOnly: "Tylko struktura",
+    structureOnlyHint: "Liczba tabel z opcją „Tylko struktura”: {count}. Odznacz tę opcję przed wyłączeniem eksportu struktury.",
     includeCreateDatabase: "Instrukcje tworzenia bazy (CREATE DATABASE / USE)",
     dropTableIfExists: "Dodaj DROP TABLE IF EXISTS przed DDL",
     dropTableIfExistsWithoutObjects: "Jeśli w bazie docelowej istnieje zależny widok nieuwzględniony w eksporcie, przywracanie zatrzyma się i zachowa istniejące obiekty.",

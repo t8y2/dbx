@@ -11827,6 +11827,8 @@ export default withEnglishFallback({
     title: "Esporta Database",
     options: "Opzioni",
     includeStructure: "Struttura tabella (DDL)",
+    structureOnly: "Solo struttura",
+    structureOnlyHint: "Tabelle contrassegnate come «Solo struttura»: {count}. Deseleziona questa opzione prima di disattivare l’esportazione della struttura.",
     includeCreateDatabase: "Includi creazione database (CREATE DATABASE / USE)",
     dropTableIfExists: "Aggiungi DROP TABLE IF EXISTS prima del DDL",
     dropTableIfExistsWithoutObjects: "Se la destinazione contiene una vista dipendente non inclusa nell’esportazione, il ripristino si interrompe e conserva gli oggetti esistenti.",

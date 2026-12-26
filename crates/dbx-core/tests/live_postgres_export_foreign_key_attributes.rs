@@ -105,6 +105,7 @@ async fn live_postgres_export_preserves_foreign_key_actions_and_deferral() {
             selected_tables: Vec::new(),
             selected_objects: None,
             excluded_tables: Vec::new(),
+            structure_only_tables: Vec::new(),
             include_structure: true,
             include_data: true,
             include_objects: false,

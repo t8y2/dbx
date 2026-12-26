@@ -10212,6 +10212,8 @@ export default withEnglishFallback({
     title: "Verilənlər bazasını ixrac et",
     options: "Seçimlər",
     includeStructure: "Cədvəlin quruluşu (DDL)",
+    structureOnly: "Yalnız quruluş",
+    structureOnlyHint: "“Yalnız quruluş” kimi işarələnmiş cədvəllərin sayı: {count}. Quruluşun ixracını söndürməzdən əvvəl bu işarələri silin.",
     includeCreateDatabase: "Verilənlər bazasının qurulmasını daxil et (CREATE DATABASE / USE)",
     dropTableIfExists: "DDL-dən əvvəl DROP TABLE IF EXISTS ifadəsini əlavə et",
     dropTableIfExistsWithoutObjects: "Hədəf bazasında ixraca daxil edilməyən asılı görünüş varsa, bərpa dayanır və mövcud obyektlər qorunur.",

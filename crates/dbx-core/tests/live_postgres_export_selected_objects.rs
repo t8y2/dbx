@@ -59,6 +59,7 @@ fn export_request(
         selected_tables,
         selected_objects,
         excluded_tables: Vec::new(),
+        structure_only_tables: Vec::new(),
         include_structure,
         include_data: false,
         include_objects: true,

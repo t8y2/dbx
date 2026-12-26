@@ -13309,6 +13309,8 @@ export default {
     title: "Export Database",
     options: "Options",
     includeStructure: "Table structure (DDL)",
+    structureOnly: "Structure only",
+    structureOnlyHint: "Tables marked “Structure only”: {count}. Clear these marks before turning off structure export.",
     includeCreateDatabase: "Include database setup (CREATE DATABASE / USE)",
     dropTableIfExists: "Add DROP TABLE IF EXISTS before DDL",
     dropTableIfExistsWithoutObjects: "Restore stops and preserves existing objects if a dependent view in the target is missing from the export.",

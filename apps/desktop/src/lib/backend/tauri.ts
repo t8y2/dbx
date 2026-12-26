@@ -7075,6 +7075,8 @@ export interface DatabaseExportRequest {
   /** Typed object browser selection; takes precedence over `selectedTables`, and an empty list is rejected. */
   selectedObjects?: DatabaseExportSelectedObject[];
   excludedTables?: string[];
+  /** Selected tables whose DDL is kept without reading their rows, scoped to one schema. */
+  structureOnlyTables?: string[];
   includeStructure: boolean;
   includeData: boolean;
   includeObjects: boolean;

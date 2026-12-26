@@ -120,6 +120,7 @@ async fn live_postgres_export_restores_tables_that_depend_on_functions() {
             selected_tables: Vec::new(),
             selected_objects: None,
             excluded_tables: Vec::new(),
+            structure_only_tables: Vec::new(),
             include_structure: true,
             include_data: true,
             include_objects: true,

@@ -107,6 +107,7 @@ async fn live_postgres_export_creates_views_after_the_views_they_read() {
             selected_tables: Vec::new(),
             selected_objects: None,
             excluded_tables: Vec::new(),
+            structure_only_tables: Vec::new(),
             include_structure: true,
             include_data: true,
             include_objects: true,

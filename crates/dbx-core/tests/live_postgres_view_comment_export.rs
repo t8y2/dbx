@@ -234,6 +234,7 @@ async fn round_trip(cross_schema: bool) {
         selected_tables: Vec::new(),
         selected_objects: None,
         excluded_tables: Vec::new(),
+        structure_only_tables: Vec::new(),
         include_structure: true,
         include_data: false,
         include_objects: true,

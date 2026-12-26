@@ -10921,6 +10921,8 @@ export default withEnglishFallback({
     title: "匯出資料庫",
     options: "選項",
     includeStructure: "資料表結構 (DDL)",
+    structureOnly: "僅結構",
+    structureOnlyHint: "已將 {count} 個資料表設為「僅結構」。如要關閉結構匯出，請先取消這些標記。",
     includeCreateDatabase: "匯出建庫語句（CREATE DATABASE / USE）",
     dropTableIfExists: "匯出前新增 DROP TABLE IF EXISTS",
     dropTableIfExistsWithoutObjects: "如果目標資料庫有未包含在匯出中的相依檢視，還原會停止並保留現有物件。",

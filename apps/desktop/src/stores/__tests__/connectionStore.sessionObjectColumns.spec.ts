@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import type { ConnectionConfig } from "@/types/database";
 import { useConnectionStore } from "../connectionStore";
+import { rememberSessionTempTablesAfterSql } from "@/lib/sql/sessionTempTableLifecycle";
 
 const api = vi.hoisted(() => ({
   completionAssistantSearch: vi.fn(),
@@ -239,6 +240,7 @@ describe("session temp table completion columns", () => {
       if (!sessionObjects && schema === "main") return [{ name: "perm_id", data_type: "integer" }];
       return [];
     });
+    rememberSessionTempTablesAfterSql("sqlite-1", "tab-sqlite", "CREATE TEMPORARY TABLE events(temp_id INT);");
 
     await expect(store.listCompletionColumns("sqlite-1", "app", "events", "main", { clientSessionId: "tab-sqlite", unqualified: true }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "temp_id", schema: "temp" })]);
     await expect(store.listCompletionColumns("sqlite-1", "app", "events", "main", { clientSessionId: "tab-sqlite", unqualified: false }, undefined, { activateConnection: false })).resolves.toEqual([expect.objectContaining({ name: "perm_id", schema: "main" })]);

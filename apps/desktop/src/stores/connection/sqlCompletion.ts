@@ -19,7 +19,8 @@ import type {
 } from "@/types/database";
 import type { SqlCompletionColumn, SqlCompletionForeignKey, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { usesOracleCurrentSchemaCompletion, isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
-import { completionColumnNamesMatch, isMissingTableMetadataError, sessionObjectCacheSuffix, sessionObjectQuerySchema, sessionTempLookupVisible, sessionTempResolution, sessionTempTableSchema, supportsSessionObjectColumns, type SqlCompletionColumnContext } from "@/lib/sql/sessionObjectCompletion";
+import { isSessionTempTable } from "@/lib/sql/sessionTempTableLifecycle";
+import { isMissingTableMetadataError, sessionObjectCacheSuffix, sessionObjectQuerySchema, sessionTempLookupVisible, sessionTempResolution, sessionTempTableSchema, supportsSessionObjectColumns, type SqlCompletionColumnContext } from "@/lib/sql/sessionObjectCompletion";
 import { mergeSqlObjectNavigationType, sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
 import * as api from "@/lib/backend/api";
 import { invalidateSchemaOptionsCache } from "@/lib/database/schemaOptionsCache";
@@ -2306,18 +2307,9 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const resolvedCacheKey = sessionVisible && sessionCacheKey && completionColumnsCache.value[sessionCacheKey] && (preferSessionFirst || !completionColumnsCache.value[cacheKey]) ? sessionCacheKey : cacheKey;
     const resolvedContext = resolvedCacheKey === sessionCacheKey ? sessionContext : context;
     const raw = completionColumnsCache.value[resolvedCacheKey];
-    let catalogRaw = completionColumnsCache.value[cacheKey];
     const sessionTempSchema = sessionTempTableSchema(effectiveDbType);
-    if (resolvedCacheKey === sessionCacheKey && context?.unqualified !== false && sessionTempSchema && !catalogRaw) {
-      try {
-        catalogRaw = await tableReads.getColumns(connectionId, database, completionSchema ?? "", completionTable, catalog);
-        if (catalogRaw.length > 0) completionColumnsCache.value[cacheKey] = catalogRaw;
-      } catch {
-        catalogRaw = undefined;
-      }
-    }
-    const displaySchema =
-      resolvedCacheKey === sessionCacheKey && context?.unqualified !== false && sessionTempSchema && catalogRaw && catalogRaw.length > 0 && !completionColumnNamesMatch(raw, catalogRaw) ? sessionTempSchema : (raw.find((column) => column.resolved_schema)?.resolved_schema ?? completionSchema);
+    const tempTableHit = !!sessionTempSchema && resolvedCacheKey === sessionCacheKey && context?.unqualified !== false && isSessionTempTable(connectionId, context?.clientSessionId, completionTable);
+    const displaySchema = tempTableHit ? sessionTempSchema : completionSchema;
     const projection = projectedColumns.get(raw);
     const columns =
       projection && projection.table === completionTable && projection.schema === displaySchema
@@ -2325,7 +2317,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         : raw.map((column) => ({
             name: column.name,
             table: completionTable,
-            schema: column.resolved_schema ?? displaySchema,
+            schema: displaySchema,
             dataType: column.data_type,
             isNullable: column.is_nullable,
             comment: column.comment,

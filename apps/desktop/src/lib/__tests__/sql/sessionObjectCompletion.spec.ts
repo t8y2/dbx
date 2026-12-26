@@ -11,7 +11,7 @@ import {
   sessionTempTableSchema,
   supportsSessionObjectColumns,
 } from "@/lib/sql/sessionObjectCompletion";
-import { completionInvalidationNamesAfterSql, pendingOnCommitDropTableNames, rememberSessionTempTablesAfterSql, sessionTempTableNames } from "@/lib/sql/sessionTempTableLifecycle";
+import { clearSessionTempTables, completionInvalidationNamesAfterSql, isSessionTempTable, pendingOnCommitDropTableNames, rememberSessionTempTablesAfterSql, sessionTempTableNames } from "@/lib/sql/sessionTempTableLifecycle";
 
 describe("sessionObjectCompletion", () => {
   it("limits session-object column reads to engines with session temp tables", () => {
@@ -152,5 +152,31 @@ describe("sessionTempTableLifecycle", () => {
     expect(sessionTempTableNames("sqlite-1", "tab-temp")).toEqual(["events"]);
     expect(rememberSessionTempTablesAfterSql("sqlite-1", "tab-temp", "DROP TABLE events;")).toEqual([]);
     expect(sessionTempTableNames("sqlite-1", "tab-temp")).toEqual([]);
+  });
+
+  it("applies temp-table DDL in statement order and ignores drops of other schemas", () => {
+    expect(rememberSessionTempTablesAfterSql("pg-order", "tab", "DROP TABLE IF EXISTS events; CREATE TEMP TABLE events (id int);")).toEqual(["events"]);
+    expect(rememberSessionTempTablesAfterSql("pg-order", "tab", "DROP TABLE public.events;")).toEqual(["events"]);
+    expect(rememberSessionTempTablesAfterSql("pg-order", "tab", 'CREATE TEMP TABLE "Audit" (id int);')).toEqual(["events", "Audit"]);
+    expect(isSessionTempTable("pg-order", "tab", "audit")).toBe(true);
+    expect(rememberSessionTempTablesAfterSql("pg-order", "tab", "DROP TABLE pg_temp.events;")).toEqual(["Audit"]);
+    clearSessionTempTables("pg-order", "tab");
+    expect(sessionTempTableNames("pg-order", "tab")).toEqual([]);
+  });
+
+  it("forgets temp tables removed by ROLLBACK or ON COMMIT DROP", () => {
+    const sql = "BEGIN; CREATE TEMP TABLE rolled (id int); ROLLBACK;";
+    rememberSessionTempTablesAfterSql("pg-tx", "tab", sql);
+    completionInvalidationNamesAfterSql({ connectionId: "pg-tx", clientSessionId: "tab", sql, ddlNames: ["rolled"], transactionStillOpen: false });
+    expect(sessionTempTableNames("pg-tx", "tab")).toEqual([]);
+
+    const dropNow = "CREATE TEMP TABLE drop_now (id int) ON COMMIT DROP;";
+    rememberSessionTempTablesAfterSql("pg-tx", "tab", dropNow);
+    completionInvalidationNamesAfterSql({ connectionId: "pg-tx", clientSessionId: "tab", sql: dropNow, ddlNames: ["drop_now"], transactionStillOpen: false });
+    expect(sessionTempTableNames("pg-tx", "tab")).toEqual([]);
+
+    rememberSessionTempTablesAfterSql("pg-tx", "other", "CREATE TEMP TABLE kept (id int);");
+    clearSessionTempTables("pg-tx");
+    expect(sessionTempTableNames("pg-tx", "other")).toEqual([]);
   });
 });

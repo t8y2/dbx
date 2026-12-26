@@ -17,8 +17,8 @@ import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import * as api from "@/lib/backend/api";
 import { tableCompletionComment, type SqlCompletionColumn } from "@/lib/sql/sqlCompletion";
-import { completionColumnNamesMatch, sessionTempTableDetail, sessionTempTableSchema, supportsSessionObjectColumns } from "@/lib/sql/sessionObjectCompletion";
-import { sessionTempTableNames } from "@/lib/sql/sessionTempTableLifecycle";
+import { sessionTempTableDetail, sessionTempTableSchema, supportsSessionObjectColumns } from "@/lib/sql/sessionObjectCompletion";
+import { isSessionTempTable } from "@/lib/sql/sessionTempTableLifecycle";
 import type { ColumnInfo, IndexInfo } from "@/types/database";
 import type { Ref } from "vue";
 import type { QueryEditorProps } from "./queryEditorTypes";
@@ -153,11 +153,15 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
       database: hoverTarget.database,
       schema: hoverTarget.schema,
     };
-    if (!lookup.schemaFromQualifier && props.clientSessionId && supportsSessionObjectColumns(props.databaseType) && settingsStore.editorSettings.showTableDdlHoverPreview) {
-      const sessionColumns = await connectionStore.listCompletionColumns(props.connectionId, hoverScope.database, tableLookupName, hoverScope.schema, { clientSessionId: props.clientSessionId, unqualified: true }, hoverScope.catalog);
-      const catalogColumns = await connectionStore.listCompletionColumns(props.connectionId, hoverScope.database, tableLookupName, hoverScope.schema, { unqualified: false }, hoverScope.catalog);
-      const tracked = sessionTempTableNames(props.connectionId, props.clientSessionId).includes(tableLookupName.toLowerCase());
-      if (sessionColumns.length > 0 && (tracked || catalogColumns.length === 0 || !completionColumnNamesMatch(sessionColumns, catalogColumns))) {
+    if (!qualifier && !lookup.schemaFromQualifier && settingsStore.editorSettings.showTableDdlHoverPreview && supportsSessionObjectColumns(props.databaseType) && isSessionTempTable(props.connectionId, props.clientSessionId, tableLookupName)) {
+      let sessionColumns: SqlCompletionColumn[] = [];
+      try {
+        sessionColumns = await connectionStore.listCompletionColumns(props.connectionId, hoverScope.database, tableLookupName, hoverScope.schema, { clientSessionId: props.clientSessionId, unqualified: true }, hoverScope.catalog);
+      } catch {
+        sessionColumns = [];
+      }
+      if (generation !== completionMetadata.generation) return null;
+      if (sessionColumns.length > 0) {
         const tempSchema = sessionTempTableSchema(props.databaseType);
         const hoverQualifiedName = [tempSchema, tableLookupName].filter(Boolean).join(".");
         const fullColumns: ColumnInfo[] = sessionColumns.map((column) => ({

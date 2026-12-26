@@ -2,7 +2,7 @@ import { sqlOnCommitDropTableNames, sqlTableDdlInvalidationNames, sqlTemporaryTa
 
 const pendingOnCommitDropTables = new Map<string, Set<string>>();
 const pendingTransactionalTempTables = new Map<string, Set<string>>();
-const sessionTempTables = new Map<string, Set<string>>();
+const sessionTempTables = new Map<string, Map<string, string>>();
 const openTransactions = new Map<string, boolean>();
 
 function sessionKey(connectionId: string, clientSessionId?: string | null): string {
@@ -33,7 +33,9 @@ export function takeOnCommitDropTables(connectionId: string, clientSessionId?: s
   openTransactions.delete(key);
   const dropped = takeNames(pendingOnCommitDropTables, key);
   const transactional = takeNames(pendingTransactionalTempTables, key);
-  return kind === "rollback" ? [...new Set([...dropped, ...transactional])] : dropped;
+  const removed = kind === "rollback" ? [...new Set([...dropped, ...transactional])] : dropped;
+  forgetSessionTempTables(key, removed);
+  return removed;
 }
 
 export function pendingOnCommitDropTableNames(connectionId: string, clientSessionId?: string | null): string[] {
@@ -80,32 +82,53 @@ export function completionInvalidationNamesAfterSql(options: { connectionId: str
   }
 
   openTransactions.set(key, open);
+  const removed: string[] = [];
   if (ended === "rollback") {
-    for (const name of takeNames(pendingTransactionalTempTables, key)) names.add(name);
-    for (const name of takeNames(pendingOnCommitDropTables, key)) names.add(name);
+    removed.push(...takeNames(pendingTransactionalTempTables, key), ...takeNames(pendingOnCommitDropTables, key));
   } else if (ended === "commit" || !open) {
     takeNames(pendingTransactionalTempTables, key);
-    for (const name of takeNames(pendingOnCommitDropTables, key)) names.add(name);
+    removed.push(...takeNames(pendingOnCommitDropTables, key));
   }
+  for (const name of removed) names.add(name);
+  forgetSessionTempTables(key, removed);
   if (!open) openTransactions.delete(key);
   return [...names];
 }
 
+function forgetSessionTempTables(key: string, names: string[]) {
+  const tables = sessionTempTables.get(key);
+  if (!tables) return;
+  for (const name of names) tables.delete(name.toLowerCase());
+  if (tables.size === 0) sessionTempTables.delete(key);
+}
+
 export function rememberSessionTempTablesAfterSql(connectionId: string, clientSessionId: string | undefined, sql: string): string[] {
   const key = sessionKey(connectionId, clientSessionId);
-  const tables = sessionTempTables.get(key) ?? new Set<string>();
+  const tables = sessionTempTables.get(key) ?? new Map<string, string>();
   for (const change of sqlTemporaryTableDdlChanges(sql)) {
     if (change.action === "drop") tables.delete(change.name.toLowerCase());
-    else tables.add(change.name.toLowerCase());
-  }
-  if (/\bdrop\s+table\b/i.test(sql)) {
-    for (const name of sqlTableDdlInvalidationNames(sql)) tables.delete(name.toLowerCase());
+    else tables.set(change.name.toLowerCase(), change.name);
   }
   if (tables.size > 0) sessionTempTables.set(key, tables);
   else sessionTempTables.delete(key);
-  return [...tables];
+  return [...tables.values()];
 }
 
 export function sessionTempTableNames(connectionId: string, clientSessionId?: string | null): string[] {
-  return [...(sessionTempTables.get(sessionKey(connectionId, clientSessionId)) ?? [])];
+  return [...(sessionTempTables.get(sessionKey(connectionId, clientSessionId))?.values() ?? [])];
+}
+
+export function isSessionTempTable(connectionId: string, clientSessionId: string | null | undefined, table: string): boolean {
+  return sessionTempTables.get(sessionKey(connectionId, clientSessionId))?.has(table.toLowerCase()) ?? false;
+}
+
+/** Temp tables die with their session; omit the session to clear every session on the connection. */
+export function clearSessionTempTables(connectionId: string, clientSessionId?: string | null) {
+  if (clientSessionId != null) {
+    sessionTempTables.delete(sessionKey(connectionId, clientSessionId));
+    return;
+  }
+  for (const key of sessionTempTables.keys()) {
+    if (key.startsWith(`${connectionId}:`)) sessionTempTables.delete(key);
+  }
 }

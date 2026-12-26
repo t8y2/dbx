@@ -61,7 +61,7 @@ import { supportsDatabaseNameCompletion } from "@/lib/database/databaseFeatureSu
 import { sqlSnippetDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { oracleDatabaseLinkCompletionItems } from "@/lib/sql/oracleDatabaseLinkCompletion";
 import { isOracleCompletionDatabase, isSequenceCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
-import { completionColumnNamesMatch, sessionTempTableDetail, sessionTempTableSchema, supportsSessionObjectColumns } from "@/lib/sql/sessionObjectCompletion";
+import { sessionTempTableDetail, sessionTempTableSchema, supportsSessionObjectColumns } from "@/lib/sql/sessionObjectCompletion";
 import { sessionTempTableNames } from "@/lib/sql/sessionTempTableLifecycle";
 import { buildRedisCompletionItemsFromContext, getRedisCompletionContext, getRedisCompletionResultValidFor, shouldAutoOpenRedisCompletion, takesKeyArgument } from "@/lib/redis/redisCompletion";
 import { buildGraphCompletionItems, getGraphCompletionContext, graphCompletionValidFor, shouldAutoOpenGraphCompletion } from "@/lib/graph/graphCompletion";
@@ -1438,49 +1438,24 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return JSON.stringify([part(table.catalog, false), part(table.database, false), part(table.schema, table.schemaQuoted), part(table.name, table.nameQuoted)]);
   }
 
-  function trackedSessionTempCompletionTables(filter: string): SqlCompletionTable[] {
-    if (!props.connectionId || !props.clientSessionId || !supportsSessionObjectColumns(props.databaseType)) return [];
-    const prefix = filter.trim().toLowerCase();
-    return sessionTempTableNames(props.connectionId, props.clientSessionId)
-      .filter((name) => !prefix || name.startsWith(prefix) || name.includes(prefix))
-      .map((name) => ({
-        name,
-        schema: sessionTempTableSchema(props.databaseType),
-        type: "table" as const,
-        ...(sessionTempTableSchema(props.databaseType) ? {} : { detail: sessionTempTableDetail(props.databaseType, name) }),
-      }));
-  }
-
-  async function mergeSessionTempCompletionTables(tables: SqlCompletionTable[], filter: string, scope: CompletionMetadataScope): Promise<SqlCompletionTable[]> {
-    if (!props.connectionId || props.database == null || !props.clientSessionId || !supportsSessionObjectColumns(props.databaseType)) return tables;
-    const prefix = filter.trim().toLowerCase();
-    const names = new Set(sessionTempTableNames(props.connectionId, props.clientSessionId));
-    if (prefix) {
-      for (const table of tables) {
-        if (table.name.toLowerCase().startsWith(prefix) || table.name.toLowerCase().includes(prefix)) names.add(table.name.toLowerCase());
-      }
-    }
-    const extras: SqlCompletionTable[] = [];
-    for (const name of names) {
-      if (prefix && !name.startsWith(prefix) && !name.includes(prefix)) continue;
-      const sessionColumns = await connectionStore.listCompletionColumns(props.connectionId, scope.database, name, scope.schema, { clientSessionId: props.clientSessionId, unqualified: true }, props.catalog);
-      if (sessionColumns.length === 0) continue;
-      const catalogTable = tables.find((table) => table.name.toLowerCase() === name);
-      if (catalogTable) {
-        const catalogColumns = await connectionStore.listCompletionColumns(props.connectionId, scope.database, name, catalogTable.schema ?? scope.schema, { unqualified: false }, props.catalog);
-        const tracked = sessionTempTableNames(props.connectionId, props.clientSessionId).includes(name);
-        if (!tracked && catalogColumns.length > 0 && completionColumnNamesMatch(sessionColumns, catalogColumns)) continue;
-      }
-      extras.push({
-        name: catalogTable?.name ?? name,
-        schema: sessionTempTableSchema(props.databaseType),
-        type: "table",
-        ...(sessionTempTableSchema(props.databaseType) ? {} : { detail: sessionTempTableDetail(props.databaseType, catalogTable?.name ?? name) }),
-      });
-    }
-    if (extras.length === 0) return tables;
-    const visibleTables = props.databaseType === "mysql" ? tables.filter((table) => !extras.some((temp) => temp.name.toLowerCase() === table.name.toLowerCase())) : tables;
-    return [...visibleTables, ...extras];
+  function withSessionTempTables(tables: SqlCompletionTable[], completionContext: Pick<SqlCompletionContext, "suggestTables" | "qualifier" | "prefix">): SqlCompletionTable[] {
+    if (!completionContext.suggestTables || !props.connectionId || !props.clientSessionId || !supportsSessionObjectColumns(props.databaseType)) return tables;
+    const tempSchema = sessionTempTableSchema(props.databaseType);
+    const qualifier = completionContext.qualifier?.trim().toLowerCase();
+    if (qualifier && qualifier !== tempSchema) return tables;
+    const prefix = completionContext.prefix.trim().toLowerCase();
+    const temps = sessionTempTableNames(props.connectionId, props.clientSessionId)
+      .filter((name) => name.toLowerCase().includes(prefix))
+      .map((name): SqlCompletionTable => ({ name, schema: tempSchema, type: "table", ...(tempSchema ? {} : { detail: sessionTempTableDetail(props.databaseType, name) }) }));
+    if (temps.length === 0) return tables;
+    const tempNames = new Set(temps.map((temp) => temp.name.toLowerCase()));
+    // MySQL temp tables hide the same-named permanent table for every reference.
+    const visible = tables.filter((table) => {
+      if (!tempNames.has(table.name.toLowerCase())) return true;
+      if (props.databaseType === "mysql") return false;
+      return (table.schema ?? "").toLowerCase() !== (tempSchema ?? "");
+    });
+    return [...visible, ...temps];
   }
 
   function mergeLocalSchemaTables(tables: SqlCompletionTable[], overlay: SqlLocalSchemaOverlay): SqlCompletionTable[] {
@@ -1537,11 +1512,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const tables = schemaLookupDatabase
       ? []
       : shouldLoadTables
-        ? (() => {
-            const localTables = connectionStore.lookupLocalCompletionTables(props.connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, globalOracleTableSearch ? undefined : tableLookupTarget.schema, props.catalog);
-            const tempTables = trackedSessionTempCompletionTables(tableLookupTarget.filter).filter((temp) => !localTables.some((table) => table.name.toLowerCase() === temp.name.toLowerCase() && (table.schema ?? "") === (temp.schema ?? "")));
-            return [...localTables, ...tempTables];
-          })()
+        ? withSessionTempTables(connectionStore.lookupLocalCompletionTables(props.connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, globalOracleTableSearch ? undefined : tableLookupTarget.schema, props.catalog), completionContext)
         : completionMetadata.cachedTables;
 
     const shouldLoadObjects = shouldLoadCompletionObjects(completionContext);
@@ -2063,8 +2034,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       tables = await listCompletionTablesWithLatencyBudget(props.connectionId!, tableLookupTarget.database, tableLookupTarget.filter, PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT, tableLookupTarget.schema, false, props.catalog, scope.schema);
     }
     if (epoch !== completionEpoch) return null;
-    if (shouldLoadTables) tables = await mergeSessionTempCompletionTables(tables, tableLookupTarget.filter, scope);
-    if (epoch !== completionEpoch) return null;
+    if (shouldLoadTables) tables = withSessionTempTables(tables, completionContext);
 
     const shouldLoadObjects = shouldLoadCompletionObjects(completionContext);
     const completionObjectScope = routineCompletionScopeForContext(completionContext, scope);
@@ -2278,7 +2248,6 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       : completionContext;
 
     tables = mergeLocalSchemaTables(tables, localSchema);
-    tables = [...tables, ...trackedSessionTempCompletionTables(completionContext.prefix).filter((temp) => !tables.some((table) => table.name.toLowerCase() === temp.name.toLowerCase() && (table.schema ?? "") === (temp.schema ?? "")))];
     mergeLocalSchemaColumns(columnsByTable, localSchema, effectiveContext, scope);
     const items = buildSqlCompletionItemsFromContext(effectiveContext, {
       tables,

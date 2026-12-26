@@ -315,6 +315,11 @@ export function filterSchemaNamesForConnection(schemaNames: string[], connection
   // "_" single-db sentinel; normalize so the strict checkbox filter still
   // applies to the schema picker (#8145).
   const filterDatabase = database === "_" ? "" : database;
+  const excludedSchemas = connection?.excluded_schemas?.[filterDatabase];
+  if (excludedSchemas?.length) {
+    const excluded = new Set(excludedSchemas);
+    return filterSchemaNamesForVisiblePicker(schemaNames, connection, options).filter((name) => !excluded.has(name));
+  }
   if (!visibleSchemaFilterIsEnabled(visibleSchemas, filterDatabase)) {
     const visibleDatabases = connection?.visible_databases;
     const visibleDatabasePatterns = connection?.visible_database_patterns;

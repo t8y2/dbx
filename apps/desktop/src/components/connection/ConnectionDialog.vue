@@ -464,6 +464,7 @@ const visibleDatabaseSelection = shallowRef<Set<string>>(new Set());
 const visibleDatabaseSearchText = ref("");
 const visibleDatabaseError = ref("");
 const visibleDatabaseShowSystem = ref(false);
+const visibleDatabaseExcludeSchemas = ref(false);
 const showVisibleNacosNamespacesDialog = ref(false);
 const isLoadingVisibleNacosNamespaces = ref(false);
 const visibleNacosNamespaces = ref<NacosNamespaceInfo[]>([]);
@@ -3495,6 +3496,7 @@ watch(
         // “显示全部（含系统库）”的 `%` 也会在下次打开编辑器时丢失。
         visible_database_patterns: config.visible_database_patterns,
         visible_schemas: config.visible_schemas,
+        excluded_schemas: config.excluded_schemas,
         save_password: config.save_password !== false,
       };
       if (config.db_type === "sqlserver" && parseSqlServerHostPort(config.host, config.port).portExplicit) {
@@ -4576,7 +4578,7 @@ const visibleDatabaseSelectedCount = computed(() => {
   return listedVisibleDatabaseNames.value.filter((name) => visibleDatabaseSelection.value.has(name) || visibleDatabasePatternMatchedNames.value.has(name)).length;
 });
 const visibleDatabaseTotalCount = computed(() => listedVisibleDatabaseNames.value.length);
-const visibleDatabaseCanSave = computed(() => canSaveVisibleDatabaseSelection([...visibleDatabaseSelection.value], visibleDatabaseUserPatterns.value));
+const visibleDatabaseCanSave = computed(() => visibleDatabaseExcludeSchemas.value || canSaveVisibleDatabaseSelection([...visibleDatabaseSelection.value], visibleDatabaseUserPatterns.value));
 const visibleDatabaseShowsNothing = computed(() => visibleDatabaseFilterShowsNothing(visibleDatabaseSelection.value, visibleDatabaseUserPatterns.value, visibleDatabasePatternMatchedNames.value));
 const visibleDatabaseHasSystemObjects = computed(() => defaultListedVisibleDatabaseNames.value.length < visibleDatabaseNames.value.length);
 const visibleSystemObjectsLabelKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.showSystemSchemas" : "visibleDatabases.showSystemDatabases"));
@@ -4648,7 +4650,7 @@ const showSystemObjectsSettingHintKey = computed(() => (isSchemaAware(form.value
 const visibleSchemasDatabaseKey = computed(() => form.value.database || "");
 const hasVisibleSchemaFilter = computed(() => {
   const key = visibleSchemasDatabaseKey.value;
-  return Array.isArray(form.value.visible_schemas?.[key]);
+  return Array.isArray(form.value.visible_schemas?.[key]) || !!form.value.excluded_schemas?.[key]?.length;
 });
 const visibleSchemaObjectSelection = computed(() => {
   const configured = form.value.visible_schemas?.[visibleSchemasDatabaseKey.value];
@@ -4658,13 +4660,17 @@ const visibleSchemaObjectSelection = computed(() => {
 });
 const visibleSchemaSummary = computed(() => {
   const key = visibleSchemasDatabaseKey.value;
+  const exclusions = form.value.excluded_schemas?.[key];
+  if (exclusions?.length) return t("visibleSchemas.excludedCount", { count: exclusions.length });
   const configured = form.value.visible_schemas?.[key];
   if (!Array.isArray(configured)) return t("visibleSchemas.showAll");
   return t("visibleSchemas.selectedCount", { selected: configured.length, total: visibleSchemaNames.value.length });
 });
-const hasVisibleObjectFilter = computed(() => (visibleFilterUsesSchemas.value ? Array.isArray(visibleSchemaObjectSelection.value) : hasVisibleDatabaseFilter.value));
+const hasVisibleObjectFilter = computed(() => (visibleFilterUsesSchemas.value ? hasVisibleSchemaFilter.value || Array.isArray(visibleSchemaObjectSelection.value) : hasVisibleDatabaseFilter.value));
 const visibleObjectSummary = computed(() => {
   if (!visibleFilterUsesSchemas.value) return visibleDatabaseSummary.value;
+  const exclusions = form.value.excluded_schemas?.[visibleSchemasDatabaseKey.value];
+  if (exclusions?.length) return t("visibleSchemas.excludedCount", { count: exclusions.length });
   const configured = visibleSchemaObjectSelection.value;
   if (!Array.isArray(configured)) return t("visibleSchemas.showAll");
   return t("visibleSchemas.selectedCount", { selected: configured.length, total: visibleDatabaseNames.value.length });
@@ -6079,6 +6085,7 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
   if (config.show_user_admin !== false) config.show_user_admin = undefined;
   if (!config.sidebar_auto_load_all_tables) config.sidebar_auto_load_all_tables = undefined;
   if (config.visible_schemas && Object.keys(config.visible_schemas).length === 0) config.visible_schemas = undefined;
+  if (config.excluded_schemas && Object.keys(config.excluded_schemas).length === 0) config.excluded_schemas = undefined;
   if (config.agent_java_options && config.agent_java_options.length === 0) config.agent_java_options = undefined;
   // Pasted credentials may carry invisible characters that trim() keeps (#9043).
   sanitizeConnectionCredentials(config);
@@ -6362,6 +6369,7 @@ async function openVisibleDatabasesPicker() {
   isLoadingVisibleDatabases.value = true;
   visibleDatabaseError.value = "";
   visibleDatabaseSearchText.value = "";
+  visibleDatabaseExcludeSchemas.value = false;
   const draftId = buildDraftVisibleDatabasesConnectionId(uuid());
 
   try {
@@ -6378,7 +6386,9 @@ async function openVisibleDatabasesPicker() {
     });
     visibleDatabaseNames.value = names;
     visibleDatabaseShowSystem.value = false;
-    const configuredSchemas = visibleSchemaObjectSelection.value;
+    const excludedSchemas = visibleFilterUsesSchemas.value ? form.value.excluded_schemas?.[visibleSchemasDatabaseKey.value] : undefined;
+    visibleDatabaseExcludeSchemas.value = !!excludedSchemas?.length;
+    const configuredSchemas = visibleDatabaseExcludeSchemas.value ? excludedSchemas : visibleSchemaObjectSelection.value;
     const initialSelection = visibleFilterUsesSchemas.value
       ? Array.isArray(configuredSchemas)
         ? normalizeVisibleSchemaSelection(configuredSchemas, names)
@@ -6684,6 +6694,11 @@ function toggleVisibleDatabase(database: string) {
   visibleDatabaseSelection.value = next;
 }
 
+function toggleVisibleDatabaseSchemaExclusion() {
+  visibleDatabaseExcludeSchemas.value = !visibleDatabaseExcludeSchemas.value;
+  visibleDatabaseSelection.value = new Set(listedVisibleDatabaseNames.value.filter((name) => !visibleDatabaseSelection.value.has(name)));
+}
+
 function selectAllVisibleDatabases() {
   visibleDatabaseSelection.value = new Set(listedVisibleDatabaseNames.value);
 }
@@ -6712,12 +6727,9 @@ function showAllVisibleDatabases() {
 function saveVisibleDatabaseSelection() {
   if (!visibleDatabaseCanSave.value) return;
   if (visibleFilterUsesSchemas.value) {
-    const key = visibleSchemasDatabaseKey.value;
     form.value.visible_databases = undefined;
-    form.value.visible_schemas = {
-      ...form.value.visible_schemas,
-      [key]: normalizeVisibleSchemaSelection([...visibleDatabaseSelection.value], visibleDatabaseNames.value),
-    };
+    form.value.visible_database_patterns = undefined;
+    handleDraftSchemasSave(normalizeVisibleSchemaSelection([...visibleDatabaseSelection.value], visibleDatabaseNames.value), visibleDatabaseExcludeSchemas.value);
   } else {
     // "全选"等价于不筛选：存成当时的库名快照会让之后新建的库永远看不到。
     const action = resolveVisibleDatabaseSaveAction({
@@ -6776,18 +6788,22 @@ async function openVisibleSchemasPicker() {
   }
 }
 
-function handleDraftSchemasSave(selectedNames: string[]) {
+function handleDraftSchemasSave(selectedNames: string[], exclude = false) {
   const key = visibleSchemasDatabaseKey.value;
-  form.value.visible_schemas = { ...form.value.visible_schemas, [key]: selectedNames };
+  const included = { ...form.value.visible_schemas };
+  const excluded = { ...form.value.excluded_schemas };
+  delete included[key];
+  delete excluded[key];
+  if (selectedNames.length) {
+    const filters = exclude ? excluded : included;
+    filters[key] = selectedNames;
+  }
+  form.value.visible_schemas = Object.keys(included).length ? included : undefined;
+  form.value.excluded_schemas = Object.keys(excluded).length ? excluded : undefined;
 }
 
 function handleDraftSchemasShowAll() {
-  const key = visibleSchemasDatabaseKey.value;
-  if (form.value.visible_schemas) {
-    const next = { ...form.value.visible_schemas };
-    delete next[key];
-    form.value.visible_schemas = Object.keys(next).length > 0 ? next : undefined;
-  }
+  handleDraftSchemasSave([]);
 }
 
 function applyConnectionUrl() {
@@ -7151,6 +7167,7 @@ watch(
     if (applyingConnectionUpdate || !previous || !visibleObjectFiltersNeedReset(previous, current)) return;
     form.value.visible_databases = undefined;
     form.value.visible_schemas = undefined;
+    form.value.excluded_schemas = undefined;
     resetVisibleDatabaseDraftState();
     resetVisibleSchemasState();
   },
@@ -12375,10 +12392,15 @@ function openExternalUrl(url: string) {
     <DialogContent class="sm:max-w-[520px]" @keydown="preventDialogDocumentSelectAll">
       <DialogHeader>
         <DialogTitle>{{ t(visibleObjectTitleKey) }}</DialogTitle>
-        <p class="text-sm text-muted-foreground">
+        <p v-if="!visibleDatabaseExcludeSchemas" class="text-sm text-muted-foreground">
           {{ t(visibleObjectDescriptionKey, { connection: form.name || selectedProfile().label }) }}
         </p>
       </DialogHeader>
+
+      <label v-if="visibleFilterUsesSchemas" class="flex items-center gap-2 text-sm">
+        <input type="checkbox" class="h-3.5 w-3.5 accent-primary" :checked="visibleDatabaseExcludeSchemas" :disabled="isLoadingVisibleDatabases || !!visibleDatabaseError" @change="toggleVisibleDatabaseSchemaExclusion" />
+        {{ t("visibleSchemas.excludeSelected") }}
+      </label>
 
       <div class="flex items-center gap-2 rounded-md border bg-background px-2">
         <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -12392,12 +12414,7 @@ function openExternalUrl(url: string) {
 
       <div class="flex items-center justify-between text-xs text-muted-foreground">
         <span>
-          {{
-            t(visibleObjectSelectedCountKey, {
-              selected: visibleDatabaseSelectedCount,
-              total: visibleDatabaseTotalCount,
-            })
-          }}
+          {{ visibleDatabaseExcludeSchemas ? t("visibleSchemas.excludedCount", { count: visibleDatabaseSelectedCount }) : t(visibleObjectSelectedCountKey, { selected: visibleDatabaseSelectedCount, total: visibleDatabaseTotalCount }) }}
         </span>
         <div class="flex items-center gap-2">
           <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="selectAllVisibleDatabases">
@@ -12414,7 +12431,7 @@ function openExternalUrl(url: string) {
       <p v-if="!isLoadingVisibleDatabases && !visibleDatabaseError && !visibleDatabaseCanSave" class="text-xs text-destructive">
         {{ t(visibleObjectEmptySelectionKey) }}
       </p>
-      <p v-else-if="!isLoadingVisibleDatabases && !visibleDatabaseError && visibleDatabaseShowsNothing" class="text-xs text-amber-600">
+      <p v-else-if="!isLoadingVisibleDatabases && !visibleDatabaseError && !visibleDatabaseExcludeSchemas && visibleDatabaseShowsNothing" class="text-xs text-amber-600">
         {{ t("visibleDatabases.patternsNoMatch") }}
       </p>
 
@@ -12522,6 +12539,7 @@ function openExternalUrl(url: string) {
     :username="form.username"
     :draft-schema-names="visibleSchemaNames"
     :draft-initial-selection="visibleSchemaInitialSelection"
+    :draft-initial-exclusions="form.excluded_schemas?.[visibleSchemasDatabaseKey]"
     :draft-loading="isLoadingVisibleSchemas"
     :draft-error="visibleSchemaError"
     @draft:save="handleDraftSchemasSave"

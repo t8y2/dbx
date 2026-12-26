@@ -1,4 +1,4 @@
-import { formatNebulaProperty, nebulaInsertPlan, type NebulaVidSequence } from "./nebulaGenerate";
+import { formatNebulaProperty, nebulaInsertPlan, nebulaPropertyType, type NebulaVidSequence } from "./nebulaGenerate";
 import { quoteNebulaIdentifier } from "@/lib/graph/nebulaGraph";
 import type { DatabaseType } from "@/types/database";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
@@ -1989,8 +1989,8 @@ function createColumnGenerator(column: Omit<ColumnGenerateConfig, "rowCount">, d
   const key = column.generatorKey ?? findGeneratorKey(columnName, dataType);
   const shape = key === "number" ? oracleNumberShape(column, databaseType) : null;
   let params = shape ? constrainOracleNumber(column.generatorParams ?? {}, shape) : column.generatorParams;
-  const fixedString = databaseType === "nebula" && /^fixed_string\((\d+)\)$/i.exec(dataType);
-  const limit = fixedString ? { length: Number(fixedString[1]), bytes: true } : oracleCharacterLimit(column, databaseType);
+  const fixedString = databaseType === "nebula" ? nebulaPropertyType(dataType).limit : undefined;
+  const limit = fixedString ?? oracleCharacterLimit(column, databaseType);
   if (limit && key === "text") {
     const maxLength = Math.min(params?.maxLength ?? 500, limit.length);
     const minLength = Math.min(params?.minLength ?? 50, maxLength);
@@ -1998,13 +1998,16 @@ function createColumnGenerator(column: Omit<ColumnGenerateConfig, "rowCount">, d
     const textFormat = params?.textFormat ?? (params?.unique ? "alphanumeric" : "lorem");
     params = { ...params, minLength, maxLength, textFormat };
   }
-  const defaultValue = generatedDefaultValue(column.isAutoIncrement ? null : column.columnDefault, dataType);
+  // 定长属性先按实际写入的字符串裁剪，确保预览和唯一性检查使用同一个值
+  const fitFixedString = (value: unknown) => (fixedString && value != null && !isGeneratedSqlExpression(value) ? fitCharacterValue(String(value), fixedString) : value);
+  const defaultValue = fitFixedString(generatedDefaultValue(column.isAutoIncrement ? null : column.columnDefault, dataType));
   // Keep the existing retry path when the finite domain is exhausted or NULL/default values are mixed in.
   const uniqueValue = withoutReplacement && params?.unique && !params.includeNull && !params.includeDefault ? finiteUniqueGenerator(key, params, limit) : undefined;
   return (rowIndex: number) => {
     if (params?.includeNull && params.nullPercent && Math.random() * 100 < params.nullPercent) return null;
     if (defaultValue !== undefined && params?.includeDefault && Math.random() * 100 < (params.defaultPercent ?? 100)) return defaultValue;
     const value = uniqueValue?.() ?? generateColumnValue(columnName, dataType, key, rowIndex, params);
+    if (fixedString) return fitFixedString(value);
     return limit && typeof value === "string" ? fitCharacterValue(value, limit) : value;
   };
 }

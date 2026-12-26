@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { startDataGenerateSession } from "@/composables/useDataGenerateSession";
 import { executeQuery } from "@/lib/backend/api";
-import { createTableGenerateState, defaultGeneratorParams, formatGeneratedRowValues, formatGeneratedValue, generateInsertBatches, generateTableData, generateTableRowsChunk, type TableGenerateConfig } from "../dataGenerate";
+import { createTableGenerateState, defaultGeneratorParams, formatGeneratedRowValues, formatGeneratedValue, generateInsertBatches, generateTableData, generateTableRowsChunk, UniqueValueGenerationError, type TableGenerateConfig } from "../dataGenerate";
 import { nebulaVidSequence } from "../nebulaGenerate";
 
 vi.mock("@/lib/backend/api", () => ({ executeQuery: vi.fn() }));
@@ -93,6 +93,8 @@ describe("NebulaGraph generated inserts (#17355)", () => {
     expect(formatGeneratedValue("0", "nebula", "bool")).toBe("false");
     expect(formatGeneratedValue(null, "nebula", "int16")).toBe("NULL");
     expect(formatGeneratedValue("9223372036854775807", "nebula", "int64")).toBe("9223372036854775807");
+    expect(formatGeneratedValue("1.25", "nebula", "double")).toBe("1.25");
+    expect(formatGeneratedValue(-0.5, "nebula", "float")).toBe("-0.5");
     expect(formatGeneratedValue("2026-01-02 12:34:56", "nebula", "date")).toBe('date("2026-01-02")');
     expect(formatGeneratedValue("12:34:56", "nebula", "time")).toBe('time("12:34:56")');
     for (const type of ["datetime", "timestamp"]) {
@@ -105,5 +107,42 @@ describe("NebulaGraph generated inserts (#17355)", () => {
     const cfg = config("INT64");
     cfg.columns = [{ columnName: "code", dataType: "fixed_string(4)", rowCount: 3, generatorKey: "enum", generatorParams: { values: "中文" } }];
     expect(generateTableData(cfg, "nebula").rows[0][1]).toBe("中");
+  });
+
+  it.each(["DURATION", "geography", "GEOGRAPHY(POINT)"])("rejects unsupported %s properties before preview or streaming", (dataType) => {
+    const cfg = config("INT64");
+    cfg.columns[0].dataType = dataType;
+    expect(() => formatGeneratedValue("text", "nebula", dataType)).toThrow(dataType);
+    cfg.columns[0].generatorParams = { includeNull: true, nullPercent: 100 };
+    expect(() => generateTableData(cfg, "nebula", 1)).toThrow(dataType);
+    expect(() => createTableGenerateState(cfg, "nebula")).toThrow(dataType);
+  });
+
+  it.each([
+    { generatorKey: "sequence", generatorParams: { startValue: 12345, increment: 100 } },
+    { generatorKey: "number", generatorParams: { min: 12345, max: 12345 } },
+  ])("fits $generatorKey values to fixed_string bytes in the preview and streamed inserts", ({ generatorKey, generatorParams }) => {
+    const cfg = config("INT64");
+    cfg.columns[0] = { ...cfg.columns[0], dataType: "FIXED_STRING(3)", generatorKey, generatorParams };
+    const preview = generateTableData(cfg, "nebula", 1);
+    expect(preview.rows).toEqual([[35, "123"]]);
+    expect(preview.sql).toContain('35:("123")');
+    const state = createTableGenerateState(cfg, "nebula");
+    const [row] = generateTableRowsChunk(cfg, state, 1);
+    expect(formatGeneratedRowValues(cfg, "nebula", state, row)).toBe('35:("123")');
+  });
+
+  it("applies the same byte limit to fixed_string defaults and preserves nulls", () => {
+    const cfg = config("INT64");
+    cfg.columns[0] = { ...cfg.columns[0], dataType: "fixed_string(3)", columnDefault: "12345", generatorParams: { includeDefault: true } };
+    expect(generateTableData(cfg, "nebula", 1).rows).toEqual([[35, "123"]]);
+    cfg.columns[0].generatorParams = { includeNull: true, nullPercent: 100 };
+    expect(generateTableData(cfg, "nebula", 1).rows).toEqual([[35, null]]);
+  });
+
+  it("checks uniqueness after converting fixed_string values to their stored width", () => {
+    const cfg = config("INT64");
+    cfg.columns[0] = { ...cfg.columns[0], dataType: "fixed_string(2)", generatorParams: { startValue: 123, unique: true } };
+    expect(() => generateTableData(cfg, "nebula", 2)).toThrow(UniqueValueGenerationError);
   });
 });

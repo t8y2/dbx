@@ -41,18 +41,27 @@ export function nebulaInsertPlan(sequence: NebulaVidSequence | undefined, tableT
   }
 }
 
+// 预览和流式写入都在创建列生成器时校验类型，避免前几行恰好为 NULL 时延迟到写入中途才报错
+export function nebulaPropertyType(dataType?: string) {
+  const type = dataType?.trim().toLowerCase() ?? "";
+  const fixed = /^fixed_string\s*\(\s*(\d+)\s*\)$/.exec(type);
+  if (fixed && Number(fixed[1]) > 0) return { type: "string", limit: { length: Number(fixed[1]), bytes: true } };
+  if (/^int(?:8|16|32|64)?$/.test(type)) return { type: "int" };
+  if (type === "float" || type === "double") return { type: "float" };
+  if (["bool", "date", "time", "datetime", "timestamp", "string"].includes(type)) return { type };
+  throw new Error(`Unsupported NebulaGraph property type ${dataType?.trim() || "(unknown)"}`);
+}
+
 export function formatNebulaProperty(value: unknown, dataType?: string): string {
-  const type = dataType?.trim().toLowerCase();
+  const { type } = nebulaPropertyType(dataType);
   const text = String(value);
   if (type === "bool") {
     if (/^(1|true)$/i.test(text)) return "true";
     if (/^(0|false)$/i.test(text)) return "false";
     throw new Error("Invalid NebulaGraph boolean value");
   }
-  if (type && /^int(?:8|16|32|64)?$/.test(type)) return quoteNebulaValue("int", text);
-  if (type === "float" || type === "double") return quoteNebulaValue("float", text);
   if (type === "date") return `date(${JSON.stringify(text.split(/[ T]/)[0])})`;
   if (type === "time") return `time(${JSON.stringify(text)})`;
   if (type === "datetime" || type === "timestamp") return `${type}(${JSON.stringify(text.replace(" ", "T"))})`;
-  return quoteNebulaValue("string", text);
+  return quoteNebulaValue(type, text);
 }

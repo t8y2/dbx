@@ -158,6 +158,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
   editor: [
     "sqlLineHeight",
     "executeMode",
+    "sqlServerExecuteMode",
     "defaultTransactionMode",
     "keepExplicitTransactionInAutoCommit",
     "executeAllOnBlankLine",

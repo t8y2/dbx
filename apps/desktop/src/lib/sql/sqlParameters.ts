@@ -12,7 +12,7 @@ export interface SqlParameterInput {
   value: string;
 }
 
-export type SqlParameterSyntax = "positional" | "named" | "shell" | "bracketed-shell" | "mybatis" | "sqlserver" | "substitution";
+export type SqlParameterSyntax = "positional" | "named" | "shell" | "bracketed-shell" | "mybatis" | "sqlserver" | "substitution" | "template";
 
 export interface SqlParameterDescriptor {
   key: string;
@@ -20,6 +20,8 @@ export interface SqlParameterDescriptor {
   syntax: SqlParameterSyntax;
   token: string;
   collection?: boolean;
+  /** Value a template suggests for the placeholder, inserted as written. */
+  defaultValue?: string;
 }
 
 export interface SqlBracedParameter extends SqlParameterDescriptor {
@@ -219,7 +221,7 @@ export function sqlParameterAnalysisRanges(sql: string, options?: SqlParameterOp
   // Quoted interpolation is already valid SQL. MyBatis XML blocks need their
   // own structural analysis rather than replacement with a scalar value.
   return findSqlParameterOccurrences(sql, options)
-    .filter((occurrence) => !occurrence.replacement)
+    .filter((occurrence) => !occurrence.replacement && occurrence.syntax !== "template")
     .map(({ start, end }) => ({ from: start, to: end }));
 }
 
@@ -248,6 +250,7 @@ export function extractSqlParameterDescriptors(sql: string, options?: SqlParamet
       syntax: occurrence.syntax,
       token: occurrence.token,
       ...(occurrence.collection ? { collection: true } : {}),
+      ...(occurrence.defaultValue === undefined ? {} : { defaultValue: occurrence.defaultValue }),
     });
     if (occurrence.replacement === "mybatis-foreach" && occurrence.foreach) {
       for (const nested of extractSqlParameterDescriptors(occurrence.foreach.body, options)) {
@@ -283,6 +286,13 @@ export function substituteSqlParameters(sql: string, values: Record<string, SqlP
     const input = values[occurrence.key] ?? { kind: "string", value: "" };
     if (occurrence.replacement === "mybatis-foreach" && occurrence.foreach) {
       result += renderMyBatisForeach(occurrence.foreach, input, values, options);
+      cursor = occurrence.end;
+      continue;
+    }
+    // Template placeholders stand for any piece of text, including part of a comment, so an
+    // empty value removes the placeholder as SSMS does.
+    if (occurrence.syntax === "template" && input.kind === "raw") {
+      result += input.value.trim();
       cursor = occurrence.end;
       continue;
     }
@@ -463,7 +473,44 @@ export function sqlParameterLiteral(input: SqlParameterInput): string {
   return quoteSqlString(raw);
 }
 
+/** `<name, type, default>`, the placeholder of SQL Server Management Studio templates. */
+const TEMPLATE_PARAMETER_RE = /<([\p{L}_@#][^<>,\r\n]*),([\p{L}\p{N}_\s().]*),([^<>\r\n]*)>/gu;
+
+function hasBalancedParentheses(text: string): boolean {
+  let depth = 0;
+  for (const char of text) {
+    if (char === "(") depth += 1;
+    else if (char === ")" && --depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+function findTemplateParameterOccurrences(sql: string): ParameterOccurrence[] {
+  // `IIF(a <b, 1, 2), IIF(c> d, 1, 2)` has the same shape, but cuts across parentheses.
+  const matches = Array.from(sql.matchAll(TEMPLATE_PARAMETER_RE)).filter((match) => match.slice(1).every(hasBalancedParentheses));
+  return matches.map((match) => {
+    const [name, type, defaultValue] = [match[1]!.trim(), match[2]!.trim(), match[3]!.trim()];
+    return { key: `<${name},${type},${defaultValue}>`, name, syntax: "template" as const, token: match[0], defaultValue, start: match.index, end: match.index + match[0].length };
+  });
+}
+
 function findSqlParameterOccurrences(sql: string, options?: SqlParameterOptions): ParameterOccurrence[] {
+  const templateEnabled = options?.enabledSyntaxes ? options.enabledSyntaxes.includes("template") : options?.databaseType === "sqlserver";
+  const templates = templateEnabled && sql.includes("<") ? findTemplateParameterOccurrences(sql) : [];
+  if (!templates.length) return findInlineSqlParameterOccurrences(sql, options);
+  // Hide the placeholders behind same-length identifiers: `<@p1, sysname, @p1>` must not be
+  // read as `@p1`, and `CREATE FUNCTION <name,,>` must still be recognized as a module.
+  let masked = "";
+  let cursor = 0;
+  for (const template of templates) {
+    masked += sql.slice(cursor, template.start) + "x".repeat(template.end - template.start);
+    cursor = template.end;
+  }
+  masked += sql.slice(cursor);
+  return [...templates, ...findInlineSqlParameterOccurrences(masked, options)].sort((left, right) => left.start - right.start);
+}
+
+function findInlineSqlParameterOccurrences(sql: string, options?: SqlParameterOptions): ParameterOccurrence[] {
   const occurrences: ParameterOccurrence[] = [];
   const databaseType = options?.databaseType;
   const nativeSqlServerParameters = collectNativeSqlServerParameters(sql, databaseType);

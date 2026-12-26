@@ -28,6 +28,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "customThemes",
   "activeCustomThemeId",
   "executeMode",
+  "sqlServerExecuteMode",
   "executeAllOnBlankLine",
   "showExecutionTargetPicker",
   "showStatementRunButtons",

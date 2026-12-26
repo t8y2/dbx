@@ -2490,10 +2490,61 @@ pub fn split_sql_batches(sql: &str) -> Vec<String> {
         let trimmed = sql.trim();
         return if trimmed.is_empty() { Vec::new() } else { vec![trimmed.to_string()] };
     }
-    ranges.into_iter().map(|range| range.text).collect()
+    // `GO n` runs the batch n times, and `GO 0` skips it.
+    let mut repeated_bytes = 0usize;
+    ranges
+        .into_iter()
+        .flat_map(|(range, count)| {
+            if count > 1 {
+                repeated_bytes = repeated_bytes.saturating_add(range.text.len().saturating_mul(count));
+                if repeated_bytes > MAX_REPEATED_BATCH_BYTES {
+                    return std::iter::repeat_n(format!("{}\nGO {count}", range.text), 1);
+                }
+            }
+            std::iter::repeat_n(range.text, count)
+        })
+        .collect()
 }
 
-fn split_sql_batch_ranges(sql: &str, profile: SqlDialectProfile) -> Vec<SqlStatementRange> {
+/// The batches of a script with how often each one runs, for callers that can repeat a batch
+/// without copying it. Batches that `GO 0` skips are left out.
+pub fn split_sql_batch_runs(sql: &str) -> Vec<(String, usize)> {
+    split_sql_source_batches(sql).into_iter().filter(|(_, count)| *count > 0).collect()
+}
+
+/// Every batch written in a script with how often it runs, including those that `GO 0` skips, for
+/// callers that map a batch back to its position in the script.
+pub fn split_sql_source_batches(sql: &str) -> Vec<(String, usize)> {
+    let ranges = split_sql_batch_ranges(sql, SqlDialectProfile::sql_server());
+    if ranges.is_empty() {
+        return split_sql_batches(sql).into_iter().map(|batch| (batch, 1)).collect();
+    }
+    ranges.into_iter().map(|(range, count)| (range.text, count)).collect()
+}
+
+/// Most text `split_sql_batches` copies for `GO n`. A batch beyond it keeps its `GO n` line, so the
+/// server rejects it instead of the copies exhausting memory.
+const MAX_REPEATED_BATCH_BYTES: usize = 256 * 1024 * 1024;
+
+/// Larger counts are left in the batch, where the server rejects them, instead of exhausting memory.
+const MAX_GO_COUNT: usize = 1_000_000;
+
+/// Reads a `GO [count] [-- comment]` line and returns how often its batch runs.
+fn go_separator_count(line: &str) -> Option<usize> {
+    let line = line.split_once("--").map_or(line, |(command, _)| command);
+    let mut words = line.split_whitespace();
+    if !words.next()?.eq_ignore_ascii_case("go") {
+        return None;
+    }
+    let count = match words.next() {
+        Some(count) if count.bytes().all(|byte| byte.is_ascii_digit()) => count.parse().ok()?,
+        Some(_) => return None,
+        None => 1,
+    };
+    (words.next().is_none() && count <= MAX_GO_COUNT).then_some(count)
+}
+
+fn split_sql_batch_ranges(sql: &str, profile: SqlDialectProfile) -> Vec<(SqlStatementRange, usize)> {
     let mut batches = Vec::new();
     let mut current_start = 0;
     let lines: Vec<&str> = sql.split('\n').collect();
@@ -2505,13 +2556,10 @@ fn split_sql_batch_ranges(sql: &str, profile: SqlDialectProfile) -> Vec<SqlState
         let line_end = offset + line.len();
         offset = line_end + 1; // +1 for the '\n'
 
-        let trimmed = line.trim();
-        let is_batch_separator = profile.supports_go_batch_separator
-            && !scanner.is_masked()
-            && (trimmed.eq_ignore_ascii_case("go")
-                || trimmed.to_ascii_lowercase().starts_with("go ") && trimmed[2..].trim().is_empty());
-        if is_batch_separator {
-            push_batch_range(&mut batches, sql, current_start, line_start);
+        let separator_count =
+            if profile.supports_go_batch_separator && !scanner.is_masked() { go_separator_count(line) } else { None };
+        if let Some(count) = separator_count {
+            push_batch_range(&mut batches, sql, current_start, line_start, count);
             current_start = line_end.min(sql.len());
             if current_start < sql.len() && sql.as_bytes()[current_start] == b'\n' {
                 current_start += 1;
@@ -2526,11 +2574,11 @@ fn split_sql_batch_ranges(sql: &str, profile: SqlDialectProfile) -> Vec<SqlState
         }
     }
 
-    push_batch_range(&mut batches, sql, current_start, sql.len());
+    push_batch_range(&mut batches, sql, current_start, sql.len(), 1);
     batches
 }
 
-fn push_batch_range(ranges: &mut Vec<SqlStatementRange>, sql: &str, start: usize, end: usize) {
+fn push_batch_range(ranges: &mut Vec<(SqlStatementRange, usize)>, sql: &str, start: usize, end: usize, count: usize) {
     let options = SqlParsingOptions::for_database_type(DatabaseType::SqlServer);
     let Some((relative_start, relative_end)) = executable_sql_bounds(&sql[start..end], options) else {
         return;
@@ -2539,14 +2587,14 @@ fn push_batch_range(ranges: &mut Vec<SqlStatementRange>, sql: &str, start: usize
     let statement_end = start + relative_end;
     let text = sql[statement_start..statement_end].to_string();
     if !text.is_empty() {
-        ranges.push(SqlStatementRange { text, start: statement_start, end: statement_end });
+        ranges.push((SqlStatementRange { text, start: statement_start, end: statement_end }, count));
     }
 }
 
 fn find_sqlserver_statement_at_cursor(sql: &str, cursor_pos: usize) -> String {
     let profile = SqlDialectProfile::sql_server();
     let cursor = utf16_offset_to_byte_index(sql, cursor_pos);
-    let batches = split_sql_batch_ranges(sql, profile);
+    let batches: Vec<_> = split_sql_batch_ranges(sql, profile).into_iter().map(|(range, _)| range).collect();
 
     for (idx, batch) in batches.iter().enumerate() {
         if cursor >= batch.start && cursor <= batch.end {
@@ -7207,6 +7255,35 @@ END PKG1;"#;
     #[test]
     fn split_batches_trailing_go() {
         assert_eq!(super::split_sql_batches("SELECT 1\nGO"), vec!["SELECT 1"]);
+    }
+
+    #[test]
+    fn splits_sqlserver_batches_on_go_with_count_or_comment() {
+        assert_eq!(
+            super::split_sql_batches(
+                "SELECT 1\nGO 3\nSELECT 2\r\n\tgo\t2 -- twice\r\nSELECT 3\nGO -- done\nSELECT 4\nGO--end"
+            ),
+            vec!["SELECT 1", "SELECT 1", "SELECT 1", "SELECT 2", "SELECT 2", "SELECT 3", "SELECT 4"]
+        );
+        assert_eq!(super::split_sql_batches("SELECT 1\nGO 0\nSELECT 2"), vec!["SELECT 2"]);
+        assert_eq!(
+            super::split_sql_batch_runs("SELECT 1\nGO 1000000\nSELECT 2\nGO 0\nSELECT 3"),
+            vec![("SELECT 1".to_string(), 1_000_000), ("SELECT 3".to_string(), 1)]
+        );
+        assert_eq!(super::split_sql_batch_runs(" \n"), Vec::new());
+        for sql in
+            ["SELECT 1 AS\ngo_live", "SELECT 1\nGO x", "SELECT 1\nGO 1 2", "SELECT 1\nGO 99999999999999999999999"]
+        {
+            assert_eq!(super::split_sql_batches(sql), vec![sql]);
+        }
+    }
+
+    #[test]
+    fn split_batches_does_not_copy_a_huge_repeated_batch() {
+        let batch = format!("SELECT '{}'", "x".repeat(1024));
+        let script = format!("{batch}\nGO 1000000\nSELECT 2");
+        assert_eq!(super::split_sql_batches(&script), vec![format!("{batch}\nGO 1000000"), "SELECT 2".to_string()]);
+        assert_eq!(super::split_sql_batch_runs(&script), vec![(batch, 1_000_000), ("SELECT 2".to_string(), 1)]);
     }
 
     #[test]

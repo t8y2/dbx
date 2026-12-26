@@ -5024,6 +5024,7 @@ fn is_dbx_sqlserver_row_number_page_sql(sql: &str) -> bool {
 fn sqlserver_batch_can_use_execute(sql: &str) -> bool {
     let contains_transaction_control = contains_transaction_control(sql);
     !requires_simple_query_batch(sql)
+        && !sqlserver_batch_changes_session(sql)
         && !sqlserver_batch_may_emit_info_messages(sql)
         // Tiberius executes this path through an RPC. SQL Server rejects an RPC
         // that changes @@TRANCOUNT with error 266, while a regular batch is allowed
@@ -5031,6 +5032,154 @@ fn sqlserver_batch_can_use_execute(sql: &str) -> bool {
         && (!contains_transaction_control || sqlserver_balanced_transaction_batch_can_use_execute(sql))
         && !sqlserver_batch_may_return_result_set(sql)
         && !sqlserver_dml_output_returns_rows(sql)
+}
+
+/// `SET` options that later `GO` batches rely on. `NOCOUNT` is left out: it only affects row counts.
+const SQLSERVER_PERSISTENT_SET_OPTIONS: &[&str] = &[
+    "ANSI_DEFAULTS",
+    "ANSI_NULLS",
+    "ANSI_NULL_DFLT_OFF",
+    "ANSI_NULL_DFLT_ON",
+    "ANSI_PADDING",
+    "ANSI_WARNINGS",
+    "ARITHABORT",
+    "ARITHIGNORE",
+    "CONCAT_NULL_YIELDS_NULL",
+    "CONTEXT_INFO",
+    "CURSOR_CLOSE_ON_COMMIT",
+    "DATEFIRST",
+    "DATEFORMAT",
+    "DEADLOCK_PRIORITY",
+    "FIPS_FLAGGER",
+    "FMTONLY",
+    "FORCEPLAN",
+    "IDENTITY_INSERT",
+    "IMPLICIT_TRANSACTIONS",
+    "LANGUAGE",
+    "LOCK_TIMEOUT",
+    "NOEXEC",
+    "NUMERIC_ROUNDABORT",
+    "PARSEONLY",
+    "QUERY_GOVERNOR_COST_LIMIT",
+    "QUOTED_IDENTIFIER",
+    "REMOTE_PROC_TRANSACTIONS",
+    "ROWCOUNT",
+    "SHOWPLAN_ALL",
+    "SHOWPLAN_TEXT",
+    "TEXTSIZE",
+    "TRANSACTION",
+    "XACT_ABORT",
+];
+
+/// Whether a batch changes the session for the batches after it, such as the `SET ANSI_NULLS ON`
+/// that precedes a module or the `SET IDENTITY_INSERT ... ON` of a data script. The RPC path runs
+/// the text through `sp_executesql`, and SQL Server restores `SET` options and the execution
+/// context when that returns.
+fn sqlserver_batch_changes_session(sql: &str) -> bool {
+    let tokens = top_level_sqlserver_tokens(sql);
+    if tokens.first().is_some_and(|token| token.text == "REVERT")
+        || sets_persistent_option(sql, &tokens)
+        // Callers run a leading `USE` separately, but only the server can tell which later one applies.
+        || tokens.iter().skip(1).any(|token| is_use_keyword(sql, token))
+    {
+        return true;
+    }
+    tokens.first().is_some_and(|token| token.text == "SET")
+        && !tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"))
+}
+
+fn sets_persistent_option(sql: &str, tokens: &[SqlServerToken]) -> bool {
+    tokens.windows(2).any(|pair| {
+        let option = &pair[1];
+        pair[0].text == "SET"
+            && SQLSERVER_PERSISTENT_SET_OPTIONS.contains(&option.text.as_str())
+            && !sql[..option.start].ends_with('@')
+            // `UPDATE ... SET language = 1` assigns a column.
+            && !sql[option.start + option.text.len()..].trim_start().starts_with('=')
+    })
+}
+
+fn is_use_keyword(sql: &str, token: &SqlServerToken) -> bool {
+    token.text == "USE" && !sql[..token.start].ends_with(['@', '.'])
+}
+
+/// Whether a batch leaves `SET` options behind that the next user of a shared session must not inherit.
+///
+/// Plan capture is not included, see `batch_toggles_plan_capture`.
+pub fn batch_sets_session_options(sql: &str) -> bool {
+    sets_persistent_option(sql, &top_level_sqlserver_tokens(sql))
+}
+
+/// Whether a batch switches `SHOWPLAN_XML` or `STATISTICS`. Callers that send the batches of an
+/// explain script one by one, such as MCP, need them to last, so only the end of a script resets them.
+pub fn batch_toggles_plan_capture(sql: &str) -> bool {
+    top_level_sqlserver_tokens(sql).windows(3).any(|words| {
+        words[0].text == "SET"
+            && match words[1].text.as_str() {
+                "SHOWPLAN_XML" => matches!(words[2].text.as_str(), "ON" | "OFF"),
+                "STATISTICS" => matches!(words[2].text.as_str(), "IO" | "PROFILE" | "TIME" | "XML"),
+                _ => false,
+            }
+    })
+}
+
+/// Whether a batch has a `USE` anywhere, such as after `SET NOCOUNT ON`.
+pub fn batch_switches_database(sql: &str) -> bool {
+    top_level_sqlserver_tokens(sql).iter().any(|token| is_use_keyword(sql, token))
+}
+
+/// The `USE <database>` a batch opens with, without anything that follows it.
+///
+/// A batch that takes the RPC path runs inside `sp_executesql`, which restores the database
+/// context on return. Callers that need `USE` to reach the next `GO` batch run this first.
+pub fn leading_use_statement(sql: &str) -> Option<String> {
+    if !starts_with_executable_sql_keyword(sql, &["USE"]) {
+        return None;
+    }
+    let keyword = top_level_sqlserver_tokens(sql).into_iter().next().filter(|token| token.text == "USE")?;
+    let target = sql.get(keyword.start + "USE".len()..)?.trim_start();
+    let quote = match target.chars().next()? {
+        '[' => Some(']'),
+        '"' => Some('"'),
+        _ => None,
+    };
+    let end = match quote {
+        Some(quote) => {
+            let mut end = 1;
+            loop {
+                end += target.get(end..)?.find(quote)? + 1;
+                if !target[end..].starts_with(quote) {
+                    break end;
+                }
+                end += 1;
+            }
+        }
+        None => target
+            .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '@' | '#' | '$')))
+            .unwrap_or(target.len()),
+    };
+    (end > 0).then(|| format!("USE {}", &target[..end]))
+}
+
+/// The database the session currently works in.
+pub async fn current_database(client: &mut SqlServerClient) -> Result<Option<String>, String> {
+    let results = execute_simple_batch_with_max_rows(client, "SELECT DB_NAME()", Some(1)).await?;
+    Ok(results
+        .first()
+        .and_then(|result| result.rows.first())
+        .and_then(|row| row.first())
+        .and_then(|value| value.as_str())
+        .map(str::to_string))
+}
+
+pub async fn change_database(client: &mut SqlServerClient, database: &str) -> Result<(), String> {
+    let sql = format!("USE {}", quote_sqlserver_identifier(database));
+    execute_simple_batch_with_max_rows(client, &sql, None).await?;
+    // `SET NOEXEC ON` and the like accept the `USE` without running it.
+    match current_database(client).await? {
+        Some(current) if current == database => Ok(()),
+        _ => Err(format!("The session did not switch to {database}")),
+    }
 }
 
 fn sqlserver_batch_may_emit_info_messages(sql: &str) -> bool {
@@ -7058,9 +7207,98 @@ mod tests {
             "-- dbo.list_users\nDELETE FROM dbo.users;",
             "TRUNCATE TABLE dbo.users;",
             "DROP TABLE dbo.users;",
-            "SET ANSI_NULLS ON;",
             "USE [app];",
             "GRANT INSERT ON dbo.users TO writer;",
+        ] {
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn leading_use_statement_isolates_the_database_switch() {
+        for (sql, expected) in [
+            ("USE app", Some("USE app")),
+            ("use [my ]] db];\nUPDATE t SET a = 1", Some("USE [my ]] db]")),
+            ("-- switch\nUSE \"app\"\nSELECT 1", Some("USE \"app\"")),
+            ("USE \u{6570}\u{636e};", Some("USE \u{6570}\u{636e}")),
+            ("USE [unterminated", None),
+            ("USE", None),
+            ("SELECT 1; USE app", None),
+            ("SELECT 'USE app'", None),
+        ] {
+            assert_eq!(super::leading_use_statement(sql).as_deref(), expected, "{sql}");
+        }
+    }
+
+    #[test]
+    fn detects_database_switches_anywhere_in_a_batch() {
+        for sql in ["USE app", "SET NOCOUNT ON\nUSE app", "SELECT 1; USE app", "USE a; UPDATE t SET x = 1; USE b"] {
+            assert!(super::batch_switches_database(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT 'USE app' -- USE app",
+            "SELECT [use] FROM t",
+            "DECLARE @use INT = 1",
+            "SELECT a FROM t OPTION (USE HINT('DISABLE_PARAMETER_SNIFFING'))",
+        ] {
+            assert!(!super::batch_switches_database(sql), "{sql}");
+        }
+        // The server decides which `USE` applies, so nothing may restore the context in between.
+        assert!(!sqlserver_batch_can_use_execute("USE a; UPDATE t SET x = 1; USE b"));
+        assert!(!sqlserver_batch_can_use_execute("UPDATE t SET x = 1; USE b"));
+        assert!(sqlserver_batch_can_use_execute("USE a; UPDATE t SET x = 1"));
+    }
+
+    #[test]
+    fn detects_options_that_outlive_a_batch() {
+        for sql in [
+            "SET ANSI_NULLS OFF",
+            "SET NOCOUNT ON; SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED; SELECT 1",
+            "SET IDENTITY_INSERT dbo.t ON\nINSERT dbo.t (id) VALUES (1)",
+            "SET FMTONLY ON",
+            "SET QUERY_GOVERNOR_COST_LIMIT 10",
+            "SET REMOTE_PROC_TRANSACTIONS ON",
+            "SET IMPLICIT_TRANSACTIONS ON",
+            "SET SHOWPLAN_ALL ON",
+        ] {
+            assert!(super::batch_sets_session_options(sql), "{sql}");
+        }
+        for sql in ["SET SHOWPLAN_XML ON;", "SET STATISTICS XML ON", "SET NOCOUNT ON; SET STATISTICS IO, TIME ON"] {
+            assert!(super::batch_toggles_plan_capture(sql), "{sql}");
+        }
+        for sql in ["UPDATE STATISTICS dbo.t", "UPDATE dbo.t SET statistics = 1", "SELECT 'SET SHOWPLAN_XML ON'"] {
+            assert!(!super::batch_toggles_plan_capture(sql), "{sql}");
+        }
+        for sql in [
+            "SET NOCOUNT ON; SELECT 1",
+            "UPDATE dbo.t SET language = 1",
+            "DECLARE @language INT; SET @language = 1",
+            "SET SHOWPLAN_XML ON;",
+        ] {
+            assert!(!super::batch_sets_session_options(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn sqlserver_session_option_batches_keep_simple_query_path() {
+        for sql in [
+            "SET ANSI_NULLS OFF",
+            "set quoted_identifier on;",
+            "-- header\nSET ANSI_NULLS ON\nSET QUOTED_IDENTIFIER ON",
+            "SET IDENTITY_INSERT [dbo].[users] ON;",
+            "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;",
+            "SET IDENTITY_INSERT dbo.users ON\nINSERT dbo.users (id) VALUES (1)",
+            "SET NOCOUNT ON; SET XACT_ABORT ON; UPDATE dbo.users SET active = 0;",
+            "INSERT dbo.users (id) VALUES (1); SET IDENTITY_INSERT dbo.users OFF;",
+            "REVERT",
+        ] {
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+
+        for sql in [
+            "SET NOCOUNT ON; UPDATE dbo.users SET active = 0;",
+            "UPDATE dbo.users SET active = 0;",
+            "DECLARE @language INT; SET @language = 1; UPDATE dbo.users SET active = @language;",
         ] {
             assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
         }

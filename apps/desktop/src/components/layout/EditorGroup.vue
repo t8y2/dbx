@@ -13,7 +13,7 @@ import ContentArea from "./ContentArea.vue";
 import { createNoopEditorToolbarActions, EDITOR_TOOLBAR_ACTIONS } from "./editorToolbarActions";
 import { createContentSurfaceEventForwarders } from "@/lib/tabs/contentSurfaceEvents";
 import { isPreviewTab } from "@/lib/tabs/tabPresentation";
-import { resolveExecutableSql } from "@/lib/sql/sqlExecutionTarget";
+import { executeModeForDatabase, resolveExecutableSql } from "@/lib/sql/sqlExecutionTarget";
 import { mayContainDmlStatement } from "@/lib/sql/dmlChangePreview";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
@@ -194,7 +194,7 @@ const groupExecutableSql = computed(() => {
   const selection = tab.editorSelection;
   const selectedSql = selection && selection.anchor !== selection.head ? tab.sql.slice(Math.min(selection.anchor, selection.head), Math.max(selection.anchor, selection.head)) : "";
   return resolveExecutableSql(tab.sql, selectedSql, {
-    mode: settingsStore.editorSettings.executeMode,
+    mode: executeModeForDatabase(settingsStore.editorSettings, effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId))),
     cursorPos: selection?.head ?? 0,
   });
 });

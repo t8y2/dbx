@@ -3407,9 +3407,45 @@ function supportsSqlServerGoCommands(databaseType?: DatabaseType): boolean {
   return databaseType === "sqlserver";
 }
 
+const SQLSERVER_GO_LINE = /^\s*go(?:\s+(\d+))?\s*(?:--.*)?$/i;
+
+/** Matches `GO`, `GO 5` and `GO -- comment`. */
+export function isSqlServerGoLineText(line: string): boolean {
+  return SQLSERVER_GO_LINE.test(line);
+}
+
 function isSqlServerGoLine(sql: string, pos: number): boolean {
-  const lineEnd = findLineEnd(sql, pos);
-  return /^go(?:\s+\d+)?$/i.test(sql.slice(pos, lineEnd).trim());
+  return isSqlServerGoLineText(sql.slice(pos, findLineEnd(sql, pos)));
+}
+
+/** Hides comment text, keeping line breaks, so a `GO` line inside a (nested) block comment is not read as a separator. */
+function maskSqlServerBlockComments(sql: string): string {
+  let depth = 0;
+  return sql.replace(/--[^\r\n]*|\/\*|\*\/|[^\r\n]/g, (part) => {
+    if (part === "/*") depth += 1;
+    else if (part === "*/" && depth > 0) depth -= 1;
+    else if (depth === 0) return part;
+    else if (part.startsWith("--")) for (const mark of part.match(/\/\*|\*\//g) ?? []) depth = Math.max(0, depth + (mark === "/*" ? 1 : -1));
+    return "x";
+  });
+}
+
+/** Statement indexes in the order SQL Server runs them: `GO n` repeats every statement of its batch. */
+export function sqlServerStatementRunOrder(sql: string, statements: readonly { from: number; to: number }[], limit: number): number[] {
+  const order: number[] = [];
+  let batchStart = 0;
+  for (let index = 0; index < statements.length && order.length < limit; index += 1) {
+    const gap = sql.slice(statements[index]!.to, statements[index + 1]?.from ?? sql.length);
+    const separator = maskSqlServerBlockComments(gap)
+      .split(/\r?\n/)
+      .map((line) => SQLSERVER_GO_LINE.exec(line))
+      .find((match) => match !== null);
+    if (!separator && index + 1 < statements.length) continue;
+    const batch = Array.from({ length: index + 1 - batchStart }, (_, offset) => batchStart + offset);
+    for (let run = Number(separator?.[1] ?? 1); run > 0 && order.length < limit; run -= 1) order.push(...batch);
+    batchStart = index + 1;
+  }
+  return order;
 }
 
 function startsDelimiterCommand(sql: string, pos: number): boolean {

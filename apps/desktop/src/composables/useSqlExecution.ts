@@ -21,6 +21,7 @@ import { defaultViewForResult, statementRunsWithoutResultGrid } from "@/lib/quer
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { classifyRedisCommandSafety } from "@/lib/redis/redisCommandSafety";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { isDangerousSolrRequest } from "@/lib/solr/solrRequestRisk";
 import { isDangerousCouchDbRequest } from "@/lib/couchdb/couchdbRequestRisk";
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
@@ -160,6 +161,39 @@ function isDangerousMeilisearchRequest(method: "GET" | "POST" | "PUT" | "PATCH" 
   return !(pathname === "/multi-search" || /\/search$/i.test(pathname) || /\/facet-search$/i.test(pathname) || /\/similar$/i.test(pathname) || /\/documents\/fetch$/i.test(pathname));
 }
 
+const SQLSERVER_DANGER_WORDS = new Set(["drop", "delete", "truncate", "alter", "update", "merge"]);
+
+const SQLSERVER_MODULE_KINDS = new Set(["proc", "procedure", "function", "trigger", "view"]);
+const SQLSERVER_REFERENTIAL_ACTIONS = new Set(["cascade", "no", "set"]);
+
+/**
+ * T-SQL needs no semicolons, so a dangerous statement can follow any other one in the same range.
+ * These words are reserved, which leaves only a few places where they do not start a statement.
+ */
+function hasDangerousSqlServerStatement(sql: string): boolean {
+  return splitSqlStatementRanges(sql, "sqlserver").some((range) => {
+    const tokens = tokenizeSqlSemantic(range.sql, "sqlserver").filter((token) => token.kind !== "comment");
+    const word = (index: number) => (tokens[index]?.kind === "word" ? tokens[index]!.normalized : "");
+    // Creating a module does not run its body.
+    if (word(0) === "create" && SQLSERVER_MODULE_KINDS.has(word(1) === "or" ? word(3) : word(1))) return false;
+    let inPermissionList = false;
+    return tokens.some((token, index) => {
+      if (token.kind !== "word" || token.depth > 0) return false;
+      const current = token.normalized;
+      // `WITH GRANT OPTION` ends a permission statement instead of starting one.
+      if (["grant", "deny", "revoke"].includes(current)) inPermissionList = word(index - 1) !== "with";
+      else if (["on", "to", "from"].includes(current)) inPermissionList = false;
+      if (!SQLSERVER_DANGER_WORDS.has(current) || inPermissionList) return false;
+      const previous = word(index - 1);
+      const next = word(index + 1);
+      if ([".", "@"].includes(tokens[index - 1]?.text ?? "")) return false;
+      if (previous === "on" && ["delete", "update"].includes(current) && SQLSERVER_REFERENTIAL_ACTIONS.has(next)) return false;
+      if (previous === "for" && current === "update") return false;
+      return !(current === "merge" && next === "join");
+    });
+  });
+}
+
 export function isDangerousSql(sql: string, databaseType?: DatabaseType): boolean {
   if (databaseType === "elasticsearch" || databaseType === "easysearch" || databaseType === "meilisearch" || databaseType === "solr" || databaseType === "couchdb") {
     const requests = splitSqlStatementRanges(sql, databaseType)
@@ -177,6 +211,7 @@ export function isDangerousSql(sql: string, databaseType?: DatabaseType): boolea
       );
     }
   }
+  if (databaseType === "sqlserver" && hasDangerousSqlServerStatement(sql)) return true;
   const cleaned = stripSqlComments(sql);
   return cleaned.split(";").some((stmt) => DANGER_RE.test(stmt));
 }

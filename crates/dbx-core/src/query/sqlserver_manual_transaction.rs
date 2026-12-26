@@ -5,6 +5,7 @@ use super::*;
 use crate::backend_error::{BackendError, ManualTransactionFailureKind as Kind, TransactionOutcome as Outcome};
 use crate::connection::ConnectionLifecycleSnapshot;
 use crate::query_cancel::RunningTaskMetadata;
+use crate::sql::split_sql_source_batches;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex as StdMutex;
 use std::time::Instant;
@@ -428,7 +429,15 @@ pub async fn execute(
     schema: Option<&str>,
     options: ManualTransactionExecutionOptions,
 ) -> Result<Vec<ExecuteMultiResult>, String> {
-    let batches = split_sql_batches(sql);
+    // `GO n` repeats a batch, and `GO 0` skips one that still counts as a source statement.
+    let (source_batches, run_counts): (Vec<String>, Vec<usize>) = split_sql_source_batches(sql).into_iter().unzip();
+    let batch_statement_indexes = sqlserver_batch_statement_indexes(&source_batches);
+    let batches: Vec<String> = source_batches
+        .iter()
+        .zip(&run_counts)
+        .filter(|(_, count)| **count > 0)
+        .map(|(batch, _)| batch.clone())
+        .collect();
     if batches.iter().any(|batch| db::sqlserver::manual_transaction_control_conflict(batch)) {
         return Err(failure(
             Kind::ControlConflict,
@@ -436,7 +445,6 @@ pub async fn execute(
             "Transaction control and USE are managed by the manual transaction session",
         ));
     }
-    let batch_statement_indexes = sqlserver_batch_statement_indexes(&batches);
     let (connection, metadata, connection_id, pool_key, expired, context_changed) = {
         let mut sessions = state.transaction_sessions.write().await;
         let session = sessions.get_mut(id).ok_or_else(|| missing(state, id))?;
@@ -506,7 +514,12 @@ pub async fn execute(
     let mut collected: Vec<ExecuteMultiResult> = Vec::new();
     let mut failed_batch_index: Option<usize> = None;
     let run = async {
-        for (batch_index, batch) in batches.iter().enumerate() {
+        let runs = source_batches
+            .iter()
+            .zip(run_counts)
+            .enumerate()
+            .flat_map(|(batch_index, (batch, count))| std::iter::repeat_n((batch_index, batch), count));
+        for (batch_index, batch) in runs {
             let rewritten = sql_for_execution_context_with_identifier_quote(
                 Some(DatabaseType::SqlServer),
                 batch,
@@ -1155,6 +1168,27 @@ for line in sys.stdin:
 
         let batches = split_sql_batches("IF 1 = 1 BEGIN SELECT 1; SELECT 2; END\nGO\nSELECT 3");
         assert_eq!(sqlserver_batch_statement_indexes(&batches), vec![Some(0), Some(1)]);
+    }
+
+    #[tokio::test]
+    async fn repeated_and_skipped_batches_keep_their_source_statement_indexes() {
+        let (state, id, dir) = mock_session(false, false).await;
+        let results = execute(
+            &state,
+            &id,
+            "SELECT 1\nGO 2\nSELECT 2\nGO 0\nSELECT 3\nGO\nSELECT RAISE_ERROR\nGO 5",
+            "db",
+            None,
+            ManualTransactionExecutionOptions { preserve_partial_results: true, ..Default::default() },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            results.iter().map(|result| result.statement_index).collect::<Vec<_>>(),
+            vec![Some(0), Some(0), Some(2), Some(3)]
+        );
+        assert!(results[3].result.rows[0][0].as_str().unwrap().starts_with("Batch 4 failed: "));
+        assert_eq!(events(&dir).iter().filter(|event| event["method"] == "execute_query").count(), 4);
     }
 
     #[tokio::test]

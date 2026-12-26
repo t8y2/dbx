@@ -52,6 +52,7 @@ const syntaxLabels: Record<SqlParameterSyntax, string> = {
   mybatis: "#{name}",
   sqlserver: "@name",
   substitution: "&name",
+  template: "<name,,>",
 };
 
 function syntaxLabel(parameter: SqlParameterDescriptor): string {
@@ -74,7 +75,7 @@ watch(
     for (const parameter of props.parameters) {
       const history = loadSqlParameterHistory(parameter.key);
       nextHistories[parameter.key] = history;
-      next[parameter.key] = values.value[parameter.key] ?? history[0] ?? { kind: "string", value: "" };
+      next[parameter.key] = values.value[parameter.key] ?? history[0] ?? (parameter.defaultValue === undefined ? undefined : { kind: "raw", value: parameter.defaultValue }) ?? { kind: "string", value: "" };
     }
     values.value = next;
     histories.value = nextHistories;

@@ -768,6 +768,16 @@ describe("query execution ownership", () => {
     expect(tab.txnStatus).toBe("lost");
   });
 
+  it("attributes later results to the right statement after GO n repeated a batch in a manual transaction", async () => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-go-count");
+    const row = (value: number, statement_index?: number) => ({ ...emptyResult(), columns: ["v"], rows: [[value]], ...(statement_index === undefined ? {} : { statement_index }) });
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([row(1, 0), row(1, 0), row(1, 0), row(2), row(3)]);
+    await store.executeTabSql(id, "SELECT 1\nGO 3\nSELECT 2; SELECT 3");
+    expect(tab.results?.map((result) => result.sourceStatement?.replace(";", "").trim())).toEqual(["SELECT 1", "SELECT 1", "SELECT 1", "SELECT 2", "SELECT 3"]);
+  });
+
   it("clears the manual session on a rejected execution with unconfirmed rollback", async () => {
     const { store, id, tab } = setupSql("dameng");
     tab.autoCommit = false;

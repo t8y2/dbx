@@ -77,7 +77,7 @@ export function createSqlAliasHighlights(options: SqlSemanticBuildOptions & { en
               // Avoid flattening huge documents while the incremental parser is still catching up.
               if (state.doc.length > MAX_ALIAS_HIGHLIGHT_SQL_LENGTH) return;
               this.sql ||= sqlDocumentText(state.doc);
-              window = resolveSqlStatementWindow(this.sql, cursor, state, sqlSemanticDialectFor(options).id);
+              window = resolveSqlStatementWindow(this.sql, cursor, state, sqlSemanticDialectFor(options).id, options.parameterOptions);
             }
             this.window = window;
             this.groups = window.to - window.from <= MAX_ALIAS_HIGHLIGHT_SQL_LENGTH ? sqlAliasHighlightGroups(state.doc.sliceString(window.from, window.to), options) : [];

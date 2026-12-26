@@ -567,7 +567,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
   codeMirrorRuntime.buildSqlSemanticHighlightExtension = () => {
     if (!supportsQueryEditorSqlLanguage(props.databaseType) || isGraphQueryDatabase(props.databaseType)) return [];
     return [
-      createSqlAliasHighlights({ databaseType: props.databaseType, dialect: sqlBehaviorDialect(), enabled: queryEditorSelectionLanguage() === "sql" }),
+      createSqlAliasHighlights({ databaseType: props.databaseType, dialect: sqlBehaviorDialect(), parameterOptions: sqlStatementParameterOptions(), enabled: queryEditorSelectionLanguage() === "sql" }),
       ViewPlugin.fromClass(
         class {
           decorations: import("@codemirror/view").DecorationSet;

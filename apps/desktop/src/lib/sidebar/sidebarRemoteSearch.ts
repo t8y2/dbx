@@ -55,7 +55,7 @@ export async function collectSidebarRemoteSearchResults(options: {
         if (!options.signal.aborted && !published) publish(resultFor(node, children));
         return;
       }
-      if ((node.type === "table-vgroup" && node.vgroupKind === "databases") || linkedContainerTypes.has(node.type)) {
+      if ((node.type === "table-vgroup" && node.vgroupKind === "databases") || linkedContainerTypes.has(node.type) || node.type === "group-function-kinds") {
         for (const child of node.children ?? []) await visit(child);
         return;
       }

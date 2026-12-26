@@ -69,6 +69,7 @@ import {
   emptyTableVGroupLayout,
   findTableVGroupContainerNode,
   hasTableTreeLoadMore,
+  flatFunctionVGroupScopeKey,
   hasTableVGroupEntries,
   isTableVGroupContainerNode,
   missingTableVGroupMemberNames,
@@ -79,6 +80,7 @@ import {
   renameTableVGroup as renameTableVGroupOp,
   resolveTableVGroupScopeFromNode,
   setTableVGroupsEnabled as setTableVGroupsEnabledOp,
+  splitFunctionVGroupLayout,
   stripTableVGroupsFromChildren,
   tableVGroupKindOfContainerNode,
   tableVGroupPathForTable as tableVGroupPathForTableOp,
@@ -116,12 +118,13 @@ import { buildSidebarIndexedTableNodes, findNodePathByIdentity, nodeMatchesRegex
 import { createSidebarTableCommentUpdates, patchSidebarTableComments, patchSidebarTableCommentIndex, type SidebarTableCommentUpdate } from "@/lib/sidebar/sidebarTableCommentUpdates";
 import { createSidebarActionTarget, findSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
 import { sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
+import { tableNameFilterNodeKind } from "@/lib/sidebar/sidebarObjectNameFilter";
 import { invalidateSidebarTableSearchBuild, loadOrBuildSidebarTableSearchIndex } from "@/lib/sidebar/sidebarTableSearchIndex";
 import { findDatabaseTreeNode } from "@/lib/sidebar/treeRefreshTarget";
 import { isTableDetailGroupNode, simpleModeEmptyShellNeedsConfirmedLoad, treeNodeLoadedChildrenContentPresent } from "@/lib/sidebar/treeLoadedChildrenMarker";
 import { shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
 import { loadTimeoutInheritanceBackup, saveTimeoutInheritanceBackup } from "@/lib/connection/timeoutInheritanceBackup";
-import { migrateSqlServerLegacyCompatibilityConfig, requiresSqlServerLegacyCompatibilityComponent, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
+import { migrateSqlServerLegacyCompatibilityConfig, requiresSqlServerLegacyCompatibilityComponent, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY, sqlServerSplitsFunctionKinds } from "@/lib/connection/sqlServerLegacyCompatibility";
 import { sqlServerUsesWindowsAuthentication } from "@/lib/connection/sqlServerAuthentication";
 import { deleteTabResultSnapshotsForOwner } from "@/lib/tabs/tabResultCache";
 import { deletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
@@ -137,6 +140,7 @@ import {
   visibleDatabasePatternsAreEnabled,
 } from "@/lib/database/visibleDatabases";
 import {
+  buildFunctionKindGroupNodes,
   buildObjectGroupPlaceholderNodes,
   buildGroupedObjectTreeNodes,
   buildSimpleObjectTreeNodes,
@@ -1805,6 +1809,11 @@ export const useConnectionStore = defineStore("connection", () => {
           if (old?.isExpanded) {
             return { ...child, isExpanded: true, children: old.children, objectCount: child.objectCount ?? old.objectCount };
           }
+          // This container is never loaded itself; keep the folders below it, whose
+          // loaded markers survive, even while the container is collapsed.
+          if (child.type === "group-function-kinds" && old?.type === child.type && old.children?.length) {
+            return { ...child, children: old.children };
+          }
           // A partitioned table is rebuilt with its fresh `group-partitions`
           // child even while the collapsed table keeps loaded detail groups
           // such as columns and indexes. Preserve those loaded groups instead
@@ -1862,7 +1871,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (shouldApplyVGroups) {
       const vgroupResolved = resolveTableVGroupScope(parent);
       if (vgroupResolved) {
-        children = applyTableVGroupsToChildren(children, tableVGroupLayouts.value[vgroupResolved.scopeKey], vgroupResolved.scope);
+        children = applyTableVGroupsToChildren(children, storedTableVGroupLayout(vgroupResolved.scope, vgroupResolved.scopeKey), vgroupResolved.scope);
       }
     } else if (children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
       children = stripTableVGroupsFromChildren(children);
@@ -2173,6 +2182,8 @@ export const useConnectionStore = defineStore("connection", () => {
       scopedVersion = `${scopedVersion}-a-packages-v1`;
     }
     if (oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(config))) scopedVersion += "-oracle-trigger-exact-v1";
+    // Older snapshots hold one flat functions group.
+    if (baseVersion === "objects-grouped-v9" && sqlServerSplitsFunctionKinds(config)) scopedVersion += "-function-kinds-v1";
     return ownerAwareMetadataCacheVersion(config, scopedVersion, schema);
   }
 
@@ -2269,7 +2280,7 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function tableNameFilterScopeKey(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): string {
-    return schemaCacheKey(parts.connectionId || "", parts.catalog || "", parts.database || "", parts.schema || "", parts.nodeKind || "group-tables");
+    return schemaCacheKey(parts.connectionId || "", parts.catalog || "", parts.database || "", parts.schema || "", tableNameFilterNodeKind(parts.nodeKind) || "group-tables");
   }
 
   function tableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {
@@ -6465,6 +6476,7 @@ export const useConnectionStore = defineStore("connection", () => {
               schema: effectiveSchema,
               objectTypes: sidebarObjectTypesForScope(config, database, schema),
               groupOverrides: objectTreeProfile?.groupOverrides,
+              splitFunctionKinds: node.type !== "linked-server-schema" && sqlServerSplitsFunctionKinds(config),
             });
             if (!schema && isPostgresLikeForExtensions(config?.db_type)) {
               children.push(buildExtensionManagementNode(connectionId, database));
@@ -7610,6 +7622,9 @@ export const useConnectionStore = defineStore("connection", () => {
       await loadPartitions(node.connectionId, node.database, node.tableName, node.schema, node.id, node.catalog);
     } else if (node.type === "group-table-subpartitions" && node.connectionId && hasTreeNodeDatabaseContext(node) && node.tableName) {
       await loadSubpartitions(node.connectionId, node.database, node.tableName, node.schema, node.id, node.catalog);
+    } else if (node.type === "group-function-kinds") {
+      if (!node.children?.length) setChildren(node, buildFunctionKindGroupNodes(node));
+      node.isExpanded = true;
     } else if (objectTypesForGroupNode(node.type)) {
       await loadObjectGroupChildren(node, options);
     } else if (node.type === "group-partitions") {
@@ -8531,6 +8546,12 @@ export const useConnectionStore = defineStore("connection", () => {
     return scopeKey ? { scope, scopeKey } : null;
   }
 
+  /** Until a split function folder has a layout of its own, it shows the groups of the former flat folder. */
+  function storedTableVGroupLayout(scope: TableVGroupScope, scopeKey: string): TableVGroupLayout | undefined {
+    const flatKey = tableVGroupLayouts.value[scopeKey] ? null : flatFunctionVGroupScopeKey(scope);
+    return tableVGroupLayouts.value[flatKey ?? scopeKey];
+  }
+
   /** 立即落盘全部待写布局（清防抖计时器与脏集合）：initFromDisk 等整体覆盖内存布局的
    *  路径必须先调用，否则窗口内 ≤300ms 的分组编辑会被旧快照静默回滚。 */
   async function flushTableVGroupPersist(): Promise<void> {
@@ -8577,7 +8598,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (parent?.children && !isDatabaseVGroupContainer(parent) && parent.children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
       parent.children = stripTableVGroupsFromChildren(parent.children);
     }
-    container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope);
+    container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), storedTableVGroupLayout(scope, scopeKey), scope);
   }
 
   async function loadMissingTableVGroupMembers(node: TreeNode, children: TreeNode[], load: TreeNodeLoadHandle, querySchema: string, effectiveSchema?: string, searchFilter?: string, tableNameFilter?: TableNameFilter): Promise<TreeNode[]> {
@@ -8635,11 +8656,12 @@ export const useConnectionStore = defineStore("connection", () => {
     const kind = tableVGroupKindOfContainerNode(parent);
     if (!kind || !completeTableList) return;
     const resolved = resolveTableVGroupScope(parent);
-    const layout = resolved ? tableVGroupLayouts.value[resolved.scopeKey] : undefined;
+    const layout = resolved ? storedTableVGroupLayout(resolved.scope, resolved.scopeKey) : undefined;
     if (!resolved || !hasTableVGroupEntries(layout)) return;
     if (hasTableTreeLoadMore(children)) return;
     const keepNames = collectTableTreeNames(stripTableVGroupsFromChildren(children), kind);
-    const next = pruneTableVGroupMembersOp(layout, keepNames);
+    const inherited = !tableVGroupLayouts.value[resolved.scopeKey];
+    const next = inherited ? splitFunctionVGroupLayout(layout, keepNames) : pruneTableVGroupMembersOp(layout, keepNames);
     if (next === layout) return;
     updateTableVGroupLayout(resolved.scope, resolved.scopeKey, next);
   }
@@ -8656,7 +8678,7 @@ export const useConnectionStore = defineStore("connection", () => {
   function updateTableVGroupLayoutFor(scope: TableVGroupScope, transform: (layout: TableVGroupLayout) => TableVGroupLayout, tableName?: string, rowType?: string) {
     const resolved = resolveTableVGroupScope(scope);
     if (!resolved) return;
-    const current = tableVGroupLayouts.value[resolved.scopeKey];
+    const current = storedTableVGroupLayout(resolved.scope, resolved.scopeKey);
     if (!current) return;
     updateTableVGroupLayout(resolved.scope, resolved.scopeKey, transform(current), tableName, rowType);
   }
@@ -9729,12 +9751,12 @@ export const useConnectionStore = defineStore("connection", () => {
     resolveTableVGroupScope,
     tableVGroupLayoutFor(scope: TableVGroupScope) {
       const resolved = resolveTableVGroupScope(scope);
-      return resolved ? tableVGroupLayouts.value[resolved.scopeKey] : undefined;
+      return resolved ? storedTableVGroupLayout(resolved.scope, resolved.scopeKey) : undefined;
     },
     createTableVGroup(scope: TableVGroupScope, name: string, parentGroupId?: string | null) {
       const resolved = resolveTableVGroupScope(scope);
       if (!resolved) return null;
-      const result = createTableVGroupOp(tableVGroupLayouts.value[resolved.scopeKey] ?? emptyTableVGroupLayout(), name, parentGroupId);
+      const result = createTableVGroupOp(storedTableVGroupLayout(resolved.scope, resolved.scopeKey) ?? emptyTableVGroupLayout(), name, parentGroupId);
       updateTableVGroupLayout(resolved.scope, resolved.scopeKey, result.layout);
       return result.groupId;
     },
@@ -9768,7 +9790,7 @@ export const useConnectionStore = defineStore("connection", () => {
     },
     tableVGroupPathForTable(scope: TableVGroupScope, tableName: string, rowType?: string) {
       const resolved = resolveTableVGroupScope(scope);
-      return tableVGroupPathForTableOp(resolved ? tableVGroupLayouts.value[resolved.scopeKey] : undefined, tableName, rowType);
+      return tableVGroupPathForTableOp(resolved ? storedTableVGroupLayout(resolved.scope, resolved.scopeKey) : undefined, tableName, rowType);
     },
   };
 });

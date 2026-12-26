@@ -873,7 +873,7 @@ function simpleObjectNodeType(objectType: DatabaseObjectTreeKind): TreeNodeType 
   if (objectType === "MATERIALIZED_VIEW") return "materialized_view";
   if (objectType === "PROCEDURE") return "procedure";
   if (objectType === "FUNCTION") return "function";
-  if (objectType === "FUNCTION_INTERNAL" || objectType === "FUNCTION_UDF") return "function";
+  if (objectType === "FUNCTION_INTERNAL" || objectType === "FUNCTION_UDF" || objectType === "FUNCTION_TABLE_VALUED" || objectType === "FUNCTION_SCALAR") return "function";
   if (objectType === "INDEX") return "index";
   if (objectType === "TRIGGER") return "trigger";
   if (objectType === "EVENT") return "event";
@@ -935,6 +935,23 @@ const groupDefs: Array<{
     objectTypes: ["FUNCTION_UDF"],
     nodeType: "group-udf-functions",
     childType: "function",
+  },
+  // Nested below `group-function-kinds`, never direct children of a schema.
+  {
+    key: "__table_valued_functions",
+    label: "tree.tableValuedFunctions",
+    objectTypes: ["FUNCTION_TABLE_VALUED"],
+    nodeType: "group-table-valued-functions",
+    childType: "function",
+    profileOnly: true,
+  },
+  {
+    key: "__scalar_functions",
+    label: "tree.scalarFunctions",
+    objectTypes: ["FUNCTION_SCALAR"],
+    nodeType: "group-scalar-functions",
+    childType: "function",
+    profileOnly: true,
   },
   {
     key: "__triggers",
@@ -1012,6 +1029,8 @@ const objectGroupNodeTypes = new Set<TreeNodeType>([
   "group-functions",
   "group-internal-functions",
   "group-udf-functions",
+  "group-table-valued-functions",
+  "group-scalar-functions",
   "group-triggers",
   "group-events",
   "group-sequences",
@@ -1023,6 +1042,24 @@ const objectGroupNodeTypes = new Set<TreeNodeType>([
   "group-types",
 ]);
 
+const functionKindGroupTypes: TreeNodeType[] = ["group-table-valued-functions", "group-scalar-functions"];
+
+/** The fixed folders of a `group-function-kinds` container; each one loads its own functions. */
+export function buildFunctionKindGroupNodes(container: Pick<TreeNode, "id" | "connectionId" | "database" | "schema">): TreeNode[] {
+  return groupDefs
+    .filter((def) => functionKindGroupTypes.includes(def.nodeType))
+    .map((def) => ({
+      id: `${container.id}:${def.key}`,
+      label: def.label,
+      type: def.nodeType,
+      connectionId: container.connectionId,
+      database: container.database,
+      schema: container.schema,
+      isExpanded: false,
+      children: [],
+    }));
+}
+
 export function buildObjectGroupPlaceholderNodes({
   nodeId,
   connectionId,
@@ -1030,6 +1067,7 @@ export function buildObjectGroupPlaceholderNodes({
   schema,
   objectTypes,
   groupOverrides = [],
+  splitFunctionKinds = false,
 }: {
   nodeId: string;
   connectionId: string;
@@ -1037,6 +1075,7 @@ export function buildObjectGroupPlaceholderNodes({
   schema?: string;
   objectTypes: DatabaseObjectTreeKind[];
   groupOverrides?: Array<{ nodeType: TreeNodeType; label?: string }>;
+  splitFunctionKinds?: boolean;
 }): TreeNode[] {
   const supported = new Set(objectTypes);
   const overrides = new Map(groupOverrides.map((override) => [override.nodeType, override]));
@@ -1044,7 +1083,7 @@ export function buildObjectGroupPlaceholderNodes({
     .filter((def) => def.objectTypes.some((objectType) => supported.has(objectType)) && (!def.profileOnly || overrides.has(def.nodeType)))
     .map((def) => {
       const override = overrides.get(def.nodeType);
-      return {
+      const node: TreeNode = {
         id: `${nodeId}:${def.key}`,
         label: override?.label ?? def.label,
         type: def.nodeType,
@@ -1054,6 +1093,7 @@ export function buildObjectGroupPlaceholderNodes({
         isExpanded: false,
         children: [],
       };
+      return splitFunctionKinds && def.nodeType === "group-functions" ? { ...node, type: "group-function-kinds", children: buildFunctionKindGroupNodes(node) } : node;
     });
 }
 

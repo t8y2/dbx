@@ -95,6 +95,11 @@ export function sqlServerUsesLegacyCompatibility(config: Pick<ConnectionConfig, 
   return config.db_type === "sqlserver" && config.driver_profile === SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
 }
 
+/** The legacy component lists every function under one kind, so only native connections can separate them. */
+export function sqlServerSplitsFunctionKinds(config: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {
+  return config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config);
+}
+
 export function setSqlServerLegacyCompatibilityConfig(config: Pick<ConnectionConfig, "driver_label" | "driver_profile">, enabled: boolean): void {
   config.driver_profile = enabled ? SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY : SQLSERVER_NATIVE_DRIVER_PROFILE;
   config.driver_label = enabled ? SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_LABEL : SQLSERVER_NATIVE_DRIVER_LABEL;

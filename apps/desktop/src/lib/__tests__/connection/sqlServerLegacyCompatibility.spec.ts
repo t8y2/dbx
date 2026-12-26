@@ -5,6 +5,7 @@ import {
   requiresSqlServerLegacyCompatibilityComponent,
   setSqlServerLegacyCompatibilityConfig,
   setSqlServerNativeEncryptionDisabled,
+  sqlServerSplitsFunctionKinds,
   sqlServerUsesLegacyCompatibility,
 } from "@/lib/connection/sqlServerLegacyCompatibility";
 import type { ConnectionConfig } from "@/types/database";
@@ -32,6 +33,14 @@ function connectionConfig(urlParams?: string): ConnectionConfig {
 }
 
 describe("SQL Server legacy compatibility", () => {
+  it("separates function kinds only on native SQL Server connections", () => {
+    const native = connectionConfig();
+    expect(sqlServerSplitsFunctionKinds(native)).toBe(true);
+    expect(sqlServerSplitsFunctionKinds(setSqlServerLegacyCompatibilityConfig(native, true))).toBe(false);
+    expect(sqlServerSplitsFunctionKinds({ ...native, db_type: "postgres" })).toBe(false);
+    expect(sqlServerSplitsFunctionKinds(undefined)).toBe(false);
+  });
+
   it("recognizes native encryption policy independently from the legacy driver profile", () => {
     expect(isSqlServerNativeEncryptionDisabled("sqlserverEncryption=disabled")).toBe(true);
     expect(isSqlServerNativeEncryptionDisabled("applicationName=dbx;encrypt=false")).toBe(true);

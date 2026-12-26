@@ -440,6 +440,9 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "group-procedures":
       return objectIcons.PROCEDURE;
     case "group-functions":
+    case "group-function-kinds":
+    case "group-table-valued-functions":
+    case "group-scalar-functions":
       return objectIcons.FUNCTION;
     case "group-internal-functions":
       return { icon: Braces, colorClass: "text-emerald-500" };
@@ -1938,6 +1941,8 @@ function onKeydown(event: KeyboardEvent) {
                   node.type === 'group-functions' ||
                   node.type === 'group-internal-functions' ||
                   node.type === 'group-udf-functions' ||
+                  node.type === 'group-table-valued-functions' ||
+                  node.type === 'group-scalar-functions' ||
                   node.type === 'group-columns' ||
                   node.type === 'group-indexes' ||
                   node.type === 'group-database-indexes' ||
@@ -1961,6 +1966,7 @@ function onKeydown(event: KeyboardEvent) {
               class="text-muted-foreground text-[10px] shrink-0"
               >{{ node.objectCount }}<span v-if="hasActiveObjectNameFilter(node)"> · {{ t("tree.tableNameFilterActive") }}</span></span
             >
+            <span v-else-if="node.type === 'group-function-kinds' && hasActiveObjectNameFilter(node)" class="text-muted-foreground text-[10px] shrink-0">{{ t("tree.tableNameFilterActive") }}</span>
             <Badge v-if="isNodeDefaultDatabase" variant="secondary" class="h-4 px-1.5 text-[10px]">
               {{ t("editor.defaultDatabase") }}
             </Badge>

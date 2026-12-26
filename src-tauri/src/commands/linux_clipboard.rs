@@ -38,6 +38,8 @@ pub async fn write_x11_clipboard(app: tauri::AppHandle, text: String, html: Opti
 fn set_gtk_clipboard(clipboard: &gtk::Clipboard, text: String, html: Option<String>) -> bool {
     use gtk::glib::translate::ToGlibPtr;
 
+    let text = std::rc::Rc::new(text);
+    let owner = std::rc::Rc::downgrade(&text);
     let mut targets = ["UTF8_STRING", "text/plain;charset=utf-8", "text/plain;charset=UTF-8", "text/plain"]
         .into_iter()
         .map(|name| gtk::TargetEntry::new(name, gtk::TargetFlags::empty(), 0))
@@ -46,10 +48,11 @@ fn set_gtk_clipboard(clipboard: &gtk::Clipboard, text: String, html: Option<Stri
         targets.push(gtk::TargetEntry::new("text/html", gtk::TargetFlags::empty(), 1));
     }
     let claimed = clipboard.set_with_data(&targets, move |_, selection, info| {
-        let payload = if info == 1 { html.as_deref().unwrap_or_default() } else { &text };
+        let payload = if info == 1 { html.as_deref().unwrap_or_default() } else { text.as_str() };
         selection.set(&selection.target(), 8, payload.as_bytes());
     });
     if claimed {
+        CURRENT_WRITE.replace(owner);
         // Match arboard's SAVE_TARGETS handoff. GTK resets the hint on ownership
         // changes. gtk-rs 0.18 has no safe wrapper for gtk_clipboard_set_can_store.
         // SAFETY: the clipboard is borrowed on the GTK thread. NULL with zero
@@ -61,17 +64,26 @@ fn set_gtk_clipboard(clipboard: &gtk::Clipboard, text: String, html: Option<Stri
     claimed
 }
 
+// GTK shares its clipboard across the process. Only the callback above owns
+// this String. Replacing it (even from another GTK widget) drops that owner.
+thread_local! {
+    static CURRENT_WRITE: std::cell::RefCell<std::rc::Weak<String>> = const { std::cell::RefCell::new(std::rc::Weak::new()) };
+}
+
+fn owns_gtk_clipboard() -> bool {
+    CURRENT_WRITE.with_borrow(|write| write.strong_count() != 0)
+}
+
 // Tao iterates GTK without gtk_main_quit(), so request the handoff explicitly.
-// GTK skips it without a clipboard manager or after another owner takes over.
 pub(crate) fn store_clipboard_on_exit() {
-    if gtk::is_initialized_main_thread() {
+    if gtk::is_initialized_main_thread() && owns_gtk_clipboard() {
         gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).store();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::set_gtk_clipboard;
+    use super::{owns_gtk_clipboard, set_gtk_clipboard};
     use gtk::gdk::Atom;
 
     #[test]
@@ -79,9 +91,11 @@ mod tests {
     fn gtk_serves_utf8_for_each_requested_target_with_and_without_html() {
         gtk::init().unwrap();
         let clipboard = gtk::Clipboard::get(&Atom::intern("DBX_TEST_CLIPBOARD"));
+        assert!(!owns_gtk_clipboard());
         let text = "SELECT '数据'\nFROM t";
         for html in [Some("<pre>数据</pre>"), None] {
             assert!(set_gtk_clipboard(&clipboard, text.to_owned(), html.map(str::to_owned)));
+            assert!(owns_gtk_clipboard());
             for name in ["UTF8_STRING", "text/plain;charset=utf-8", "text/plain;charset=UTF-8", "text/plain"] {
                 let target = Atom::intern(name);
                 let response = clipboard.wait_for_contents(&target).unwrap();
@@ -91,5 +105,12 @@ mod tests {
             let rich = clipboard.wait_for_contents(&Atom::intern("text/html"));
             assert_eq!(rich.map(|response| response.data()), html.map(|value| value.as_bytes().to_vec()));
         }
+        clipboard.set_text("another GTK widget");
+        assert!(!owns_gtk_clipboard());
+        assert!(set_gtk_clipboard(&clipboard, String::new(), Some(String::new())));
+        assert!(clipboard.wait_for_contents(&Atom::intern("text/plain;charset=utf-8")).unwrap().data().is_empty());
+        assert!(clipboard.wait_for_contents(&Atom::intern("text/html")).unwrap().data().is_empty());
+        clipboard.clear();
+        assert!(!owns_gtk_clipboard());
     }
 }

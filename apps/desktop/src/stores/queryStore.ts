@@ -9633,6 +9633,9 @@ export const useQueryStore = defineStore("query", () => {
           const executedStatements = results.flatMap((result) => (result.sourceStatement && !isQueryExecutionErrorResult(result) ? [result.executedStatement ?? result.sourceStatement] : []));
           const autoCommitRolledBack = current.autoCommit !== false && results.some((result) => result.auto_commit_explicit_transaction_rolled_back === true || result.auto_commit_session_autocommit_rolled_back === true);
           refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType, autoCommitRolledBack, hadAutoCommitOpenTransaction);
+          if (effectiveDbType === "duckdb" && isTauriRuntime() && executedStatements.some((statement) => classifySqlRisk(statement, { dialect: "duckdb" }).statements.some(({ risk, firstKeyword }) => risk === "ddl" || firstKeyword === "commit" || firstKeyword === "rollback"))) {
+            void useConnectionStore().refreshDuckDbTemporaryTables(executionConnectionId);
+          }
         }
         if (results.some((result) => result.execution_error === true && result.rows.some((row) => row.some((cell) => typeof cell === "string" && cell.includes("MYSQL_CLIENT_SESSION_LOST"))))) clearAutoCommitOpenTransaction(current);
         if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;

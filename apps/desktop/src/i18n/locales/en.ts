@@ -6387,6 +6387,7 @@ export default {
     procedures: "Procedures",
     functions: "Functions",
     aggregateFunctions: "Aggregate Functions",
+    duckDbTemporaryTables: "Temporary Tables",
     sequences: "Sequences",
     schedulerJobs: "Scheduled Jobs",
     databaseLinks: "Database Links",

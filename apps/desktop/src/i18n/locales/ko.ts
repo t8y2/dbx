@@ -5841,6 +5841,7 @@ export default withEnglishFallback({
     loadMore: "더 불러오기...",
     extensions: "확장",
     eventTriggers: "이벤트 트리거",
+    duckDbTemporaryTables: "임시 테이블",
   },
   eventTrigger: {
     detailsTitle: "이벤트 트리거 세부 정보",

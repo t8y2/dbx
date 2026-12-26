@@ -5139,6 +5139,7 @@ export default withEnglishFallback({
     loadMore: "Wczytaj więcej...",
     extensions: "Rozszerzenia",
     eventTriggers: "Wyzwalacze zdarzeń",
+    duckDbTemporaryTables: "Tabele tymczasowe",
   },
   eventTrigger: {
     detailsTitle: "Szczegóły wyzwalacza zdarzeń",

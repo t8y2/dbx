@@ -5091,6 +5091,7 @@ export default withEnglishFallback({
     loadMore: "Muat lebih banyak...",
     extensions: "Ekstensi",
     eventTriggers: "Trigger Event",
+    duckDbTemporaryTables: "Tabel sementara",
   },
   eventTrigger: {
     detailsTitle: "Detail Trigger Event",

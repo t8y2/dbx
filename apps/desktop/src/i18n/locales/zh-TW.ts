@@ -5875,6 +5875,7 @@ export default withEnglishFallback({
     procedures: "預存程序",
     functions: "函式",
     aggregateFunctions: "聚合函式",
+    duckDbTemporaryTables: "暫存資料表",
     sequences: "序列",
     schedulerJobs: "排程工作",
     synonyms: "同義詞",

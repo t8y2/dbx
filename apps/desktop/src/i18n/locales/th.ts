@@ -6207,6 +6207,7 @@ export default withEnglishFallback({
     loadMore: "โหลดเพิ่มเติม...",
     extensions: "Extensions",
     eventTriggers: "Event Triggers",
+    duckDbTemporaryTables: "ตารางชั่วคราว",
   },
   eventTrigger: {
     detailsTitle: "รายละเอียด Event Trigger",

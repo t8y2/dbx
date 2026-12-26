@@ -6306,6 +6306,7 @@ export default withEnglishFallback({
     procedures: "存储过程",
     functions: "函数",
     aggregateFunctions: "聚合函数",
+    duckDbTemporaryTables: "临时表",
     sequences: "序列",
     schedulerJobs: "定时作业",
     databaseLinks: "数据库链接",

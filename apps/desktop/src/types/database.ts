@@ -2385,6 +2385,8 @@ export type TreeNodeType =
   | "group-table-partitions"
   | "group-table-subpartitions"
   | "group-tables"
+  | "group-duckdb-temporary-tables"
+  | "duckdb-temporary-table"
   | "table-vgroup"
   | "group-dolt-system-tables"
   | "group-views"

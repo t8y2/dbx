@@ -229,7 +229,7 @@ impl BackupService {
         self.validate_destination(&job.config.destination_directory)?;
         let connection = state
             .storage
-            .load_backup_connections()
+            .load_connections()
             .await?
             .into_iter()
             .find(|c| c.id == job.config.connection_id)

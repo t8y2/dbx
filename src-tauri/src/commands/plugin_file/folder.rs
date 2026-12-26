@@ -2602,6 +2602,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
     }
 
+    /// Concurrent replacement of the **grant root** on every platform: the root is
+    /// swapped for another real directory while reads, listings and writes run.
+    /// Only `rename`, so it also exercises the Windows handle-anchored path.
+    #[test]
+    fn concurrent_root_replacement_keeps_the_grant_on_its_own_directory() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let dir = temp_dir("root-swap");
+        std::fs::write(dir.join("keep.erm"), "INSIDE").unwrap();
+        let replacement = temp_dir("root-swap-replacement");
+        std::fs::write(replacement.join("keep.erm"), "OUTSIDE").unwrap();
+        std::fs::write(replacement.join("secret.erm"), "OUTSIDE").unwrap();
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let stop = stop.clone();
+            let dir = dir.clone();
+            let replacement = replacement.clone();
+            let parked = dir.with_extension("parked");
+            let _ = std::fs::remove_dir_all(&parked);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    // Swap the consented directory out and another one in, then
+                    // restore it: the path keeps changing under the grant.
+                    if std::fs::rename(&dir, &parked).is_ok() {
+                        let _ = std::fs::rename(&replacement, &dir);
+                        let _ = std::fs::rename(&dir, &replacement);
+                        let _ = std::fs::rename(&parked, &dir);
+                    }
+                }
+            })
+        };
+        for _ in 0..200 {
+            if let Ok(text) = folder_read_text(&state, OWNER, &meta.folder_handle_id, "keep.erm") {
+                assert_eq!(text, "INSIDE", "a read must only see the granted directory");
+            }
+            if let Ok(list) = folder_list(&state, OWNER, &meta.folder_handle_id, None, None) {
+                assert!(
+                    list.entries.iter().all(|entry| entry.name != "secret.erm"),
+                    "a listing must only see the granted directory"
+                );
+            }
+            let _ = folder_write_text(&state, OWNER, &meta.folder_handle_id, "out.erm", "TEXT", true);
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+
+        assert!(!replacement.join("out.erm").exists(), "a write must never land in the replacement");
+        assert!(!replacement.join("hacked.erm").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&replacement);
+    }
+
     /// Windows coverage for the no-follow walk: a directory reparse point inside
     /// the grant must never be crossed. Creating one needs Developer Mode or an
     /// elevated process, so the test reports a skip instead of failing where the

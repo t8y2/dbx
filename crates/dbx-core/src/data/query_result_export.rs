@@ -1017,8 +1017,10 @@ fn build_export_query_pagination_plan(
         pagination: QueryPagination { limit: limit.max(1), offset, session_id },
         use_agent_cursor,
         first_page_uses_actual_sql: true,
-        force_agent_cursor: matches!(request.database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
-            && use_agent_cursor,
+        force_agent_cursor: matches!(
+            request.database_type,
+            DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Xugu
+        ) && use_agent_cursor,
         execution_hint: None,
         server_version: None,
         server_comment: None,
@@ -4163,6 +4165,47 @@ mod tests {
                 assert!(next.use_agent_result_session);
                 assert!(!next.sql_to_execute.to_ascii_uppercase().contains("ROWNUM"));
             }
+        }
+    }
+
+    #[test]
+    fn forced_xugu_export_cursor_preserves_one_result_session() {
+        for sql in ["SELECT id, grp FROM export71 ORDER BY grp", "SELECT id, grp FROM export71"] {
+            let request = query_request(DatabaseType::Xugu, sql);
+            let first = build_export_query_pagination_plan(&request, 500, 0, None, true);
+            assert_eq!(first.sql_to_execute, sql);
+            assert!(first.page_sql.is_none());
+            assert_eq!(first.page_limit, Some(500));
+            assert_eq!(first.page_offset, Some(0));
+            assert!(first.use_agent_result_session);
+            assert!(!first.sql_to_execute.to_ascii_uppercase().contains("LIMIT"));
+            assert!(!first.sql_to_execute.to_ascii_uppercase().contains("OFFSET"));
+
+            let next =
+                build_export_query_pagination_plan(&request, 500, 500, Some("xugu-export-session".to_string()), true);
+            assert_eq!(next.sql_to_execute, sql);
+            assert!(next.page_sql.is_none());
+            assert_eq!(next.page_limit, Some(500));
+            assert_eq!(next.page_offset, Some(500));
+            assert!(next.use_agent_result_session);
+            assert!(!next.sql_to_execute.to_ascii_uppercase().contains("LIMIT"));
+            assert!(!next.sql_to_execute.to_ascii_uppercase().contains("OFFSET"));
+
+            // Interactive grid pagination (force_agent_cursor: false) keeps server-side LIMIT/OFFSET.
+            let grid_plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                sql: sql.to_string(),
+                query_base_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Xugu),
+                pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
+                use_agent_cursor: true,
+                first_page_uses_actual_sql: true,
+                force_agent_cursor: false,
+                execution_hint: None,
+                server_version: None,
+                server_comment: None,
+            });
+            assert!(!grid_plan.use_agent_result_session);
+            assert!(grid_plan.page_sql.is_some());
         }
     }
 

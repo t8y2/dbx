@@ -666,6 +666,9 @@ export interface QueryPaginationExecutionPlanOptions {
   pagination: QueryPagination;
   useAgentCursor: boolean;
   firstPageUsesActualSql?: boolean;
+  /** Force the first page onto an Agent result session so multi-page exports
+   *  stay on one stable result set without changing interactive grid paging. */
+  forceAgentCursor?: boolean;
   /** Optimizer hint injected into the generated count (dbx_count) and page (dbx_page) SQL.
    *  Example: GaussDB parallel execution hint: + set(query_dop 8). */
   executionHint?: string;

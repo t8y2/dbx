@@ -1188,6 +1188,7 @@ export interface EditorSettings {
   duplicateTabTitleMode: DuplicateTabTitleMode;
   /** 数据库连接标签页中连接名称的显示格式：连接名或 `用户名@连接名`。见 {@link ConnectionTabTitleFormat}。 */
   connectionTabTitleFormat: ConnectionTabTitleFormat;
+  dataTabShowConnectionName: boolean;
   tabLayout: TabLayoutMode;
   tabWrapMaxRows: number;
   tabPlacement: TabPlacement;
@@ -1683,6 +1684,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   crossWindowTabDragPreviewEnabled: true,
   duplicateTabTitleMode: "ordinal",
   connectionTabTitleFormat: "connection",
+  dataTabShowConnectionName: false,
   tabLayout: "scroll",
   tabWrapMaxRows: 0,
   tabPlacement: "top",
@@ -2719,6 +2721,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     ),
     duplicateTabTitleMode: normalizeDuplicateTabTitleMode(settings.duplicateTabTitleMode),
     connectionTabTitleFormat: normalizeConnectionTabTitleFormat(settings.connectionTabTitleFormat),
+    dataTabShowConnectionName: settings.dataTabShowConnectionName === true,
     dataTabReuseMode: normalizeDataTabReuseMode(
       settings.dataTabReuseMode,
       (
@@ -3791,6 +3794,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.deepLinkConnectionConfirmMode !== undefined) editorSettings.value.deepLinkConnectionConfirmMode = normalizeDeepLinkConnectionConfirmMode(partial.deepLinkConnectionConfirmMode);
     if (partial.duplicateTabTitleMode !== undefined) editorSettings.value.duplicateTabTitleMode = normalizeDuplicateTabTitleMode(partial.duplicateTabTitleMode);
     if (partial.connectionTabTitleFormat !== undefined) editorSettings.value.connectionTabTitleFormat = normalizeConnectionTabTitleFormat(partial.connectionTabTitleFormat);
+    if (partial.dataTabShowConnectionName !== undefined) editorSettings.value.dataTabShowConnectionName = partial.dataTabShowConnectionName === true;
     if (partial.dataTabReuseMode !== undefined) editorSettings.value.dataTabReuseMode = normalizeDataTabReuseMode(partial.dataTabReuseMode);
     if (partial.openDataTabsNextToActive !== undefined) editorSettings.value.openDataTabsNextToActive = partial.openDataTabsNextToActive === true;
     if (partial.openTablesInDetachedWindow !== undefined) editorSettings.value.openTablesInDetachedWindow = partial.openTablesInDetachedWindow === true;

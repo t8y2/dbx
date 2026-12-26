@@ -10855,6 +10855,8 @@ export default withEnglishFallback({
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
+    dataTabShowConnectionName: "Tab data menampilkan nama koneksi",
+    dataTabShowConnectionNameDescription: "Tab data menggunakan \"nama tabel{'@'}nama koneksi\" sebagai judul, termasuk saat judul tab yang dipendekkan diaktifkan.",
     mcpWindowsNative: "Instal langsung di aplikasi desktop, tanpa perlu PowerShell atau CMD.",
     mcpManualCommands: "Perintah instalasi manual (hanya salin)",
     mcpCmdUnavailable: "CMD hanya mendukung Windows x64, perlu memperoleh nomor versi stabil terlebih dahulu.",

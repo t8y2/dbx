@@ -2729,6 +2729,7 @@ watch(
     compactTabTitle.value,
     settingsStore.editorSettings.duplicateTabTitleMode,
     settingsStore.editorSettings.connectionTabTitleFormat,
+    settingsStore.editorSettings.dataTabShowConnectionName,
     settingsStore.editorSettings.hideProcedureTabSignatures,
     Array.from(collapsedTabGroups.value).sort().join("|"),
   ],

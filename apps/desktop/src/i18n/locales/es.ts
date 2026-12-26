@@ -11923,6 +11923,8 @@ export default withEnglishFallback({
     searchFontStack: "Buscar o introducir fuentes, separadas por comas",
     queryResultsOnRight: "Mostrar los resultados de la consulta a la derecha",
     queryResultsOnRightDescription: "Muestra los resultados de la consulta a la derecha del editor SQL. Si se desactiva, se muestran debajo del editor.",
+    dataTabShowConnectionName: "Mostrar el nombre de conexión en la pestaña de datos",
+    dataTabShowConnectionNameDescription: "La pestaña de datos usa «nombre de tabla{'@'}nombre de conexión» como título, incluso cuando está activada la opción de acortar los títulos de las pestañas.",
     mcpWindowsNative: "Instalación directa en escritorio, sin necesidad de PowerShell ni CMD.",
     mcpManualCommands: "Comandos de instalación manual (solo copiar)",
     mcpCmdUnavailable: "CMD solo es compatible con Windows x64; primero debe obtener el número de versión estable.",

@@ -504,6 +504,13 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     targetId: "connection-tab-title-format",
     keywordKeys: ["settings.connectionTabTitleFormatConnection", "settings.connectionTabTitleFormatUserAtConnection", "settings.connectionTabTitleFormatConnectionDescription", "settings.connectionTabTitleFormatUserAtConnectionDescription"],
   },
+  {
+    id: "navigation-data-tab-show-connection-name",
+    category: "navigation",
+    titleKey: "settings.dataTabShowConnectionName",
+    descriptionKey: "settings.dataTabShowConnectionNameDescription",
+    targetId: "data-tab-show-connection-name",
+  },
   { id: "query-page-size", category: "data", titleKey: "settings.queryPageSize", descriptionKey: "settings.queryPageSizeDescription", targetId: "data" },
   { id: "data-page-size", category: "data", titleKey: "settings.tableOpenPageSize", descriptionKey: "settings.tableOpenPageSizeDescription", targetId: "data" },
   { id: "data-table-open-sort-mode", category: "data", titleKey: "settings.tableOpenSortMode", descriptionKey: "settings.tableOpenSortDescription", targetId: "data", keywordKeys: ["settings.tableSortUnchanged", "settings.tableSortDatabase", "settings.tableSortLocal"] },

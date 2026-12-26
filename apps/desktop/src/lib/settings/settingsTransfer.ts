@@ -250,6 +250,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "deepLinkConnectionConfirmMode",
     "duplicateTabTitleMode",
     "connectionTabTitleFormat",
+    "dataTabShowConnectionName",
     "dataTabReuseMode",
     "openDataTabsNextToActive",
     "openTablesInDetachedWindow",

@@ -13599,6 +13599,8 @@ export default withEnglishFallback({
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
+    dataTabShowConnectionName: "แสดงชื่อการเชื่อมต่อในแท็บข้อมูล",
+    dataTabShowConnectionNameDescription: "แท็บข้อมูลใช้「ชื่อตาราง{'@'}ชื่อการเชื่อมต่อ」เป็นชื่อเรื่อง รวมถึงเมื่อเปิดใช้งานการย่อชื่อแท็บ",
     mcpWindowsNative: "ติดตั้งโดยตรงบนเดสก์ท็อป ไม่ต้องใช้ PowerShell หรือ CMD",
     mcpManualCommands: "คำสั่งติดตั้งด้วยตนเอง (คัดลอกเท่านั้น)",
     mcpCmdUnavailable: "CMD รองรับเฉพาะ Windows x64 เท่านั้น ต้องขอหมายเลขเวอร์ชันที่เสถียรก่อน",

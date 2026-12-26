@@ -342,7 +342,8 @@ export function tabDisplayTitle(tab: QueryTab, t: Translate): string {
   const settingsStore = useSettingsStore();
   const compact = settingsStore.editorSettings.compactTabTitle;
   if (isPreviewTab(tab)) return tab.title;
-  if (useConnectionStore().getConfig(tab.connectionId)?.db_type === "redis") {
+  const connection = useConnectionStore().getConfig(tab.connectionId);
+  if (connection?.db_type === "redis") {
     // Redis query tabs normally identify their logical database (db0/db1), but a
     // saved SQL file or external SQL file is a document: show its file title
     // instead, otherwise every Redis file tab looks like the same database.
@@ -350,6 +351,7 @@ export function tabDisplayTitle(tab: QueryTab, t: Translate): string {
     return tab.database ? database : connectionDisplayName(tab.connectionId);
   }
   if (tab.mode === "data" && tab.tableMeta?.tableName) {
+    if (settingsStore.editorSettings.dataTabShowConnectionName && connection?.name) return `${tab.tableMeta.tableName}@${connection.name}`;
     if (compact) return tab.tableMeta.tableName;
     const schema = tab.tableMeta.schema || tab.schema;
     const suffix = schema && schema !== tab.database ? `@${database}.${schema}` : `@${database}`;

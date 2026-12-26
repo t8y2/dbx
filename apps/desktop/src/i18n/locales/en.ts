@@ -11636,6 +11636,8 @@ export default {
     duplicateTabTitleModeNone: "Do not distinguish",
     duplicateTabTitleModeNoneDescription: "Keeps the plain title without automatic numeric or connection suffixes (custom suffixes still appear).",
     connectionTabTitleFormat: "Connection tab title format",
+    dataTabShowConnectionName: "Show connection names in data tab titles",
+    dataTabShowConnectionNameDescription: "Use Table{'@'}Connection for data tab titles, even when short tab titles are enabled.",
     connectionTabTitleFormatDescription: "Choose how the connection name is formatted in database connection tabs to distinguish connections with the same name and different users.",
     connectionTabTitleFormatConnection: "Connection name",
     connectionTabTitleFormatConnectionDescription: "Shows only the connection name, such as order-db (default).",

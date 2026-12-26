@@ -168,7 +168,7 @@ describe("WebDAV last upload timestamp storage", () => {
     writeWebDavAutoUploadFields(config, { enabled: true, intervalMinutes: 45 });
     writeWebDavLastUploadAt(config, 1_700_000_000_000, false);
     recordWebDavSyncSuccess(config, "2026-12-26T00:00:00.000Z");
-    writeWebDavBackupSelection({ connections: ["conn-1"], editorSettings: ["theme"] });
+    writeWebDavBackupSelection({ connections: ["conn-1"], editorSettings: ["theme"], includeSecrets: false, syncCredentials: false });
     values.set(WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY, "true");
     dispatchEvent.mockClear();
 

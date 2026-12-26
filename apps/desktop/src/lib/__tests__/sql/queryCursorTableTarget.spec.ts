@@ -13,6 +13,19 @@ function table(name: string, schema: string | undefined, type: SqlObjectNavigati
 }
 
 describe("resolveQueryContextObjectTarget", () => {
+  it("uses only the selected schema's cached comment for the structure preview", () => {
+    const tables = [
+      { ...table("ORDERS", "OTHER", "table"), comment: "Archived orders" },
+      { ...table("ORDERS", "APP", "table"), comment: "Current orders" },
+    ];
+    const target = resolveQueryContextObjectTarget(candidate(), tables, "APP");
+    expect(target.comment).toBe("Current orders");
+    expect(queryContextObjectRoute("peek-table-structure", target).payload[0]).toEqual(target);
+    expect(queryContextObjectRoute("view-data", target).payload[0]).not.toHaveProperty("comment");
+    expect(resolveQueryContextObjectTarget(candidate({ schema: "OTHER" }), tables, "APP").comment).toBe("Archived orders");
+    expect(resolveQueryContextObjectTarget(candidate({ schema: "MISSING" }), tables, "APP").comment).toBeUndefined();
+  });
+
   it("prefers the query tab schema over a same-named table in another schema", () => {
     // #12865: without a schema in the SQL, the first cache entry used to win and
     // a view in the current schema could be resolved as a table elsewhere.
@@ -51,11 +64,13 @@ describe("resolveQueryContextObjectTarget", () => {
       name: "ORDERS_VIEW_SYN",
       schema: "APP",
       type: "table",
+      comment: "Synonym description",
       target: { name: "ORDERS_VIEW", schema: "OTHER", type: "view" },
     };
     const target = resolveQueryContextObjectTarget({ connectionId: "conn-1", database: "APP", tableName: "ORDERS_VIEW_SYN" }, [synonym], "APP");
 
     expect(target).toMatchObject({ name: "ORDERS_VIEW", schema: "OTHER", type: "view" });
+    expect(target.comment).toBeUndefined();
     expect(queryContextObjectActions(target.type)).toContain("edit-view");
   });
 

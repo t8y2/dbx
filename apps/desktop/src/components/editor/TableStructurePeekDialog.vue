@@ -16,6 +16,7 @@ defineOptions({ name: "TableStructurePeekDialog" });
 
 const props = defineProps<{
   tableName: string;
+  tableComment?: string | null;
   schema?: string;
   columns: ColumnInfo[];
   ddl?: string;
@@ -63,8 +64,10 @@ let originWidth = 0;
 let originHeight = 0;
 
 const title = computed(() => {
-  const parts = [props.schema, props.tableName].filter((part) => typeof part === "string" && part.length > 0);
-  return parts.length > 0 ? parts.join(".") : props.tableName;
+  const name = props.schema ? `${props.schema}.${props.tableName}` : props.tableName;
+  const label = t("editor.structurePeek.title", { name });
+  const comment = props.tableComment?.trim().replace(/\s+/g, " ");
+  return comment ? `${label} — ${comment}` : label;
 });
 
 const filteredColumns = computed(() => filterObjectBrowserTableColumns(props.columns, searchQuery.value));
@@ -309,7 +312,7 @@ watch(
       :data-pinned-sql-preview="props.ddl ? '' : undefined"
       role="dialog"
       aria-modal="false"
-      :aria-label="t('editor.structurePeek.title', { name: title })"
+      :aria-label="title"
       class="dbx-structure-peek-panel fixed flex flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-xl ring-1 ring-border/60"
       :class="{ 'is-dragging': interacting }"
       :style="panelStyle"
@@ -327,7 +330,7 @@ watch(
           <GripVertical class="pointer-events-none h-4 w-4" />
         </button>
         <div class="min-w-0 flex-1 select-none">
-          <div class="truncate text-sm font-medium">{{ t("editor.structurePeek.title", { name: title }) }}</div>
+          <div class="truncate text-sm font-medium" :title="title">{{ title }}</div>
           <div v-if="insertEnabled" class="truncate text-xs text-muted-foreground">{{ t("editor.structurePeek.hint") }}</div>
         </div>
         <Button

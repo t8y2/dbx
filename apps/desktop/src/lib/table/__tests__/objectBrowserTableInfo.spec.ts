@@ -1,5 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { sortObjectBrowserTableColumns } from "../objectBrowserTableInfo";
+import { objectBrowserStructurePeekTarget, sortObjectBrowserTableColumns } from "../objectBrowserTableInfo";
+
+describe("objectBrowserStructurePeekTarget", () => {
+  const request = { connectionId: "c", database: "shop", catalog: "local", schema: "sales", tableName: "orders" };
+  const overview = { request, comment: "客户订单" };
+  const row = { id: "orders" };
+
+  it("uses the loaded overview when the row has no readable comment", () => {
+    expect(objectBrowserStructurePeekTarget(row, { ...request }, overview).comment).toBe("客户订单");
+    expect(objectBrowserStructurePeekTarget({ ...row, comment: "  " }, request, overview).comment).toBe("客户订单");
+    expect(objectBrowserStructurePeekTarget({ ...row, comment: "列表注释" }, request, overview).comment).toBe("列表注释");
+    expect(objectBrowserStructurePeekTarget(row, request, null).comment).toBeUndefined();
+  });
+
+  it("does not reuse the overview of another object even when row identifiers match", () => {
+    for (const change of [{ connectionId: "other" }, { database: "other" }, { catalog: "other" }, { schema: "Sales" }, { tableName: "Orders" }, { objectType: "VIEW" as const }, { exactIdentity: true }]) {
+      expect(objectBrowserStructurePeekTarget(row, { ...request, ...change }, overview).comment).toBeUndefined();
+    }
+  });
+});
 
 function column(overrides: Partial<{ name: string; data_type: string; is_nullable: boolean; column_default: string | null }>) {
   return { name: "col", data_type: "text", is_nullable: true, column_default: null, ...overrides };

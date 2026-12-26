@@ -174,12 +174,21 @@ import { isSchemaAware, isSingleDatabase, supportsPlDebugRoutine, supportsQueryE
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
-import { extractQualifiedIdentifierPartsAt, normalizeLocateCandidate, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveQueryContextCandidateDatabase, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
+import {
+  extractQualifiedIdentifierPartsAt,
+  normalizeLocateCandidate,
+  queryContextObjectRoute,
+  queryTableCandidateAtSqlPosition,
+  resolveQueryContextCandidateDatabase,
+  resolveQueryContextObjectTarget,
+  type QueryContextObjectAction,
+  type QueryContextObjectTarget,
+} from "@/lib/sql/queryCursorTableTarget";
 import type { SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isMacOS } from "@/lib/backend/platform";
-import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
+import { foldsUnquotedIdentifiers, resolveSqlDialectId, sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 import { kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import type { SqlCompletionColumn, SqlCompletionContext, SqlCompletionReferencedTable } from "@/lib/sql/sqlCompletion";
@@ -409,7 +418,8 @@ const executableSql = ref("");
 const previewContextSql = ref("");
 interface StructurePeekPanelState {
   id: string;
-  target: SqlObjectNavigationTarget;
+  tableId: string;
+  target: QueryContextObjectTarget;
   columns: ColumnInfo[];
   ddl?: string;
   minimized?: boolean;
@@ -421,6 +431,7 @@ interface StructurePeekPanelState {
 }
 
 const structurePeekPanels = ref<StructurePeekPanelState[]>([]);
+const exactContextIdentifiers = computed(() => foldsUnquotedIdentifiers(sqlSemanticDialectFor({ databaseType: props.databaseType })));
 let structurePeekRequestSeq = 0;
 let structurePeekCascadeSeq = 0;
 
@@ -478,14 +489,26 @@ async function loadStructurePeekColumns(panelId: string, requestId: number, targ
   }
 }
 
-async function openTableStructurePeek(target: SqlObjectNavigationTarget, preview?: { ddl: string; catalog?: string }) {
+async function openTableStructurePeek(target: QueryContextObjectTarget, preview?: { ddl: string; catalog?: string }) {
   if (!props.connectionId) return;
   const database = target.database || props.database || "";
   const schema = target.schema ?? props.schema ?? "";
-  const id = preview ? JSON.stringify([props.connectionId, preview.catalog ?? "", database, schema, target.name]) : structurePeekPanelId(props.connectionId, database, schema, target.name, props.catalog);
+  const catalog = preview ? preview.catalog : props.catalog;
+  const tableIdFor = (name: string, owner: string) => JSON.stringify([props.connectionId, catalog ?? "", database, owner, name]);
+  const tableId = tableIdFor(target.name, schema);
+  const id = preview ? `ddl:${tableId}` : exactContextIdentifiers.value ? tableId : structurePeekPanelId(props.connectionId, database, schema, target.name, catalog);
   const existing = structurePeekPanels.value.find((item) => item.id === id);
   if (existing) {
     bringStructurePeekToFront(existing.id);
+    // A cold panel uses the SQL spelling until metadata supplies the stored casing.
+    // Never transfer a comment between two differently resolved tables.
+    if (target.comment?.trim()) {
+      const reference = target.commentReference;
+      if (existing.tableId === tableId || (reference && existing.tableId === tableIdFor(reference.name, reference.schema ?? schema))) {
+        existing.tableId = tableId;
+        existing.target.comment = target.comment;
+      }
+    }
     if (preview) {
       existing.ddl = preview.ddl;
       existing.minimized = false;
@@ -507,6 +530,7 @@ async function openTableStructurePeek(target: SqlObjectNavigationTarget, preview
   const cascadeIndex = structurePeekCascadeSeq++;
   const panel: StructurePeekPanelState = {
     id,
+    tableId,
     target: { ...target, database, schema: schema || target.schema },
     columns: [],
     ddl: preview?.ddl,
@@ -588,7 +612,7 @@ function insertStructurePeekValue(panel: StructurePeekPanelState, value: string,
   rememberFocusedQueryEditorView(targetView);
 }
 
-const contextObjectTarget = ref<SqlObjectNavigationTarget | null>(null);
+const contextObjectTarget = ref<QueryContextObjectTarget | null>(null);
 const contextObjectOrigin = ref<SqlImportTableOriginContext | null>(null);
 const contextObjectIsRoutineCall = ref(false);
 
@@ -1115,11 +1139,11 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
   // Right-click must stay instant: resolve from completion/tree caches and keep the legacy table fallback when metadata is unavailable.
   // Connection-root-schema engines (Oracle) key those caches by schema while the tab carries the
   // service name as its database, so align the candidate first or views resolve as tables (#15752).
-  const databaseCandidate = resolveQueryContextCandidateDatabase(parsedCandidate, connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, parsedCandidate.database, MAX_COMPLETION_TABLES));
+  const databaseCandidate = exactContextIdentifiers.value ? parsedCandidate : resolveQueryContextCandidateDatabase(parsedCandidate, connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, parsedCandidate.database, MAX_COMPLETION_TABLES));
   const candidate = normalizeLocateCandidate(databaseCandidate, connectionStore.treeNodes, connectionStore.getConfig(props.connectionId));
   const tables = connectionStore.lookupLocalCompletionTables(candidate.connectionId, candidate.database, candidate.tableName, MAX_COMPLETION_TABLES, candidate.schema, props.catalog);
   const preferredSchema = props.schema ?? connectionStore.getConfig(props.connectionId)?.default_schema;
-  const resolved = resolveQueryContextObjectTarget(candidate, tables, preferredSchema);
+  const resolved = resolveQueryContextObjectTarget(candidate, tables, preferredSchema, exactContextIdentifiers.value);
   contextObjectTarget.value = {
     ...resolved,
     ...(nameQuoted ? { nameQuoted: true } : {}),
@@ -3682,6 +3706,7 @@ defineExpose({
       :ddl="panel.ddl"
       :insert-enabled="!panel.ddl"
       :table-name="panel.target.name"
+      :table-comment="panel.target.comment"
       :schema="panel.target.schema"
       :columns="panel.columns"
       :loading="panel.loading"

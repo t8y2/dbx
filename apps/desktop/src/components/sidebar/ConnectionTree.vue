@@ -3911,6 +3911,7 @@ defineExpose({
     <TableStructurePeekDialog
       v-if="sidebarStructureTarget"
       :table-name="sidebarStructureTarget.objectName || sidebarStructureTarget.label"
+      :table-comment="sidebarStructureTarget.comment"
       :schema="sidebarStructureTarget.schema"
       :columns="sidebarStructureColumns"
       :loading="sidebarStructureLoading"

@@ -808,6 +808,7 @@ impl DatabaseType {
 pub enum JdbcDialectHint {
     OceanbaseOracle,
     Oracle,
+    Redshift,
 }
 
 /// Connection data returned to a client, with response-only metadata flattened into the JSON.
@@ -847,6 +848,9 @@ pub fn jdbc_dialect_hint(config: &ConnectionConfig) -> Option<JdbcDialectHint> {
     }
     if url.get(.."jdbc:oracle:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:oracle:")) {
         return Some(JdbcDialectHint::Oracle);
+    }
+    if url.get(.."jdbc:redshift:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:redshift:")) {
+        return Some(JdbcDialectHint::Redshift);
     }
     None
 }
@@ -3508,6 +3512,11 @@ mod tests {
         let oracle_value = serde_json::to_value(&oracle_response).unwrap();
         assert_eq!(oracle_value["jdbc_dialect"], "oracle");
         assert_eq!(oracle_value["db_type"], "jdbc");
+
+        config.connection_string = Some(" JDBC:REDSHIFT:iam://example.invalid:5439/demo ".into());
+        let redshift = serde_json::to_value(ConnectionResponse::from_config(config.clone())).unwrap();
+        assert_eq!(redshift["jdbc_dialect"], "redshift");
+        assert_eq!(redshift["db_type"], "jdbc");
 
         config.connection_string = Some("jdbc:mysql://host:3306/service".into());
         assert!(serde_json::to_value(ConnectionResponse::from_config(config.clone()))

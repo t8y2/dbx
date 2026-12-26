@@ -69,9 +69,9 @@ describe("locating workspace tabs", () => {
     expect(matchesTarget({ type: "schema", connectionId: "conn", database: "db", schema: "public", label: "public", catalog: "external" } as TreeNode, target!)).toBe(true);
   });
 
-  it("locates a saved query by its execution context without changing its saved-file association", () => {
+  it("locates a saved query by file even when it has a separate execution target", () => {
     const tab = { mode: "query", connectionId: "conn", database: "DB", schema: "A", catalog: "catalog", savedSqlId: "retained-file", sql: "SELECT 'draft'" } as QueryTab;
-    expect(activeTabSidebarTarget(tab)).toEqual({ type: "query-context", connectionId: "conn", database: "DB", schema: "A", catalog: "catalog" });
+    expect(activeTabSidebarTarget(tab)).toEqual({ type: "saved-sql-file", savedSqlId: "retained-file" });
     expect(tab).toMatchObject({ savedSqlId: "retained-file", sql: "SELECT 'draft'" });
   });
 

@@ -179,9 +179,11 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
             Connection connection = outputConnection;
             uncheckedVoid(() -> beforeQueryExecution(connection, options.getTimeoutSecs()));
             QueryTiming.record("session_prepare", prepareStarted);
-            QueryPageResult result = JdbcExecutor.current().executeBoundedPage(
-                connection, sql, schema, this::setSchemaSQL, this::resetSchemaSQL, options, resultValueReader(), statementMessageReader()
-            );
+            QueryPageResult result = options.getMaxPageBytes() > 0 && isSelectStatement(sql)
+                ? JdbcExecutor.current().executePreparedBoundedPage(
+                    connection, sql, schema, this::setSchemaSQL, this::resetSchemaSQL, options, resultValueReader(), statementMessageReader())
+                : JdbcExecutor.current().executeBoundedPage(
+                    connection, sql, schema, this::setSchemaSQL, this::resetSchemaSQL, options, resultValueReader(), statementMessageReader());
             markLobPage(result);
             result.setQuery_timings_ms(timing.finish());
             return result;
@@ -267,9 +269,13 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
 
     private void prepareLobExecution(String sql, boolean requested) {
         // Unproven statements may end the transaction or replace an object. Fail closed.
-        String leading = sql.replaceFirst("(?s)^(?:\\s|--[^\\r\\n]*(?:\\r?\\n|$)|/\\*.*?\\*/)*", "");
-        if (!leading.matches("(?is)^SELECT\\b.*") && !isSelectWithClause(leading)) lobValues.clear();
+        if (!isSelectStatement(sql)) lobValues.clear();
         deferCharacterLobs = requested;
+    }
+
+    private static boolean isSelectStatement(String sql) {
+        String leading = sql.replaceFirst("(?s)^(?:\\s|--[^\\r\\n]*(?:\\r?\\n|$)|/\\*.*?\\*/)*", "");
+        return leading.matches("(?is)^SELECT\\b.*") || isSelectWithClause(leading);
     }
 
     // Recognize ordinary subquery factoring only. PL/SQL declarations and unproven

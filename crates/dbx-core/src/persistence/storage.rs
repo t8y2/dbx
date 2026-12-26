@@ -191,6 +191,7 @@ const CONFIG_SECRET_BLOB_KEY: &str = "config";
 pub(crate) const GLOBAL_SECRET_NAMESPACE: &str = "dbx.global";
 const STORAGE_DB_FILE_NAME: &str = "dbx.db";
 static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+const STARTUP_SSH_FORWARD_KEY_PREFIX: &str = "startup_ssh_forward:";
 const APP_STATE_EDITOR_SETTINGS_KEY: &str = "editor_settings";
 const APP_STATE_OPEN_TABS_KEY: &str = "open_tabs";
 const APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY: &str = "saved_sql_editor_positions";
@@ -6530,6 +6531,42 @@ impl Storage {
         json.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
     }
 
+    pub async fn load_startup_ssh_forward_ids(&self) -> Result<Vec<String>, String> {
+        self.with_conn(|conn| {
+            let mut statement = conn
+                .prepare("SELECT substr(key, length(?1) + 1) FROM app_state WHERE key GLOB (?1 || '*') ORDER BY key")
+                .map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([STARTUP_SSH_FORWARD_KEY_PREFIX], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<String>, _>>().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub async fn set_startup_ssh_forward(&self, connection_id: &str, enabled: bool) -> Result<(), String> {
+        let key = format!("{STARTUP_SSH_FORWARD_KEY_PREFIX}{connection_id}");
+        let connection_id = connection_id.to_owned();
+        self.with_conn(move |conn| {
+            if enabled {
+                let saved = conn
+                    .execute(
+                        "INSERT OR REPLACE INTO app_state (key, value_json)
+                         SELECT ?1, 'true' WHERE EXISTS (SELECT 1 FROM connections WHERE id = ?2)",
+                        params![key, connection_id],
+                    )
+                    .map_err(|error| error.to_string())?;
+                if saved == 0 {
+                    return Err("The saved connection no longer exists.".into());
+                }
+            } else {
+                conn.execute("DELETE FROM app_state WHERE key = ?1", [key]).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn save_editor_settings(&self, settings: &serde_json::Value) -> Result<(), String> {
         self.save_app_state_value(APP_STATE_EDITOR_SETTINGS_KEY, settings).await
     }
@@ -8347,6 +8384,18 @@ fn preserve_unreadable_connections_for_replacement(
     Ok(preserved_ids)
 }
 
+fn delete_unreferenced_startup_ssh_forwards(tx: &Transaction<'_>) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM app_state
+         WHERE key GLOB (?1 || '*') AND NOT EXISTS (
+             SELECT 1 FROM connections WHERE id = substr(app_state.key, length(?1) + 1)
+         )",
+        [STARTUP_SSH_FORWARD_KEY_PREFIX],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
 fn delete_unreferenced_connection_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     retained_ids: &[String],
@@ -8566,6 +8615,7 @@ impl Storage {
                 )
                 .map_err(|e| e.to_string())?;
             }
+            delete_unreferenced_startup_ssh_forwards(&tx)?;
             tx.commit().map_err(|e| e.to_string())
         })
         .await
@@ -8685,6 +8735,7 @@ impl Storage {
                     params![mqtt_history_key, mqtt_retention_key],
                 )
                 .map_err(|e| e.to_string())?;
+                delete_unreferenced_startup_ssh_forwards(&tx)?;
             }
             tx.commit().map_err(|e| e.to_string())?;
             Ok(removed)
@@ -9817,38 +9868,39 @@ impl Storage {
 
     pub async fn load_saved_sql_file(&self, id: &str) -> Result<Option<SavedSqlFile>, String> {
         let id = id.to_string();
-        self.with_conn(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query \
-                     FROM saved_sql_files WHERE id = ?1",
-                )
-                .map_err(|e| e.to_string())?;
-            match stmt.query_row([id], |row| {
-                Ok(SavedSqlFile {
-                    id: row.get(0)?,
-                    connection_id: row.get(1)?,
-                    folder_id: row.get(2)?,
-                    name: row.get(3)?,
-                    database: row.get(4)?,
-                    catalog: row.get(5)?,
-                    schema: row.get(6)?,
-                    sql: row.get(7)?,
-                    sql_loaded: true,
-                    order_index: row.get(8)?,
-                    open_count: row.get(9)?,
-                    opened_at: row.get(10)?,
-                    created_at: row.get(11)?,
-                    updated_at: row.get(12)?,
-                    is_default_query: row.get(13)?,
-                })
-            }) {
-                Ok(file) => Ok(Some(file)),
-                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                Err(err) => Err(err.to_string()),
-            }
-        })
-        .await
+        self.with_conn(move |conn| Self::select_saved_sql_file(conn, &id)).await
+    }
+
+    fn select_saved_sql_file(conn: &rusqlite::Connection, id: &str) -> Result<Option<SavedSqlFile>, String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query \
+                 FROM saved_sql_files WHERE id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        match stmt.query_row([id], |row| {
+            Ok(SavedSqlFile {
+                id: row.get(0)?,
+                connection_id: row.get(1)?,
+                folder_id: row.get(2)?,
+                name: row.get(3)?,
+                database: row.get(4)?,
+                catalog: row.get(5)?,
+                schema: row.get(6)?,
+                sql: row.get(7)?,
+                sql_loaded: true,
+                order_index: row.get(8)?,
+                open_count: row.get(9)?,
+                opened_at: row.get(10)?,
+                created_at: row.get(11)?,
+                updated_at: row.get(12)?,
+                is_default_query: row.get(13)?,
+            })
+        }) {
+            Ok(file) => Ok(Some(file)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
     }
 
     pub async fn save_saved_sql_folder(&self, folder: &SavedSqlFolder) -> Result<(), String> {
@@ -9911,46 +9963,114 @@ impl Storage {
 
     pub async fn save_saved_sql_file(&self, file: &SavedSqlFile) -> Result<(), String> {
         let file = file.clone();
+        self.with_conn(move |conn| Self::write_saved_sql_file(conn, &file, true).map(|_| ())).await
+    }
+
+    pub async fn restore_saved_sql_file(&self, file: &SavedSqlFile) -> Result<(), String> {
+        let file = file.clone();
         self.with_conn(move |conn| {
-            conn.execute(
-                "INSERT INTO saved_sql_files \
-                 (id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                 connection_id = excluded.connection_id, \
-                 folder_id = excluded.folder_id, \
-                 name = excluded.name, \
-                 database_name = excluded.database_name, \
-                 catalog_name = excluded.catalog_name, \
-                 schema_name = excluded.schema_name, \
-                 sql_text = CASE WHEN ?15 THEN excluded.sql_text ELSE saved_sql_files.sql_text END, \
-                 order_index = excluded.order_index, \
-                 open_count = excluded.open_count, \
-                 opened_at = excluded.opened_at, \
-                 updated_at = excluded.updated_at, \
-                 is_default_query = excluded.is_default_query",
-                params![
-                    file.id,
-                    file.connection_id,
-                    file.folder_id,
-                    file.name,
-                    file.database,
-                    file.catalog,
-                    file.schema,
-                    file.sql,
-                    file.order_index,
-                    file.open_count,
-                    file.opened_at,
-                    file.created_at,
-                    file.updated_at,
-                    file.is_default_query,
-                    file.sql_loaded
-                ],
-            )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            Self::check_saved_sql_restore_folder(&tx, file.folder_id.as_deref())?;
+            if Self::write_saved_sql_file(&tx, &file, false)? == 0 {
+                return Err("This SQL file already exists.".to_string());
+            }
+            tx.commit().map_err(|error| error.to_string())
         })
         .await
+    }
+
+    fn check_saved_sql_restore_folder(conn: &rusqlite::Connection, folder_id: Option<&str>) -> Result<(), String> {
+        if let Some(folder_id) = folder_id {
+            let exists: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM saved_sql_folders WHERE id = ?1)", [folder_id], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| error.to_string())?;
+            if !exists {
+                return Err("The original SQL library folder no longer exists.".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn restore_saved_sql_file_location(
+        &self,
+        id: String,
+        from_folder_id: Option<String>,
+        to_folder_id: Option<String>,
+        order_index: i64,
+    ) -> Result<(), String> {
+        if from_folder_id == to_folder_id {
+            return Ok(());
+        }
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            Self::check_saved_sql_restore_folder(&tx, to_folder_id.as_deref())?;
+            let changed = tx
+                .execute(
+                    "UPDATE saved_sql_files SET folder_id = ?3, order_index = ?4 \
+                     WHERE id = ?1 AND COALESCE(folder_id, '') = COALESCE(?2, '')",
+                    params![id, from_folder_id, to_folder_id, order_index],
+                )
+                .map_err(|error| error.to_string())?;
+            if changed != 1 {
+                return Err("The SQL file was moved or deleted in another window.".to_string());
+            }
+            tx.execute(
+                "UPDATE saved_sql_files SET order_index = order_index + 1 \
+                 WHERE id != ?1 AND COALESCE(folder_id, '') = COALESCE(?2, '') AND order_index >= ?3",
+                params![id, to_folder_id, order_index],
+            )
+            .map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    fn write_saved_sql_file(
+        conn: &rusqlite::Connection,
+        file: &SavedSqlFile,
+        allow_update: bool,
+    ) -> Result<usize, String> {
+        conn.execute(
+            "INSERT INTO saved_sql_files \
+             (id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET \
+             connection_id = excluded.connection_id, \
+             folder_id = excluded.folder_id, \
+             name = excluded.name, \
+             database_name = excluded.database_name, \
+             catalog_name = excluded.catalog_name, \
+             schema_name = excluded.schema_name, \
+             sql_text = CASE WHEN ?15 THEN excluded.sql_text ELSE saved_sql_files.sql_text END, \
+             order_index = excluded.order_index, \
+             open_count = excluded.open_count, \
+             opened_at = excluded.opened_at, \
+             updated_at = excluded.updated_at, \
+             is_default_query = excluded.is_default_query WHERE ?16",
+            params![
+                file.id,
+                file.connection_id,
+                file.folder_id,
+                file.name,
+                file.database,
+                file.catalog,
+                file.schema,
+                file.sql,
+                file.order_index,
+                file.open_count,
+                file.opened_at,
+                file.created_at,
+                file.updated_at,
+                file.is_default_query,
+                file.sql_loaded,
+                allow_update
+            ],
+        )
+        .map_err(|e| e.to_string())
     }
 
     /// One transaction and one prepared statement per selection. A row failure
@@ -10009,6 +10129,19 @@ impl Storage {
                 return Err("Default query no longer exists".to_string());
             }
             Ok(())
+        })
+        .await
+    }
+
+    pub async fn take_saved_sql_file(&self, id: &str) -> Result<Option<SavedSqlFile>, String> {
+        let id = id.to_string();
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let file = Self::select_saved_sql_file(&tx, &id)?;
+            tx.execute("DELETE FROM saved_sql_files WHERE id = ?1", [&id]).map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(file)
         })
         .await
     }
@@ -10991,7 +11124,8 @@ fn apply_sync_connections_in_tx(
     if merge_existing {
         Ok(())
     } else {
-        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)
+        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)?;
+        delete_unreferenced_startup_ssh_forwards(tx)
     }
 }
 
@@ -16375,6 +16509,49 @@ mod tests {
         assert!(policy.configured);
         assert!(!policy.allow_dangerous_sql);
         assert_eq!(policy.query_timeout_secs, None);
+    }
+
+    #[tokio::test]
+    async fn startup_ssh_forward_selection_follows_saved_connection_lifetime() {
+        let path = temp_db_path("startup-ssh-forward-lifetime");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let kept = plain_connection("kept", "");
+        let removed = plain_connection("removed", "");
+        storage.save_connections(&[kept.clone(), removed.clone()]).await.unwrap();
+        storage.set_startup_ssh_forward(&kept.id, true).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+
+        storage.save_connections(std::slice::from_ref(&kept)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept.id.clone(), removed.id.clone()]);
+
+        storage.delete_connections(std::slice::from_ref(&removed.id)).await.unwrap();
+        assert!(storage.set_startup_ssh_forward(&removed.id, true).await.is_err());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
+
+        storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() }).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        assert!(storage.remove_connection_for_mcp(&removed.id).await.unwrap());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
+
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        let codec = storage.secret_codec_for_write(false).await.unwrap();
+        let kept_id = kept.id.clone();
+        storage
+            .with_conn(move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|error| error.to_string())?;
+                super::apply_sync_connections_in_tx(&tx, &codec, &[kept], false)?;
+                tx.commit().map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept_id]);
+
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]

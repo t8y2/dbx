@@ -149,7 +149,7 @@ export interface ConnectionConfig {
   id: string;
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
-  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
+  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle" | "redshift";
   /** Server-issued identity for a saved PostgreSQL target whose URL may be masked in Web. */
   readonly postgres_schema_rename_proof?: string;
   note?: string;
@@ -1105,6 +1105,12 @@ export interface JdbcPluginStatus {
   path: string;
 }
 
+export interface SqlServerDatabaseStatus {
+  state: number | null;
+  user_access: number | null;
+  is_read_only: boolean | null;
+}
+
 export interface DatabaseInfo {
   name: string;
   size_bytes?: number | null;
@@ -1115,6 +1121,7 @@ export interface DatabaseInfo {
   default_collation?: string | null;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibility_mode?: string | null;
+  sqlserver_status?: SqlServerDatabaseStatus;
 }
 
 export interface DatabaseStorageInfo {
@@ -1982,8 +1989,11 @@ export interface QueryResult {
     ordinaryReadSafe: boolean;
   };
   session_id?: string | null;
-  /** Frontend-only owner of a manual transaction's result cursor, including retained runs. */
+  /** Frontend-only owner of a manual transaction's result, including retained runs. */
   manual_transaction_session_id?: string;
+  mysql_source_session_token?: string;
+  /** Frontend-only logical session paired with the server's physical-session token. */
+  mysqlSourceClientSessionId?: string;
   has_more?: boolean;
   /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
   page_has_more?: boolean;
@@ -2518,6 +2528,7 @@ export interface TreeNode {
   database?: string;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibilityMode?: string;
+  sqlServerStatus?: SqlServerDatabaseStatus;
   catalog?: string;
   catalogType?: string;
   linkedServer?: string;

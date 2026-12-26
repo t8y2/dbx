@@ -84,6 +84,16 @@ pub async fn list_databases(
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
 }
 
+pub async fn list_sqlserver_sidebar_databases(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SchemaQuery>,
+) -> Result<Json<Option<Vec<dbx_core::db::sqlserver::SqlServerSidebarDatabase>>>, AppError> {
+    dbx_core::schema::list_sqlserver_sidebar_databases_core(&state.app, &q.connection_id)
+        .await
+        .map(Json)
+        .map_err(AppError::from)
+}
+
 pub async fn list_database_metadata(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,

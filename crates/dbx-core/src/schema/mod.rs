@@ -262,6 +262,23 @@ pub async fn list_databases_core(state: &AppState, connection_id: &str) -> Resul
     retry_metadata_connection(state, connection_id, None, || list_databases_once(state, connection_id)).await
 }
 
+/// Only the sidebar requests unavailable databases and their status, so the
+/// ordinary database list still supplies the online names to query callers.
+pub async fn list_sqlserver_sidebar_databases_core(
+    state: &AppState,
+    connection_id: &str,
+) -> Result<Option<Vec<db::sqlserver::SqlServerSidebarDatabase>>, String> {
+    retry_metadata_connection(state, connection_id, None, || async {
+        let pool_handle = state.pool_handle(connection_id).await;
+        let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) else {
+            return Ok(None);
+        };
+        let mut client = lock_sqlserver_metadata_client(&client).await?;
+        db::sqlserver::list_sidebar_databases(&mut client).await.map(Some)
+    })
+    .await
+}
+
 /// Lists XuguDB tablespaces and their physical data files for the selected
 /// database. This is deliberately a no-op for every other database type so
 /// the common schema surface and non-Xugu drivers remain untouched.
@@ -2510,6 +2527,20 @@ fn dameng_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAtte
         ("table-used-pages", dameng_object_statistics_sql(schema), true),
         ("rows-only", dameng_object_statistics_rows_only_sql(schema), true),
     ]
+}
+
+fn vastbase_object_statistics_sql(schema: &str) -> String {
+    let schema = if schema.is_empty() { "public" } else { schema };
+    format!(
+        "SELECT c.relname, n.nspname, \
+                CASE WHEN c.reltuples >= 0 THEN CAST(c.reltuples AS BIGINT) END AS estimated_rows, \
+                CASE WHEN c.relkind <> 'f' THEN pg_catalog.pg_total_relation_size(c.oid) END AS total_bytes \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = E{} AND c.relkind IN ('r','m','f','p') \
+         ORDER BY c.relname",
+        sql_string(&schema.replace('\\', "\\\\")),
+    )
 }
 
 fn gbase8a_object_statistics_sql(database: &str) -> String {
@@ -9766,6 +9797,16 @@ async fn list_object_statistics_once(
                         agent_object_statistics_query(&mut client, database, schema, &sql, timeout_duration).await
                     }
                 },
+            )
+            .await;
+        }
+        if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Vastbase) {
+            return agent_list_object_statistics(
+                client,
+                database,
+                schema,
+                vastbase_object_statistics_sql(schema),
+                agent_metadata_timeout(db_config.as_ref()),
             )
             .await;
         }

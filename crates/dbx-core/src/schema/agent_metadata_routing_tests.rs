@@ -735,6 +735,38 @@ async fn oceanbase_statistics_routes_through_agent_and_preserves_foreground() {
 }
 
 #[tokio::test]
+async fn vastbase_statistics_scopes_the_query_and_preserves_unknown_estimates() {
+    let fixture = AgentFixture::new(DatabaseType::Vastbase).await;
+    for (schema, expected_schema, schema_filter) in
+        [("", "public", "n.nspname = E'public'"), (r"Sales'\ops", r"Sales'\ops", r"n.nspname = E'Sales''\\ops'")]
+    {
+        std::fs::write(
+            fixture.control_path("statistics-rows.json"),
+            json!([["unanalysed", expected_schema, null, 4096], ["empty", expected_schema, 0, 8192]]).to_string(),
+        )
+        .unwrap();
+
+        let rows = list_object_statistics_core(&fixture.state, "conn", "configured", schema).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "unanalysed");
+        assert_eq!(rows[0].schema.as_deref(), Some(expected_schema));
+        assert_eq!(rows[0].estimated_rows, None);
+        assert_eq!(rows[0].total_bytes, Some(4096));
+        assert_eq!(rows[1].estimated_rows, Some(0));
+
+        let queries = fixture.requests("execute_query");
+        let query = &queries.last().unwrap()["params"];
+        assert_eq!(query["database"], "configured");
+        let sql = query["sql"].as_str().unwrap();
+        assert!(sql.contains(schema_filter), "{sql}");
+        assert!(sql.contains("WHEN c.reltuples >= 0 THEN CAST(c.reltuples AS BIGINT)"), "{sql}");
+        assert!(sql.contains("pg_catalog.pg_total_relation_size(c.oid)"), "{sql}");
+    }
+    assert_eq!(fixture.requests("execute_query").len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn statistics_sql_error_and_timeout_clean_up_without_replaying() {
     for failure in ["sql", "timeout"] {
         let fixture = AgentFixture::new(DatabaseType::Dameng).await;

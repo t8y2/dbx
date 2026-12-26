@@ -806,6 +806,13 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
 
   function move(tabId: string, event: PointerEvent, cleanup: () => void): boolean {
     if (!isTauriRuntime() || !crossWindowTabDragPreviewEnabled.value) return false;
+    const element = document.elementFromPoint(event.clientX, event.clientY);
+    // A drag across the editor is still local: keep its pointer available to
+    // the editor group's move and split targets.
+    if (element?.closest("[data-editor-content], .editor-group") && !element.closest("[data-main-tab-bar]")) {
+      if (nativeTabDrag.value) cancel();
+      return false;
+    }
     cleanupSourceDrag = cleanup;
     handleTabPointerMove(tabId, event);
     return !!nativeTabDrag.value && (nativeTabDragPreviewTransferId !== null || isPointerOutsideTabBar(event));

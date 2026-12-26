@@ -248,6 +248,8 @@ type CloseConfirmContext = "tab" | "batch" | "app";
 
 export interface EditorGroup {
   id: string;
+  /** Omitted for layouts whose main pane is the first visible group. */
+  isMain?: true;
   tabIds: string[];
   activeTabId: string | null;
 }
@@ -1201,6 +1203,8 @@ export function applyAutoCommitTransactionReport(tab: QueryTab, results: QueryRe
   tab.autoCommitSessionTxnRolledBackNotified = false;
 }
 
+export type EditorGroupSplitDirection = "left" | "right" | "top" | "bottom";
+
 export const useQueryStore = defineStore("query", () => {
   const t = getI18nT();
   const settingsStore = useSettingsStore();
@@ -1303,6 +1307,8 @@ export const useQueryStore = defineStore("query", () => {
   });
   const activeTabId = ref<string | null>(null);
   const groups = ref<EditorGroup[]>([{ id: "main", tabIds: [], activeTabId: null }]);
+  const mainGroup = computed(() => groups.value.find((group) => group.isMain) ?? groups.value[0]);
+  const mainGroupId = computed(() => mainGroup.value?.id);
   const focusedGroupId = ref("main");
   const orientation = ref<"vertical" | "horizontal">("vertical");
   const sizes = ref<number[]>([100]);
@@ -1602,41 +1608,53 @@ export const useQueryStore = defineStore("query", () => {
     return tab.id;
   }
 
-  function splitTab(tabId: string, direction: "right" | "down"): boolean {
-    if (groups.value.length >= 4) {
-      return false;
-    }
-    // With a single open tab the split is a no-op: the tab moves into the new
-    // group, the emptied source group is pruned, and the layout returns to one
-    // group holding the same tab (only the group identity churns).
-    if (tabs.value.length <= 1) {
-      return false;
-    }
-    const tab = tabs.value.find((item) => item.id === tabId);
-    if (!tab) {
-      return false;
-    }
+  function splitTabGroups(tabId: string, targetGroupId?: string) {
+    if (groups.value.length >= 4 || tabs.value.length <= 1 || !tabs.value.some((tab) => tab.id === tabId)) return;
     const owner = groupForTab(tabId);
-    if (!owner) {
-      return false;
-    }
+    const target = targetGroupId === undefined ? owner : findGroup(targetGroupId);
+    if (!owner || !target) return;
+    // A pane cannot split against itself if moving the tab would empty it.
+    if (targetGroupId !== undefined && owner.id === target.id && owner.tabIds.length === 1) return;
+    return { owner, target };
+  }
 
-    orientation.value = direction === "right" ? "vertical" : "horizontal";
+  function canSplitTabBeside(tabId: string, groupId: string): boolean {
+    return !!splitTabGroups(tabId, groupId);
+  }
+
+  function splitTab(tabId: string, direction: EditorGroupSplitDirection, targetGroupId?: string): boolean {
+    const split = splitTabGroups(tabId, targetGroupId);
+    if (!split) return false;
+    const { owner, target } = split;
+
+    orientation.value = direction === "left" || direction === "right" ? "vertical" : "horizontal";
 
     const newGroupId = uuid();
     const newGroup: EditorGroup = { id: newGroupId, tabIds: [tabId], activeTabId: tabId };
-    const ownerIndex = groups.value.findIndex((group) => group.id === owner.id);
+    const targetIndex = groups.value.findIndex((group) => group.id === target.id);
+    const insertIndex = direction === "left" || direction === "top" ? targetIndex : targetIndex + 1;
+    // A leading visual split must not change where unsplit or returning tabs land.
+    if (insertIndex === 0 && mainGroup.value) mainGroup.value.isMain = true;
     owner.tabIds = owner.tabIds.filter((id) => id !== tabId);
     if (owner.activeTabId === tabId) {
       owner.activeTabId = owner.tabIds[0] ?? null;
     }
-    groups.value.splice(ownerIndex + 1, 0, newGroup);
-    // Removing the tab may leave the source group empty; pruning keeps sizes
-    // paired with the surviving groups without a full normalization pass.
+    if (!owner.tabIds.length && sizes.value.length === groups.value.length) {
+      const ownerIndex = groups.value.indexOf(owner);
+      const nextSizes = [...sizes.value];
+      const [sourceSize] = nextSizes.splice(ownerIndex, 1);
+      nextSizes.splice(insertIndex - Number(ownerIndex < insertIndex), 0, sourceSize!);
+      sizes.value = nextSizes;
+    }
+    groups.value.splice(insertIndex, 0, newGroup);
     pruneEmptyGroups();
     focusedGroupId.value = newGroup.id;
     activeTabId.value = tabId;
     return true;
+  }
+
+  function splitTabBeside(tabId: string, groupId: string, direction: EditorGroupSplitDirection): boolean {
+    return splitTab(tabId, direction, groupId);
   }
 
   function splitTabRight(tabId: string): boolean {
@@ -1644,7 +1662,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function splitTabDown(tabId: string): boolean {
-    return splitTab(tabId, "down");
+    return splitTab(tabId, "bottom");
   }
 
   function setOrientation(value: "vertical" | "horizontal") {
@@ -1710,7 +1728,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function unsplitTab(tabId: string): boolean {
-    const main = groups.value[0];
+    const main = mainGroup.value;
     if (!main) {
       return false;
     }
@@ -2199,6 +2217,7 @@ export const useQueryStore = defineStore("query", () => {
           .filter((group) => group && typeof group.id === "string")
           .map((group) => ({
             id: group.id as string,
+            ...(group.isMain === true ? { isMain: true as const } : {}),
             tabIds: Array.isArray(group.tabIds) ? (group.tabIds as unknown[]).map(String) : [],
             activeTabId: typeof group.activeTabId === "string" ? group.activeTabId : null,
           }));
@@ -2624,7 +2643,7 @@ export const useQueryStore = defineStore("query", () => {
    * renders from group membership, so a tab arriving through a detached
    * handoff must belong to a group to be visible at all. A group that still
    * carries the id (a return to a pane that never cleaned up) just gets its
-   * active tab repaired; everything else adopts into the first group. Used by
+   * active tab repaired; everything else adopts into the workspace main group. Used by
    * detached-window open, return-to-main, and startup recovery alike.
    */
   function ensureTabInWorkspace(tabId: string) {
@@ -2634,7 +2653,7 @@ export const useQueryStore = defineStore("query", () => {
       focusedGroupId.value = owner.id;
       return;
     }
-    const main = groups.value[0];
+    const main = mainGroup.value;
     main.tabIds.push(tabId);
     main.activeTabId = tabId;
     focusedGroupId.value = main.id;
@@ -11190,6 +11209,7 @@ export const useQueryStore = defineStore("query", () => {
     tabs,
     activeTabId,
     groups,
+    mainGroupId,
     focusedGroupId,
     orientation,
     sizes,
@@ -11229,6 +11249,8 @@ export const useQueryStore = defineStore("query", () => {
     activateTabInGroup,
     splitTabRight,
     splitTabDown,
+    canSplitTabBeside,
+    splitTabBeside,
     setOrientation,
     moveTabToGroup,
     unsplitTab,

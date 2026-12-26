@@ -1196,13 +1196,20 @@ export class PluginHostBridge {
     if (method === "host.folderWriteBinary") {
       const input = requireRecord(params, "host.folderWriteBinary params");
       if (!this.api.folderWriteBinary) throw new Error("Host folder writing is unavailable");
-      // An offset means a chunked write above the bridge limit; the last chunk
-      // must say so, because staged chunks only replace the destination on
-      // `finish`. Requiring it here keeps an abandoned upload from being
-      // mistaken for a completed file.
-      const offset = typeof input.offset === "number" && Number.isFinite(input.offset) && input.offset >= 0 ? input.offset : undefined;
-      const finish = typeof input.finish === "boolean" ? input.finish : undefined;
-      if (offset !== undefined && finish === undefined) throw new Error("Chunked folder writes must set finish");
+      // A chunked write carries an offset and an explicit finish flag; a
+      // whole-file write carries neither. A malformed request must fail here
+      // instead of degrading: a dropped offset used to make the backend treat
+      // the chunk as a whole-file replacement, even with `finish: false`.
+      let offset: number | undefined;
+      let finish: boolean | undefined;
+      if (input.offset !== undefined || input.finish !== undefined) {
+        if (typeof input.offset !== "number" || !Number.isSafeInteger(input.offset) || input.offset < 0) {
+          throw new Error("Chunked folder writes need a nonnegative integer offset");
+        }
+        if (typeof input.finish !== "boolean") throw new Error("Chunked folder writes need a boolean finish");
+        offset = input.offset;
+        finish = input.finish;
+      }
       return this.api.folderWriteBinary(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), requireBase64(input.dataBase64, MAX_BRIDGE_BINARY_BYTES), { create: input.create !== false, offset, finish });
     }
     if (method === "host.closeFolderHandle") {

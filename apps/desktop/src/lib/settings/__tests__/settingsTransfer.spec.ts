@@ -24,6 +24,12 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
+  it("preserves enabled caps from upstream and current exports", () => {
+    const cap = { exportRowLimitEnabled: true, exportRowLimit: 42000 };
+    expect(parseSettingsTransferFile(fileWith(cap))).toMatchObject({ ok: true, value: { editorSettings: cap } });
+    expect(parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, ...cap }))).toMatchObject({ ok: true, value: { editorSettings: cap } });
+  });
+
   it("round-trips common column visibility with $names", () => {
     for (const { names } of [{ names: null }, { names: [] }, { names: ["created_at"] }]) {
       const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));
@@ -59,6 +65,16 @@ describe("settingsTransfer", () => {
     if (legacyFalse.ok) expect(legacyFalse.value.editorSettings.sidebarTableDoubleClickAction).toBe("default");
     expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: "open" })).ok).toBe(false);
     expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: true })).ok).toBe(false);
+  });
+
+  it("round-trips data grid row padding and rejects values outside the supported choices", () => {
+    expect(transferCategoryForKey("dataGridRowPadding")).toBe("data");
+    for (const dataGridRowPadding of ["auto", 0, 5, 12] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridRowPadding }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.dataGridRowPadding).toBe(dataGridRowPadding);
+    }
+    for (const invalid of [-1, 13, 1.5, "0", null]) expect(parseSettingsTransferFile(fileWith({ dataGridRowPadding: invalid })).ok).toBe(false);
   });
 
   it("round-trips sidebar hover preferences in navigation and rejects invalid values", () => {

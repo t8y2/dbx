@@ -3,6 +3,8 @@ import type { DatabaseBackupExecutionConfig, DatabaseBackupRun, DatabaseBackupSc
 export interface DatabaseBackupSnapshot {
   schedules: DatabaseBackupSchedule[];
   runs: DatabaseBackupRun[];
+  /** Older workers report both pending and claimed runs as running. */
+  queuedRunIds?: string[];
   migrated: boolean;
   heartbeat: string | null;
   destinationRoot: string | null;

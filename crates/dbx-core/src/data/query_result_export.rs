@@ -1,5 +1,7 @@
 use super::duckdb_export::DuckDbExportSnapshot;
 use futures::future::{FusedFuture, FutureExt};
+#[path = "query_result_export_writer.rs"]
+mod writer;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{BufWriter, Seek, Write};
@@ -10,6 +12,7 @@ use std::sync::{
     Arc,
 };
 use std::time::{Duration, Instant};
+use writer::QueryResultExportWriter;
 
 use crate::connection::{AppState, PoolKind};
 use crate::csv_export::{
@@ -26,12 +29,12 @@ use crate::models::connection::DatabaseType;
 use crate::query::{
     await_stream_with_progress_timeout, canceled_error, close_manual_transaction_query_session, close_query_session,
     execute_in_manual_transaction_with_options, execute_sql_statement_with_options, operation_budget_for_pool_key,
-    query_pool_database, wait_for_result_opt, ManualTransactionExecutionOptions, QueryExecutionOptions,
-    StreamProgressClock, QUERY_CANCELED,
+    query_pool_database, wait_for_result_opt, ManualTransactionExecutionOptions, QueryExecutionMode,
+    QueryExecutionOptions, StreamProgressClock, QUERY_CANCELED,
 };
 use crate::query_result_sql::{
     build_query_pagination_execution_plan, has_top_level_top, top_level_rownum_row_count, top_level_top_row_count,
-    QueryPagination, QueryPaginationExecutionPlanOptions,
+    QueryPagination, QueryPaginationExecutionPlan, QueryPaginationExecutionPlanOptions,
 };
 use crate::table_export::TableExportProgress;
 use crate::transfer::keyset_pagination_sql_with_identifier_quote;
@@ -50,6 +53,7 @@ use sqlparser::parser::Parser;
 use tokio_util::sync::CancellationToken;
 
 const AGENT_UNBOUNDED_ROW_LIMIT: usize = i32::MAX as usize;
+const AGENT_EXPORT_PAGE_BYTES: usize = 8 * 1024 * 1024;
 const STREAMING_PAGINATION_UNSUPPORTED_ERROR: &str =
     "Streaming export cannot page through this query. Export a single SELECT statement, or load the full result first and export the loaded rows.";
 const STREAMING_PAGINATION_UNSUPPORTED_IN_TRANSACTION_ERROR: &str =
@@ -58,6 +62,10 @@ const HIGHGO_STREAMING_PAGINATION_UNSUPPORTED_ERROR: &str =
     "HighGo cannot safely paginate this query for export. Run and export a single SELECT statement that supports LIMIT/OFFSET.";
 const AGENT_SESSION_MISSING_ERROR: &str =
     "Streaming export needs a result-set session, but this driver returned no session_id.";
+const MYSQL_EXPORT_SOURCE_SESSION_LOST: &str =
+    "MYSQL_CLIENT_SESSION_LOST: The source MySQL session is no longer available. Export the loaded rows instead.";
+const MYSQL_EXPORT_SOURCE_TRANSACTION_ACTIVE: &str =
+    "This MySQL session has an active transaction. Export the loaded rows, or settle the transaction before exporting the full result.";
 const STREAM_PROGRESS_TIME_INTERVAL: Duration = Duration::from_secs(1);
 const EXCEL_CELL_CHARACTER_LIMIT: usize = 32_767;
 const SQL_INSERT_BATCH_SIZE: usize = 100;
@@ -177,24 +185,79 @@ pub struct QueryResultExportInvocation {
     /// A live MySQL query's session. The export only borrows it and keeps
     /// `request.client_session_id` for any export-owned resources.
     pub source_client_session_id: Option<String>,
+    pub source_client_session_token: Option<uuid::Uuid>,
+    pub xlsx_font_family: Option<String>,
 }
+
+impl QueryResultExportInvocation {
+    pub fn validate_source_identity(&self) -> Result<(), String> {
+        validate_mysql_export_source_id(self.source_client_session_id.as_deref(), self.source_client_session_token)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct MySqlExportSource<'a> {
+    pub client_session_id: &'a str,
+    pub token: Option<uuid::Uuid>,
+}
+
+fn validate_mysql_export_source_id(client_session_id: Option<&str>, token: Option<uuid::Uuid>) -> Result<(), String> {
+    if token.is_some() && client_session_id.is_none_or(|id| id.trim().is_empty()) {
+        return Err(MYSQL_EXPORT_SOURCE_SESSION_LOST.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[path = "windows_export_security.rs"]
+mod windows_export_security;
 
 pub struct StagedExportTarget {
     destination: PathBuf,
     temporary: tempfile::TempPath,
+    replace_existing: bool,
+    #[cfg(windows)]
+    policy: Option<windows_export_security::FilePolicy>,
 }
 
 impl StagedExportTarget {
-    pub fn new(destination: &str) -> Result<Self, String> {
-        let destination = PathBuf::from(destination);
+    pub fn new(destination: impl AsRef<Path>) -> Result<Self, String> {
+        Self::new_with_overwrite_policy(destination.as_ref(), true)
+    }
+
+    /// Preserves the caller's no-replacement decision through publication.
+    pub fn new_exclusive(destination: impl AsRef<Path>) -> Result<Self, String> {
+        Self::new_with_overwrite_policy(destination.as_ref(), false)
+    }
+
+    fn new_with_overwrite_policy(destination: &Path, allow_replacement: bool) -> Result<Self, String> {
         let parent = destination.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let file_name = destination.file_name().and_then(|name| name.to_str()).unwrap_or("query-result");
-        let temporary = tempfile::Builder::new()
-            .prefix(&format!(".{file_name}.dbx-export-"))
-            .tempfile_in(parent)
-            .map_err(|error| format!("Failed to create temporary export file: {error}"))?
-            .into_temp_path();
-        Ok(Self { destination, temporary })
+        let prefix = format!(".{file_name}.dbx-export-");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(&prefix);
+        let new_temporary = || builder.tempfile_in(parent).map(tempfile::NamedTempFile::into_temp_path);
+        #[cfg(windows)]
+        let (temporary, policy) = if allow_replacement {
+            windows_export_security::create_stage(&builder, parent, destination)
+        } else {
+            new_temporary().map(|temporary| (temporary, None))
+        }
+        .map_err(|error| format!("Failed to create temporary export file: {error}"))?;
+        #[cfg(windows)]
+        let replace_existing = policy.is_some();
+        #[cfg(not(windows))]
+        let replace_existing = allow_replacement
+            && destination.try_exists().map_err(|error| format!("Failed to inspect export destination: {error}"))?;
+        #[cfg(not(windows))]
+        let temporary = new_temporary().map_err(|error| format!("Failed to create temporary export file: {error}"))?;
+        Ok(Self {
+            destination: destination.to_path_buf(),
+            temporary,
+            replace_existing,
+            #[cfg(windows)]
+            policy,
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -209,31 +272,54 @@ impl StagedExportTarget {
     }
 
     pub fn commit(self) -> Result<(), String> {
-        self.commit_inner(false).result
+        self.commit_inner(false, || Ok(())).result
     }
 
     pub fn commit_with_completion(self) -> crate::table_export::ExportCompletion {
-        self.commit_inner(true)
+        self.commit_inner(true, || Ok(()))
     }
 
-    fn prepare_commit(&self) -> Result<(), String> {
+    /// Callees can close cancellation admission after synchronization and just before publication.
+    pub fn commit_with_completion_after(
+        self,
+        before_replacing: impl FnOnce() -> Result<(), String>,
+    ) -> crate::table_export::ExportCompletion {
+        self.commit_inner(true, before_replacing)
+    }
+
+    fn prepare_commit(&self) -> Result<File, String> {
         let staged_file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(self.path())
             .map_err(|error| format!("Failed to open staged export file: {error}"))?;
-        if let Ok(metadata) = std::fs::metadata(&self.destination) {
-            staged_file
-                .set_permissions(metadata.permissions())
-                .map_err(|error| format!("Failed to preserve export destination permissions: {error}"))?;
+        if self.replace_existing {
+            if let Ok(metadata) = std::fs::metadata(&self.destination) {
+                staged_file
+                    .set_permissions(metadata.permissions())
+                    .map_err(|error| format!("Failed to preserve export destination permissions: {error}"))?;
+            }
         }
         staged_file.sync_all().map_err(|error| format!("Failed to synchronize export file: {error}"))?;
-        drop(staged_file);
-        Ok(())
+        Ok(staged_file)
     }
 
-    fn commit_inner(self, report_completion: bool) -> crate::table_export::ExportCompletion {
-        if let Err(error) = self.prepare_commit() {
+    fn commit_inner(
+        self,
+        report_completion: bool,
+        before_replacing: impl FnOnce() -> Result<(), String>,
+    ) -> crate::table_export::ExportCompletion {
+        let prepared = self.prepare_commit().and_then(|staged_file| {
+            before_replacing()?;
+            #[cfg(windows)]
+            if let Some(policy) = self.policy.as_ref() {
+                windows_export_security::confirm_stage(&self.destination, &staged_file, policy)
+                    .map_err(|error| format!("Failed to verify export destination permissions: {error}"))?;
+            }
+            drop(staged_file);
+            Ok(())
+        });
+        if let Err(error) = prepared {
             let cleanup = if report_completion {
                 self.discard()
             } else {
@@ -242,12 +328,29 @@ impl StagedExportTarget {
             };
             return crate::table_export::ExportCompletion { result: Err(error), cleanup };
         }
-        match self.temporary.persist(&self.destination) {
+        let publication = if self.replace_existing {
+            self.temporary.persist(&self.destination)
+        } else {
+            // A file appearing at this path after staging belongs to someone else.
+            self.temporary.persist_noclobber(&self.destination)
+        };
+        match publication {
             Ok(()) => crate::table_export::ExportCompletion { result: Ok(()), cleanup: Ok(()) },
             Err(error) => {
-                let message = format!("Failed to replace export destination: {}", error.error);
+                let message = if self.replace_existing {
+                    format!("Failed to replace export destination: {}", error.error)
+                } else {
+                    format!("Failed to publish new export destination: {}", error.error)
+                };
                 let cleanup = if report_completion {
-                    Self { destination: self.destination, temporary: error.path }.discard()
+                    Self {
+                        destination: self.destination,
+                        temporary: error.path,
+                        replace_existing: self.replace_existing,
+                        #[cfg(windows)]
+                        policy: self.policy,
+                    }
+                    .discard()
                 } else {
                     drop(error.path);
                     Ok(())
@@ -258,6 +361,17 @@ impl StagedExportTarget {
     }
 
     pub fn discard(self) -> Result<(), String> {
+        // On Windows copying permissions from an existing destination can make our
+        // temporary file read-only, which otherwise prevents removal on failure.
+        #[cfg(windows)]
+        if let Ok(metadata) = std::fs::metadata(self.path()) {
+            let mut permissions = metadata.permissions();
+            if permissions.readonly() {
+                permissions.set_readonly(false);
+                std::fs::set_permissions(self.path(), permissions)
+                    .map_err(|error| format!("Failed to clear staged export file's read-only flag: {error}"))?;
+            }
+        }
         match self.temporary.close() {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -499,17 +613,36 @@ fn resolve_sql_insert_column_types(
         .collect()
 }
 
-/// Bounded SQL INSERT writer with staged-file replacement safety.
-///
-/// Batch mode buffers rows up to [`SQL_INSERT_BATCH_SIZE`], while single mode
-/// flushes each row immediately. Both modes keep memory bounded regardless of
-/// the query page size. The unique
-/// temp file lives alongside the target and replaces it only after
-/// [`SqlInsertWriter::finish`] flushes and synchronizes the complete output.
+/// Conservative logical payload estimate used by export batch budgets.
+fn export_value_bytes(value: &Value) -> u64 {
+    let payload = match value {
+        Value::Null => 0,
+        Value::Bool(_) => 128,
+        Value::Number(number) => 128.max((number.to_string().len() as u64).saturating_mul(6)),
+        Value::String(text) => (text.encode_utf16().count() as u64).saturating_mul(6),
+        Value::Array(values) => {
+            values.iter().fold(24_u64, |total, item| total.saturating_add(export_value_bytes(item)))
+        }
+        Value::Object(values) => values.iter().fold(24_u64, |total, (key, item)| {
+            total
+                .saturating_add(24)
+                .saturating_add((key.encode_utf16().count() as u64).saturating_mul(6))
+                .saturating_add(export_value_bytes(item))
+        }),
+    };
+    24_u64.saturating_add(payload)
+}
+
+fn export_row_bytes(row: &[Value]) -> u64 {
+    row.iter().fold(24_u64, |total, item| total.saturating_add(export_value_bytes(item)))
+}
+
+/// SQL INSERT batches flush at their row or byte budget before staged publication.
 struct SqlInsertWriter {
     file: Option<BufWriter<File>>,
     target: Option<StagedExportTarget>,
     pending_rows: Vec<Vec<Value>>,
+    pending_bytes: u64,
     pending_spatial_values: Vec<Vec<Option<u32>>>,
     insert_mode: SqlInsertMode,
     columns: Vec<String>,
@@ -567,6 +700,7 @@ impl JsonStreamWriter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn write_rows(&mut self, columns: &[String], rows: &[Vec<Value>]) -> Result<(), String> {
         for row in rows {
             self.write_row(columns, row)?;
@@ -609,6 +743,7 @@ impl SqlInsertWriter {
             file: Some(file),
             target,
             pending_rows: Vec::new(),
+            pending_bytes: 0,
             pending_spatial_values: Vec::new(),
             insert_mode: request.insert_mode,
             columns: Vec::new(),
@@ -680,9 +815,18 @@ impl SqlInsertWriter {
                 None => spatial_values,
             }
         };
+        let row_bytes = export_row_bytes(&row);
+        let budget = AGENT_EXPORT_PAGE_BYTES as u64;
+        if !self.pending_rows.is_empty() && self.pending_bytes.saturating_add(row_bytes) > budget {
+            self.flush_batch()?;
+        }
+        self.pending_bytes = self.pending_bytes.saturating_add(row_bytes);
         self.pending_rows.push(row);
         self.pending_spatial_values.push(spatial_values);
-        if self.insert_mode.flush_each_row() || self.pending_rows.len() >= SQL_INSERT_BATCH_SIZE {
+        if self.insert_mode.flush_each_row()
+            || self.pending_rows.len() >= SQL_INSERT_BATCH_SIZE
+            || self.pending_bytes >= budget
+        {
             self.flush_batch()?;
         }
         Ok(())
@@ -710,6 +854,7 @@ impl SqlInsertWriter {
             },
             &self.exclude_columns,
         )?;
+        self.pending_bytes = 0;
         let file = self.file.as_mut().ok_or_else(|| "SQL export file already closed".to_string())?;
         for stmt in &stmts {
             writeln!(file, "{stmt}").map_err(|e| format!("Failed to write SQL: {e}"))?;
@@ -767,27 +912,7 @@ fn write_text_export_row<W: Write>(
     file.write_all(buffer.as_bytes()).map_err(|error| format!("Failed to write export rows: {error}"))
 }
 
-fn write_text_export_rows<W: Write>(
-    file: &mut W,
-    format: &str,
-    rows: &[Vec<Value>],
-    buffer: &mut String,
-    csv_quote_mode: CsvQuoteMode,
-    null_literal: Option<&str>,
-) -> Result<(), String> {
-    buffer.clear();
-    for row in rows {
-        buffer.push('\n');
-        if format == "csv" {
-            push_query_result_csv_row_with_options(buffer, row, csv_quote_mode, null_literal);
-        } else {
-            push_tsv_row(buffer, row, null_literal);
-        }
-    }
-    file.write_all(buffer.as_bytes()).map_err(|error| format!("Failed to write export rows: {error}"))
-}
-
-fn should_emit_stream_progress(
+pub(super) fn should_emit_stream_progress(
     rows_exported: u64,
     last_progress_rows: u64,
     row_interval: u64,
@@ -820,29 +945,44 @@ fn should_fetch_next_page(
     }
 }
 
+fn limit_agent_export_rows(
+    rows: &mut Vec<Vec<Value>>,
+    truncated: bool,
+    remaining: Option<usize>,
+) -> Result<(), String> {
+    if truncated && !remaining.is_some_and(|limit| rows.len() >= limit) {
+        return Err("Query export returned a truncated result; the complete result could not be exported.".into());
+    }
+    if let Some(limit) = remaining {
+        rows.truncate(limit);
+    }
+    Ok(())
+}
+
+fn validate_agent_export_page(
+    result: &crate::db::QueryResult,
+    database_type: DatabaseType,
+    cursor_requested: bool,
+    has_columns: bool,
+) -> Result<(), String> {
+    let has_page_cursor = result.session_id.as_deref().is_some_and(|cursor| !cursor.trim().is_empty());
+    let has_cursor = cursor_requested || has_page_cursor;
+    // Cassandra can advance its paging state without returning any rows.
+    let can_continue_empty_page =
+        database_type == DatabaseType::Cassandra && has_page_cursor && !result.columns.is_empty();
+    // Older agents returned an empty, columnless result when a cursor could
+    // no longer be found. A real terminal page retains the cursor's columns.
+    if (cursor_requested && has_columns && result.columns.is_empty())
+        || (result.has_more && (!has_cursor || (result.rows.is_empty() && !can_continue_empty_page)))
+    {
+        return Err(AGENT_SESSION_MISSING_ERROR.into());
+    }
+    Ok(())
+}
+
 fn supports_streaming_offset_pagination(request: &QueryResultExportRequest, page_size: usize) -> bool {
-    let first_page = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
-        sql: request.sql.clone(),
-        query_base_sql: request.query_base_sql.clone(),
-        database_type: Some(request.database_type),
-        pagination: QueryPagination { limit: page_size, offset: 0, session_id: None },
-        use_agent_cursor: false,
-        first_page_uses_actual_sql: true,
-        execution_hint: None,
-        server_version: None,
-        server_comment: None,
-    });
-    let second_page = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
-        sql: request.sql.clone(),
-        query_base_sql: request.query_base_sql.clone(),
-        database_type: Some(request.database_type),
-        pagination: QueryPagination { limit: page_size, offset: page_size, session_id: None },
-        use_agent_cursor: false,
-        first_page_uses_actual_sql: true,
-        execution_hint: None,
-        server_version: None,
-        server_comment: None,
-    });
+    let first_page = build_export_query_pagination_plan(request, page_size, 0, None, false);
+    let second_page = build_export_query_pagination_plan(request, page_size, page_size, None, false);
 
     let (Some(first_sql), Some(second_sql)) = (first_page.page_sql.as_deref(), second_page.page_sql.as_deref()) else {
         return false;
@@ -863,6 +1003,28 @@ fn export_can_use_agent_cursor(request: &QueryResultExportRequest, txn_supports_
     request.use_agent_cursor && txn_supports_agent_cursor.unwrap_or(true)
 }
 
+fn build_export_query_pagination_plan(
+    request: &QueryResultExportRequest,
+    limit: usize,
+    offset: usize,
+    session_id: Option<String>,
+    use_agent_cursor: bool,
+) -> QueryPaginationExecutionPlan {
+    build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+        sql: request.sql.clone(),
+        query_base_sql: request.query_base_sql.clone(),
+        database_type: Some(request.database_type),
+        pagination: QueryPagination { limit: limit.max(1), offset, session_id },
+        use_agent_cursor,
+        first_page_uses_actual_sql: true,
+        force_agent_cursor: matches!(request.database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+            && use_agent_cursor,
+        execution_hint: None,
+        server_version: None,
+        server_comment: None,
+    })
+}
+
 /// Execution options for one export page read through the open manual
 /// transaction. Cursor pages must forward the page size and the result-session
 /// id, otherwise the transaction would return only the first page and later
@@ -878,6 +1040,7 @@ fn manual_transaction_page_options(
     ManualTransactionExecutionOptions {
         max_rows: Some(if use_agent_result_session { agent_max_rows } else { plan_limit }),
         page_size: use_agent_result_session.then_some(plan_limit),
+        agent_export_page_bytes: use_agent_result_session.then_some(AGENT_EXPORT_PAGE_BYTES),
         result_session_id: if use_agent_result_session { session_id.map(str::to_owned) } else { None },
         execution_id: request.execution_id.clone(),
         timeout_secs: request.timeout_secs,
@@ -1108,7 +1271,7 @@ pub async fn export_query_result_core(
     cancel_token: Option<CancellationToken>,
     on_progress: impl Fn(TableExportProgress),
 ) -> Result<(), String> {
-    export_query_result_with_cleanup(state, request, cancel_token, on_progress, false, None).await.result
+    export_query_result_with_cleanup(state, request, cancel_token, on_progress, false, None, None).await.result
 }
 
 /// The caller owns the staged destination and confirms its commit or removal.
@@ -1118,7 +1281,7 @@ pub async fn export_query_result_core_with_completion(
     cancel_token: Option<CancellationToken>,
     on_progress: impl Fn(TableExportProgress),
 ) -> crate::table_export::ExportCompletion {
-    export_query_result_with_cleanup(state, request, cancel_token, on_progress, true, None).await
+    export_query_result_with_cleanup(state, request, cancel_token, on_progress, true, None, None).await
 }
 
 pub async fn export_query_result_with_cleanup(
@@ -1127,8 +1290,25 @@ pub async fn export_query_result_with_cleanup(
     cancel_token: Option<CancellationToken>,
     on_progress: impl Fn(TableExportProgress),
     report_completion: bool,
-    source_client_session_id: Option<&str>,
+    source: Option<MySqlExportSource<'_>>,
+    xlsx_font_family: Option<&str>,
 ) -> crate::table_export::ExportCompletion {
+    if let Some(source) = source {
+        if let Err(error) = validate_mysql_export_source_id(Some(source.client_session_id), source.token) {
+            return crate::table_export::ExportCompletion { result: Err(error), cleanup: Ok(()) };
+        }
+    }
+    let source = source
+        .map(|source| MySqlExportSource { client_session_id: source.client_session_id.trim(), ..source })
+        .filter(|source| !source.client_session_id.is_empty());
+    if source
+        .is_some_and(|source| Some(source.client_session_id) == request.client_session_id.as_deref().map(str::trim))
+    {
+        return crate::table_export::ExportCompletion {
+            result: Err("The source MySQL session and the export session must be different.".into()),
+            cleanup: Ok(()),
+        };
+    }
     let policy_check: Result<(), String> = async {
         crate::query::mysql_data_charset_policy::check_export(state, &request.connection_id, &request.format).await?;
         if crate::query::mysql_data_charset_policy::enabled_for_connection(state, &request.connection_id).await? {
@@ -1157,7 +1337,8 @@ pub async fn export_query_result_with_cleanup(
         &mut session_id,
         report_completion,
         &mut duckdb_snapshot,
-        source_client_session_id,
+        source,
+        xlsx_font_family,
     )
     .await;
 
@@ -1213,6 +1394,75 @@ pub async fn export_query_result_with_cleanup(
     crate::table_export::ExportCompletion { result, cleanup }
 }
 
+// A MaxCompute SET value is a JDBC property, so an unquoted value can contain
+// pattern characters such as .*_SUCCESS$. Keep the property name and statement
+// boundary constrained before forwarding the setting to the export connection.
+fn maxcompute_export_setup_sql(setup_sql: &[String]) -> Result<Vec<&str>, String> {
+    static SET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:\s+|--[^\r\n]*[\r\n]|/\*(?:[^*]|\*+[^*/])*\*+/)*(set)(?:\s|$)")
+            .expect("valid MaxCompute SET prefix")
+    });
+    static ASSIGNMENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^set\s+odps(?:\.[a-z0-9_]+)+\s*=\s*(?:[a-z0-9_./*+?$^(){}\[\]|:-]+|'(?:[^'\\;\r\n]|'')*')$",
+        )
+        .expect("valid MaxCompute SET assignment")
+    });
+    let mut assignments = Vec::new();
+    for sql in setup_sql {
+        let Some(keyword) = SET.captures(sql).and_then(|captures| captures.get(1)) else { continue };
+        let statement = sql[keyword.start()..].trim_end();
+        let assignment = statement.strip_suffix(';').unwrap_or(statement).trim_end();
+        if assignment.contains(';')
+            || assignment.chars().any(|ch| ch.is_control() && ch != '\t' && ch != '\n' && ch != '\r')
+            || crate::sql::split_sql_statements_for_database(statement, DatabaseType::Jdbc).len() != 1
+            || !ASSIGNMENT.is_match(assignment)
+        {
+            return Err("Unsupported MaxCompute export setup. Use one SET odps.* assignment per statement.".into());
+        }
+        assignments.push(assignment);
+    }
+    Ok(assignments)
+}
+
+async fn replay_maxcompute_export_setup(
+    state: &AppState,
+    request: &QueryResultExportRequest,
+    cancel_token: Option<CancellationToken>,
+) -> Result<(), String> {
+    if request.setup_sql.is_empty() || request.client_session_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+        return Ok(());
+    }
+    let is_maxcompute = state.configs.read().await.get(&request.connection_id).is_some_and(|config| {
+        config.db_type == DatabaseType::Jdbc
+            && config
+                .connection_string
+                .as_deref()
+                .is_some_and(|url| url.trim().get(..10).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:odps:")))
+    });
+    if is_maxcompute {
+        for sql in maxcompute_export_setup_sql(&request.setup_sql)? {
+            execute_sql_statement_with_options(
+                state,
+                &request.connection_id,
+                &request.database,
+                sql,
+                request.schema.as_deref(),
+                cancel_token.clone(),
+                QueryExecutionOptions {
+                    client_session_id: request.client_session_id.clone(),
+                    catalog: request.catalog.clone(),
+                    execution_id: request.execution_id.clone(),
+                    timeout_secs: request.timeout_secs,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn export_query_result_core_inner(
     state: &AppState,
     request: &QueryResultExportRequest,
@@ -1221,7 +1471,8 @@ async fn export_query_result_core_inner(
     session_id: &mut Option<String>,
     externally_staged: bool,
     duckdb_snapshot: &mut Option<DuckDbExportSnapshot>,
-    source_client_session_id: Option<&str>,
+    source: Option<MySqlExportSource<'_>>,
+    xlsx_font_family: Option<&str>,
 ) -> Result<(), String> {
     let format = request.format.to_lowercase();
     if format != "csv" && format != "xlsx" && format != "json" && format != "txt" && format != "sql" {
@@ -1245,6 +1496,23 @@ async fn export_query_result_core_inner(
     // the grid could page them. Native/external transaction connections have no
     // cursor, so they keep SQL-only pagination.
     let txn_session_id = request.txn_session_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+    if source.is_some_and(|source| source.token.is_some())
+        && (txn_session_id.is_some()
+            || request.database_type != DatabaseType::Mysql
+            || request.catalog.is_some()
+            || request.use_agent_cursor)
+    {
+        return Err(MYSQL_EXPORT_SOURCE_SESSION_LOST.into());
+    }
+    if request.database_type == DatabaseType::Mysql
+        && (source.is_some() || txn_session_id.is_some())
+        && crate::sql_risk::prove_read_only_for_database(&request.sql, DatabaseType::Mysql)
+            != crate::sql_risk::ReadProof::ProvenReadOnly
+    {
+        return Err(
+            "The source MySQL session can only export a read-only query. Export the loaded rows instead.".into()
+        );
+    }
     let txn_supports_agent_cursor = match txn_session_id {
         Some(txn_session_id) => {
             Some(crate::query::manual_transaction_supports_agent_cursor(state, txn_session_id).await)
@@ -1252,16 +1520,19 @@ async fn export_query_result_core_inner(
         None => None,
     };
     let use_agent_cursor = export_can_use_agent_cursor(request, txn_supports_agent_cursor);
+    let rest_search = txn_session_id.is_none()
+        && request.database_type == DatabaseType::Elasticsearch
+        && crate::db::elasticsearch_driver::supports_rest_search_export(&request.sql);
 
     if txn_session_id.is_none() {
-        if (request.database_type != DatabaseType::Mysql || source_client_session_id.is_none())
+        if (request.database_type != DatabaseType::Mysql || source.is_none())
             && try_export_postgres_query_result_stream(
                 state,
                 request,
-                &format,
                 cancel_token.clone(),
                 on_progress,
                 externally_staged,
+                xlsx_font_family,
             )
             .await?
         {
@@ -1271,10 +1542,10 @@ async fn export_query_result_core_inner(
         if try_export_sqlserver_query_result_stream(
             state,
             request,
-            &format,
             cancel_token.clone(),
             on_progress,
             externally_staged,
+            xlsx_font_family,
         )
         .await?
         {
@@ -1290,7 +1561,8 @@ async fn export_query_result_core_inner(
             cancel_token.clone(),
             on_progress,
             externally_staged,
-            source_client_session_id,
+            source,
+            xlsx_font_family,
         )
         .await?
         {
@@ -1302,10 +1574,10 @@ async fn export_query_result_core_inner(
         if try_export_clickhouse_query_result_stream(
             state,
             request,
-            &format,
             cancel_token.clone(),
             on_progress,
             externally_staged,
+            xlsx_font_family,
         )
         .await?
         {
@@ -1313,24 +1585,10 @@ async fn export_query_result_core_inner(
         }
     }
 
-    let mut text_file = if format == "csv" || format == "txt" {
-        Some(BufWriter::new(File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?))
-    } else {
-        None
-    };
-    if let Some(file) = text_file.as_mut() {
-        if format != "csv" || !request.csv_without_bom {
-            file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
-        }
-    }
-
-    let mut xlsx = None;
-    let mut text_buffer = String::new();
     let mut columns: Vec<String> = Vec::new();
     let mut column_types: Vec<String> = Vec::new();
     let mut rows_exported: u64 = 0;
     let mut offset: usize = 0;
-    let mut wrote_text_header = false;
     if request.database_type == DatabaseType::DuckDb && txn_session_id.is_none() {
         on_progress(progress(request, 0, ExportStatus::PreparingSnapshot, None));
         let snapshot = duckdb_snapshot.insert(DuckDbExportSnapshot::new(
@@ -1352,22 +1610,24 @@ async fn export_query_result_core_inner(
     // exported with a single execution whose page size is the enforceable row
     // bound (concrete TOP count and/or the configured export row limit), then it
     // stops after the first response.
-    let single_execution_bound = single_execution_page_limit(request, page_size);
+    let use_oracle_cursor =
+        use_agent_cursor && matches!(request.database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle);
+    let single_execution_bound = if use_oracle_cursor { None } else { single_execution_page_limit(request, page_size) };
     if let Some(error) = streaming_pagination_preflight_error(
         request,
         page_size,
-        keyset_plan.is_some() || duckdb_snapshot.is_some(),
+        keyset_plan.is_some() || duckdb_snapshot.is_some() || rest_search,
         single_execution_bound.is_some(),
         use_agent_cursor,
     ) {
         return Err(error.to_string());
     }
 
-    let mut json_writer =
-        if format == "json" { Some(JsonStreamWriter::create_for_export(request, externally_staged)?) } else { None };
-    let mut sql_writer: Option<SqlInsertWriter> =
-        if format == "sql" { Some(SqlInsertWriter::create_for_export(request, externally_staged)?) } else { None };
+    if txn_session_id.is_none() {
+        Box::pin(replay_maxcompute_export_setup(state, request, cancel_token.clone())).await?;
+    }
 
+    let mut writer = QueryResultExportWriter::new(request, externally_staged)?;
     loop {
         if cancel_token.as_ref().is_some_and(|token| token.is_cancelled())
             || is_export_cancelled(&request.export_id).await
@@ -1395,6 +1655,8 @@ async fn export_query_result_core_inner(
 
         let (sql_to_execute, plan_limit, use_agent_result_session, single_execution) = if duckdb_snapshot.is_some() {
             (String::new(), this_page, false, false)
+        } else if rest_search {
+            (request.sql.clone(), this_page, true, false)
         } else if let Some(plan) = keyset_plan.as_ref() {
             (build_keyset_export_sql(plan, request, this_page), this_page, false, false)
         } else if let Some(bound) = single_execution_bound {
@@ -1403,17 +1665,8 @@ async fn export_query_result_core_inner(
             // LIMIT/OFFSET rewrite and no cursor session are needed.
             (request.sql.clone(), bound, false, true)
         } else {
-            let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
-                sql: request.sql.clone(),
-                query_base_sql: request.query_base_sql.clone(),
-                database_type: Some(request.database_type),
-                pagination: QueryPagination { limit: this_page, offset, session_id: session_id.clone() },
-                use_agent_cursor,
-                first_page_uses_actual_sql: true,
-                execution_hint: None,
-                server_version: None,
-                server_comment: None,
-            });
+            let plan =
+                build_export_query_pagination_plan(request, this_page, offset, session_id.clone(), use_agent_cursor);
             if let Some(error) = plan.pagination_error {
                 return Err(error);
             }
@@ -1425,8 +1678,18 @@ async fn export_query_result_core_inner(
 
         let options = if use_agent_result_session {
             QueryExecutionOptions {
+                execution_mode: if rest_search {
+                    QueryExecutionMode::ElasticsearchRestExport { offset }
+                } else {
+                    QueryExecutionMode::Standard
+                },
                 page_size: Some(plan_limit),
-                fetch_size: Some(plan_limit),
+                fetch_size: Some(if request.database_type == DatabaseType::OceanbaseOracle {
+                    plan_limit.min(64)
+                } else {
+                    plan_limit
+                }),
+                agent_export_page_bytes: Some(AGENT_EXPORT_PAGE_BYTES),
                 result_session_id: session_id.clone(),
                 max_rows: Some(agent_max_rows),
                 timeout_secs: request.timeout_secs,
@@ -1502,7 +1765,11 @@ async fn export_query_result_core_inner(
                 return Err(error);
             }
         };
-
+        let cursor_requested = session_id.is_some();
+        // Keep the last usable cursor for cleanup even if this page is cancelled or fails to write.
+        if let Some(cursor) = result.session_id.as_ref().filter(|cursor| !cursor.trim().is_empty()) {
+            session_id.replace(cursor.clone());
+        }
         if cancel_token.as_ref().is_some_and(|token| token.is_cancelled())
             || is_export_cancelled(&request.export_id).await
         {
@@ -1514,14 +1781,15 @@ async fn export_query_result_core_inner(
             ));
             return Ok(());
         }
+        if use_agent_result_session {
+            validate_agent_export_page(&result, request.database_type, cursor_requested, !columns.is_empty())?;
+        }
 
         let page_column_types = if columns.is_empty() {
             columns = result.columns.clone();
             column_types =
                 resolve_export_column_types(&columns, &result.column_types, request.export_column_types.as_deref());
-            if let Some(writer) = sql_writer.as_mut() {
-                writer.set_columns(columns.clone(), &column_types, &result.spatial_columns, request)?;
-            }
+            writer.set_columns(&columns, &column_types, &result.spatial_columns)?;
             column_types.clone()
         } else if result.columns == columns {
             column_types.clone()
@@ -1530,6 +1798,9 @@ async fn export_query_result_core_inner(
             // must be aligned by column name; writing page rows positionally
             // dropped/duplicated values into the wrong columns.
             let remap = export_column_remap(&result.columns, &columns);
+            if rest_search && remap.iter().flatten().count() != result.columns.len() {
+                return Err("Elasticsearch returned new columns after the export header was written. Limit the search to a consistent set of fields.".to_string());
+            }
             let page_inferred = realign_page_cells(&remap, result.column_types.clone());
             let page_column_types =
                 resolve_export_column_types(&columns, &page_inferred, request.export_column_types.as_deref());
@@ -1540,7 +1811,9 @@ async fn export_query_result_core_inner(
             page_column_types
         };
         let fetched_row_count = result.rows.len();
-        if result.rows.len() > this_page {
+        if use_agent_result_session {
+            limit_agent_export_rows(&mut result.rows, result.truncated, remaining)?;
+        } else if result.rows.len() > this_page {
             result.rows.truncate(this_page);
         }
         let row_count = result.rows.len();
@@ -1549,79 +1822,13 @@ async fn export_query_result_core_inner(
         } else if request.database_type == DatabaseType::Neo4j {
             crate::text_export::normalize_neo4j_export_rows(&mut result.rows);
         }
-        let formatted_rows = crate::temporal_format::format_temporal_export_rows_with_string_types_cow(
-            &result.rows,
-            &page_column_types,
-            request.date_time_format.as_deref(),
-        );
-
-        if format == "csv" || format == "txt" {
-            if let Some(file) = text_file.as_mut() {
-                if !wrote_text_header {
-                    let header = format_text_export_header(
-                        &format,
-                        &columns,
-                        request.csv_quote_mode,
-                        csv_null_literal(&request.null_literal),
-                    );
-                    file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write export header: {e}"))?;
-                    if row_count > 0 {
-                        write_text_export_rows(
-                            file,
-                            &format,
-                            formatted_rows.as_ref(),
-                            &mut text_buffer,
-                            request.csv_quote_mode,
-                            csv_null_literal(&request.null_literal),
-                        )?;
-                    }
-                    wrote_text_header = true;
-                } else if row_count > 0 {
-                    write_text_export_rows(
-                        file,
-                        &format,
-                        formatted_rows.as_ref(),
-                        &mut text_buffer,
-                        request.csv_quote_mode,
-                        csv_null_literal(&request.null_literal),
-                    )?;
-                }
-            }
-        } else if format == "json" {
-            let writer = json_writer.as_mut().ok_or_else(|| "JSON export writer missing".to_string())?;
-            writer.write_rows(&columns, formatted_rows.as_ref())?;
-        } else if format == "sql" {
-            let writer = sql_writer.as_mut().ok_or_else(|| "SQL export writer missing".to_string())?;
-            for (row_index, row) in formatted_rows.into_owned().into_iter().enumerate() {
-                writer.write_row(row, result.spatial_values.get(row_index).cloned())?;
-            }
-        } else {
-            if xlsx.is_none() {
-                let xlsx_file =
-                    File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                xlsx = Some(start_query_result_xlsx_workbook(
-                    BufWriter::new(xlsx_file),
-                    request,
-                    &columns,
-                    &column_types,
-                )?);
-            }
-            if let Some(writer) = xlsx.as_mut() {
-                for row in formatted_rows.as_ref() {
-                    writer.write_row(row).map_err(|e| format!("Failed to write XLSX row: {e}"))?;
-                }
-            }
+        for (index, row) in result.rows.iter().enumerate() {
+            writer.write_row(row, Some(&page_column_types), result.spatial_values.get(index).cloned())?;
         }
 
         rows_exported += row_count as u64;
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
 
-        if result.session_id.is_some() {
-            *session_id = result.session_id.clone();
-        }
-        if use_agent_result_session && result.has_more && session_id.is_none() {
-            return Err(AGENT_SESSION_MISSING_ERROR.to_string());
-        }
         if let Some(plan) = keyset_plan.as_mut() {
             if let Some(last_row) = result.rows.last() {
                 plan.last_pk_values =
@@ -1646,48 +1853,14 @@ async fn export_query_result_core_inner(
             ));
             return Ok(());
         }
-        if !should_continue || row_count == 0 {
+        if !should_continue || (!use_agent_result_session && row_count == 0) {
             break;
         }
         offset += row_count;
     }
 
     on_progress(progress(request, rows_exported, ExportStatus::Writing, None));
-
-    if format == "csv" || format == "txt" {
-        if !wrote_text_header {
-            let header = format_text_export_header(
-                &format,
-                &columns,
-                request.csv_quote_mode,
-                csv_null_literal(&request.null_literal),
-            );
-            if let Some(file) = text_file.as_mut() {
-                file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write export header: {e}"))?;
-            }
-        }
-        if let Some(file) = text_file.as_mut() {
-            file.flush().map_err(|e| format!("Failed to flush text export file: {e}"))?;
-        }
-    } else if format == "json" {
-        if let Some(writer) = json_writer.take() {
-            writer.finish()?;
-        }
-    } else if format == "sql" {
-        if let Some(writer) = sql_writer.take() {
-            writer.finish()?;
-        }
-    } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
-        buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
-    } else {
-        let xlsx_file = File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-        let writer = start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &column_types)?;
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
-        buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
-    }
+    writer.finish(xlsx_font_family)?;
 
     on_progress(progress(request, rows_exported, ExportStatus::Done, None));
     Ok(())
@@ -1696,10 +1869,10 @@ async fn export_query_result_core_inner(
 async fn try_export_postgres_query_result_stream(
     state: &AppState,
     request: &QueryResultExportRequest,
-    format: &str,
     cancel_token: Option<CancellationToken>,
     on_progress: &impl Fn(TableExportProgress),
     externally_staged: bool,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     if request.use_agent_cursor
         || !crate::sql::starts_with_executable_sql_keyword(
@@ -1731,27 +1904,10 @@ async fn try_export_postgres_query_result_stream(
     let row_limit = effective_row_limit(request);
     let stream_row_limit = row_limit;
     let progress_row_interval = request.page_size.max(1) as u64;
-    let mut columns: Vec<String> = Vec::new();
-    let mut temporal_column_types: Vec<String> = Vec::new();
     let mut rows_exported = 0_u64;
     let mut last_progress_rows = 0_u64;
     let mut last_progress_at = Instant::now();
-    let mut text_file = if format == "csv" || format == "txt" {
-        let mut file =
-            BufWriter::new(File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?);
-        if format != "csv" || !request.csv_without_bom {
-            file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
-        }
-        Some(file)
-    } else {
-        None
-    };
-    let mut xlsx = None;
-    let mut text_buffer = String::new();
-    let mut json_writer =
-        if format == "json" { Some(JsonStreamWriter::create_for_export(request, externally_staged)?) } else { None };
-    let mut sql_writer: Option<SqlInsertWriter> =
-        if format == "sql" { Some(SqlInsertWriter::create_for_export(request, externally_staged)?) } else { None };
+    let mut writer = QueryResultExportWriter::new(request, externally_staged)?;
     let budget = operation_budget_for_pool_key(state, &pool_key, query_export_timeout(request.timeout_secs)).await;
     let cancel_context = state.get_postgres_cancel_context(&pool_key).await;
 
@@ -1769,61 +1925,10 @@ async fn try_export_postgres_query_result_stream(
         |item| {
             match item {
                 crate::db::postgres::PostgresQueryStreamItem::Columns { columns: stream_columns, column_types } => {
-                    columns = stream_columns;
-                    temporal_column_types = column_types.clone();
-                    if let Some(writer) = sql_writer.as_mut() {
-                        writer.set_columns(columns.clone(), &column_types, &[], request)?;
-                    } else if let Some(file) = text_file.as_mut() {
-                        let header = format_text_export_header(
-                            format,
-                            &columns,
-                            request.csv_quote_mode,
-                            csv_null_literal(&request.null_literal),
-                        );
-                        file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write export header: {e}"))?;
-                    } else if json_writer.is_none() {
-                        let xlsx_file =
-                            File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                        xlsx = Some(start_query_result_xlsx_workbook(
-                            BufWriter::new(xlsx_file),
-                            request,
-                            &columns,
-                            &column_types,
-                        )?);
-                    }
+                    writer.set_columns(&stream_columns, &column_types, &[])?;
                 }
                 crate::db::postgres::PostgresQueryStreamItem::Row(row) => {
-                    let formatted = crate::temporal_format::format_temporal_export_row_with_string_types_cow(
-                        &row,
-                        &temporal_column_types,
-                        request.date_time_format.as_deref(),
-                    );
-                    if let Some(writer) = sql_writer.as_mut() {
-                        writer.write_row(formatted.into_owned(), None)?;
-                    } else if let Some(file) = text_file.as_mut() {
-                        write_text_export_row(
-                            file,
-                            format,
-                            formatted.as_ref(),
-                            &mut text_buffer,
-                            request.csv_quote_mode,
-                            csv_null_literal(&request.null_literal),
-                        )?;
-                    } else if let Some(writer) = json_writer.as_mut() {
-                        writer.write_row(&columns, formatted.as_ref())?;
-                    } else if let Some(writer) = xlsx.as_mut() {
-                        writer.write_row(formatted.as_ref()).map_err(|e| format!("Failed to write XLSX row: {e}"))?;
-                    } else {
-                        let xlsx_file =
-                            File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                        xlsx =
-                            Some(start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?);
-                        if let Some(writer) = xlsx.as_mut() {
-                            writer
-                                .write_row(formatted.as_ref())
-                                .map_err(|e| format!("Failed to write XLSX row: {e}"))?;
-                        }
-                    }
+                    writer.write_row(&row, None, None)?;
                     rows_exported += 1;
                     let now = Instant::now();
                     if should_emit_stream_progress(
@@ -1865,24 +1970,7 @@ async fn try_export_postgres_query_result_stream(
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
     }
     on_progress(progress(request, rows_exported, ExportStatus::Writing, None));
-    if let Some(file) = text_file.as_mut() {
-        file.flush().map_err(|e| format!("Failed to flush text export file: {e}"))?;
-    }
-    if let Some(writer) = sql_writer.take() {
-        writer.finish()?;
-    } else if let Some(writer) = json_writer.take() {
-        writer.finish()?;
-    } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
-        buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
-    } else if format == "xlsx" {
-        let xlsx_file = File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-        let writer = start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?;
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
-        buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
-    }
+    writer.finish(xlsx_font_family)?;
     on_progress(progress(request, rows_exported, ExportStatus::Done, None));
     Ok(true)
 }
@@ -1894,7 +1982,8 @@ async fn try_export_mysql_query_result_stream(
     cancel_token: Option<CancellationToken>,
     on_progress: &impl Fn(TableExportProgress),
     externally_staged: bool,
-    source_client_session_id: Option<&str>,
+    source: Option<MySqlExportSource<'_>>,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     if request.use_agent_cursor {
         return Ok(false);
@@ -1903,30 +1992,31 @@ async fn try_export_mysql_query_result_stream(
     let database = request.database.trim();
     let catalog = request.catalog.as_deref();
     let database_scope = query_pool_database(database, catalog);
-    let source = if let Some(session_id) = source_client_session_id.filter(|id| {
-        !id.trim().is_empty()
-            && catalog.is_none()
-            && request.database_type == DatabaseType::Mysql
-            && crate::sql_risk::prove_read_only_for_database(&request.sql, DatabaseType::Mysql)
-                == crate::sql_risk::ReadProof::ProvenReadOnly
-    }) {
-        match state.existing_workload_pool_for_session(&request.connection_id, database_scope, Some(session_id)).await {
-            Some((key, PoolKind::Mysql(pool, mode)))
-                if pool.is_client_session_pool()
-                    && !pool.is_stateless_http_tunnel()
-                    && !state.has_preserved_explicit_transaction(&key).await =>
-            {
-                state
-                    .mysql_client_session_physical_id(&key, &pool, database)
+    let source = if let Some(source) =
+        source.filter(|_| catalog.is_none() && request.database_type == DatabaseType::Mysql)
+    {
+        match state
+            .existing_workload_pool_for_session(&request.connection_id, database_scope, Some(source.client_session_id))
+            .await
+        {
+            Some((key, PoolKind::Mysql(pool, mode))) if pool.is_client_session_pool() => {
+                if state.has_preserved_explicit_transaction(&key).await {
+                    return Err(MYSQL_EXPORT_SOURCE_TRANSACTION_ACTIVE.into());
+                }
+                let identity = state
+                    .mysql_client_session_identity(&key, &pool, database)
                     .await
-                    .map(|physical_id| (key, pool, mode, Some(physical_id)))
+                    .filter(|(_, token)| Some(*token) == source.token)
+                    .ok_or(MYSQL_EXPORT_SOURCE_SESSION_LOST)?;
+                Some((key, pool, mode, Some(identity)))
             }
-            _ => None,
+            Some((_, PoolKind::Mysql(pool, _))) if source.token.is_none() && pool.is_stateless_http_tunnel() => None,
+            _ => return Err(MYSQL_EXPORT_SOURCE_SESSION_LOST.into()),
         }
     } else {
         None
     };
-    let (pool_key, pool, mode, borrowed_physical_id) = match source {
+    let (pool_key, pool, mode, borrowed_identity) = match source {
         Some(source) => source,
         None => {
             let key = state
@@ -1968,41 +2058,37 @@ async fn try_export_mysql_query_result_stream(
     let row_limit = effective_row_limit(request);
     let stream_row_limit = row_limit;
     let progress_row_interval = request.page_size.max(1) as u64;
-    let mut columns: Vec<String> = Vec::new();
-    let mut temporal_column_types: Vec<String> = Vec::new();
     let mut rows_exported = 0_u64;
     let mut last_progress_rows = 0_u64;
     let mut last_progress_at = Instant::now();
-    let mut text_file = if format == "csv" || format == "txt" {
-        let mut file =
-            BufWriter::new(File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?);
-        if format != "csv" || !request.csv_without_bom {
-            file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
-        }
-        Some(file)
-    } else {
-        None
-    };
-    let mut xlsx = None;
-    let mut text_buffer = String::new();
-    let mut json_writer =
-        if format == "json" { Some(JsonStreamWriter::create_for_export(request, externally_staged)?) } else { None };
-    let mut sql_writer: Option<SqlInsertWriter> =
-        if format == "sql" { Some(SqlInsertWriter::create_for_export(request, externally_staged)?) } else { None };
+    let mut writer = QueryResultExportWriter::new(request, externally_staged)?;
     let query_timeout = query_export_timeout(request.timeout_secs);
     let operation_budget = operation_budget_for_pool_key(state, &pool_key, query_timeout).await;
-    let mut conn = crate::db::mysql::get_conn_with_health_check_with_cancel(
-        &pool,
-        operation_budget.checkout_timeout,
-        operation_budget.cleanup_timeout,
-        cancel_token.as_ref(),
-    )
-    .await?;
-    if let Some(physical_id) = borrowed_physical_id {
+    let mut conn = if borrowed_identity.is_some() {
+        wait_for_result_opt(
+            cancel_token.clone(),
+            None,
+            crate::db::mysql::get_conn_with_timeout(&pool, operation_budget.checkout_timeout),
+        )
+        .await?
+    } else {
+        crate::db::mysql::get_conn_with_health_check_with_cancel(
+            &pool,
+            operation_budget.checkout_timeout,
+            operation_budget.cleanup_timeout,
+            cancel_token.as_ref(),
+        )
+        .await?
+    };
+    if let Some((physical_id, token)) = borrowed_identity {
         if conn.id() != physical_id
-            || state.mysql_client_session_physical_id(&pool_key, &pool, database).await != Some(physical_id)
+            || state.mysql_client_session_identity(&pool_key, &pool, database).await != Some((physical_id, token))
         {
-            return Err("MYSQL_CLIENT_SESSION_LOST: The source MySQL session is no longer available for export.".into());
+            return Err(MYSQL_EXPORT_SOURCE_SESSION_LOST.into());
+        }
+        // A query held the connection while checkout waited and may have opened a transaction.
+        if state.has_preserved_explicit_transaction(&pool_key).await {
+            return Err(MYSQL_EXPORT_SOURCE_TRANSACTION_ACTIVE.into());
         }
     } else {
         if let Some(catalog) = catalog {
@@ -2038,7 +2124,7 @@ async fn try_export_mysql_query_result_stream(
     }
     let mysql_connection_id = conn.id();
     let kill_opts = conn.opts().clone();
-    if let Some(execution_id) = request.execution_id.clone().filter(|_| borrowed_physical_id.is_none()) {
+    if let Some(execution_id) = request.execution_id.clone().filter(|_| borrowed_identity.is_none()) {
         let interrupt_kill_opts = kill_opts.clone();
         let kill_timeout = operation_budget.checkout_timeout;
         state.running_queries.register_interrupt(&execution_id, move || {
@@ -2097,61 +2183,10 @@ async fn try_export_mysql_query_result_stream(
             }
             match item {
                 crate::db::mysql::MySqlQueryStreamItem::Columns { columns: stream_columns, column_types } => {
-                    columns = stream_columns;
-                    temporal_column_types = column_types.clone();
-                    if let Some(writer) = sql_writer.as_mut() {
-                        writer.set_columns(columns.clone(), &column_types, &[], request)?;
-                    } else if let Some(file) = text_file.as_mut() {
-                        let header = format_text_export_header(
-                            format,
-                            &columns,
-                            request.csv_quote_mode,
-                            csv_null_literal(&request.null_literal),
-                        );
-                        file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write export header: {e}"))?;
-                    } else if json_writer.is_none() {
-                        let xlsx_file =
-                            File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                        xlsx = Some(start_query_result_xlsx_workbook(
-                            BufWriter::new(xlsx_file),
-                            request,
-                            &columns,
-                            &column_types,
-                        )?);
-                    }
+                    writer.set_columns(&stream_columns, &column_types, &[])?;
                 }
                 crate::db::mysql::MySqlQueryStreamItem::Row(row) => {
-                    let formatted = crate::temporal_format::format_temporal_export_row_with_string_types_cow(
-                        &row,
-                        &temporal_column_types,
-                        request.date_time_format.as_deref(),
-                    );
-                    if let Some(writer) = sql_writer.as_mut() {
-                        writer.write_row(formatted.into_owned(), None)?;
-                    } else if let Some(file) = text_file.as_mut() {
-                        write_text_export_row(
-                            file,
-                            format,
-                            formatted.as_ref(),
-                            &mut text_buffer,
-                            request.csv_quote_mode,
-                            csv_null_literal(&request.null_literal),
-                        )?;
-                    } else if let Some(writer) = json_writer.as_mut() {
-                        writer.write_row(&columns, formatted.as_ref())?;
-                    } else if let Some(writer) = xlsx.as_mut() {
-                        writer.write_row(formatted.as_ref()).map_err(|e| format!("Failed to write XLSX row: {e}"))?;
-                    } else {
-                        let xlsx_file =
-                            File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                        xlsx =
-                            Some(start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?);
-                        if let Some(writer) = xlsx.as_mut() {
-                            writer
-                                .write_row(formatted.as_ref())
-                                .map_err(|e| format!("Failed to write XLSX row: {e}"))?;
-                        }
-                    }
+                    writer.write_row(&row, None, None)?;
                     rows_exported += 1;
                     let now = Instant::now();
                     if should_emit_stream_progress(
@@ -2196,13 +2231,13 @@ async fn try_export_mysql_query_result_stream(
     // reach the next query that checks out this connection after the export.
     if stream_started.load(Ordering::Relaxed)
         && stream_result.as_ref().is_err_and(|error| {
-            error == &timeout_error || (borrowed_physical_id.is_some() && (canceled || error == QUERY_CANCELED))
+            error == &timeout_error || (borrowed_identity.is_some() && (canceled || error == QUERY_CANCELED))
         })
     {
         let _ =
             crate::db::mysql::kill_query_with_opts(kill_opts, mysql_connection_id, operation_budget.checkout_timeout)
                 .await;
-        if borrowed_physical_id.is_some() && !stream_future.is_terminated() {
+        if borrowed_identity.is_some() && !stream_future.is_terminated() {
             // Let the interrupted driver operation consume its response. Dropping
             // it while reading a packet can strand the live session.
             let _ = tokio::time::timeout(operation_budget.cleanup_timeout, stream_future.as_mut()).await;
@@ -2215,7 +2250,7 @@ async fn try_export_mysql_query_result_stream(
         // A timed-out, cancelled, or failed MySQL result stream may leave an
         // incomplete protocol packet on the connection. Explicitly disconnect
         // it so mysql_async cannot recycle the poisoned connection into the pool.
-        let reusable_source = borrowed_physical_id.is_some()
+        let reusable_source = borrowed_identity.is_some()
             && (!stream_started.load(Ordering::Relaxed)
                 || tokio::time::timeout(operation_budget.cleanup_timeout, conn.ping())
                     .await
@@ -2256,24 +2291,7 @@ async fn try_export_mysql_query_result_stream(
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
     }
     on_progress(progress(request, rows_exported, ExportStatus::Writing, None));
-    if let Some(file) = text_file.as_mut() {
-        file.flush().map_err(|e| format!("Failed to flush text export file: {e}"))?;
-    }
-    if let Some(writer) = sql_writer.take() {
-        writer.finish()?;
-    } else if let Some(writer) = json_writer.take() {
-        writer.finish()?;
-    } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
-        buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
-    } else if format == "xlsx" {
-        let xlsx_file = File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-        let writer = start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?;
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
-        buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
-    }
+    writer.finish(xlsx_font_family)?;
     on_progress(progress(request, rows_exported, ExportStatus::Done, None));
     Ok(true)
 }
@@ -2281,10 +2299,10 @@ async fn try_export_mysql_query_result_stream(
 async fn try_export_clickhouse_query_result_stream(
     state: &AppState,
     request: &QueryResultExportRequest,
-    format: &str,
     cancel_token: Option<CancellationToken>,
     on_progress: &impl Fn(TableExportProgress),
     externally_staged: bool,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     if request.database_type != DatabaseType::ClickHouse
         || request.use_agent_cursor
@@ -2325,27 +2343,10 @@ async fn try_export_clickhouse_query_result_stream(
     let row_limit = effective_row_limit(request);
     let stream_row_limit = row_limit;
     let progress_row_interval = request.page_size.max(1) as u64;
-    let mut columns: Vec<String> = Vec::new();
-    let mut temporal_column_types: Vec<String> = Vec::new();
     let mut rows_exported = 0_u64;
     let mut last_progress_rows = 0_u64;
     let mut last_progress_at = Instant::now();
-    let mut text_file = if format == "csv" || format == "txt" {
-        let mut file =
-            BufWriter::new(File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?);
-        if format != "csv" || !request.csv_without_bom {
-            file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
-        }
-        Some(file)
-    } else {
-        None
-    };
-    let mut xlsx = None;
-    let mut text_buffer = String::new();
-    let mut json_writer =
-        if format == "json" { Some(JsonStreamWriter::create_for_export(request, externally_staged)?) } else { None };
-    let mut sql_writer: Option<SqlInsertWriter> =
-        if format == "sql" { Some(SqlInsertWriter::create_for_export(request, externally_staged)?) } else { None };
+    let mut writer = QueryResultExportWriter::new(request, externally_staged)?;
     let query_timeout = query_export_timeout(request.timeout_secs);
     let clickhouse_database = if database.is_empty() { "default" } else { database };
 
@@ -2363,61 +2364,10 @@ async fn try_export_clickhouse_query_result_stream(
                     columns: stream_columns,
                     column_types,
                 } => {
-                    columns = stream_columns;
-                    temporal_column_types = column_types.clone();
-                    if let Some(writer) = sql_writer.as_mut() {
-                        writer.set_columns(columns.clone(), &column_types, &[], request)?;
-                    } else if let Some(file) = text_file.as_mut() {
-                        let header = format_text_export_header(
-                            format,
-                            &columns,
-                            request.csv_quote_mode,
-                            csv_null_literal(&request.null_literal),
-                        );
-                        file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write export header: {e}"))?;
-                    } else if json_writer.is_none() {
-                        let xlsx_file =
-                            File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                        xlsx = Some(start_query_result_xlsx_workbook(
-                            BufWriter::new(xlsx_file),
-                            request,
-                            &columns,
-                            &column_types,
-                        )?);
-                    }
+                    writer.set_columns(&stream_columns, &column_types, &[])?;
                 }
                 crate::db::clickhouse_driver::ClickHouseQueryStreamItem::Row(row) => {
-                    let formatted = crate::temporal_format::format_temporal_export_row_with_string_types_cow(
-                        &row,
-                        &temporal_column_types,
-                        request.date_time_format.as_deref(),
-                    );
-                    if let Some(writer) = sql_writer.as_mut() {
-                        writer.write_row(formatted.into_owned(), None)?;
-                    } else if let Some(file) = text_file.as_mut() {
-                        write_text_export_row(
-                            file,
-                            format,
-                            formatted.as_ref(),
-                            &mut text_buffer,
-                            request.csv_quote_mode,
-                            csv_null_literal(&request.null_literal),
-                        )?;
-                    } else if let Some(writer) = json_writer.as_mut() {
-                        writer.write_row(&columns, formatted.as_ref())?;
-                    } else if let Some(writer) = xlsx.as_mut() {
-                        writer.write_row(formatted.as_ref()).map_err(|e| format!("Failed to write XLSX row: {e}"))?;
-                    } else {
-                        let xlsx_file =
-                            File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                        xlsx =
-                            Some(start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?);
-                        if let Some(writer) = xlsx.as_mut() {
-                            writer
-                                .write_row(formatted.as_ref())
-                                .map_err(|e| format!("Failed to write XLSX row: {e}"))?;
-                        }
-                    }
+                    writer.write_row(&row, None, None)?;
                     rows_exported += 1;
                     let now = Instant::now();
                     if should_emit_stream_progress(
@@ -2465,24 +2415,7 @@ async fn try_export_clickhouse_query_result_stream(
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
     }
     on_progress(progress(request, rows_exported, ExportStatus::Writing, None));
-    if let Some(file) = text_file.as_mut() {
-        file.flush().map_err(|e| format!("Failed to flush text export file: {e}"))?;
-    }
-    if let Some(writer) = sql_writer.take() {
-        writer.finish()?;
-    } else if let Some(writer) = json_writer.take() {
-        writer.finish()?;
-    } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
-        buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
-    } else if format == "xlsx" {
-        let xlsx_file = File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-        let writer = start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?;
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
-        buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
-    }
+    writer.finish(xlsx_font_family)?;
     on_progress(progress(request, rows_exported, ExportStatus::Done, None));
     Ok(true)
 }
@@ -2490,10 +2423,10 @@ async fn try_export_clickhouse_query_result_stream(
 async fn try_export_sqlserver_query_result_stream(
     state: &AppState,
     request: &QueryResultExportRequest,
-    format: &str,
     cancel_token: Option<CancellationToken>,
     on_progress: &impl Fn(TableExportProgress),
     externally_staged: bool,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     if request.database_type != DatabaseType::SqlServer || request.use_agent_cursor {
         return Ok(false);
@@ -2514,28 +2447,11 @@ async fn try_export_sqlserver_query_result_stream(
 
     let row_limit = effective_row_limit(request);
     let stream_row_limit = row_limit;
-    let mut columns: Vec<String> = Vec::new();
-    let mut temporal_column_types: Vec<String> = Vec::new();
     let mut rows_exported = 0_u64;
     let mut last_progress_rows = 0_u64;
     let mut last_progress_at = Instant::now();
     let progress_row_interval = request.page_size.max(1) as u64;
-    let mut text_file = if format == "csv" || format == "txt" {
-        let mut file =
-            BufWriter::new(File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?);
-        if format != "csv" || !request.csv_without_bom {
-            file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
-        }
-        Some(file)
-    } else {
-        None
-    };
-    let mut xlsx = None;
-    let mut text_buffer = String::new();
-    let mut json_writer =
-        if format == "json" { Some(JsonStreamWriter::create_for_export(request, externally_staged)?) } else { None };
-    let mut sql_writer: Option<SqlInsertWriter> =
-        if format == "sql" { Some(SqlInsertWriter::create_for_export(request, externally_staged)?) } else { None };
+    let mut writer = QueryResultExportWriter::new(request, externally_staged)?;
     let query_timeout = query_export_timeout(request.timeout_secs);
 
     let mut client = match cancel_token.as_ref() {
@@ -2567,57 +2483,10 @@ async fn try_export_sqlserver_query_result_stream(
         |item| {
             match item {
                 crate::db::sqlserver::SqlServerStreamItem::Columns { columns: stream_columns, column_types } => {
-                    columns = stream_columns.to_vec();
-                    temporal_column_types = column_types.to_vec();
-                    if let Some(writer) = sql_writer.as_mut() {
-                        writer.set_columns(columns.clone(), &temporal_column_types, &[], request)?;
-                    } else if let Some(file) = text_file.as_mut() {
-                        let header = format_text_export_header(
-                            format,
-                            &columns,
-                            request.csv_quote_mode,
-                            csv_null_literal(&request.null_literal),
-                        );
-                        file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write export header: {e}"))?;
-                    } else if json_writer.is_none() {
-                        let xlsx_file =
-                            File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                        xlsx =
-                            Some(start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?);
-                    }
+                    writer.set_columns(stream_columns, column_types, &[])?;
                 }
                 crate::db::sqlserver::SqlServerStreamItem::Row(row) => {
-                    let formatted = crate::temporal_format::format_temporal_export_row_with_string_types_cow(
-                        row,
-                        &temporal_column_types,
-                        request.date_time_format.as_deref(),
-                    );
-                    if let Some(writer) = sql_writer.as_mut() {
-                        writer.write_row(formatted.into_owned(), None)?;
-                    } else if let Some(file) = text_file.as_mut() {
-                        write_text_export_row(
-                            file,
-                            format,
-                            formatted.as_ref(),
-                            &mut text_buffer,
-                            request.csv_quote_mode,
-                            csv_null_literal(&request.null_literal),
-                        )?;
-                    } else if let Some(writer) = json_writer.as_mut() {
-                        writer.write_row(&columns, formatted.as_ref())?;
-                    } else if let Some(writer) = xlsx.as_mut() {
-                        writer.write_row(formatted.as_ref()).map_err(|e| format!("Failed to write XLSX row: {e}"))?;
-                    } else {
-                        let xlsx_file =
-                            File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                        xlsx =
-                            Some(start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?);
-                        if let Some(writer) = xlsx.as_mut() {
-                            writer
-                                .write_row(formatted.as_ref())
-                                .map_err(|e| format!("Failed to write XLSX row: {e}"))?;
-                        }
-                    }
+                    writer.write_row(row, None, None)?;
                     rows_exported += 1;
                     let now = Instant::now();
                     if should_emit_stream_progress(
@@ -2670,18 +2539,7 @@ async fn try_export_sqlserver_query_result_stream(
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
     }
     on_progress(progress(request, rows_exported, ExportStatus::Writing, None));
-    if let Some(file) = text_file.as_mut() {
-        file.flush().map_err(|e| format!("Failed to flush text export file: {e}"))?;
-    }
-    if let Some(writer) = sql_writer.take() {
-        writer.finish()?;
-    } else if let Some(writer) = json_writer.take() {
-        writer.finish()?;
-    } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
-        buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
-    }
+    writer.finish(xlsx_font_family)?;
     on_progress(progress(request, rows_exported, ExportStatus::Done, None));
     Ok(true)
 }
@@ -2690,6 +2548,90 @@ async fn try_export_sqlserver_query_result_stream(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mysql_export_token_requires_a_source_session_id() {
+        let token = Some(uuid::Uuid::new_v4());
+        assert!(validate_mysql_export_source_id(None, token).is_err());
+        assert!(validate_mysql_export_source_id(Some("   "), token).is_err());
+        assert!(validate_mysql_export_source_id(Some("query-tab"), token).is_ok());
+        assert!(validate_mysql_export_source_id(None, None).is_ok());
+    }
+
+    #[test]
+    fn agent_export_preserves_full_legacy_responses_and_enforces_result_limits() {
+        let original = vec![vec![json!(1)], vec![json!(2)], vec![json!(3)]];
+        let mut rows = original.clone();
+        assert!(limit_agent_export_rows(&mut rows, false, None).is_ok());
+        assert_eq!(rows, original);
+        assert!(limit_agent_export_rows(&mut rows, true, None).is_err());
+        assert!(limit_agent_export_rows(&mut rows, true, Some(4)).is_err());
+        assert!(limit_agent_export_rows(&mut rows, true, Some(2)).is_ok());
+        assert_eq!(rows.as_slice(), &original[..2]);
+    }
+
+    #[test]
+    fn agent_export_rejects_lost_or_nonadvancing_cursors() {
+        let mut page: crate::db::QueryResult =
+            serde_json::from_value(json!({"affected_rows": 0, "execution_time_ms": 0})).unwrap();
+        assert!(validate_agent_export_page(&page, DatabaseType::Oracle, true, true).is_err());
+        page.columns.push("value".into());
+        assert!(validate_agent_export_page(&page, DatabaseType::Oracle, true, true).is_ok());
+        page.has_more = true;
+        assert!(validate_agent_export_page(&page, DatabaseType::Oracle, true, true).is_err());
+        page.rows.push(vec![json!(1)]);
+        assert!(validate_agent_export_page(&page, DatabaseType::Oracle, false, false).is_err());
+        assert!(validate_agent_export_page(&page, DatabaseType::Oracle, true, true).is_ok());
+    }
+
+    #[test]
+    fn cassandra_export_requires_a_cursor_and_columns_on_empty_continuations() {
+        let mut page: crate::db::QueryResult = serde_json::from_value(json!({
+            "affected_rows": 0, "execution_time_ms": 0, "columns": ["value"], "has_more": true,
+        }))
+        .unwrap();
+        assert!(validate_agent_export_page(&page, DatabaseType::Cassandra, true, true).is_err());
+        page.session_id = Some("   ".into());
+        assert!(validate_agent_export_page(&page, DatabaseType::Cassandra, true, true).is_err());
+        page.session_id = Some("cursor-1".into());
+        assert!(validate_agent_export_page(&page, DatabaseType::Cassandra, false, false).is_ok());
+        assert!(validate_agent_export_page(&page, DatabaseType::Cassandra, true, true).is_ok());
+        page.columns.clear();
+        assert!(validate_agent_export_page(&page, DatabaseType::Cassandra, false, false).is_err());
+    }
+
+    #[test]
+    fn maxcompute_export_replays_only_odps_setting_assignments_in_batch_order() {
+        let setup = [
+            "-- Enable full scans for the export\nSET odps.sql.allow.fullscan = true;",
+            "SELECT 1",
+            "set odps.sql.timezone = 'Asia/Shanghai'",
+            "/* Skip the success marker */ SET odps.sql.unstructured.file.pattern.black.list=.*_SUCCESS$;",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            maxcompute_export_setup_sql(&setup).unwrap(),
+            [
+                "SET odps.sql.allow.fullscan = true",
+                "set odps.sql.timezone = 'Asia/Shanghai'",
+                "SET odps.sql.unstructured.file.pattern.black.list=.*_SUCCESS$",
+            ]
+        );
+    }
+
+    #[test]
+    fn maxcompute_export_rejects_unsupported_or_multiple_setup_statements() {
+        for statement in [
+            "SET unrelated = 1",
+            "SET odps.sql.allow.fullscan",
+            "SET odps.sql.allow.fullscan =",
+            "SET odps.sql.allow.fullscan = false; SELECT 1",
+            "SET odps.sql.timezone = 'Asia;Shanghai'",
+            "SET odps.sql.timezone = 'Asia/Shanghai'\nSELECT 1",
+        ] {
+            assert!(maxcompute_export_setup_sql(&[statement.to_string()]).is_err(), "{statement}");
+        }
+    }
 
     #[test]
     fn query_sql_export_primary_key_modes_distinguish_generated_and_manual_keys() {
@@ -2806,12 +2748,17 @@ mod tests {
 
         let blocked_destination = dir.path().join("destination-directory");
         std::fs::create_dir(&blocked_destination).unwrap();
-        let target = StagedExportTarget::new(blocked_destination.to_str().unwrap()).unwrap();
-        let staged = target.path().to_path_buf();
-        let completion = target.commit_with_completion();
-        assert!(completion.result.is_err());
-        assert!(completion.cleanup.is_ok());
-        assert!(!staged.exists());
+        #[cfg(windows)]
+        assert!(StagedExportTarget::new(&blocked_destination).is_err());
+        #[cfg(not(windows))]
+        {
+            let target = StagedExportTarget::new(&blocked_destination).unwrap();
+            let staged = target.path().to_path_buf();
+            let completion = target.commit_with_completion();
+            assert!(completion.result.is_err());
+            assert!(completion.cleanup.is_ok());
+            assert!(!staged.exists());
+        }
         assert!(blocked_destination.is_dir());
     }
 
@@ -2831,6 +2778,57 @@ mod tests {
         drop(second);
 
         assert_eq!(std::fs::read_to_string(destination).expect("read destination"), "replacement");
+    }
+
+    #[test]
+    fn staged_export_never_overwrites_a_destination_created_at_publication() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let destination = dir.path().join("result.csv");
+        let target = StagedExportTarget::new(&destination).expect("target");
+        let staged = target.path().to_path_buf();
+        std::fs::write(&staged, "export contents").expect("write staged export");
+
+        let completion = target.commit_with_completion_after(|| {
+            std::fs::write(&destination, "file created by another process")
+                .expect("create competing destination after preparing publication");
+            Ok(())
+        });
+
+        assert!(completion.result.is_err());
+        assert!(completion.cleanup.is_ok());
+        assert_eq!(std::fs::read_to_string(destination).unwrap(), "file created by another process");
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn staged_export_publishes_when_the_destination_stays_absent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let destination = dir.path().join("result.csv");
+        let target = StagedExportTarget::new(&destination).expect("target");
+        let staged = target.path().to_path_buf();
+        std::fs::write(&staged, "export contents").expect("write staged export");
+
+        target.commit().expect("publish new export");
+
+        assert_eq!(std::fs::read_to_string(destination).unwrap(), "export contents");
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn staged_export_keeps_the_callers_no_replace_decision() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let destination = dir.path().join("result.csv");
+        std::fs::write(&destination, "file created before staging").unwrap();
+        let target = StagedExportTarget::new_exclusive(&destination).unwrap();
+        let staged = target.path().to_path_buf();
+        std::fs::write(&staged, "export contents").unwrap();
+
+        let completion = target.commit_with_completion();
+
+        assert!(completion.result.is_err());
+        assert!(completion.cleanup.is_ok());
+        assert_eq!(std::fs::read_to_string(destination).unwrap(), "file created before staging");
+        assert!(!staged.exists());
     }
 
     #[test]
@@ -2885,6 +2883,128 @@ mod tests {
             null_literal: String::new(),
             primary_key_mode: DataGridPrimaryKeyMode::Include,
             primary_keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn export_budget_uses_shared_runtime_vectors() {
+        let cases: Value =
+            serde_json::from_str(include_str!("../../../../agents/query-page-budget-vectors.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            assert_eq!(export_row_bytes(case["row"].as_array().unwrap()), case["bytes"].as_u64().unwrap());
+        }
+    }
+
+    #[test]
+    fn common_export_writer_preserves_rows_in_each_format() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let columns = vec!["id".to_string(), "name".to_string()];
+        let types = vec!["integer".to_string(), "text".to_string()];
+        let rows = [vec![json!(1), json!("Ada")], vec![json!(2), json!("中文")]];
+        for format in ["csv", "txt", "json", "sql", "xlsx"] {
+            let mut req = request(format, None, None);
+            req.file_path = dir.path().join(format!("result.{format}")).to_string_lossy().into_owned();
+            req.database_type = DatabaseType::Postgres;
+            req.export_table_name = Some("items".into());
+            let mut writer = QueryResultExportWriter::new(&req, false).unwrap();
+            writer.set_columns(&columns, &types, &[]).unwrap();
+            for row in &rows {
+                writer.write_row(row, None, None).unwrap();
+            }
+            writer.finish(Some("Consolas")).unwrap();
+            if format == "xlsx" {
+                let mut archive = zip::ZipArchive::new(File::open(&req.file_path).unwrap()).unwrap();
+                let mut styles = String::new();
+                archive.by_name("xl/styles.xml").unwrap().read_to_string(&mut styles).unwrap();
+                assert!(styles.contains("Consolas"), "{styles}");
+                let mut xml = String::new();
+                archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut xml).unwrap();
+                assert!(xml.contains("Ada") && xml.contains("中文"), "{xml}");
+            } else {
+                let content = std::fs::read_to_string(&req.file_path).unwrap();
+                match format {
+                    "json" => assert_eq!(
+                        serde_json::from_str::<Value>(&content).unwrap(),
+                        json!([{"id":1,"name":"Ada"},{"id":2,"name":"中文"}])
+                    ),
+                    "csv" | "txt" => {
+                        let mut reader = csv::ReaderBuilder::new()
+                            .delimiter(if format == "csv" { b',' } else { b'\t' })
+                            .from_reader(content.trim_start_matches('\u{feff}').as_bytes());
+                        assert_eq!(reader.headers().unwrap().iter().collect::<Vec<_>>(), vec!["id", "name"]);
+                        let records = reader
+                            .records()
+                            .map(|row| row.unwrap().iter().map(str::to_owned).collect::<Vec<_>>())
+                            .collect::<Vec<_>>();
+                        assert_eq!(records, vec![vec!["1", "Ada"], vec!["2", "中文"]]);
+                    }
+                    _ => {
+                        assert!(content.contains("(1, 'Ada')"), "{content}");
+                        assert!(content.contains("(2, '中文')"), "{content}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sql_insert_writer_flushes_wide_rows_before_row_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("wide.sql");
+        let request = sqlserver_identity_export_request(&file_path, None);
+        let mut writer = SqlInsertWriter::create(&request).unwrap();
+        writer
+            .set_columns(vec!["id".into(), "text".into()], &["int".into(), "nvarchar(max)".into()], &[], &request)
+            .unwrap();
+        let text = "x".repeat(800_000);
+        writer.write_row(vec![json!(1), json!(text)], None).unwrap();
+        assert_eq!(writer.pending_rows.len(), 1);
+        writer.write_row(vec![json!(2), json!(text)], None).unwrap();
+        assert_eq!(writer.pending_rows.len(), 1);
+        assert_eq!(writer.pending_rows[0][0], json!(2));
+        writer.finish().unwrap();
+        let content = std::fs::read_to_string(file_path).unwrap();
+        assert_eq!(content.matches("INSERT INTO").count(), 2);
+    }
+
+    #[test]
+    fn common_writer_temporal_override_matches_row_and_page_inputs() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let columns = vec!["created_at".to_string()];
+        let source_types = vec!["varchar".to_string()];
+        let effective_types = vec!["timestamp".to_string()];
+        let row = vec![json!("2026-11-14 12:34:56")];
+        for format in ["csv", "txt", "json", "sql", "xlsx"] {
+            let mut outputs = Vec::new();
+            for paged in [false, true] {
+                let mut req = request(format, None, None);
+                req.file_path = dir.path().join(format!("{format}-{paged}")).to_string_lossy().into_owned();
+                req.database_type = DatabaseType::Postgres;
+                req.export_table_name = Some("items".into());
+                req.export_column_types = Some(vec![Some("timestamp".into())]);
+                req.date_time_format = Some("YYYY/MM/DD HH:mm:ss".into());
+                let mut writer = QueryResultExportWriter::new(&req, false).unwrap();
+                writer.set_columns(&columns, &source_types, &[]).unwrap();
+                writer.write_row(&row, paged.then_some(effective_types.as_slice()), None).unwrap();
+                writer.finish(None).unwrap();
+                let content = if format == "xlsx" {
+                    let mut archive = zip::ZipArchive::new(File::open(&req.file_path).unwrap()).unwrap();
+                    let mut xml = String::new();
+                    archive.by_name("xl/worksheets/sheet1.xml").unwrap().read_to_string(&mut xml).unwrap();
+                    assert!(xml.contains("r=\"A2\"") && xml.contains("<v>"), "{xml}");
+                    xml
+                } else {
+                    let text = std::fs::read_to_string(&req.file_path).unwrap();
+                    if matches!(format, "csv" | "txt" | "json") {
+                        assert!(text.contains("2026/11/14 12:34:56"), "{text}");
+                    }
+                    text
+                };
+                outputs.push(content);
+            }
+            assert_eq!(outputs[0], outputs[1], "{format}");
         }
     }
 
@@ -3163,6 +3283,14 @@ mod tests {
         }
     }
 
+    fn query_request(database_type: DatabaseType, sql: &str) -> QueryResultExportRequest {
+        let mut request = request("csv", None, None);
+        request.database_type = database_type;
+        request.sql = sql.to_string();
+        request.query_base_sql = sql.to_string();
+        request
+    }
+
     #[test]
     fn oracle_sql_insert_uses_export_schema_not_query_execution_schema() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -3209,6 +3337,156 @@ mod tests {
         writer.finish().expect("finish SQL writer");
 
         std::fs::read_to_string(destination).expect("read SQL output")
+    }
+
+    async fn elasticsearch_rest_csv(
+        search: Value,
+        page_size: usize,
+        row_limit: Option<usize>,
+        search_response: impl Fn(&Value) -> Value + Send + 'static,
+        last_pit: &'static str,
+    ) -> Result<String, String> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    assert_ne!(reader.read_line(&mut header).await.unwrap(), 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).await.unwrap();
+                let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+                let response = if line.starts_with("GET /") {
+                    serde_json::json!({"version":{"number":"8.0.0"}})
+                } else if line.starts_with("POST /products/_pit?") {
+                    serde_json::json!({"id":"initial"})
+                } else if line.starts_with("POST /_search ") {
+                    search_response(&body)
+                } else {
+                    assert!(line.starts_with("DELETE /_pit "), "{line}");
+                    assert_eq!(body["id"], last_pit);
+                    serde_json::json!({"succeeded":true})
+                }
+                .to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response);
+                reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                if line.starts_with("DELETE") {
+                    break;
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let mut req = request("csv", row_limit, None);
+        req.page_size = page_size;
+        req.database_type = DatabaseType::Elasticsearch;
+        req.sql = format!("GET /products/_search\n{search}");
+        req.query_base_sql = req.sql.clone();
+        req.file_path = dir.path().join("hits.csv").to_string_lossy().into_owned();
+        let config = serde_json::from_value(serde_json::json!({
+            "id":req.connection_id, "name":"test", "db_type":"elasticsearch",
+            "host":"127.0.0.1", "port":addr.port(), "username":"", "password":""
+        }))
+        .unwrap();
+        state.configs.write().await.insert(req.connection_id.clone(), config);
+        let exported = export_query_result_core(&state, &req, None, |_| {}).await;
+        tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        exported?;
+        Ok(std::fs::read_to_string(req.file_path).unwrap())
+    }
+
+    #[tokio::test]
+    async fn elasticsearch_rest_export_rejects_late_columns_and_releases_the_pit() {
+        let err = elasticsearch_rest_csv(
+            serde_json::json!({"_source":false,"fields":["seq"]}),
+            1,
+            None,
+            |body| {
+                let hit = if body.get("search_after").is_none() {
+                    serde_json::json!({"_id":"a","sort":[1]})
+                } else {
+                    serde_json::json!({"_id":"b","fields":{"seq":[2]},"sort":[2]})
+                };
+                serde_json::json!({"pit_id":"late","hits":{"total":2,"hits":[hit]}})
+            },
+            "late",
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("new columns"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn elasticsearch_rest_export_preserves_fields_and_descending_doc_order_with_limit() {
+        let csv = elasticsearch_rest_csv(
+            serde_json::json!({"_source":false,"fields":["seq"],"docvalue_fields":["cost"],"sort":[{"_doc":"desc"}]}),
+            2,
+            Some(3),
+            |body| {
+                assert_eq!(body["_source"], false);
+                assert_eq!(body["fields"][0], "seq");
+                assert_eq!(body["docvalue_fields"][0], "cost");
+                assert_eq!(body["sort"], serde_json::json!([{"_doc":"desc"},{"_shard_doc":"asc"}]));
+                let first = body["search_after"][0].as_u64().map_or(4, |n| n - 1);
+                let hits = [first, first - 1].map(|n| {
+                    serde_json::json!({
+                        "fields":{"seq":[n],"cost":[n * 10]}, "_id":n.to_string(), "sort":[n,n]
+                    })
+                });
+                serde_json::json!({"pit_id":format!("pit-{first}"),"hits":{"total":4,"hits":hits}})
+            },
+            "pit-2",
+        )
+        .await
+        .unwrap();
+        let rows = csv.lines().skip(1).collect::<Vec<_>>();
+        assert_eq!(rows, [r#""[4]","[40]","4""#, r#""[3]","[30]","3""#, r#""[2]","[20]","2""#]);
+    }
+
+    #[tokio::test]
+    async fn elasticsearch_rest_export_streams_past_the_result_window() {
+        let csv = elasticsearch_rest_csv(
+            serde_json::json!({"query":{"term":{"active":true}},"sort":["seq"],"_source":["seq"]}),
+            1000,
+            None,
+            |body| {
+                assert_eq!(body["query"]["term"]["active"], true);
+                assert_eq!(body["_source"][0], "seq");
+                assert_eq!(body["sort"][0], "seq");
+                let start = body["search_after"][0].as_u64().map_or(0, |n| n + 1);
+                assert!(start <= 10000);
+                let end = (start + body["size"].as_u64().unwrap()).min(10001);
+                let hits = (start..end)
+                    .map(|n| serde_json::json!({"_source":{"seq":n}, "_id":n.to_string(), "sort":[n,n]}))
+                    .collect::<Vec<_>>();
+                serde_json::json!({
+                    "pit_id": format!("pit-{end}"),
+                    "hits": {"total":{"value":10001,"relation":"eq"}, "hits":hits}
+                })
+            },
+            "pit-10001",
+        )
+        .await
+        .unwrap();
+        assert_eq!(csv.lines().count(), 10002);
+        for (n, line) in csv.lines().skip(1).enumerate() {
+            assert_eq!(line, format!("\"{n}\",\"{n}\""));
+        }
     }
 
     #[test]
@@ -3477,6 +3755,8 @@ mod tests {
         assert_eq!(bounded_page.max_rows, Some(500));
         assert!(bounded_page.page_size.is_none());
         assert!(bounded_page.result_session_id.is_none());
+        assert_eq!(first_cursor_page.agent_export_page_bytes, Some(AGENT_EXPORT_PAGE_BYTES));
+        assert_eq!(bounded_page.agent_export_page_bytes, None);
     }
 
     #[test]
@@ -3760,7 +4040,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlserver_stream_progress_is_throttled() {
+    fn native_stream_progress_is_throttled() {
         assert!(!should_emit_stream_progress(19_999, 0, 20_000, Duration::from_millis(100)));
         assert!(should_emit_stream_progress(20_000, 0, 20_000, Duration::from_millis(100)));
         assert!(should_emit_stream_progress(10, 0, 20_000, STREAM_PROGRESS_TIME_INTERVAL));
@@ -3818,6 +4098,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -3834,6 +4115,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -3852,6 +4134,60 @@ mod tests {
         req.query_base_sql = req.sql.clone();
         assert!(supports_streaming_offset_pagination(&req, 100));
         assert_eq!(streaming_pagination_preflight_error(&req, 100, false, false, false), None);
+    }
+
+    #[test]
+    fn forced_oracle_export_cursor_preserves_one_result_session() {
+        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            for sql in ["SELECT id, grp FROM export71 ORDER BY grp", "SELECT id, grp FROM export71"] {
+                let request = query_request(database_type, sql);
+                let first = build_export_query_pagination_plan(&request, 500, 0, None, true);
+                assert_eq!(first.sql_to_execute, sql);
+                assert!(first.page_sql.is_none());
+                assert_eq!(first.page_limit, Some(500));
+                assert_eq!(first.page_offset, Some(0));
+                assert!(first.use_agent_result_session);
+                assert!(!first.sql_to_execute.to_ascii_uppercase().contains("ROWNUM"));
+
+                let next = build_export_query_pagination_plan(
+                    &request,
+                    500,
+                    500,
+                    Some("oracle-export-session".to_string()),
+                    true,
+                );
+                assert_eq!(next.sql_to_execute, sql);
+                assert!(next.page_sql.is_none());
+                assert_eq!(next.page_limit, Some(500));
+                assert_eq!(next.page_offset, Some(500));
+                assert!(next.use_agent_result_session);
+                assert!(!next.sql_to_execute.to_ascii_uppercase().contains("ROWNUM"));
+            }
+        }
+    }
+
+    #[test]
+    fn force_agent_cursor_never_bypasses_highgo_server_policy() {
+        let sql = "SELECT id, grp FROM export71 ORDER BY grp";
+        let request = query_request(DatabaseType::Highgo, sql);
+        let export_plan = build_export_query_pagination_plan(&request, 500, 0, None, true);
+        assert!(!export_plan.use_agent_result_session);
+        assert!(export_plan.page_sql.is_some());
+
+        let forced = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sql.to_string(),
+            query_base_sql: sql.to_string(),
+            database_type: Some(DatabaseType::Highgo),
+            pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
+            use_agent_cursor: true,
+            first_page_uses_actual_sql: true,
+            force_agent_cursor: true,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert!(!forced.use_agent_result_session);
+        assert!(forced.page_sql.is_some());
     }
 
     #[test]

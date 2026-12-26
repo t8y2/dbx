@@ -7,6 +7,7 @@ import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComp
 import { MCP_CALL_HISTORY_OPEN_EVENT, type McpCallHistoryRequest } from "@/lib/mcp/mcpCallHistory";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import { checkStartupAuthentication, logoutWeb, type StartupAuthentication } from "@/lib/startup/startupAuthentication";
+import { handleTextInputCaseShortcut } from "@/lib/editor/textInputCaseShortcut";
 import { markStartupPhase } from "@/lib/startup/startupTiming";
 import { clearStartupPreloadRetry } from "@/lib/startup/startupPreloadRecovery";
 import { useI18n } from "vue-i18n";
@@ -90,7 +91,6 @@ import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseB
 import { appShellMinSizeStyleForScale, shouldDrawDesktopWindowFrame, shouldDrawLinuxFloatingFrame, useWindowControls } from "@/composables/useWindowControls";
 import { shouldApplyWorkspaceMinimums, workspaceEditorClasses, workspacePanelClasses } from "@/lib/layout/workspaceMinimums";
 import { createOpenTabsRestorationBarrier, initializeDesktopOpenTabs, initializeOpenTabs, type OpenTabsRestorationBarrier } from "@/lib/app/openTabsStartup";
-import { finishAppCloseWithRequiredPersist } from "@/lib/app/appClosePersistence";
 import { useSaveSqlFolderSelection } from "@/composables/useSaveSqlFolderSelection";
 import "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
@@ -121,7 +121,7 @@ import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilit
 import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementRequest";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
-import { buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
+import { buildMysqlRoutineReplacementSql, buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
 import { loadEditableObjectSourceForEditor } from "@/lib/table/objectSourceLoad";
 import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitialization";
@@ -160,6 +160,7 @@ import {
   isCloseOtherTabsShortcut,
   isCloseTabShortcut,
   isReopenClosedTabShortcut,
+  isOpenRecentTabsShortcut,
   isOpenRecentTablesShortcut,
   isCloseWindowShortcut,
   isCommitTransactionShortcut,
@@ -270,6 +271,7 @@ import type { HistoryEntry } from "@/lib/backend/tauri";
 import { resolveDefaultAiSchema, type AiAction } from "@/lib/ai/ai";
 import { useBackgroundImage } from "@/composables/useBackgroundImage";
 import ExternalSqlFileChangeDialog from "@/components/editor/ExternalSqlFileChangeDialog.vue";
+import { loadStartupSshForwardIds, startupSshForwardPort } from "@/lib/connection/sshStartupForwarding";
 import { resolveWindowContext } from "@/lib/app/windowContext";
 import { openDetachedTabWindow } from "@/lib/app/detachedTabWindow";
 import { DETACH_TAB_REQUEST_EVENT, type DetachTabRequestDetail } from "@/lib/tabs/detachedTableOpen";
@@ -292,6 +294,7 @@ const UpdateDialog = defineAsyncComponent(() => import("@/components/layout/Upda
 const CloseActionPromptDialog = defineAsyncComponent(() => import("@/components/layout/CloseActionPromptDialog.vue"));
 const AiRunsClosePromptDialog = defineAsyncComponent(() => import("@/components/layout/AiRunsClosePromptDialog.vue"));
 const BackgroundTasksClosePromptDialog = defineAsyncComponent(() => import("@/components/layout/BackgroundTasksClosePromptDialog.vue"));
+const DraftPersistFailureDialog = defineAsyncComponent(() => import("@/components/layout/DraftPersistFailureDialog.vue"));
 const LoginPage = defineAsyncComponent(() => import("@/components/auth/LoginPage.vue"));
 const QuickOpenDialog = defineAsyncComponent(() => import("@/components/quick-open/QuickOpenDialog.vue"));
 const TabSwitcherDialog = defineAsyncComponent(() => import("@/components/tabs/TabSwitcherDialog.vue"));
@@ -443,7 +446,7 @@ function updateBlockingConfigState(): UpdateBlockingConfigState {
   return {
     pendingAppClose: pendingAppCloseAction.value !== null,
     saveCloseConfirm: queryStore.showCloseConfirm && queryStore.isConfirmingAppClose,
-    exitCloseConfirm: showCloseActionPrompt.value || showAiRunsClosePrompt.value || showBackgroundTasksClosePrompt.value,
+    exitCloseConfirm: showCloseActionPrompt.value || showAiRunsClosePrompt.value || showBackgroundTasksClosePrompt.value || !!draftPersistFailure.value,
     connectionDialog: showConnectionDialog.value,
     saveSqlDialog: showSaveSqlDialog.value,
     ddlDialog: showQueryEditorDdlDialog.value,
@@ -508,6 +511,7 @@ let updateCheckTimer: ReturnType<typeof setInterval> | undefined;
 const needsAuth = ref(!isDesktop && (startupProps.startupAuthentication?.required ?? true));
 const authenticated = ref(isDesktop || (startupProps.startupAuthentication?.authenticated ?? false));
 const setupRequired = ref(!isDesktop && (startupProps.startupAuthentication?.setup_required ?? false));
+const loginBranding = ref(startupProps.startupAuthentication?.login_branding);
 const { isMaximized: windowMaximized, isFullscreen: windowFullscreen } = useWindowControls();
 // The Rust side injects this flag into the main window only when a compositing manager is
 // running (see create_linux_main_window); detached-tab and plugin windows never get it.
@@ -567,7 +571,19 @@ const isSpecialPageActive = computed(() => !isDetachedWindowContext && (driverSt
 const showQuickOpen = ref(false);
 const quickOpenForceContent = ref(false);
 const showTabSwitcher = ref(false);
-const showRecentTables = ref(false);
+const recentNavigationMode = ref<"tabs" | "tables">();
+const recentNavigationOpen = ref(false);
+function openRecentNavigation(mode: "tabs" | "tables") {
+  recentNavigationMode.value = mode;
+  recentNavigationOpen.value = true;
+}
+
+async function focusRecentTab(tabId: string) {
+  await nextTick();
+  if (!recentNavigationOpen.value && queryStore.activeTabId === tabId) {
+    contentAreaRef.value?.focusActiveTabSurface(tabId);
+  }
+}
 const tabSwitcherIndex = ref(0);
 const agentDriverUpdateCount = ref(0);
 const showHistory = ref(false);
@@ -813,7 +829,6 @@ const saveSqlNewFolderInputRef = ref<InstanceType<typeof Input> | null>(null);
 const pendingSaveAndCloseTabId = ref<string | null>(null);
 const pendingPrevActiveTabId = ref<string | null>(null);
 const pendingSaveShouldCloseTab = ref(true);
-const pendingAppCloseAction = ref<AppCloseAction | null>(null);
 const pendingCloseActionChoice = ref(false);
 const showAiRunsClosePrompt = ref(false);
 // 后台任务运行中退出的确认框（#13281）：仅 quit 需要确认，hide（最小化到托盘）不中断任务。
@@ -1504,14 +1519,13 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   compressSql: compressActiveSql,
   toggleSqlKeywordCase,
   saveSql: (tabId: string) => void openSaveSqlDialog(tabId),
-  saveObjectSourceLocal: (tabId: string) => void saveObjectSourceTabToLocal(tabId),
+  saveObjectSourceLocal: (tabId: string, replaceRoutine?: boolean) => void saveObjectSourceTabToLocal(tabId, replaceRoutine),
   saveObjectSourceToLibrary: (tabId: string) => openObjectSourceSaveToLibraryDialogForTab(tabId),
   saveObjectSourcePayloadToLibrary: (payload: ObjectSourceSavePayload) => openObjectSourceSaveToLibraryDialog(payload),
   saveRoutineToDatabase: (tabId: string) => void saveRoutineToDatabase(tabId),
   saveAllTabs: (tabIds?: string[]) => void handleSaveAllTabs(tabIds),
-  openRecentTables: () => {
-    showRecentTables.value = true;
-  },
+  openRecentTabs: () => openRecentNavigation("tabs"),
+  openRecentTables: () => openRecentNavigation("tables"),
   openSqlFile,
   importResultArchive,
   pasteSqlInCondition: pasteClipboardAsSqlInCondition,
@@ -1628,20 +1642,34 @@ const { setupTauriListeners, cleanupTauriListeners } = useTauriEvents({
   openPluginInstallDeepLink,
   refreshPluginWorkbenches,
 });
-const { showCloseActionPrompt, isQuitPrepared, cancelAppQuit, chooseQuit, chooseMinimize, cancelCloseActionPrompt, performCloseAction, setupCloseActionPromptListener, cleanupCloseActionPromptListener } = useCloseActionPrompt({
+const {
+  showCloseActionPrompt,
+  pendingAppCloseAction,
+  isQuitPrepared,
+  draftPersistFailure,
+  finishCloseWithRequiredPersist,
+  discardDraftsAndClose,
+  cancelPendingAppClose,
+  cancelAppQuit,
+  chooseQuit,
+  chooseMinimize,
+  cancelCloseActionPrompt,
+  performCloseAction,
+  setupCloseActionPromptListener,
+  cleanupCloseActionPromptListener,
+} = useCloseActionPrompt({
   requestClose: requestAppClose,
-  onQuitCancelled: () => {
-    if (pendingAppCloseAction.value === "quit") {
-      queryStore.cancelClosePendingTab();
-      resetPendingAppClose();
-    }
-  },
+  onQuitCancelled: () => queryStore.cancelClosePendingTab(),
+  persist: () => queryStore.flushPendingPersist(),
+  beforeQuit: disposeRuntimeBeforeQuit,
+  onReset: resetPendingAppClose,
+  onCloseError: (error) => toast(String(error), 8000),
 });
 useVisibilityChange();
 useWebDavAutoUpload();
 useS3AutoUpload();
 useSnippetAutoUpload();
-useScheduledDatabaseBackups({ scheduler: true });
+const { cancelQueuedBackups } = useScheduledDatabaseBackups({ scheduler: true });
 
 const appVersion = ref("");
 const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic");
@@ -2768,13 +2796,11 @@ function cancelPendingSaveAndClose() {
   cancelPendingAppClose();
 }
 
-function cancelPendingAppClose() {
-  if (pendingAppCloseAction.value === "quit" || isQuitPrepared.value) cancelAppQuit();
-  resetPendingAppClose();
+function disposeRuntimeBeforeQuit() {
+  return disposeAllSqlServerActivityTraces().catch(() => undefined);
 }
 
 function resetPendingAppClose() {
-  pendingAppCloseAction.value = null;
   pendingCloseActionChoice.value = false;
   showAiRunsClosePrompt.value = false;
   aiRunsQuitConfirmed = false;
@@ -2804,34 +2830,16 @@ async function finishPendingAppClose(action: AppCloseAction) {
     showCloseActionPrompt.value = true;
     return;
   }
-  pendingAppCloseAction.value = null;
   pendingSaveShouldCloseTab.value = true;
-  if (action === "quit") isQuitPrepared.value = true;
-  const disposeRuntimeBeforeClose = () => (action === "quit" ? disposeAllSqlServerActivityTraces().catch(() => undefined) : Promise.resolve());
   if (isDesktop || queryStore.requiresAppCloseDraftPersist) {
-    await finishAppCloseWithRequiredPersist({
-      persist: () => queryStore.flushPendingPersist(),
-      beforeClose: disposeRuntimeBeforeClose,
-      close: async () => {
-        try {
-          await performCloseAction(action);
-        } catch (error) {
-          toast(String(error), 8000);
-        }
-      },
-      onPersistError: (error) => {
-        if (action === "quit") cancelAppQuit();
-        toast(
-          t("settings.appCloseDraftPersistFailed", {
-            message: error instanceof Error ? error.message : String(error),
-          }),
-          8000,
-        );
-      },
-    });
+    await finishCloseWithRequiredPersist(action);
     return;
   }
-  await disposeRuntimeBeforeClose();
+  pendingAppCloseAction.value = null;
+  if (action === "quit") {
+    isQuitPrepared.value = true;
+    await disposeRuntimeBeforeQuit();
+  }
   await queryStore.flushPendingPersist().catch(() => undefined);
   await performCloseAction(action);
 }
@@ -2843,12 +2851,20 @@ function confirmQuitWithActiveAiRuns() {
   void finishPendingAppClose(action);
 }
 
-// 用户确认退出后：尽力给每个运行中的任务发取消通知（后端有机会清理连接/事务），
-// 随后照常走退出流程——进程终止前收不到回应也不再等待。
-function confirmQuitWithActiveBackgroundTasks() {
+async function confirmQuitWithActiveBackgroundTasks() {
   const action = pendingAppCloseAction.value ?? "quit";
   showBackgroundTasksClosePrompt.value = false;
+  // 排队的备份会跨进程保留，取消失败时保留窗口让用户重试
+  try {
+    await cancelQueuedBackups();
+  } catch (error) {
+    cancelPendingAppClose();
+    toast(translateBackendError(t, error), 8000);
+    return;
+  }
+  if (pendingAppCloseAction.value !== action) return;
   backgroundTasksQuitConfirmed = true;
+  // 对已运行的任务仍然尽力通知，不等待导出清理完成
   for (const task of backgroundTasks.value) {
     if (task.status === "Running" || task.status === "Writing" || (task.kind === "table-copy" && task.canCancel)) void cancelBackgroundTask(task.exportId);
   }
@@ -3249,8 +3265,9 @@ function resolveObjectSourceSavePayloadForTab(tab: QueryTab | undefined): Object
   };
 }
 
-async function saveObjectSourcePayloadToLocal(payload: ObjectSourceSavePayload, preferredFileName?: string): Promise<boolean> {
-  const replayableSql = buildReplayableObjectSourceSql({
+async function saveObjectSourcePayloadToLocal(payload: ObjectSourceSavePayload, preferredFileName?: string, replaceRoutine = false): Promise<boolean> {
+  const buildSql = replaceRoutine ? buildMysqlRoutineReplacementSql : buildReplayableObjectSourceSql;
+  const replayableSql = buildSql({
     databaseType: payload.databaseType,
     objectType: payload.objectType,
     schema: payload.schema,
@@ -3258,8 +3275,11 @@ async function saveObjectSourcePayloadToLocal(payload: ObjectSourceSavePayload, 
     source: payload.sql,
     identifierQuote: payload.identifierQuote,
   });
-  if (!replayableSql.trim()) return false;
-  const defaultName = objectSourceExportFileName(payload.name, payload.objectType);
+  if (!replayableSql.trim()) {
+    if (replaceRoutine) toast(t("savedSql.mysqlReplacementInvalidSource"), 5000);
+    return false;
+  }
+  const defaultName = objectSourceExportFileName(replaceRoutine ? `${payload.name}-replace` : payload.name, payload.objectType);
   const fileName = preferredFileName?.trim() ? savedSqlExportFileName(preferredFileName.trim()) : defaultName;
   try {
     const result = await saveObjectSourceToLocalFile({
@@ -3277,11 +3297,11 @@ async function saveObjectSourcePayloadToLocal(payload: ObjectSourceSavePayload, 
   }
 }
 
-async function saveObjectSourceTabToLocal(tabId?: string): Promise<boolean> {
+async function saveObjectSourceTabToLocal(tabId?: string, replaceRoutine = false): Promise<boolean> {
   const tab = tabId ? queryStore.tabs.find((candidate) => candidate.id === tabId) : activeTab.value;
   const payload = resolveObjectSourceSavePayloadForTab(tab);
-  if (!payload) return false;
-  return saveObjectSourcePayloadToLocal(payload);
+  if (!payload || (replaceRoutine && (!tab?.objectSource || tab.objectSource.draft || connectionIsEffectivelyReadOnly(connectionStore.getConfig(tab.connectionId))))) return false;
+  return saveObjectSourcePayloadToLocal(payload, undefined, replaceRoutine);
 }
 
 function openObjectSourceSaveToLibraryDialog(payload: ObjectSourceSavePayload) {
@@ -4224,24 +4244,40 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
   if (connectionRequiredTabId.value === tab.id) {
     connectionRequiredTabId.value = null;
   }
+  const previousDatabase = tab.database;
+  const hasConfiguredDatabase = !!connection.database?.trim();
+  const usesOracleSessionSchema = connection.db_type === "oracle" || connection.db_type === "oceanbase-oracle";
   const initialDatabase = resolveDefaultDatabase(connection, []);
   queryStore.updateConnection(tab.id, connectionId, initialDatabase);
+  let resultGeneration = tab.resultViewGeneration;
   let isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
+  // Asynchronous database and schema defaults must not change a target after
+  // SQL or EXPLAIN has already used it, even if the request has finished.
+  const canApplyLoadedTarget = () => isCurrentTarget() && !tab.isExecuting && !tab.isExplaining && !tab.lastExplainedSql && tab.resultViewGeneration === resultGeneration;
   if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database: initialDatabase, catalog: undefined, schema: undefined });
   connectionStore.activeConnectionId = connectionId;
   try {
     await connectionStore.ensureConnected(connectionId, { activate: false });
-    if (!isCurrentTarget()) return;
-    const database = connection.database?.trim() ? initialDatabase : resolveDefaultDatabase(connection, await getDatabaseOptions(connectionId));
-    if (!isCurrentTarget()) return;
+    if (!canApplyLoadedTarget()) return;
+    let databaseOptions: string[] = [];
+    if (!hasConfiguredDatabase) {
+      databaseOptions = await getDatabaseOptions(connectionId, { databasesOnly: true });
+    } else if (previousDatabase && previousDatabase !== initialDatabase && !usesOracleSessionSchema) {
+      // A configured database is still usable if listing alternate databases fails.
+      databaseOptions = await getDatabaseOptions(connectionId, { databasesOnly: true }).catch(() => []);
+    }
+    if (!canApplyLoadedTarget()) return;
+    const keepPreviousDatabase = previousDatabase && databaseOptions.includes(previousDatabase);
+    const database = keepPreviousDatabase ? previousDatabase : resolveDefaultDatabase(connection, databaseOptions);
     queryStore.updateDatabase(tab.id, database);
+    resultGeneration = tab.resultViewGeneration;
     isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
     if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database, catalog: undefined, schema: undefined });
-    if (connection.default_schema || connection.db_type === "oracle" || connection.db_type === "oceanbase-oracle") {
+    if (connection.default_schema || usesOracleSessionSchema) {
       try {
         // A configured default wins. Otherwise Oracle/OB returns the session's current schema first.
         const orderedSchemas = connection.default_schema ? [] : await api.listSchemas(connectionId, database);
-        if (!isCurrentTarget()) return;
+        if (!canApplyLoadedTarget()) return;
         const schema = schemaAfterConnectionSwitch(connection.db_type, orderedSchemas, connection.default_schema);
         const latestTab = queryStore.tabs.find((candidate) => candidate.id === tab.id);
         if (schema && latestTab && latestTab.connectionId === connectionId) {
@@ -4253,7 +4289,7 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
       }
     }
   } catch (e: any) {
-    if (!isCurrentTarget()) return;
+    if (!canApplyLoadedTarget()) return;
     toast(
       t("connection.connectFailed", {
         message: connectFailureMessage(e, connectionId),
@@ -5605,12 +5641,13 @@ async function handleKeydown(e: KeyboardEvent) {
     await closeActiveSurface();
     return;
   }
-  if (isOpenRecentTablesShortcut(e, shortcuts) && authenticated.value && !e.isComposing && !e.repeat && (workspaceRendered() || isZenMode.value)) {
+  const openRecentTabs = isOpenRecentTabsShortcut(e, shortcuts);
+  if ((openRecentTabs || isOpenRecentTablesShortcut(e, shortcuts)) && authenticated.value && !e.isComposing && !e.repeat && (workspaceRendered() || isZenMode.value)) {
     const target = e.target instanceof Element ? e.target : null;
     if (!target?.closest('[role="dialog"], [role="alertdialog"]')) {
       e.preventDefault();
       e.stopPropagation();
-      showRecentTables.value = true;
+      openRecentNavigation(openRecentTabs ? "tabs" : "tables");
       return;
     }
   }
@@ -5724,7 +5761,9 @@ async function handleKeydown(e: KeyboardEvent) {
   if (isDesktop && isBrowserReloadShortcut(e)) {
     e.preventDefault();
     e.stopPropagation();
+    return;
   }
+  handleTextInputCaseShortcut(e, shortcuts);
 }
 
 function onLoginSuccess() {
@@ -5749,6 +5788,23 @@ async function handleWebLogout() {
       window.location.reload();
     } else {
       window.location.href = target;
+    }
+  }
+}
+
+async function startConfiguredSshForwards() {
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  if (getCurrentWindow().label !== "main") return;
+  for (const connectionId of await loadStartupSshForwardIds()) {
+    const connection = connectionStore.getConfig(connectionId);
+    if (!connection || startupSshForwardPort(connection) === undefined) continue;
+    try {
+      const port = await api.connectionFinalProxyPort(connection);
+      console.info("[DBX][ssh:startup-forward:ready]", { connectionId: connection.id, port });
+    } catch (error) {
+      const message = translateBackendError(t, error);
+      console.warn("[DBX][ssh:startup-forward:failed]", { connectionId: connection.id, message });
+      toast(t("settings.sshStartupForwardingFailed", { name: connection.name, error: message }), 5000);
     }
   }
 }
@@ -5789,6 +5845,9 @@ async function initApp() {
     }
     markStartupPhase("connections-ready");
     console.log(`[STARTUP]   connectionStore.initFromDisk: ${(performance.now() - t0).toFixed(0)}ms`);
+    if (isDesktop) {
+      void startConfiguredSshForwards().catch((error) => console.warn("[DBX][ssh:startup-forward:load-failed]", error));
+    }
     await queryStore.initOpenTabs({ validConnectionIds: connectionStore.connections.map((connection) => connection.id), skipRestore: !!detachedTransfer });
     if (detachedTransfer && queryStore.importTransferredTabs(tabWindowTransferEntries(detachedTransfer), detachedTransfer.activeTabId)) {
       await queryStore.flushPendingPersist();
@@ -6042,6 +6101,7 @@ onMounted(async () => {
         needsAuth.value = data.required;
         authenticated.value = data.authenticated;
         setupRequired.value = data.setup_required;
+        loginBranding.value = data.login_branding;
       } catch {
         /* server unreachable */
       }
@@ -6137,7 +6197,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <LoginPage v-if="setupRequired || (needsAuth && !authenticated)" :setup-mode="setupRequired" @authenticated="onLoginSuccess" />
+  <LoginPage v-if="setupRequired || (needsAuth && !authenticated)" :setup-mode="setupRequired" :branding="loginBranding" @authenticated="onLoginSuccess" />
   <div v-show="!setupRequired && (!needsAuth || authenticated)" class="dbx-app-root absolute isolate inset-0 h-screen w-screen overflow-hidden">
     <div v-if="appBackgroundActive && appBackgroundObjectUrl" data-app-background class="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
       <div class="h-full w-full" :style="appBackgroundImageStyle"></div>
@@ -6758,6 +6818,7 @@ onUnmounted(() => {
           :driver-progress-map="componentUpdates.driverProgressMap.value"
           :jdbc-update="componentUpdates.jdbcPluginStatus.value"
           :mcp-update="componentUpdates.mcpStatus.value"
+          :mcp-install-error="componentUpdates.mcpInstallError.value"
           :plugin-updates="componentUpdates.pluginUpdates.value"
           :component-updates-loading="componentUpdates.loading.value"
           :component-updates-error="componentUpdates.lastError.value"
@@ -6781,9 +6842,10 @@ onUnmounted(() => {
         <CloseActionPromptDialog v-if="isDesktop && showCloseActionPrompt" :open="showCloseActionPrompt" @update:open="handleCloseActionPromptOpenChange" @quit="chooseQuit" @minimize="chooseMinimize" />
         <AiRunsClosePromptDialog v-if="isDesktop && showAiRunsClosePrompt" v-model:open="showAiRunsClosePrompt" :count="blockingAiRunCount" @cancel="cancelPendingAppClose" @quit="confirmQuitWithActiveAiRuns" />
         <BackgroundTasksClosePromptDialog v-if="isDesktop && showBackgroundTasksClosePrompt" v-model:open="showBackgroundTasksClosePrompt" :count="activeBackgroundTaskCount" @cancel="cancelPendingAppClose" @quit="confirmQuitWithActiveBackgroundTasks" />
+        <DraftPersistFailureDialog v-if="draftPersistFailure" :failure="draftPersistFailure" @cancel="cancelPendingAppClose" @discard="discardDraftsAndClose" />
         <QuickOpenDialog :open="showQuickOpen" :initial-content-mode="quickOpenForceContent" @update:open="showQuickOpen = $event" @select="handleQuickOpenSelect" />
         <OracleTypeManagementDialog v-if="oracleTypeManagementRequest" />
-        <RecentClosedTabsDialog v-if="showRecentTables" v-model:open="showRecentTables" tables-only />
+        <RecentClosedTabsDialog v-if="recentNavigationMode" v-model:open="recentNavigationOpen" :include-open-tabs="recentNavigationMode === 'tabs'" :tables-only="recentNavigationMode === 'tables'" @focus-tab="focusRecentTab" />
         <TabSwitcherDialog
           :open="showTabSwitcher"
           :tabs="tabSwitcherTabs"

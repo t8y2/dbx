@@ -3,6 +3,7 @@ import * as api from "@/lib/backend/api.ts";
 import { buildTableSelectSql } from "@/lib/table/tableSelectSql.ts";
 import { uuid } from "@/lib/common/utils.ts";
 import { SINGLE_DATABASE_TYPES } from "@/lib/database/databaseCapabilitySets";
+import type { JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { isXuguSyntheticScope } from "@/lib/sidebar/xuguPublicSynonyms";
 import type { SqlInsertDialect } from "@/lib/export/sqlInsertMode";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
@@ -11,6 +12,9 @@ import { isManualTransactionSessionExpired } from "@/lib/backend/errorUtils.ts";
 export const DATABASE_EXPORT_ROW_LIMIT = 10_000;
 export const DATABASE_EXPORT_PAGE_SIZE = 500;
 export const DATABASE_EXPORT_INSERT_BATCH_SIZE = 100;
+
+// JDBC subprotocols for the flat database namespaces supported by export.
+const FLAT_JDBC_EXPORT_PROTOCOLS = new Set(["mysql", "mysql+srv", "mariadb", "doris", "starrocks", "goldendb", "clickhouse", "taos", "taos-rs", "taos-ws", "sqlite", "firebird", "firebirdsql"]);
 
 export interface ExportedTableSql {
   displayName: string;
@@ -98,6 +102,31 @@ export interface AllDatabaseExportPlanItem {
 export function filterExportableSchemas(schemas: readonly string[], databaseType?: DatabaseType): string[] {
   if (databaseType !== "xugu") return [...schemas];
   return schemas.filter((schema) => !isXuguSyntheticScope(schema));
+}
+
+export function selectDatabaseExportSchema(schemas: readonly string[], preferredSchema: string, database: string, connection?: JdbcDialectConnection): string {
+  if (preferredSchema && schemas.includes(preferredSchema)) return preferredSchema;
+  if (schemas.includes("public")) return "public";
+  if (schemas.length > 0) return schemas[0] ?? "";
+
+  if (connection?.db_type !== "jdbc") return "";
+  // An empty schema list alone gives no information about the catalog layout.
+  // Use the JDBC subprotocol to retain the flat export namespace (#15068).
+  const url = connection.connection_string?.trim() ?? "";
+  const protocol = /^jdbc:([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
+  if (!protocol || !FLAT_JDBC_EXPORT_PROTOCOLS.has(protocol)) return "";
+
+  if (protocol !== "mysql" && protocol !== "mysql+srv" && protocol !== "mariadb") return database;
+
+  // MySQL and MariaDB connectors default to catalogs. The JDBC plugin appends
+  // url_params to the connection URL, where either connector can opt into schemas.
+  const [base] = url.split("#", 1);
+  const queryStart = base.indexOf("?");
+  const urlQuery = queryStart === -1 ? "" : base.slice(queryStart + 1);
+  const extraQuery = (connection.url_params ?? "").replace(/^[?&;:\s]+/, "");
+  const properties = new URLSearchParams([urlQuery, extraQuery].join("&"));
+  const settings = new Map(Array.from(properties, ([name, value]) => [name.trim().toLowerCase(), value.trim().toLowerCase()]));
+  return settings.get("databaseterm") === "schema" || settings.get("usecatalogterm") === "schema" ? "" : database;
 }
 
 export interface DatabaseBackupSnapshotOptions {

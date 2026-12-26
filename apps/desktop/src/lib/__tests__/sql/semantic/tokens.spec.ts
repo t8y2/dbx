@@ -35,6 +35,32 @@ describe("sqlSemanticTokens", () => {
     expect(incomplete?.closed).toBe(false);
   });
 
+  it("tokenizes PostgreSQL escape strings with backslash-escaped quotes", () => {
+    const sql = "SELECT E'it\\'s DROP DATABASE legacy', e''";
+    const tokens = tokenizeSqlSemantic(sql, "postgres");
+    const strings = tokens.filter((token) => token.kind === "string");
+
+    expect(strings.map((token) => token.text)).toEqual(["E'it\\'s DROP DATABASE legacy'", "e''"]);
+    expect(strings.every((token) => token.closed)).toBe(true);
+    expect(tokens.some((token) => token.kind === "word" && token.normalized === "drop")).toBe(false);
+  });
+
+  it("tokenizes nested PostgreSQL and SQL Server block comments as one comment", () => {
+    for (const dialectId of ["postgres", "sqlserver"]) {
+      const sql = "SELECT 1 /* outer /* inner */ DROP DATABASE legacy */";
+      const tokens = tokenizeSqlSemantic(sql, dialectId);
+
+      expect(
+        tokens.filter((token) => token.kind === "comment").map((token) => token.text),
+        dialectId,
+      ).toEqual(["/* outer /* inner */ DROP DATABASE legacy */"]);
+      expect(
+        tokens.some((token) => token.kind === "word" && token.normalized === "drop"),
+        dialectId,
+      ).toBe(false);
+    }
+  });
+
   it("preserves Oracle alternative-quoted token boundaries and following parameters", () => {
     for (const prefix of ["q", "Q", "nq", "NQ", "Nq", "nQ"]) {
       for (const [opener, closer] of [

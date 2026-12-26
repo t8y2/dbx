@@ -39,6 +39,15 @@ export interface MqttSavedTopic {
   enabled?: boolean;
 }
 
+export type MqttSubscriptionState = "disabled" | "pending" | "subscribed" | "rejected" | "disconnected";
+
+export interface MqttSubscriptionStatus {
+  topic: string;
+  status: MqttSubscriptionState;
+  /** Last broker rejection reason; present when status is "rejected". */
+  error?: string | null;
+}
+
 export interface MqttBrokerInfo {
   brokerUrl: string;
   clientId: string;

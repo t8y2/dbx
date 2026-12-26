@@ -4,8 +4,8 @@ import { getActivePinia } from "pinia";
 import { useI18n } from "vue-i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
-import { mqttGetBrokerInfo, mqttListTopics, mqttListSavedTopicConfigs, mqttGetMessages, mqttSubscribe, mqttUnsubscribe, mqttSaveTopicConfig, mqttDeleteTopicConfig, mqttClearMessages, mqttDeleteMessage, mqttMessageRetentionMinutes } from "@/lib/backend/api";
-import type { MqttBrokerInfo, MqttSavedTopic, MqttTopicNode, MqttMessage, MqttMessageDirection, MqttQoS } from "@/types/mqtt";
+import { mqttGetBrokerInfo, mqttListTopics, mqttListSavedTopicConfigs, mqttListSubscriptionStatuses, mqttGetMessages, mqttSubscribe, mqttUnsubscribe, mqttSaveTopicConfig, mqttDeleteTopicConfig, mqttClearMessages, mqttDeleteMessage, mqttMessageRetentionMinutes } from "@/lib/backend/api";
+import type { MqttBrokerInfo, MqttSavedTopic, MqttSubscriptionStatus, MqttTopicNode, MqttMessage, MqttMessageDirection, MqttQoS } from "@/types/mqtt";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
@@ -68,6 +68,7 @@ let refreshRevision = 0;
 const brokerInfo = ref<MqttBrokerInfo | null>(null);
 const savedTopics = ref<MqttSavedTopic[]>([]);
 const subscribedTopics = ref<[string, string][]>([]);
+const subscriptionStatuses = ref<MqttSubscriptionStatus[]>([]);
 const messages = ref<MqttMessage[]>([]);
 const unfilteredMessageTopics = ref<string[]>([]);
 const collapsedMessageKeys = ref<Set<string>>(new Set());
@@ -163,8 +164,10 @@ function suggestPublishTopic(topic: string, force = false) {
 const connected = computed(() => brokerInfo.value?.connected ?? false);
 const mqtt5 = computed(() => brokerInfo.value?.protocolVersion?.includes("5") ?? false);
 const hasPendingEnabledSubscriptions = computed(() => {
+  if (subscriptionStatuses.value.some((entry) => entry.status === "pending")) return true;
   const active = new Set(subscribedTopics.value.map(([topic]) => topic));
-  return savedTopics.value.some((config) => config.enabled !== false && !active.has(config.topic));
+  const rejected = new Set(subscriptionStatuses.value.filter((entry) => entry.status === "rejected").map((entry) => entry.topic));
+  return savedTopics.value.some((config) => config.enabled !== false && !active.has(config.topic) && !rejected.has(config.topic));
 });
 
 function buildTopicTree(topics: MqttSavedTopic[]): MqttTopicNode {
@@ -268,15 +271,17 @@ async function refreshData() {
   const revision = ++refreshRevision;
   const topics = selectedMessageTopics.value;
   try {
-    const [info, active, configs, msgs] = await Promise.all([
+    const [info, active, configs, msgs, statuses] = await Promise.all([
       mqttGetBrokerInfo(props.connectionId) as Promise<MqttBrokerInfo>,
       mqttListTopics(props.connectionId) as Promise<[string, string][]>,
       mqttListSavedTopicConfigs(props.connectionId) as Promise<MqttSavedTopic[]>,
       getMessagesForTopics(topics),
+      mqttListSubscriptionStatuses(props.connectionId) as Promise<MqttSubscriptionStatus[]>,
     ]);
     if (revision !== refreshRevision || selectedMessageTopics.value !== topics) return;
     brokerInfo.value = info;
     subscribedTopics.value = active;
+    subscriptionStatuses.value = statuses;
     const normalizedSavedTopics = configs.map((config) => ({ ...config, enabled: config.enabled !== false, noLocal: config.noLocal === true }));
     savedTopics.value = normalizedSavedTopics;
     connectionStore?.syncMqttSavedTopics(props.connectionId, normalizedSavedTopics);
@@ -299,21 +304,32 @@ async function handleSubscribe(topic: string, qos: MqttQoS = "atmostonce", noLoc
     suggestPublishTopic(topic);
     await refreshData();
   } catch (e) {
-    error.value = String(e);
+    const message = String(e);
+    // A rejected quick-subscribe is auto-disabled and recorded as a failed row by the backend.
+    await refreshData();
+    error.value = message;
   }
 }
 
 async function handleToggleEnabled(config: MqttSavedTopic) {
   try {
-    if (subscribedTopics.value.some(([topic]) => topic === config.topic)) {
+    // Toggle reflects the persisted enable intent, not the broker-confirmed subscription.
+    if (config.enabled !== false) {
       await mqttUnsubscribe(props.connectionId, config.topic);
     } else {
-      await handleSubscribe(config.topic, config.qos, config.noLocal === true);
-      return;
+      // SUBSCRIBE records the enabled config on success and auto-disables it with the broker
+      // error on failure; pre-saving enabled=true could strand Pending if the request is refused
+      // while an older SUBSCRIBE for the same topic is still awaiting its SUBACK.
+      await mqttSubscribe(props.connectionId, config.topic, config.qos, config.noLocal === true);
+      selectedTopic.value = config.topic;
+      suggestPublishTopic(config.topic);
     }
     await refreshData();
   } catch (e) {
-    error.value = String(e);
+    const message = String(e);
+    // Reload first: the backend auto-disables a rejected topic and records the failure reason.
+    await refreshData();
+    error.value = message;
   }
 }
 
@@ -452,8 +468,8 @@ async function saveSubscription() {
     showSubscriptionDialog.value = false;
     await refreshData();
   } catch (e) {
-    error.value = t("connection.mqttSubscriptionOperationFailed", { error: String(e) });
     await refreshData();
+    error.value = t("connection.mqttSubscriptionOperationFailed", { error: String(e) });
   } finally {
     savingSubscription.value = false;
   }
@@ -558,17 +574,29 @@ function openMessageContextMenu(event: MouseEvent, msg: MqttMessagePreview, open
 function startPolling() {
   stopPolling();
   pollingTimer.value = setInterval(async () => {
-    const refreshPendingSubscriptions = hasPendingEnabledSubscriptions.value && !isConnectionDisconnected();
+    // Also refresh while the backend reports disconnected (e.g. after a broker rejection before
+    // auto-reconnect) so the header recovers without a manual reload.
+    const refreshPendingSubscriptions = !isConnectionDisconnected() && (hasPendingEnabledSubscriptions.value || brokerInfo.value?.connected === false);
     if (pollingMessages || savingRetention.value || (messagesPaused.value && !refreshPendingSubscriptions)) return;
     pollingMessages = true;
     const topics = selectedMessageTopics.value;
     const revision = refreshRevision;
     try {
       if (refreshPendingSubscriptions) {
-        const [info, active] = await Promise.all([mqttGetBrokerInfo(props.connectionId) as Promise<MqttBrokerInfo>, mqttListTopics(props.connectionId) as Promise<[string, string][]>]);
+        const [info, active, statuses, configs] = await Promise.all([
+          mqttGetBrokerInfo(props.connectionId) as Promise<MqttBrokerInfo>,
+          mqttListTopics(props.connectionId) as Promise<[string, string][]>,
+          mqttListSubscriptionStatuses(props.connectionId) as Promise<MqttSubscriptionStatus[]>,
+          mqttListSavedTopicConfigs(props.connectionId) as Promise<MqttSavedTopic[]>,
+        ]);
         if (revision === refreshRevision && !isConnectionDisconnected()) {
           brokerInfo.value = info;
           subscribedTopics.value = active;
+          subscriptionStatuses.value = statuses;
+          // Restore rejections auto-disable the saved config in the backend.
+          const normalizedSavedTopics = configs.map((config) => ({ ...config, enabled: config.enabled !== false, noLocal: config.noLocal === true }));
+          savedTopics.value = normalizedSavedTopics;
+          connectionStore?.syncMqttSavedTopics(props.connectionId, normalizedSavedTopics);
         }
       }
       if (!messagesPaused.value) {
@@ -660,6 +688,7 @@ watch(connectionConnected, (isConnected, wasConnected) => {
       brokerInfo.value = { ...brokerInfo.value, connected: false, subscriptionCount: 0 };
     }
     subscribedTopics.value = [];
+    subscriptionStatuses.value = subscriptionStatuses.value.map((entry): MqttSubscriptionStatus => (entry.status === "pending" || entry.status === "subscribed" ? { ...entry, status: "disconnected" } : entry));
   } else if (isConnected === true && wasConnected === false) {
     void refreshData();
   }
@@ -720,6 +749,7 @@ onUnmounted(stopPolling);
             :depth="0"
             :selected-topic="selectedTopic"
             :subscribed-topics="subscribedTopics"
+            :subscription-statuses="subscriptionStatuses"
             :saved-topics="savedTopics"
             :filter="topicSearch"
             @select="handleTopicClick"

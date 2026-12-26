@@ -1509,6 +1509,8 @@ export default withEnglishFallback({
     mqttSubscriptionStatusActive: "Ter-subscribe",
     mqttSubscriptionStatusPending: "Tertunda",
     mqttSubscriptionStatusDisabled: "Dinonaktifkan",
+    mqttSubscriptionStatusRejected: "Ditolak",
+    mqttSubscriptionStatusDisconnected: "Terputus",
     mqttSubscriptionDisable: "Nonaktifkan subscription",
     mqttSubscriptionEnable: "Aktifkan subscription",
     mqttSubscriptionEdit: "Edit konfigurasi",

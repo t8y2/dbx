@@ -218,6 +218,27 @@ fn default_saved_topic_enabled() -> bool {
     true
 }
 
+/// Runtime subscription state, kept separate from the persisted `enabled` intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MqttSubscriptionState {
+    Disabled,
+    Pending,
+    Subscribed,
+    Rejected,
+    Disconnected,
+}
+
+/// Runtime state for one subscription topic; `error` carries the last broker rejection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MqttSubscriptionStatus {
+    pub topic: String,
+    pub status: MqttSubscriptionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// MQTT 消息服务质量
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]

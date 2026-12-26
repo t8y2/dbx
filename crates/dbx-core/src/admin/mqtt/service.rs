@@ -50,6 +50,11 @@ pub async fn list_topics(client: &Arc<MqttClient>) -> Result<Vec<(String, MqttQo
     Ok(client.list_topics().await)
 }
 
+/// 获取每个订阅 topic 的运行时状态（含最近失败原因）
+pub async fn list_subscription_statuses(client: &Arc<MqttClient>) -> Result<Vec<MqttSubscriptionStatus>, String> {
+    Ok(client.list_subscription_statuses().await)
+}
+
 /// 获取 topic 树
 pub async fn get_topic_tree(client: &Arc<MqttClient>) -> Result<MqttTopicNode, String> {
     Ok(client.build_topic_tree().await)

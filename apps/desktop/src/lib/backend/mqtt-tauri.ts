@@ -33,6 +33,10 @@ export async function mqttListSavedTopicConfigs(connectionId: string) {
   return invoke("mqtt_list_saved_topic_configs", { connectionId });
 }
 
+export async function mqttListSubscriptionStatuses(connectionId: string) {
+  return invoke("mqtt_list_subscription_statuses", { connectionId });
+}
+
 export async function mqttGetTopicTree(connectionId: string) {
   return invoke("mqtt_get_topic_tree", { connectionId });
 }

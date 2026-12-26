@@ -26,6 +26,7 @@ vi.mock("@/lib/backend/api", () => ({
   })),
   mqttListTopics: vi.fn(async () => [["device/status", "atmostonce"]]),
   mqttListSavedTopicConfigs: vi.fn(async () => [{ topic: "device/status", qos: "atmostonce", enabled: true, noLocal: false }]),
+  mqttListSubscriptionStatuses: vi.fn(async () => []),
   mqttGetMessages: mqttGetMessagesMock,
   mqttMessageRetentionMinutes: mqttMessageRetentionMinutesMock,
   mqttSubscribe: vi.fn(),

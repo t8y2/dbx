@@ -3639,6 +3639,8 @@ pub fn run() {
             #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_list_topics,
             #[cfg(feature = "mq-admin")]
+            commands::mqtt_cmd::mqtt_list_subscription_statuses,
+            #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_list_saved_topic_configs,
             #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_get_topic_tree,

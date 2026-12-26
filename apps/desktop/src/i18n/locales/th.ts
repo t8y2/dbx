@@ -2105,6 +2105,8 @@ export default withEnglishFallback({
     mqttSubscriptionStatusActive: "Subscribe แล้ว",
     mqttSubscriptionStatusPending: "รอดำเนินการ",
     mqttSubscriptionStatusDisabled: "ปิดใช้งาน",
+    mqttSubscriptionStatusRejected: "ถูกปฏิเสธ",
+    mqttSubscriptionStatusDisconnected: "ตัดการเชื่อมต่อแล้ว",
     mqttSubscriptionDisable: "ปิดใช้ Subscription",
     mqttSubscriptionEnable: "เปิดใช้ Subscription",
     mqttSubscriptionEdit: "แก้ไขการกำหนดค่า",

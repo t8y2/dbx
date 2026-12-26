@@ -2504,6 +2504,8 @@ export default withEnglishFallback({
     mqttSubscriptionStatusActive: "購読済み",
     mqttSubscriptionStatusPending: "購読待ち",
     mqttSubscriptionStatusDisabled: "無効",
+    mqttSubscriptionStatusRejected: "拒否されました",
+    mqttSubscriptionStatusDisconnected: "切断されました",
     mqttSubscriptionDisable: "購読を無効化",
     mqttSubscriptionEnable: "購読を有効化",
     mqttSubscriptionEdit: "設定を編集",

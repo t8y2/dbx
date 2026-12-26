@@ -2331,6 +2331,8 @@ export default {
     mqttSubscriptionStatusActive: "Subscribed",
     mqttSubscriptionStatusPending: "Pending",
     mqttSubscriptionStatusDisabled: "Disabled",
+    mqttSubscriptionStatusRejected: "Rejected",
+    mqttSubscriptionStatusDisconnected: "Disconnected",
     mqttSubscriptionDisable: "Disable subscription",
     mqttSubscriptionEnable: "Enable subscription",
     mqttSubscriptionEdit: "Edit configuration",

@@ -22,31 +22,34 @@ pub mod wkb;
 /// A free port for a local tunnel.
 ///
 /// `portpicker` only accepts ports that are also free on IPv6, so it finds none on a computer
-/// without IPv6. The system then picks a port on the IPv4 loopback address.
+/// without IPv6. The system then picks a port that is free on every IPv4 address, because a
+/// tunnel may also listen for the local network.
 pub fn pick_local_port() -> Option<u16> {
-    portpicker::pick_unused_port().or_else(pick_ipv4_loopback_port)
+    or_ipv4_port(portpicker::pick_unused_port())
 }
 
-fn pick_ipv4_loopback_port() -> Option<u16> {
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).ok()?;
-    listener.local_addr().ok().map(|address| address.port())
+fn or_ipv4_port(picked: Option<u16>) -> Option<u16> {
+    picked.or_else(|| {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        listener.local_addr().ok().map(|address| address.port())
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_ipv4_loopback_port, pick_local_port};
+    use super::{or_ipv4_port, pick_local_port};
     use std::net::{Ipv4Addr, TcpListener};
 
     #[test]
     fn a_picked_tunnel_port_can_be_bound() {
-        let port = pick_local_port().expect("a free local port");
-        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("bind the picked port");
-    }
-
-    #[test]
-    fn a_tunnel_port_is_found_without_ipv6() {
-        let port = pick_ipv4_loopback_port().expect("a free IPv4 port");
-        assert_ne!(port, 0);
-        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("bind the picked port");
+        // `None` is what `portpicker` returns without IPv6.
+        for port in [pick_local_port(), or_ipv4_port(None)] {
+            let port = port.expect("a free local port");
+            assert_ne!(port, 0);
+            for address in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED] {
+                TcpListener::bind((address, port)).expect("bind the picked port");
+            }
+        }
+        assert_eq!(or_ipv4_port(Some(1)), Some(1), "a port that was found is kept");
     }
 }

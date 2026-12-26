@@ -3538,7 +3538,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             auth_rejection_time_initial: Some(std::time::Duration::ZERO),
             ..Default::default()
         };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let port = dbx_driver_support::pick_local_port().expect("no free port");
         let mut server = PasswordThenTotpServer;
         let task = tokio::spawn(async move {
             let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
@@ -3661,7 +3661,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
     async fn start_accept_none_server() -> (u16, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let port = dbx_driver_support::pick_local_port().expect("no free port");
         let mut server = AcceptNoneServer;
         let task = tokio::spawn(async move {
             let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
@@ -3891,7 +3891,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let ssh_port = portpicker::pick_unused_port().expect("no free port");
+        let ssh_port = dbx_driver_support::pick_local_port().expect("no free port");
         let target = Arc::new(std::sync::Mutex::new(None));
         let mut server = DirectEchoServer { target: target.clone() };
         let server_task = tokio::spawn(async move {
@@ -3980,7 +3980,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
     ) -> (u16, Arc<std::sync::Mutex<Option<(String, u32)>>>, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let ssh_port = portpicker::pick_unused_port().expect("no free port");
+        let ssh_port = dbx_driver_support::pick_local_port().expect("no free port");
         let target = Arc::new(std::sync::Mutex::new(None));
         let mut server = DirectEchoServer { target: target.clone() };
         let server_task = tokio::spawn(async move {
@@ -4198,7 +4198,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let port = dbx_driver_support::pick_local_port().expect("no free port");
         let command = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut server = NetcatFallbackServer { command: command.clone() };
         let server_task = tokio::spawn(async move {
@@ -4255,7 +4255,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let port = dbx_driver_support::pick_local_port().expect("no free port");
         let command = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut server = NetcatFallbackServer { command: command.clone() };
         let server_task = tokio::spawn(async move {
@@ -4511,7 +4511,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         // ever reached the authentication phase.
         let server_config = server::Config { keys: vec![server_key], methods: MethodSet::all(), ..Default::default() };
 
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let port = dbx_driver_support::pick_local_port().expect("no free port");
         let mut server = MitmServer { password_attempted: password_attempted.clone() };
         let server_task = tokio::spawn(async move {
             let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
@@ -4622,7 +4622,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             auth_rejection_time_initial: Some(std::time::Duration::ZERO),
             ..Default::default()
         };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let port = dbx_driver_support::pick_local_port().expect("no free port");
         let mut server = KeyOnceThenRejectServer { publickey_attempts };
         let task = tokio::spawn(async move {
             let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;

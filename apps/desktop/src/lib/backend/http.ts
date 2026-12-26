@@ -2464,7 +2464,8 @@ export async function analyzeEditableQueryEditability(sql: string): Promise<Quer
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return post("/api/query/prepare-data-grid-save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return post("/api/query/prepare-data-grid-save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {

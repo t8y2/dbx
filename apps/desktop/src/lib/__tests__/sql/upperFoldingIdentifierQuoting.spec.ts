@@ -85,9 +85,11 @@ describe("star and select-all expansions honor identifier quoting disabled (#173
     expect(itemOf(true)?.apply).toBe(databaseType === "dameng" ? '"OrderId", "userId", "COL3"' : '"OrderId", "userId", COL3');
   });
 
-  it("leaves postgres and mysql quoting untouched when quoting is disabled", () => {
+  it("applies the setting to postgres but leaves mysql quoting untouched", () => {
     for (const [databaseType, expected] of [
-      ["postgres", '"OrderId", t."userId"'],
+      // #17794: PostgreSQL is a folding dialect too, so the setting now reaches it;
+      // delimiter-required names stay quoted.
+      ["postgres", "OrderId, t.userId"],
       ["mysql", "`OrderId`, t.`userId`"],
     ] as const) {
       const items = buildSqlCompletionItems("SELECT t. FROM abc t", "SELECT t.".length, {

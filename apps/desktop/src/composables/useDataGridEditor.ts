@@ -163,6 +163,8 @@ export interface UseDataGridEditorOptions {
   confirmSaveRequest?: ComputedRef<((request: DataGridSaveConfirmationRequest) => Promise<boolean>) | undefined>;
   /** `生成 SQL 时包含数据库名` — qualify saved tables with their database. */
   includeDatabaseNameInSaveSql?: ComputedRef<boolean>;
+  /** `生成 SQL 时为标识符添加引号` — false omits optional identifier quotes in saved statements (#17794). */
+  quoteIdentifiersInSaveSql?: ComputedRef<boolean>;
   initialEditColumn?: ComputedRef<number>;
   /** Converts a grid value to the text presented by the cell editor. */
   cellEditorText?: (value: CellValue, columnIndex: number) => string;
@@ -443,6 +445,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     dataGridQuickEntryEnabled = computed(() => false),
     confirmDangerousRowDeletion = computed(() => true),
     includeDatabaseNameInSaveSql = computed(() => false),
+    quoteIdentifiersInSaveSql = computed(() => true),
     initialEditColumn,
     cellEditorText,
     normalizeEditorInput,
@@ -2149,6 +2152,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       deletedRows: [...snapshot.deletedRows],
       newRows: snapshot.newRows,
       includeDatabaseName: includeDatabaseNameInSaveSql.value,
+      quoteIdentifiers: quoteIdentifiersInSaveSql.value,
     };
   }
 

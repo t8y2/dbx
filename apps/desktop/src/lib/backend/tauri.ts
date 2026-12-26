@@ -2995,7 +2995,8 @@ export interface DataGridSavePreparation {
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return invoke("prepare_data_grid_save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return invoke("prepare_data_grid_save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {

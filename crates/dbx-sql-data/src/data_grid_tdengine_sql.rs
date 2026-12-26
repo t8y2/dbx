@@ -189,6 +189,7 @@ fn build_tdengine_delete_statement(
         row,
         options.table_meta.columns.as_deref().unwrap_or(&[]),
         None,
+        true,
     );
     if where_clause.is_empty() {
         return None;

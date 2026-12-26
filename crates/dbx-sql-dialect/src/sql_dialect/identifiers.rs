@@ -600,6 +600,15 @@ fn is_simple_unquoted_identifier(name: &str) -> bool {
         && chars.all(|ch| ch == '_' || ch == '$' || ch.is_ascii_alphanumeric())
 }
 
+/// Whether a PostgreSQL-family identifier may be written without delimiters
+/// when optional identifier quotes are turned off: PostgreSQL accepts these
+/// characters in a bare name, and unquoted names fold to lowercase, so an
+/// ordinary name still addresses the same object. Reserved words and names the
+/// grammar cannot carry bare keep their quotes (#17794).
+pub fn is_optional_postgres_identifier(name: &str) -> bool {
+    is_simple_unquoted_identifier(name) && !is_postgres_reserved_identifier(&name.to_ascii_lowercase())
+}
+
 /// SAP HANA 2.0 / Cloud `RESERVED_KEYWORDS` plus core SQL reserved words that
 /// must remain double-quoted in INSERT table/column references.
 pub fn is_saphana_reserved_identifier(name: &str) -> bool {

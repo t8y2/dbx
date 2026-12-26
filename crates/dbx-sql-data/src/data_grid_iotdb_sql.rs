@@ -166,7 +166,9 @@ fn build_iotdb_insert_statement(
     }
     let columns = insert_pairs
         .iter()
-        .map(|(column, _)| data_grid_identifier(Some(DatabaseType::Iotdb), column, options.identifier_quote.as_deref()))
+        .map(|(column, _)| {
+            data_grid_identifier(Some(DatabaseType::Iotdb), column, options.identifier_quote.as_deref(), true)
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let values = insert_pairs
@@ -199,6 +201,7 @@ fn build_iotdb_delete_statement(
         row,
         iotdb_column_info(options),
         options.identifier_quote.as_deref(),
+        true,
     );
     if where_clause.is_empty() {
         return None;

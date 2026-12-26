@@ -1,6 +1,7 @@
 import { useI18n } from "vue-i18n";
 import { uuid } from "@/lib/common/utils";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { getPlatform } from "@/lib/backend/platform";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -36,7 +37,7 @@ function uniqueDropNode(nodes: TreeNode[], id: string) {
   return match;
 }
 
-export function useFileDrop() {
+export function useFileDrop(appliedUiScale: () => number = () => 1) {
   const { t } = useI18n();
   const connectionStore = useConnectionStore();
   const queryStore = useQueryStore();
@@ -54,10 +55,13 @@ export function useFileDrop() {
     const droppedPaths = paths.filter(isSqlFilePath);
     if (!droppedPaths.length || !position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return paths;
 
-    // Tauri reports physical pixels. Hit-test the actual row, including sticky
-    // headers, before any asynchronous file work can change the visible tree.
-    const dpr = window.devicePixelRatio;
-    const scale = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    // Wry passes WebView2 client pixels but GTK widget coordinates and macOS
+    // points. Only WebView2 needs the display scale as well as page zoom.
+    const platform = getPlatform();
+    if (platform === "unknown") return paths;
+    const scale = platform === "windows" ? window.devicePixelRatio : appliedUiScale();
+    if (!Number.isFinite(scale) || scale <= 0) return paths;
+    // Hit-test before asynchronous file work can change the visible tree.
     const row = document.elementFromPoint(position.x / scale, position.y / scale)?.closest<HTMLElement>(".connection-tree-scroll-shell [data-node-id]");
     if (!row?.dataset.nodeId) return paths;
     const node = uniqueDropNode(connectionStore.treeNodes, row.dataset.nodeId);

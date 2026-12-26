@@ -86,6 +86,8 @@ const previews = ref<SqlFilePreview[]>([]);
 const encoding = ref<SqlFileEncoding>("auto");
 const resolveIncludes = ref(false);
 const previewError = ref("");
+// Native pickers and database creation can outlive the dialog that started them.
+let dialogGeneration = 0;
 let previewGeneration = 0;
 let selectedSources: Array<string | File> = [];
 const activePreviewPath = ref("");
@@ -125,13 +127,17 @@ watch(filePathDisplay, (value) => (pathInput.value = value), { immediate: true }
 
 async function commitPathInput() {
   if (!isDesktopRuntime || executionLocked.value || selectingFile.value || loadingPreview.value) return;
+  // An unchanged file name may itself contain the multi-file separator.
+  if (pathInput.value === filePathDisplay.value) return;
   const paths = parseSqlFilePathInput(pathInput.value);
   if (paths.length === 0 || paths.join("; ") === filePathDisplay.value) {
     pathInput.value = filePathDisplay.value;
     return;
   }
   const typed = pathInput.value;
+  const session = dialogGeneration;
   await loadPreviews(paths, true);
+  if (session !== dialogGeneration) return;
   // Failed load: keep what was typed so the path can be corrected.
   pathInput.value = previews.value.length > 0 ? filePathDisplay.value : typed;
 }
@@ -361,6 +367,7 @@ watch(canUseManualTransaction, (supported) => {
 });
 onBeforeUnmount(() => {
   store.sqlFileExecutionBusy = false;
+  ++dialogGeneration;
   ++previewGeneration;
   disposed = true;
   if (!running.value) void releaseManagedPreviews();
@@ -429,9 +436,10 @@ watch([restoreSelectedTables, canSelectTables, () => previews.value[0]?.filePath
 const canStart = computed(() => {
   const connection = selectedConnection.value;
   if (previewError.value || previews.value.length === 0 || !connection || executionLocked.value || loadingPreview.value || loadingDatabases.value) return false;
-  if (props.prefillDroppedPaths?.length && connection.id === props.prefillConnectionId) {
-    if (!targetNamespace.value.trim()) return false;
-    if (props.prefillSchema && schemaPickerApplies.value && targetNamespace.value === props.prefillDatabase && !targetSchema.value.trim()) return false;
+  if (props.prefillDroppedPaths?.length) {
+    if (!targetNamespace.value || targetNamespace.value !== targetNamespace.value.trim()) return false;
+    if (schemaPickerApplies.value && targetSchema.value !== targetSchema.value.trim()) return false;
+    if (connection.id === props.prefillConnectionId && props.prefillSchema && schemaPickerApplies.value && targetNamespace.value === props.prefillDatabase && !targetSchema.value.trim()) return false;
   }
   if (restoreSelectedTables.value && (loadingTables.value || tableScanError.value || selectedTables.value.length === 0)) return false;
   let hasDatabaseContext = false;
@@ -549,6 +557,8 @@ function chooseNamespace(names: string[], id: string) {
   const connection = store.getConfig(id);
   const optionsAreSchemas = namespaceOptionsAreSchemas(connection);
   const preferred = preferredTarget.value?.connectionId === id ? preferredTarget.value : undefined;
+  // A database name from the drop is not a selection on another connection.
+  if (props.prefillDroppedPaths?.length && !preferred) return "";
   const preferredNamespace = preferred ? (optionsAreSchemas ? preferred.schema : preferred.database) : optionsAreSchemas ? (id === props.prefillConnectionId ? props.prefillSchema : undefined) : props.prefillDatabase;
   const configuredNamespace = optionsAreSchemas ? (connection?.default_schema ?? "") : (connection?.database ?? "");
   const currentNamespace = targetNamespace.value.trim();
@@ -556,7 +566,7 @@ function chooseNamespace(names: string[], id: string) {
   if (preferredNamespace && names.includes(preferredNamespace)) return preferredNamespace;
   // A dropped script targets a specific tree row. If it has disappeared,
   // require a new selection before the user can start execution.
-  if (props.prefillDroppedPaths?.length && id === props.prefillConnectionId) return "";
+  if (props.prefillDroppedPaths?.length) return "";
   if (names.length > 0) {
     if (configuredNamespace && names.includes(configuredNamespace)) return configuredNamespace;
     return names.length === 1 ? names[0] : "";
@@ -660,6 +670,9 @@ function resetExecution() {
 function resetState() {
   ++previewGeneration;
   selectedSources = [];
+  pathInput.value = filePathDisplay.value;
+  newDatabaseOpen.value = false;
+  creatingDatabase.value = false;
   previewError.value = "";
   const initialTarget = resolveInitialTarget();
   previews.value = [];
@@ -699,6 +712,7 @@ function openNewDatabase() {
 
 /** Create the database on the target connection, then select it so the file restores into it. */
 async function createTargetDatabase() {
+  const session = dialogGeneration;
   const id = connectionId.value;
   const connection = selectedConnection.value;
   const name = newDatabaseName.value.trim();
@@ -723,7 +737,7 @@ async function createTargetDatabase() {
     if (result === undefined) return;
     await store.ensureVisibleDatabase(id, name);
     await store.loadDatabases(id, { force: true });
-    if (!open.value || connectionId.value !== id) return;
+    if (session !== dialogGeneration || !open.value || connectionId.value !== id) return;
     newDatabaseOpen.value = false;
     newDatabaseName.value = "";
     // The reload keeps the current namespace when the list contains it, so select the new database first.
@@ -733,7 +747,7 @@ async function createTargetDatabase() {
   } catch (error) {
     toast(t("sqlFile.newDatabaseFailed", { message: formatError(error) }), { persistent: true });
   } finally {
-    creatingDatabase.value = false;
+    if (session === dialogGeneration) creatingDatabase.value = false;
   }
 }
 
@@ -874,21 +888,24 @@ async function selectFile() {
     fileInput.value?.click();
     return;
   }
+  const session = dialogGeneration;
   selectingFile.value = true;
   try {
     const { open } = await import("@tauri-apps/plugin-dialog");
+    if (session !== dialogGeneration) return;
     const selected = await open({
       multiple: true,
       filters: [{ name: "SQL package", extensions: ["sql", "gz", "zip", "nb3"] }],
     });
+    if (session !== dialogGeneration) return;
     const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
     if (paths.length > 0) {
       await loadPreviews(paths, true);
     }
   } catch (e: any) {
-    toast(e?.message || String(e), 5000);
+    if (session === dialogGeneration) toast(e?.message || String(e), 5000);
   } finally {
-    selectingFile.value = false;
+    if (session === dialogGeneration) selectingFile.value = false;
   }
 }
 
@@ -934,6 +951,7 @@ async function refreshTargetAfterImport(target: SqlFileExecutionTarget) {
 async function startExecution() {
   if (!canStart.value || previews.value.length === 0) return;
   const generation = previewGeneration;
+  const initialConnectionId = connectionId.value;
   const target = sqlFileExecutionTarget();
   // Await the unlock guard only when it can actually prompt/block (effectively
   // read-only); writable or already-unlocked connections stay synchronous so
@@ -957,8 +975,10 @@ async function startExecution() {
     if (!confirmed) return;
   }
 
-  // A confirmation may have yielded while the file or encoding changed.
+  // The confirmation applies only to the files and target the user reviewed.
   if (!canStart.value || generation !== previewGeneration) return;
+  const currentTarget = sqlFileExecutionTarget();
+  if (initialConnectionId !== connectionId.value || currentTarget.database !== target.database || currentTarget.schema !== target.schema) return;
   resetPerFileState();
   refreshedTarget.value = false;
   const batchId = uuid();
@@ -1186,6 +1206,7 @@ watch(
   open,
   (value) => {
     if (!value) {
+      ++dialogGeneration;
       ++previewGeneration;
       if (!running.value) void releaseManagedPreviews();
       if (manualTransaction.value && running.value) void cancelExecution();

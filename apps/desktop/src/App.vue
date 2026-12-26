@@ -430,7 +430,7 @@ const {
     return prepareUpdateWithDraftRecovery(() => updatePreparation!.prepare());
   },
 });
-const { setupFileDrop } = useFileDrop();
+const { setupFileDrop } = useFileDrop(() => appliedUiScale.value);
 const { openSqlFile } = useSqlFilePicker();
 
 const isDesktop = isTauriRuntime();

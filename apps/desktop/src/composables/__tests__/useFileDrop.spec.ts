@@ -9,8 +9,12 @@ import { useFileDrop } from "../useFileDrop";
 const webview = vi.hoisted(() => ({ onDragDropEvent: vi.fn() }));
 const runtime = vi.hoisted(() => ({ isTauriRuntime: vi.fn(() => true) }));
 const toast = vi.hoisted(() => vi.fn());
+const pickFiles = vi.hoisted(() => vi.fn());
+const requestConfirmation = vi.hoisted(() => vi.fn());
 const api = vi.hoisted(() => ({
   buildDroppedFilePreviewSql: vi.fn(),
+  buildCreateDatabaseSql: vi.fn(async () => "CREATE DATABASE newdb"),
+  executeQuery: vi.fn(),
   readExternalSqlFileSnapshot: vi.fn().mockResolvedValue({ content: "select 1" }),
   executeSqlFiles: vi.fn(),
   listenSqlFileProgress: vi.fn(async () => () => {}),
@@ -19,6 +23,7 @@ const api = vi.hoisted(() => ({
   listSchemas: vi.fn(async () => ["sales"]),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => webview }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pickFiles }));
 vi.mock("@/lib/backend/api", () => api);
 vi.mock("@/lib/backend/tauriRuntime", () => runtime);
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => store }));
@@ -26,16 +31,24 @@ vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => query }));
 vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { externalSqlEditorMaxMb: 64 } }) }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
-vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () => ({}) }));
+vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () => ({ requestConfirmation }) }));
 vi.mock("@/composables/useSqlHighlighter", () => ({ useSqlHighlighter: () => ({ highlight: (sql: string) => sql }) }));
 vi.mock("@/composables/useExportTracker", () => ({ useExportTracker: () => ({ addSqlFileTask: () => ({}), updateSqlFileTask: vi.fn() }) }));
 vi.mock("@/components/ui/dialog", () => ({ Dialog: "section", DialogScrollContent: "div", DialogHeader: "header", DialogTitle: "h2", DialogFooter: "footer" }));
 vi.mock("@/components/ui/tooltip", () => ({ Tooltip: "div", TooltipTrigger: "div", TooltipContent: "div" }));
-vi.mock("@/components/ui/select", () => ({ Select: () => null, SelectTrigger: "div", SelectContent: "div", SelectValue: "div", SelectItem: "div" }));
-vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", () => ({ default: () => null }));
+vi.mock("@/components/ui/select", () => ({
+  Select: { props: ["modelValue"], emits: ["update:modelValue"], template: `<input :value="modelValue" @change="$emit('update:modelValue', $event.target.value)" />` },
+  SelectTrigger: "div",
+  SelectContent: "div",
+  SelectValue: "div",
+  SelectItem: "div",
+}));
+vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", () => ({
+  default: { props: ["modelValue"], emits: ["update:modelValue"], template: `<input data-test-namespace :value="modelValue" @change="$emit('update:modelValue', $event.target.value)" />` },
+}));
 
 const connections = [
-  { id: "target", db_type: "postgres" },
+  { id: "target", db_type: "postgres", is_production: false },
   { id: "active", db_type: "mysql" },
   { id: "redis", db_type: "redis" },
 ];
@@ -44,6 +57,8 @@ const store = reactive({
   connections,
   getConfig: (id: string) => connections.find((config) => config.id === id),
   ensureConnected: vi.fn(),
+  ensureVisibleDatabase: vi.fn(),
+  loadDatabases: vi.fn(),
   sqlFileSource: null as unknown,
   sqlFileExecutionBusy: false,
 });
@@ -57,6 +72,7 @@ const query = {
 };
 const database: TreeNode = { type: "database", id: "target:db", connectionId: "target", database: "db", label: "display alias" };
 const path = "C:\\WeChat Files\\脚本.sql";
+let appliedUiScale = 1;
 const drop = (paths = [path], position = { x: 30, y: 60 }) => webview.onDragDropEvent.mock.calls[0]![0]({ payload: { type: "drop", paths, position } });
 
 beforeEach(async () => {
@@ -66,8 +82,10 @@ beforeEach(async () => {
   api.listDatabases.mockResolvedValue([{ name: "db" }]);
   document.body.innerHTML = '<div class="connection-tree-scroll-shell"><div data-node-id="target:db"><span></span></div></div>';
   vi.spyOn(document, "elementFromPoint").mockReturnValue(document.querySelector("span"));
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
   vi.stubGlobal("devicePixelRatio", 1.5);
-  await useFileDrop().setupFileDrop();
+  appliedUiScale = 1;
+  await useFileDrop(() => appliedUiScale).setupFileDrop();
 });
 
 afterEach(() => {
@@ -88,9 +106,40 @@ describe("SQL file drops", () => {
     expect(api.executeSqlFiles).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Windows NT 10.0", 2.5, 1.25, 2.5],
+    ["Macintosh; Intel Mac OS X", 2, 1, 1],
+    ["Macintosh; Intel Mac OS X", 2, 1.25, 1.25],
+    ["X11; Linux x86_64", 2, 1, 1],
+    ["X11; Linux x86_64", 2.5, 1.25, 1.25],
+  ] as const)("hits the intended database on %s at DPR %s and page zoom %s", async (ua, dpr, zoom, nativeScale) => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ua);
+    vi.stubGlobal("devicePixelRatio", dpr);
+    appliedUiScale = zoom;
+    const target = document.querySelector("span")!;
+    const other = document.createElement("div");
+    other.dataset.nodeId = "target:other";
+    target.parentElement!.after(other);
+    store.treeNodes = [database, { ...database, id: "target:other", database: "other" }];
+    vi.mocked(document.elementFromPoint).mockImplementation((_, y) => (Math.abs(y - 360) < 10 ? target : other));
+    await drop([path], { x: 80 * nativeScale, y: 360 * nativeScale });
+    expect(store.sqlFileSource).toMatchObject({ connectionId: "target", database: "db" });
+    expect(document.elementFromPoint).toHaveBeenCalledWith(80, 360);
+  });
+
+  it("keeps the editor route when the coordinate system is uncertain", async () => {
+    vi.stubGlobal("devicePixelRatio", NaN);
+    await drop();
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("unknown");
+    await drop();
+    expect(document.elementFromPoint).not.toHaveBeenCalled();
+    expect(store.sqlFileSource).toBeNull();
+    expect(query.openExternalSqlFile).toHaveBeenCalledTimes(2);
+  });
+
   it("queues all SQL paths once, in order, and leaves other files to the normal handler", async () => {
     store.treeNodes = [{ ...database, type: "schema", schema: "sales" }];
-    vi.stubGlobal("devicePixelRatio", NaN);
+    vi.stubGlobal("devicePixelRatio", 1);
     await drop([path, "mongo.js", "second.SQL"]);
     expect(document.elementFromPoint).toHaveBeenCalledWith(30, 60);
     expect(store.sqlFileSource).toEqual({ connectionId: "target", database: "db", schema: "sales", droppedPaths: [path, "second.SQL"] });
@@ -159,8 +208,123 @@ describe("SQL file drops", () => {
     const app = createApp(() => h(Dialog, { open: open.value, prefillConnectionId: "target", prefillDatabase: "db", prefillSchema, prefillDroppedPaths: paths }));
     const root = document.body.appendChild(document.createElement("div"));
     app.mount(root);
-    return { app, open, root };
+    const execute = () => root.querySelector<HTMLButtonElement>("footer button:last-child")!;
+    return { app, open, root, execute };
   }
+
+  it.each(["same name", "lookup failed"])("requires a fresh database choice after switching connections (%s)", async (reason) => {
+    const { app, root, execute } = await mountExecutionDialog([path], "sales");
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      if (reason === "lookup failed") api.listDatabases.mockRejectedValueOnce(new Error("offline"));
+      else api.listDatabases.mockResolvedValueOnce([{ name: "db" }, { name: "other" }]);
+      const connection = root.querySelector<HTMLInputElement>("[data-sql-file-connection]")!;
+      for (const id of ["active", "target", "active"]) {
+        api.listDatabases.mockClear();
+        connection.value = id;
+        connection.dispatchEvent(new Event("change"));
+        await vi.waitFor(() => expect(api.listDatabases).toHaveBeenCalledWith(id));
+        await nextTick();
+        expect(execute().disabled).toBe(true);
+      }
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it.each(["[data-test-namespace]", "[data-sql-file-schema] input"])("blocks a later choice in %s that execution would trim to a different identifier", async (selector) => {
+    api.listDatabases.mockResolvedValue([{ name: "db" }, { name: "other " }]);
+    api.listSchemas.mockResolvedValueOnce(["sales", "other "]);
+    const { app, root, execute } = await mountExecutionDialog([path], "sales");
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      const select = root.querySelector<HTMLInputElement>(selector)!;
+      select.value = "other ";
+      select.dispatchEvent(new Event("change"));
+      await nextTick();
+      expect(execute().disabled).toBe(true);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("does not execute a confirmed script after the schema changes", async () => {
+    const gate = Promise.withResolvers<boolean>();
+    requestConfirmation.mockReturnValueOnce(gate.promise);
+    store.connections[0]!.is_production = true;
+    api.listSchemas.mockResolvedValueOnce(["sales", "other"]);
+    const { app, root, execute } = await mountExecutionDialog([path], "sales");
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      execute().click();
+      expect(requestConfirmation).toHaveBeenCalledOnce();
+      const schema = root.querySelector<HTMLInputElement>("[data-sql-file-schema] input")!;
+      schema.value = "other";
+      schema.dispatchEvent(new Event("change"));
+      gate.resolve(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(execute().disabled).toBe(false);
+      expect(api.executeSqlFiles).not.toHaveBeenCalled();
+    } finally {
+      store.connections[0]!.is_production = false;
+      app.unmount();
+    }
+  });
+
+  it("keeps the dropped paths intact on blur even when a file name contains a semicolon", async () => {
+    const paths = ["/tmp/one;two.sql", path];
+    const { app, root, execute } = await mountExecutionDialog(paths);
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      const input = root.querySelector<HTMLInputElement>('input[placeholder="sqlFile.selectSqlFile"]')!;
+      expect(input.value).toBe(paths.join("; "));
+      input.focus();
+      input.blur();
+      await nextTick();
+      expect(api.previewSqlFile).toHaveBeenCalledTimes(2);
+      expect(execute().disabled).toBe(false);
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it.each(["file picker", "database creation"])("ignores a late %s result after reopening for a new drop", async (operation) => {
+    const gate = Promise.withResolvers<string[]>();
+    const paths = ["first.sql"];
+    const { app, root, open, execute } = await mountExecutionDialog(paths, "sales");
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      if (operation === "file picker") {
+        pickFiles.mockReturnValueOnce(gate.promise);
+        Array.from(root.querySelectorAll("button"))
+          .find((button) => button.textContent?.includes("sqlFile.browse"))!
+          .click();
+        await vi.waitFor(() => expect(pickFiles).toHaveBeenCalledOnce());
+      } else {
+        api.executeQuery.mockReturnValueOnce(gate.promise);
+        root.querySelector<HTMLButtonElement>("[data-sql-file-new-database]")!.click();
+        await nextTick();
+        const input = root.querySelector<HTMLInputElement>("[data-sql-file-new-database-form] input")!;
+        input.value = "newdb";
+        input.dispatchEvent(new Event("input"));
+        await nextTick();
+        root.querySelector<HTMLButtonElement>("[data-sql-file-new-database-form] button")!.click();
+        await vi.waitFor(() => expect(api.executeQuery).toHaveBeenCalledOnce());
+      }
+      open.value = false;
+      await nextTick();
+      paths[0] = "next.sql";
+      open.value = true;
+      await vi.waitFor(() => expect(api.previewSqlFile).toHaveBeenCalledWith("next.sql", "auto"));
+      api.listDatabases.mockResolvedValue([{ name: "db" }, { name: "newdb" }]);
+      gate.resolve(["stale.sql"]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      execute().click();
+      await vi.waitFor(() => expect(api.executeSqlFiles).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "target", database: "db", schema: "sales" }), ["next.sql"]));
+    } finally {
+      app.unmount();
+    }
+  });
 
   it.each(["absent", "unavailable"])("blocks execution instead of falling back to the default schema when the dropped schema is %s", async (reason) => {
     if (reason === "absent") api.listSchemas.mockResolvedValueOnce(["public"]);

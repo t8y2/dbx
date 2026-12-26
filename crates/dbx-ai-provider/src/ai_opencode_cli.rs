@@ -686,6 +686,7 @@ mod tests {
             claude_code_cli_env: Default::default(),
             pi_agent_cli_path: None,
             pi_agent_cli_env: Default::default(),
+            pi_agent_cli_load_extensions: false,
             opencode_cli_path: None,
             opencode_cli_env: Default::default(),
             opencode_cli_version: None,

@@ -11059,6 +11059,9 @@ pub(crate) fn clear_ai_config_device_paths(config: &mut AiConfig) {
     config.codex_cli_path = None;
     config.claude_code_cli_path = None;
     config.pi_agent_cli_path = None;
+    // Extension loading is a per-device opt-in: never carry it across devices
+    // through sync, where `~/.pi/agent` extensions differ.
+    config.pi_agent_cli_load_extensions = false;
     config.opencode_cli_path = None;
     config.cursor_cli_path = None;
     config.grok_cli_path = None;
@@ -11073,7 +11076,8 @@ fn preserve_ai_config_device_paths(remote: &mut AiConfig, local: &AiConfig) {
             remote.claude_code_cli_path.clone_from(&local.claude_code_cli_path)
         }
         (AiProvider::PiAgentCli, AiProvider::PiAgentCli) => {
-            remote.pi_agent_cli_path.clone_from(&local.pi_agent_cli_path)
+            remote.pi_agent_cli_path.clone_from(&local.pi_agent_cli_path);
+            remote.pi_agent_cli_load_extensions = local.pi_agent_cli_load_extensions;
         }
         (AiProvider::OpenCodeCli, AiProvider::OpenCodeCli) => {
             remote.opencode_cli_path.clone_from(&local.opencode_cli_path)
@@ -17735,6 +17739,7 @@ mod tests {
                 claude_code_cli_env: std::collections::HashMap::new(),
                 pi_agent_cli_path: None,
                 pi_agent_cli_env: std::collections::HashMap::new(),
+                pi_agent_cli_load_extensions: false,
                 opencode_cli_path: None,
                 opencode_cli_env: std::collections::HashMap::new(),
                 opencode_cli_version: None,
@@ -18152,6 +18157,33 @@ mod tests {
         assert!(encrypted.is_some_and(|value| value.starts_with("dbxenc1.")));
         assert_eq!(storage.load_ai_configs().await.unwrap()[0].config.api_key, "sk-test");
         std::fs::remove_file(&db).ok();
+    }
+
+    #[test]
+    fn pi_agent_extension_opt_in_is_device_local() {
+        let mut config = make_ai_config("pi", true).config;
+        config.provider = AiProvider::PiAgentCli;
+        config.pi_agent_cli_path = Some("/opt/homebrew/bin/pi".to_string());
+        config.pi_agent_cli_load_extensions = true;
+
+        super::clear_ai_config_device_paths(&mut config);
+        assert!(config.pi_agent_cli_path.is_none());
+        assert!(!config.pi_agent_cli_load_extensions);
+
+        let mut remote = make_ai_config("pi-remote", false).config;
+        remote.provider = AiProvider::PiAgentCli;
+        remote.pi_agent_cli_load_extensions = true;
+        let mut local = make_ai_config("pi-local", false).config;
+        local.provider = AiProvider::PiAgentCli;
+        local.pi_agent_cli_path = Some("/opt/homebrew/bin/pi".to_string());
+        local.pi_agent_cli_load_extensions = false;
+        super::preserve_ai_config_device_paths(&mut remote, &local);
+        assert_eq!(remote.pi_agent_cli_path.as_deref(), Some("/opt/homebrew/bin/pi"));
+        assert!(!remote.pi_agent_cli_load_extensions);
+
+        local.pi_agent_cli_load_extensions = true;
+        super::preserve_ai_config_device_paths(&mut remote, &local);
+        assert!(remote.pi_agent_cli_load_extensions);
     }
 
     #[tokio::test]

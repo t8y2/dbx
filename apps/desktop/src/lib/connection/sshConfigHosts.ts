@@ -14,7 +14,7 @@ export function applySshConfigHostAliasPrefill(target: SshTunnelConfig, hosts: r
   if (!entry) return;
   if (target.user === DEFAULT_SSH_USER && entry.user) target.user = entry.user;
   if (target.port === DEFAULT_SSH_PORT && entry.port) target.port = entry.port;
-  if (!target.key_path && entry.identity_file) {
+  if (!target.key_path && !target.private_key?.trim() && entry.identity_file) {
     target.key_path = entry.identity_file;
     if ((!target.auth_method || target.auth_method === "password") && !target.password?.trim()) {
       target.auth_method = "key";

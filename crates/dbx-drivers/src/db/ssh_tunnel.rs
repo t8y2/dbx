@@ -446,6 +446,7 @@ pub async fn connect_and_authenticate(
     ssh_user: &str,
     ssh_password: &str,
     ssh_key_path: &str,
+    ssh_private_key: &str,
     ssh_key_passphrase: &str,
     use_ssh_agent: bool,
     ssh_agent_sock_path: &str,
@@ -569,7 +570,7 @@ pub async fn connect_and_authenticate(
     if auth_method == "key+password" {
         // Attempt the private key first (when supplied), then decide whether a
         // password fallback is safe to attempt.
-        let try_password = if ssh_key_path.is_empty() {
+        let try_password = if !has_configured_ssh_key(ssh_key_path, ssh_private_key) {
             // No key configured: only attempt password if the "none" probe
             // showed the server advertises it — otherwise we would leak the
             // password to any endpoint that rejected our (empty) key.
@@ -578,11 +579,7 @@ pub async fn connect_and_authenticate(
                 _ => false,
             }
         } else {
-            validate_file_path(ssh_key_path, |_| false)?;
-
-            let passphrase = if ssh_key_passphrase.is_empty() { None } else { Some(ssh_key_passphrase) };
-            let key_pair =
-                load_ssh_private_key(ssh_key_path, passphrase).map_err(|e| format!("Failed to load SSH key: {e}"))?;
+            let key_pair = load_configured_ssh_private_key(ssh_key_path, ssh_private_key, ssh_key_passphrase)?;
             let auth_res = tokio::time::timeout(
                 connect_timeout,
                 session.authenticate_publickey(
@@ -666,17 +663,13 @@ pub async fn connect_and_authenticate(
 
     // "none" was rejected — fall back to the configured credential method.
     // When auth_method is set, only try the matching method.
-    let try_key = auth_method.is_empty() && !ssh_key_path.is_empty() || auth_method == "key";
+    let try_key =
+        auth_method.is_empty() && has_configured_ssh_key(ssh_key_path, ssh_private_key) || auth_method == "key";
     let try_password = auth_method.is_empty() && !ssh_password.is_empty() || auth_method == "password";
     let try_agent = auth_method.is_empty() && use_ssh_agent || auth_method == "agent";
 
     if try_key {
-        // Validate SSH key file path
-        validate_file_path(ssh_key_path, |_| false)?;
-
-        let passphrase = if ssh_key_passphrase.is_empty() { None } else { Some(ssh_key_passphrase) };
-        let key_pair =
-            load_ssh_private_key(ssh_key_path, passphrase).map_err(|e| format!("Failed to load SSH key: {e}"))?;
+        let key_pair = load_configured_ssh_private_key(ssh_key_path, ssh_private_key, ssh_key_passphrase)?;
         let auth_res = tokio::time::timeout(
             connect_timeout,
             session.authenticate_publickey(
@@ -1214,6 +1207,32 @@ pub fn load_ssh_private_key(path: &str, passphrase: Option<&str>) -> Result<Priv
     decode_ssh_private_key(&secret, passphrase)
 }
 
+fn has_configured_ssh_key(ssh_key_path: &str, ssh_private_key: &str) -> bool {
+    !ssh_private_key.trim().is_empty() || !ssh_key_path.trim().is_empty()
+}
+
+pub fn decode_inline_ssh_private_key(secret: &str, passphrase: Option<&str>) -> Result<PrivateKey, String> {
+    // Strip a leading UTF-8 BOM and normalize line endings so keys copied across
+    // OSes/clipboards decode cleanly while keeping the buffer zeroized on drop.
+    let stripped = secret.strip_prefix('\u{FEFF}').unwrap_or(secret);
+    let normalized = Zeroizing::new(stripped.replace("\r\n", "\n").replace('\r', "\n"));
+    decode_ssh_private_key(normalized.trim(), passphrase)
+}
+
+fn load_configured_ssh_private_key(
+    ssh_key_path: &str,
+    ssh_private_key: &str,
+    ssh_key_passphrase: &str,
+) -> Result<PrivateKey, String> {
+    let passphrase = if ssh_key_passphrase.is_empty() { None } else { Some(ssh_key_passphrase) };
+    if !ssh_private_key.trim().is_empty() {
+        return decode_inline_ssh_private_key(ssh_private_key, passphrase)
+            .map_err(|e| format!("Failed to load SSH key: {e}"));
+    }
+    validate_file_path(ssh_key_path, |_| false)?;
+    load_ssh_private_key(ssh_key_path, passphrase).map_err(|e| format!("Failed to load SSH key: {e}"))
+}
+
 fn is_ssh_key_character_encoding_error(error: &str) -> bool {
     error.contains("SshKey: character encoding invalid")
 }
@@ -1580,9 +1599,10 @@ async fn tunnel_reconnect_loop(
     host_key_host: String,
     host_key_port: u16,
     ssh_user: String,
-    ssh_password: String,
+    ssh_password: Zeroizing<String>,
     ssh_key_path: String,
-    ssh_key_passphrase: String,
+    ssh_private_key: Zeroizing<String>,
+    ssh_key_passphrase: Zeroizing<String>,
     use_ssh_agent: bool,
     ssh_agent_sock_path: String,
     ssh_agent_key_fingerprint: String,
@@ -1628,6 +1648,7 @@ async fn tunnel_reconnect_loop(
                 &ssh_user,
                 &ssh_password,
                 &ssh_key_path,
+                &ssh_private_key,
                 &ssh_key_passphrase,
                 use_ssh_agent,
                 &ssh_agent_sock_path,
@@ -1809,6 +1830,7 @@ impl TunnelManager {
         ssh_user: &str,
         ssh_password: &str,
         ssh_key_path: &str,
+        ssh_private_key: &str,
         ssh_key_passphrase: &str,
         use_ssh_agent: bool,
         ssh_agent_sock_path: &str,
@@ -1830,6 +1852,7 @@ impl TunnelManager {
             ssh_user,
             ssh_password,
             ssh_key_path,
+            ssh_private_key,
             ssh_key_passphrase,
             use_ssh_agent,
             ssh_agent_sock_path,
@@ -1857,6 +1880,7 @@ impl TunnelManager {
         ssh_user: &str,
         ssh_password: &str,
         ssh_key_path: &str,
+        ssh_private_key: &str,
         ssh_key_passphrase: &str,
         use_ssh_agent: bool,
         ssh_agent_sock_path: &str,
@@ -1890,6 +1914,7 @@ impl TunnelManager {
             ssh_user,
             ssh_password,
             ssh_key_path,
+            ssh_private_key,
             ssh_key_passphrase,
             use_ssh_agent,
             ssh_agent_sock_path,
@@ -1926,6 +1951,7 @@ impl TunnelManager {
         ssh_user: &str,
         ssh_password: &str,
         ssh_key_path: &str,
+        ssh_private_key: &str,
         ssh_key_passphrase: &str,
         use_ssh_agent: bool,
         ssh_agent_sock_path: &str,
@@ -1954,6 +1980,7 @@ impl TunnelManager {
             ssh_user,
             ssh_password,
             ssh_key_path,
+            ssh_private_key,
             ssh_key_passphrase,
             use_ssh_agent,
             ssh_agent_sock_path,
@@ -2107,6 +2134,7 @@ impl TunnelManager {
                 &hop.user,
                 &hop.password,
                 &hop.key_path,
+                &hop.private_key,
                 &hop.key_passphrase,
                 hop.use_ssh_agent,
                 &hop.ssh_agent_sock_path,
@@ -2222,6 +2250,7 @@ async fn spawn_tunnel(
     ssh_user: &str,
     ssh_password: &str,
     ssh_key_path: &str,
+    ssh_private_key: &str,
     ssh_key_passphrase: &str,
     use_ssh_agent: bool,
     ssh_agent_sock_path: &str,
@@ -2244,6 +2273,7 @@ async fn spawn_tunnel(
         ssh_user,
         ssh_password,
         ssh_key_path,
+        ssh_private_key,
         ssh_key_passphrase,
         use_ssh_agent,
         ssh_agent_sock_path,
@@ -2269,6 +2299,7 @@ async fn spawn_socks5_proxy(
     ssh_user: &str,
     ssh_password: &str,
     ssh_key_path: &str,
+    ssh_private_key: &str,
     ssh_key_passphrase: &str,
     use_ssh_agent: bool,
     ssh_agent_sock_path: &str,
@@ -2287,6 +2318,7 @@ async fn spawn_socks5_proxy(
         ssh_user,
         ssh_password,
         ssh_key_path,
+        ssh_private_key,
         ssh_key_passphrase,
         use_ssh_agent,
         ssh_agent_sock_path,
@@ -2312,6 +2344,7 @@ async fn spawn_tunnel_target(
     ssh_user: &str,
     ssh_password: &str,
     ssh_key_path: &str,
+    ssh_private_key: &str,
     ssh_key_passphrase: &str,
     use_ssh_agent: bool,
     ssh_agent_sock_path: &str,
@@ -2336,6 +2369,7 @@ async fn spawn_tunnel_target(
         ssh_user,
         ssh_password,
         ssh_key_path,
+        ssh_private_key,
         ssh_key_passphrase,
         use_ssh_agent,
         ssh_agent_sock_path,
@@ -2355,9 +2389,10 @@ async fn spawn_tunnel_target(
         host_key_host.to_string(),
         host_key_port,
         ssh_user.to_string(),
-        ssh_password.to_string(),
+        Zeroizing::new(ssh_password.to_string()),
         ssh_key_path.to_string(),
-        ssh_key_passphrase.to_string(),
+        Zeroizing::new(ssh_private_key.to_string()),
+        Zeroizing::new(ssh_key_passphrase.to_string()),
         use_ssh_agent,
         ssh_agent_sock_path.to_string(),
         ssh_agent_key_fingerprint.to_string(),
@@ -2735,6 +2770,7 @@ mod tests {
             user: "user".to_string(),
             password: "secret".to_string(),
             key_path: String::new(),
+            private_key: String::new(),
             key_passphrase: String::new(),
             connect_timeout_secs: 5,
             expose_lan: false,
@@ -3574,6 +3610,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "secret",
             "",
             "",
+            "",
             false,
             "",
             "",
@@ -3621,6 +3658,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "user",
             "",
             key_path.to_str().unwrap(),
+            "",
             "",
             false,
             "",
@@ -3731,6 +3769,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                             "",
                             "",
                             "",
+                            "",
                             false,
                             "",
                             "",
@@ -3749,6 +3788,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                             "127.0.0.1",
                             port,
                             "user",
+                            "",
                             "",
                             "",
                             "",
@@ -3914,6 +3954,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                 "",
                 "",
                 "",
+                "",
                 false,
                 "",
                 "",
@@ -3932,6 +3973,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                 "127.0.0.1",
                 ssh_port,
                 "user",
+                "",
                 "",
                 "",
                 "",
@@ -4011,6 +4053,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                 "127.0.0.1",
                 ssh_port,
                 "user",
+                "",
                 "",
                 "",
                 "",
@@ -4221,6 +4264,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                 "",
                 "",
                 "",
+                "",
                 false,
                 "",
                 "",
@@ -4278,6 +4322,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                 "",
                 "",
                 "",
+                "",
                 false,
                 "",
                 "",
@@ -4323,6 +4368,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "ssh-target.invalid",
             2222,
             "user",
+            "",
             "",
             "",
             "",
@@ -4377,6 +4423,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "",
             "",
             "",
+            "",
             false,
             "",
             "",
@@ -4425,6 +4472,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "",
             "",
             "",
+            "",
             false,
             "",
             "",
@@ -4443,6 +4491,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "ssh-target.invalid",
             2222,
             "user",
+            "",
             "",
             "",
             "",
@@ -4658,6 +4707,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                 "",
                 &key_path,
                 "",
+                "",
                 false,
                 "",
                 "",
@@ -4703,6 +4753,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                 "user",
                 "",
                 &key_path,
+                "",
                 "",
                 false,
                 "",
@@ -4755,6 +4806,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
                 "user",
                 "",
                 &key_path,
+                "",
                 "",
                 false,
                 "",
@@ -4820,6 +4872,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "user",
             "",
             key_path.to_str().unwrap(),
+            "",
             "",
             false,
             "",
@@ -5096,6 +5149,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "user",
             "",
             key_path.to_str().unwrap(),
+            "",
             passphrase,
             false,
             "",
@@ -5118,6 +5172,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "user",
             "",
             key_path.to_str().unwrap(),
+            "",
             "wrong-passphrase",
             false,
             "",
@@ -5146,6 +5201,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             "",
             key_path.to_str().unwrap(),
             "",
+            "",
             false,
             "",
             "",
@@ -5161,6 +5217,95 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         };
         assert!(missing_err.contains("Failed to load SSH key:"), "{missing_err}");
         assert!(missing_err.contains("requires a passphrase"), "{missing_err}");
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn connect_and_authenticate_accepts_inline_private_key_with_crlf_and_bom() {
+        let _guard = prompt_test_lock().lock().await;
+        ssh_prompt::clear_ssh_prompt_gateway();
+
+        let rsa = openssl::rsa::Rsa::generate(2048).expect("generate 2048-bit RSA key");
+        let passphrase = "inline-key-passphrase";
+        let encrypted_pem = String::from_utf8(
+            rsa.private_key_to_pem_passphrase(openssl::symm::Cipher::des_ede3_cbc(), passphrase.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        let expected_client_pub = decode_ssh_private_key(&encrypted_pem, Some(passphrase))
+            .expect("decode encrypted RSA key")
+            .public_key()
+            .clone();
+
+        // Simulate Windows clipboard paste with UTF-8 BOM, CRLF endings, and surrounding whitespace.
+        let pasted_pem = format!("\u{FEFF}  {}  \r\n", encrypted_pem.replace('\n', "\r\n"));
+
+        let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
+        let config = Arc::new(server::Config { keys: vec![server_key], ..Default::default() });
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind test ssh listener");
+        let port = listener.local_addr().unwrap().port();
+        let mut srv = AcceptExpectedPublicKeyServer { expected_key: expected_client_pub };
+        let server_task = tokio::spawn(async move {
+            let _ = srv.run_on_socket(config, &listener).await;
+        });
+
+        let dir = tempdir().unwrap();
+        let known_hosts_path = dir.path().join("known_hosts");
+        HostKeyVerifier::new(known_hosts_path.clone()).learn("127.0.0.1", port, &test_server_public_key()).unwrap();
+
+        // Inline private key authenticates directly without touching disk — even when
+        // key_path points to a non-existent path (inline takes precedence).
+        for auth_method in ["key", "key+password", ""] {
+            let session = connect_and_authenticate(
+                "127.0.0.1",
+                port,
+                "127.0.0.1",
+                port,
+                "user",
+                "",
+                "/nonexistent/path/that/must/not/be/read",
+                &pasted_pem,
+                passphrase,
+                false,
+                "",
+                "",
+                auth_method,
+                5,
+                &known_hosts_path,
+                "",
+            )
+            .await
+            .unwrap_or_else(|err| panic!("inline RSA key should authenticate for auth_method={auth_method:?}: {err}"));
+            drop(session);
+        }
+
+        // Wrong passphrase must fail cleanly and never echo raw PEM material.
+        let wrong_err = match connect_and_authenticate(
+            "127.0.0.1",
+            port,
+            "127.0.0.1",
+            port,
+            "user",
+            "",
+            "",
+            &pasted_pem,
+            "wrong-passphrase",
+            false,
+            "",
+            "",
+            "key",
+            5,
+            &known_hosts_path,
+            "",
+        )
+        .await
+        {
+            Ok(_) => panic!("wrong passphrase must fail"),
+            Err(err) => err,
+        };
+        assert!(wrong_err.contains("Failed to load SSH key:"), "{wrong_err}");
+        assert!(wrong_err.contains("Invalid passphrase"), "{wrong_err}");
+        assert!(!wrong_err.contains("BEGIN RSA PRIVATE KEY"), "{wrong_err}");
 
         server_task.abort();
     }

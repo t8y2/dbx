@@ -235,9 +235,9 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
     const exactNameOnly = options.matchMode === "exact" && !options.regexMode;
     pagedTreeSearch = matcher
       ? (label, node) => {
-          if (matcher(label)) return true;
+          if (matcher(label, "object")) return true;
           const alias = !exactNameOnly && sidebarDatabaseAlias(node);
-          return !!alias && !!matcher(alias);
+          return !!alias && !!matcher(alias, "object");
         }
       : null;
     if (pagedTreeSearch) {

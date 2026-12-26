@@ -1433,9 +1433,7 @@ pub fn build_data_grid_conditional_update_sql(options: DataGridConditionalUpdate
 }
 
 pub fn build_hive_table_properties_sql(options: HiveTablePropertiesSqlOptions) -> String {
-    if options.database_type == Some(DatabaseType::Transwarp)
-        && options.property_name.eq_ignore_ascii_case("transactional")
-    {
+    if is_inceptor_family(options.database_type) && options.property_name.eq_ignore_ascii_case("transactional") {
         let database = options.schema.as_deref().unwrap_or("default").replace('\'', "''");
         let table = options.table_name.replace('\'', "''");
         return format!(
@@ -2221,7 +2219,7 @@ fn build_data_grid_save_statements(
         }
         statements.push(data_grid_save_statement(
             options.database_type,
-            if options.database_type == Some(DatabaseType::Transwarp) {
+            if is_inceptor_family(options.database_type) {
                 format!("INSERT INTO {table} ({columns}) SELECT {values}")
             } else {
                 format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
@@ -2369,7 +2367,7 @@ fn build_data_grid_rollback_statements(
         } else {
             statements.push(data_grid_statement(
                 options.database_type,
-                if options.database_type == Some(DatabaseType::Transwarp) {
+                if is_inceptor_family(options.database_type) {
                     format!("INSERT INTO {table} ({columns}) SELECT {values}")
                 } else {
                     format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
@@ -3474,6 +3472,12 @@ enum OracleTemporalKind {
 
 fn is_oracle_family(database_type: Option<DatabaseType>) -> bool {
     matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle))
+}
+
+/// Inceptor-family engines (Transwarp, Argo) share Hive-compatible SQL quirks
+/// (system.tables_v metadata, INSERT ... SELECT instead of VALUES).
+fn is_inceptor_family(database_type: Option<DatabaseType>) -> bool {
+    matches!(database_type, Some(DatabaseType::Transwarp | DatabaseType::Argo))
 }
 
 pub fn format_oracle_temporal_literal(text: &str, data_type: Option<&str>) -> Option<String> {
@@ -4936,11 +4940,10 @@ pub fn is_grid_insert_omitted_column(
     include_computed_columns: bool,
 ) -> bool {
     is_synthetic_row_id(database_type, name)
-        || is_postgres_tsvector_column(database_type, column_info)
         || is_sqlserver_rowversion_column(database_type, column_info)
-        || (!include_computed_columns
-            && (is_non_identity_generated_column(column_info)
-                || is_sqlserver_computed_column(database_type, column_info)))
+        || ((!include_computed_columns || database_type == Some(DatabaseType::Postgres))
+            && is_non_identity_generated_column(column_info))
+        || (!include_computed_columns && is_sqlserver_computed_column(database_type, column_info))
 }
 
 fn is_grid_update_omitted_column(
@@ -4978,22 +4981,12 @@ fn is_clickhouse_partition_key_column(
         })
 }
 
-fn is_postgres_tsvector_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
-    database_type == Some(DatabaseType::Postgres)
-        && column_info.map(|column| is_postgres_tsvector_type(&column.data_type)).unwrap_or(false)
-}
-
-fn is_postgres_tsvector_type(data_type: &str) -> bool {
-    let normalized = data_type.trim().trim_matches('"').to_ascii_lowercase();
-    normalized == "tsvector" || normalized.ends_with(".tsvector")
-}
-
 /// SQL Server `timestamp`/`rowversion` columns are server-generated counters:
-/// like PostgreSQL `tsvector` they can never take an explicit INSERT value
-/// ("Cannot insert an explicit value into a timestamp column"), so they are
-/// omitted unconditionally. The grid copy path carries table metadata
-/// (sys.columns) types here, where the column surfaces as `timestamp`;
-/// result-set types (`varbinary` on TDS) would not identify it.
+/// they can never take an explicit INSERT value ("Cannot insert an explicit
+/// value into a timestamp column"), so they are omitted unconditionally. The
+/// grid copy path carries table metadata (sys.columns) types here, where the
+/// column surfaces as `timestamp`; result-set types (`varbinary` on TDS) would
+/// not identify it.
 fn is_sqlserver_rowversion_column(
     database_type: Option<DatabaseType>,
     column_info: Option<&DataGridColumnInfo>,
@@ -5022,6 +5015,15 @@ fn is_sqlserver_computed_column(database_type: Option<DatabaseType>, column_info
 
 pub fn is_non_identity_generated_column(column_info: Option<&DataGridColumnInfo>) -> bool {
     let extra = column_info.and_then(|column| column.extra.as_deref()).unwrap_or("").to_ascii_lowercase();
+    let mut parts = extra.split_whitespace();
+    let is_generated_expression = parts.next() == Some("generated")
+        && parts.next() == Some("always")
+        && parts.next().is_some_and(|part| {
+            part.starts_with("as(") || (part == "as" && parts.next().is_some_and(|next| next.starts_with('(')))
+        });
+    if is_generated_expression {
+        return true;
+    }
     (extra.contains("generated always as") || extra.contains("virtual generated") || extra.contains("stored generated"))
         && !extra.contains("identity")
 }
@@ -8602,8 +8604,8 @@ mod tests {
     }
 
     #[test]
-    fn builds_copy_insert_statement_omits_postgres_tsvector_columns() {
-        let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+    fn builds_copy_insert_statement_omits_generated_postgres_tsvector_but_keeps_regular() {
+        let generated_statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
@@ -8615,13 +8617,53 @@ mod tests {
                 columns: Some(vec![
                     column("id", "integer", false, None),
                     column("title", "text", false, None),
-                    column("search_vector", "tsvector", true, None),
+                    column(
+                        "search_vector",
+                        "tsvector",
+                        true,
+                        Some("generated always as (to_tsvector('simple', title)) stored"),
+                    ),
                 ]),
             }),
             columns: vec!["id".to_string(), "title".to_string(), "search_vector".to_string()],
             column_types: None,
             source_columns: None,
             rows: vec![vec![json!(1), json!("Hello"), json!("'hello':1A")]],
+            primary_key_mode: DataGridPrimaryKeyMode::Include,
+            include_computed_columns: true,
+            include_database_name: true,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+
+        assert_eq!(
+            generated_statement.as_deref(),
+            Some("INSERT INTO \"public\".\"articles\" (\"id\", \"title\") VALUES (1, 'Hello');")
+        );
+
+        let regular_statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            table_meta: Some(DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("public".to_string()),
+                table_name: "articles".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    column("id", "integer", false, None),
+                    column("title", "text", false, None),
+                    column("search_vector", "tsvector", false, None),
+                ]),
+            }),
+            columns: vec!["id".to_string(), "title".to_string(), "search_vector".to_string()],
+            column_types: None,
+            source_columns: None,
+            rows: vec![
+                vec![json!(1), json!("Hello"), json!("'hello':1A")],
+                vec![json!(2), json!("Escaped"), json!("'back\\\\slash':3B 'o''clock':1,2A")],
+            ],
             primary_key_mode: DataGridPrimaryKeyMode::Include,
             include_computed_columns: false,
             include_database_name: true,
@@ -8631,8 +8673,12 @@ mod tests {
         });
 
         assert_eq!(
-            statement.as_deref(),
-            Some("INSERT INTO \"public\".\"articles\" (\"id\", \"title\") VALUES (1, 'Hello');")
+            regular_statement.as_deref(),
+            Some(
+                "INSERT INTO \"public\".\"articles\" (\"id\", \"title\", \"search_vector\") VALUES\n\
+                 (1, 'Hello', '''hello'':1A'),\n\
+                 (2, 'Escaped', E'''back\\\\\\\\slash'':3B ''o''''clock'':1,2A');"
+            )
         );
     }
 
@@ -10301,35 +10347,94 @@ mod tests {
 
     #[test]
     fn transwarp_grid_insert_and_restore_use_select_syntax() {
+        // Argo shares the Inceptor SQL lineage: INSERT ... VALUES is not accepted,
+        // grid saves and rollback restores must use INSERT ... SELECT.
+        for database_type in [DatabaseType::Transwarp, DatabaseType::Argo] {
+            let options = DataGridSaveStatementOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("default".to_string()),
+                    table_name: "events".to_string(),
+                    primary_keys: vec![],
+                    columns: Some(vec![column("id", "int", true, None), column("name", "string", true, None)]),
+                },
+                columns: vec!["id".to_string(), "name".to_string()],
+                source_columns: None,
+                rows: vec![vec![json!(1), json!("before")]],
+                dirty_rows: vec![],
+                deleted_rows: vec![0],
+                new_rows: vec![vec![json!(2), json!("after")]],
+                include_database_name: false,
+            };
+            let result = prepare_data_grid_save(options);
+            assert!(
+                result
+                    .statements
+                    .iter()
+                    .any(|sql| sql.contains("INSERT INTO `default`.`events` (`id`, `name`) SELECT 2, 'after'")),
+                "{database_type:?}: {:?}",
+                result.statements
+            );
+            assert!(
+                result
+                    .rollback_statements
+                    .iter()
+                    .any(|sql| sql.contains("INSERT INTO `default`.`events` (`id`, `name`) SELECT 1, 'before'")),
+                "{database_type:?}: {:?}",
+                result.rollback_statements
+            );
+        }
+    }
+
+    #[test]
+    fn argo_keyless_delete_builds_row_predicate() {
         let options = DataGridSaveStatementOptions {
-            database_type: Some(DatabaseType::Transwarp),
+            database_type: Some(DatabaseType::Argo),
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: None,
-                schema: Some("default".to_string()),
-                table_name: "events".to_string(),
+                schema: Some("ncreport_wt".to_string()),
+                table_name: "credit_card_wt".to_string(),
                 primary_keys: vec![],
-                columns: Some(vec![column("id", "int", true, None), column("name", "string", true, None)]),
+                columns: Some(vec![
+                    column("id", "int", false, None),
+                    column("manger_name", "string", true, None),
+                    column("user_id", "string", true, None),
+                ]),
             },
-            columns: vec!["id".to_string(), "name".to_string()],
+            columns: vec!["id".to_string(), "manger_name".to_string(), "user_id".to_string()],
             source_columns: None,
-            rows: vec![vec![json!(1), json!("before")]],
+            rows: vec![vec![json!(88668), json!("贷后机"), Value::Null]],
             dirty_rows: vec![],
             deleted_rows: vec![0],
-            new_rows: vec![vec![json!(2), json!("after")]],
+            new_rows: vec![],
             include_database_name: false,
         };
         let result = prepare_data_grid_save(options);
-        assert!(result
-            .statements
-            .iter()
-            .any(|sql| sql.contains("INSERT INTO `default`.`events` (`id`, `name`) SELECT 2, 'after'")));
-        assert!(result
-            .rollback_statements
-            .iter()
-            .any(|sql| sql.contains("INSERT INTO `default`.`events` (`id`, `name`) SELECT 1, 'before'")));
+        assert_eq!(result.validation_error, None);
+        assert!(result.statements.iter().any(|sql| sql.contains(
+            "DELETE FROM `ncreport_wt`.`credit_card_wt` WHERE `id` = 88668 AND `manger_name` = '贷后机' AND `user_id` IS NULL"
+        )));
+    }
+
+    #[test]
+    fn argo_transactional_property_uses_system_table() {
+        let sql = build_hive_table_properties_sql(HiveTablePropertiesSqlOptions {
+            database_type: Some(DatabaseType::Argo),
+            schema: Some("analytics".to_string()),
+            table_name: "events".to_string(),
+            property_name: "transactional".to_string(),
+        });
+        assert_eq!(
+            sql,
+            "SELECT transactional FROM system.tables_v WHERE database_name = 'analytics' AND table_name = 'events'"
+        );
     }
 
     #[test]

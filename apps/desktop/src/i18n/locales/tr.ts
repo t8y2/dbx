@@ -3025,6 +3025,7 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Sonuçlar yükleme sınırını aştı, bu yüzden yalnızca ilk {count} satır yüklendi. Sayfa başına satır yalnızca yüklenen veriyi sayfalar; eksiksiz bir sonuç için zaman aralığını daraltın veya filtre ekleyin.",
     cut: "Kes",
     appendNextPage: "Sonraki sayfayı ekle",
+    loadTableData: "Verileri yükle",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",
@@ -4607,6 +4608,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Mevcut bağlantıları zorla kapattıktan sonra sil",
     dropDatabaseCloseConnectionsHint: "SQL Server, başka oturumlar tarafından hâlâ kullanılan bir veritabanının silinmesine izin vermez. Silmeden önce bu oturumlar zorla kesilir (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); bu oturumlarda çalışan sorgular ve commit edilmemiş işlemler geri alınır.",
     tableNameFilterCopyFrom: "Mevcut filtre kurallarından kopyala",
+    openDataWithFilters: "Koşullara göre veri aç",
   },
   visibleDatabases: {
     title: "Görünür Veritabanları",

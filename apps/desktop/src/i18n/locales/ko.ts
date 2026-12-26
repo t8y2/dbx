@@ -4009,6 +4009,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "LIKE 패턴과 일치",
     filterBuilderNotLikePattern: "LIKE 패턴과 일치하지 않음",
     appendNextPage: "다음 페이지 추가",
+    loadTableData: "데이터 불러오기",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",
@@ -5704,6 +5705,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "기존 연결을 강제로 닫은 후 삭제",
     dropDatabaseCloseConnectionsHint: "SQL Server는 다른 세션에서 아직 사용 중인 데이터베이스를 삭제하는 것을 허용하지 않습니다. 삭제 전에 이러한 세션을 강제로 연결 해제하며(SET SINGLE_USER WITH ROLLBACK IMMEDIATE), 해당 세션에서 실행 중인 쿼리와 커밋되지 않은 트랜잭션은 롤백됩니다.",
     tableNameFilterCopyFrom: "기존 필터 규칙 복사",
+    openDataWithFilters: "조건에 따라 데이터 열기",
   },
   visibleDatabases: {
     title: "표시할 데이터베이스",

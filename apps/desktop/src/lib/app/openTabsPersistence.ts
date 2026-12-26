@@ -81,6 +81,7 @@ export interface SavedOpenTab {
   resultPageLimit?: number;
   resultPageOffset?: number;
   whereInput?: string;
+  awaitingDataFilterConfirmation?: boolean;
   pinned?: boolean;
   mode?: QueryTab["mode"];
   pluginWorkbench?: QueryTab["pluginWorkbench"];
@@ -285,6 +286,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.resultPageLimit !== undefined ? { resultPageLimit: tab.resultPageLimit } : {}),
       ...(tab.resultPageOffset !== undefined ? { resultPageOffset: tab.resultPageOffset } : {}),
       ...(tab.whereInput !== undefined ? { whereInput: tab.whereInput } : {}),
+      ...(tab.mode === "data" && tab.awaitingDataFilterConfirmation ? { awaitingDataFilterConfirmation: true } : {}),
       pinned: tab.pinned,
       mode: tab.mode,
       ...(tab.pluginWorkbench ? { pluginWorkbench: tab.pluginWorkbench } : {}),
@@ -389,6 +391,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
       return {
         ...tab,
         mode,
+        awaitingDataFilterConfirmation: mode === "data" && tab.awaitingDataFilterConfirmation === true ? true : undefined,
         mongoQueryLanguage: tab.mongoQueryLanguage === "sql" ? "sql" : undefined,
         sql,
         isExecuting: false,

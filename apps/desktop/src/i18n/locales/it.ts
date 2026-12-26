@@ -4050,6 +4050,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Corrisponde al modello LIKE",
     filterBuilderNotLikePattern: "Non corrisponde al modello LIKE",
     appendNextPage: "Aggiungi pagina successiva",
+    loadTableData: "Carica dati",
   },
   exportProgress: {
     recoveryTitle: "Eliminare l'esportazione di cui non è stata confermata la fine?",
@@ -5769,6 +5770,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server non consente di eliminare un database ancora occupato da altre sessioni. Prima dell'eliminazione queste sessioni verranno disconnesse forzatamente (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); le query in esecuzione e le transazioni non confermate verranno annullate.",
     tableNameFilterCopyFrom: "Copia regole di filtro esistenti",
+    openDataWithFilters: "Apri dati con filtri",
   },
   visibleDatabases: {
     title: "Database Visibili",

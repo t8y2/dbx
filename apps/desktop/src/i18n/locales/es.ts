@@ -4188,6 +4188,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Coincide con el patrón LIKE",
     filterBuilderNotLikePattern: "No coincide con el patrón LIKE",
     appendNextPage: "Añadir página siguiente",
+    loadTableData: "Cargar datos",
   },
   exportProgress: {
     recoveryTitle: "¿Eliminar la exportación cuyo final no se ha confirmado?",
@@ -5966,6 +5967,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server no permite eliminar una base de datos que todavía está en uso por otras sesiones. Antes de eliminarla, se forzará la desconexión de esas sesiones (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); las consultas que estén ejecutando y las transacciones sin confirmar se revertirán.",
     tableNameFilterCopyFrom: "Copiar reglas de filtro existentes",
+    openDataWithFilters: "Abrir datos con filtros",
   },
   visibleDatabases: {
     title: "Bases de datos visibles",

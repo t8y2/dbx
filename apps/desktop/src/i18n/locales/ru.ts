@@ -4139,6 +4139,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Соответствует шаблону LIKE",
     filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
     appendNextPage: "Добавить следующую страницу",
+    loadTableData: "Загрузить данные",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",
@@ -5894,6 +5895,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server не позволяет удалить базу данных, которая всё ещё используется другими сеансами. Перед удалением эти сеансы будут принудительно отключены (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); выполняемые ими запросы и незафиксированные транзакции будут откатаны.",
     tableNameFilterCopyFrom: "Копировать существующие правила фильтрации",
+    openDataWithFilters: "Открыть данные с фильтрами",
   },
   visibleDatabases: {
     title: "Видимые базы данных",

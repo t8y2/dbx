@@ -2030,6 +2030,15 @@ function refreshQueryEditorCompletionCache(): boolean {
   return true;
 }
 
+const canSetFiltersBeforeDataLoad = computed(() => !!activeDataTabTableMeta.value && activeEffectiveDatabaseType.value !== "victoriametrics" && activeEffectiveDatabaseType.value !== "nebula");
+const unavailableDataOrderBy = computed({
+  get: () => (props.activeTab.structuredOrderByInput ? restoredDataTabReloadFilters(props.activeTab).orderBy : props.activeTab.orderByInput) ?? "",
+  set: (value: string) => {
+    props.activeTab.orderByInput = value;
+    props.activeTab.structuredOrderByInput = undefined;
+  },
+});
+
 function reloadUnavailableDataTab() {
   const { whereInput, orderBy } = restoredDataTabReloadFilters(props.activeTab);
   emit("reload", props.activeTab.id, undefined, undefined, whereInput, orderBy);
@@ -2039,7 +2048,7 @@ watch(
   () => props.activeTab.id,
   () => {
     if (!settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen) return;
-    if (canReloadUnavailableDataTab(props.activeTab)) reloadUnavailableDataTab();
+    if (!props.activeTab.awaitingDataFilterConfirmation && canReloadUnavailableDataTab(props.activeTab)) reloadUnavailableDataTab();
   },
   { immediate: true },
 );
@@ -4210,21 +4219,37 @@ defineExpose({
           :cancelling="activeTab.isCancelling"
           @cancel="emit('cancel', activeTab.id)"
         />
-        <div v-else class="h-full flex flex-col items-center justify-center gap-3 text-muted-foreground text-sm">
-          <Inbox class="h-8 w-8 opacity-60" />
-          <div>{{ t("grid.dataUnavailable") }}</div>
-          <div class="text-xs text-muted-foreground/70 inline-flex items-center gap-1">
-            <span>{{ t("grid.dataUnavailableHintPrefix") }}</span>
-            <kbd v-for="key in modRKeys" :key="key" class="min-w-5 rounded border border-border/60 bg-muted/50 px-1.5 py-0.5 text-center font-mono text-[12px] leading-none text-muted-foreground shadow-xs">{{ key }}</kbd>
-            <span>{{ t("grid.dataUnavailableHintSuffix") }}</span>
-            <HelpTooltip :label="t('settings.autoReloadRestoredDataTabsOnOpen')">
-              {{ t("grid.dataUnavailableAutoReloadHint", { setting: t("settings.autoReloadRestoredDataTabsOnOpen"), section: t("settings.navigationTab") }) }}
-            </HelpTooltip>
-          </div>
-          <Button variant="outline" size="sm" class="h-7 gap-1.5" @click="reloadUnavailableDataTab()">
-            <RefreshCcw class="h-3.5 w-3.5" />
-            {{ t("grid.refresh") }}
-          </Button>
+        <div v-else class="h-full flex flex-col items-center justify-center gap-3 px-4 text-muted-foreground text-sm">
+          <form v-if="canSetFiltersBeforeDataLoad" class="flex w-full max-w-xl flex-col gap-3" @submit.prevent="reloadUnavailableDataTab()">
+            <label class="flex flex-col gap-1.5 text-xs font-medium">
+              WHERE
+              <Input :model-value="activeTab.whereInput ?? ''" aria-label="WHERE" class="font-mono text-foreground" @update:model-value="(value) => (activeTab.whereInput = String(value))" />
+            </label>
+            <label v-if="settingsStore.editorSettings.dataGridOrderByVisible !== false" class="flex flex-col gap-1.5 text-xs font-medium">
+              ORDER BY
+              <Input v-model="unavailableDataOrderBy" aria-label="ORDER BY" class="font-mono text-foreground" />
+            </label>
+            <Button type="submit" size="sm" class="self-end gap-1.5">
+              <RefreshCcw class="h-3.5 w-3.5" />
+              {{ t("grid.loadTableData") }}
+            </Button>
+          </form>
+          <template v-else>
+            <Inbox class="h-8 w-8 opacity-60" />
+            <div>{{ t("grid.dataUnavailable") }}</div>
+            <div class="text-xs text-muted-foreground/70 inline-flex items-center gap-1">
+              <span>{{ t("grid.dataUnavailableHintPrefix") }}</span>
+              <kbd v-for="key in modRKeys" :key="key" class="min-w-5 rounded border border-border/60 bg-muted/50 px-1.5 py-0.5 text-center font-mono text-[12px] leading-none text-muted-foreground shadow-xs">{{ key }}</kbd>
+              <span>{{ t("grid.dataUnavailableHintSuffix") }}</span>
+              <HelpTooltip :label="t('settings.autoReloadRestoredDataTabsOnOpen')">
+                {{ t("grid.dataUnavailableAutoReloadHint", { setting: t("settings.autoReloadRestoredDataTabsOnOpen"), section: t("settings.navigationTab") }) }}
+              </HelpTooltip>
+            </div>
+            <Button variant="outline" size="sm" class="h-7 gap-1.5" @click="reloadUnavailableDataTab()">
+              <RefreshCcw class="h-3.5 w-3.5" />
+              {{ t("grid.refresh") }}
+            </Button>
+          </template>
         </div>
       </div>
     </template>

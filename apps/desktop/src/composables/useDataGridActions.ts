@@ -396,6 +396,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       };
       try {
         reconcileOracleTableType(tab);
+        tab.awaitingDataFilterConfirmation = undefined;
         const whereChanged = (whereInput?.trim() ?? "") !== (tab.whereInput?.trim() ?? "");
         tab.whereInput = whereInput ?? "";
         queryStore.clearInvalidDataTabSort(tab.id);

@@ -3350,6 +3350,7 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Hasil melebihi batas pemuatan, sehingga hanya {count} baris pertama yang dimuat. Baris per halaman hanya memaginasi data yang dimuat; persempit rentang waktu atau tambahkan filter untuk mendapatkan hasil lengkap.",
     cut: "Potong",
     appendNextPage: "Tambahkan halaman berikutnya",
+    loadTableData: "Muat data",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",
@@ -4957,6 +4958,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server tidak mengizinkan database dihapus jika masih digunakan oleh sesi lain. Sebelum dihapus, sesi tersebut akan diputus secara paksa (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); kueri yang sedang berjalan dan transaksi yang belum di-commit akan di-rollback.",
     tableNameFilterCopyFrom: "Salin aturan filter yang ada",
+    openDataWithFilters: "Buka data dengan filter",
   },
   visibleDatabases: {
     title: "Database yang Terlihat",

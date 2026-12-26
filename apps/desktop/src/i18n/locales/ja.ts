@@ -4360,6 +4360,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "LIKE パターンに一致",
     filterBuilderNotLikePattern: "LIKE パターンに一致しない",
     appendNextPage: "次のページを追加",
+    loadTableData: "データを読み込む",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",
@@ -6132,6 +6133,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "既存の接続を強制終了してから削除",
     dropDatabaseCloseConnectionsHint: "SQL Server では、他のセッションが使用中のデータベースを削除できません。削除する前にこれらのセッションを強制的に切断します（SET SINGLE_USER WITH ROLLBACK IMMEDIATE）。実行中のクエリと未コミットのトランザクションはロールバックされます。",
     tableNameFilterCopyFrom: "既存のフィルタールールをコピー",
+    openDataWithFilters: "条件付きでデータを開く",
   },
   visibleDatabases: {
     title: "表示するデータベース",

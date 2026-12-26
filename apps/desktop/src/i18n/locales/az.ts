@@ -3032,6 +3032,7 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Nəticələr yükləmə limitini aşdığı üçün yalnız ilk {count} sətir yükləndi. Səhifə üzrə sətir sayı yalnız yüklənmiş məlumatları səhifələyir; tam nəticəni əldə etmək üçün vaxt aralığını qısaldın və ya süzgəclər əlavə edin.",
     cut: "Kəs",
     appendNextPage: "Növbəti səhifəni əlavə et",
+    loadTableData: "Məlumatları yüklə",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",
@@ -4635,6 +4636,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server digər sessiyalar tərəfindən istifadə olunan verilənlər bazasının silinməsinə icazə vermir. Silməzdən əvvəl bu sessiyalar məcburi şəkildə ayrılır (SET SINGLE_USER WITH ROLLBACK IMMEDIATE), onların icra etdiyi sorğular və təsdiqlənməmiş tranzaksiyalar geri qaytarılacaq.",
     tableNameFilterCopyFrom: "Mövcud filtr qaydalarını kopyala",
+    openDataWithFilters: "Şərtlərə uyğun məlumatları aç",
   },
   visibleDatabases: {
     title: "Görünən verilənlər bazaları",

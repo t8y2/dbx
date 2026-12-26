@@ -4105,6 +4105,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Correspond au motif LIKE",
     filterBuilderNotLikePattern: "Ne correspond pas au motif LIKE",
     appendNextPage: "Ajouter la page suivante",
+    loadTableData: "Charger les données",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",
@@ -5883,6 +5884,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server n'autorise pas la suppression d'une base de données encore utilisée par d'autres sessions. Avant la suppression, ces sessions sont déconnectées de force (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) ; les requêtes en cours d'exécution et les transactions non validées sont annulées.",
     tableNameFilterCopyFrom: "Copier les règles de filtrage existantes",
+    openDataWithFilters: "Ouvrir les données avec des filtres",
   },
   visibleDatabases: {
     title: "Bases de données visibles",

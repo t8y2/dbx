@@ -4186,6 +4186,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Corresponde ao padrão LIKE",
     filterBuilderNotLikePattern: "Não corresponde ao padrão LIKE",
     appendNextPage: "Adicionar próxima página",
+    loadTableData: "Carregar dados",
   },
   exportProgress: {
     recoveryTitle: "Excluir a exportação cuja conclusão não foi confirmada?",
@@ -5964,6 +5965,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "O SQL Server não permite excluir um banco de dados que ainda esteja em uso por outras sessões. Antes da exclusão, essas sessões serão desconectadas à força (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); as consultas em execução e as transações não confirmadas nelas serão revertidas.",
     tableNameFilterCopyFrom: "Copiar regras de filtro existentes",
+    openDataWithFilters: "Abrir dados com filtros",
   },
   visibleDatabases: {
     title: "Bancos de dados visíveis",

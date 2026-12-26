@@ -3404,6 +3404,7 @@ export default withEnglishFallback({
     victoriaMetricsTruncatedHint: "Wyniki przekroczyły limit wczytywania, więc pobrano tylko pierwsze {count} wierszy. Liczba wierszy na stronę stronicuje tylko załadowane dane; skróć zakres czasu lub dodaj filtry.",
     cut: "Wytnij",
     appendNextPage: "Dodaj następną stronę",
+    loadTableData: "Wczytaj dane",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",
@@ -5005,6 +5006,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server nie pozwala usunąć bazy danych, która jest nadal używana przez inne sesje. Przed usunięciem nastąpi wymuszone rozłączenie tych sesji (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); wykonywane przez nie zapytania i niezatwierdzone transakcje zostaną wycofane.",
     tableNameFilterCopyFrom: "Kopiuj istniejące reguły filtrowania",
+    openDataWithFilters: "Otwórz dane według warunków",
   },
   visibleDatabases: {
     title: "Aktualizacja zabezpieczeń danych",

@@ -85,10 +85,10 @@ describe("connectionStore completion persistence", () => {
     }));
   });
 
-  async function storeWithConnection() {
+  async function storeWithConnection(dbType: "mysql" | "postgres" | "sqlserver" = "mysql") {
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    const config = mysqlConnection();
+    const config = { ...mysqlConnection(), db_type: dbType };
     store.connections = [config];
     store.connectedIds.add(config.id);
     return { store, config, fingerprint: quickOpenMetadataConnectionFingerprint(config) };
@@ -134,10 +134,77 @@ describe("connectionStore completion persistence", () => {
       fallback_used: false,
     });
 
-    await expect(store.listCompletionColumns(config.id, "app", "users")).resolves.toEqual([{ name: "id", table: "users", schema: undefined, dataType: "bigint", isNullable: true, comment: "primary key" }]);
+    getColumns.mockResolvedValue([{ name: "id", data_type: "bigint", is_primary_key: true, is_nullable: false, comment: "primary key" }]);
+    const id = { name: "id", table: "users", dataType: "bigint", isPrimaryKey: true, isNullable: false, comment: "primary key" };
+    await expect(store.listCompletionColumns(config.id, "app", "users")).resolves.toMatchObject([id]);
     await vi.waitFor(() => expect(saveSchemaCache).toHaveBeenCalled());
     const saved = saveSchemaCache.mock.calls.find(([key]) => key === completionColumnsCacheKey(config.id, "app", "users"))?.[1];
-    expect(decodeCompletionColumnsCache(saved)).toMatchObject({ table: "users", columns: [{ name: "id", table: "users", dataType: "bigint", comment: "primary key" }] });
+    expect(decodeCompletionColumnsCache(saved)).toMatchObject({ table: "users", columns: [id] });
+  });
+
+  it("shares complete column details between cold prefix and ordinary completion", async () => {
+    const { store, config } = await storeWithConnection();
+    getColumns.mockResolvedValue([
+      { name: "email", data_type: "varchar", character_maximum_length: 80, is_primary_key: true, is_nullable: false },
+      { name: "amount", data_type: "decimal", numeric_precision: 12, numeric_scale: 2, is_nullable: true },
+    ]);
+    const email = { name: "email", dataType: "varchar", displayDataType: "varchar(80)", isPrimaryKey: true, isNullable: false };
+    await expect(store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em")).resolves.toMatchObject([email]);
+    await expect(store.listCompletionColumns(config.id, "app", "users")).resolves.toMatchObject([email, { name: "amount", displayDataType: "decimal(12,2)", isNullable: true }]);
+    expect(getColumns).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps PostgreSQL schema and nullability when completing a qualified prefix", async () => {
+    const { store, config } = await storeWithConnection("postgres");
+    getColumns.mockResolvedValue([{ name: "id", data_type: "integer", is_primary_key: true, is_nullable: false }]);
+    await expect(store.listCompletionColumnsByPrefix(config.id, "app", "users", "public", "id")).resolves.toMatchObject([{ name: "id", schema: "public", isPrimaryKey: true, isNullable: false }]);
+  });
+
+  it("uses the schema resolved by PostgreSQL search_path for an unqualified prefix", async () => {
+    const { store, config } = await storeWithConnection("postgres");
+    completionAssistantSearch.mockResolvedValue({
+      candidates: [{ kind: "column", parent_name: "users", parent_schema: "tenant", name: "id", data_type: "integer" }],
+      incomplete: false,
+      fallback_used: false,
+    });
+    getColumns.mockResolvedValue([{ name: "id", data_type: "integer", is_primary_key: true, is_nullable: false }]);
+    const columns = await store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "id");
+    expect(getColumns.mock.calls[0]?.slice(0, 4)).toEqual([config.id, "app", "tenant", "users"]);
+    expect(columns).toMatchObject([{ name: "id", schema: "tenant", isPrimaryKey: true, isNullable: false }]);
+    expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", "tenant", "id")).toEqual(columns);
+    expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", "public", "id")).toEqual([]);
+  });
+
+  it("keeps SQL Server temporary table candidates without inventing nullability", async () => {
+    const { store, config } = await storeWithConnection("sqlserver");
+    completionAssistantSearch.mockResolvedValue({ candidates: [{ kind: "column", name: "id", data_type: "int" }], incomplete: false, fallback_used: false });
+    const columns = await store.listCompletionColumns(config.id, "app", "#users", "dbo");
+    expect(columns).toMatchObject([{ name: "id", table: "#users" }]);
+    expect(columns[0]?.isNullable).toBeUndefined();
+    expect(getColumns).not.toHaveBeenCalled();
+  });
+
+  it("refreshes key details for a prefix added after the snapshot", async () => {
+    const { store, config, fingerprint } = await storeWithConnection();
+    persisted.set(completionColumnsCacheKey(config.id, "app", "users"), encodeCompletionColumnsCache(fingerprint, "users", undefined, undefined, [{ name: "name", table: "users" }]));
+    completionAssistantSearch.mockResolvedValue({ candidates: [{ kind: "column", name: "id", data_type: "bigint" }], incomplete: false, fallback_used: false });
+    getColumns.mockResolvedValue([{ name: "id", data_type: "bigint", is_primary_key: true, is_nullable: false }]);
+    await expect(store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "id")).resolves.toMatchObject([{ name: "id", isPrimaryKey: true, isNullable: false }]);
+  });
+
+  it("refilters all refreshed columns when a stale snapshot triggers a truncated prefix probe", async () => {
+    const { store, config, fingerprint } = await storeWithConnection();
+    persisted.set(completionColumnsCacheKey(config.id, "app", "users"), encodeCompletionColumnsCache(fingerprint, "users", undefined, undefined, [{ name: "name", table: "users" }]));
+    const added = Array.from({ length: 150 }, (_, i) => ({ name: `ext_${i}`, data_type: "integer", is_nullable: false }));
+    completionAssistantSearch.mockResolvedValue({
+      candidates: added.slice(0, 128).map(({ name }) => ({ kind: "column", name })),
+      incomplete: true,
+      fallback_used: false,
+    });
+    getColumns.mockResolvedValue([{ name: "name", data_type: "varchar" }, ...added]);
+    const columns = await store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "ext_");
+    expect(columns.map((column) => column.name)).toEqual(added.map((column) => column.name));
+    expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", undefined, "ext_149")).toMatchObject([{ name: "ext_149", isNullable: false }]);
   });
 
   it("answers a persisted prefix immediately and revalidates once per session", async () => {

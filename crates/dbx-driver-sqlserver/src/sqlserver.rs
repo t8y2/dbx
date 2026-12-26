@@ -1232,7 +1232,7 @@ fn sqlserver_done_trace_event(line: u32, message: &str) -> Option<SqlServerTdsEv
     Some(SqlServerTdsEvent::Done(rows))
 }
 
-async fn capture_sqlserver_messages<F, T>(future: F) -> (T, Vec<String>)
+pub(crate) async fn capture_sqlserver_messages<F, T>(future: F) -> (T, Vec<String>)
 where
     F: Future<Output = T>,
 {

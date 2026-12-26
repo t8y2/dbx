@@ -859,6 +859,17 @@ async fn serve() -> Result<(), String> {
         .route("/schema/sqlserver/completion-context", get(routes::schema::get_sqlserver_completion_context))
         .route("/schema/doris/catalogs", get(routes::schema::list_doris_catalogs))
         .route("/schema/doris/catalog-databases", get(routes::schema::list_doris_catalog_databases))
+        .route("/schema/sqlserver/server-object-support", get(routes::schema::get_sqlserver_server_object_support))
+        .route("/schema/sqlserver/server-triggers", get(routes::schema::list_sqlserver_server_triggers))
+        .route(
+            "/schema/sqlserver/server-trigger-definition",
+            get(routes::schema::get_sqlserver_server_trigger_definition),
+        )
+        .route(
+            "/schema/sqlserver/linked-server-properties",
+            get(routes::schema::get_sqlserver_linked_server_properties),
+        )
+        .route("/schema/sqlserver/linked-server-test", post(routes::schema::test_sqlserver_linked_server))
         .route("/schema/sqlserver/sidebar-databases", get(routes::schema::list_sqlserver_sidebar_databases))
         .route("/schema/sqlserver/linked-servers", get(routes::schema::list_sqlserver_linked_servers))
         .route("/schema/sqlserver/linked-server-catalogs", get(routes::schema::list_sqlserver_linked_server_catalogs))

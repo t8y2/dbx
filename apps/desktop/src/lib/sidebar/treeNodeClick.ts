@@ -3,7 +3,7 @@ import { customTypeCapabilities, supportsTypeObjectSource } from "@/lib/database
 import { supportsConnectionQueryActions } from "@/lib/database/databaseFeatureSupport";
 import { matchesShortcut, type ShortcutLikeEvent } from "@/lib/editor/keyboardShortcuts";
 
-export type TreeNodeRowAction = "open-data" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-saved-sql" | "open-object-browser" | "open-object-browser-and-expand" | "open-mongo-field" | "locate-column" | "toggle" | "none";
+export type TreeNodeRowAction = "open-data" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-server-trigger-details" | "open-saved-sql" | "open-object-browser" | "open-object-browser-and-expand" | "open-mongo-field" | "locate-column" | "toggle" | "none";
 export type TreeNodeRowDoubleClickAction =
   | "open-data"
   | "activate-data"
@@ -13,6 +13,7 @@ export type TreeNodeRowDoubleClickAction =
   | "open-source"
   | "open-extension-details"
   | "open-event-trigger-details"
+  | "open-server-trigger-details"
   | "open-saved-sql"
   | "open-mongo-field"
   | "locate-column"
@@ -243,6 +244,7 @@ export function treeNodeRowAction(type: TreeNodeType, canExpand: boolean, activa
   }
   if (type === "extension") return "open-extension-details";
   if (type === "event-trigger") return "open-event-trigger-details";
+  if (type === "sqlserver-server-trigger") return "open-server-trigger-details";
   if (savedSqlNodeTypes.has(type)) return "open-saved-sql";
   if (dataNodeTypes.has(type)) return "open-data";
   if (type === "column") return dbType === "mongodb" ? "open-mongo-field" : "locate-column";
@@ -293,6 +295,7 @@ export function treeNodeRowDoubleClickAction(
     if (canOpenObjectBrowser && type === "object-browser") return "open-object-browser";
     if (type === "extension") return "open-extension-details";
     if (type === "event-trigger") return "open-event-trigger-details";
+    if (type === "sqlserver-server-trigger") return "open-server-trigger-details";
     if (dataNodeTypes.has(type)) return "open-data";
     if (type === "type" && customTypeCapabilities(dbType).details) return canExpand ? "toggle" : supportsTypeObjectSource(dbType) ? "open-source" : "none";
     if (sourceNodeTypes.has(type) && canOpenTreeNodeSource(type, dbType)) return "open-source";

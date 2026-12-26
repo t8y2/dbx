@@ -1,3 +1,4 @@
+import type { SqlServerLinkedServerProperties, SqlServerLinkedServerTest, SqlServerServerObjectSupport, SqlServerServerTriggerDefinition, SqlServerServerTriggerList } from "@/types/sqlServerServerObjects";
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
 import { subscribeWebAppEvent } from "./webAppEvents";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
@@ -1363,6 +1364,26 @@ export async function listDorisCatalogs(connectionId: string): Promise<CatalogIn
 
 export async function listDorisCatalogDatabases(connectionId: string, catalog: string): Promise<DatabaseInfo[]> {
   return get(`/api/schema/doris/catalog-databases?${qs({ connection_id: connectionId, catalog })}`);
+}
+
+export async function getSqlServerServerObjectSupport(connectionId: string): Promise<SqlServerServerObjectSupport> {
+  return get(`/api/schema/sqlserver/server-object-support?${qs({ connection_id: connectionId })}`);
+}
+
+export async function listSqlServerServerTriggers(connectionId: string): Promise<SqlServerServerTriggerList> {
+  return get(`/api/schema/sqlserver/server-triggers?${qs({ connection_id: connectionId })}`);
+}
+
+export async function getSqlServerServerTriggerDefinition(connectionId: string, name: string): Promise<SqlServerServerTriggerDefinition> {
+  return get(`/api/schema/sqlserver/server-trigger-definition?${qs({ connection_id: connectionId, name })}`);
+}
+
+export async function getSqlServerLinkedServerProperties(connectionId: string, name: string): Promise<SqlServerLinkedServerProperties | null> {
+  return get(`/api/schema/sqlserver/linked-server-properties?${qs({ connection_id: connectionId, name })}`);
+}
+
+export async function testSqlServerLinkedServer(connectionId: string, name: string): Promise<SqlServerLinkedServerTest> {
+  return post("/api/schema/sqlserver/linked-server-test", { connection_id: connectionId, name });
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

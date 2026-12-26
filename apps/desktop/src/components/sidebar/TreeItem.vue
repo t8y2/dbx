@@ -126,6 +126,7 @@ import { useDragSort } from "@/composables/useDragSort";
 import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
+import type { SqlServerServerTriggerInfo } from "@/types/sqlServerServerObjects";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
 
@@ -248,7 +249,7 @@ const activeNode = shallowRef<TreeNode>(props.node);
 
 const isDisabledTrigger = computed(() => {
   const current = activeNode.value;
-  if (current.type !== "trigger") return false;
+  if (current.type !== "trigger" && current.type !== "sqlserver-server-trigger") return false;
   const meta = (props.node.meta as TriggerInfo | undefined) ?? (current.meta as TriggerInfo | undefined);
   return meta?.enabled === false;
 });
@@ -294,6 +295,12 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
       return { icon: Database, colorClass: "text-orange-500" };
     case "datafile":
       return { icon: FileCode, colorClass: "text-slate-500" };
+    case "sqlserver-server-objects":
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-blue-500" };
+    case "sqlserver-server-triggers":
+      return { icon: Zap, colorClass: "text-orange-400" };
+    case "sqlserver-server-trigger":
+      return objectIcons.TRIGGER;
     case "linked-server-root":
       return { icon: Network, colorClass: "text-blue-500" };
     case "linked-server":
@@ -650,6 +657,19 @@ const detailTooltip = computed(() => {
       { label: t("objects.comment"), value: cleanTooltipValue(trigger.comment), multiline: true },
     ].filter((row) => row.value);
     return rows.length ? { rows } : null;
+  }
+  if (node.type === "sqlserver-server-triggers" && node.serverTriggersLimited) {
+    return { rows: [{ label: visibleLabel(node), value: t("tree.serverTrigger.listLimited"), multiline: true }] };
+  }
+  if (node.type === "sqlserver-server-trigger") {
+    const trigger = node.meta as SqlServerServerTriggerInfo;
+    return {
+      rows: [
+        { label: t("objects.name"), value: node.label },
+        { label: t("tree.serverTrigger.status"), value: t(trigger.enabled ? "tree.serverTrigger.enabled" : "tree.serverTrigger.disabled") },
+        { label: t("tree.serverTrigger.events"), value: trigger.events.join(", "), multiline: true },
+      ].filter((row) => row.value),
+    };
   }
   if (node.type === "tablespace" && node.xuguTablespace && node.connectionId && effectiveDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)) === "xugu") {
     const rows: ConnectionDetailRow[] = xuguTablespaceDetailRows(node.xuguTablespace).map((row) => ({

@@ -2,6 +2,11 @@
 import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmounted, type Component, type ComponentPublicInstance, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { sqlServerServerTriggersNodeId, sqlServerServerTriggerStatement } from "@/lib/database/sqlServerServerObjects";
+import type { SqlServerServerTriggerInfo } from "@/types/sqlServerServerObjects";
+import { executeSqlServerCreate } from "@/lib/sqlserver/executeSqlServerCreate";
+import { dropLinkedServerStatement } from "@/lib/sqlserver/sqlServerLinkedServerScript";
+import { testLinkedServer } from "@/lib/sqlserver/testLinkedServer";
 import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -108,6 +113,10 @@ import SidebarTableVGroupDialog from "./SidebarTableVGroupDialog.vue";
 import InstallExtensionDialog from "@/components/objects/InstallExtensionDialog.vue";
 import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.vue";
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
+import SqlServerServerTriggerDialog from "@/components/objects/SqlServerServerTriggerDialog.vue";
+import SqlServerLinkedServerDialog from "@/components/sqlserver/SqlServerLinkedServerDialog.vue";
+import SqlServerLinkedServerPropertiesDialog from "@/components/sqlserver/SqlServerLinkedServerPropertiesDialog.vue";
+import SqlServerServerObjectDropDialog from "@/components/sqlserver/SqlServerServerObjectDropDialog.vue";
 import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
@@ -214,6 +223,13 @@ const sidebarInstallExtensionDialogRef = ref<InstanceType<typeof InstallExtensio
 const sidebarExtensionDetailsTarget = ref<TreeNode | null>(null);
 const sidebarExtensionDetailsDialogRef = ref<InstanceType<typeof ExtensionDetailsDialog> | null>(null);
 const sidebarEventTriggerDetailsTarget = ref<TreeNode | null>(null);
+const sidebarServerTriggerTarget = ref<TreeNode | null>(null);
+const sidebarServerTriggerOpen = ref(false);
+const sidebarLinkedServerConnectionId = ref("");
+const sidebarLinkedServerName = ref<string>();
+const sidebarLinkedServerOpen = ref(false);
+const sidebarServerObjectDrop = ref<Omit<InstanceType<typeof SqlServerServerObjectDropDialog>["$props"], "open" | "onUpdate:open"> | null>(null);
+const sidebarServerObjectDropOpen = ref(false);
 const sidebarEventTriggerDetailsDialogRef = ref<InstanceType<typeof EventTriggerDetailsDialog> | null>(null);
 const sidebarTreeRuntimeHostRef = ref<SidebarTreeRuntimeHostInstance | null>(null);
 const sidebarTreeRuntime = createSidebarTreeRuntime();
@@ -2710,6 +2726,102 @@ async function openSidebarExtensionDetails(node: TreeNode) {
   sidebarExtensionDetailsDialogRef.value?.show();
 }
 
+function openSidebarServerTrigger(node: TreeNode) {
+  sidebarServerTriggerTarget.value = createSidebarActionTarget(node);
+  sidebarServerTriggerOpen.value = true;
+}
+
+/** With a server name the dialog shows its properties, otherwise it creates one. */
+function openSidebarLinkedServer(node: TreeNode, server?: string) {
+  if (!node.connectionId) return;
+  sidebarLinkedServerConnectionId.value = node.connectionId;
+  sidebarLinkedServerName.value = server;
+  sidebarLinkedServerOpen.value = true;
+}
+
+/** Only this list changes, so nothing else is read again. */
+async function refreshSidebarServerTriggers(connectionId: string) {
+  const id = sqlServerServerTriggersNodeId(connectionId);
+  const find = (nodes: readonly TreeNode[]): TreeNode | undefined => {
+    for (const node of nodes) {
+      const found = node.id === id ? node : node.children && find(node.children);
+      if (found) return found;
+    }
+  };
+  const node = find(store.treeNodes);
+  if (node) await store.loadSqlServerServerTriggers(node, { force: true });
+}
+
+async function toggleSidebarServerTrigger({ connectionId, label: name, meta }: TreeNode) {
+  const connection = connectionId && store.getConfig(connectionId);
+  if (!connection) return;
+  const { enabled } = meta as SqlServerServerTriggerInfo;
+  const statement = sqlServerServerTriggerStatement(enabled ? "DISABLE" : "ENABLE", name);
+  try {
+    const done = await executeSqlServerCreate({ connection, database: "master", buildScript: () => ({ transactional: false, statements: [statement] }), source: t("tree.serverTrigger.title"), scope: "connection" });
+    if (!done) return;
+    toast(t(enabled ? "tree.serverTrigger.disableDone" : "tree.serverTrigger.enableDone", { name }), 3000);
+    await refreshSidebarServerTriggers(connection.id);
+  } catch (error) {
+    toast(translateBackendError(t, error), 5000);
+  }
+}
+
+function openSidebarServerTriggerDrop({ connectionId, label: name }: TreeNode) {
+  if (!connectionId) return;
+  sidebarServerObjectDrop.value = {
+    connectionId,
+    title: t("tree.serverTrigger.dropTitle"),
+    message: t("tree.serverTrigger.dropMessage", { name }),
+    statement: sqlServerServerTriggerStatement("DROP", name),
+    done: t("tree.serverTrigger.dropped", { name }),
+    refresh: () => refreshSidebarServerTriggers(connectionId),
+  };
+  sidebarServerObjectDropOpen.value = true;
+}
+
+/** Another login or option can show other catalogs; a server that was never expanded has nothing to refresh. */
+async function refreshSidebarLinkedServer(connectionId: string, server: string) {
+  const find = (nodes: readonly TreeNode[]): TreeNode | undefined => {
+    for (const node of nodes) {
+      if (node.connectionId && node.connectionId !== connectionId) continue;
+      if (node.type === "linked-server" && node.linkedServer === server) return node;
+      const child = node.children && find(node.children);
+      if (child) return child;
+    }
+  };
+  const node = find(store.treeNodes);
+  if (!node?.children?.length) return;
+  const { isExpanded } = node;
+  try {
+    await store.loadSqlServerLinkedServerCatalogs(node, { force: true });
+    // Loading opens the node, which only the user should do here.
+    node.isExpanded = isExpanded;
+  } catch (error) {
+    toast(translateBackendError(t, error), 5000);
+  }
+}
+
+async function testSidebarLinkedServer({ connectionId, linkedServer }: TreeNode) {
+  if (!connectionId || !linkedServer) return;
+  toast(t("tree.linkedServer.testing", { name: linkedServer }), 3000);
+  const { ok, message } = await testLinkedServer(t, connectionId, linkedServer);
+  toast(message, ok ? 3000 : 10000);
+}
+
+function openSidebarLinkedServerDrop({ connectionId, linkedServer: name }: TreeNode) {
+  if (!connectionId || !name) return;
+  sidebarServerObjectDrop.value = {
+    connectionId,
+    title: t("tree.linkedServer.dropTitle"),
+    message: t("tree.linkedServer.dropMessage", { name }),
+    statement: dropLinkedServerStatement(name),
+    done: t("tree.linkedServer.dropped", { name }),
+    refresh: () => store.loadSqlServerLinkedServers(connectionId, { force: true }),
+  };
+  sidebarServerObjectDropOpen.value = true;
+}
+
 async function openSidebarEventTriggerDetails(node: TreeNode) {
   sidebarEventTriggerDetailsTarget.value = createSidebarActionTarget(node);
   await nextTick();
@@ -3641,6 +3753,13 @@ defineExpose({
       @open-install-extension="openSidebarInstallExtension"
       @open-extension-details="openSidebarExtensionDetails"
       @open-event-trigger-details="openSidebarEventTriggerDetails"
+      @open-server-trigger-details="openSidebarServerTrigger"
+      @toggle-server-trigger="toggleSidebarServerTrigger"
+      @drop-server-trigger="openSidebarServerTriggerDrop"
+      @create-linked-server="openSidebarLinkedServer($event)"
+      @open-linked-server-properties="openSidebarLinkedServer($event, $event.linkedServer)"
+      @test-linked-server="testSidebarLinkedServer"
+      @drop-linked-server="openSidebarLinkedServerDrop"
     />
     <div class="connection-tree-search sticky top-0 z-10 bg-background px-2 py-1">
       <div class="relative flex items-center gap-1">
@@ -4047,6 +4166,16 @@ defineExpose({
     <InstallExtensionDialog v-if="sidebarInstallExtensionTarget" ref="sidebarInstallExtensionDialogRef" :node="sidebarInstallExtensionTarget" @close="refreshSidebarActionTarget" @changed="refreshSidebarActionTarget" />
     <ExtensionDetailsDialog v-if="sidebarExtensionDetailsTarget" ref="sidebarExtensionDetailsDialogRef" :node="sidebarExtensionDetailsTarget" />
     <EventTriggerDetailsDialog v-if="sidebarEventTriggerDetailsTarget" ref="sidebarEventTriggerDetailsDialogRef" :node="sidebarEventTriggerDetailsTarget" />
+    <SqlServerServerTriggerDialog v-if="sidebarServerTriggerTarget" v-model:open="sidebarServerTriggerOpen" :node="sidebarServerTriggerTarget" />
+    <SqlServerLinkedServerPropertiesDialog
+      v-if="sidebarLinkedServerConnectionId && sidebarLinkedServerName"
+      v-model:open="sidebarLinkedServerOpen"
+      :connection-id="sidebarLinkedServerConnectionId"
+      :server="sidebarLinkedServerName"
+      @changed="refreshSidebarLinkedServer(sidebarLinkedServerConnectionId, sidebarLinkedServerName)"
+    />
+    <SqlServerLinkedServerDialog v-else-if="sidebarLinkedServerConnectionId" v-model:open="sidebarLinkedServerOpen" :connection-id="sidebarLinkedServerConnectionId" />
+    <SqlServerServerObjectDropDialog v-if="sidebarServerObjectDrop" v-model:open="sidebarServerObjectDropOpen" v-bind="sidebarServerObjectDrop" />
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">
       {{ t("sidebar.noConnections") }}
     </div>

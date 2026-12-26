@@ -8553,6 +8553,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "Cədvəl başlığında hər sütunun indeks növünü ikonlarla göstər: əsas açar (narıncı), unikal indeks (qırmızı), adi indeks (yaşıl).",
     compactColumnHeaderActions: "Yığcam sütun başlığı alətləri",
     compactColumnHeaderActionsDescription: "Sütun adlarına üstünlük vermək üçün formatlayıcı və yerli süzgəc alətlərini əlavə menyuya köçür.",
+    queryResultHeaderClickOpensFilter: "Sütunu klikləyərək sorğu nəticələrini süzgəcdən keçir",
+    queryResultHeaderClickOpensFilterDescription: "Sorğu nəticəsində sütun başlığına sadə klikləmə həmin sütunun dəyərləri üçün yerli süzgəci açır.",
     dataGridQuickEntry: "Cədvələ sürətli daxiletmə",
     dataGridQuickEntryDescription: "Aktiv olduqda xanada redaktə edilən və ya altdakı boş sətrə daxil edilən məlumat fokus çıxan kimi verilənlər bazasında yadda saxlanılır. Tez-tez məlumat daxil etmək üçün faydalıdır, lakin təsadüfi yazmalara səbəb ola bilər.",
     dataGridAutoTransposeSingleRow: "Tək sətirli sorğu nəticələrini avtomatik transpozisiya et",

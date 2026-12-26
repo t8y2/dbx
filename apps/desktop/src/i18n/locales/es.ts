@@ -10286,6 +10286,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "Usa iconos para indicar el tipo de índice de cada columna en el encabezado: clave primaria (naranja), índice único (rojo), índice regular (verde).",
     compactColumnHeaderActions: "Compactar herramientas del encabezado",
     compactColumnHeaderActionsDescription: "Mueve formatear y filtrar a un menú de más acciones para priorizar el nombre de columna.",
+    queryResultHeaderClickOpensFilter: "Filtrar al pulsar el nombre de una columna de resultados",
+    queryResultHeaderClickOpensFilterDescription: "Pulsa el nombre de una columna de los resultados para abrir el filtro de valores locales. El botón de ordenación sigue disponible en el encabezado.",
     dataGridQuickEntry: "Entrada rápida en grilla",
     dataGridQuickEntryDescription: "Al activarlo, editar una celda o llenar la fila vacía inferior se guarda en la base de datos al perder el foco. Agiliza la captura frecuente, pero puede causar escrituras accidentales.",
     dataGridAutoTransposeSingleRow: "Transponer automáticamente los resultados de consulta de una sola fila",

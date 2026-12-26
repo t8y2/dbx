@@ -10422,6 +10422,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "グリッド列ヘッダーにインデックスの種類をアイコンで表示します: 主キー（オレンジ）、一意インデックス（赤）、通常インデックス（緑）。",
     compactColumnHeaderActions: "列ヘッダーツールをコンパクトに",
     compactColumnHeaderActionsDescription: "フォーマッターとローカルフィルターツールをもっと見るメニューに移動し、列名を優先表示します。",
+    queryResultHeaderClickOpensFilter: "結果の列名をクリックしてフィルターを開く",
+    queryResultHeaderClickOpensFilterDescription: "クエリ結果の列名をクリックすると、ローカル値フィルターが開きます。列ヘッダーの並べ替えボタンは引き続き使えます。",
     dataGridQuickEntry: "グリッド高速入力",
     dataGridQuickEntryDescription: "有効にすると、セル編集や下部の空行入力はフォーカスが外れた時点でデータベースに保存されます。頻繁な入力に便利ですが、誤操作による書き込みのリスクがあります。",
     dataGridAutoTransposeSingleRow: "1 行のクエリ結果を自動で転置表示",

@@ -11465,6 +11465,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "在结果表头字段名旁用图标标识字段的索引类型：主键（橙色）、唯一索引（红色）、普通索引（绿色）。",
     compactColumnHeaderActions: "收起字段表头工具",
     compactColumnHeaderActionsDescription: "将格式化、本地筛选收进更多菜单，优先显示字段名称。",
+    queryResultHeaderClickOpensFilter: "点击结果列名打开筛选",
+    queryResultHeaderClickOpensFilterDescription: "单击查询结果的列名打开本地值筛选。排序仍可通过列头的排序按钮操作。",
     dataGridQuickEntry: "表格快捷录入",
     dataGridQuickEntryDescription: "开启后，编辑单元格或填写底部空行并离焦会立即保存到数据库。便于高频录入，但存在误操作风险。",
     dataGridAutoTransposeSingleRow: "自动转置单行查询结果",

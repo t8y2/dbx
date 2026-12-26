@@ -9131,6 +9131,8 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeaderDescription: "在資料表格欄位名稱旁用圖示標識欄位的索引類型：主鍵（橙色）、唯一索引（紅色）、普通索引（綠色）。",
     compactColumnHeaderActions: "收起欄位表頭工具",
     compactColumnHeaderActionsDescription: "將格式設定和本機篩選工具移到更多選單，讓欄位名稱優先顯示。",
+    queryResultHeaderClickOpensFilter: "點擊結果欄名開啟篩選",
+    queryResultHeaderClickOpensFilterDescription: "單擊查詢結果的欄名可開啟本機值篩選。仍可使用欄標題的排序按鈕。",
     dataGridQuickEntry: "表格快速輸入",
     dataGridQuickEntryDescription: "開啟後，編輯儲存格或填寫底部空白列並離焦會立即儲存到資料庫。適合高頻輸入，但有誤操作風險。",
     dataGridAutoTransposeSingleRow: "自動轉置單行查詢結果",

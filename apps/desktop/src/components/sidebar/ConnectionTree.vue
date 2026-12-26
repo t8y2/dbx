@@ -2937,7 +2937,7 @@ function tableNameFilterScopeForNode(node: TreeNode): string | null {
   return store.tableNameFilterScopeKey({
     connectionId: node.connectionId,
     database: node.database,
-    schema: node.schema,
+    schema: node.type === "database" ? undefined : node.schema,
     nodeKind: node.type,
     catalog: node.catalog,
   });

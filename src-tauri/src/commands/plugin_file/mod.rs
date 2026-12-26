@@ -121,6 +121,10 @@ pub struct PluginFileState {
     /// plugin silent list/read/write within the canonical root without ever
     /// exposing the absolute path to the renderer.
     pub(crate) folders: Mutex<HashMap<String, folder::OpenFolder>>,
+    /// In-flight chunked folder writes, keyed by plugin + grant + relative path.
+    /// Each entry owns a staging descriptor until the upload finishes, so an
+    /// export that never completes leaves the previous file untouched.
+    pub(crate) folder_chunks: Mutex<HashMap<String, folder::ChunkUpload>>,
 }
 
 impl PluginFileState {
@@ -264,11 +268,10 @@ mod folder;
 mod registry;
 
 use drop::open_dropped_plugin_files;
-pub(crate) use folder::close_all_plugin_folders;
+pub(crate) use folder::{close_all_plugin_folders, forget_recent_folders};
 use folder::{
-    close_folder, folder_file_size, folder_list, folder_read_binary, folder_read_text, folder_resolve_entry,
-    folder_write_bytes, folder_write_bytes_chunk, folder_write_text, open_folder, open_folder_with_identity,
-    FolderHandleMeta, FolderListResult,
+    close_folder, folder_list, folder_resolve_entry, folder_write_bytes, folder_write_bytes_chunk, folder_write_text,
+    open_folder, open_folder_with_identity, FolderHandleMeta, FolderListResult,
 };
 pub use registry::close_all_plugin_files;
 use registry::{
@@ -611,23 +614,27 @@ async fn confirm_large_read(app: &tauri::AppHandle, relative_path: &str, size: u
     }
 }
 
-/// Sizes a file through the folder grant before reading it and asks the user
-/// when it exceeds the confirmation threshold. Nothing is loaded into memory
-/// until the user agrees.
-async fn gate_large_read(
+/// Opens the entry once and sizes it through that same descriptor, then asks the
+/// user when it exceeds the confirmation threshold.
+///
+/// Returning the descriptor is the point: the read that follows is applied to
+/// the file that was checked, so a swap between sizing and reading cannot
+/// substitute a much larger file for an approved read.
+async fn open_folder_entry_gated(
     app: &tauri::AppHandle,
     plugin_id: &str,
     folder_handle_id: &str,
     relative_path: &str,
-) -> Result<(), String> {
-    let size = {
+) -> Result<(File, u64), String> {
+    let (file, size) = {
         let app = app.clone();
         let plugin_id = plugin_id.to_string();
         let folder_handle_id = folder_handle_id.to_string();
         let relative_path = relative_path.to_string();
         tauri::async_runtime::spawn_blocking(move || {
             let state = app.state::<PluginFileState>();
-            folder_file_size(state.inner(), &plugin_id, &folder_handle_id, &relative_path)
+            folder::open_read_entry(state.inner(), &plugin_id, &folder_handle_id, &relative_path)
+                .map(|(file, meta)| (file, meta.len()))
         })
         .await
         .map_err(|error| error.to_string())??
@@ -635,7 +642,7 @@ async fn gate_large_read(
     if size > LARGE_READ_CONFIRM_BYTES {
         confirm_large_read(app, relative_path, size).await?;
     }
-    Ok(())
+    Ok((file, size))
 }
 
 #[tauri::command]
@@ -645,13 +652,10 @@ pub async fn plugin_file_folder_read_text(
     folder_handle_id: String,
     relative_path: String,
 ) -> Result<String, String> {
-    gate_large_read(&app, &plugin_id, &folder_handle_id, &relative_path).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<PluginFileState>();
-        folder_read_text(state.inner(), &plugin_id, &folder_handle_id, &relative_path)
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    let (file, size) = open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path).await?;
+    tauri::async_runtime::spawn_blocking(move || folder::read_entry_text(file, size))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -662,14 +666,11 @@ pub async fn plugin_file_folder_read_binary(
     relative_path: String,
 ) -> Result<String, String> {
     // No hard payload cap: large files are allowed once the user confirms the
-    // size prompt above.
-    gate_large_read(&app, &plugin_id, &folder_handle_id, &relative_path).await?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<PluginFileState>();
-        folder_read_binary(state.inner(), &plugin_id, &folder_handle_id, &relative_path)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+    // size prompt above, and the read itself stays bounded by the checked size.
+    let (file, size) = open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path).await?;
+    let bytes = tauri::async_runtime::spawn_blocking(move || folder::read_entry_binary(file, size))
+        .await
+        .map_err(|error| error.to_string())??;
     Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
 }
 
@@ -722,6 +723,7 @@ pub async fn plugin_file_folder_write_binary(
     data_base64: String,
     create: Option<bool>,
     offset: Option<u64>,
+    finish: Option<bool>,
 ) -> Result<(), String> {
     // One request matches the bridge validator and the documented 8 MiB base64
     // ceiling; larger files arrive as offset chunks.
@@ -732,16 +734,22 @@ pub async fn plugin_file_folder_write_binary(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<PluginFileState>();
         match offset {
-            // An offset means a chunked write of a large file, keeping each request under the bridge limit.
-            Some(offset) => folder_write_bytes_chunk(
-                state.inner(),
-                &plugin_id,
-                &folder_handle_id,
-                &relative_path,
-                &bytes,
-                create.unwrap_or(true),
-                offset,
-            ),
+            // Chunked writes are staged and only replace the destination when
+            // the caller marks the last chunk, so a failed or abandoned export
+            // never truncates the previous file.
+            Some(offset) => {
+                let finish = finish.ok_or_else(|| "chunked folder writes must set finish".to_string())?;
+                folder_write_bytes_chunk(
+                    state.inner(),
+                    &plugin_id,
+                    &folder_handle_id,
+                    &relative_path,
+                    &bytes,
+                    create.unwrap_or(true),
+                    offset,
+                    finish,
+                )
+            }
             None => folder_write_bytes(
                 state.inner(),
                 &plugin_id,

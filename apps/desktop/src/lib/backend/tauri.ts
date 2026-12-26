@@ -3576,8 +3576,10 @@ export async function writePluginLocalFolderText(pluginId: string, folderHandleI
   return invoke("plugin_file_folder_write_text", { pluginId, folderHandleId, relativePath, content, create });
 }
 
-export async function writePluginLocalFolderBinary(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, create = true, offset?: number): Promise<void> {
-  // An offset means a chunked append for large files; without one the whole file is replaced atomically.
+export async function writePluginLocalFolderBinary(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, create = true, offset?: number, finish?: boolean): Promise<void> {
+  // An offset means a chunked write for large files: chunks are staged and the
+  // chunk carrying `finish` replaces the destination. Without an offset the
+  // whole file is replaced atomically.
   return invoke("plugin_file_folder_write_binary", {
     pluginId,
     folderHandleId,
@@ -3585,6 +3587,7 @@ export async function writePluginLocalFolderBinary(pluginId: string, folderHandl
     dataBase64,
     create,
     ...(offset === undefined ? {} : { offset }),
+    ...(finish === undefined ? {} : { finish }),
   });
 }
 
@@ -4487,16 +4490,9 @@ export async function redisSetExpireAt(connectionId: string, db: number, keyRaw:
   return invoke("redis_set_expire_at", { connectionId, db, keyRaw, expireAt });
 }
 
-export type RedisTransfer =
-  | { kind: "copy"; target: number; replace: boolean }
-  | { kind: "move"; target: number }
-  | { kind: "dump" }
-  | { kind: "restore"; payload: string; ttl_ms: number; replace: boolean };
+export type RedisTransfer = { kind: "copy"; target: number; replace: boolean } | { kind: "move"; target: number } | { kind: "dump" } | { kind: "restore"; payload: string; ttl_ms: number; replace: boolean };
 
-export type RedisTransferResult =
-  | { status: "applied" | "skipped" }
-  | { status: "failed"; message: string }
-  | { status: "dumped"; payload: string; ttl_ms: number };
+export type RedisTransferResult = { status: "applied" | "skipped" } | { status: "failed"; message: string } | { status: "dumped"; payload: string; ttl_ms: number };
 
 export async function redisTransferKeys(connectionId: string, db: number, keyRaws: string[], action: RedisTransfer): Promise<RedisTransferResult[]> {
   return invoke("redis_transfer_keys", { connectionId, db, keyRaws, action });

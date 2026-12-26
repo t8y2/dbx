@@ -12,12 +12,11 @@
 //! ancestor so symlinks inside the grant cannot escape it.
 
 use std::collections::HashMap;
-use std::fs::{create_dir_all, read_dir, File};
-// Unix writes use `openat` from an anchored directory descriptor instead.
-#[cfg(not(unix))]
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{create_dir_all, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -46,6 +45,15 @@ pub(super) const MAX_FOLDER_BINARY_BASE64_BYTES: usize = 8 * 1024 * 1024;
 const RECENT_FOLDERS_FILE: &str = "recent-folders.json";
 /// Keeps the dropdown short while covering day-to-day project switching.
 const MAX_RECENT_FOLDERS: usize = 10;
+/// Bounds the chunked uploads alive at once. Each in-flight upload holds a
+/// staging descriptor until the plugin finishes it or its session ends.
+const MAX_CHUNK_UPLOADS: usize = 64;
+/// An unfinished chunked upload is abandoned after this long: a plugin that
+/// vanishes without closing its handle must not pin a staging file forever.
+const CHUNK_UPLOAD_TTL: Duration = Duration::from_secs(30 * 60);
+/// Staging entries carry their own prefix so a leftover is distinguishable
+/// from the short-lived `.dbx-tmp-` file an atomic replace uses.
+const CHUNK_TEMP_PREFIX: &str = ".dbx-part-";
 
 /// Stable identity of a directory. A canonical path string alone cannot tell
 /// two directories that occupy the same path apart; Unix uses (device, inode)
@@ -110,6 +118,42 @@ fn dir_identity(path: &Path) -> Result<DirIdentity, String> {
         return Err("path is not a real directory".to_string());
     }
     identity_of(&open_for_identity(path)?)
+}
+
+/// Opens the descriptor that becomes the anchor of a grant. Every relative
+/// lookup, listing and write starts from this handle, so the granted directory
+/// object — not whatever the path happens to name later — is what operations
+/// act on.
+fn open_dir_handle(path: &Path) -> Result<File, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW / O_DIRECTORY: the anchor must be a real directory even if
+        // the path was swapped between the metadata check and this open.
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(::libc::O_NOFOLLOW | ::libc::O_DIRECTORY | ::libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|_| "cannot open path".to_string())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        // FILE_FLAG_BACKUP_SEMANTICS opens a directory; the explicit access mask
+        // adds FILE_TRAVERSE, which relative `NtCreateFile` lookups require.
+        OpenOptions::new()
+            .read(true)
+            .access_mode(FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .map_err(|_| "cannot open path".to_string())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        File::open(path).map_err(|_| "cannot open path".to_string())
+    }
 }
 
 /// Persisted recent grant. The canonical `path` stays in the host: plugins only
@@ -315,19 +359,47 @@ pub(crate) fn recent_folder_metas(data_dir: &Path) -> Vec<RecentFolderMeta> {
 }
 
 /// One granted directory. `root` is canonical and **frozen** at
-/// `open_folder` time. Subsequent operations re-canonicalize the same OS path
-/// before each call and refuse when it has diverged (symlink swap / replace).
+/// `open_folder` time. Every subsequent call starts from `handle`, the
+/// descriptor opened on that directory when the user consented, so the work
+/// stays inside the directory object that was actually granted even if the
+/// path is renamed or replaced in between; the path is re-checked too, and a
+/// diverged root is refused immediately.
 #[derive(Clone)]
 pub(crate) struct OpenFolder {
     /// Canonical absolute path captured at `open_folder`. Immutable.
     root: PathBuf,
     /// Identity of the directory behind `root` at consent time. Immutable.
     identity: DirIdentity,
+    /// Directory descriptor opened at consent time. Every relative lookup,
+    /// listing and write is anchored here instead of re-opening the path.
+    handle: Arc<File>,
     plugin_id: String,
     /// Workbench instance that requested the grant. Handles are reclaimed per
     /// (plugin, session), so closing one workbench never revokes a sibling's.
     session_id: String,
     read_only: bool,
+}
+
+/// The verified anchor for one call: the frozen canonical path plus the
+/// directory descriptor every filesystem operation must start from. Returned by
+/// [`check_root_unchanged`] so no caller can fall back to opening the path
+/// again and lose the anchor.
+struct GrantRoot {
+    path: PathBuf,
+    handle: Arc<File>,
+}
+
+impl GrantRoot {
+    /// Frozen canonical root, used for display and for handing an entry to an
+    /// external opener.
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Directory descriptor every relative lookup starts from.
+    fn handle(&self) -> &File {
+        &self.handle
+    }
 }
 
 /// Wire shape for the handle metadata returned by `pickFolder` / `openFolderRef`.
@@ -414,7 +486,11 @@ fn open_folder_impl(
     if !meta.is_dir() {
         return Err("path is not a directory".to_string());
     }
-    let identity = dir_identity(&canonical)?;
+    // The descriptor opened here is the grant. Its identity is recorded from the
+    // same handle that later operations use, so there is no window in which the
+    // checked directory and the working directory can differ.
+    let handle = open_dir_handle(&canonical)?;
+    let identity = identity_of(&handle)?;
     if expected.is_some_and(|expected| expected != identity) {
         log::warn!("plugin folder: persisted grant changed between verification and open");
         return Err("granted folder was modified on disk".to_string());
@@ -428,6 +504,7 @@ fn open_folder_impl(
         OpenFolder {
             root: canonical,
             identity,
+            handle: Arc::new(handle),
             plugin_id: plugin_id.to_string(),
             session_id: session_id.to_string(),
             read_only,
@@ -453,25 +530,33 @@ fn lookup<'a>(
     Ok(entry)
 }
 
-/// Verifies that the frozen canonical root is still reachable and identical to
-/// what `open_folder` captured. A grant root swapped with a symlink or renamed
-/// out from under us means the consent anchor is gone — refuse immediately.
-fn check_root_unchanged(open: &OpenFolder) -> Result<PathBuf, String> {
+/// Verifies that the grant root still names the directory that was consented
+/// to, and hands back the anchored descriptor for the call.
+///
+/// The held descriptor is the ground truth: it cannot be redirected, so its
+/// identity is what every operation is anchored on. The path is checked as well
+/// so a folder the user moved away (or something replaced) is refused instead
+/// of being written to invisibly — that check is advisory for containment,
+/// since the work always goes through the handle.
+fn check_root_unchanged(open: &OpenFolder) -> Result<GrantRoot, String> {
+    let held = identity_of(&open.handle).map_err(|_| "granted folder is no longer accessible".to_string())?;
+    if held != open.identity {
+        log::warn!("plugin folder: grant root handle identity changed");
+        return Err("granted folder was modified on disk".to_string());
+    }
     let meta =
         std::fs::symlink_metadata(&open.root).map_err(|_| "granted folder is no longer accessible".to_string())?;
     if meta.file_type().is_symlink() || !meta.is_dir() {
         log::warn!("plugin folder: grant root is no longer a real directory");
         return Err("granted folder was modified on disk".to_string());
     }
-    let identity = identity_of(&open_for_identity(&open.root)?)
-        .map_err(|_| "granted folder is no longer accessible".to_string())?;
-    if identity != open.identity {
+    let on_disk =
+        identity_of(&open_dir_handle(&open.root)?).map_err(|_| "granted folder is no longer accessible".to_string())?;
+    if on_disk != open.identity {
         log::warn!("plugin folder: grant root identity changed at {}", open.root.display());
         return Err("granted folder was modified on disk".to_string());
     }
-    // `root` is already canonical and was just verified without following
-    // links; re-canonicalizing would reintroduce the symlink race.
-    Ok(open.root.clone())
+    Ok(GrantRoot { path: open.root.clone(), handle: open.handle.clone() })
 }
 
 /// Joins `relative` onto the grant root after lexical validation.
@@ -628,20 +713,20 @@ fn resolve_relative(canonical_root: &Path, relative: &str) -> Result<PathBuf, St
     }
 }
 
-/// Opens `relative` under the frozen grant root without following a symbolic
+/// Opens `relative` under the granted directory without following a symbolic
 /// link at any component.
 ///
-/// Unix walks the path with `openat` from a descriptor on the root, so a
+/// Unix walks the path with `openat` from the anchored root descriptor, so a
 /// component swapped for a link between validation and the operation can no
-/// longer redirect it outside the grant. Other platforms open the resolved
-/// path and require the file identity to match the one validated first, which
-/// is the equivalent revalidation available without `openat`.
+/// longer redirect it outside the grant.
 #[cfg(unix)]
-fn open_under_root(root: &Path, relative: &str, want_dir: bool) -> Result<File, String> {
+fn open_under_root(grant: &GrantRoot, relative: &str, want_dir: bool) -> Result<File, String> {
     use std::os::fd::{AsRawFd, FromRawFd};
 
-    let parts: Vec<&str> = relative.split('/').filter(|part| !part.is_empty()).collect();
-    let mut current = File::open(root).map_err(|_| "granted folder is no longer accessible".to_string())?;
+    let parts = relative_components(relative);
+    // Duplicate the anchor so the descriptor handed out is independent of the
+    // registry entry that owns the original.
+    let mut current = grant.handle().try_clone().map_err(|_| "granted folder is no longer accessible".to_string())?;
     if parts.is_empty() {
         return if want_dir { Ok(current) } else { Err("path is not a file".to_string()) };
     }
@@ -666,9 +751,46 @@ fn open_under_root(root: &Path, relative: &str, want_dir: bool) -> Result<File, 
     Ok(current)
 }
 
-#[cfg(not(unix))]
-fn open_under_root(root: &Path, relative: &str, want_dir: bool) -> Result<File, String> {
-    let absolute = resolve_relative(root, relative)?;
+/// Windows walks the same path with `NtCreateFile` relative to the anchored
+/// root handle, so every component is resolved by the object manager inside the
+/// granted directory and cannot be redirected by a path swap.
+#[cfg(windows)]
+fn open_under_root(grant: &GrantRoot, relative: &str, want_dir: bool) -> Result<File, String> {
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+    };
+
+    let parts = relative_components(relative);
+    let mut current = grant.handle().try_clone().map_err(|_| "granted folder is no longer accessible".to_string())?;
+    if parts.is_empty() {
+        return if want_dir { Ok(current) } else { Err("path is not a file".to_string()) };
+    }
+    for (index, part) in parts.iter().enumerate() {
+        let last = index + 1 == parts.len();
+        let directory = !last || want_dir;
+        let mut options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
+        options |= if directory { FILE_DIRECTORY_FILE } else { FILE_NON_DIRECTORY_FILE };
+        let access = if directory { FILE_TRAVERSE_SYNC } else { FILE_READ_SYNC };
+        // FILE_OPEN_REPARSE_POINT resolves the entry itself: a reparse point in
+        // any position is returned as a link (and rejected below) instead of
+        // being followed.
+        let next = nt_open_child(&current, part, access, FILE_OPEN, options, 0)
+            .map_err(|_| "path crosses a symbolic link inside the grant".to_string())?;
+        if is_reparse_point(&next) {
+            log::warn!("plugin folder: refusing to cross a reparse point while opening a grant entry");
+            return Err("path crosses a symbolic link inside the grant".to_string());
+        }
+        current = next;
+    }
+    Ok(current)
+}
+
+/// Remaining platforms have neither `openat` nor Win32 relative creates: the
+/// path is resolved with the no-follow walk and the opened entry is
+/// identity-checked against a second open.
+#[cfg(not(any(unix, windows)))]
+fn open_under_root(grant: &GrantRoot, relative: &str, want_dir: bool) -> Result<File, String> {
+    let absolute = resolve_relative(grant.path(), relative)?;
     let meta = std::fs::symlink_metadata(&absolute).map_err(|_| "cannot inspect path".to_string())?;
     if meta.file_type().is_symlink() {
         return Err("path crosses a symbolic link inside the grant".to_string());
@@ -688,10 +810,171 @@ fn open_under_root(root: &Path, relative: &str, want_dir: bool) -> Result<File, 
     Ok(file)
 }
 
-/// True when the directory behind `path` is gone, became a link, or no longer
-/// matches the identity captured before it was scanned.
-fn directory_identity_changed(path: &Path, expected: DirIdentity) -> bool {
-    dir_identity(path).map(|actual| actual != expected).unwrap_or(true)
+/// Splits a bridge-relative path into normal components. `join_under_root` has
+/// already rejected absolute paths and `..`, so this only drops empty and `.`
+/// segments; it never re-interprets the path.
+fn relative_components(relative: &str) -> Vec<&str> {
+    relative.split('/').filter(|part| !part.is_empty() && *part != ".").collect()
+}
+
+/// One child of an anchored listing, already resolved without following links
+/// so the walk never needs a second path lookup.
+struct DirChild {
+    name: String,
+    is_dir: bool,
+    is_file: bool,
+    is_symlink: bool,
+    size: u64,
+    modified_at: Option<u64>,
+}
+
+/// Lists the children of an open directory descriptor.
+///
+/// Unix reads the entries with `fdopendir`/`readdir` on a duplicate of the
+/// descriptor and stats each one with `fstatat(AT_SYMLINK_NOFOLLOW)`: names and
+/// metadata come from the granted directory object itself, so a directory
+/// swapped at the path mid-scan cannot surface outside entries. Windows
+/// resolves the handle to its *current* final path (a rename moves that path
+/// with the object) and lists through it; listing never writes.
+#[cfg(unix)]
+fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
+    use std::os::fd::AsRawFd;
+
+    // Re-open "." so the listing gets its own directory offset. `dup` would
+    // share the position with the caller and a second listing of the same
+    // directory would start at EOF.
+    let dot = c".";
+    // SAFETY: `handle` owns a live directory descriptor and `dot` is
+    // NUL-terminated; the call returns a fresh owned descriptor.
+    let listing_fd = unsafe {
+        ::libc::openat(
+            handle.as_raw_fd(),
+            dot.as_ptr(),
+            ::libc::O_RDONLY | ::libc::O_DIRECTORY | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC,
+        )
+    };
+    if listing_fd < 0 {
+        return Err("cannot list directory".to_string());
+    }
+    // SAFETY: `listing_fd` is owned by this scope and fdopendir takes it over.
+    let directory = unsafe { ::libc::fdopendir(listing_fd) };
+    if directory.is_null() {
+        // SAFETY: fdopendir failed, so the descriptor is still ours to close.
+        unsafe { ::libc::close(listing_fd) };
+        return Err("cannot list directory".to_string());
+    }
+    let mut children = Vec::new();
+    loop {
+        // SAFETY: readdir returns a pointer owned by `directory` and valid until
+        // the next call; the name is copied out before then.
+        let entry = unsafe { ::libc::readdir(directory) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: `entry` is non-null and its `d_name` is NUL-terminated.
+        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_string_lossy().into_owned();
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        let Ok(component) = std::ffi::CString::new(name.clone()) else {
+            continue;
+        };
+        let mut status: ::libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `status` is a writable out-parameter and both other arguments
+        // are live for the duration of the call.
+        let inspected = unsafe {
+            ::libc::fstatat(handle.as_raw_fd(), component.as_ptr(), &mut status, ::libc::AT_SYMLINK_NOFOLLOW)
+        };
+        if inspected != 0 {
+            continue;
+        }
+        let kind = status.st_mode & ::libc::S_IFMT;
+        children.push(DirChild {
+            name,
+            is_dir: kind == ::libc::S_IFDIR,
+            is_file: kind == ::libc::S_IFREG,
+            is_symlink: kind == ::libc::S_IFLNK,
+            size: status.st_size.max(0) as u64,
+            modified_at: modified_millis(status.st_mtime, status.st_mtime_nsec),
+        });
+    }
+    // SAFETY: `directory` came from fdopendir and is still live.
+    unsafe { ::libc::closedir(directory) };
+    Ok(children)
+}
+
+/// Converts a split second/nanosecond timestamp into milliseconds since the
+/// Unix epoch, matching the value the wire contract advertises.
+#[cfg(unix)]
+fn modified_millis(seconds: i64, nanos: i64) -> Option<u64> {
+    if seconds < 0 {
+        return None;
+    }
+    Some(seconds as u64 * 1000 + (nanos.max(0) as u64) / 1_000_000)
+}
+
+/// Windows listing through the handle's own final path; see [`list_children`].
+#[cfg(windows)]
+fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let mut buffer = vec![0u16; 512];
+    loop {
+        // SAFETY: `buffer` is writable for its whole length and the handle is
+        // live for the call.
+        let written = unsafe {
+            GetFinalPathNameByHandleW(handle.as_raw_handle() as _, buffer.as_mut_ptr(), buffer.len() as u32, 0)
+        };
+        if written == 0 {
+            return Err("cannot list directory".to_string());
+        }
+        if (written as usize) < buffer.len() {
+            buffer.truncate(written as usize);
+            break;
+        }
+        buffer.resize(written as usize + 1, 0);
+    }
+    let path = PathBuf::from(String::from_utf16_lossy(&buffer));
+    let read = std::fs::read_dir(&path).map_err(|_| "cannot list directory".to_string())?;
+    let mut children = Vec::new();
+    for entry in read {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        // `DirEntry::file_type` / `metadata` do not traverse reparse points.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        children.push(DirChild {
+            name,
+            is_dir: meta.is_dir(),
+            is_file: meta.is_file(),
+            is_symlink: file_type.is_symlink(),
+            size: meta.len(),
+            modified_at: meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64),
+        });
+    }
+    Ok(children)
+}
+
+/// Remaining platforms list by the resolved path; the grant root was already
+/// identity-checked by [`check_root_unchanged`].
+#[cfg(not(any(unix, windows)))]
+fn list_children(handle: &File) -> Result<Vec<DirChild>, String> {
+    let _ = handle;
+    Err("directory listing is unavailable on this platform".to_string())
 }
 
 /// Validates the base64 length of one `folderWriteBinary` request against the
@@ -713,25 +996,27 @@ pub(super) fn folder_list(
     sub_path: Option<&str>,
     extensions: Option<&[String]>,
 ) -> Result<FolderListResult, String> {
-    let (canonical_root, read_only) = {
+    let (grant, read_only) = {
         let folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
         let open = lookup(&folders, plugin_id, folder_handle_id)?;
-        let root = check_root_unchanged(open)?;
-        (root, open.read_only)
+        (check_root_unchanged(open)?, open.read_only)
     };
-    let start = match sub_path {
-        Some(path) if !path.trim().is_empty() => resolve_relative(&canonical_root, path)?,
-        _ => canonical_root.clone(),
+    // The sub path is validated lexically and then opened from the anchor, so a
+    // link swapped in after validation cannot redirect the walk.
+    let start_relative = match sub_path {
+        Some(path) if !path.trim().is_empty() => {
+            join_under_root(grant.path(), path)?;
+            relative_components(path).join("/")
+        }
+        _ => String::new(),
     };
-    if !start.is_dir() {
-        return Err("subpath is not a directory".to_string());
+    if !start_relative.is_empty() {
+        open_under_root(&grant, &start_relative, true).map_err(|_| "subpath is not a directory".to_string())?;
     }
-    let start_relative =
-        start.strip_prefix(&canonical_root).map(|path| path.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     let mut entries = Vec::new();
     let mut truncated = false;
     let mut scanned = 0usize;
-    walk_dir(&canonical_root, &start_relative, 0, &mut entries, &mut truncated, extensions, &mut scanned)?;
+    walk_dir(&grant, &start_relative, 0, &mut entries, &mut truncated, extensions, &mut scanned)?;
     // read-only has no effect on listing, but keep the contract explicit.
     let _ = read_only;
     Ok(FolderListResult { entries, truncated })
@@ -740,12 +1025,12 @@ pub(super) fn folder_list(
 /// Depth-first walk; directory entries are emitted before their children so
 /// the plugin can rebuild the tree from a flat list.
 ///
-/// Each directory is anchored by descriptor before it is read and re-checked
-/// afterwards: if it was swapped for a link during the scan the whole batch is
-/// dropped, so entries outside the grant are never returned. Per-directory and
-/// total scan counters keep both memory and time bounded on huge trees.
+/// Every level is opened from the grant anchor and listed through that
+/// descriptor, so the whole scan reads the granted directory object rather than
+/// a path that may be swapped underneath it. Per-directory and total scan
+/// counters keep both memory and time bounded on huge trees.
 fn walk_dir(
-    root: &Path,
+    grant: &GrantRoot,
     relative: &str,
     depth: usize,
     out: &mut Vec<FolderEntry>,
@@ -757,110 +1042,84 @@ fn walk_dir(
         *truncated = true;
         return Ok(());
     }
-    let dir_handle = open_under_root(root, relative, true)?;
-    let expected = identity_of(&dir_handle).map_err(|_| "cannot stat directory".to_string())?;
-    let absolute = if relative.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR))
-    };
-    let read = read_dir(&absolute).map_err(|_| "cannot list directory".to_string())?;
-    let mut children: Vec<std::fs::DirEntry> = Vec::new();
-    for entry in read {
+    let dir_handle = open_under_root(grant, relative, true)?;
+    let mut children: Vec<DirChild> = Vec::new();
+    for child in list_children(&dir_handle)? {
         if *scanned >= MAX_FOLDER_SCAN_ENTRIES || children.len() >= MAX_DIR_CHILDREN {
             *truncated = true;
             break;
         }
         *scanned += 1;
-        let entry = entry.map_err(|_| "cannot read directory entry".to_string())?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        if name.starts_with('.') {
+        if child.name.starts_with('.') {
             continue;
         }
-        children.push(entry);
+        children.push(child);
     }
-    if directory_identity_changed(&absolute, expected) {
-        log::warn!("plugin folder: directory changed while it was being listed");
-        *truncated = true;
-        return Ok(());
-    }
-    children.sort_by_key(|entry| entry.file_name());
-    for entry in children {
+    children.sort_by(|left, right| left.name.cmp(&right.name));
+    for child in children {
         if out.len() >= MAX_FOLDER_ENTRIES || *scanned >= MAX_FOLDER_SCAN_ENTRIES {
             *truncated = true;
             return Ok(());
         }
-        // Check the entry type without following links first: a symlinked
-        // directory inside the grant must never be descended into, on any
-        // platform, even if the metadata call is lenient about links.
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_symlink() {
+        // A symlink inside the grant is never returned or descended into, even
+        // when it points at another directory inside the grant.
+        if child.is_symlink {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let child_relative = if relative.is_empty() { name.clone() } else { format!("{relative}/{name}") };
-        if meta.is_dir() {
+        let child_relative =
+            if relative.is_empty() { child.name.clone() } else { format!("{relative}/{}", child.name) };
+        if child.is_dir {
             out.push(FolderEntry {
-                name,
+                name: child.name,
                 relative_path: child_relative.clone(),
                 kind: "directory".to_string(),
                 size: None,
                 modified_at: None,
             });
-            walk_dir(root, &child_relative, depth + 1, out, truncated, extensions, scanned)?;
-        } else if meta.is_file() {
+            walk_dir(grant, &child_relative, depth + 1, out, truncated, extensions, scanned)?;
+        } else if child.is_file {
             if let Some(wanted) = extensions {
-                // Case-insensitive extension match on the path's extension.
-                let ext = entry.path().extension().and_then(|value| value.to_str()).map(str::to_ascii_lowercase);
+                // Case-insensitive extension match on the entry's own name.
+                let ext =
+                    Path::new(&child.name).extension().and_then(|value| value.to_str()).map(str::to_ascii_lowercase);
                 let matched = ext.is_some_and(|ext| wanted.iter().any(|item| item.eq_ignore_ascii_case(&ext)));
                 if !matched {
                     continue;
                 }
             }
-            let modified_at = meta
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_millis() as u64);
             out.push(FolderEntry {
-                name,
+                name: child.name,
                 relative_path: child_relative,
                 kind: "file".to_string(),
-                size: Some(meta.len()),
-                modified_at,
+                size: Some(child.size),
+                modified_at: child.modified_at,
             });
         }
-        // Symlinks and special files are skipped, matching drop expansion.
+        // Special files are skipped, matching drop expansion.
     }
     Ok(())
 }
 
 /// Opens a readable regular file inside the grant without following links and
 /// returns it with its metadata, so callers can gate a large read before
-/// loading any bytes. The descriptor is anchored with `openat`, so a component
-/// replaced after validation cannot redirect the read outside the grant.
-fn open_readable_file(
+/// loading any bytes **and then read from the same descriptor**. Sizing and
+/// reading through one handle is what makes the gate meaningful: a swap between
+/// the two can no longer substitute a much larger file for the checked one.
+pub(super) fn open_read_entry(
     state: &PluginFileState,
     plugin_id: &str,
     folder_handle_id: &str,
     relative_path: &str,
 ) -> Result<(File, std::fs::Metadata), String> {
-    let canonical_root = {
+    let grant = {
         let folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
         let open = lookup(&folders, plugin_id, folder_handle_id)?;
         check_root_unchanged(open)?
     };
     // Lexical validation runs first: absolute paths and `..` are rejected
     // before any descriptor is requested.
-    join_under_root(&canonical_root, relative_path)?;
-    let file = open_under_root(&canonical_root, relative_path, false)?;
+    join_under_root(grant.path(), relative_path)?;
+    let file = open_under_root(&grant, relative_path, false)?;
     let meta = file.metadata().map_err(|_| "cannot stat file".to_string())?;
     if !meta.is_file() {
         return Err("path is not a file".to_string());
@@ -868,41 +1127,25 @@ fn open_readable_file(
     Ok((file, meta))
 }
 
-/// Returns the byte size of a readable file without loading it, so the command
-/// layer can ask the user before reading a large file.
-pub(super) fn folder_file_size(
-    state: &PluginFileState,
-    plugin_id: &str,
-    folder_handle_id: &str,
-    relative_path: &str,
-) -> Result<u64, String> {
-    Ok(open_readable_file(state, plugin_id, folder_handle_id, relative_path)?.1.len())
-}
-
-/// Reads a file inside a granted folder as UTF-8 text.
-pub(super) fn folder_read_text(
-    state: &PluginFileState,
-    plugin_id: &str,
-    folder_handle_id: &str,
-    relative_path: &str,
-) -> Result<String, String> {
-    let (mut file, _) = open_readable_file(state, plugin_id, folder_handle_id, relative_path)?;
+/// Reads a whole text entry from the descriptor that was just sized. The read is
+/// capped at that size plus one byte, so a file that grows after the check can
+/// never load more than the size the user approved.
+pub(super) fn read_entry_text(file: File, size: u64) -> Result<String, String> {
     let mut text = String::new();
-    file.read_to_string(&mut text).map_err(|_| "cannot read file".to_string())?;
+    file.take(size.saturating_add(1)).read_to_string(&mut text).map_err(|_| "cannot read file".to_string())?;
+    if text.len() as u64 > size {
+        return Err("file changed while it was being read".to_string());
+    }
     Ok(text)
 }
 
-/// Reads a file inside a granted folder as raw bytes. The command layer asks
-/// the user to confirm before loading files above its large-read threshold.
-pub(super) fn folder_read_binary(
-    state: &PluginFileState,
-    plugin_id: &str,
-    folder_handle_id: &str,
-    relative_path: &str,
-) -> Result<Vec<u8>, String> {
-    let (mut file, _) = open_readable_file(state, plugin_id, folder_handle_id, relative_path)?;
+/// Binary counterpart of [`read_entry_text`] with the same size cap.
+pub(super) fn read_entry_binary(file: File, size: u64) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|_| "cannot read file".to_string())?;
+    file.take(size.saturating_add(1)).read_to_end(&mut bytes).map_err(|_| "cannot read file".to_string())?;
+    if bytes.len() as u64 > size {
+        return Err("file changed while it was being read".to_string());
+    }
     Ok(bytes)
 }
 
@@ -914,36 +1157,42 @@ pub(super) fn folder_resolve_entry(
     folder_handle_id: &str,
     relative_path: &str,
 ) -> Result<PathBuf, String> {
-    let canonical_root = {
+    let grant = {
         let folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
         let open = lookup(&folders, plugin_id, folder_handle_id)?;
         check_root_unchanged(open)?
     };
-    let absolute = resolve_relative(&canonical_root, relative_path)?;
+    let absolute = resolve_relative(grant.path(), relative_path)?;
     if !absolute.exists() {
         return Err("path does not exist".to_string());
     }
     // Anchor one last no-follow check at the moment the path is handed to the
     // external opener. The opener re-opens by path, which is the residual
     // boundary of an API that cannot pass a descriptor across processes.
-    #[cfg(unix)]
-    open_under_root(&canonical_root, relative_path, absolute.is_dir())?;
+    open_under_root(&grant, relative_path, absolute.is_dir())?;
     Ok(absolute)
 }
 
 /// Parent directory anchored for the whole write operation.
 ///
-/// On Unix `handle` is a descriptor reached with `openat`/`mkdirat` from the
-/// grant root, so the temp file, the replace and the directory fsync all stay
-/// inside the directory that was actually validated: a parent swapped for a
-/// link afterwards can no longer redirect the write. Other platforms keep the
-/// resolved `parent` path and hold a descriptor whose identity is re-checked
-/// right before the replace, which is the equivalent revalidation available
-/// without `openat`.
-struct WriteDir {
+/// `handle` is a descriptor reached from the grant anchor (`openat`/`mkdirat`
+/// on Unix, `NtCreateFile` with `RootDirectory` on Windows), so the staging
+/// file, the replace and the directory fsync all stay inside the directory that
+/// was actually validated: a parent swapped for a link afterwards can no longer
+/// redirect the write.
+pub(super) struct WriteDir {
     handle: File,
+    /// Resolved parent path, used for log messages only — never for I/O.
     parent: PathBuf,
     name: String,
+}
+
+impl WriteDir {
+    /// Identity of the anchored parent, compared across the chunks of one staged
+    /// upload so a path that now resolves to a different directory aborts it.
+    fn identity(&self) -> Result<DirIdentity, String> {
+        identity_of(&self.handle)
+    }
 }
 
 /// Shared write path: validates the grant, then opens the parent directory
@@ -955,42 +1204,46 @@ fn prepare_write_dir(
     relative_path: &str,
     create: bool,
 ) -> Result<WriteDir, String> {
-    let (canonical_root, read_only) = {
+    let (grant, read_only) = {
         let folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
         let open = lookup(&folders, plugin_id, folder_handle_id)?;
-        let root = check_root_unchanged(open)?;
-        (root, open.read_only)
+        (check_root_unchanged(open)?, open.read_only)
     };
     if read_only {
         return Err("folder handle is read-only".to_string());
     }
-    open_write_parent(&canonical_root, relative_path, create)
+    open_write_parent(&grant, relative_path, create)
 }
 
 /// Opens the parent of `relative` for writing. The returned descriptor, not the
 /// path string, is what the write uses from here on.
-fn open_write_parent(root: &Path, relative: &str, create: bool) -> Result<WriteDir, String> {
+fn open_write_parent(grant: &GrantRoot, relative: &str, create: bool) -> Result<WriteDir, String> {
+    // Reject absolute paths and `..` before any descriptor is requested.
+    join_under_root(grant.path(), relative)?;
     #[cfg(unix)]
     {
-        let target = join_under_root(root, relative)?;
-        open_write_parent_at(root, &target, relative, create)
+        open_write_parent_unix(grant, relative, create)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        open_write_parent_portable(root, relative, create)
+        open_write_parent_windows(grant, relative, create)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        open_write_parent_portable(grant, relative, create)
     }
 }
 
-/// Unix: walks the components with `openat(O_NOFOLLOW)` from a descriptor on the
-/// grant root and creates missing parents with `mkdirat`, so no validated
-/// component can be swapped for a link before it is used.
+/// Unix: walks the components with `openat(O_NOFOLLOW)` from the grant anchor and
+/// creates missing parents with `mkdirat`, so no validated component can be
+/// swapped for a link before it is used.
 #[cfg(unix)]
-fn open_write_parent_at(root: &Path, target: &Path, relative: &str, create: bool) -> Result<WriteDir, String> {
+fn open_write_parent_unix(grant: &GrantRoot, relative: &str, create: bool) -> Result<WriteDir, String> {
     use std::os::fd::{AsRawFd, FromRawFd};
 
-    let parts: Vec<&str> = relative.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+    let parts = relative_components(relative);
     let name = parts.last().copied().ok_or_else(|| "path is not a file".to_string())?;
-    let mut current = File::open(root).map_err(|_| "granted folder is no longer accessible".to_string())?;
+    let mut current = grant.handle().try_clone().map_err(|_| "granted folder is no longer accessible".to_string())?;
     for part in &parts[..parts.len() - 1] {
         let component = std::ffi::CString::new(*part).map_err(|_| "invalid path component".to_string())?;
         let flags = ::libc::O_RDONLY | ::libc::O_DIRECTORY | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
@@ -1016,8 +1269,8 @@ fn open_write_parent_at(root: &Path, target: &Path, relative: &str, create: bool
     // Inspect the leaf without following it: a link in the final position could
     // redirect the replace outside the grant.
     let leaf = std::ffi::CString::new(name).map_err(|_| "invalid path component".to_string())?;
-    // SAFETY: `status` is a plain out-parameter and the other two are live.
     let mut status: ::libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `status` is a plain out-parameter and the other two are live.
     let inspected =
         unsafe { ::libc::fstatat(current.as_raw_fd(), leaf.as_ptr(), &mut status, ::libc::AT_SYMLINK_NOFOLLOW) };
     if inspected == 0 {
@@ -1032,15 +1285,61 @@ fn open_write_parent_at(root: &Path, target: &Path, relative: &str, create: bool
     } else if !create {
         return Err("target file does not exist".to_string());
     }
-    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| root.to_path_buf());
+    let target = join_under_root(grant.path(), relative)?;
+    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| grant.path().to_path_buf());
+    Ok(WriteDir { handle: current, parent, name: name.to_string() })
+}
+
+/// Windows: walks the components with `NtCreateFile` relative to the anchored
+/// parent and creates missing directories with `FILE_OPEN_IF`, so no component
+/// is ever resolved through a path.
+#[cfg(windows)]
+fn open_write_parent_windows(grant: &GrantRoot, relative: &str, create: bool) -> Result<WriteDir, String> {
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+    };
+
+    let parts = relative_components(relative);
+    let name = parts.last().copied().ok_or_else(|| "path is not a file".to_string())?;
+    let mut current = grant.handle().try_clone().map_err(|_| "granted folder is no longer accessible".to_string())?;
+    // Missing parents may only be created when the write allows it.
+    let disposition = if create { FILE_OPEN_IF } else { FILE_OPEN };
+    for part in &parts[..parts.len() - 1] {
+        let options = FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
+        let next = nt_open_child(&current, part, FILE_TRAVERSE_SYNC, disposition, options, FILE_ATTRIBUTE_NORMAL)
+            .map_err(|_| "path crosses a symbolic link inside the grant".to_string())?;
+        if is_reparse_point(&next) {
+            log::warn!("plugin folder: refusing to cross a reparse point while preparing a write");
+            return Err("path crosses a symbolic link inside the grant".to_string());
+        }
+        current = next;
+    }
+    // Inspect the leaf without following it and without opening its data.
+    let leaf_options = FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
+    match nt_open_child(&current, name, FILE_READ_ATTRIBUTES_SYNC, FILE_OPEN, leaf_options, FILE_ATTRIBUTE_NORMAL) {
+        Ok(leaf) => {
+            if is_reparse_point(&leaf) {
+                log::warn!("plugin folder: refusing to write through a leaf link");
+                return Err("path crosses a symbolic link inside the grant".to_string());
+            }
+            if is_directory(&leaf) {
+                return Err("path points to a directory".to_string());
+            }
+        }
+        Err(_) if create => {}
+        Err(_) => return Err("target file does not exist".to_string()),
+    }
+    let target = join_under_root(grant.path(), relative)?;
+    let parent = target.parent().map(Path::to_path_buf).unwrap_or_else(|| grant.path().to_path_buf());
     Ok(WriteDir { handle: current, parent, name: name.to_string() })
 }
 
 /// Other platforms: the target is resolved with the no-follow walk, and the
 /// parent descriptor identity is compared against the resolved path so a swap
 /// during preparation is refused.
-#[cfg(not(unix))]
-fn open_write_parent_portable(root: &Path, relative: &str, create: bool) -> Result<WriteDir, String> {
+#[cfg(not(any(unix, windows)))]
+fn open_write_parent_portable(grant: &GrantRoot, relative: &str, create: bool) -> Result<WriteDir, String> {
+    let root = grant.path();
     let target = resolve_relative(root, relative)?;
     if target.is_dir() {
         return Err("path points to a directory".to_string());
@@ -1066,106 +1365,192 @@ fn open_write_parent_portable(root: &Path, relative: &str, create: bool) -> Resu
     Ok(WriteDir { handle, parent, name })
 }
 
-/// Unix: creates the temp entry with `openat(O_EXCL)`, fsyncs it, replaces the
-/// target with `renameat` inside the anchored directory, then fsyncs the
-/// directory so the replace survives a crash. A failure at any point leaves the
-/// previous contents intact and removes the temp entry.
-#[cfg(unix)]
-fn write_atomic_in_dir(directory: &WriteDir, bytes: &[u8]) -> Result<(), String> {
-    use std::os::fd::{AsRawFd, FromRawFd};
+/// Creates an exclusive staging entry inside the anchored directory. The random
+/// name cannot collide with a concurrent writer, and the entry is never opened
+/// through an existing link.
+fn create_staging_file(directory: &WriteDir, prefix: &str) -> Result<(File, String), String> {
+    let name = format!("{prefix}{}", Uuid::new_v4());
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsRawFd, FromRawFd};
 
-    let dir_fd = directory.handle.as_raw_fd();
-    let temp = format!(".dbx-tmp-{}", Uuid::new_v4());
-    let temp_name = std::ffi::CString::new(temp).map_err(|_| "invalid temp name".to_string())?;
-    let flags = ::libc::O_WRONLY | ::libc::O_CREAT | ::libc::O_EXCL | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
-    // SAFETY: `dir_fd` is a live descriptor owned by `directory` and
-    // `temp_name` is NUL-terminated.
-    let fd = unsafe { ::libc::openat(dir_fd, temp_name.as_ptr(), flags, 0o600) };
-    if fd < 0 {
-        return Err("cannot create temp file".to_string());
+        let temp = std::ffi::CString::new(name.clone()).map_err(|_| "invalid temp name".to_string())?;
+        let flags = ::libc::O_WRONLY | ::libc::O_CREAT | ::libc::O_EXCL | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
+        // SAFETY: `directory.handle` is a live descriptor and `temp` is
+        // NUL-terminated, so openat only reads them.
+        let fd = unsafe { ::libc::openat(directory.handle.as_raw_fd(), temp.as_ptr(), flags, 0o600) };
+        if fd < 0 {
+            return Err("cannot create temp file".to_string());
+        }
+        // SAFETY: `fd` was just returned by openat and is owned by this scope.
+        Ok((unsafe { File::from_raw_fd(fd) }, name))
     }
-    // SAFETY: `fd` was just returned by openat and is owned by this scope.
-    let mut file = unsafe { File::from_raw_fd(fd) };
+    #[cfg(windows)]
+    {
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+        };
+
+        let options = FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT;
+        let file =
+            nt_open_child(&directory.handle, &name, FILE_WRITE_SYNC, FILE_CREATE, options, FILE_ATTRIBUTE_NORMAL)
+                .map_err(|_| "cannot create temp file".to_string())?;
+        Ok((file, name))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.parent.join(&name))
+            .map_err(|_| "cannot create temp file".to_string())?;
+        Ok((file, name))
+    }
+}
+
+/// Replaces the destination with the staged entry, then makes the replace
+/// durable. Both names resolve inside the anchored parent, so the replace can
+/// never be redirected to another directory.
+fn commit_staged(directory: &WriteDir, temp: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+
+        let dir_fd = directory.handle.as_raw_fd();
+        let temp_name = std::ffi::CString::new(temp).map_err(|_| "invalid temp name".to_string())?;
+        let target = std::ffi::CString::new(directory.name.clone()).map_err(|_| "invalid file name".to_string())?;
+        // SAFETY: both names are NUL-terminated and `dir_fd` is live; renameat
+        // replaces the target entry itself and never follows a link.
+        let replaced = unsafe { ::libc::renameat(dir_fd, temp_name.as_ptr(), dir_fd, target.as_ptr()) };
+        if replaced != 0 {
+            log::warn!("plugin folder: cannot replace an entry under {}", directory.parent.display());
+            return Err("cannot replace file".to_string());
+        }
+        // SAFETY: `dir_fd` is live; the directory fsync makes the rename durable.
+        unsafe { ::libc::fsync(dir_fd) };
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        rename_child_at(&directory.handle, temp, &directory.name)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        std::fs::rename(directory.parent.join(temp), directory.parent.join(&directory.name))
+            .map_err(|_| "cannot replace file".to_string())
+    }
+}
+
+/// Removes a staging entry that will never be committed.
+fn remove_staged(directory: &WriteDir, temp: &str) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+
+        let Ok(temp_name) = std::ffi::CString::new(temp) else {
+            return;
+        };
+        // SAFETY: `dir_fd` is live and the name is NUL-terminated; unlinking a
+        // missing staging entry is a harmless failure.
+        unsafe { ::libc::unlinkat(directory.handle.as_raw_fd(), temp_name.as_ptr(), 0) };
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::fs::remove_file(directory.parent.join(temp));
+    }
+}
+
+/// Atomic whole-file write: stage the bytes next to the target, fsync them and
+/// replace the destination. A failure at any point leaves the previous contents
+/// intact and removes the staging entry.
+fn write_atomic_in_dir(directory: &WriteDir, bytes: &[u8]) -> Result<(), String> {
+    let (mut file, temp) = create_staging_file(directory, ".dbx-tmp-")?;
     if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
         drop(file);
-        // SAFETY: removing the temp entry we just created under the same fd.
-        unsafe { ::libc::unlinkat(dir_fd, temp_name.as_ptr(), 0) };
+        remove_staged(directory, &temp);
         return Err(format!("cannot write temp file: {error}"));
     }
     drop(file);
-    let target_name = std::ffi::CString::new(directory.name.clone()).map_err(|_| "invalid file name".to_string())?;
-    // SAFETY: both names are NUL-terminated and `dir_fd` is live; renameat
-    // replaces the target entry itself and never follows a link.
-    let replaced = unsafe { ::libc::renameat(dir_fd, temp_name.as_ptr(), dir_fd, target_name.as_ptr()) };
-    if replaced != 0 {
-        log::warn!("plugin folder: cannot replace an entry under {}", directory.parent.display());
-        // SAFETY: as above.
-        unsafe { ::libc::unlinkat(dir_fd, temp_name.as_ptr(), 0) };
-        return Err("cannot replace file".to_string());
+    if let Err(error) = commit_staged(directory, &temp) {
+        remove_staged(directory, &temp);
+        return Err(error);
     }
-    // SAFETY: `dir_fd` is live; the directory fsync makes the rename durable.
-    unsafe { ::libc::fsync(dir_fd) };
     Ok(())
 }
 
-/// Other platforms: the temp file and the replace use the resolved parent path,
-/// and the parent identity is re-checked right before the replace so a
-/// directory swapped during the write is caught while the previous contents are
-/// still intact.
-#[cfg(not(unix))]
-fn write_atomic_in_dir(directory: &WriteDir, bytes: &[u8]) -> Result<(), String> {
-    let target = directory.parent.join(&directory.name);
-    let temp = directory.parent.join(format!(".dbx-tmp-{}", Uuid::new_v4()));
-    {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|_| "cannot create temp file".to_string())?;
-        if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
-            drop(file);
-            let _ = std::fs::remove_file(&temp);
-            return Err(format!("cannot write temp file: {error}"));
+/// One in-flight chunked upload.
+///
+/// The staging descriptor and the anchored parent are captured when the first
+/// chunk arrives, so every later chunk lands in the same directory object and
+/// the destination is only replaced once `finish` proves the upload completed.
+pub(crate) struct ChunkUpload {
+    plugin_id: String,
+    folder_handle_id: String,
+    directory: WriteDir,
+    /// Parent identity at the first chunk; a path that now resolves elsewhere
+    /// aborts the upload instead of mixing two directories.
+    parent_identity: DirIdentity,
+    temp_name: String,
+    file: File,
+    written: u64,
+    updated_at: Instant,
+}
+
+impl ChunkUpload {
+    /// Flushes the staged bytes and replaces the destination with them. This is
+    /// the only place a chunked write touches the previous file.
+    fn complete(self) -> Result<(), String> {
+        self.file.sync_all().map_err(|error| format!("cannot flush staged file: {error}"))?;
+        let committed = commit_staged(&self.directory, &self.temp_name);
+        if committed.is_err() {
+            self.discard();
+        }
+        committed
+    }
+
+    /// Drops the staging entry; a no-op once it has been renamed into place.
+    fn discard(self) {
+        drop(self.file);
+        remove_staged(&self.directory, &self.temp_name);
+    }
+}
+
+/// Key of one staged upload: the plugin and grant scope it, the relative path
+/// names the destination.
+fn chunk_key(plugin_id: &str, folder_handle_id: &str, relative_path: &str) -> String {
+    format!("{plugin_id}\u{0}{folder_handle_id}\u{0}{relative_path}")
+}
+
+/// Drops uploads that outlived [`CHUNK_UPLOAD_TTL`]:
+/// a plugin that vanished mid-export must not pin staging files forever.
+fn discard_stale_chunks(uploads: &mut HashMap<String, ChunkUpload>) {
+    let now = Instant::now();
+    let stale: Vec<String> = uploads
+        .iter()
+        .filter(|(_, upload)| now.duration_since(upload.updated_at) > CHUNK_UPLOAD_TTL)
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in stale {
+        if let Some(upload) = uploads.remove(&key) {
+            log::warn!("plugin folder: discarding an abandoned chunked write");
+            upload.discard();
         }
     }
-    if dir_identity(&directory.parent).map_err(|_| "cannot inspect parent directory".to_string())?
-        != identity_of(&directory.handle)?
-    {
-        log::warn!("plugin folder: parent directory was replaced before the write landed");
-        let _ = std::fs::remove_file(&temp);
-        return Err("parent directory was replaced".to_string());
-    }
-    std::fs::rename(&temp, &target).map_err(|_| "cannot replace file".to_string())
 }
 
-/// Unix: opens (creating if needed) the target inside the anchored directory,
-/// so a swapped parent cannot redirect the chunked upload either.
-#[cfg(unix)]
-fn open_chunk_target(directory: &WriteDir) -> Result<File, String> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-
-    let name = std::ffi::CString::new(directory.name.clone()).map_err(|_| "invalid file name".to_string())?;
-    let flags = ::libc::O_WRONLY | ::libc::O_CREAT | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
-    // SAFETY: `dir_fd` is live and `name` is NUL-terminated.
-    let fd = unsafe { ::libc::openat(directory.handle.as_raw_fd(), name.as_ptr(), flags, 0o666) };
-    if fd < 0 {
-        return Err("cannot open target file".to_string());
+/// Drops staged uploads selected by `predicate` (grant closed, session swept,
+/// plugin stopped). Staging entries are removed with them.
+fn discard_chunk_uploads(state: &PluginFileState, predicate: impl Fn(&ChunkUpload) -> bool) {
+    let Ok(mut uploads) = state.folder_chunks.lock() else {
+        return;
+    };
+    let keys: Vec<String> =
+        uploads.iter().filter(|(_, upload)| predicate(upload)).map(|(key, _)| key.clone()).collect();
+    for key in keys {
+        if let Some(upload) = uploads.remove(&key) {
+            upload.discard();
+        }
     }
-    // SAFETY: `fd` was just returned by openat and is owned by this scope.
-    Ok(unsafe { File::from_raw_fd(fd) })
-}
-
-/// Other platforms: re-check the parent identity, then open the leaf with the
-/// no-follow flag.
-#[cfg(not(unix))]
-fn open_chunk_target(directory: &WriteDir) -> Result<File, String> {
-    if dir_identity(&directory.parent).map_err(|_| "cannot inspect parent directory".to_string())?
-        != identity_of(&directory.handle)?
-    {
-        log::warn!("plugin folder: parent directory was replaced before the chunk landed");
-        return Err("parent directory was replaced".to_string());
-    }
-    open_no_follow(&directory.parent.join(&directory.name), false)
 }
 
 /// Writes UTF-8 text inside a granted folder via atomic replace.
@@ -1195,13 +1580,13 @@ pub(super) fn folder_write_bytes(
     write_atomic_in_dir(&directory, bytes)
 }
 
-/// Appends one chunk of a large binary export at `offset`.
+/// Stages one chunk of a large binary export.
 ///
 /// Large exports (PNG/XLSX) do not fit in a single bridge request, so the plugin
-/// uploads them in chunks: `offset == 0` truncates the target first, later chunks
-/// append in order, and the file is complete once the last chunk lands. Only
-/// whole-file writes use atomic replacement; chunked writes go straight to the
-/// file so the process never holds multiple copies in memory.
+/// uploads them in chunks. Chunks accumulate in a staging entry next to the
+/// destination and the destination is replaced only by the chunk that sets
+/// `finish`, so an aborted export — a failed chunk, a closed workbench — leaves
+/// the previous file untouched instead of truncating it.
 pub(super) fn folder_write_bytes_chunk(
     state: &PluginFileState,
     plugin_id: &str,
@@ -1210,24 +1595,79 @@ pub(super) fn folder_write_bytes_chunk(
     bytes: &[u8],
     create: bool,
     offset: u64,
+    finish: bool,
 ) -> Result<(), String> {
-    let directory = prepare_write_dir(state, plugin_id, folder_handle_id, relative_path, create)?;
-    // Truncation is explicit: only the first chunk (offset 0) clears the file, later chunks keep existing bytes.
-    let mut file = open_chunk_target(&directory)?;
+    // A later chunk must not require the destination to exist yet: it stays
+    // absent until `finish`. Only the first chunk honours `create`.
+    let create_target = if offset == 0 { create } else { true };
+    let directory = prepare_write_dir(state, plugin_id, folder_handle_id, relative_path, create_target)?;
+    let key = chunk_key(plugin_id, folder_handle_id, relative_path);
+    let mut uploads = state.folder_chunks.lock().map_err(|_| "plugin folder chunk registry poisoned".to_string())?;
+    discard_stale_chunks(&mut uploads);
+    // Identity of the directory this path resolves to *now*; every chunk must
+    // agree with the one captured when the upload started.
+    let current_identity = directory.identity()?;
     if offset == 0 {
-        // Truncate the previous contents on the first chunk so a shorter export cannot leave a stale tail.
-        file.set_len(0).map_err(|error| format!("cannot truncate target file: {error}"))?;
+        // Restarting at offset 0 replaces an earlier abandoned attempt.
+        if let Some(previous) = uploads.remove(&key) {
+            previous.discard();
+        }
+        if uploads.len() >= MAX_CHUNK_UPLOADS {
+            return Err("too many pending folder writes".to_string());
+        }
+        let (file, temp_name) = create_staging_file(&directory, CHUNK_TEMP_PREFIX)?;
+        uploads.insert(
+            key.clone(),
+            ChunkUpload {
+                plugin_id: plugin_id.to_string(),
+                folder_handle_id: folder_handle_id.to_string(),
+                directory,
+                parent_identity: current_identity,
+                temp_name,
+                file,
+                written: 0,
+                updated_at: Instant::now(),
+            },
+        );
     }
-    file.seek(SeekFrom::Start(offset)).map_err(|error| format!("cannot seek target file: {error}"))?;
-    file.write_all(bytes).map_err(|error| format!("cannot write target file: {error}"))?;
-    Ok(())
+    let upload = uploads.get_mut(&key).ok_or_else(|| "chunked write must start at offset 0".to_string())?;
+    if upload.parent_identity != current_identity {
+        log::warn!("plugin folder: parent directory changed during a chunked write");
+        if let Some(upload) = uploads.remove(&key) {
+            upload.discard();
+        }
+        return Err("parent directory was replaced".to_string());
+    }
+    if offset != upload.written {
+        return Err(format!("chunked write offset mismatch: expected {}", upload.written));
+    }
+    if let Err(error) = upload.file.write_all(bytes) {
+        // A partially written chunk would corrupt every chunk after it, so the
+        // upload is dropped and the destination is left untouched.
+        if let Some(upload) = uploads.remove(&key) {
+            upload.discard();
+        }
+        return Err(format!("cannot write staged file: {error}"));
+    }
+    upload.written += bytes.len() as u64;
+    upload.updated_at = Instant::now();
+    if !finish {
+        return Ok(());
+    }
+    let upload = uploads.remove(&key).ok_or_else(|| "chunked write state disappeared".to_string())?;
+    drop(uploads);
+    upload.complete()
 }
 
-/// Releases one folder handle owned by `plugin_id`.
+/// Releases one folder handle owned by `plugin_id`, dropping any staged upload
+/// it still had in flight.
 pub(super) fn close_folder(state: &PluginFileState, plugin_id: &str, folder_handle_id: &str) -> Result<(), String> {
-    let mut folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
-    lookup(&folders, plugin_id, folder_handle_id)?;
-    folders.remove(folder_handle_id);
+    {
+        let mut folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
+        lookup(&folders, plugin_id, folder_handle_id)?;
+        folders.remove(folder_handle_id);
+    }
+    discard_chunk_uploads(state, |upload| upload.folder_handle_id == folder_handle_id);
     Ok(())
 }
 
@@ -1235,12 +1675,22 @@ pub(super) fn close_folder(state: &PluginFileState, plugin_id: &str, folder_hand
 /// have several workbenches open at once; closing one must not revoke grants
 /// its siblings are still using.
 pub(crate) fn close_session_folders(state: &PluginFileState, plugin_id: &str, session_id: &str) -> usize {
-    let Ok(mut folders) = state.folders.lock() else {
-        return 0;
+    let mut closed_ids: Vec<String> = Vec::new();
+    let closed = {
+        let Ok(mut folders) = state.folders.lock() else {
+            return 0;
+        };
+        let before = folders.len();
+        folders.retain(|id, entry| {
+            let drop_entry = entry.plugin_id == plugin_id && entry.session_id == session_id;
+            if drop_entry {
+                closed_ids.push(id.clone());
+            }
+            !drop_entry
+        });
+        before - folders.len()
     };
-    let before = folders.len();
-    folders.retain(|_, entry| !(entry.plugin_id == plugin_id && entry.session_id == session_id));
-    let closed = before - folders.len();
+    discard_chunk_uploads(state, |upload| closed_ids.contains(&upload.folder_handle_id));
     if closed > 0 {
         log::info!("plugin folder session sweep reclaimed {closed} entries for plugin \"{plugin_id}\"");
     }
@@ -1249,16 +1699,225 @@ pub(crate) fn close_session_folders(state: &PluginFileState, plugin_id: &str, se
 
 /// Sweeps every folder handle owned by one plugin (called on uninstall).
 pub(crate) fn close_all_plugin_folders(state: &PluginFileState, plugin_id: &str) -> usize {
-    let Ok(mut folders) = state.folders.lock() else {
-        return 0;
+    let closed = {
+        let Ok(mut folders) = state.folders.lock() else {
+            return 0;
+        };
+        let before = folders.len();
+        folders.retain(|_, entry| entry.plugin_id != plugin_id);
+        before - folders.len()
     };
-    let before = folders.len();
-    folders.retain(|_, entry| entry.plugin_id != plugin_id);
-    let closed = before - folders.len();
+    discard_chunk_uploads(state, |upload| upload.plugin_id == plugin_id);
     if closed > 0 {
         log::info!("plugin folder sweep reclaimed {closed} entries for plugin \"{plugin_id}\"");
     }
     closed
+}
+
+/// Revokes the persisted folder grants of an uninstalled plugin.
+///
+/// `recent-folders.json` is what `openFolderRef` reopens without a dialog, so
+/// leaving it behind would let a reinstalled plugin with the same id regain
+/// access to the user's folders without asking again. Only that grant file is
+/// removed: unrelated plugin data (storage, settings) is preserved.
+pub(crate) fn forget_recent_folders(data_dir: &Path) {
+    let path = recent_folders_path(data_dir);
+    match std::fs::remove_file(&path) {
+        Ok(()) => log::info!("plugin folder: revoked persisted grants for an uninstalled plugin"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log::warn!("plugin folder: cannot revoke persisted grants: {error}"),
+    }
+}
+
+// ──────────────────────────────────────────────────────────────────────────────
+// Windows relative-path primitives. `NtCreateFile` with
+// `OBJECT_ATTRIBUTES.RootDirectory` resolves a name inside an already-open
+// directory handle — the Win32 equivalent of `openat`. The lookup therefore
+// cannot be redirected by swapping the parent path, and the final component is
+// opened with `FILE_OPEN_REPARSE_POINT` so links are inspected, never followed.
+// ──────────────────────────────────────────────────────────────────────────────
+
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+    FILE_WRITE_DATA, SYNCHRONIZE,
+};
+
+/// Access for opening a file whose bytes will be read.
+#[cfg(windows)]
+const FILE_READ_SYNC: u32 = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+/// Access for walking into a directory: list and traverse only.
+#[cfg(windows)]
+const FILE_TRAVERSE_SYNC: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+/// Access for inspecting an entry: attributes and nothing else.
+#[cfg(windows)]
+const FILE_READ_ATTRIBUTES_SYNC: u32 = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+/// Access for staging a file: write plus delete, so the same handle can rename
+/// the entry into place or remove it.
+#[cfg(windows)]
+const FILE_WRITE_SYNC: u32 = FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE | DELETE;
+
+/// Opens `name` relative to `parent` with `NtCreateFile`.
+///
+/// `disposition` decides whether a missing entry is created, `options` carries
+/// the directory / reparse-point behaviour. Every argument is resolved by the
+/// object manager inside `parent`, so the operation is anchored on the directory
+/// descriptor rather than on a path.
+#[cfg(windows)]
+fn nt_open_child(
+    parent: &File,
+    name: &str,
+    access: u32,
+    disposition: u32,
+    options: u32,
+    attributes: u32,
+) -> Result<File, String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::NtCreateFile;
+    use windows_sys::Win32::Foundation::{HANDLE, UNICODE_STRING};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    // OBJ_CASE_INSENSITIVE keeps lookups consistent with Win32 path semantics.
+    const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+
+    let wide: Vec<u16> = name.encode_utf16().collect();
+    if wide.is_empty() || wide.len() > (u16::MAX as usize) / 2 {
+        return Err("invalid path component".to_string());
+    }
+    let mut object_name = UNICODE_STRING {
+        Length: (wide.len() * 2) as u16,
+        MaximumLength: (wide.len() * 2) as u16,
+        Buffer: wide.as_ptr() as *mut u16,
+    };
+    let mut object_attributes = OBJECT_ATTRIBUTES {
+        Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.as_raw_handle() as HANDLE,
+        ObjectName: &mut object_name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: std::ptr::null(),
+        SecurityQualityOfService: std::ptr::null(),
+    };
+    let mut status_block: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    let mut handle: HANDLE = std::ptr::null_mut();
+    // SAFETY: every pointer refers to a live local for the duration of the call,
+    // and `RootDirectory` is a live directory handle, so the name is resolved
+    // inside that directory instead of through a path.
+    let status = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access,
+            &mut object_attributes,
+            &mut status_block,
+            std::ptr::null(),
+            attributes,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            disposition,
+            options,
+            std::ptr::null(),
+            0,
+        )
+    };
+    // NTSTATUS values below zero are failures.
+    if status < 0 {
+        return Err("cannot open grant entry".to_string());
+    }
+    // SAFETY: a successful NtCreateFile returns an owned handle.
+    Ok(unsafe { File::from_raw_handle(handle as _) })
+}
+
+/// Reads the Win32 attributes of an open handle.
+#[cfg(windows)]
+fn file_attributes(file: &File) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` owns a live handle and `info` is a writable out-parameter.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+        return None;
+    }
+    Some(info.dwFileAttributes)
+}
+
+/// True when the handle refers to a reparse point (a symlink or junction).
+#[cfg(windows)]
+fn is_reparse_point(file: &File) -> bool {
+    file_attributes(file).is_some_and(|attributes| attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+/// True when the handle refers to a directory.
+#[cfg(windows)]
+fn is_directory(file: &File) -> bool {
+    file_attributes(file).is_some_and(|attributes| attributes & FILE_ATTRIBUTE_DIRECTORY != 0)
+}
+
+/// Replaces `to` inside the anchored directory with the staged entry `from`.
+///
+/// `FILE_RENAME_INFO.RootDirectory` makes the destination name relative to a
+/// directory handle, so the replace cannot be redirected by swapping the parent
+/// path between validation and the rename.
+#[cfg(windows)]
+fn rename_child_at(directory: &File, from: &str, to: &str) -> Result<(), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
+    };
+
+    // FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS: replace the
+    // destination even when a reader still holds it open.
+    const RENAME_FLAGS: u32 = 0x1 | 0x2;
+
+    let source = nt_open_child(
+        directory,
+        from,
+        FILE_READ_ATTRIBUTES_SYNC | DELETE,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        FILE_ATTRIBUTE_NORMAL,
+    )
+    .map_err(|_| "cannot replace file".to_string())?;
+    let wide: Vec<u16> = to.encode_utf16().collect();
+    let name_bytes = wide.len() * 2;
+    // `FileName` is declared as a one-element array, so the header is copied up
+    // to that field and the real name follows it in the same buffer.
+    let name_offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let mut buffer = vec![0u8; name_offset + name_bytes];
+    let header = FILE_RENAME_INFO {
+        Anonymous: FILE_RENAME_INFO_0 { Flags: RENAME_FLAGS },
+        RootDirectory: directory.as_raw_handle() as _,
+        FileNameLength: name_bytes as u32,
+        FileName: [0u16; 1],
+    };
+    // SAFETY: `header` is exactly `name_offset` bytes up to `FileName` and the
+    // destination buffer holds the header plus the name.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            &header as *const FILE_RENAME_INFO as *const u8,
+            buffer.as_mut_ptr(),
+            name_offset,
+        );
+        std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, buffer.as_mut_ptr().add(name_offset), name_bytes);
+    }
+    // SAFETY: `source` is a live handle with DELETE access, the buffer is valid
+    // for its length, and the class expects a FILE_RENAME_INFO layout.
+    let renamed = unsafe {
+        SetFileInformationByHandle(
+            source.as_raw_handle() as _,
+            FileRenameInfo,
+            buffer.as_ptr() as *const _,
+            buffer.len() as u32,
+        )
+    };
+    if renamed == 0 {
+        log::warn!("plugin folder: cannot replace an entry inside the granted directory");
+        return Err("cannot replace file".to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1277,6 +1936,24 @@ mod tests {
         path
     }
 
+    /// Reads a whole entry the way the command layer does — one descriptor is
+    /// sized and then read — so the tests exercise the same production path.
+    fn folder_read_text(
+        state: &PluginFileState,
+        plugin_id: &str,
+        folder_handle_id: &str,
+        relative_path: &str,
+    ) -> Result<String, String> {
+        let (file, meta) = open_read_entry(state, plugin_id, folder_handle_id, relative_path)?;
+        read_entry_text(file, meta.len())
+    }
+
+    /// Builds the verified anchor the way `check_root_unchanged` hands it out,
+    /// for tests that drive the anchoring helpers directly.
+    fn grant_for(root: &Path) -> GrantRoot {
+        GrantRoot { path: root.to_path_buf(), handle: Arc::new(open_dir_handle(root).expect("open dir anchor")) }
+    }
+
     #[test]
     fn open_folder_registers_handle() {
         let dir = temp_dir("open");
@@ -1292,16 +1969,17 @@ mod tests {
     }
 
     #[test]
-    fn file_size_reports_bytes_without_reading() {
+    fn open_read_entry_reports_bytes_without_loading() {
         let dir = temp_dir("size");
         std::fs::write(dir.join("data.bin"), vec![0u8; 64]).unwrap();
         let state = PluginFileState::default();
         let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
-        assert_eq!(folder_file_size(&state, OWNER, &meta.folder_handle_id, "data.bin").unwrap(), 64);
+        let (_, size) = open_read_entry(&state, OWNER, &meta.folder_handle_id, "data.bin").unwrap();
+        assert_eq!(size.len(), 64);
         // Same containment and ownership gates as an actual read.
-        assert!(folder_file_size(&state, OWNER, &meta.folder_handle_id, "../escape").is_err());
-        assert!(folder_file_size(&state, OTHER, &meta.folder_handle_id, "data.bin").is_err());
+        assert!(open_read_entry(&state, OWNER, &meta.folder_handle_id, "../escape").is_err());
+        assert!(open_read_entry(&state, OTHER, &meta.folder_handle_id, "data.bin").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1384,19 +2062,75 @@ mod tests {
     }
 
     #[test]
-    fn chunked_binary_write_truncates_then_appends() {
+    fn chunked_binary_write_is_staged_until_finish() {
         let dir = temp_dir("chunk");
         let state = PluginFileState::default();
         let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
-        // The first chunk truncates and writes at offset 0; later chunks append in order.
-        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "out/big.png", b"hello ", true, 0).unwrap();
-        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "out/big.png", b"world", false, 6).unwrap();
+        // Chunks accumulate in a staging entry; the destination only appears
+        // once the chunk that carries `finish` lands.
+        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "out/big.png", b"hello ", true, 0, false)
+            .unwrap();
+        assert!(!dir.join("out/big.png").exists(), "an unfinished upload must not create the destination");
+        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "out/big.png", b"world", false, 6, true)
+            .unwrap();
         assert_eq!(std::fs::read(dir.join("out/big.png")).unwrap(), b"hello world");
 
-        // Rewriting shorter content from offset 0 must truncate instead of keeping the previous tail.
-        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "out/big.png", b"hi", true, 0).unwrap();
+        // Rewriting shorter content replaces the whole file instead of leaving
+        // the previous tail behind.
+        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "out/big.png", b"hi", true, 0, true).unwrap();
         assert_eq!(std::fs::read(dir.join("out/big.png")).unwrap(), b"hi");
+        // No staging entries survive a completed upload.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.join("out"))
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(CHUNK_TEMP_PREFIX))
+            .collect();
+        assert!(leftovers.is_empty(), "staging entries must be renamed away, found {leftovers:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An export abandoned mid-flight (a failed chunk, a closed workbench) must
+    /// leave the previous file exactly as it was.
+    #[test]
+    fn abandoned_chunked_write_preserves_original_file() {
+        let dir = temp_dir("chunk-abandoned");
+        std::fs::write(dir.join("export.png"), b"original contents").unwrap();
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "export.png", b"partial ", true, 0, false)
+            .unwrap();
+        // The workbench goes away without finishing: closing the grant drops the
+        // staging entry and the destination is still the original file.
+        close_folder(&state, OWNER, &meta.folder_handle_id).unwrap();
+
+        assert_eq!(std::fs::read(dir.join("export.png")).unwrap(), b"original contents");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(CHUNK_TEMP_PREFIX))
+            .collect();
+        assert!(leftovers.is_empty(), "the staging entry must be removed, found {leftovers:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Chunks must arrive in order and a later chunk cannot start a write.
+    #[test]
+    fn chunked_write_validates_offset_and_start() {
+        let dir = temp_dir("chunk-offset");
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        assert!(folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "a.bin", b"x", true, 4, false).is_err());
+        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "a.bin", b"x", true, 0, false).unwrap();
+        assert!(folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "a.bin", b"y", true, 2, false).is_err());
+        folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "a.bin", b"y", true, 1, true).unwrap();
+        assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), b"xy");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1463,7 +2197,7 @@ mod tests {
         let outside = temp_dir("anchor-outside");
         std::fs::write(outside.join("secret.txt"), "OUTSIDE").unwrap();
 
-        let mut file = open_under_root(&dir, "sub/secret.txt", false).unwrap();
+        let mut file = open_under_root(&grant_for(&dir), "sub/secret.txt", false).unwrap();
         std::fs::rename(dir.join("sub"), dir.join("sub-moved")).unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
 
@@ -1588,11 +2322,19 @@ mod tests {
         std::fs::rename(dir.join("sub"), dir.join("sub-real")).unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
 
-        let first =
-            folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "sub/export.bin", b"OUTSIDE", false, 0);
+        let first = folder_write_bytes_chunk(
+            &state,
+            OWNER,
+            &meta.folder_handle_id,
+            "sub/export.bin",
+            b"OUTSIDE",
+            false,
+            0,
+            true,
+        );
         assert_eq!(first.unwrap_err(), "path crosses a symbolic link inside the grant");
         let later =
-            folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "sub/export.bin", b"-more", true, 7);
+            folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "sub/export.bin", b"-more", true, 7, true);
         assert_eq!(later.unwrap_err(), "path crosses a symbolic link inside the grant");
         assert!(!outside.join("export.bin").exists(), "no chunk may land outside the grant");
         assert_eq!(std::fs::read(dir.join("sub-real/export.bin")).unwrap(), b"INSIDE");
@@ -1611,7 +2353,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         let outside = temp_dir("write-anchor-outside");
 
-        let directory = open_write_parent(&dir, "sub/anchor.erm", true).unwrap();
+        let directory = open_write_parent(&grant_for(&dir), "sub/anchor.erm", true).unwrap();
         std::fs::rename(dir.join("sub"), dir.join("sub-real")).unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
 
@@ -1657,7 +2399,16 @@ mod tests {
         for _ in 0..200 {
             let _ = folder_write_text(&state, OWNER, &meta.folder_handle_id, "sub/text.erm", "TEXT", true);
             let _ = folder_write_bytes(&state, OWNER, &meta.folder_handle_id, "sub/whole.bin", b"WHOLE", true);
-            let _ = folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "sub/chunk.bin", b"CHUNK", true, 0);
+            let _ = folder_write_bytes_chunk(
+                &state,
+                OWNER,
+                &meta.folder_handle_id,
+                "sub/chunk.bin",
+                b"CHUNK",
+                true,
+                0,
+                true,
+            );
             for name in ["text.erm", "whole.bin", "chunk.bin"] {
                 assert!(!outside.join(name).exists(), "a write must never land outside the grant: {name}");
             }
@@ -1705,9 +2456,11 @@ mod tests {
         // Both chunks pass create=true: with create=false the later chunk would
         // fail simply because the target is missing and the test would pass
         // even with the symlink bug still present.
-        let first = folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "link/a/b.bin", b"hello ", true, 0);
+        let first =
+            folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "link/a/b.bin", b"hello ", true, 0, false);
         assert!(first.is_err(), "the first chunk below a dangling symlink must be refused");
-        let rest = folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "link/a/b.bin", b"world", true, 6);
+        let rest =
+            folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "link/a/b.bin", b"world", true, 6, true);
         assert!(rest.is_err(), "a later chunk below a dangling symlink must be refused");
         assert!(!outside.exists(), "the symlink target must not be created");
 
@@ -1727,7 +2480,8 @@ mod tests {
         let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
         let atomic = folder_write_text(&state, OWNER, &meta.folder_handle_id, "victim.txt", "hacked", true);
         assert!(atomic.is_err(), "atomic writes must not follow a symlink target");
-        let chunk = folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "victim.txt", b"hacked", true, 0);
+        let chunk =
+            folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "victim.txt", b"hacked", true, 0, true);
         assert!(chunk.is_err(), "chunked writes must not follow a symlink target");
         assert_eq!(std::fs::read(&outside).unwrap(), b"original", "external file must remain untouched");
 
@@ -1994,7 +2748,7 @@ mod tests {
         assert!(folder_read_text(&state, OWNER, &meta.folder_handle_id, "a.txt").is_err());
         assert!(folder_write_text(&state, OWNER, &meta.folder_handle_id, "a.txt", "y", true).is_err());
         assert!(folder_list(&state, OWNER, &meta.folder_handle_id, None, None).is_err());
-        assert!(folder_file_size(&state, OWNER, &meta.folder_handle_id, "a.txt").is_err());
+        assert!(open_read_entry(&state, OWNER, &meta.folder_handle_id, "a.txt").is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2069,8 +2823,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// Same canonical path, different directory instance: the grant must refuse
+    /// every operation. Runs on all platforms, which is the Windows coverage for
+    /// root replacement.
     #[test]
-    #[cfg(unix)]
     fn same_path_replacement_rejects_live_handle() {
         let dir = temp_dir("identity-live");
         std::fs::write(dir.join("keep.erm"), "original").unwrap();
@@ -2088,15 +2844,151 @@ mod tests {
         let expected = "granted folder was modified on disk";
         assert_eq!(folder_read_text(&state, OWNER, &meta.folder_handle_id, "keep.erm").unwrap_err(), expected);
         assert!(folder_list(&state, OWNER, &meta.folder_handle_id, None, None).is_err());
-        assert!(folder_file_size(&state, OWNER, &meta.folder_handle_id, "keep.erm").is_err());
+        assert!(open_read_entry(&state, OWNER, &meta.folder_handle_id, "keep.erm").is_err());
         assert!(folder_write_text(&state, OWNER, &meta.folder_handle_id, "hacked.txt", "x", true).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&moved);
     }
 
+    /// The descriptor captured when the parent was opened decides where the
+    /// write lands. The parent is renamed away and a *different real directory*
+    /// takes its place, which is the directory swap every platform can perform;
+    /// the bytes must land in the directory that was opened.
+    #[test]
+    fn anchored_write_ignores_a_parent_replaced_with_another_directory() {
+        let dir = temp_dir("write-anchor-real");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("sub-replaced")).unwrap();
+
+        let directory = open_write_parent(&grant_for(&dir), "sub/anchor.erm", true).unwrap();
+        std::fs::rename(dir.join("sub"), dir.join("sub-moved")).unwrap();
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+
+        write_atomic_in_dir(&directory, b"ANCHORED").unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("sub-moved/anchor.erm")).unwrap(), "ANCHORED");
+        assert!(!dir.join("sub/anchor.erm").exists(), "the replacement directory must stay untouched");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A process replacing the **grant root itself** while reads, listings and
+    /// writes run must never surface or modify outside content: everything is
+    /// anchored on the handle captured at consent time.
     #[test]
     #[cfg(unix)]
+    fn concurrent_root_replacement_never_escapes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let dir = temp_dir("root-race");
+        std::fs::write(dir.join("keep.erm"), "INSIDE").unwrap();
+        let outside = temp_dir("root-race-outside");
+        std::fs::write(outside.join("secret.erm"), "OUTSIDE").unwrap();
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let stop = Arc::clone(&stop);
+            let dir = dir.clone();
+            let outside = outside.clone();
+            std::thread::spawn(move || {
+                let moved = dir.with_extension("moved");
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::fs::rename(&dir, &moved);
+                    let _ = std::os::unix::fs::symlink(&outside, &dir);
+                    let _ = std::fs::remove_file(&dir);
+                    let _ = std::fs::rename(&moved, &dir);
+                }
+            })
+        };
+        for _ in 0..200 {
+            if let Ok(text) = folder_read_text(&state, OWNER, &meta.folder_handle_id, "keep.erm") {
+                assert_eq!(text, "INSIDE", "a read must never surface outside content");
+            }
+            if let Ok(list) = folder_list(&state, OWNER, &meta.folder_handle_id, None, None) {
+                assert!(
+                    list.entries.iter().all(|entry| entry.name != "secret.erm"),
+                    "a listing must never surface outside entries"
+                );
+            }
+            let _ = folder_write_text(&state, OWNER, &meta.folder_handle_id, "out.erm", "TEXT", true);
+            let _ =
+                folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "chunk.bin", b"CHUNK", true, 0, true);
+            for name in ["out.erm", "chunk.bin"] {
+                assert!(!outside.join(name).exists(), "a write must never land outside the grant: {name}");
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+
+        let leaked: Vec<_> =
+            std::fs::read_dir(&outside).unwrap().filter_map(|entry| entry.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(leaked, vec![std::ffi::OsString::from("secret.erm")], "outside content must stay untouched");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// Uninstalling a plugin revokes the persisted grants, so reinstalling the
+    /// same plugin id has to ask for folder access again instead of reopening
+    /// through `openFolderRef`.
+    #[test]
+    fn uninstall_revokes_persisted_folder_grants() {
+        let data = temp_dir("uninstall-data");
+        let granted = temp_dir("uninstall-target");
+        let id = remember_recent_folder(&data, &granted, false);
+        assert!(find_recent_folder(&data, &id).is_some());
+        // Unrelated plugin data must survive the revocation.
+        std::fs::write(data.join("storage.json"), b"{\"key\":1}").unwrap();
+
+        forget_recent_folders(&data);
+
+        assert!(find_recent_folder(&data, &id).is_none(), "the grant must be gone after uninstall");
+        assert_eq!(verify_recent_grant(&data, &id).unwrap_err(), RecentGrantError::Missing);
+        assert!(recent_folder_metas(&data).is_empty());
+        assert!(data.join("storage.json").exists(), "unrelated plugin data must be preserved");
+        // Revoking twice (or on a plugin that never had grants) is a no-op.
+        forget_recent_folders(&data);
+
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&granted);
+    }
+
+    /// Windows coverage for the no-follow walk: a directory reparse point inside
+    /// the grant must never be crossed. Creating one needs Developer Mode or an
+    /// elevated process, so the test reports a skip instead of failing where the
+    /// link cannot be created.
+    #[test]
+    #[cfg(windows)]
+    fn windows_directory_reparse_point_is_rejected() {
+        let dir = temp_dir("win-reparse");
+        let outside = temp_dir("win-reparse-outside");
+
+        let link = dir.join("link");
+        if std::os::windows::fs::symlink_dir(&outside, &link).is_err() {
+            eprintln!("skipping: a directory symlink needs Developer Mode on this host");
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&outside);
+            return;
+        }
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        assert!(folder_write_text(&state, OWNER, &meta.folder_handle_id, "link/hacked.txt", "x", true).is_err());
+        assert!(!outside.join("hacked.txt").exists(), "no write may cross a reparse point");
+        assert!(folder_read_text(&state, OWNER, &meta.folder_handle_id, "link/anything").is_err());
+        let listed = folder_list(&state, OWNER, &meta.folder_handle_id, None, None).unwrap();
+        assert!(listed.entries.iter().all(|entry| entry.name != "link"), "reparse points are never listed");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
     fn persisted_grant_rejects_replaced_directory() {
         let data = temp_dir("identity-data");
         let dir = temp_dir("identity-persisted");

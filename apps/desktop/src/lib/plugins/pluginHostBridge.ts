@@ -342,10 +342,12 @@ export interface PluginHostBridgeApi {
    * Write raw base64 bytes (PNG/XLSX) inside a granted folder handle.
    * Each request is capped at 8 MiB of base64 (`MAX_BRIDGE_BINARY_BYTES`, ~6 MiB
    * of file bytes) and larger payloads are rejected here, before the IPC call.
-   * `offset` enables chunked appends: `offset: 0` truncates first, later chunks
-   * append; without `offset` the whole file is replaced atomically.
+   * `offset` enables chunked writes: chunks are staged next to the destination
+   * and only replace it on the chunk that sets `finish: true`, so a failed or
+   * abandoned export leaves the previous file intact. `offset: 0` starts a new
+   * upload; without `offset` the whole file is replaced atomically.
    */
-  folderWriteBinary?(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, options?: { create?: boolean; offset?: number }): Promise<void>;
+  folderWriteBinary?(pluginId: string, folderHandleId: string, relativePath: string, dataBase64: string, options?: { create?: boolean; offset?: number; finish?: boolean }): Promise<void>;
   /** Close a directory handle, releasing the grant. */
   closeFolderHandle?(pluginId: string, folderHandleId: string): Promise<void>;
   /** Recently granted project folders as opaque ids plus a masked display label; absolute paths never reach the plugin. Entries flagged `needsConfirmation` require a fresh `pickFolder({ defaultRef: id })`. */
@@ -1167,9 +1169,14 @@ export class PluginHostBridge {
     if (method === "host.folderWriteBinary") {
       const input = requireRecord(params, "host.folderWriteBinary params");
       if (!this.api.folderWriteBinary) throw new Error("Host folder writing is unavailable");
-      // An offset is only used for chunked writes above the bridge limit; without one the whole file is replaced atomically.
+      // An offset means a chunked write above the bridge limit; the last chunk
+      // must say so, because staged chunks only replace the destination on
+      // `finish`. Requiring it here keeps an abandoned upload from being
+      // mistaken for a completed file.
       const offset = typeof input.offset === "number" && Number.isFinite(input.offset) && input.offset >= 0 ? input.offset : undefined;
-      return this.api.folderWriteBinary(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), requireBase64(input.dataBase64, MAX_BRIDGE_BINARY_BYTES), { create: input.create !== false, offset });
+      const finish = typeof input.finish === "boolean" ? input.finish : undefined;
+      if (offset !== undefined && finish === undefined) throw new Error("Chunked folder writes must set finish");
+      return this.api.folderWriteBinary(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), requireBase64(input.dataBase64, MAX_BRIDGE_BINARY_BYTES), { create: input.create !== false, offset, finish });
     }
     if (method === "host.closeFolderHandle") {
       const input = requireRecord(params, "host.closeFolderHandle params");
@@ -1787,7 +1794,7 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
         folderReadBinary: (folderHandleId, relativePath) => request('host.folderReadBinary', { folderHandleId, relativePath }),
         openFolderFile: (folderHandleId, relativePath, target) => request('host.openFolderFile', { folderHandleId, relativePath, target }),
         folderWriteText: (folderHandleId, relativePath, content, options) => request('host.folderWriteText', { folderHandleId, relativePath, content, create: options?.create !== false }),
-        folderWriteBinary: (folderHandleId, relativePath, dataBase64, options) => request('host.folderWriteBinary', { folderHandleId, relativePath, dataBase64, create: options?.create !== false, offset: options?.offset }),
+        folderWriteBinary: (folderHandleId, relativePath, dataBase64, options) => request('host.folderWriteBinary', { folderHandleId, relativePath, dataBase64, create: options?.create !== false, offset: options?.offset, finish: options?.finish }),
         closeFolderHandle: (folderHandleId) => request('host.closeFolderHandle', { folderHandleId }),
         // Persisted recent grants (opaque ids): lets plugins pre-target the native picker.
         recentFolders: () => request('host.recentFolders'),

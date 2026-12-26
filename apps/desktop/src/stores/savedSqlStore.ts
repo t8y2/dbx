@@ -1,10 +1,11 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
 import { forgetSavedSqlEditorPosition } from "@/lib/app/savedSqlEditorPosition";
 import { ensureSqlExtension, nextAvailableSqlName } from "@/lib/savedSql/savedSqlFileName";
 import { nextSavedSqlCopyName } from "@/lib/savedSql/savedSqlClipboard";
+import type { SavedSqlBatchFailureLike } from "@/lib/savedSql/savedSqlErrors";
 import { savedSqlBatchReassignment, type SavedSqlBatchTargetSelection } from "@/lib/savedSql/savedSqlBatchTarget";
 import { savedSqlDatabaseScopeKey } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { normalizeSqlExecutionTarget, sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
@@ -18,6 +19,8 @@ interface SavedSqlState {
   folders: SavedSqlFolder[];
   files: SavedSqlFile[];
 }
+
+type SavedSqlFileUndo = { kind: "delete"; file: SavedSqlFile } | { kind: "move"; id: string; fileName: string; fromFolderId?: string; toFolderId?: string; orderIndex: number };
 
 interface SaveFileInput {
   isDefaultQuery?: boolean;
@@ -337,6 +340,9 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
   // rename/usage update must never write an older SQL snapshot over autosave.
   const fileWrites = new Map<string, Promise<unknown>>();
   const deletingFiles = new Set<string>();
+  const fileUndo = shallowRef<SavedSqlFileUndo[]>([]);
+  const undoingFileOperation = ref(false);
+  const canUndoFileOperation = computed(() => fileUndo.value.length > 0 && !undoingFileOperation.value);
   function enqueueFileWrite<T>(id: string, write: () => Promise<T>): Promise<T> {
     const pending = (fileWrites.get(id) ?? Promise.resolve()).catch(() => undefined).then(write);
     return trackFileWrite(id, pending);
@@ -986,10 +992,11 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     }
   }
 
-  async function deleteFile(id: string) {
+  async function deleteStoredFile(id: string, undo: SavedSqlFileUndo[]) {
     deletingFiles.add(id);
     try {
-      await enqueueFileWrite(id, () => api.deleteSavedSqlFile(id));
+      const file = await enqueueFileWrite(id, () => api.deleteSavedSqlFile(id, true));
+      if (file) undo.push({ kind: "delete", file: normalizeSavedSqlFile(file) });
     } catch (error) {
       deletingFiles.delete(id);
       throw error;
@@ -1006,7 +1013,76 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
       queryStore.closeTab(tab.id, { force: true });
     }
     forgetSavedSqlEditorPosition(id);
-    await syncToLocalDirectory();
+  }
+
+  async function deleteFiles(ids: string[]) {
+    const undo: SavedSqlFileUndo[] = [];
+    try {
+      for (const id of ids) await deleteStoredFile(id, undo);
+    } finally {
+      if (undo.length > 0) fileUndo.value = undo;
+      await syncToLocalDirectory();
+    }
+  }
+
+  async function deleteFile(id: string) {
+    await deleteFiles([id]);
+  }
+
+  async function undoFileOperationEntry(entry: SavedSqlFileUndo, skippedEarlierMoves: number) {
+    if (entry.kind === "delete") {
+      const releaseName = reserveFileName(entry.file);
+      try {
+        await enqueueFileWrite(entry.file.id, () => api.saveSavedSqlFile({ ...entry.file, sqlLoaded: true }, true));
+        deletingFiles.delete(entry.file.id);
+      } finally {
+        releaseName();
+      }
+      return;
+    }
+
+    const file = getFile(entry.id);
+    if (!file) throw new Error("The SQL file no longer exists.");
+    const releaseName = reserveFileName({ ...file, folderId: entry.toFolderId });
+    // The backend shifts subsequent files when an earlier entry is restored.
+    // Insert without the missing entries so a retry can fill their original slots.
+    const orderIndex = Math.max(0, entry.orderIndex - skippedEarlierMoves);
+    try {
+      await enqueueFileWrite(entry.id, () => api.restoreSavedSqlFileLocation(entry.id, entry.fromFolderId, entry.toFolderId, orderIndex));
+    } finally {
+      releaseName();
+    }
+  }
+
+  async function undoFileOperation(): Promise<SavedSqlBatchFailureLike[]> {
+    if (!canUndoFileOperation.value) return [];
+    undoingFileOperation.value = true;
+    const operation = fileUndo.value;
+    const remaining: SavedSqlFileUndo[] = [];
+    const failures: SavedSqlBatchFailureLike[] = [];
+    const skippedMovesByFolder = new Map<string | undefined, number>();
+    try {
+      await refreshFromStorage();
+      for (const entry of operation) {
+        const skippedEarlierMoves = entry.kind === "move" ? (skippedMovesByFolder.get(entry.toFolderId) ?? 0) : 0;
+        try {
+          await undoFileOperationEntry(entry, skippedEarlierMoves);
+        } catch (error) {
+          remaining.push(entry);
+          failures.push({ fileName: entry.kind === "delete" ? entry.file.name : entry.fileName, error });
+          if (entry.kind === "move") skippedMovesByFolder.set(entry.toFolderId, skippedEarlierMoves + 1);
+        }
+      }
+      if (fileUndo.value === operation) fileUndo.value = remaining;
+      if (remaining.length < operation.length) {
+        console.debug("[DBX][saved-sql:undo:applied]", { count: operation.length - remaining.length });
+        await refreshFromStorage();
+        await syncToLocalDirectory();
+      }
+      return failures;
+    } finally {
+      undoingFileOperation.value = false;
+    }
   }
 
   async function persistFolders(nextFolders: SavedSqlFolder[]) {
@@ -1019,13 +1095,32 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
 
   async function persistFiles(nextFiles: SavedSqlFile[]) {
     const previousTreeIdentities = new Map(files.value.map((file) => [file.id, savedSqlTreeIdentity(file)]));
+    const previousFiles = new Map(files.value.map((file) => [file.id, file]));
     const previousNameIdentities = new Map(files.value.map((file) => [file.id, savedSqlNameIdentity(file)]));
+    const moves: Extract<SavedSqlFileUndo, { kind: "move" }>[] = [];
     const releaseNames: Array<() => void> = [];
     try {
       for (const file of nextFiles) {
         if (previousNameIdentities.get(file.id) !== savedSqlNameIdentity(file)) releaseNames.push(reserveFileName(file));
       }
-      const savedFiles = await Promise.all(nextFiles.map((file) => persistFile(file, "metadata")));
+      const results = await Promise.allSettled(
+        nextFiles.map(async (file) => {
+          const saved = await persistFile(file, "metadata");
+          const previous = previousFiles.get(saved.id);
+          if (previous && (previous.folderId || undefined) !== (saved.folderId || undefined)) {
+            moves.push({ kind: "move", id: saved.id, fileName: previous.name, fromFolderId: saved.folderId || undefined, toFolderId: previous.folderId || undefined, orderIndex: previous.orderIndex ?? 0 });
+          }
+          return saved;
+        }),
+      );
+      if (moves.length > 0) {
+        // Restore earlier positions first so a multi-file move keeps their order.
+        fileUndo.value = moves.sort((left, right) => left.orderIndex - right.orderIndex);
+      }
+      const savedFiles = results.map((result) => {
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+      });
       files.value = savedFiles.map((saved) => {
         const existing = files.value.find((file) => file.id === saved.id);
         return { ...normalizeSavedSqlFile(saved), sql: existing?.sql ?? saved.sql, sqlLoaded: existing?.sqlLoaded ?? saved.sqlLoaded };
@@ -1360,6 +1455,9 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     copyFilesToDatabase,
     recordFileUsage,
     deleteFile,
+    deleteFiles,
+    canUndoFileOperation,
+    undoFileOperation,
     reorderFolders,
     moveFolderToFolder,
     reorderFiles,

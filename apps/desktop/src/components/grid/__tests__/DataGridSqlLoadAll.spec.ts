@@ -11,12 +11,14 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import type { DatabaseType, QueryResult } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
-async function clickLoadAll(first: QueryResult, totalRowCount: number, { databaseType = "sqlserver", nextRows, maxRows = 100_000 }: { databaseType?: DatabaseType; nextRows?: QueryResult["rows"]; maxRows?: number } = {}) {
+async function clickLoadAll(first: QueryResult, totalRowCount: number, { databaseType = "sqlserver", nextRows, maxRows = 100_000, cancelReload = false }: { databaseType?: DatabaseType; nextRows?: QueryResult["rows"]; maxRows?: number; cancelReload?: boolean } = {}) {
   const pinia = createPinia();
   setActivePinia(pinia);
   useSettingsStore().updateEditorSettings({ dataGridRenderMode: "canvas", infiniteScroll: false, queryResultMaxRowsEnabled: true, queryResultMaxRows: maxRows });
   const result = shallowRef(first);
+  const loading = shallowRef(false);
   const paginate = vi.fn((offset: number, limit: number, _where?: string, _orderBy?: string, append?: boolean) => {
+    if (cancelReload) loading.value = true;
     if (!nextRows) return;
     const page = { ...first, rows: nextRows.slice(offset, offset + limit), page_has_more: false };
     result.value = append ? appendQueryResultSegment(first, page, maxRows) : page;
@@ -29,6 +31,7 @@ async function clickLoadAll(first: QueryResult, totalRowCount: number, { databas
         context: "results",
         databaseType,
         result: result.value,
+        loading: loading.value,
         pageOffset: 0,
         pageLimit: 100,
         totalRowCount,
@@ -45,6 +48,10 @@ async function clickLoadAll(first: QueryResult, totalRowCount: number, { databas
     await nextTick();
     host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("grid.loadAllAndGoToLastRow")}"]`)!.click();
     await nextTick();
+    if (cancelReload) {
+      loading.value = false;
+      await nextTick();
+    }
     return { calls: paginate.mock.calls, result: result.value, showsPageCount: !!host.querySelector("[data-pagination-total-pages]") };
   } finally {
     app.unmount();
@@ -71,6 +78,15 @@ it.each(["sqlserver", "mysql", "postgres"] as const)("loads %s rows from a singl
 
   expect(showsPageCount).toBe(false);
   expect([offset, limit, append]).toEqual([0, 100_000, false]);
+});
+
+it("restores ordinary pagination when a cursorless load-all is cancelled without replacing the page", async () => {
+  const first: QueryResult = { columns: ["Row_ID"], rows: Array.from({ length: 100 }, (_, i) => [i + 1]), page_has_more: true, affected_rows: 0, execution_time_ms: 0 };
+  const { calls, result, showsPageCount } = await clickLoadAll(first, 369, { cancelReload: true });
+  expect(calls).toHaveLength(1);
+  expect(calls[0][4]).toBe(false);
+  expect(result).toBe(first);
+  expect(showsPageCount).toBe(true);
 });
 
 it("continues a live result cursor and does not requery an exhausted SQL Server page", async () => {

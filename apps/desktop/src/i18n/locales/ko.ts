@@ -11742,6 +11742,8 @@ export default withEnglishFallback({
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
+    hideColumnHeaderActions: "필드 헤더 도구를 오른쪽 클릭 메뉴로 이동",
+    hideColumnHeaderActionsDescription: "필드 헤더를 마우스 오른쪽 버튼으로 클릭하면 정렬, 서식 지정, 값별 필터링을 사용할 수 있습니다. 헤더에 필드 이름을 표시할 공간이 더 많이 확보됩니다.",
     mcpWindowsNative: "데스크톱에서 직접 설치하며 PowerShell이나 CMD가 필요 없습니다.",
     mcpManualCommands: "수동 설치 명령(복사만)",
     mcpCmdUnavailable: "CMD는 Windows x64만 지원하므로 먼저 안정적인 버전 번호를 가져와야 합니다.",

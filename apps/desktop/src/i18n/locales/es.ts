@@ -11923,6 +11923,8 @@ export default withEnglishFallback({
     searchFontStack: "Buscar o introducir fuentes, separadas por comas",
     queryResultsOnRight: "Mostrar los resultados de la consulta a la derecha",
     queryResultsOnRightDescription: "Muestra los resultados de la consulta a la derecha del editor SQL. Si se desactiva, se muestran debajo del editor.",
+    hideColumnHeaderActions: "Mover las herramientas del encabezado de columna al menú contextual",
+    hideColumnHeaderActionsDescription: "Haga clic derecho en el encabezado de la columna para usar ordenación, formato y filtrado por valor. El encabezado deja más espacio para mostrar los nombres de los campos.",
     mcpWindowsNative: "Instalación directa en escritorio, sin necesidad de PowerShell ni CMD.",
     mcpManualCommands: "Comandos de instalación manual (solo copiar)",
     mcpCmdUnavailable: "CMD solo es compatible con Windows x64; primero debe obtener el número de versión estable.",

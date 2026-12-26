@@ -10738,6 +10738,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "非空（NOT NULL）欄",
     duplicateTabTitleModeNone: "不區分",
     duplicateTabTitleModeNoneDescription: "不自動新增序號或連線名稱後綴，保留原始標題（已手動設定的自訂後綴仍會顯示）。",
+    hideColumnHeaderActions: "將欄位標頭工具移至右鍵選單",
+    hideColumnHeaderActionsDescription: "在欄位標頭上按右鍵可使用排序、格式化及依值篩選。標頭留出更多空間顯示欄位名稱。",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

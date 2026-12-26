@@ -10024,6 +10024,8 @@ export default withEnglishFallback({
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
+    hideColumnHeaderActions: "Sütun başlığı alətlərini sağ klik menyusuna köçürün",
+    hideColumnHeaderActionsDescription: "Sütun başlığına sağ klikləməklə sıralama, formatlama və dəyərə görə filtrdən istifadə edə bilərsiniz. Başlıqda sahə adını göstərmək üçün daha çox yer qalır.",
     mcpWindowsNative: "Masaüstü tətbiqdən birbaşa quraşdırılır, PowerShell və ya CMD tələb olunmur.",
     mcpManualCommands: "Əl ilə quraşdırma əmri (yalnız kopyalayın)",
     mcpCmdUnavailable: "CMD yalnız Windows x64 dəstəkləyir, əvvəlcə sabit versiya nömrəsi əldə edilməlidir.",

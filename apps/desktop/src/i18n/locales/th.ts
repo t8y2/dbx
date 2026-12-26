@@ -13599,6 +13599,8 @@ export default withEnglishFallback({
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
+    hideColumnHeaderActions: "ย้ายเครื่องมือหัวคอลัมน์ฟิลด์ไปยังเมนูคลิกขวา",
+    hideColumnHeaderActionsDescription: "คลิกขวาที่หัวคอลัมน์ฟิลด์เพื่อใช้การเรียงลำดับ การจัดรูปแบบ และการกรองตามค่า หัวคอลัมน์จะมีพื้นที่มากขึ้นสำหรับแสดงชื่อฟิลด์",
     mcpWindowsNative: "ติดตั้งโดยตรงบนเดสก์ท็อป ไม่ต้องใช้ PowerShell หรือ CMD",
     mcpManualCommands: "คำสั่งติดตั้งด้วยตนเอง (คัดลอกเท่านั้น)",
     mcpCmdUnavailable: "CMD รองรับเฉพาะ Windows x64 เท่านั้น ต้องขอหมายเลขเวอร์ชันที่เสถียรก่อน",

@@ -1,4 +1,4 @@
-import { Facet, type EditorState, type Text } from "@codemirror/state";
+import { Facet, type EditorState, type Text, type Transaction } from "@codemirror/state";
 import type { SqlRegionDialectSpec } from "./sqlRegionDialectPolicy";
 import type { FoldRange } from "./codemirrorSqlBlockFolding";
 
@@ -11,7 +11,28 @@ export const sqlRegionDialect = Facet.define<SqlRegionDialectSpec, SqlRegionDial
 
 const REGION_MARKER = /^\s*--[ \t]*(end)?region(?:[ \t]|$)/i;
 const rangeCache = new WeakMap<Text, Map<SqlRegionDialectSpec, Map<number, FoldRange>>>();
+const documentsWithoutMarkers = new WeakSet<Text>();
 const DOLLAR_QUOTE_TAG = /\$(?:[\p{ID_Start}_][\p{ID_Continue}_]*)?\$/uy;
+
+function containsRegionMarker(lines: Iterable<string>): boolean {
+  for (const line of lines) {
+    if (REGION_MARKER.test(line)) return true;
+  }
+  return false;
+}
+
+export function recordSqlRegionDocumentChange(transaction: Transaction): void {
+  if (!transaction.docChanged || !documentsWithoutMarkers.has(transaction.startState.doc)) return;
+  const doc = transaction.newDoc;
+  if (documentsWithoutMarkers.has(doc)) return;
+  // Include complete lines at both ends of each edit: deleting a line break
+  // can turn two existing fragments into a marker without inserting one.
+  let hasMarker = false;
+  transaction.changes.iterChangedRanges((_fromA, _toA, from, to) => {
+    if (!hasMarker) hasMarker = containsRegionMarker(doc.iterLines(doc.lineAt(from).number, doc.lineAt(to).number + 1));
+  });
+  if (!hasMarker) documentsWithoutMarkers.add(doc);
+}
 
 function hasStringPrefix(line: string, index: number, prefix: string): boolean {
   const start = index - prefix.length;
@@ -44,14 +65,10 @@ export function sqlRegionFoldRanges(state: EditorState): Map<number, FoldRange> 
   rangeCache.set(state.doc, cache);
 
   // Avoid flattening/tokenizing ordinary SQL, and cache across background tree updates.
-  let hasMarker = false;
-  for (const line of state.doc.iterLines()) {
-    if (REGION_MARKER.test(line)) {
-      hasMarker = true;
-      break;
-    }
+  if (documentsWithoutMarkers.has(state.doc) || !containsRegionMarker(state.doc.iterLines())) {
+    documentsWithoutMarkers.add(state.doc);
+    return ranges;
   }
-  if (!hasMarker) return ranges;
 
   const stack: Array<{ line: number; from: number }> = [];
   let blockDepth = 0;

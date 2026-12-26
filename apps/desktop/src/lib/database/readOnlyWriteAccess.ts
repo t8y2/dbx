@@ -35,7 +35,12 @@ export function isWriteUnlockActive(connectionId: string | undefined | null): bo
 export function connectionIsEffectivelyReadOnly(connection?: ({ id?: string; read_only?: boolean } & MysqlDataCharsetConnection) | null): boolean {
   if (mysqlDataCharsetEnabled(connection)) return true;
   if (!connection?.read_only) return false;
+  if (isNativeReadOnlyConnection(connection)) return true;
   return !isWriteUnlockActive(connection.id);
+}
+
+export function isNativeReadOnlyConnection(connection?: ({ db_type?: DatabaseType; read_only?: boolean } & MysqlDataCharsetConnection) | null): boolean {
+  return connection?.db_type === "duckdb" && connection.read_only === true;
 }
 
 export function sqlLooksLikeMutation(sql: string | undefined, databaseType?: DatabaseType): boolean {
@@ -56,20 +61,26 @@ export interface ReadOnlyWriteAccessOptions {
   treatAsMutation?: boolean;
 }
 
+export function writeBlockedMessageKey(connection: ReadOnlyWriteAccessOptions["connection"]) {
+  if (mysqlDataCharsetEnabled(connection)) return "connection.mysqlDataCharsetWriteBlocked";
+  if (isNativeReadOnlyConnection(connection)) return "connection.duckdbReadOnly";
+  return undefined;
+}
+
 export async function ensureReadOnlyWriteAccess(options: ReadOnlyWriteAccessOptions): Promise<boolean> {
   const connection = options.connection;
-  if (mysqlDataCharsetEnabled(connection)) {
+  const blockedMessage = writeBlockedMessageKey(connection);
+  if (blockedMessage) {
     if (options.treatAsMutation !== true && !sqlLooksLikeMutation(options.sql, connection?.db_type)) return true;
     const { default: i18n } = await import("@/i18n");
-    useToast().toast(i18n.global.t("connection.mysqlDataCharsetWriteBlocked"), 5000);
+    useToast().toast(i18n.global.t(blockedMessage), 5000);
     return false;
   }
   if (!connection?.read_only) return true;
   if (!connection.id) return false;
   const store = unlockStoreOrNull();
   if (store?.isUnlocked(connection.id)) return true;
-  const isMutation = options.treatAsMutation === true || sqlLooksLikeMutation(options.sql, connection.db_type);
-  if (!isMutation) return true;
+  if (options.treatAsMutation !== true && !sqlLooksLikeMutation(options.sql, connection.db_type)) return true;
   if (!store) return false;
   return store.requestUnlock({
     connectionId: connection.id,

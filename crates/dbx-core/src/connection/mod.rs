@@ -2674,6 +2674,8 @@ impl AppState {
 
     #[cfg(feature = "duckdb-sidecar")]
     pub async fn create_duckdb_pool(&self, config: &ConnectionConfig) -> Result<PoolKind, String> {
+        use db::duckdb_worker_protocol::{DuckDbWorkerConnectParams, DuckDbWorkerPath};
+
         let attached_databases = config
             .attached_databases
             .iter()
@@ -2683,31 +2685,20 @@ impl AppState {
             })
             .collect();
         let path = expand_tilde(&config.host);
-        let init_script = config.init_script.clone();
+        let params = DuckDbWorkerConnectParams {
+            path: if config.read_only { DuckDbWorkerPath::ReadOnly(path) } else { DuckDbWorkerPath::ReadWrite(path) },
+            attached_databases,
+            init_script: config.init_script.clone(),
+        };
         let process_limit = self.duckdb_worker_max_processes.load(Ordering::Relaxed);
         let driver_key = crate::agent_catalog::agent_key(&DatabaseType::DuckDb, config.driver_profile.as_deref())
             .unwrap_or("duckdb");
         let installed_driver = self.agent_manager.driver_native_path(driver_key);
         let has_driver_override =
             std::env::var_os(db::duckdb_worker_process::DUCKDB_DRIVER_PATH_ENV).is_some_and(|value| !value.is_empty());
-        let client = if installed_driver.is_file() && !has_driver_override {
-            db::duckdb_worker_process::DuckDbWorkerClient::open_with_executable_and_process_limit(
-                installed_driver,
-                path,
-                attached_databases,
-                init_script,
-                process_limit,
-            )
-            .await?
-        } else {
-            db::duckdb_worker_process::DuckDbWorkerClient::open_with_process_limit(
-                path,
-                attached_databases,
-                init_script,
-                process_limit,
-            )
-            .await?
-        };
+        let executable = (installed_driver.is_file() && !has_driver_override).then_some(installed_driver);
+        let client =
+            db::duckdb_worker_process::DuckDbWorkerClient::open_with_params(executable, params, process_limit).await?;
         Ok(PoolKind::DuckDbWorker(Arc::new(client)))
     }
 

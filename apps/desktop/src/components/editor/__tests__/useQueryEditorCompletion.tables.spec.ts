@@ -114,6 +114,15 @@ describe("table name completion with partial metadata (#17168)", () => {
     expect(await accept("SELECT * FROM archi")).toBe("SELECT * FROM " + (mode === "never" ? "" : "archive.") + "archived_orders");
   });
 
+  it.each([
+    ["Sales", "sales"],
+    ['"Sales"', "Sales"],
+  ])("keeps a missing PostgreSQL table lookup scoped to %s without a second request", async (qualifier, schema) => {
+    const { list, suggest } = editor("postgres");
+    expect(await suggest(`SELECT * FROM ${qualifier}.missing`)).toEqual([]);
+    expect(list.mock.calls.map((c) => [c[4], c[5]])).toEqual([[schema, false]]);
+  });
+
   it("keeps scoped results local and never doubles an explicit qualifier", async () => {
     const { list, accept } = editor("postgres");
     list.mockResolvedValue([{ name: "orders", schema: "sales", type: "table" }]);

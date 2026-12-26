@@ -32,6 +32,7 @@ export interface DataGripLayoutSettings {
   alignSelectAliases: boolean;
   alignUpdateAssignments: boolean;
   newlineBeforeJoinOn: boolean;
+  alignJoinsWithFrom: boolean;
   collapseShortStatements: boolean;
   customRulesEnabled: boolean;
   emptyLineMode: SqlFormatterSettings["emptyLineMode"];
@@ -98,6 +99,7 @@ export function resolveDataGripLayoutSettings(dialect: DataGripDialect, settings
     alignSelectAliases: settings.alignSelectAliases,
     alignUpdateAssignments: settings.alignUpdateAssignments,
     newlineBeforeJoinOn: settings.newlineBeforeJoinOn,
+    alignJoinsWithFrom: settings.alignJoinsWithFrom,
     collapseShortStatements: settings.collapseShortStatements,
     customRulesEnabled: settings.customRulesEnabled,
     emptyLineMode: settings.emptyLineMode,

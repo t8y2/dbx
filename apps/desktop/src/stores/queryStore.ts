@@ -10861,6 +10861,7 @@ export const useQueryStore = defineStore("query", () => {
           pagination: { limit: effectivePageLimit, offset, sessionId },
           useAgentCursor,
           firstPageUsesActualSql: true,
+          ...(useAgentCursor && (effectiveDbType === "xugu" || effectiveDbType === "oracle" || effectiveDbType === "oceanbase-oracle") ? { forceAgentCursor: true } : {}),
           executionHint: effectiveDbType === "gaussdb" ? gaussdbCountQueryDopHint(conn) : undefined,
           ...(conn?.database_info?.productVersion ? { serverVersion: conn.database_info.productVersion } : {}),
           ...(conn?.database_info?.serverComment ? { serverComment: conn.database_info.serverComment } : {}),
@@ -10879,9 +10880,10 @@ export const useQueryStore = defineStore("query", () => {
               ...(capture ? { deferLobs: false } : {}),
             }
           : { maxRows: plan.pageLimit, fetchSize: plan.pageLimit, clientSessionId, catalog: location.catalog, timeoutSecs: queryTimeoutSecs, ...(capture ? { deferLobs: false } : {}) };
+        const validatesPageContinuity = probeRowLimit || capture || plan.useAgentResultSession;
         const results = await read(() => api.executeMulti(location.connectionId, executionDatabase, plan.sqlToExecute, location.schema, exportExecutionId, executionOptions));
         if (!results[0]) {
-          if (probeRowLimit || capture) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
+          if (validatesPageContinuity) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
           break;
         }
         const result = stripPaginationRowNumber(results[0], plan.paginationRowNumberColumn);
@@ -10894,14 +10896,22 @@ export const useQueryStore = defineStore("query", () => {
         check();
         if (capture?.batch && results.length !== 1) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
         if (probeRowLimit && (result.execution_error || result.server_message || result.large_value_cells?.length)) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
-        if ((probeRowLimit || capture) && columns.length > 0 && (result.columns.length !== columns.length || result.columns.some((column, index) => column !== columns[index]))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
-        if ((probeRowLimit || capture) && columnTypes.length > 0 && result.column_types?.length && (columnTypes.length !== result.column_types.length || result.column_types.some((type, index) => type !== columnTypes[index]))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
-        if ((probeRowLimit || capture) && plan.useAgentResultSession && (typeof result.has_more !== "boolean" || (result.has_more && (!nextSessionId || result.rows.length === 0)))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
-        if ((probeRowLimit || capture) && result.has_more && result.rows.length === 0) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
+        if (validatesPageContinuity && columns.length > 0 && (result.columns.length !== columns.length || result.columns.some((column, index) => column !== columns[index]))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
+        if (validatesPageContinuity && columnTypes.length > 0 && result.column_types?.length && (columnTypes.length !== result.column_types.length || result.column_types.some((type, index) => type !== columnTypes[index]))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
+        const hasPageCursor = Boolean(result.session_id?.trim());
+        // Cassandra can advance its paging state without returning any rows.
+        const canContinueEmptyPage = effectiveDbType === "cassandra" && hasPageCursor && result.columns.length > 0;
+        if (validatesPageContinuity && plan.useAgentResultSession && (typeof result.has_more !== "boolean" || (result.has_more && (!nextSessionId || (result.rows.length === 0 && !canContinueEmptyPage))))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
+        if (validatesPageContinuity && result.has_more && result.rows.length === 0 && !canContinueEmptyPage) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
         // `has_more` only describes the current page. It is expected to be true
         // for every page except the last one, so it must not be accumulated as
         // an incomplete-export marker.
-        incomplete = incomplete || result.truncated === true;
+        // Agents such as Xugu also set `truncated: true` as soon as the
+        // per-query `maxRows` cap hits zero. For file exports bounded by the
+        // configured `exportRowLimit`, reaching that exact cap fulfills the
+        // request and must not fail as an incomplete snapshot.
+        const reachedConfiguredFileExportLimit = !probeRowLimit && !capture?.batch && exportSettings.exportRowLimitEnabled && plan.useAgentResultSession && agentExportMaxRows === exportRowLimit && rows.length + result.rows.length >= exportRowLimit;
+        incomplete = incomplete || (result.truncated === true && !reachedConfiguredFileExportLimit);
         if (columns.length === 0) columns = result.columns;
         if (columnTypes.length === 0 && result.column_types?.length) columnTypes = result.column_types;
         rows.push(...result.rows);

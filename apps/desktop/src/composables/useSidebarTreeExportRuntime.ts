@@ -1,5 +1,6 @@
 import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
-import { applyDdlTextPreferences, shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
+import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
+import { shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
 import { ddlTextPreferencesFrom } from "@/lib/sql/ddlTextPreferences";
 import { structurePreviewDdlPreferences } from "@/components/sidebar/sidebarTreeDialogState";
 import { watch, createApp, getCurrentScope, onScopeDispose, type ShallowRef } from "vue";
@@ -196,7 +197,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     isLoadingStructurePreview.value = false;
   }
   function renderStructurePreview() {
-    structurePreviewSql.value = joinExportedDdls(structureSource.map(({ ddl, databaseType }) => applyDdlTextPreferences(ddl, databaseType, structurePreviewDdlPreferences.value)));
+    structurePreviewSql.value = joinExportedDdls(structureSource.map(({ ddl, databaseType }) => applyTableDdlPreviewPreferences(ddl, databaseType, structurePreviewDdlPreferences.value)));
   }
   if ("activeNode" in options) {
     watch(

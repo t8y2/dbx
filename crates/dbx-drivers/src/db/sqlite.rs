@@ -198,12 +198,17 @@ fn open_sqlite_handle(
         attempts
     };
     let mut unlock_error: Option<String> = None;
+    let is_wal = is_network_path(path) && sqlite_file_uses_wal_journal(path);
 
     for attempt in cipher_attempts {
-        let conn = open_sqlite_connection(path, create_if_missing)?;
+        let conn = open_sqlite_connection(path, create_if_missing, is_wal)?;
         if let Err(err) = apply_sqlite_cipher_key(&conn, cipher_key.as_deref(), attempt) {
             unlock_error = Some(err);
             continue;
+        }
+        if should_probe_network_wal(path, is_wal) {
+            // WAL shared memory may not be opened until the first schema read.
+            probe_sqlite_schema(&conn).map_err(|error| sqlite_open_error(path, is_wal, &error))?;
         }
         conn.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
         load_sqlite_extensions(&conn, &extensions)?;
@@ -224,7 +229,7 @@ enum SqliteCipherAttempt {
     Rc4Legacy(i64),
 }
 
-fn open_sqlite_connection(path: &str, create_if_missing: bool) -> Result<Connection, String> {
+fn open_sqlite_connection(path: &str, create_if_missing: bool, is_wal: bool) -> Result<Connection, String> {
     if is_memory_database_path(path) {
         return Connection::open_in_memory().map_err(|e| format!("SQLite connection failed: {e}"));
     }
@@ -235,31 +240,10 @@ fn open_sqlite_connection(path: &str, create_if_missing: bool) -> Result<Connect
     }
     if is_network_path(path) {
         flags |= OpenFlags::SQLITE_OPEN_URI;
-        open_network_sqlite_connection(path, flags)
+        let uri = sqlite_network_path_uri_with_journal(path, is_wal);
+        Connection::open_with_flags(&uri, flags).map_err(|error| sqlite_open_error(path, is_wal, &error))
     } else {
-        Connection::open_with_flags(path, flags).map_err(|e| format!("SQLite connection failed: {e}"))
-    }
-}
-
-fn open_network_sqlite_connection(path: &str, flags: OpenFlags) -> Result<Connection, String> {
-    let is_wal = sqlite_file_uses_wal_journal(path);
-    let uri = sqlite_network_path_uri_with_journal(path, is_wal);
-    let conn = match Connection::open_with_flags(&uri, flags) {
-        Ok(conn) => conn,
-        Err(err) if should_probe_network_wal(path, is_wal) && is_sqlite_lock_error(&err) => {
-            return Err(wsl_wal_locked_message(&err));
-        }
-        Err(err) => return Err(format!("SQLite connection failed: {err}")),
-    };
-    if !should_probe_network_wal(path, is_wal) {
-        return Ok(conn);
-    }
-    // SQLite may defer WAL shared-memory setup until the schema is first read,
-    // so a lazy open alone does not distinguish a usable connection.
-    match probe_sqlite_schema(&conn) {
-        Ok(()) => Ok(conn),
-        Err(err) if is_sqlite_lock_error(&err) => Err(wsl_wal_locked_message(&err)),
-        Err(_) => Ok(conn),
+        Connection::open_with_flags(path, flags).map_err(|error| format!("SQLite connection failed: {error}"))
     }
 }
 
@@ -275,18 +259,21 @@ fn should_probe_network_wal(path: &str, is_wal: bool) -> bool {
     is_wal && is_wsl_network_path(path)
 }
 
-fn wsl_wal_locked_message(err: &rusqlite::Error) -> String {
-    format!(
-        "SQLite connection failed: {err}. WAL databases on WSL UNC shares cannot use SQLite's shared-memory locking; move the database to a local path, switch it to journal_mode=DELETE, or append ?immutable=1 only if the file is guaranteed to stay unchanged while connected."
-    )
-}
+fn sqlite_open_error(path: &str, is_wal: bool, error: &rusqlite::Error) -> String {
+    use rusqlite::ffi::{SQLITE_IOERR_SHMLOCK, SQLITE_IOERR_SHMMAP, SQLITE_IOERR_SHMOPEN, SQLITE_IOERR_SHMSIZE};
 
-fn is_sqlite_lock_error(err: &rusqlite::Error) -> bool {
-    matches!(
-        err,
+    let lacks_wal_locking = matches!(
+        error,
         rusqlite::Error::SqliteFailure(inner, _)
             if matches!(inner.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-    )
+                || matches!(inner.extended_code, SQLITE_IOERR_SHMOPEN | SQLITE_IOERR_SHMSIZE | SQLITE_IOERR_SHMLOCK | SQLITE_IOERR_SHMMAP)
+    );
+    if should_probe_network_wal(path, is_wal) && lacks_wal_locking {
+        return format!(
+            "SQLite connection failed: {error}. WAL databases on WSL UNC shares need shared-memory locking. Use SQLite's backup API to copy the database to a local path, switch it to journal_mode=DELETE from WSL, or append ?immutable=1 only if the file is guaranteed to stay unchanged while connected."
+        );
+    }
+    format!("SQLite connection failed: {error}")
 }
 
 fn sqlite_cipher_key(cipher_key: &str) -> Option<String> {
@@ -1193,6 +1180,18 @@ mod tests {
         assert!(!should_probe_network_wal(r"\\server\share\wal.db", true));
         assert!(!should_probe_network_wal(r"\\server\share\wsl.localhost\wal.db", true));
         assert!(!should_probe_network_wal(r"C:\wsl.localhost\wal.db", true));
+    }
+
+    #[test]
+    fn wal_open_guidance_is_limited_to_lock_and_shared_memory_errors() {
+        let path = "//wsl.localhost/Ubuntu/home/app/wal.db";
+        for code in [rusqlite::ffi::SQLITE_BUSY, rusqlite::ffi::SQLITE_IOERR_SHMMAP] {
+            let error = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None);
+            assert!(sqlite_open_error(path, true, &error).contains("backup API"));
+            assert!(!sqlite_open_error(path, false, &error).contains("backup API"));
+        }
+        let corrupt = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT), None);
+        assert_eq!(sqlite_open_error(path, true, &corrupt), format!("SQLite connection failed: {corrupt}"));
     }
 
     #[test]

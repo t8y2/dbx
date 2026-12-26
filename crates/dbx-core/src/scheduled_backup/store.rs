@@ -334,9 +334,24 @@ impl BackupStore {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn claim(&self, desktop_fallback: bool) -> Result<Option<Job>, String> {
+        self.claim_if(desktop_fallback, || true).await
+    }
+
+    /// Claims the next queued job only if `still_current` holds inside the same
+    /// immediate transaction. A worker whose credential policy went stale while
+    /// it was scheduling (or between enqueue and claim) must not take a new job.
+    pub(crate) async fn claim_if(
+        &self,
+        desktop_fallback: bool,
+        still_current: impl Fn() -> bool + Send + 'static,
+    ) -> Result<Option<Job>, String> {
         self.access(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
+            if !still_current() {
+                return Ok(None);
+            }
             let payload: Option<String> = tx
                 .query_row("SELECT job FROM runs WHERE state='queued' ORDER BY created_at,id LIMIT 1", [], |r| r.get(0))
                 .optional()

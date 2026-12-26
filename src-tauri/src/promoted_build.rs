@@ -19,16 +19,18 @@ impl PromotedBuildState {
     }
 
     /// Apply both fresh and persisted confirmations once per process.
-    pub fn record(&self, build: &str) -> bool {
+    pub fn record(&self, build: &str, portable_mode: bool) -> bool {
         if !self.replace(Some(build.to_owned())) {
             return false;
         }
         #[cfg(windows)]
-        if !crate::data_dir::is_portable_mode() {
+        if !portable_mode {
             if let Err(error) = crate::windows_uninstall::sync_promoted_version(env!("CARGO_PKG_VERSION"), build) {
                 log::warn!("[UPDATE] failed to sync Windows uninstall version: {error}");
             }
         }
+        #[cfg(not(windows))]
+        let _ = portable_mode;
         true
     }
 
@@ -90,7 +92,9 @@ pub fn apply_stored_promotion(app: &tauri::AppHandle, stored: Option<String>) {
         // state already holds instead of clearing a fresher report.
         return;
     };
-    let changed = app.try_state::<PromotedBuildState>().is_some_and(|state| state.record(&stored));
+    let portable_mode =
+        app.try_state::<crate::data_dir::DataDirResolution>().is_some_and(|profile| profile.is_portable_mode());
+    let changed = app.try_state::<PromotedBuildState>().is_some_and(|state| state.record(&stored, portable_mode));
     if !changed {
         return;
     }

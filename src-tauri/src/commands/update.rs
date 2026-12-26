@@ -624,6 +624,7 @@ fn release_tag_for_version(version: &Version, candidate: Option<String>) -> Resu
 
 #[tauri::command]
 pub async fn check_for_updates(
+    app: AppHandle,
     locale: Option<String>,
     source: Option<dbx_core::DownloadSource>,
     channel: Option<UpdateChannel>,
@@ -634,7 +635,7 @@ pub async fn check_for_updates(
         dbx_core::update::fetch_latest_release_for_channel(&locale, source.unwrap_or_default(), channel).await?;
     let current_version = env!("CARGO_PKG_VERSION");
     let mut info = dbx_core::update::build_update_info(release, current_version);
-    info.portable_mode = crate::data_dir::is_portable_mode();
+    info.portable_mode = is_portable_mode(&app);
     info.manual_update_only = requires_manual_update(IS_WINDOWS_7_TARGET);
     Ok(info)
 }
@@ -686,8 +687,12 @@ pub fn get_update_download_state(state: tauri::State<'_, PendingUpdateState>) ->
     state.download_state()
 }
 
+fn is_portable_mode(app: &AppHandle) -> bool {
+    app.state::<crate::data_dir::DataDirResolution>().is_portable_mode()
+}
+
 fn package_kind(app: &AppHandle) -> Result<String, String> {
-    if crate::data_dir::is_portable_mode() {
+    if is_portable_mode(app) {
         return Ok("portable".into());
     }
     Ok(dbx_updater_builder(app).build().map_err(|e| e.to_string())?.package_kind().into())
@@ -712,7 +717,7 @@ fn restore_cached(app: &AppHandle) -> Result<Option<CachedUpdate>, String> {
     }
     let restored = (|| {
         let Some((record, bytes)) = update_cache::read(&root)? else { return Ok(None) };
-        validate_cache_target(&record, crate::data_dir::is_portable_mode(), &package_kind(app)?)?;
+        validate_cache_target(&record, is_portable_mode(app), &package_kind(app)?)?;
         let version =
             update_portable::validate_requested_portable_version(&record.info.version, env!("CARGO_PKG_VERSION"))?;
         let ready = if record.info.portable_mode {
@@ -790,7 +795,7 @@ pub async fn download_update(
     release_notes: Option<String>,
     release_tag: Option<String>,
 ) -> Result<DownloadedUpdate, String> {
-    let portable_mode = crate::data_dir::is_portable_mode();
+    let portable_mode = is_portable_mode(&app);
     if requires_manual_update(IS_WINDOWS_7_TARGET) {
         return Err("Windows 7 builds must be updated with the dedicated Windows 7 offline installer.".to_string());
     }

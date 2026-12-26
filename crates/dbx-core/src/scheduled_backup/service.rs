@@ -33,12 +33,25 @@ pub struct BackupService {
     pub(crate) state: Arc<AppState>,
     pub store: BackupStore,
     pub(crate) root: Option<PathBuf>,
+    /// Extra condition evaluated inside the immediate claim transaction before
+    /// a queued job is taken. Backup workers use it to refuse claims once the
+    /// data directory's credential policy no longer matches the store this
+    /// service was opened with, so a job enqueued after the profile switched
+    /// modes is left for the next scheduler instead of running with the old
+    /// key store. `None` allows every claim.
+    pub(crate) claim_guard: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl BackupService {
     /// Web callers must supply a server-owned root, never one from the request.
     pub fn new(state: Arc<AppState>, data_dir: &Path, root: Option<PathBuf>) -> Self {
-        Self { state, store: BackupStore::new(data_dir), root }
+        Self { state, store: BackupStore::new(data_dir), root, claim_guard: None }
+    }
+
+    /// Installs the claim-time check described on [`Self::claim_guard`].
+    pub fn with_claim_guard(mut self, guard: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.claim_guard = Some(Arc::new(guard));
+        self
     }
 
     pub fn start(&self, stop: CancellationToken) -> tokio::task::JoinHandle<()> {

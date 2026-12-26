@@ -39,6 +39,7 @@ export function buildDatabaseTreeNodes(
         connectionId,
         database: name,
         compatibilityMode: db.compatibility_mode?.trim() || undefined,
+        ...(db.sqlserver_status ? { sqlServerStatus: db.sqlserver_status } : {}),
         isExpanded: false,
         children: [],
       },

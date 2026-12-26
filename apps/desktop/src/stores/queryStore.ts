@@ -10898,8 +10898,11 @@ export const useQueryStore = defineStore("query", () => {
         if (probeRowLimit && (result.execution_error || result.server_message || result.large_value_cells?.length)) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
         if (validatesPageContinuity && columns.length > 0 && (result.columns.length !== columns.length || result.columns.some((column, index) => column !== columns[index]))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
         if (validatesPageContinuity && columnTypes.length > 0 && result.column_types?.length && (columnTypes.length !== result.column_types.length || result.column_types.some((type, index) => type !== columnTypes[index]))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
-        if (validatesPageContinuity && plan.useAgentResultSession && (typeof result.has_more !== "boolean" || (result.has_more && (!nextSessionId || result.rows.length === 0)))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
-        if (validatesPageContinuity && result.has_more && result.rows.length === 0) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
+        const hasPageCursor = Boolean(result.session_id?.trim());
+        // Cassandra can advance its paging state without returning any rows.
+        const canContinueEmptyPage = effectiveDbType === "cassandra" && hasPageCursor && result.columns.length > 0;
+        if (validatesPageContinuity && plan.useAgentResultSession && (typeof result.has_more !== "boolean" || (result.has_more && (!nextSessionId || (result.rows.length === 0 && !canContinueEmptyPage))))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
+        if (validatesPageContinuity && result.has_more && result.rows.length === 0 && !canContinueEmptyPage) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
         // `has_more` only describes the current page. It is expected to be true
         // for every page except the last one, so it must not be accumulated as
         // an incomplete-export marker.

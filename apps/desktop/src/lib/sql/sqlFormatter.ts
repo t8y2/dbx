@@ -766,6 +766,12 @@ function protectBlockCommentLineEndings(sql: string, dialect: SqlFormatDialect):
 
 export type SqlFormatterDiagnostic = "custom-rules-fallback";
 
+export function sqlFormatterLinesBetweenQueries({ customRulesEnabled, emptyLineMode, linesBetweenQueries }: SqlFormatterSettings) {
+  if (customRulesEnabled && emptyLineMode === "remove") return 0;
+  if (customRulesEnabled && emptyLineMode === "single" && linesBetweenQueries === 2) return 1;
+  return linesBetweenQueries;
+}
+
 export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "generic", settings: Partial<SqlFormatterSettings> = DEFAULT_SQL_FORMATTER_SETTINGS, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void, requestOwner?: string): Promise<string> {
   if (!sql.trim()) return sql;
   if (sql.length > MAX_SQL_FORMAT_CHARS) {
@@ -791,8 +797,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   const { format, formatDialect } = sqlFormatter;
   const language = formatterLanguage(dialect);
   const emptyLineMode = normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode !== "inherit" ? normalizedSettings.emptyLineMode : normalizedSettings.preserveEmptyLines ? "preserve" : "remove";
-  const linesBetweenQueries =
-    normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "remove" ? 0 : normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "single" && normalizedSettings.linesBetweenQueries === 2 ? 1 : normalizedSettings.linesBetweenQueries;
+  const linesBetweenQueries = sqlFormatterLinesBetweenQueries(normalizedSettings);
   const options = sqlFormatterOptions({ ...normalizedSettings, linesBetweenQueries });
   const routineComments = dialect === "oracle" ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
   // The external formatter reindents multiline block comments and drops CRs.

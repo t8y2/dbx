@@ -524,7 +524,8 @@ export const useConnectionStore = defineStore("connection", () => {
     schema?: string;
     tableName?: string;
   } | null>(null);
-  const sqlFileSource = ref<{ connectionId: string; database: string; schema?: string; filePath?: string; preview?: SqlFilePreview } | null>(null);
+  const sqlFileSource = ref<{ connectionId: string; database: string; schema?: string; filePath?: string; droppedPaths?: string[]; preview?: SqlFilePreview } | null>(null);
+  const sqlFileExecutionBusy = ref(false);
   const diagramSource = ref<{
     connectionId: string;
     database: string;
@@ -9591,6 +9592,7 @@ export const useConnectionStore = defineStore("connection", () => {
     schemaDiffSource,
     dataCompareSource,
     sqlFileSource,
+    sqlFileExecutionBusy,
     diagramSource,
     docsSource,
     dataDictionarySource,

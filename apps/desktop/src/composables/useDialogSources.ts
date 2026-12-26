@@ -81,6 +81,7 @@ const sqlFilePrefillConnectionId = ref("");
 const sqlFilePrefillDatabase = ref("");
 const sqlFilePrefillSchema = ref<string>();
 const sqlFilePrefillFilePath = ref("");
+const sqlFilePrefillDroppedPaths = ref<string[]>();
 const sqlFilePrefillPreview = ref<SqlFilePreview>();
 const diagramPrefillConnectionId = ref("");
 const diagramPrefillDatabase = ref("");
@@ -256,6 +257,7 @@ export function useDialogSources() {
           sqlFilePrefillDatabase.value = v.database;
           sqlFilePrefillSchema.value = v.schema;
           sqlFilePrefillFilePath.value = v.filePath ?? "";
+          sqlFilePrefillDroppedPaths.value = v.droppedPaths;
           sqlFilePrefillPreview.value = v.preview;
           showSqlFileDialog.value = true;
           connectionStore.sqlFileSource = null;
@@ -272,6 +274,7 @@ export function useDialogSources() {
         sqlFilePrefillDatabase.value = "";
         sqlFilePrefillSchema.value = undefined;
         sqlFilePrefillFilePath.value = "";
+        sqlFilePrefillDroppedPaths.value = undefined;
         sqlFilePrefillPreview.value = undefined;
       }
     });
@@ -734,6 +737,7 @@ export function useDialogSources() {
     sqlFilePrefillDatabase,
     sqlFilePrefillSchema,
     sqlFilePrefillFilePath,
+    sqlFilePrefillDroppedPaths,
     sqlFilePrefillPreview,
     diagramPrefillConnectionId,
     diagramPrefillDatabase,

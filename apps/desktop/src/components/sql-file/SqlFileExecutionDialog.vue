@@ -70,6 +70,7 @@ const props = defineProps<{
   prefillDatabase?: string;
   prefillSchema?: string;
   prefillFilePath?: string;
+  prefillDroppedPaths?: string[];
   prefillPreview?: SqlFilePreview;
 }>();
 
@@ -300,6 +301,8 @@ const canDisableMysqlAutocommit = computed(() => {
   return connection?.db_type === "mysql" && (!profile || profile === "mysql");
 });
 const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value);
+// Background execution keeps this dialog mounted and owns its previews.
+watch(executionLocked, (busy) => (store.sqlFileExecutionBusy = busy), { flush: "sync" });
 
 async function finishTransaction(commit: boolean) {
   const sessionId = txnSessionId.value;
@@ -357,6 +360,7 @@ watch(canUseManualTransaction, (supported) => {
   if (!supported && !txnSessionId.value) manualTransaction.value = false;
 });
 onBeforeUnmount(() => {
+  store.sqlFileExecutionBusy = false;
   ++previewGeneration;
   disposed = true;
   if (!running.value) void releaseManagedPreviews();
@@ -425,6 +429,10 @@ watch([restoreSelectedTables, canSelectTables, () => previews.value[0]?.filePath
 const canStart = computed(() => {
   const connection = selectedConnection.value;
   if (previewError.value || previews.value.length === 0 || !connection || executionLocked.value || loadingPreview.value || loadingDatabases.value) return false;
+  if (props.prefillDroppedPaths?.length && connection.id === props.prefillConnectionId) {
+    if (!targetNamespace.value.trim()) return false;
+    if (props.prefillSchema && schemaPickerApplies.value && targetNamespace.value === props.prefillDatabase && !targetSchema.value.trim()) return false;
+  }
   if (restoreSelectedTables.value && (loadingTables.value || tableScanError.value || selectedTables.value.length === 0)) return false;
   let hasDatabaseContext = false;
   const canExecuteWithoutSelectedDatabase = previews.value.every((item) => {
@@ -507,7 +515,7 @@ function resolveInitialTarget(): ExternalSqlFileTarget {
       schema: props.prefillSchema,
     };
   }
-  if (props.prefillFilePath) return { connectionId: "", database: "" };
+  if (props.prefillFilePath || props.prefillDroppedPaths?.length) return { connectionId: "", database: "" };
   return activeTabExternalSqlFileTarget(queryStore.tabs, queryStore.activeTabId, (connectionId) => store.getConfig(connectionId));
 }
 
@@ -545,8 +553,11 @@ function chooseNamespace(names: string[], id: string) {
   const configuredNamespace = optionsAreSchemas ? (connection?.default_schema ?? "") : (connection?.database ?? "");
   const currentNamespace = targetNamespace.value.trim();
   if (currentNamespace && connectionId.value === id && names.includes(currentNamespace)) return currentNamespace;
+  if (preferredNamespace && names.includes(preferredNamespace)) return preferredNamespace;
+  // A dropped script targets a specific tree row. If it has disappeared,
+  // require a new selection before the user can start execution.
+  if (props.prefillDroppedPaths?.length && id === props.prefillConnectionId) return "";
   if (names.length > 0) {
-    if (preferredNamespace && names.includes(preferredNamespace)) return preferredNamespace;
     if (configuredNamespace && names.includes(configuredNamespace)) return configuredNamespace;
     return names.length === 1 ? names[0] : "";
   }
@@ -791,6 +802,7 @@ async function loadPreviews(filesOrPaths: Array<string | File>, resolveSelectedF
   try {
     const nextPreviews: SqlFilePreview[] = [];
     for (const fileOrPath of filesOrPaths) {
+      if (generation !== previewGeneration) return;
       nextPreviews.push(await previewSelectedSqlFile(fileOrPath, selectedEncoding));
     }
     if (generation !== previewGeneration) return;
@@ -1185,10 +1197,11 @@ watch(
     if (connectionId.value) {
       loadDatabasesForConnection(connectionId.value);
     }
-    // When opened from the SQL Files panel with a pre-selected file, load its
-    // preview automatically so the user can review statements before running.
+    // Preselected files only load previews. Execution requires a separate click.
     if (props.prefillPreview) {
       previews.value = [props.prefillPreview];
+    } else if (props.prefillDroppedPaths?.length) {
+      void loadPreviews(props.prefillDroppedPaths);
     } else if (props.prefillFilePath) {
       void loadPreviews([props.prefillFilePath]);
     }

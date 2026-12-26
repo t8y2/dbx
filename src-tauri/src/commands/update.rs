@@ -450,7 +450,7 @@ impl PendingUpdateState {
         // Logical eviction must succeed even if disk cleanup fails. A later download
         // retries cleanup before any network work or cache commit.
         *pending = None;
-        update_cache::discard(root)
+        update_cache::discard_matching(root, cache_id)
     }
 
     fn finish_install(&self) -> Result<(), String> {
@@ -754,6 +754,7 @@ pub fn get_downloaded_update(
     app: AppHandle,
     state: tauri::State<'_, PendingUpdateState>,
 ) -> Result<Option<DownloadedUpdate>, String> {
+    let _cache_lock = update_cache::lock(&app)?;
     let mut pending = state.pending.lock().map_err(|_| "Update state is unavailable.")?;
     match pending.as_ref() {
         Some(PendingUpdate::Ready(cached)) => return Ok(Some(cached.record.info.clone())),
@@ -781,6 +782,7 @@ pub fn discard_downloaded_update(
     state: tauri::State<'_, PendingUpdateState>,
     cache_id: String,
 ) -> Result<(), String> {
+    let _cache_lock = update_cache::lock(&app)?;
     state.discard_ready(&cache_id, &update_cache::root(&app)?)
 }
 
@@ -807,8 +809,11 @@ pub async fn download_update(
     let cancellation = state.begin_download(attempt_id, latest_version.clone())?;
     let result = async {
         let cache_root = update_cache::root(&app)?;
-        update_cache::discard(&cache_root)?;
-        update_cache::ensure_writable(&cache_root)?;
+        {
+            let _cache_lock = update_cache::lock(&app)?;
+            update_cache::discard(&cache_root)?;
+            update_cache::ensure_writable(&cache_root)?;
+        }
         let resume_dir = cache_root.join("resume");
         let (ready, manifest, signature, notes) = if portable_mode {
             let (archive, signature) = download_portable_update_inner(
@@ -874,6 +879,7 @@ pub async fn download_update(
         let commit_root = update_cache::root(&app)?;
         let commit_cancellation = Arc::clone(&cancellation);
         tauri::async_runtime::spawn_blocking(move || {
+            let _cache_lock = update_cache::lock(&commit_app)?;
             let pending = commit_app.state::<PendingUpdateState>();
             pending.finish_download(&commit_cancellation, cached, &commit_root)
         })
@@ -1280,17 +1286,19 @@ pub fn install_downloaded_update(
 ) -> Result<(), String> {
     let cached = state.take_ready(&cache_id, &expected_version)?;
     // Read and reverify disk bytes immediately before installation; never trust memory alone.
-    let restored = restore_cached(&app).and_then(|restored| {
+    let restored = (|| {
+        let _cache_lock = update_cache::lock(&app)?;
+        let restored = restore_cached(&app)?;
         #[cfg(target_os = "macos")]
         if restored.is_none() {
             // The system cache may be removed while DBX still holds the downloaded package.
             // Commit the original bytes again, then use the same disk and signature checks as usual.
             println!("[DBX updater] restoring removed update cache for {}", cached.record.info.version);
-            update_cache::commit(&update_cache::root(&app)?, &cached.record, cached.ready.package_bytes())?;
+            update_cache::recover(&update_cache::root(&app)?, &cached.record, cached.ready.package_bytes())?;
             return restore_cached(&app);
         }
         Ok(restored)
-    });
+    })();
     let refreshed = match restored {
         Ok(Some(ready)) if ready.record.info.cache_id == cache_id && ready.record.info.version == expected_version => {
             ready
@@ -1324,7 +1332,9 @@ pub fn install_downloaded_update(
         schedule_portable_update_exit(app);
     } else {
         state.finish_install()?;
-        let _ = update_cache::discard(&update_cache::root(&app)?);
+        if let Ok(_cache_lock) = update_cache::lock(&app) {
+            let _ = update_cache::discard_matching(&update_cache::root(&app)?, &cache_id);
+        }
     }
     Ok(())
 }

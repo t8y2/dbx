@@ -112,6 +112,25 @@ pub fn is_portable_mode() -> bool {
     resolve_data_dir_with_mode(PathBuf::new()).is_portable_mode()
 }
 
+/// Whether the executable is distributed as the portable package, regardless of
+/// an explicit DBX_DATA_DIR override. This is an updater/package identity signal,
+/// not a data-directory selection rule.
+pub fn is_portable_distribution() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let Some(exe_dir) = current_exe_dir() else { return false };
+        is_portable_distribution_from_inputs(portable_marker_exists(&exe_dir), installer_marker_exists(&exe_dir))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+fn is_portable_distribution_from_inputs(portable_marker_exists: bool, installer_marker_exists: bool) -> bool {
+    portable_marker_exists && !installer_marker_exists
+}
+
 #[cfg(target_os = "windows")]
 fn current_exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok().and_then(|path| path.parent().map(Path::to_path_buf))
@@ -155,7 +174,7 @@ fn resolve_data_dir_from_inputs(
         };
     }
 
-    if portable_marker_exists && !installer_marker_exists {
+    if is_portable_distribution_from_inputs(portable_marker_exists, installer_marker_exists) {
         if let Some(exe_dir) = exe_dir {
             return DataDirResolution {
                 data_dir: exe_dir.join("data"),
@@ -178,7 +197,10 @@ fn resolve_data_dir_from_inputs(
 mod tests {
     use std::path::PathBuf;
 
-    use super::{alternative_data_dir, resolve_data_dir_from_inputs, DataDirMode, SecretKeyPolicy};
+    use super::{
+        alternative_data_dir, is_portable_distribution_from_inputs, resolve_data_dir_from_inputs, DataDirMode,
+        SecretKeyPolicy,
+    };
 
     #[test]
     fn profiles_have_stable_distinct_private_instance_secrets() {
@@ -257,6 +279,7 @@ mod tests {
 
     #[test]
     fn uses_portable_data_dir_when_marker_exists_without_installer_marker() {
+        assert!(is_portable_distribution_from_inputs(true, false));
         let default_dir = PathBuf::from(r"C:\Users\Administrator\AppData\Roaming\com.dbx.app");
         let exe_dir = PathBuf::from(r"D:\Apps\DBX");
 
@@ -271,6 +294,7 @@ mod tests {
 
     #[test]
     fn installer_marker_keeps_installed_mode_even_when_portable_marker_exists() {
+        assert!(!is_portable_distribution_from_inputs(true, true));
         let default_dir = PathBuf::from(r"C:\Users\Administrator\AppData\Roaming\com.dbx.app");
         let exe_dir = PathBuf::from(r"C:\Program Files\DBX");
 
@@ -296,6 +320,42 @@ mod tests {
         assert_eq!(resolution.mode, DataDirMode::EnvOverride);
         assert!(resolution.uses_custom_data_dir());
         assert!(!resolution.is_portable_mode());
+        assert!(is_portable_distribution_from_inputs(true, false));
+    }
+
+    #[test]
+    fn portable_distribution_depends_only_on_markers_not_env_override() {
+        let default_dir = PathBuf::from(r"C:\Users\Administrator\AppData\Roaming\com.dbx.app");
+        let exe_dir = PathBuf::from(r"D:\Apps\DBX");
+        let env_dir = PathBuf::from(r"E:\DBXData");
+        for installer_marker in [false, true] {
+            for env in [None, Some(env_dir.clone())] {
+                let resolution = resolve_data_dir_from_inputs(
+                    default_dir.clone(),
+                    Some(exe_dir.clone()),
+                    true,
+                    installer_marker,
+                    env.clone(),
+                );
+                // The package identity ignores DBX_DATA_DIR entirely.
+                assert_eq!(
+                    is_portable_distribution_from_inputs(true, installer_marker),
+                    !installer_marker,
+                    "installer_marker={installer_marker}"
+                );
+                // Data-directory semantics stay unchanged: an env override always wins.
+                if env.is_some() {
+                    assert_eq!(resolution.mode, DataDirMode::EnvOverride);
+                    assert!(!resolution.is_portable_mode());
+                } else if installer_marker {
+                    assert_eq!(resolution.mode, DataDirMode::Default);
+                } else {
+                    assert_eq!(resolution.mode, DataDirMode::Portable { exe_dir: exe_dir.clone() });
+                }
+            }
+        }
+        assert!(!is_portable_distribution_from_inputs(false, false));
+        assert!(!is_portable_distribution_from_inputs(false, true));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, CheckCircle2, ChevronDown, Download, Loader2, RefreshCw, X } from "@lucide/vue";
+import { AlertTriangle, CheckCircle2, ChevronDown, Copy, Download, Loader2, RefreshCw, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -12,6 +12,7 @@ import { pluginSourceChange, type MarketplacePluginListing } from "@/lib/plugins
 import { mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isUpdatePreviewMockEnabled } from "@/lib/updates/updatePreviewMock";
+import { copyToClipboard } from "@/lib/common/clipboard";
 import { canDownloadAndInstallUpdate, deriveAppUpdateStatus, isNewerRemoteVersion, resolveReleaseTagUrl } from "@/composables/useAppUpdater";
 import type { ComponentUpdateCategory } from "@/composables/useComponentUpdates";
 import { currentLocale } from "@/i18n";
@@ -28,6 +29,7 @@ const open = defineModel<boolean>("open", { required: true });
 const props = withDefaults(
   defineProps<{
     updateInfo: UpdateInfo | null;
+    updateInstallSourceKnown?: boolean;
     updateCheckMessage: string;
     isDownloadingUpdate: boolean;
     downloadProgress: number | null;
@@ -74,6 +76,7 @@ const props = withDefaults(
     isUpdatingAll: false,
     updateDownloadedVersion: "",
     ignoredReleaseVersion: "",
+    updateInstallSourceKnown: false,
   },
 );
 
@@ -109,6 +112,21 @@ const dialogAppUpdateStatus = computed(() =>
   }),
 );
 const mcpAvailable = computed(() => (props.mcpUpdate ? mcpUpdateAvailability(props.mcpUpdate) === true : false));
+const scoopAppUpdate = computed(() => props.updateInfo?.install_source === "scoop");
+const SCOOP_APP_UPDATE_COMMAND = "scoop update dbx";
+const scoopCommandCopied = ref(false);
+
+async function copyScoopCommand() {
+  try {
+    await copyToClipboard(SCOOP_APP_UPDATE_COMMAND);
+  } catch {
+    return;
+  }
+  scoopCommandCopied.value = true;
+  window.setTimeout(() => {
+    scoopCommandCopied.value = false;
+  }, 1500);
+}
 
 /** 历史版本每页条数（与更新日志一致，避免一次性铺开所有版本） */
 const HISTORY_PAGE_SIZE = 10;
@@ -491,7 +509,15 @@ watch(
               <p v-if="isDesktop && updateInfo?.update_available && updateInfo.manual_update_only" class="text-xs text-muted-foreground">
                 {{ t("updates.windows7ManualUpdate") }}
               </p>
-              <div v-if="canDownloadAndInstallUpdate(updateInfo, isDesktop) && activeTaskCount > 0" role="alert" class="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+              <div v-if="isDesktop && updateInfo?.update_available && scoopAppUpdate" data-update-scoop-blocked class="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                <span class="min-w-0 flex-1">{{ t("settings.scoopAppUpdateBlocked") }}</span>
+                <code class="rounded bg-background/60 px-1.5 py-0.5 font-mono text-[11px]">{{ SCOOP_APP_UPDATE_COMMAND }}</code>
+                <Button type="button" variant="outline" size="icon-xs" :title="t('common.copy')" :aria-label="t('common.copy')" @click="copyScoopCommand">
+                  <CheckCircle2 v-if="scoopCommandCopied" class="size-3.5 text-emerald-500" />
+                  <Copy v-else class="size-3.5" />
+                </Button>
+              </div>
+              <div v-if="updateInstallSourceKnown && canDownloadAndInstallUpdate(updateInfo, isDesktop) && activeTaskCount > 0" role="alert" class="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
                 <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" />
                 <span>{{ t("updates.activeTasksBlockUpdate", { count: activeTaskCount }) }}</span>
               </div>
@@ -577,6 +603,7 @@ watch(
                       <span class="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">{{ t("settings.updateAvailable") }}</span>
                     </span>
                   </div>
+                  <p v-if="mcpUpdate.installation_source === 'scoop'" class="px-3 py-2 text-xs text-muted-foreground">{{ t("updates.scoopMcpUpdateBlocked", { command: mcpUpdate.update_command }) }}</p>
                 </div>
               </template>
 
@@ -631,7 +658,7 @@ watch(
               </Button>
               <Button variant="outline" class="shrink-0 px-2" @click="emit('open-latest-release')">{{ t("updates.openRelease") }}</Button>
             </div>
-            <template v-if="isDownloadingUpdate || canDownloadAndInstallUpdate(updateInfo, isDesktop) || updateDownloaded || updateReady">
+            <template v-if="isDownloadingUpdate || (updateInstallSourceKnown && canDownloadAndInstallUpdate(updateInfo, isDesktop)) || updateDownloaded || updateReady">
               <Button v-if="updateReady" class="shrink-0" :disabled="activeTaskCount > 0 || isIgnoringUpdate || isUpdatingAll" @click="emit('restart')">{{ t("updates.restart") }}</Button>
               <Button v-else-if="isInstallingUpdate" class="shrink-0" disabled>
                 <Loader2 class="h-4 w-4 animate-spin" />
@@ -659,7 +686,7 @@ watch(
                 </Button>
               </div>
               <Button v-else-if="updateDownloaded" class="shrink-0" :disabled="activeTaskCount > 0 || isIgnoringUpdate || isUpdatingAll" @click="emit('install-downloaded')">{{ t("updates.restartAndUpdate") }}</Button>
-              <Button v-else-if="!checkingUpdates" class="shrink-0 px-2" :disabled="isIgnoringUpdate" @click="emit('download-in-background')">{{ t(updateCheckFailed ? "updates.retryDownload" : "updates.downloadInBackground") }}</Button>
+              <Button v-else-if="!checkingUpdates && updateInstallSourceKnown" class="shrink-0 px-2" :disabled="isIgnoringUpdate" @click="emit('download-in-background')">{{ t(updateCheckFailed ? "updates.retryDownload" : "updates.downloadInBackground") }}</Button>
             </template>
           </template>
           <template v-else>
@@ -677,7 +704,7 @@ watch(
               {{ updatingButtonText }}
             </Button>
           </template>
-          <Button v-else-if="selectedCategory" :disabled="!selectedCategoryHasUpdate || isInstallingUpdate || isUpdatingAll" @click="emit('install-component-updates', selectedCategory)">
+          <Button v-else-if="selectedCategory" :disabled="!selectedCategoryHasUpdate || (selectedTab === 'mcp' && mcpUpdate?.installation_source === 'scoop') || isInstallingUpdate || isUpdatingAll" @click="emit('install-component-updates', selectedCategory)">
             {{ t("updates.updateNow") }}
           </Button>
         </DialogFooter>

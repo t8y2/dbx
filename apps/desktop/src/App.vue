@@ -397,6 +397,8 @@ const {
   isPreparingUpdate,
   checkingUpdates,
   updateInfo,
+  updateInstallSource,
+  updateInstallSourceKnown,
   visibleUpdateInfo,
   updateCheckMessage,
   updateCheckFailed,
@@ -1955,6 +1957,7 @@ function reportComponentUpdateResult(result: Awaited<ReturnType<typeof component
   if (result.blockedDrivers.length) {
     toast(t("driverStore.driverUpdateBlocked", { labels: updateBlockerLabels(result.blockedDrivers).join(", ") }), 8000);
   } else if (result.skippedDrivers > 0) toast(t("updates.componentsAutoUpdateSkipped"), 6000);
+  if (result.blockedMcp) toast(t("updates.scoopMcpUpdateBlocked", { command: result.blockedMcp }), 8000);
   const otherFailureCount = result.failed.length - result.blockedPlugins.length;
   const failureMessages = [result.blockedPlugins.map(pluginUpdateBlockMessage).join("\n"), otherFailureCount > 0 ? t("updates.componentsAutoUpdateFailed", { count: otherFailureCount }) : ""].filter(Boolean);
   if (failureMessages.length) toast(failureMessages.join("\n"), 8000);
@@ -6385,6 +6388,7 @@ onUnmounted(() => {
                   :updating-all-updates="updatingAllUpdates || componentUpdates.updating.value"
                   :app-update-available="hasUpdateAvailable"
                   :app-update-version="updateInfo?.latest_version"
+                  :app-install-source="updateInstallSource"
                   :driver-update-count="toolbarDriverUpdateCount"
                   :jdbc-update-available="toolbarJdbcUpdateAvailable"
                   :mcp-update-available="toolbarMcpUpdateAvailable"
@@ -6797,6 +6801,7 @@ onUnmounted(() => {
           v-if="showUpdateDialog"
           v-model:open="showUpdateDialog"
           :update-info="visibleUpdateInfo"
+          :update-install-source-known="updateInstallSourceKnown"
           :update-check-message="updateCheckMessage"
           :checking-updates="checkingUpdates"
           :update-check-failed="updateCheckFailed"

@@ -1087,6 +1087,8 @@ export const saveWebMcpHttpSettings = forward("saveWebMcpHttpSettings");
 export const rotateWebMcpToken = forward("rotateWebMcpToken");
 export const loadWebCapabilities = forward("loadWebCapabilities");
 export const checkForUpdates = forward("checkForUpdates");
+export const getUpdateInstallSource = forward("getUpdateInstallSource");
+
 export const fetchChangelog = forward("fetchChangelog");
 export const fetchChangelogIndex = forward("fetchChangelogIndex");
 export const fetchChangelogRelease = forward("fetchChangelogRelease");

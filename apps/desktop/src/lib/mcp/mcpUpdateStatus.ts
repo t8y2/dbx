@@ -18,6 +18,11 @@ export function mcpUpdateAvailability(status: McpServerStatus): boolean | null {
   return status.update_available;
 }
 
+/** Command that replaces an in-app MCP update when a package manager owns it. */
+export function mcpUpdateBlockedBySource(status: McpServerStatus | null): string | null {
+  return status?.installation_source === "scoop" ? status.update_command : null;
+}
+
 // The desktop installer pins this exact release. The manual scripts are
 // copy-only; never interpolate unvalidated registry data into a shell command.
 export function windowsMcpTarget(status: McpServerStatus | null): string | undefined {

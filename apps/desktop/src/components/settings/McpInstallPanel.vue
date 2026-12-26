@@ -26,15 +26,17 @@ const mcpCommand = computed(() => {
   return props.mcpStatus.installed ? props.mcpStatus.update_command : props.mcpStatus.install_command;
 });
 
+const mcpScoopManaged = computed(() => props.mcpStatus?.installation_source === "scoop");
 const mcpManualCommands = computed<Array<{ label: string; kind: InstallCommand; command?: string }>>(() => [
   { label: "CMD (x64)", kind: "install-cmd", command: windowsMcpCmd(props.mcpStatus) },
   { label: "PowerShell", kind: "install", command: mcpCommand.value },
 ]);
 
 const isUpToDate = computed(() => Boolean(props.mcpStatus?.installed && !props.mcpStatus.update_available && !mcpWindowsUnknown.value && !mcpNativeMigrationAvailable.value));
-const mcpInstallDisabled = computed(() => props.mcpInstalling || props.busy || isUpToDate.value);
+const mcpInstallDisabled = computed(() => props.mcpInstalling || props.busy || mcpScoopManaged.value || isUpToDate.value);
 const mcpInstallButtonLabel = computed(() => {
   if (props.mcpInstalling) return t("settings.mcpInstalling");
+  if (mcpScoopManaged.value) return t("settings.mcpScoopManaged");
   if (mcpWindowsUnknown.value) return t("settings.mcpUpdateButton");
   if (mcpNativeMigrationAvailable.value) return t("settings.mcpSwitchToNativeButton");
   if (!props.mcpStatus?.installed) return t("settings.mcpInstallButton");
@@ -47,9 +49,12 @@ const mcpInstallButtonLabel = computed(() => {
     <p v-if="mcpNativeMigrationAvailable" class="rounded-md border border-blue-500/30 bg-blue-500/5 px-3 py-2 text-xs text-blue-700 dark:text-blue-300">
       {{ t("settings.mcpNativeMigrationHint") }}
     </p>
+    <p v-if="mcpScoopManaged" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+      {{ t("settings.mcpScoopUpdateHint", { command: mcpCommand }) }}
+    </p>
     <div class="flex min-w-0 items-center gap-2">
-      <span v-if="isWindows()" class="flex-1 text-xs text-muted-foreground">{{ t("settings.mcpWindowsNative") }}</span>
-      <template v-else>
+      <span v-if="isWindows() && !mcpScoopManaged" class="flex-1 text-xs text-muted-foreground">{{ t("settings.mcpWindowsNative") }}</span>
+      <template v-else-if="!isWindows()">
         <div class="min-w-0 flex-1 overflow-x-auto rounded-md border bg-background px-3 py-2 font-mono text-xs whitespace-nowrap">
           {{ mcpCommand }}
         </div>
@@ -64,7 +69,7 @@ const mcpInstallButtonLabel = computed(() => {
         {{ mcpInstallButtonLabel }}
       </Button>
     </div>
-    <details v-if="isWindows()" class="space-y-2 text-xs">
+    <details v-if="isWindows() && !mcpScoopManaged" class="space-y-2 text-xs">
       <summary class="cursor-pointer">{{ t("settings.mcpManualCommands") }}</summary>
       <div v-for="item in mcpManualCommands" :key="item.kind" class="space-y-1">
         <Label>{{ item.label }}</Label>

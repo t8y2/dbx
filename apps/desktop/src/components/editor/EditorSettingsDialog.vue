@@ -628,6 +628,7 @@ const props = defineProps<{
   updatingAllUpdates?: boolean;
   appUpdateAvailable?: boolean;
   appUpdateVersion?: string;
+  appInstallSource?: "native" | "scoop" | null;
   driverUpdateCount?: number;
   jdbcUpdateAvailable?: boolean;
   mcpUpdateAvailable?: boolean;
@@ -648,6 +649,12 @@ const emit = defineEmits<{
 }>();
 
 const hasAnyUpdate = computed(() => Boolean(props.appUpdateAvailable || (props.driverUpdateCount || 0) > 0 || props.jdbcUpdateAvailable || props.mcpUpdateAvailable || (props.pluginUpdateCount || 0) > 0));
+const appScoopManaged = computed(() => props.appInstallSource === "scoop");
+const appAutoUpdateChecked = computed(() => !appScoopManaged.value && editAutoUpdateApp.value);
+function onAutoUpdateAppChange(value: boolean) {
+  if (appScoopManaged.value) return;
+  editAutoUpdateApp.value = Boolean(value);
+}
 /**
  * Text for the DBX tile. "unchecked" and "failed" must not read as up to date:
  * the tile used to claim "已是最新" whenever no verified result existed, which is
@@ -4066,6 +4073,7 @@ function onUpdateDownloadSourceChange(v: any) {
 }
 
 function onUpdateChannelChange(v: any) {
+  if (appScoopManaged.value) return;
   if (v === "stable" || v === "beta") editUpdateChannel.value = v;
 }
 
@@ -5917,6 +5925,17 @@ const mcpStatusLabel = computed(() => {
 
 const mcpUninstallCommand = computed(() => mcpStatus.value?.uninstall_command || "npm uninstall -g @dbx-app/mcp-server");
 const mcpNativeMigrationAvailable = computed(() => mcpStatus.value?.installation_source === "npm");
+const mcpCommand = computed(() => {
+  if (!mcpStatus.value) return isWindows() ? 'powershell -NoProfile -Command "irm https://dbxio.com/install-mcp.ps1 | iex"' : "curl -fsSL https://dbxio.com/install-mcp | sh";
+  return mcpStatus.value.installed ? mcpStatus.value.update_command : mcpStatus.value.install_command;
+});
+const mcpScoopManaged = computed(() => mcpStatus.value?.installation_source === "scoop");
+const mcpUninstallDisabled = computed(() => mcpInstalling.value || mcpUninstalling.value || mcpScoopManaged.value);
+const mcpAutoUpdateChecked = computed(() => !mcpScoopManaged.value && editAutoUpdateMcp.value);
+function onMcpAutoUpdateChange(value: boolean) {
+  if (mcpScoopManaged.value) return;
+  editAutoUpdateMcp.value = Boolean(value);
+}
 const { refreshMcpStatus, refreshAfterInstall } = createMcpStatusRefresh(async () => {
   mcpStatusLoading.value = true;
   mcpStatusError.value = "";
@@ -5984,7 +6003,7 @@ async function copyMcpText(kind: McpCopyKind, value: string) {
 }
 
 async function installMcp() {
-  if (mcpInstalling.value || mcpUninstalling.value) return;
+  if (mcpInstalling.value || mcpUninstalling.value || mcpScoopManaged.value) return;
   mcpInstalling.value = true;
   mcpInstallMessage.value = "";
   mcpInstallError.value = false;
@@ -6013,7 +6032,7 @@ async function installMcp() {
 }
 
 async function uninstallMcp() {
-  if (mcpInstalling.value || mcpUninstalling.value || !mcpStatus.value?.installed) return;
+  if (mcpInstalling.value || mcpUninstalling.value || !mcpStatus.value?.installed || mcpScoopManaged.value) return;
   if (!window.confirm(t("settings.mcpUninstallConfirm"))) return;
   mcpUninstalling.value = true;
   mcpInstallMessage.value = "";
@@ -7081,7 +7100,7 @@ watch(
       await refreshSnippetSyncSettings();
       syncAiEditState();
       await applyPendingAiConfigDeepLinkDraft();
-      if (!isWeb && activeSettingsTab.value === "mcp") void refreshMcpStatus();
+      if (!isWeb && (activeSettingsTab.value === "mcp" || activeSettingsTab.value === "updates") && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
       if (!isWeb && activeSettingsTab.value === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();
       if (activeSettingsTab.value === "about") void refreshAppSupportInfo();
       await scrollToInitialSettingsSection();
@@ -7219,7 +7238,7 @@ watch(activeSettingsTab, async (tab) => {
   // 复位的话，录入态会残留到下次回到该页签（届时按钮已不在焦点上，吞不掉快捷键）。
   if (tab !== "shortcuts") applyShortcutRecording(false);
   void resetSettingsContentScroll();
-  if (tab === "mcp" && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
+  if (!isWeb && (tab === "mcp" || tab === "updates") && !mcpStatus.value && !mcpStatusLoading.value) void refreshMcpStatus();
   if (tab === "ai" && !isWeb) void refreshCcSwitchPluginAvailability();
   if (tab === "ai" && aiIsCliProvider.value) void ensureCliMcpStatus();
   if (tab === "ai") {
@@ -7913,7 +7932,7 @@ const aiSupportsAnthropicApiStyle = computed(() => aiEditProvider.value === "cus
 const aiCliMcpNeedsInstall = computed(() => aiIsCliProvider.value && (!mcpStatus.value || !mcpStatus.value.installed));
 const aiCliMcpCanInstall = computed(() => {
   const status = mcpStatus.value;
-  return !mcpInstalling.value && !mcpUninstalling.value && !!status?.npm_available && (!status.installed || status.update_available);
+  return !mcpScoopManaged.value && !mcpInstalling.value && !mcpUninstalling.value && !!status?.npm_available && (!status.installed || status.update_available);
 });
 const aiCliMcpActionLabel = computed(() => {
   if (!mcpStatus.value?.installed) return t("settings.mcpInstallButton");
@@ -14168,6 +14187,9 @@ LIMIT 100;</pre>
                       <p v-if="mcpStatus?.error || mcpStatusError" class="select-text leading-relaxed">
                         {{ mcpStatusError || mcpStatus?.error }}
                       </p>
+                      <p v-if="mcpScoopManaged && mcpStatus?.update_available" class="leading-relaxed">
+                        {{ t("settings.mcpScoopUpdateHint", { command: mcpCommand }) }}
+                      </p>
                     </div>
                     <div class="flex shrink-0 items-center gap-2">
                       <Button type="button" size="sm" variant="outline" class="h-7 bg-background/80 px-2 text-xs" :disabled="mcpStatusLoading" @click="refreshMcpStatus">
@@ -14735,7 +14757,7 @@ LIMIT 100;</pre>
                         <McpInstallPanel
                           v-if="!isWeb"
                           :mcp-status="mcpStatus"
-                          :busy="mcpUninstalling || mcpStatusLoading"
+                          :busy="mcpUninstalling || mcpStatusLoading || mcpScoopManaged"
                           :mcp-installing="mcpInstalling"
                           :mcp-install-message="mcpInstallMessage"
                           :mcp-install-error="mcpInstallError"
@@ -14755,7 +14777,7 @@ LIMIT 100;</pre>
                               <CheckCircle2 v-if="mcpCopied === 'uninstall'" class="h-4 w-4 text-green-500" />
                               <Copy v-else class="h-4 w-4" />
                             </Button>
-                            <Button type="button" variant="outline" class="text-destructive hover:text-destructive" :disabled="mcpInstalling || mcpUninstalling" @click="uninstallMcp">
+                            <Button type="button" variant="outline" class="text-destructive hover:text-destructive" :disabled="mcpUninstallDisabled" @click="uninstallMcp">
                               <Loader2 v-if="mcpUninstalling" class="mr-2 h-4 w-4 animate-spin" />
                               <Trash2 v-else class="mr-2 h-4 w-4" />
                               {{ mcpUninstalling ? t("settings.mcpUninstalling") : t("settings.mcpUninstallButton") }}
@@ -15186,7 +15208,7 @@ LIMIT 100;</pre>
                     </button>
                     <div class="flex shrink-0 items-center gap-2">
                       <Label for="auto-update-app" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label>
-                      <Switch id="auto-update-app" v-model="editAutoUpdateApp" :aria-label="t('settings.autoUpdateApp')" />
+                      <Switch id="auto-update-app" :model-value="appAutoUpdateChecked" :disabled="appScoopManaged" :aria-label="t('settings.autoUpdateApp')" @update:model-value="onAutoUpdateAppChange" />
                     </div>
                   </div>
                   <div class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
@@ -15220,12 +15242,12 @@ LIMIT 100;</pre>
                       <div class="font-medium">{{ t("settings.updateMcp") }}</div>
                       <div class="flex items-center gap-1.5" :class="updateCheckLoading.mcp ? 'text-muted-foreground' : props.mcpUpdateAvailable ? 'text-primary' : 'text-muted-foreground'">
                         <Loader2 v-if="updateCheckLoading.mcp" class="h-3 w-3 animate-spin" />
-                        <span>{{ updateCheckLoading.mcp ? t("updates.checking") : props.mcpUpdateAvailable ? t("settings.updateAvailable") : t("settings.upToDate") }}</span>
+                        <span>{{ updateCheckLoading.mcp ? t("updates.checking") : mcpStatus?.installation_source === "scoop" && props.mcpUpdateAvailable ? t("settings.mcpScoopManaged") : props.mcpUpdateAvailable ? t("settings.updateAvailable") : t("settings.upToDate") }}</span>
                       </div>
                     </button>
                     <div class="flex shrink-0 items-center gap-2">
                       <Label for="auto-update-mcp" class="text-xs font-normal text-muted-foreground">{{ t("settings.autoUpdate") }}</Label>
-                      <Switch id="auto-update-mcp" v-model="editAutoUpdateMcp" :aria-label="t('settings.autoUpdateMcp')" />
+                      <Switch id="auto-update-mcp" :model-value="mcpAutoUpdateChecked" :disabled="mcpScoopManaged" :aria-label="t('settings.autoUpdateMcp')" @update:model-value="onMcpAutoUpdateChange" />
                     </div>
                   </div>
                   <div class="flex items-center justify-between gap-3 rounded-md border bg-background px-3 py-2.5 text-sm">
@@ -15242,6 +15264,8 @@ LIMIT 100;</pre>
                     </div>
                   </div>
                 </div>
+                <p v-if="appScoopManaged" class="border-t pt-3 text-xs text-amber-700 dark:text-amber-300">{{ t("settings.scoopAppUpdateBlocked") }}</p>
+                <p v-if="mcpScoopManaged" class="border-t pt-3 text-xs text-amber-700 dark:text-amber-300">{{ t("settings.mcpScoopUpdateHint", { command: mcpCommand }) }}</p>
                 <p class="border-t pt-3 text-xs text-muted-foreground">{{ t("settings.updateRestartHint") }}</p>
               </div>
 
@@ -15250,7 +15274,7 @@ LIMIT 100;</pre>
                   <Label>{{ t("settings.updateChannel") }}</Label>
                   <p class="text-sm text-muted-foreground">{{ t("settings.updateChannelDescription") }}</p>
                 </div>
-                <Select :model-value="editUpdateChannel" @update:model-value="onUpdateChannelChange">
+                <Select :model-value="editUpdateChannel" :disabled="appScoopManaged" @update:model-value="onUpdateChannelChange">
                   <SelectTrigger class="h-9 w-full sm:w-[180px]"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="stable">{{ t("settings.updateChannelStable") }}</SelectItem>

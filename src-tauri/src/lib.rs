@@ -3667,6 +3667,7 @@ pub fn run() {
             commands::mcp::uninstall_npm_mcp_server,
             commands::app_relaunch::relaunch_app,
             commands::update::check_for_updates,
+            commands::update::get_install_source,
             commands::update::fetch_changelog,
             commands::update::fetch_changelog_index,
             commands::update::fetch_changelog_release,

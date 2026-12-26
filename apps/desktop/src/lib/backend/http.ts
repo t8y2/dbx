@@ -186,6 +186,7 @@ import type {
   JavaRuntimeConfig,
   UpdateInfo,
   DownloadedUpdate,
+  UpdateInstallSource,
   UpdateDownloadSource,
   UpdateChannel,
   RedisCollectionPage,
@@ -6195,6 +6196,10 @@ export async function deleteHistoryEntry(id: string): Promise<void> {
 // ---------------------------------------------------------------------------
 // Updates
 // ---------------------------------------------------------------------------
+
+export async function getUpdateInstallSource(): Promise<UpdateInstallSource> {
+  return null;
+}
 
 export async function checkForUpdates(locale?: string, source?: UpdateDownloadSource, channel: UpdateChannel = "stable"): Promise<UpdateInfo> {
   const params = new URLSearchParams();

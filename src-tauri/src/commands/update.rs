@@ -8,7 +8,7 @@ use super::{
     update_portable,
 };
 pub use dbx_core::update::UpdateChannel;
-pub use dbx_core::update::UpdateInfo;
+pub use dbx_core::update::{InstallSource, UpdateInfo};
 use dbx_platform::resumable_download::{resumable_download_bytes, ResumableDownloadConfig, ResumableDownloadError};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -634,13 +634,107 @@ pub async fn check_for_updates(
         dbx_core::update::fetch_latest_release_for_channel(&locale, source.unwrap_or_default(), channel).await?;
     let current_version = env!("CARGO_PKG_VERSION");
     let mut info = dbx_core::update::build_update_info(release, current_version);
-    info.portable_mode = crate::data_dir::is_portable_mode();
+    info.portable_mode = crate::data_dir::is_portable_distribution();
+    info.install_source = get_install_source();
     info.manual_update_only = requires_manual_update(IS_WINDOWS_7_TARGET);
     Ok(info)
 }
 
 fn requires_manual_update(is_windows_7_target: bool) -> bool {
     is_windows_7_target
+}
+
+fn scoop_install_root(executable: &std::path::Path) -> Option<std::path::PathBuf> {
+    let components = executable.components().collect::<Vec<_>>();
+    for index in 0..components.len().saturating_sub(2) {
+        let version = components[index + 2].as_os_str().to_string_lossy();
+        if components[index].as_os_str().to_string_lossy().eq_ignore_ascii_case("apps")
+            && components[index + 1].as_os_str().to_string_lossy().eq_ignore_ascii_case("dbx")
+            && !version.is_empty()
+            && (version.eq_ignore_ascii_case("current") || Version::parse(&version).is_ok())
+        {
+            let mut root = std::path::PathBuf::new();
+            for component in &components[..index] {
+                root.push(component.as_os_str());
+            }
+            return Some(root);
+        }
+    }
+    None
+}
+
+fn same_install_root(left: &std::path::Path, right: &std::path::Path) -> bool {
+    if left == right {
+        return true;
+    }
+    let (Ok(left), Ok(right)) = (std::fs::canonicalize(left), std::fs::canonicalize(right)) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        left.to_string_lossy().eq_ignore_ascii_case(&right.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn is_scoop_install_from_paths(
+    executables: impl IntoIterator<Item = std::path::PathBuf>,
+    scoop_roots: impl IntoIterator<Item = std::path::PathBuf>,
+) -> bool {
+    let roots: Vec<_> = scoop_roots.into_iter().filter(|root| !root.as_os_str().is_empty()).collect();
+    executables.into_iter().filter_map(|path| scoop_install_root(&path)).any(|root| {
+        root.join("shims").join("scoop.cmd").is_file()
+            || roots.iter().any(|candidate| same_install_root(candidate, &root))
+    })
+}
+
+fn is_scoop_install() -> bool {
+    // Scoop only exists on Windows; other platforms use their own package managers.
+    if !cfg!(windows) {
+        return false;
+    }
+    let mut executables = Vec::with_capacity(2);
+    if let Ok(path) = std::env::current_exe() {
+        executables.push(path.clone());
+        if let Ok(canonical) = std::fs::canonicalize(path) {
+            executables.push(canonical);
+        }
+    }
+    let roots = ["SCOOP", "SCOOP_GLOBAL"].into_iter().filter_map(|key| {
+        std::env::var_os(key).map(std::path::PathBuf::from).map(|path| std::fs::canonicalize(&path).unwrap_or(path))
+    });
+    is_scoop_install_from_paths(executables, roots)
+}
+
+fn update_actions_blocked(install_source: InstallSource) -> bool {
+    matches!(install_source, InstallSource::Scoop)
+}
+
+fn should_discard_cached_update(manual_update_only: bool, install_source: InstallSource) -> bool {
+    manual_update_only || update_actions_blocked(install_source)
+}
+
+fn unsupported_scoop_update_error() -> String {
+    "DBX was installed with Scoop. Update DBX with `scoop update dbx` instead of using the in-app updater.".to_string()
+}
+
+fn ensure_update_action_allowed(install_source: InstallSource) -> Result<(), String> {
+    if update_actions_blocked(install_source) {
+        return Err(unsupported_scoop_update_error());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_install_source() -> InstallSource {
+    if is_scoop_install() {
+        InstallSource::Scoop
+    } else {
+        InstallSource::Native
+    }
 }
 
 fn channel_key(channel: UpdateChannel) -> &'static str {
@@ -687,7 +781,7 @@ pub fn get_update_download_state(state: tauri::State<'_, PendingUpdateState>) ->
 }
 
 fn package_kind(app: &AppHandle) -> Result<String, String> {
-    if crate::data_dir::is_portable_mode() {
+    if crate::data_dir::is_portable_distribution() {
         return Ok("portable".into());
     }
     Ok(dbx_updater_builder(app).build().map_err(|e| e.to_string())?.package_kind().into())
@@ -706,13 +800,13 @@ fn validate_cache_target(record: &CacheRecord, portable_mode: bool, package_kind
 
 fn restore_cached(app: &AppHandle) -> Result<Option<CachedUpdate>, String> {
     let root = update_cache::root(app)?;
-    if requires_manual_update(IS_WINDOWS_7_TARGET) {
+    if should_discard_cached_update(requires_manual_update(IS_WINDOWS_7_TARGET), get_install_source()) {
         update_cache::discard(&root)?;
         return Ok(None);
     }
     let restored = (|| {
         let Some((record, bytes)) = update_cache::read(&root)? else { return Ok(None) };
-        validate_cache_target(&record, crate::data_dir::is_portable_mode(), &package_kind(app)?)?;
+        validate_cache_target(&record, crate::data_dir::is_portable_distribution(), &package_kind(app)?)?;
         let version =
             update_portable::validate_requested_portable_version(&record.info.version, env!("CARGO_PKG_VERSION"))?;
         let ready = if record.info.portable_mode {
@@ -790,7 +884,8 @@ pub async fn download_update(
     release_notes: Option<String>,
     release_tag: Option<String>,
 ) -> Result<DownloadedUpdate, String> {
-    let portable_mode = crate::data_dir::is_portable_mode();
+    let portable_mode = crate::data_dir::is_portable_distribution();
+    ensure_update_action_allowed(get_install_source())?;
     if requires_manual_update(IS_WINDOWS_7_TARGET) {
         return Err("Windows 7 builds must be updated with the dedicated Windows 7 offline installer.".to_string());
     }
@@ -1276,6 +1371,7 @@ pub fn install_downloaded_update(
     cache_id: String,
     expected_version: String,
 ) -> Result<(), String> {
+    ensure_update_action_allowed(get_install_source())?;
     let cached = state.take_ready(&cache_id, &expected_version)?;
     // Read and reverify disk bytes immediately before installation; never trust memory alone.
     let refreshed = match restore_cached(&app) {
@@ -1329,10 +1425,12 @@ fn schedule_portable_update_exit(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{
-        requires_manual_update, tag_version, wait_for_download_step, DownloadCancellation, PendingUpdateState,
-        UpdateChannel, UpdateDownloadProgressGate, UpdateDownloadSource, CNB_RELEASE_DOWNLOAD_PREFIX,
-        DOWNLOAD_CANCELED_ERROR, GITHUB_RELEASE_DOWNLOAD_PREFIX, OFFICIAL_UPDATE_ENDPOINTS,
-        R2_BETA_RELEASE_DOWNLOAD_PREFIX, R2_LATEST_RELEASE_DOWNLOAD_PREFIX, R2_STABLE_RELEASE_DOWNLOAD_PREFIX,
+        ensure_update_action_allowed, is_scoop_install_from_paths, requires_manual_update, scoop_install_root,
+        should_discard_cached_update, tag_version, unsupported_scoop_update_error, wait_for_download_step,
+        DownloadCancellation, InstallSource, PendingUpdateState, UpdateChannel, UpdateDownloadProgressGate,
+        UpdateDownloadSource, CNB_RELEASE_DOWNLOAD_PREFIX, DOWNLOAD_CANCELED_ERROR, GITHUB_RELEASE_DOWNLOAD_PREFIX,
+        OFFICIAL_UPDATE_ENDPOINTS, R2_BETA_RELEASE_DOWNLOAD_PREFIX, R2_LATEST_RELEASE_DOWNLOAD_PREFIX,
+        R2_STABLE_RELEASE_DOWNLOAD_PREFIX,
     };
     use semver::Version;
     use std::{future::pending, sync::Arc, time::Duration};
@@ -1638,6 +1736,57 @@ mod tests {
         assert_eq!(candidates[0], "https://cnb.cool/dbxio.com/dbx/-/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg");
         assert_eq!(candidates[1], "https://github.com/t8y2/dbx/releases/download/v0.5.64/DBX_0.5.64_aarch64.dmg");
         assert_eq!(candidates[2], format!("{R2_STABLE_RELEASE_DOWNLOAD_PREFIX}DBX_0.5.64_aarch64.dmg"));
+    }
+
+    #[test]
+    fn identifies_scoop_current_and_version_layouts() {
+        for version in ["current", "0.6.60"] {
+            let executable = std::path::PathBuf::from("scoop").join("apps").join("dbx").join(version).join("DBX.exe");
+            assert_eq!(scoop_install_root(&executable), Some(std::path::PathBuf::from("scoop")));
+        }
+        assert_eq!(scoop_install_root(&std::path::PathBuf::from("Program Files").join("DBX").join("DBX.exe")), None);
+    }
+
+    #[test]
+    fn scoop_install_requires_a_known_root_marker_or_environment_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("scoop");
+        let exe = root.join("apps/dbx/current/DBX.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        assert!(!is_scoop_install_from_paths([exe.clone()], std::iter::empty()));
+        let marker = root.join("shims/scoop.cmd");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(marker, b"").unwrap();
+        assert!(is_scoop_install_from_paths([exe.clone()], std::iter::empty()));
+        assert!(is_scoop_install_from_paths([exe], [root]));
+    }
+
+    #[test]
+    fn scoop_install_accepts_a_custom_root_from_the_environment() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("custom-scoop");
+        let exe = root.join("apps/dbx/0.6.60/DBX.exe");
+        assert!(is_scoop_install_from_paths([exe.clone()], [root.clone()]));
+        assert!(!is_scoop_install_from_paths([exe], [temp.path().join("other-root")]));
+    }
+
+    #[test]
+    fn scoop_update_error_points_to_scoop_command() {
+        assert!(unsupported_scoop_update_error().contains("scoop update dbx"));
+    }
+
+    #[test]
+    fn update_actions_are_rejected_for_scoop_managed_installs() {
+        assert!(ensure_update_action_allowed(InstallSource::Native).is_ok());
+        let error = ensure_update_action_allowed(InstallSource::Scoop).unwrap_err();
+        assert!(error.contains("scoop update dbx"));
+    }
+
+    #[test]
+    fn scoop_or_windows7_installs_discard_cached_updates() {
+        assert!(!should_discard_cached_update(false, InstallSource::Native));
+        assert!(should_discard_cached_update(true, InstallSource::Native));
+        assert!(should_discard_cached_update(false, InstallSource::Scoop));
     }
 
     #[test]

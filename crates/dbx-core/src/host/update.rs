@@ -52,6 +52,14 @@ pub struct GithubReleaseMetadata {
     pub body: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallSource {
+    #[default]
+    Native,
+    Scoop,
+}
+
 #[derive(Debug, Serialize)]
 pub struct UpdateInfo {
     pub current_version: String,
@@ -66,6 +74,7 @@ pub struct UpdateInfo {
     pub release_tag: String,
     pub is_promoted: bool,
     pub promoted_from: Option<String>,
+    pub install_source: InstallSource,
 }
 
 pub async fn fetch_latest_release(locale: &str, source: crate::DownloadSource) -> Result<TauriRelease, String> {
@@ -291,6 +300,7 @@ pub fn build_update_info(release: TauriRelease, current_version: &str) -> Update
         release_tag,
         is_promoted: release.is_promoted,
         promoted_from: release.promoted_from,
+        install_source: InstallSource::Native,
     }
 }
 

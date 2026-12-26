@@ -16,6 +16,7 @@ export function previewAppUpdateInfo(currentVersion: string): UpdateInfo {
     update_available: showAppUpdate,
     portable_mode: false,
     manual_update_only: false,
+    install_source: "native",
     release_name: showAppUpdate ? "DBX v0.6.16 Preview" : `DBX v${current}`,
     release_url: "https://github.com/t8y2/dbx/releases",
     release_notes: showAppUpdate
@@ -79,23 +80,24 @@ export function previewJdbcUpdate(): JdbcPluginStatus {
 }
 
 export function previewMcpUpdate(): McpServerStatus {
+  const binary = "/preview/scoop/apps/dbx-mcp/current/dbx-mcp.exe";
   return {
     installed: true,
-    installation_source: "npm",
-    npm_available: true,
-    npm_installed: true,
-    node_path: "/preview/bin/node",
-    node_version: "v22.18.0",
+    installation_source: "scoop",
+    npm_available: false,
+    npm_installed: false,
+    node_path: null,
+    node_version: null,
     current_version: "0.4.88",
     latest_version: "0.4.89",
     update_available: true,
-    bin_path: "/preview/bin/dbx-mcp",
-    native_bin_path: null,
-    script_path: "/preview/lib/dbx-mcp/index.js",
+    bin_path: binary,
+    native_bin_path: binary,
+    script_path: null,
     data_dir: "/preview/data/mcp",
-    install_command: "npm install -g @dbx-app/mcp-server",
-    update_command: "npm update -g @dbx-app/mcp-server",
-    uninstall_command: "npm uninstall -g @dbx-app/mcp-server",
+    install_command: "scoop install dbx-mcp",
+    update_command: "scoop update dbx-mcp",
+    uninstall_command: "scoop uninstall dbx-mcp",
     error: null,
   };
 }

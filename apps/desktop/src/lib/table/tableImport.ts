@@ -170,6 +170,7 @@ export function tableImportProgressPercent(progress: TableImportProgressLike | n
 export interface TableImportParseSettings {
   format: TableImportSourceFormat;
   delimiter: string;
+  rowDelimiter?: string;
   decimalSeparator?: "." | ",";
   textEncoding: TableImportTextEncoding;
   titleRow: number;
@@ -199,6 +200,7 @@ export function buildTableImportParseOptions(settings: TableImportParseSettings)
   const isTextSource = isDelimited || settings.format === "sql";
   return {
     delimiter: settings.delimiter,
+    ...(isDelimited && settings.rowDelimiter ? { rowDelimiter: settings.rowDelimiter } : {}),
     decimalSeparator: isDelimited ? (settings.decimalSeparator ?? ".") : null,
     encoding: isTextSource ? settings.textEncoding : null,
     titleRow: settings.titleRow,

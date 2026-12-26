@@ -40,6 +40,8 @@ use crate::transfer::{
 
 mod delimited_reader;
 use delimited_reader::DelimitedReader;
+mod text_source;
+use text_source::{is_gzip_text_source, read_text_prefix, TextImportSource};
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 50;
 pub const DEFAULT_BATCH_SIZE: usize = 500;
@@ -332,6 +334,8 @@ impl TableImportTextEncoding {
 #[serde(rename_all = "camelCase")]
 pub struct TableImportParseOptions {
     pub delimiter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_delimiter: Option<String>,
     pub decimal_separator: Option<String>,
     pub encoding: Option<TableImportTextEncoding>,
     pub has_header: Option<bool>,
@@ -356,6 +360,7 @@ impl Default for TableImportParseOptions {
     fn default() -> Self {
         Self {
             delimiter: None,
+            row_delimiter: None,
             decimal_separator: None,
             encoding: Some(TableImportTextEncoding::Auto),
             has_header: None,
@@ -693,23 +698,28 @@ impl ImportFileKind {
 
 pub fn import_file_kind(path: &str) -> Result<ImportFileKind, String> {
     let lower = path.to_lowercase();
-    if lower.ends_with(".csv") {
-        Ok(ImportFileKind::Csv)
-    } else if lower.ends_with(".tsv") {
-        Ok(ImportFileKind::Tsv)
-    } else if lower.ends_with(".txt") {
-        Ok(ImportFileKind::Txt)
-    } else if lower.ends_with(".json") {
-        Ok(ImportFileKind::Json)
-    } else if lower.ends_with(".xlsx") || lower.ends_with(".xlsm") || lower.ends_with(".xls") {
-        Ok(ImportFileKind::Xlsx)
-    } else if lower.ends_with(".sql") {
-        Ok(ImportFileKind::Sql)
-    } else if lower.ends_with(".parquet") {
-        Ok(ImportFileKind::Parquet)
+    let compressed = is_gzip_text_source(path);
+    let name = lower.strip_suffix(".gz").unwrap_or(&lower);
+    let kind = if name.ends_with(".csv") {
+        ImportFileKind::Csv
+    } else if name.ends_with(".tsv") {
+        ImportFileKind::Tsv
+    } else if name.ends_with(".txt") {
+        ImportFileKind::Txt
+    } else if name.ends_with(".json") {
+        ImportFileKind::Json
+    } else if name.ends_with(".xlsx") || name.ends_with(".xlsm") || name.ends_with(".xls") {
+        ImportFileKind::Xlsx
+    } else if name.ends_with(".sql") {
+        ImportFileKind::Sql
+    } else if name.ends_with(".parquet") {
+        ImportFileKind::Parquet
+    } else if compressed {
+        ImportFileKind::Txt
     } else {
-        Err("Unsupported import file type".to_string())
-    }
+        return Err("Unsupported import file type".to_string());
+    };
+    Ok(kind)
 }
 
 pub fn source_format_for_path(path: &str) -> Result<TableImportSourceFormat, String> {
@@ -728,9 +738,14 @@ pub fn effective_source_format(
     path: &str,
     source_format: Option<TableImportSourceFormat>,
 ) -> Result<TableImportSourceFormat, String> {
-    source_format
-        .or_else(|| source_format_for_path(path).ok())
-        .ok_or_else(|| "Unsupported import file type".to_string())
+    let format = match source_format {
+        Some(format) => format,
+        None => source_format_for_path(path)?,
+    };
+    if is_gzip_text_source(path) && !format.is_delimited() {
+        return Err("Gzip table import supports delimited text files only".to_string());
+    }
+    Ok(format)
 }
 
 #[cfg(feature = "duckdb-sidecar")]
@@ -878,6 +893,7 @@ fn unique_import_headers(headers: impl IntoIterator<Item = String>) -> Vec<Strin
 #[derive(Debug, Clone)]
 pub struct DelimitedParseConfig {
     pub delimiter: Vec<u8>,
+    pub row_delimiter: Option<Vec<u8>>,
     pub decimal_separator: char,
     pub trim_values: bool,
     pub empty_string_as_null: bool,
@@ -941,6 +957,20 @@ pub fn effective_delimited_config(
         return Err("A multi-character delimiter cannot contain a double quote or a line break".to_string());
     }
 
+    let row_delimiter = options
+        .row_delimiter
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| value.replace(r"\r", "\r").replace(r"\n", "\n").into_bytes());
+    if let Some(row_delimiter) = row_delimiter.as_deref() {
+        if row_delimiter.contains(&b'"') {
+            return Err("A row delimiter cannot contain a double quote".to_string());
+        }
+        if row_delimiter == delimiter {
+            return Err("Column and row delimiters must differ".to_string());
+        }
+    }
+
     let null_literal = effective_delimited_null_literal(options.null_literal.as_deref());
     let decimal_separator = match options.decimal_separator.as_deref() {
         None | Some(".") => '.',
@@ -950,6 +980,7 @@ pub fn effective_delimited_config(
 
     Ok(DelimitedParseConfig {
         delimiter: delimiter.to_vec(),
+        row_delimiter,
         decimal_separator,
         trim_values: options.trim_values.unwrap_or(false),
         // 配了 NULL 字面量时空字段一律是空串：否则字面量刚把 NULL 和空串分开，
@@ -1007,6 +1038,7 @@ pub fn csv_value(value: &str) -> serde_json::Value {
         value,
         &DelimitedParseConfig {
             delimiter: b",".to_vec(),
+            row_delimiter: None,
             decimal_separator: '.',
             trim_values: false,
             empty_string_as_null: true,
@@ -1028,7 +1060,6 @@ pub(crate) struct StrictTranscodingReader<R> {
     output_offset: usize,
     reached_eof: bool,
     finished: bool,
-    source_bytes_read: u64,
 }
 
 impl<R: IoRead> StrictTranscodingReader<R> {
@@ -1046,12 +1077,7 @@ impl<R: IoRead> StrictTranscodingReader<R> {
             output_offset: 0,
             reached_eof: false,
             finished: false,
-            source_bytes_read: 0,
         })
-    }
-
-    fn source_bytes_read(&self) -> u64 {
-        self.source_bytes_read
     }
 
     fn invalid_data_error(&self) -> std::io::Error {
@@ -1087,7 +1113,6 @@ impl<R: IoRead> IoRead for StrictTranscodingReader<R> {
             if self.pending_input.is_empty() && !self.reached_eof {
                 let mut input = [0u8; IMPORT_ENCODING_READ_CHUNK_BYTES];
                 let read = self.reader.read(&mut input)?;
-                self.source_bytes_read = self.source_bytes_read.saturating_add(read as u64);
                 if read == 0 {
                     self.reached_eof = true;
                 } else {
@@ -1149,15 +1174,13 @@ fn validate_text_encoding_from_file_with_progress(
     bom_len: usize,
     mut on_progress: impl FnMut(u64),
 ) -> Result<(), String> {
-    let total_bytes = std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or_default();
-    let mut file = File::open(path).map_err(|error| error.to_string())?;
-    file.seek(SeekFrom::Start(bom_len as u64)).map_err(|error| error.to_string())?;
+    let file = TextImportSource::open_after_bom(path, bom_len)?;
     let mut reader = StrictTranscodingReader::new(file, encoding)?;
     let mut buffer = [0u8; IMPORT_ENCODING_READ_CHUNK_BYTES];
     let mut last_reported = None;
     loop {
         let read = reader.read(&mut buffer).map_err(|error| error.to_string())?;
-        let bytes_read = (bom_len as u64).saturating_add(reader.source_bytes_read()).min(total_bytes);
+        let bytes_read = reader.reader.bytes_read();
         if last_reported != Some(bytes_read) {
             on_progress(bytes_read);
             last_reported = Some(bytes_read);
@@ -1165,9 +1188,6 @@ fn validate_text_encoding_from_file_with_progress(
         if read == 0 {
             break;
         }
-    }
-    if total_bytes > 0 && last_reported != Some(total_bytes) {
-        on_progress(total_bytes);
     }
     Ok(())
 }
@@ -1250,22 +1270,27 @@ fn auto_detect_text_encoding_from_file_with_progress(
     path: &str,
     mut on_progress: impl FnMut(u64),
 ) -> Result<(TableImportTextEncoding, usize), String> {
-    let mut file = File::open(path).map_err(|error| error.to_string())?;
-    let mut prefix = [0u8; 3];
-    let prefix_len = file.read(&mut prefix).map_err(|error| error.to_string())?;
-    if let Some((detected, bom_len)) = bom_text_encoding(&prefix[..prefix_len]) {
+    let mut file = TextImportSource::open(path)?;
+    let prefix = read_text_prefix(&mut file)?;
+    if let Some((detected, bom_len)) = bom_text_encoding(&prefix) {
         validate_text_encoding_from_file_with_progress(path, detected, bom_len, &mut on_progress)?;
         return Ok((detected, bom_len));
     }
 
-    file.seek(SeekFrom::Start(0)).map_err(|error| error.to_string())?;
     // Validate both candidates incrementally so auto-detection does not load the file into memory.
     let mut utf8 = EncodingValidationState::new(encoding_rs::UTF_8);
     let mut gbk = EncodingValidationState::new(encoding_rs::GBK);
-    let mut bytes_read = 0u64;
+    utf8.push(&prefix, false);
+    gbk.push(&prefix, false);
     let mut input = [0u8; IMPORT_ENCODING_READ_CHUNK_BYTES];
+    let mut last_reported = None;
     loop {
         let read = file.read(&mut input).map_err(|error| error.to_string())?;
+        let bytes_read = file.bytes_read();
+        if last_reported != Some(bytes_read) {
+            on_progress(bytes_read);
+            last_reported = Some(bytes_read);
+        }
         if read == 0 {
             utf8.push(&[], true);
             gbk.push(&[], true);
@@ -1273,8 +1298,6 @@ fn auto_detect_text_encoding_from_file_with_progress(
         }
         utf8.push(&input[..read], false);
         gbk.push(&input[..read], false);
-        bytes_read = bytes_read.saturating_add(read as u64);
-        on_progress(bytes_read);
     }
     if utf8.valid {
         return Ok((TableImportTextEncoding::Utf8, 0));
@@ -1295,10 +1318,8 @@ pub(crate) fn resolve_text_encoding_from_file_with_progress(
         return auto_detect_text_encoding_from_file_with_progress(path, on_progress);
     }
 
-    let mut file = File::open(path).map_err(|error| error.to_string())?;
-    let mut prefix = [0u8; 3];
-    let prefix_len = file.read(&mut prefix).map_err(|error| error.to_string())?;
-    Ok((requested, matching_bom_len(&prefix[..prefix_len], requested)))
+    let prefix = read_text_prefix(&mut TextImportSource::open(path)?)?;
+    Ok((requested, matching_bom_len(&prefix, requested)))
 }
 
 fn resolve_and_validate_text_encoding_from_file(
@@ -1310,10 +1331,8 @@ fn resolve_and_validate_text_encoding_from_file(
     let (encoding, bom_len) = if requested == TableImportTextEncoding::Auto {
         auto_detect_text_encoding_from_file_with_progress(path, &mut on_progress)?
     } else {
-        let mut file = File::open(path).map_err(|error| error.to_string())?;
-        let mut prefix = [0u8; 3];
-        let prefix_len = file.read(&mut prefix).map_err(|error| error.to_string())?;
-        let bom_len = matching_bom_len(&prefix[..prefix_len], requested);
+        let prefix = read_text_prefix(&mut TextImportSource::open(path)?)?;
+        let bom_len = matching_bom_len(&prefix, requested);
         validate_text_encoding_from_file_with_progress(path, requested, bom_len, on_progress)?;
         (requested, bom_len)
     };
@@ -1323,10 +1342,9 @@ fn resolve_and_validate_text_encoding_from_file(
 pub(crate) fn open_transcoded_text_file(
     path: &str,
     encoding: Option<TableImportTextEncoding>,
-) -> Result<(StrictTranscodingReader<File>, TableImportTextEncoding), String> {
+) -> Result<(impl IoRead, TableImportTextEncoding), String> {
     let (encoding, bom_len) = resolve_text_encoding_from_file_with_progress(path, encoding, |_| {})?;
-    let mut file = File::open(path).map_err(|error| error.to_string())?;
-    file.seek(SeekFrom::Start(bom_len as u64)).map_err(|error| error.to_string())?;
+    let file = TextImportSource::open_after_bom(path, bom_len)?;
     Ok((StrictTranscodingReader::new(file, encoding)?, encoding))
 }
 
@@ -1335,14 +1353,16 @@ fn open_delimited_csv_reader_with_progress(
     source_format: TableImportSourceFormat,
     options: &TableImportParseOptions,
     on_encoding_progress: impl FnMut(u64),
-) -> Result<(DelimitedReader<StrictTranscodingReader<File>>, DelimitedParseConfig, TableImportTextEncoding), String> {
+) -> Result<
+    (DelimitedReader<StrictTranscodingReader<TextImportSource>>, DelimitedParseConfig, TableImportTextEncoding),
+    String,
+> {
     let config = effective_delimited_config(source_format, options)?;
     let (encoding, bom_len) =
         resolve_text_encoding_from_file_with_progress(path, options.encoding, on_encoding_progress)?;
-    let mut file = File::open(path).map_err(|error| error.to_string())?;
-    file.seek(SeekFrom::Start(bom_len as u64)).map_err(|error| error.to_string())?;
+    let file = TextImportSource::open_after_bom(path, bom_len)?;
     let transcoded = StrictTranscodingReader::new(file, encoding)?;
-    let reader = DelimitedReader::new(transcoded, &config.delimiter);
+    let reader = DelimitedReader::new(transcoded, &config.delimiter, config.row_delimiter.as_deref());
     Ok((reader, config, encoding))
 }
 
@@ -1360,7 +1380,7 @@ fn parse_decoded_delimited_reader<R: IoRead>(
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
 ) -> Result<ParsedImportFile, String> {
-    let reader = DelimitedReader::new(reader, &config.delimiter);
+    let reader = DelimitedReader::new(reader, &config.delimiter, config.row_delimiter.as_deref());
     parse_csv_reader(reader, config, preview_limit, effective_encoding)
 }
 
@@ -1387,10 +1407,8 @@ pub fn parse_delimited_file_with_options(
     preview_limit: usize,
 ) -> Result<ParsedImportFile, String> {
     if options.encoding.unwrap_or(TableImportTextEncoding::Auto) == TableImportTextEncoding::Auto {
-        let mut file = File::open(path).map_err(|error| error.to_string())?;
-        let mut prefix = [0u8; 3];
-        let prefix_len = file.read(&mut prefix).map_err(|error| error.to_string())?;
-        if let Some((encoding, _)) = bom_text_encoding(&prefix[..prefix_len]) {
+        let prefix = read_text_prefix(&mut TextImportSource::open(path)?)?;
+        if let Some((encoding, _)) = bom_text_encoding(&prefix) {
             let mut explicit_options = options.clone();
             explicit_options.encoding = Some(encoding);
             let (reader, config, encoding) =
@@ -1499,10 +1517,8 @@ fn parse_delimited_preview_file_with_options(
     preview_limit: usize,
 ) -> Result<ParsedImportFile, String> {
     if options.encoding.unwrap_or(TableImportTextEncoding::Auto) == TableImportTextEncoding::Auto {
-        let mut file = File::open(path).map_err(|error| error.to_string())?;
-        let mut prefix = [0u8; 3];
-        let prefix_len = file.read(&mut prefix).map_err(|error| error.to_string())?;
-        if let Some((encoding, _)) = bom_text_encoding(&prefix[..prefix_len]) {
+        let prefix = read_text_prefix(&mut TextImportSource::open(path)?)?;
+        if let Some((encoding, _)) = bom_text_encoding(&prefix) {
             let mut explicit_options = options.clone();
             explicit_options.encoding = Some(encoding);
             let (reader, config, encoding) =
@@ -8133,7 +8149,7 @@ fn stream_delimited_rows_to_channel(
             sender
                 .blocking_send(Ok(DelimitedStreamMessage::Rows {
                     rows: std::mem::take(&mut pending_rows),
-                    bytes_read: reader.get_ref().source_bytes_read(),
+                    bytes_read: reader.get_ref().reader.bytes_read(),
                 }))
                 .map_err(|_| "Delimited import consumer closed before the stream finished".to_string())?;
             pending_rows = Vec::with_capacity(batch_size);
@@ -8144,7 +8160,7 @@ fn stream_delimited_rows_to_channel(
         sender
             .blocking_send(Ok(DelimitedStreamMessage::Rows {
                 rows: pending_rows,
-                bytes_read: reader.get_ref().source_bytes_read(),
+                bytes_read: reader.get_ref().reader.bytes_read(),
             }))
             .map_err(|_| "Delimited import consumer closed before the stream finished".to_string())?;
     }

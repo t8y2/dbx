@@ -526,6 +526,7 @@ function findSourceDocumentStatement(statements: ReturnType<typeof splitSqlState
 
 export interface ExecutedQueryStatement {
   sql: string;
+  source_is_single_statement?: boolean;
   source_range?: { from: number; to: number };
 }
 
@@ -540,8 +541,8 @@ function annotateQueryResultSources(
   sourceDocumentSql?: string,
   executedStatements?: readonly ExecutedQueryStatement[],
 ): { results: QueryResult[]; useDatabase?: string } {
-  // The MCP bridge pairs each result with its execution unit. SQL Server
-  // executes GO batches, which can contain multiple semicolon statements.
+  // The MCP bridge pairs each result with its execution unit and checks
+  // whether a SQL Server GO batch contains one attributable statement.
   if (executedStatements) {
     if (executedStatements.length !== results.length) return { results };
     let previousEnd = 0;
@@ -550,17 +551,14 @@ function annotateQueryResultSources(
     let useDatabase: string | undefined;
     for (let index = 0; index < results.length; index += 1) {
       const result = results[index]!;
-      const { sql: executed, source_range: range } = executedStatements[index]!;
+      const { sql: executed, source_range: range, source_is_single_statement: singleSource } = executedStatements[index]!;
       const source = range && range.from >= previousEnd && sql.slice(range.from, range.to) === executed ? range : undefined;
       const gapBefore = source && precedingBoundaryKnown ? sql.slice(previousEnd, source.from) : "";
       if (source) previousEnd = source.to;
       precedingBoundaryKnown = !!source;
+      if (singleSource === false || (databaseType === "sqlserver" && singleSource !== true)) continue;
       const innerStatements = splitSqlStatementRanges(executed, databaseType, parameterOptions);
-      if (innerStatements.length !== 1) {
-        // A multi-statement execution unit may return a result from any of
-        // its statements. Leave attribution unset when it is ambiguous.
-        continue;
-      }
+      if (innerStatements.length !== 1) continue;
       const statement = innerStatements[0]!;
       const from = source ? (sourceOffset ?? 0) + source.from : undefined;
       annotateQueryResultSource(result, statement.sql, sourceDatabase, databaseType, from === undefined ? undefined : { from: from + statement.from, to: from + statement.to });
@@ -3491,9 +3489,9 @@ export const useQueryStore = defineStore("query", () => {
     const effectiveDbType = effectiveDatabaseTypeForConnection(conn);
     const parameterOptions = sqlStatementParameterOptionsForCompatibility(effectiveDbType, effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(connectionId, database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined);
     const results = markQueryResultsRowsRaw(queryResults);
-    // A legacy event has no execution units. The bridge can return one
-    // result for a whole GO batch, so a statement-count mismatch is ambiguous.
-    if (executedStatements || splitSqlStatementRanges(sql, effectiveDbType, parameterOptions).length === results.length) {
+    // A legacy event cannot tell whether a SQL Server GO batch is one
+    // statement. Other dialects can use the editor ranges when counts agree.
+    if (executedStatements || (effectiveDbType !== "sqlserver" && splitSqlStatementRanges(sql, effectiveDbType, parameterOptions).length === results.length)) {
       annotateQueryResultSources(results, sql, database, effectiveDbType, undefined, parameterOptions, undefined, undefined, executedStatements);
     }
     const firstDataResult = results.findIndex((result) => result.columns.length > 0);

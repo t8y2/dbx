@@ -1416,8 +1416,19 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return matches.length === 1 ? matches[0] : undefined;
   }
 
+  function withStarSources(refs: SqlCompletionContext["referencedTables"], scope: CompletionMetadataScope) {
+    if (!refs.some((ref) => ref.starSources?.length)) return refs;
+    const sources = new Map<string, SqlCompletionContext["referencedTables"][number]>();
+    for (const ref of refs) {
+      for (const source of ref.starSources ?? []) sources.set(completionCacheKey(source, scope), source);
+    }
+    return [...refs, ...sources.values()];
+  }
+
   function mergeLocalSchemaColumns(columnsByTable: Map<string, SqlCompletionColumn[]>, overlay: SqlLocalSchemaOverlay, completionContext: SqlCompletionContext, scope: CompletionMetadataScope): void {
-    for (const reference of completionContext.referencedTables) {
+    if (!overlay.tables.length) return;
+    for (const reference of withStarSources(completionContext.referencedTables, scope)) {
+      if (reference.kind === "cte") continue;
       const table = localSchemaTableForReference(overlay, reference, scope);
       if (!table) continue;
       const columns = table.columns.map((column) => ({ ...column, table: table.name, schema: table.schema }));
@@ -1543,7 +1554,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     }
 
     const cteDefs = analyzedCtes?.sql === fullDoc ? analyzedCtes.definitions : extractCteDefinitions(fullDoc, props.databaseType);
-    for (const refTable of completionContext.referencedTables) {
+    const localColumnRefs = withStarSources(completionContext.referencedTables, scope);
+    for (const [index, refTable] of localColumnRefs.entries()) {
       if (localSchemaIncludesReference(localSchema, refTable, scope)) continue;
       if (refTable.columns?.length) {
         columnsByTable.set(
@@ -1552,8 +1564,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         );
         continue;
       }
-      if (isVirtualCompletionTableReference(refTable)) continue;
-      const cteDef = cteDefs.find((c) => c.name.toLowerCase() === refTable.name.toLowerCase());
+      if (refTable.kind === "cte" || isVirtualCompletionTableReference(refTable)) continue;
+      const directReference = index < completionContext.referencedTables.length;
+      const cteDef = directReference && !refTable.schema && cteDefs.find((c) => c.name.toLowerCase() === refTable.name.toLowerCase());
       if (cteDef) {
         columnsByTable.set(
           refTable.name,
@@ -1567,6 +1580,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       }
       const cacheKey = completionCacheKey(refTable, scope);
       const prefixCompletion =
+        directReference &&
         (props.databaseType === "postgres" || props.databaseType === "mysql") &&
         completionContext.qualifier &&
         completionContext.prefix.length >= 2 &&
@@ -1744,9 +1758,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     }
     if (!onDemandOnlyColumns && !tableNameCompletion) {
       const refreshEpoch = completionEpoch;
-      for (const refTable of completionContext.referencedTables) {
+      for (const refTable of withStarSources(completionContext.referencedTables, scope)) {
         if (localSchemaIncludesReference(localSchema, refTable, scope)) continue;
-        if (isVirtualCompletionTableReference(refTable)) continue;
+        if (refTable.kind === "cte" || isVirtualCompletionTableReference(refTable)) continue;
         if (refTable.columns && refTable.columns.length > 0) continue;
         let resolvedRef = refTable;
         if (!usesOracleSessionCompletionColumns(resolvedRef.schema) && !resolvedRef.schema) {
@@ -2075,7 +2089,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
     // Collect referenced tables — enrich with schema from filtered table lookup
     let refs = completionContext.referencedTables.map((rt) => {
-      if (usesOracleSessionCompletionColumns(rt.schema)) return rt;
+      if (rt.kind === "cte" || usesOracleSessionCompletionColumns(rt.schema)) return rt;
       if (!rt.schema) {
         const cached = findCachedTableForUnqualifiedRef(tables, rt.name, scope.schema, rt.database ?? scope.database);
         if (cached && cached.schema) {
@@ -2117,7 +2131,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     // Populate CTE columns from parsed definitions
     const cteDefs = analyzedCtes?.sql === fullDoc ? analyzedCtes.definitions : extractCteDefinitions(fullDoc, props.databaseType);
     for (const refTable of refs) {
-      if (refTable.columns) continue;
+      if (refTable.columns || refTable.schema) continue;
       const cteDef = cteDefs.find((c) => c.name.toLowerCase() === refTable.name.toLowerCase());
       if (cteDef) {
         refTable.columns = cteDef.columns;
@@ -2130,14 +2144,16 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const columnRefs = hasQualifiedColumnPrefix
       ? refs.filter((refTable) => refTable.alias?.toLowerCase() === completionContext.qualifier!.toLowerCase() || refTable.name.toLowerCase() === completionContext.qualifier!.toLowerCase() || (!!qualifiedColumnTarget && completionTablesMatch(refTable, qualifiedColumnTarget)))
       : refs.slice(0, 4);
+    const columnRefsWithStarSources = withStarSources(columnRefs, scope);
     if (shouldFetchColumnsForCompletion) {
       await Promise.all(
-        columnRefs.map(async (refTable) => {
+        columnRefsWithStarSources.map(async (refTable, index) => {
           if (localSchemaIncludesReference(localSchema, refTable, scope)) return;
-          if (isVirtualCompletionTableReference(refTable)) return;
+          if (refTable.kind === "cte" || isVirtualCompletionTableReference(refTable)) return;
           if (refTable.columns && refTable.columns.length > 0) return;
           const cacheKey = completionCacheKey(refTable, scope);
-          const prefixCompletion = hasQualifiedColumnPrefix ? completionContext.prefix : undefined;
+          // An outer prefix may refer to a renamed column. Stars need the full source in ordinal order.
+          const prefixCompletion = hasQualifiedColumnPrefix && index < columnRefs.length ? completionContext.prefix : undefined;
           const prefixCacheKey = prefixCompletion ? completionPrefixCacheKey(refTable, scope, prefixCompletion) : undefined;
           if (prefixCompletion ? lookupCachedPrefixColumns(refTable, scope, prefixCompletion) : getCachedColumnsForTable(refTable, scope)) return;
           try {
@@ -2169,9 +2185,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         columnsByTable.set(key, cols);
       }
     } else {
-      for (const refTable of refs) {
+      const populateColumnRefs = hasQualifiedColumnPrefix ? columnRefsWithStarSources : withStarSources(refs, scope);
+      for (const [index, refTable] of populateColumnRefs.entries()) {
         if (localSchemaIncludesReference(localSchema, refTable, scope)) continue;
-        if (hasQualifiedColumnPrefix && !columnRefs.includes(refTable)) continue;
         if (refTable.columns && refTable.columns.length > 0) {
           const key = refTable.name;
           columnsByTable.set(
@@ -2184,8 +2200,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           );
           continue;
         }
+        if (refTable.kind === "cte") continue;
         const cacheKey = completionCacheKey(refTable, scope);
         const prefixCompletion =
+          index < columnRefs.length &&
           (props.databaseType === "postgres" || props.databaseType === "mysql") &&
           completionContext.qualifier &&
           completionContext.prefix.length >= 2 &&

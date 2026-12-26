@@ -1,5 +1,5 @@
-import { normalizeUpdateReferencedTables, removeActiveTableCompletionReference, type SqlCompletionColumn, type SqlCompletionContext, type SqlCompletionReferencedTable } from "@/lib/sql/sqlCompletion";
-import { SQL_SEMANTIC_DIALECTS } from "@/lib/sql/semantic/dialect";
+import { normalizeUpdateReferencedTables, removeActiveTableCompletionReference, type SqlCompletionColumn, type SqlCompletionContext, type SqlCompletionCteProjection, type SqlCompletionReferencedTable, type SqlCompletionStarSource } from "@/lib/sql/sqlCompletion";
+import { SQL_SEMANTIC_DIALECTS, sqlSemanticSourceNamesEqual } from "@/lib/sql/semantic/dialect";
 import type { SqlSemanticModel, SqlSemanticRowSource, SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
 
 export type SqlSemanticCompletionScopeKind = "keyword" | "table" | "schema" | "catalog" | "routine" | "columns" | "local";
@@ -96,24 +96,90 @@ export function sqlSemanticSelectStarIsOnlyProjection(model: SqlSemanticModel): 
   return projectionTokens.length % 2 === 0 && projectionTokens.every((token, index) => (index % 2 === 0 ? isSemanticIdentifier(token) : token.text === "."));
 }
 
+const MAX_CTE_STAR_EXPANSION_DEPTH = 8;
+
+function boundCteDefinition(model: SqlSemanticModel, source: SqlSemanticRowSource): SqlSemanticRowSource | undefined {
+  return isCteDefinition(source) ? source : model.rowSources.find((candidate) => candidate.id === source.cteDefinitionId);
+}
+
+function starMatchesBodySource(dialectId: string, source: SqlSemanticRowSource, qualifierParts: readonly string[]): boolean {
+  const qualifier = qualifierParts[qualifierParts.length - 1];
+  if (!qualifier) return true;
+  return sqlSemanticSourceNamesEqual(dialectId, source.alias ?? source.name, qualifier);
+}
+
+function completionSource(source: SqlSemanticRowSource): SqlCompletionStarSource {
+  const parts = source.qualifiedName?.parts ?? [];
+  return {
+    name: source.name,
+    nameQuoted: !!parts[parts.length - 1]?.quote,
+    database: source.metadataTarget?.database,
+    schema: source.qualifierParts[source.qualifierParts.length - 1],
+    schemaQuoted: source.qualifierParts.length > 0 ? !!parts[parts.length - 2]?.quote : undefined,
+    columns: source.columns,
+    columnAliases: source.columnAliases,
+  };
+}
+
+// Keep projection order through each CTE boundary. A star's width (and therefore the
+// positions renamed by WITH c(x, y)) is only known once the editor loads the columns.
+function collectCteStarExpansion(model: SqlSemanticModel, definition: SqlSemanticRowSource, starSources: SqlCompletionStarSource[], path: Set<SqlSemanticRowSource>): SqlCompletionCteProjection {
+  const parts: SqlCompletionCteProjection["parts"] = [];
+  if (path.size > MAX_CTE_STAR_EXPANSION_DEPTH || path.has(definition)) return { parts };
+  if (!definition.cteProjection) return { parts: definition.columns ?? [] };
+
+  // Only ancestors form a cycle. Each side of a self-join needs its own projection.
+  path.add(definition);
+  for (const part of definition.cteProjection.parts) {
+    if (typeof part !== "object") {
+      parts.push(part);
+      continue;
+    }
+    for (const source of definition.bodySources ?? []) {
+      if (!starMatchesBodySource(model.dialectId, source, part.qualifierParts)) continue;
+      if (source.kind === "cte" || source.kind === "subquery") {
+        const upstream = source.kind === "cte" ? boundCteDefinition(model, source) : source;
+        if (!upstream) continue;
+        const projection = collectCteStarExpansion(model, upstream, starSources, path);
+        parts.push(source.columnAliases?.length ? { parts: [projection], aliases: source.columnAliases } : projection);
+      } else if (source.kind === "table" || source.kind === "table_function" || source.kind === "mutation_target") {
+        // A recursive reference may be parsed as a table while its CTE is being
+        // defined. A schema-qualified name always denotes a physical relation.
+        if (source.kind === "table" && !source.qualifierParts.length && sqlSemanticSourceNamesEqual(model.dialectId, source.name, definition.name)) continue;
+        const ref = completionSource(source);
+        starSources.push(ref);
+        parts.push(ref);
+      }
+    }
+  }
+  path.delete(definition);
+  return { parts, aliases: definition.cteProjection.aliases };
+}
+
+function isCteDefinition(source: SqlSemanticRowSource): boolean {
+  return source.kind === "cte" && source.id.startsWith("cte:");
+}
+
 export function sqlSemanticReferencedTables(model: SqlSemanticModel): SqlCompletionReferencedTable[] {
-  return model.rowSources
-    .filter((source) => source.kind !== "unknown")
-    .map((source) => {
-      const identifierParts = source.qualifiedName?.parts ?? [];
-      return {
-        name: source.name,
-        nameQuoted: !!identifierParts[identifierParts.length - 1]?.quote,
-        database: source.metadataTarget?.database,
-        schema: source.qualifierParts[source.qualifierParts.length - 1],
-        schemaQuoted: source.qualifierParts.length > 0 ? !!identifierParts[identifierParts.length - 2]?.quote : undefined,
-        kind: source.kind === "cte" ? ("cte" as const) : undefined,
-        alias: source.alias,
-        aliasSql: source.aliasSpan ? model.sql.slice(source.aliasSpan.start, source.aliasSpan.end) : source.alias,
-        columns: source.columns,
-        columnAliases: source.columnAliases,
-      };
-    });
+  // Bare definitions are column candidates only before the query has a source.
+  const sources = model.rowSources.filter((source) => source.kind !== "unknown" && !isCteDefinition(source));
+  return (sources.length ? sources : model.rowSources.filter(isCteDefinition)).map((source) => {
+    const ref: SqlCompletionReferencedTable = {
+      ...completionSource(source),
+      kind: source.kind === "cte" ? "cte" : undefined,
+      alias: source.alias,
+      aliasSql: source.aliasSpan ? model.sql.slice(source.aliasSpan.start, source.aliasSpan.end) : source.alias,
+    };
+    if (source.kind === "cte") {
+      const definition = boundCteDefinition(model, source);
+      if (definition?.cteProjection) {
+        const starSources: SqlCompletionStarSource[] = [];
+        ref.cteProjection = collectCteStarExpansion(model, definition, starSources, new Set());
+        if (starSources.length) ref.starSources = starSources;
+      }
+    }
+    return ref;
+  });
 }
 
 export function sqlSemanticLocalColumnsByTable(model: SqlSemanticModel): Map<string, SqlCompletionColumn[]> {
@@ -343,7 +409,14 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
   // T-SQL EXEC only accepts stored procedures here, while the semantic routine
   // intent also covers functions and other dialects' routine-call syntax.
   if (model.dialectId === "sqlserver" && base.contextKind === "exec") return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
-  if (model.cursorIntent.confidence === "low") return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
+  if (model.cursorIntent.confidence === "low") {
+    const useCteScope = !base.referencedTablesScoped && !base.exclusiveTableSuggestions && model.rowSources.some(isCteDefinition);
+    return {
+      ...base,
+      replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange),
+      ...(useCteScope ? { referencedTables: sqlSemanticReferencedTables(model) } : {}),
+    };
+  }
   if ((base.suggestTables || base.exclusiveTableSuggestions) && model.cursorIntent.kind !== "table" && model.cursorIntent.kind !== "schema" && model.cursorIntent.kind !== "catalog" && model.cursorIntent.kind !== "delete_target") {
     return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
   }
@@ -361,8 +434,15 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
   }
   const suggestTables = scope.kind === "table" || scope.kind === "schema" || scope.kind === "catalog";
   const activePrefixIsCte = model.rowSources.some((source) => source.kind === "cte" && source.name.toLowerCase() === prefix.toLowerCase());
-  if (suggestTables && prefix && referencedTables.length > 1 && !activePrefixIsCte) {
-    referencedTables = removeActiveTableCompletionReference(referencedTables, prefix, qualifier);
+  // JOIN can still introduce any visible CTE, even if it is not a column source yet.
+  if (suggestTables) {
+    const names = new Set(referencedTables.filter((ref) => ref.kind === "cte").map((ref) => ref.name));
+    for (const source of model.rowSources) {
+      if (isCteDefinition(source) && !names.has(source.name)) referencedTables.push({ name: source.name, kind: "cte", columns: source.columns });
+    }
+    if (prefix && referencedTables.length > 1 && !activePrefixIsCte) {
+      referencedTables = removeActiveTableCompletionReference(referencedTables, prefix, qualifier);
+    }
   }
   const mutationTarget = semanticMutationTarget(model);
   const mutationDatabase = mutationTarget?.metadataTarget?.database;

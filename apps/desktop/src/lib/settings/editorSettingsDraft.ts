@@ -33,6 +33,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "showStatementRunButtons",
   "locateCursorOnGutterExecute",
   "notifySlowQueryCompletion",
+  "notifyBackgroundCompletion",
   "showLineNumbers",
   "showCurrentStatementFrame",
   "showInsertValueHints",

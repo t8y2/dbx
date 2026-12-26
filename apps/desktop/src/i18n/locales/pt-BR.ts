@@ -12038,6 +12038,8 @@ export default withEnglishFallback({
     mcpManualCommands: "Comando de instalação manual (somente copiar)",
     mcpCmdUnavailable: "O CMD só é compatível com Windows x64; é necessário obter primeiro o número da versão estável.",
     mcpVersionMismatch: "Não foi possível verificar o MCP {target}; detectado {actual}. Atualize e tente novamente.",
+    notifyBackgroundCompletion: "Notificação do sistema para tarefas em segundo plano",
+    notifyBackgroundCompletionDescription: "Quando a janela não estiver em foco, envie uma notificação do sistema após a conclusão bem-sucedida de consultas ou exportações manuais que levem pelo menos 10 segundos.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

@@ -12060,6 +12060,8 @@ export default withEnglishFallback({
     mcpManualCommands: "手動インストールコマンド（コピーのみ）",
     mcpCmdUnavailable: "CMD は Windows x64 のみ対応であり、先に安定版バージョン番号を取得する必要があります。",
     mcpVersionMismatch: "MCP {target} を検証できません。{actual} が検出されました。更新してから再試行してください。",
+    notifyBackgroundCompletion: "バックグラウンドタスクのシステム通知",
+    notifyBackgroundCompletionDescription: "ウィンドウがフォーカスされていないときに、10 秒以上かかるクエリまたは手動エクスポートが成功すると、システム通知を送信します。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

@@ -13598,6 +13598,8 @@ export default withEnglishFallback({
     mcpManualCommands: "คำสั่งติดตั้งด้วยตนเอง (คัดลอกเท่านั้น)",
     mcpCmdUnavailable: "CMD รองรับเฉพาะ Windows x64 เท่านั้น ต้องขอหมายเลขเวอร์ชันที่เสถียรก่อน",
     mcpVersionMismatch: "ไม่สามารถตรวจสอบ MCP {target} ได้ ตรวจพบ {actual} โปรดรีเฟรชแล้วลองอีกครั้ง",
+    notifyBackgroundCompletion: "การแจ้งเตือนระบบสำหรับงานเบื้องหลัง",
+    notifyBackgroundCompletionDescription: "เมื่อหน้าต่างไม่ได้รับโฟกัส หลังจากคิวรีหรือการส่งออกด้วยตนเองที่ใช้เวลาอย่างน้อย 10 วินาทีสำเร็จแล้ว ให้ส่งการแจ้งเตือนระบบ",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

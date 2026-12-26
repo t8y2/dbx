@@ -66,6 +66,7 @@ import {
 } from "@/lib/updates/componentUpdateOrchestration";
 import { isUpdatePreviewMockEnabled } from "@/lib/updates/updatePreviewMock";
 import { restoreExportTasksFromStorage, useExportTracker } from "@/composables/useExportTracker";
+import { watchExportCompletionNotifications } from "@/lib/app/backgroundCompletionNotifications";
 import { useFileDrop } from "@/composables/useFileDrop";
 import { useSqlFilePicker } from "@/composables/useSqlFilePicker";
 import { usePanelResize } from "@/composables/usePanelResize";
@@ -389,6 +390,7 @@ function handleSqlFormatError(tabId: string, detail?: SqlFormatErrorDetail) {
 }
 const { isDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
 const { activeCount: activeBackgroundTaskCount, tasks: backgroundTasks, cancelTask: cancelBackgroundTask } = useExportTracker();
+watchExportCompletionNotifications(backgroundTasks);
 const tableCopyTasks = useTableCopyTaskStore();
 const trackedUpdateTaskCount = computed(() => countActiveUpdateBlockingTasks(activeBackgroundTaskCount.value, queryStore.tabs));
 const {

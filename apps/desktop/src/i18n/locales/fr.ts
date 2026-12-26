@@ -4104,6 +4104,9 @@ export default withEnglishFallback({
     warnIncompleteExport: "Avertir des exports incomplets",
     filterBuilderLikePattern: "Correspond au motif LIKE",
     filterBuilderNotLikePattern: "Ne correspond pas au motif LIKE",
+    foreignKeyDrillBack: "Retour",
+    foreignKeyDrillBackTable: "Retour à {table}",
+    foreignKeyDrillBackResult: "Retour au résultat précédent",
     appendNextPage: "Ajouter la page suivante",
   },
   exportProgress: {

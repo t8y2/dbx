@@ -33,6 +33,8 @@ export function createResultSelection(findTab: (id: string) => QueryTab | undefi
         // making it the active owner of a saved result.
         if (tab.activeResultRunId) {
           projectResultRun(tab, tab.pendingResultRun);
+          // Projection clones saved batches, but progress events still update the live batch.
+          tab.batchSqlExecution = tab.pendingResultRun.batchSqlExecution;
           tab.activeResultRunId = undefined;
         }
         return true;

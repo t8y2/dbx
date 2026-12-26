@@ -105,6 +105,28 @@ describe("query execution ownership", () => {
     expect(tab.resultRuns?.map((run) => run.result?.rows)).toEqual([[[1]], [[2]]]);
   });
 
+  it("keeps receiving batch progress after switching back to the pending result tab", async () => {
+    const { store, id, tab } = setupSql();
+    tab.result = { ...emptyResult(), columns: ["n"], rows: [[1]] };
+    tab.resultBaseSql = "SELECT 1 AS n";
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    const execute = vi.spyOn(api, "executeMultiWithProgress").mockReturnValueOnce(pending.promise);
+    const running = store.executeTabSql(id, "SELECT 2; SELECT 3", { openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const [previous, active] = resultRunItems(tab);
+    expect(await store.setActiveResultRun(id, previous!.id)).toBe(true);
+    expect(await store.setActiveResultRun(id, active!.id)).toBe(true);
+    expect(tab.batchSqlExecution?.completed).toBe(0);
+    const onProgress = execute.mock.calls[0]![3];
+    onProgress({ executionId: tab.executionId!, statementIndex: 0, completed: 1, total: 2, success: true, executionTimeMs: 10, affectedRows: 0 });
+    expect(tab.batchSqlExecution?.completed).toBe(1);
+    expect(tab.batchSqlExecution?.items[1]?.status).toBe("running");
+
+    pending.resolve([emptyResult(), emptyResult()]);
+    await running;
+  });
+
   it("uses the pending tab for an execution error without overwriting the previous result", async () => {
     const { tab, pending, running } = await startNewResultTab();
     const active = resultRunItems(tab)[1]!;

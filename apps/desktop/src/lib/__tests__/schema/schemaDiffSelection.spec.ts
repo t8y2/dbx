@@ -325,4 +325,48 @@ describe("schema diff SQL selection projections", () => {
       nodes: [{ tableName: "table_a", dependsOn: ["table_b"], dependedBy: [] }],
     });
   });
+
+  it("shows a large sequence with the LARGE keyword and no AS clause", () => {
+    const sequence = {
+      name: "big_id_seq",
+      data_type: "int16",
+      start_value: "1",
+      min_value: "1",
+      max_value: "170141183460469231731687303715884105727",
+      increment: "1",
+      cycle: false,
+      large: true,
+    };
+    const objects = convertToSchemaDiffObjects([], [], [{ type: "added", name: sequence.name, source: sequence, target: undefined }]);
+
+    expect(objects).toHaveLength(1);
+    expect(objects[0].sourceDdl).toContain("CREATE LARGE SEQUENCE big_id_seq");
+    expect(objects[0].sourceDdl).not.toContain("AS int16");
+    expect(objects[0].targetDdl).toBeUndefined();
+  });
+
+  it("renders the range of a large sequence that arrives in the backend's camelCase wire shape", () => {
+    // Rust serializes SequenceInfo with #[serde(rename_all = "camelCase")];
+    // the preview must not drop START/MINVALUE/MAXVALUE just because the
+    // diff came straight off the wire.
+    const sequence = {
+      name: "big_id_seq",
+      dataType: "int16",
+      startValue: "1",
+      minValue: "1",
+      maxValue: "170141183460469231731687303715884105727",
+      increment: "1",
+      cycle: false,
+      large: true,
+    };
+    const objects = convertToSchemaDiffObjects([], [], [{ type: "added", name: sequence.name, source: sequence as any, target: undefined }]);
+
+    expect(objects).toHaveLength(1);
+    expect(objects[0].sourceDdl).toContain("CREATE LARGE SEQUENCE big_id_seq");
+    expect(objects[0].sourceDdl).toContain("START WITH 1");
+    expect(objects[0].sourceDdl).toContain("MINVALUE 1");
+    expect(objects[0].sourceDdl).toContain("MAXVALUE 170141183460469231731687303715884105727");
+    expect(objects[0].sourceDdl).not.toContain("NO MAXVALUE");
+    expect(objects[0].sourceDdl).not.toContain("AS int16");
+  });
 });

@@ -131,6 +131,17 @@ pub fn postgres_sequence_as_clause_supported(db_type: DatabaseType, server_versi
     }
 }
 
+/// Whether a target accepts openGauss's `LARGE SEQUENCE` syntax
+/// (`CREATE/ALTER/DROP LARGE SEQUENCE`).
+///
+/// Only openGauss stores a separate sequence category (`relkind` `L` / `Z`,
+/// 127-bit default range `2^127 - 1`); plain PostgreSQL and the other
+/// PostgreSQL-compatible engines reject the keyword. Verified on openGauss 3.0
+/// and 7.0.
+pub fn postgres_large_sequence_supported(db_type: DatabaseType) -> bool {
+    db_type == DatabaseType::OpenGauss
+}
+
 /// Whether a target accepts `IF NOT EXISTS` on `CREATE INDEX` / `CREATE SEQUENCE`.
 ///
 /// openGauss 3.0 rejects it with `syntax error at or near "not exists"` while
@@ -221,6 +232,16 @@ mod tests {
         for db in DatabaseType::ALL {
             let expected = FAMILY.contains(db);
             assert_eq!(is_postgres_sequence_family(*db), expected, "{db:?}");
+        }
+    }
+
+    #[test]
+    fn large_sequence_support_is_pinned_over_the_whole_database_type_universe() {
+        // `LARGE SEQUENCE` is openGauss-only syntax, so the expectation is pinned
+        // over every `DatabaseType` member: every other engine, including the
+        // PostgreSQL-family ones, must stay rejected.
+        for db in DatabaseType::ALL {
+            assert_eq!(postgres_large_sequence_supported(*db), *db == DatabaseType::OpenGauss, "{db:?}");
         }
     }
 

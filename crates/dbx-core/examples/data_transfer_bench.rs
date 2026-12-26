@@ -68,12 +68,7 @@ fn run() -> Result<(), String> {
             generator: None,
         })
         .collect::<Vec<_>>();
-    let parsed = ParsedImportFile {
-        columns: columns.clone(),
-        rows: rows.clone(),
-        total_rows: rows.len(),
-        effective_encoding: None,
-    };
+    let parsed = ParsedImportFile::from_rows(columns.clone(), rows.clone());
 
     let import_started = Instant::now();
     let import_batches = build_import_insert_batches(

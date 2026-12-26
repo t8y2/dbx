@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from "vitest";
+import { startDataGenerateSession } from "@/composables/useDataGenerateSession";
+import { executeQuery } from "@/lib/backend/api";
+import { createTableGenerateState, defaultGeneratorParams, formatGeneratedRowValues, formatGeneratedValue, generateInsertBatches, generateTableData, generateTableRowsChunk, type TableGenerateConfig } from "../dataGenerate";
+import { nebulaVidSequence } from "../nebulaGenerate";
+
+vi.mock("@/lib/backend/api", () => ({ executeQuery: vi.fn() }));
+vi.mock("@/composables/useDialogSources", () => ({ openDataGenerateSession: vi.fn() }));
+vi.mock("@/composables/useExportTracker", () => ({
+  useExportTracker: () => ({ addDataGenerationTask: vi.fn(), registerTaskCancelHandler: vi.fn(), updateDataGenerationTask: vi.fn() }),
+}));
+
+function config(vidType: string, tableType = "TABLE"): TableGenerateConfig {
+  const nebula = nebulaVidSequence({ columns: ["Name", "Vid Type"], rows: [["demo", vidType]] });
+  return {
+    database: "demo",
+    schema: "demo",
+    tableName: "order",
+    tableType,
+    rowCount: 3,
+    nebula: { ...nebula, start: 35 },
+    columns: [{ columnName: "ID", dataType: "string", generatorKey: "sequence", rowCount: 3 }],
+  };
+}
+
+describe("NebulaGraph generated inserts (#17355)", () => {
+  it("keeps a regular ID property separate from a bounded string VID", () => {
+    const result = generateTableData(config("FIXED_STRING(1)"), "nebula");
+    expect(result.columns).toEqual(["VID", "ID"]);
+    expect(result.sql).toBe('INSERT VERTEX IF NOT EXISTS `order` (`ID`) VALUES\n"z":("1"),\n"0":("2"),\n"1":("3");');
+  });
+
+  it("uses the same integer endpoints for preview and streamed single-row edge inserts", () => {
+    const cfg = config("int64", "VIEW");
+    const sample = generateTableData(cfg, "nebula", 2);
+    expect(sample.rows).toEqual([
+      [35, 36, 1],
+      [36, 37, 2],
+    ]);
+    const state = createTableGenerateState(cfg, "nebula");
+    const rows = [...generateTableRowsChunk(cfg, state, 2), ...generateTableRowsChunk(cfg, state, 2)];
+    const values = rows.map((row) => formatGeneratedRowValues(cfg, "nebula", state, row));
+    const batch = generateInsertBatches("nebula", state, values, true);
+    expect(batch.statements).toEqual(["35->36", "36->37", "37->35"].map((key, i) => `INSERT EDGE IF NOT EXISTS \`order\` (\`ID\`) VALUES ${key}:("${i + 1}");`));
+    expect(batch.rowsPerStatement).toEqual([1, 1, 1]);
+  });
+
+  it("sends each single-row nGQL statement directly and accounts for failed writes", async () => {
+    const cfg = config("INT64");
+    const preview = generateTableData(cfg, "nebula", 1);
+    const query = vi.mocked(executeQuery);
+    query.mockResolvedValue({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 }).mockRejectedValueOnce(new Error("write failed"));
+    const session = startDataGenerateSession(
+      {
+        connectionId: "test",
+        database: cfg.database,
+        databaseType: "nebula",
+        label: cfg.tableName,
+        targets: [{ ...cfg, ...preview, targetRowCount: cfg.rowCount, isSample: true, resolvedColumns: cfg.columns }],
+        options: { extendedInsert: false, truncate: true, useTransaction: true, continueOnError: true, batchRows: 2, timeoutSecs: 30 },
+      },
+      { invalidateMetadataCache: vi.fn() },
+    );
+    await vi.waitFor(() => expect(session.status).toBe("completed"));
+    expect(session.results[0]).toMatchObject({ ok: 2, err: 1, error: "write failed" });
+    expect(query.mock.calls.map((call) => call[2])).toEqual([35, 36, 37].map((id, i) => `INSERT VERTEX IF NOT EXISTS \`order\` (\`ID\`) VALUES ${id}:("${i + 1}");`));
+  });
+
+  it("distinguishes graph keys from identically named properties in the preview", () => {
+    const cfg = config("INT64");
+    cfg.columns[0].columnName = "VID";
+    const result = generateTableData(cfg, "nebula");
+    expect(result.columns).toEqual(["id(vertex)", "VID"]);
+    expect(result.sql).toContain("`order` (`VID`) VALUES");
+  });
+
+  it("handles tags and edges without properties", () => {
+    expect(generateTableData({ ...config("INT64"), columns: [] }, "nebula").sql).toContain("() VALUES\n35:()");
+    expect(generateTableData({ ...config("FIXED_STRING(8)", "VIEW"), columns: [] }, "nebula").sql).toContain('() VALUES\n"z"->"10":()');
+  });
+
+  it("rejects ambiguous metadata and exhausted VID space before sampling", () => {
+    expect(() => nebulaVidSequence({ columns: ["Name"], rows: [["INT64"]] })).toThrow(/VID/);
+    expect(() => config("FIXED_STRING(0)")).toThrow(/VID/);
+    expect(() => generateTableData({ ...config("FIXED_STRING(1)"), rowCount: 37 }, "nebula", 1)).toThrow(/VID/);
+    expect(() => generateTableData(config("INT64", "unknown"), "nebula")).toThrow();
+    expect(() => generateTableData({ ...config("INT64"), nebula: undefined }, "nebula")).toThrow();
+  });
+
+  it("formats nGQL typed values and escapes string content", () => {
+    expect(formatGeneratedValue('A "B"\\C\nD', "nebula", "string")).toBe('"A \\"B\\"\\\\C\\nD"');
+    expect(formatGeneratedValue("1", "nebula", "bool")).toBe("true");
+    expect(formatGeneratedValue("0", "nebula", "bool")).toBe("false");
+    expect(formatGeneratedValue(null, "nebula", "int16")).toBe("NULL");
+    expect(formatGeneratedValue("9223372036854775807", "nebula", "int64")).toBe("9223372036854775807");
+    expect(formatGeneratedValue("2026-01-02 12:34:56", "nebula", "date")).toBe('date("2026-01-02")');
+    expect(formatGeneratedValue("12:34:56", "nebula", "time")).toBe('time("12:34:56")');
+    for (const type of ["datetime", "timestamp"]) {
+      expect(formatGeneratedValue("2026-01-02 12:34:56", "nebula", type)).toBe(`${type}("2026-01-02T12:34:56")`);
+    }
+  });
+
+  it("honors the storage widths of int8 and fixed_string properties", () => {
+    expect(defaultGeneratorParams("weight", { dataType: "int8" }, "number", "nebula").max).toBe(127);
+    const cfg = config("INT64");
+    cfg.columns = [{ columnName: "code", dataType: "fixed_string(4)", rowCount: 3, generatorKey: "enum", generatorParams: { values: "中文" } }];
+    expect(generateTableData(cfg, "nebula").rows[0][1]).toBe("中");
+  });
+});

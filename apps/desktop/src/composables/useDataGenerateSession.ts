@@ -17,6 +17,7 @@ export interface DataGenerateTarget extends GenerateResult {
   schema: string;
   database: string;
   tableType?: string;
+  nebula?: TableGenerateConfig["nebula"];
   targetRowCount: number;
   isSample: boolean;
   resolvedColumns: ColumnGenerateConfig[];
@@ -159,16 +160,21 @@ function publishProgress(session: MutableDataGenerateSession, progress: DataGene
   });
 }
 
-async function streamInsertTable(session: MutableDataGenerateSession, target: DataGenerateTarget, dependencies: DataGenerateSessionDependencies, onRows: (insertedRows: number) => void): Promise<TableInsertOutcome> {
-  const { connectionId, database, databaseType, options, prefillSchema } = session.config;
-  const config: TableGenerateConfig = {
+export function targetGenerateConfig(target: DataGenerateTarget, database: string): TableGenerateConfig {
+  return {
     tableName: target.tableName,
     schema: target.schema,
     database: target.database || database,
     tableType: target.tableType,
+    nebula: target.nebula,
     rowCount: target.targetRowCount,
     columns: target.resolvedColumns,
   };
+}
+
+async function streamInsertTable(session: MutableDataGenerateSession, target: DataGenerateTarget, dependencies: DataGenerateSessionDependencies, onRows: (insertedRows: number) => void): Promise<TableInsertOutcome> {
+  const { connectionId, database, databaseType, options, prefillSchema } = session.config;
+  const config = targetGenerateConfig(target, database);
   const state = createTableGenerateState(config, databaseType);
   const schema = target.schema || prefillSchema;
   const forceSingleRow = !options.extendedInsert;
@@ -179,13 +185,15 @@ async function streamInsertTable(session: MutableDataGenerateSession, target: Da
   let lastError = "";
   let cancelled = false;
 
-  const run = (sql: string): Promise<QueryResult[]> =>
-    api.executeMultiWithProgress(connectionId, database, sql, () => {}, schema, {
+  const run = async (sql: string): Promise<QueryResult[]> => {
+    if (state.nebula) return [await api.executeQuery(connectionId, database, sql, undefined, session.id, { timeoutSecs })];
+    return api.executeMultiWithProgress(connectionId, database, sql, () => {}, schema, {
       timeoutSecs,
       useTransaction: options.useTransaction,
       continueOnError: options.continueOnError,
       executionId: session.id,
     });
+  };
 
   const executeBatch = async (statements: string[], rowsPerStatement: number[]): Promise<boolean> => {
     const expectedRows = rowsPerStatement.reduce((sum, rows) => sum + rows, 0);
@@ -213,7 +221,7 @@ async function streamInsertTable(session: MutableDataGenerateSession, target: Da
 
   const finish = (): TableInsertOutcome => ({ ok, attempted, error: cancelled ? "" : lastError, cancelled });
 
-  if (options.truncate) {
+  if (options.truncate && !state.nebula) {
     const table = qualifiedTableName({ databaseType, schema: target.schema, tableName: target.tableName, database });
     if (!(await executeBatch([truncateTableStatement(databaseType, table)], [0]))) return finish();
   }
@@ -229,7 +237,9 @@ async function streamInsertTable(session: MutableDataGenerateSession, target: Da
       return finish();
     }
 
-    for (const group of splitValueRowsByByteBudget(state, valueRows, MAX_BATCH_BYTES)) {
+    // Send each nGQL statement intact, without the SQL splitter or transaction wrapper.
+    const groups = state.nebula && forceSingleRow ? valueRows.map((value) => [value]) : splitValueRowsByByteBudget(state, valueRows, MAX_BATCH_BYTES);
+    for (const group of groups) {
       if (session.cancelRequested) break;
       const { statements, rowsPerStatement } = generateInsertBatches(databaseType, state, group, forceSingleRow);
       if (statements.length === 0) continue;

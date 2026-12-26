@@ -28,6 +28,8 @@ function quoteValue(type: string, value: string | boolean): string {
   throw new Error("Invalid value for this NebulaGraph property type");
 }
 
+export { quoteIdentifier as quoteNebulaIdentifier, quoteValue as quoteNebulaValue };
+
 export function buildNebulaGraphPropertyUpdate(entity: GraphNode | GraphEdge, property: GraphProperty, value: string | boolean): string {
   const oldValue = property.value;
   if (oldValue === null) throw new Error("A null property needs its schema type before it can be edited");

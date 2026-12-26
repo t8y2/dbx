@@ -48,6 +48,7 @@ import {
   buildGrantAuthorizationPlan,
   databaseAuthorizationsFromTableGrants,
   executeAuthorizationPlan,
+  postgresTableGrantDiffReady,
   type AuthorizationAccountType,
   type AuthorizationDatabaseOption,
   type AuthorizationPlan,
@@ -165,6 +166,8 @@ const createDatabaseAuthorizations = ref<DatabaseAuthorizationSelection[]>([]);
 const privilegeAuthorizations = ref<DatabaseAuthorizationSelection[]>([]);
 const currentTableGrants = ref<DatabaseTablePrivilegeGrant[]>([]);
 const currentTableGrantsLoaded = ref(false);
+// PostgreSQL 按库记录权限加载结果：加载失败的库保持未知，只有所选库加载成功才允许生成差异语句
+const loadedTableGrantDatabases = ref<Set<string>>(new Set());
 const currentTableGrantsLoading = ref(false);
 const tableGrantLoadError = ref("");
 let createPlanRequestId = 0;
@@ -236,7 +239,11 @@ const oracleObjectScope = computed(() => {
   };
 });
 const privilegeAuthorizationsValid = computed(() => authorizationSelectionsValid(privilegeAuthorizations.value));
-const tableGrantDiffReady = computed(() => isOracle.value || provider.value?.authorizationModel === "mysql" || currentTableGrantsLoaded.value);
+const tableGrantDiffReady = computed(() => {
+  if (isOracle.value || provider.value?.authorizationModel === "mysql") return true;
+  if (provider.value?.authorizationModel === "postgres") return currentTableGrantsLoaded.value && postgresTableGrantDiffReady(privilegeAuthorizations.value, loadedTableGrantDatabases.value);
+  return currentTableGrantsLoaded.value;
+});
 const canPreviewHostChange = computed(() => {
   const host = newHost.value.trim();
   return !!host && host !== selectedUser.value?.host;
@@ -405,14 +412,24 @@ async function loadCurrentTableGrants() {
   try {
     if (createDatabases.value.length === 0) await loadDatabases();
     if (createDatabasesLoadError.value) throw new Error(createDatabasesLoadError.value);
-    const grantsByDatabase = await Promise.all(
+    const isPostgres = userProvider.authorizationModel === "postgres";
+    const results = await Promise.all(
       createDatabases.value.map(async ({ database }) => {
-        const result = await api.executeQuery(connectionId, database, userProvider.tableGrantsSql!(user), undefined, undefined, { maxRows: 10000 });
-        return userProvider.parseTableGrants!(result, { database });
+        try {
+          const result = await api.executeQuery(connectionId, database, userProvider.tableGrantsSql!(user), undefined, undefined, { maxRows: 10000 });
+          return { database, grants: userProvider.parseTableGrants!(result, { database }), error: "" };
+        } catch (error: any) {
+          // PostgreSQL 的单库失败只影响该库；其他库的权限仍可用于所选库的授权计划
+          if (!isPostgres) throw error;
+          return { database, grants: [], error: error?.message || String(error) };
+        }
       }),
     );
     if (requestId !== tableGrantRequestId || identity !== connectionIdentity.value || selectedUserKey.value !== selectedKey) return;
-    currentTableGrants.value = grantsByDatabase.flat();
+    currentTableGrants.value = results.flatMap((result) => result.grants);
+    loadedTableGrantDatabases.value = new Set(results.filter((result) => !result.error).map((result) => result.database));
+    const failed = results.filter((result) => result.error);
+    tableGrantLoadError.value = failed.map((result) => `${result.database}: ${result.error}`).join("\n");
     currentTableGrantsLoaded.value = true;
     syncAuthorizationSelectionsFromTableGrants();
   } catch (error: any) {

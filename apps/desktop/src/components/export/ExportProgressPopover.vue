@@ -496,7 +496,14 @@ function retryFailedTransfer(task: ExportTask): void {
             <button v-if="task.status === 'Error' && canReexecuteDataTransferTask(task)" type="button" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted" :title="t('transfer.reexecute')" :aria-label="t('transfer.reexecute')" @click.stop="retryFailedTransfer(task)">
               <RotateCcw class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" aria-hidden="true" />
             </button>
-            <a v-if="task.webQueryResultDownload && task.status === 'Done'" :href="queryResultExportFileUrl(task.exportId)" :aria-label="t('exportProgress.downloadResult')" :title="t('exportProgress.downloadResult')" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted" download>
+            <a
+              v-if="task.webQueryResultDownloadGeneration && task.status === 'Done'"
+              :href="queryResultExportFileUrl(task.exportId, task.webQueryResultDownloadGeneration)"
+              :aria-label="t('exportProgress.downloadResult')"
+              :title="t('exportProgress.downloadResult')"
+              class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted"
+              download
+            >
               <FileDown class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" aria-hidden="true" />
             </a>
             <button v-if="canRevealTaskFile(task)" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted disabled:opacity-50" :title="t('exportProgress.openFolder')" :disabled="revealingTaskIds.includes(task.exportId)" @click="revealTaskFile(task)">

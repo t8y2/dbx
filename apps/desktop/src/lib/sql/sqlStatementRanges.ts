@@ -3126,9 +3126,9 @@ function oraclePlSqlBlockEnd(sql: string, databaseType?: DatabaseType): number |
   if (!startsWithOraclePlSqlBlockWords(words)) return null;
   const withFunctionDeclaration = isOracleWithFunctionDeclaration(words);
 
-  // Package/type specifications have no BEGIN — only declarations closed by
-  // END [name];. Bodies also own an outer END beyond nested routine END pairs.
-  const objectKind = oraclePlSqlCreateObjectKind(words);
+  // These objects own an outer END beyond any nested routine or trigger
+  // timing section. Package specifications only have that outer END.
+  const objectKind = oraclePlSqlCreateObjectKind(sql, tokens, words);
   const stack: string[] = objectKind === "body" ? ["OBJECT_BODY"] : objectKind === "spec" ? ["OBJECT_SPEC"] : [];
   let sawBegin = false;
   let inMainQuery = false;
@@ -3210,11 +3210,11 @@ function oraclePlSqlBlockEnd(sql: string, databaseType?: DatabaseType): number |
 
 /**
  * Classify CREATE programmable objects:
- * - body: PACKAGE BODY / TYPE BODY (outer END beyond nested routines)
+ * - body: PACKAGE BODY, TYPE BODY, or a compound trigger
  * - spec: PACKAGE specification only (declarations + END, no BEGIN)
- * - null: ordinary SQL / other objects (including plain CREATE TYPE ... AS OBJECT)
+ * - null: ordinary SQL / other objects (including simple triggers)
  */
-function oraclePlSqlCreateObjectKind(words: readonly string[]): "body" | "spec" | null {
+function oraclePlSqlCreateObjectKind(sql: string, tokens: readonly OraclePlSqlToken[], words: readonly string[]): "body" | "spec" | null {
   if (words[0] !== "CREATE") return null;
 
   const index = skipOraclePlSqlCreateModifiers(words, 1);
@@ -3224,6 +3224,15 @@ function oraclePlSqlCreateObjectKind(words: readonly string[]): "body" | "spec" 
   // Only PACKAGE specs lack BEGIN; plain TYPE objects end with ");".
   if (words[index] === "PACKAGE") {
     return "spec";
+  }
+  if (words[index] === "TRIGGER") {
+    // The compound marker is part of the CREATE header. Do not scan into
+    // a simple trigger's body or across a statement boundary.
+    for (let headerIndex = index + 1; headerIndex < tokens.length; headerIndex += 1) {
+      const token = tokens[headerIndex];
+      if (token.kind !== "word" || token.value === "DECLARE" || token.value === "BEGIN" || token.value === "CALL") break;
+      if (token.value === "COMPOUND" && nextAdjacentWord(sql, tokens, headerIndex) === "TRIGGER") return "body";
+    }
   }
   return null;
 }

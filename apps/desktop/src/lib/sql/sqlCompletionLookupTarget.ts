@@ -325,7 +325,7 @@ export function resolveSqlCompletionTableLookupTarget(options: {
 
   return {
     database: options.currentDatabase,
-    schema: qualifier && completionContext.suggestTables ? qualifier : options.currentSchema,
+    schema: qualifier && completionContext.suggestTables ? (options.databaseType === "postgres" && !completionContext.qualifierQuoted?.[0] ? qualifier.toLowerCase() : qualifier) : options.currentSchema,
     filter: qualifier && completionContext.suggestTables ? completionContext.prefix : qualifier || completionContext.prefix,
   };
 }

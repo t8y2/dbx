@@ -37,7 +37,7 @@ const props = defineProps<{
   runningMessage?: string;
   errorMessage: string | null;
   filePath?: string | null;
-  webQueryResultExportId?: string;
+  webQueryResultDownload?: { exportId: string; generation: string };
   startedAt?: number;
   finishedAt?: number;
   disableCancel?: boolean;
@@ -201,8 +201,8 @@ watch(
             <Wrench class="mr-1 h-3.5 w-3.5" />
             {{ t("editor.changeQueryTimeout") }}
           </Button>
-          <Button v-if="status === 'Done' && webQueryResultExportId" as-child size="sm">
-            <a :href="queryResultExportFileUrl(webQueryResultExportId)" download>
+          <Button v-if="status === 'Done' && webQueryResultDownload" as-child size="sm">
+            <a :href="queryResultExportFileUrl(webQueryResultDownload.exportId, webQueryResultDownload.generation)" download>
               <Download class="mr-1 h-3.5 w-3.5" />
               {{ t("exportProgress.downloadResult") }}
             </a>

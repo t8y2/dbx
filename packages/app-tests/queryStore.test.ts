@@ -8,6 +8,7 @@ import { resultSqlForGrid } from "../../apps/desktop/src/lib/tabs/tabPresentatio
 import { dataGridColumnCommentFor } from "../../apps/desktop/src/lib/dataGrid/dataGridColumnLookup.ts";
 import { parseMongoCommand } from "../../apps/desktop/src/lib/mongo/mongoShellCommand.ts";
 import { useExportTracker } from "../../apps/desktop/src/composables/useExportTracker.ts";
+import { queryResultExportFileUrl } from "../../apps/desktop/src/lib/backend/http.ts";
 import { resolveHistorySqlRestoreTarget } from "../../apps/desktop/src/lib/history/historyRestoreTarget.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import * as tabResultCache from "../../apps/desktop/src/lib/tabs/tabResultCache.ts";
@@ -7480,14 +7481,17 @@ test("buildQueryResultExportRequest uses sorted SQL and independent row-limit se
   }
 });
 
-test("same-tab direct exports use isolated sessions and cancel handlers", async () => {
+test("same-tab direct web exports poll and cancel isolated jobs, with manual generation-scoped downloads", async () => {
   const restoreStorage = installMemoryStorage();
   const originalFetch = globalThis.fetch;
+  const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   const startedRequests: Array<Record<string, any>> = [];
   const cancelRequests: Array<Record<string, any>> = [];
-  const createdExportIds: string[] = [];
+  const generations = ["4b50be42-26c8-4d5c-ab1e-e59edec66caa", "e7030659-a9e1-448c-9325-1a75a9b8c997"];
+  const pollCounts = new Map<string, number>();
+  const completeStatus = new Map<string, (status: "Done" | "Cancelled") => void>();
+  const downloads: string[] = [];
   const statusPrefix = "/api/export/query-result/status/";
-  const completeStatus = new Map<string, () => void>();
 
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
@@ -7499,17 +7503,30 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
   globalThis.fetch = withConnectionHealthMock(async (input, init) => {
     const path = String(input);
     if (path === "/api/export/query-result") {
-      startedRequests.push(JSON.parse(String(init?.body ?? "{}")));
-      return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
+      const request = JSON.parse(String(init?.body ?? "{}"));
+      const generation = generations[startedRequests.length];
+      startedRequests.push(request);
+      return Response.json({ exportId: request.request.exportId, generation });
     }
     if (path === "/api/export/query-result/cancel") {
       cancelRequests.push(JSON.parse(String(init?.body ?? "{}")));
-      return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
+      return Response.json({ cancelled: true });
     }
     if (path.startsWith(statusPrefix)) {
-      const exportId = decodeURIComponent(path.slice(statusPrefix.length));
+      const url = new URL(path, "http://dbx.test");
+      const exportId = decodeURIComponent(url.pathname.slice(statusPrefix.length));
+      const index = startedRequests.findIndex((entry) => entry.request.exportId === exportId);
+      const generation = generations[index];
+      assert.ok(generation);
+      assert.equal(url.searchParams.get("generation"), generation);
+      assert.equal(init?.cache, "no-store");
+      const attempt = (pollCounts.get(exportId) ?? 0) + 1;
+      pollCounts.set(exportId, attempt);
+      if (index === 1 && attempt === 1) return new Response("temporary gateway timeout", { status: 504 });
+      const progress = { exportId, generation, tableName: "", rowsExported: 1, totalRows: 1 };
+      if (attempt === (index === 1 ? 2 : 1)) return Response.json({ ...progress, status: "Running" });
       return new Promise<Response>((resolve) => {
-        completeStatus.set(exportId, () => resolve(Response.json({ exportId, tableName: "", rowsExported: 0, totalRows: null, status: "Cancelled", errorMessage: "Export cancelled" })));
+        completeStatus.set(exportId, (status) => resolve(Response.json({ ...progress, status })));
       });
     }
     return new Response("unexpected request", { status: 500 });
@@ -7522,24 +7539,41 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
 
     const first = startedRequests[0].request;
     const second = startedRequests[1].request;
-    createdExportIds.push(first.exportId, second.exportId);
     assert.equal(first.clientSessionId, `${tabId}:export:${first.exportId}`);
     assert.equal(second.clientSessionId, `${tabId}:export:${second.exportId}`);
     assert.notEqual(first.clientSessionId, second.clientSessionId);
     assert.notEqual(first.executionId, second.executionId);
-    await waitFor(() => createdExportIds.every((exportId) => completeStatus.has(exportId)));
+    await waitFor(() => completeStatus.has(first.exportId) && completeStatus.has(second.exportId), 5000);
+    assert.equal(startedRequests.length, 2);
+    assert.equal(pollCounts.get(second.exportId), 3);
 
+    const task = (exportId: string) => tracker.tasks.value.find((item) => item.exportId === exportId);
+    assert.equal(task(first.exportId)?.rowsExported, 1);
+    assert.equal(task(second.exportId)?.rowsExported, 1);
     await tracker.cancelTask(first.exportId);
-    assert.deepEqual(cancelRequests, [{ exportId: first.exportId, executionId: first.executionId }]);
-    assert.equal(tracker.tasks.value.find((task) => task.exportId === second.exportId)?.status, "Running");
+    assert.deepEqual(cancelRequests, [{ exportId: first.exportId, generation: generations[0] }]);
 
-    completeStatus.get(first.exportId)?.();
-    completeStatus.get(second.exportId)?.();
-    await waitFor(() => tracker.tasks.value.filter((task) => task.exportId === first.exportId || task.exportId === second.exportId).every((task) => task.status === "Cancelled"));
+    completeStatus.get(first.exportId)?.("Cancelled");
+    await waitFor(() => task(first.exportId)?.status === "Cancelled");
+    assert.equal(task(first.exportId)?.webQueryResultDownloadGeneration, undefined);
+    assert.equal(task(second.exportId)?.status, "Running");
+
+    const anchor = { href: "", click: () => downloads.push(anchor.href) };
+    Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => anchor } });
+    completeStatus.get(second.exportId)?.("Done");
+    await waitFor(() => task(second.exportId)?.status === "Done");
+    assert.deepEqual(downloads, []);
+    const generation = task(second.exportId)?.webQueryResultDownloadGeneration;
+    assert.ok(generation);
+    assert.equal(generation, generations[1]);
+    assert.equal(queryResultExportFileUrl(second.exportId, generation), `/api/export/query-result/download/${second.exportId}?generation=${generation}`);
+    assert.deepEqual(cancelRequests, [{ exportId: first.exportId, generation: generations[0] }]);
   } finally {
-    completeStatus.forEach((complete) => complete());
-    createdExportIds.forEach((exportId) => tracker.removeTask(exportId));
+    completeStatus.forEach((complete) => complete("Cancelled"));
+    startedRequests.forEach(({ request }) => tracker.removeTask(request.exportId));
     globalThis.fetch = originalFetch;
+    if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
+    else Reflect.deleteProperty(globalThis, "document");
     restoreStorage();
   }
 });
@@ -9372,6 +9406,61 @@ test("query results keep readable table source labels with active database conte
     assert.equal(tab?.results?.[0]?.sourceStatement, "update users set active = true");
     assert.equal(tab?.results?.[1]?.sourceLabel, "db.users");
     assert.equal(tab?.results?.[1]?.sourceStatement, "select * from users");
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test("manual selection execution ignores comments outside the selected SQL (#17237)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  let currentSql = "";
+
+  connectionStore.addEphemeralConnection(conn("conn-1"));
+  const tabId = store.createTab("conn-1", "db", "Query");
+  const tab = store.tabs.find((item) => item.id === tabId);
+  assert.ok(tab);
+  // The line above the selected statement is a commented-out SQL statement.
+  tab.sql = "-- SELECT * FROM commented_out_table\nSELECT * FROM orders;";
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/query/prepare-pagination-plan") {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      currentSql = body.options.sql;
+      return new Response(JSON.stringify({ sqlToExecute: currentSql, useAgentResultSession: false }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url === "/api/query/execute-multi") {
+      return new Response(JSON.stringify([{ columns: ["id"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 }]), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (url === "/api/query/analyze-editability") {
+      return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    const selectedSql = "SELECT * FROM orders";
+    // Cursor/target execution still takes the comment above the statement in the draft.
+    await store.executeTabSql(tabId, selectedSql, { sourceOffset: tab.sql.indexOf(selectedSql) });
+    assert.equal(currentSql, selectedSql);
+    assert.equal(tab.result?.sourceLabel, "SELECT * FROM commented_out_table");
+
+    // An explicit editor selection must not inherit that line: the result is named from the selected SQL.
+    await store.executeTabSql(tabId, selectedSql, { sourceOffset: tab.sql.indexOf(selectedSql), manualSelection: true });
+    assert.equal(currentSql, selectedSql);
+    assert.equal(tab.result?.sourceLabel, "db.orders");
+    assert.equal(tab.result?.sourceLabelKind, "source");
+
+    // A comment inside the selection still names the result.
+    const selectedWithComment = "-- Order totals\nSELECT * FROM orders";
+    tab.sql = `-- SELECT * FROM commented_out_table\n${selectedWithComment};`;
+    await store.executeTabSql(tabId, selectedWithComment, { sourceOffset: tab.sql.indexOf(selectedWithComment), manualSelection: true });
+    assert.equal(tab.result?.sourceLabel, "Order totals");
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();

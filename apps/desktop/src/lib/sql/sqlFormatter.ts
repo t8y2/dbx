@@ -3,9 +3,10 @@ import { formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptio
 import { looksLikeXml } from "@/lib/sql/autoFormat";
 import { formatDataGripSqlUsingWorker } from "@/lib/sql/sqlFormatterWorker";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
-import { indentRoutineBlocks, protectOracleRoutineComments } from "@/lib/sql/routineBlockLayout";
+import { indentRoutineBlocks, protectOracleRoutineComments, routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
 import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import { collectSqlDatabaseLinkRanges } from "@/lib/sql/sqlDatabaseLinks";
+import { postgresParameterDialect } from "@/lib/sql/postgresParameterDialect";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 export type SqlFormatDialect = "mysql" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "clickhouse" | "dameng" | "duckdb" | "tdengine" | "cypher" | "generic";
@@ -766,6 +767,12 @@ function protectBlockCommentLineEndings(sql: string, dialect: SqlFormatDialect):
 
 export type SqlFormatterDiagnostic = "custom-rules-fallback";
 
+export function sqlFormatterLinesBetweenQueries({ customRulesEnabled, emptyLineMode, linesBetweenQueries }: SqlFormatterSettings) {
+  if (customRulesEnabled && emptyLineMode === "remove") return 0;
+  if (customRulesEnabled && emptyLineMode === "single" && linesBetweenQueries === 2) return 1;
+  return linesBetweenQueries;
+}
+
 export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "generic", settings: Partial<SqlFormatterSettings> = DEFAULT_SQL_FORMATTER_SETTINGS, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void, requestOwner?: string): Promise<string> {
   if (!sql.trim()) return sql;
   if (sql.length > MAX_SQL_FORMAT_CHARS) {
@@ -787,13 +794,51 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     return restoreMysqlDelimiterBlocks(formatted, protectedBlocks.blocks, protectedBlocks.namespace);
   }
 
+  if ((dialect === "oracle" || dialect === "dameng") && /\btrigger\b/i.test(sql)) {
+    return formatTriggerScript(sql, dialect, normalizedSettings, onDiagnostic);
+  }
+  return formatSqlBatch(sql, dialect, normalizedSettings, onDiagnostic);
+}
+
+// The routine formatter recognizes a block only at the start of its input.
+// Isolate complete PL/SQL triggers, leaving ordinary DDL in contiguous batches.
+async function formatTriggerScript(sql: string, dialect: "oracle" | "dameng", settings: SqlFormatterSettings, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void): Promise<string> {
+  const formatPart = (part: string) => formatSqlBatch(part, dialect, settings, onDiagnostic);
+  const ranges = splitSqlStatementRanges(sql, dialect);
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const [index, range] of ranges.entries()) {
+    if (!/\btrigger\b/i.test(range.sql)) continue;
+    const tokens = tokenizeSqlSemantic(range.sql, dialect);
+    if (tokens[routineDefinitionPosition(tokens)]?.normalized !== "trigger") continue;
+    const before = sql.slice(cursor, range.from).trim();
+    if (before) parts.push(await formatPart(before));
+    const trigger = await formatPart(range.sql);
+    // The splitter excludes a standalone SQL*Plus slash. Keep it and any
+    // trailing comment out of the formatter for the following statement.
+    cursor = ranges[index + 1]?.hitFrom ?? sql.length;
+    parts.push(trigger + sql.slice(range.to, cursor).trimEnd());
+  }
+  if (!parts.length) return formatPart(sql);
+  const after = sql.slice(cursor).trim();
+  if (after) parts.push(await formatPart(after));
+  const blankLines = sqlFormatterLinesBetweenQueries(settings);
+  return parts.join("\n".repeat(1 + blankLines));
+}
+
+async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalizedSettings: SqlFormatterSettings, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void): Promise<string> {
   const sqlFormatter = await import("sql-formatter");
   const { format, formatDialect } = sqlFormatter;
   const language = formatterLanguage(dialect);
   const emptyLineMode = normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode !== "inherit" ? normalizedSettings.emptyLineMode : normalizedSettings.preserveEmptyLines ? "preserve" : "remove";
-  const linesBetweenQueries =
-    normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "remove" ? 0 : normalizedSettings.customRulesEnabled && normalizedSettings.emptyLineMode === "single" && normalizedSettings.linesBetweenQueries === 2 ? 1 : normalizedSettings.linesBetweenQueries;
-  const options = sqlFormatterOptions({ ...normalizedSettings, linesBetweenQueries });
+  const linesBetweenQueries = sqlFormatterLinesBetweenQueries(normalizedSettings);
+  const settingsForLayout = { ...normalizedSettings, linesBetweenQueries };
+  const options = sqlFormatterOptions(settingsForLayout, dialect);
+  const postgresFallback = () => ({
+    language: "postgresql",
+    dialectOptions: postgresParameterDialect(sqlFormatter.postgresql, normalizedSettings.paramTypes?.positional),
+    cfg: sqlFormatterOptions(settingsForLayout, "postgres"),
+  });
   const routineComments = dialect === "oracle" ? protectOracleRoutineComments(sql, normalizedSettings.tabWidth) : undefined;
   // The external formatter reindents multiline block comments and drops CRs.
   // Preserve affected comments until all formatting and layout passes finish.
@@ -831,7 +876,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
         : dialect === "oracle"
           ? resolveOracleExtendedDialect(sqlFormatter)
           : dialect === "postgres"
-            ? resolvePostgresMergeDialect(sqlFormatter)
+            ? postgresParameterDialect(resolvePostgresMergeDialect(sqlFormatter), normalizedSettings.paramTypes?.positional)
             : undefined;
   const formatWithFallback = (input: string): string => {
     try {
@@ -846,7 +891,8 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       // that tolerates most of these, before surfacing the failure.
       if (language !== "postgresql") {
         try {
-          return format(input, { language: "postgresql", ...options });
+          const fallback = postgresFallback();
+          return formatDialect(input, { dialect: fallback.dialectOptions, ...fallback.cfg });
         } catch {
           // fall through to the original error below
         }
@@ -906,7 +952,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       const primary = await formatSqlTabularRightFirstKeyword({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
       if (primary !== null) return primary;
       if (language !== "postgresql") {
-        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
+        const pgFallback = await formatSqlTabularRightFirstKeyword({ sql: input, ...postgresFallback(), options: layoutOptions });
         if (pgFallback !== null) return pgFallback;
       }
       return formatWithFallback(input);
@@ -915,7 +961,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
       const primary = await formatSqlLayout({ sql: input, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: layoutOptions });
       if (primary !== null) return primary;
       if (normalizedSettings.layoutStyle === "clauseNewline" && language !== "postgresql") {
-        const pgFallback = await formatSqlLayout({ sql: input, language: "postgresql", cfg: options, options: layoutOptions });
+        const pgFallback = await formatSqlLayout({ sql: input, ...postgresFallback(), options: layoutOptions });
         if (pgFallback !== null) return pgFallback;
       }
     }

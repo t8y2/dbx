@@ -20444,7 +20444,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .data-grid-horizontal-scrollbar {
   position: absolute;
-  inset-inline: calc(var(--row-num-w) + 8px) 4px;
+  inset-inline: 0;
   bottom: 0;
   z-index: 30;
   height: var(--dbx-workspace-scrollbar-size);
@@ -20516,7 +20516,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 }
 
 .data-grid-scroll-body.has-vertical-scrollbar .data-grid-horizontal-scrollbar {
-  inset-inline-end: calc(4px + var(--data-grid-vertical-scrollbar-width));
+  inset-inline-end: var(--data-grid-vertical-scrollbar-width);
 }
 
 .data-grid-vertical-scrollbar {

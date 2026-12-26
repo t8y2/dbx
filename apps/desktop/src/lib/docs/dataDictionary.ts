@@ -1,6 +1,8 @@
 import type { ColumnInfo, DocTable, TableKind } from "@/docs/types";
 import type { DatabaseType } from "@/types/database";
 import { isSystemDatabaseName, isSystemSchemaName } from "@/lib/database/visibleDatabases";
+import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
+import { effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { isPostgresDisplayTypeDatabase, postgresUdtTypeName } from "@/lib/database/postgresTypeDisplay";
 
 export type DictionaryPaper = "A4" | "A3" | "Letter" | "Legal";
@@ -12,6 +14,7 @@ export const DICTIONARY_EXPORT_FORMATS = {
   docx: { label: "Word (.docx)", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
   md: { label: "Markdown", mimeType: "text/markdown;charset=utf-8" },
   xlsx: { label: "Excel (.xlsx)", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+  html: { label: "HTML (.html)", mimeType: "text/html;charset=utf-8" },
 } as const;
 export type DictionaryExportFormat = keyof typeof DICTIONARY_EXPORT_FORMATS;
 
@@ -107,6 +110,17 @@ export function isInternalDictionaryName(databaseType: DatabaseType | undefined,
   if (!normalized) return false;
   if (INTERNAL_DICTIONARY_NAMES.has(normalized) || normalized.startsWith("pg_toast") || normalized.startsWith("pg_temp_")) return true;
   return isSystemDatabaseName(databaseType, name) || isSystemSchemaName(databaseType, name);
+}
+
+/** Native engines retain their catalog traits even when they share another engine's SQL dialect. */
+export function dictionaryCatalogDatabaseType(connection?: JdbcDialectConnection): DatabaseType | undefined {
+  return connection?.db_type === "jdbc" ? effectiveDatabaseTypeForConnection(connection) : connection?.db_type;
+}
+
+export function dictionaryCatalogScopes(databaseType: DatabaseType | undefined, databases: readonly string[], schemas: ReadonlyArray<{ database: string; name: string }>) {
+  // An empty schema can mean "all schemas" to a driver. Only flat catalogs need that fallback.
+  if (!isSchemaAware(databaseType)) return databases.map((database) => ({ database, schema: "" }));
+  return schemas.filter(({ database }) => databases.includes(database)).map(({ database, name }) => ({ database, schema: name }));
 }
 
 export function dictionaryCatalogNames(names: string[], databaseType: DatabaseType | undefined, pinned?: string): string[] {

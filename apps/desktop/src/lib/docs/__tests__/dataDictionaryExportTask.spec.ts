@@ -9,6 +9,8 @@ vi.mock("@/lib/backend/api", () => ({
   collectDocsSnapshotForExport: vi.fn(),
   loadDocsAnnotations: vi.fn(),
   applyDocsAnnotations: vi.fn(),
+  listObjects: vi.fn(),
+  listTriggers: vi.fn(),
 }));
 vi.mock("@/lib/docs/renderDataDictionaryPdf", () => ({ renderDataDictionaryPdf: vi.fn() }));
 vi.mock("@/lib/docs/saveDataDictionaryFile", () => ({ saveDataDictionaryFile: vi.fn() }));
@@ -16,7 +18,7 @@ vi.mock("@/lib/docs/saveDataDictionaryFile", () => ({ saveDataDictionaryFile: vi
 const tracker = useExportTracker();
 const snapshot = (database: string, names: string[], warnings: unknown[] = []) => ({
   project: { database },
-  tables: names.map((name) => ({ name, schema: null, kind: "TABLE" })),
+  tables: names.map((name) => ({ name, schema: null, kind: "TABLE", columns: [], indexes: [], foreignKeys: [] })),
   warnings,
 });
 
@@ -43,6 +45,8 @@ beforeEach(() => {
   vi.mocked(api.collectDocsSnapshotForExport).mockReset();
   vi.mocked(api.loadDocsAnnotations).mockResolvedValue(null);
   vi.mocked(api.applyDocsAnnotations).mockImplementation(async (_id, raw) => raw);
+  vi.mocked(api.listObjects).mockReset().mockResolvedValue([]);
+  vi.mocked(api.listTriggers).mockReset().mockResolvedValue([]);
   vi.mocked(renderDataDictionaryPdf).mockReset();
   vi.mocked(renderDataDictionaryPdf).mockResolvedValue(new Uint8Array([1, 2]));
   vi.mocked(saveDataDictionaryFile).mockReset();
@@ -121,7 +125,7 @@ describe("background dictionary export", () => {
     };
     vi.mocked(api.collectDocsSnapshotForExport).mockResolvedValue(raw as never);
     const input = request();
-    input.databaseType = "postgres";
+    input.connection = { db_type: "postgres" };
     startDataDictionaryExport(input);
     await vi.waitFor(() => expect(renderDataDictionaryPdf).toHaveBeenCalledOnce());
 
@@ -172,5 +176,161 @@ describe("background dictionary export", () => {
     expect(tracker.tasks.value[0]?.dictionaryCurrent).toBe("");
     resolveRender(new Uint8Array([1]));
     await vi.waitFor(() => expect(tracker.tasks.value[0]?.status).toBe("Done"));
+  });
+});
+
+describe("dictionary file formats", () => {
+  function formatRequest(format: "html" | "pdf" | "md" | "xlsx"): DictionaryExportRequest {
+    const input = request();
+    return {
+      ...input,
+      format,
+      outputPath: `/tmp/dictionary.${format}`,
+      connection: { db_type: "mysql" },
+      layout: { ...input.layout, title: "Store dictionary", includeIndexesAndForeignKeys: false },
+      labels: {
+        ...input.labels,
+        contentsHeading: "Contents",
+        kindTable: "Table",
+        kindView: "View",
+        kindMaterializedView: "Materialized View",
+        column: "Column",
+        object: "Object",
+        type: "Type",
+        comment: "Comment",
+        warnings: "Warnings",
+        nullable: "Nullable",
+        primaryKey: "Primary key",
+        defaultValue: "Default",
+        extra: "Extra",
+      },
+      html: format === "html" ? { lang: "en", backToContents: "Contents", catalogLabels: { PROCEDURE: "Procedures", FUNCTION: "Functions", TRIGGER: "Triggers" } } : undefined,
+    };
+  }
+
+  beforeEach(() => {
+    vi.mocked(api.collectDocsSnapshotForExport).mockResolvedValue(snapshot("shop", ["a"]) as never);
+    vi.mocked(saveDataDictionaryFile).mockImplementation(async (path) => path);
+  });
+
+  it("does not read the catalog or write a file when HTML labels are missing", async () => {
+    const input = { ...formatRequest("html"), html: undefined };
+    expect(startDataDictionaryExport(input)).toBe(true);
+    await vi.waitFor(() => expect(input.onFailure).toHaveBeenCalledExactlyOnceWith(new Error("HTML dictionary labels are missing")));
+    expect(tracker.tasks.value[0]?.status).toBe("Error");
+    expect(api.listObjects).not.toHaveBeenCalled();
+    expect(api.listTriggers).not.toHaveBeenCalled();
+    expect(saveDataDictionaryFile).not.toHaveBeenCalled();
+  });
+
+  it.each([{ db_type: "postgres" }, { db_type: "jdbc", connection_string: "jdbc:postgresql://localhost/shop" }] as const)("skips routines in a database with every schema unchecked on $db_type", async (connection) => {
+    const input = formatRequest("html");
+    input.connection = connection;
+    input.databases = ["shop", "archive"];
+    input.schemas = [{ database: "shop", name: "public" }];
+    input.objects = [{ database: "shop", schema: "public", name: "a", kind: "TABLE" }];
+    const raw = snapshot("shop", ["a"]);
+    vi.mocked(api.collectDocsSnapshotForExport).mockResolvedValue({ ...raw, tables: raw.tables.map((table) => ({ ...table, schema: "public" })) } as never);
+    vi.mocked(api.listObjects).mockImplementation(async (_id, database) => [{ name: database === "shop" ? "find_item" : "excluded", object_type: "FUNCTION", schema: "public" }]);
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 0));
+    expect(api.collectDocsSnapshotForExport).toHaveBeenCalledOnce();
+    expect(api.listObjects).toHaveBeenCalledExactlyOnceWith("connection", "shop", "public", ["PROCEDURE", "FUNCTION"]);
+    const html = new TextDecoder().decode(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1]);
+    expect(html).toContain("shop.public.find_item");
+    expect(html).not.toContain("excluded");
+  });
+
+  it("keeps flat database scopes and shows a confirmed zero trigger count", async () => {
+    const input = formatRequest("html");
+    input.databases = ["shop", "archive"];
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 0));
+    expect(vi.mocked(api.listObjects).mock.calls.map(([, database]) => database)).toEqual(["shop", "archive"]);
+    expect(api.listTriggers).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1])).toContain("Triggers <span>0</span>");
+  });
+
+  it.each([{ db_type: "jdbc" }, { db_type: "jdbc", connection_string: "jdbc:mysql://localhost/shop" }, { db_type: "access" }, { db_type: "sqlserver", driver_profile: "sqlserver-legacy" }] as const)("hides unverified empty trigger results on $db_type", async (connection) => {
+    const input = { ...formatRequest("html"), connection, continueOnError: false };
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 0));
+    const html = new TextDecoder().decode(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1]);
+    expect(html).not.toContain("Triggers");
+    expect(html).toContain("Functions <span>0</span>");
+  });
+
+  it("keeps trigger links without claiming a total when one relation fails", async () => {
+    const input = formatRequest("html");
+    input.objects = request(["shop"], ["a", "b"]).objects;
+    vi.mocked(api.collectDocsSnapshotForExport).mockResolvedValue(snapshot("shop", ["a", "b"]) as never);
+    vi.mocked(api.listTriggers)
+      .mockResolvedValueOnce([{ name: "audit", timing: "AFTER", event: "UPDATE" }])
+      .mockRejectedValueOnce(new Error("denied"));
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 1));
+    const html = new TextDecoder().decode(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1]);
+    expect(html).toContain("<h3>Triggers</h3>");
+    expect(html).toContain("shop.a / audit</a>");
+    expect(html).toContain("shop.b: denied");
+  });
+
+  it("fails without saving if a strict HTML export cannot read the catalog", async () => {
+    const input = { ...formatRequest("html"), continueOnError: false };
+    const error = new Error("Trigger metadata denied");
+    vi.mocked(api.listTriggers).mockRejectedValue(error);
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onFailure).toHaveBeenCalledExactlyOnceWith(error));
+    expect(tracker.tasks.value[0]?.status).toBe("Error");
+    expect(saveDataDictionaryFile).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("handles denied MySQL routine metadata with continueOnError=%s", async (continueOnError) => {
+    const input = { ...formatRequest("html"), continueOnError };
+    const error = new Error("Access denied for routines");
+    vi.mocked(api.listObjects).mockRejectedValue(error);
+    startDataDictionaryExport(input);
+    if (!continueOnError) {
+      await vi.waitFor(() => expect(input.onFailure).toHaveBeenCalledExactlyOnceWith(error));
+      expect(saveDataDictionaryFile).not.toHaveBeenCalled();
+      return;
+    }
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 1));
+    const [, bytes] = vi.mocked(saveDataDictionaryFile).mock.calls[0]!;
+    expect(new TextDecoder().decode(bytes)).toContain("shop: Access denied for routines");
+  });
+
+  it("writes HTML with catalog entries and escaped read warnings in permissive mode", async () => {
+    const input = formatRequest("html");
+    vi.mocked(api.listObjects).mockResolvedValue([{ name: "find_item", object_type: "FUNCTION", schema: "shop" }]);
+    vi.mocked(api.listTriggers).mockRejectedValue(new Error("Denied: <role>"));
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 1));
+    const [path, bytes, options] = vi.mocked(saveDataDictionaryFile).mock.calls[0]!;
+    const html = new TextDecoder().decode(bytes);
+    expect(path).toBe(input.outputPath);
+    expect(options.format).toBe("html");
+    expect(html).toContain("shop.find_item");
+    expect(html).toContain("shop.a: Denied: &lt;role&gt;");
+    expect(html).not.toContain("Triggers");
+    expect(tracker.tasks.value[0]?.dictionaryWarnings).toBe(1);
+  });
+
+  it.each(["pdf", "md", "xlsx"] as const)("keeps the %s export path independent of HTML metadata reads", async (format) => {
+    const input = formatRequest(format);
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 0));
+    expect(api.listObjects).not.toHaveBeenCalled();
+    expect(api.listTriggers).not.toHaveBeenCalled();
+    const [, bytes, options] = vi.mocked(saveDataDictionaryFile).mock.calls[0]!;
+    expect(options.format).toBe(format);
+    if (format === "pdf") {
+      expect(renderDataDictionaryPdf).toHaveBeenCalledTimes(1);
+      expect(bytes).toEqual(new Uint8Array([1, 2]));
+    } else {
+      expect(renderDataDictionaryPdf).not.toHaveBeenCalled();
+      if (format === "md") expect(new TextDecoder().decode(bytes)).toContain("## Table: shop.a");
+      else expect(Array.from(bytes.subarray(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    }
   });
 });

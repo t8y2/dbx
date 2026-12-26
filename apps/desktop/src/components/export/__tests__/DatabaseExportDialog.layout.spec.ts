@@ -58,22 +58,6 @@ vi.mock("@/components/ui/dialog", () => {
     DialogContent: passthrough("dialog-content"),
   };
 });
-vi.mock("@/components/ui/select", () => {
-  const passthrough = (slotName: string) =>
-    defineComponent({
-      inheritAttrs: false,
-      setup(_, { attrs, slots }) {
-        return () => h("div", { "data-slot": slotName, ...attrs }, slots.default?.());
-      },
-    });
-  return {
-    Select: passthrough("select"),
-    SelectContent: passthrough("select-content"),
-    SelectItem: passthrough("select-item"),
-    SelectTrigger: passthrough("select-trigger"),
-    SelectValue: passthrough("select-value"),
-  };
-});
 
 const mysqlConnection = {
   id: "conn-mysql",
@@ -112,13 +96,14 @@ afterEach(() => {
   }
 });
 
-async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string }) {
+async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string }, onOpenChange?: (open: boolean) => void) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
     setup: () => () =>
       h(DatabaseExportDialog, {
         open: true,
+        "onUpdate:open": onOpenChange,
         ...prefill,
       }),
   });
@@ -190,4 +175,25 @@ it("avoids an orphan second column for single-level databases and keeps option i
   expect(limitRow.classList.contains("flex-wrap")).toBe(true);
   expect(limitRow.classList.contains("justify-between")).toBe(false);
   expect(host.querySelector('input[aria-label="databaseExport.rowsPerTableLimit"]')).not.toBeNull();
+});
+
+it("enables native scrollbars on the three portalled export menus and keeps the X button wired to dismiss (#17960)", async () => {
+  const onOpenChange = vi.fn();
+  const host = await mountDialog({ prefillConnectionId: postgresConnection.id, prefillDatabase: "analytics_dw", prefillSchema: "public" }, onOpenChange);
+
+  const triggers = [...host.querySelectorAll<HTMLElement>('[data-slot="select-trigger"]')];
+  expect(triggers).toHaveLength(3);
+  for (const trigger of triggers) {
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('.database-export-options [data-reka-select-viewport] [role="option"]').length).toBeGreaterThan(1);
+    });
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).toBeNull());
+  }
+
+  const cancel = [...host.querySelectorAll<HTMLButtonElement>('[data-slot="dialog-footer"] button')].find((button) => button.textContent?.trim() === "transfer.cancel")!;
+  expect(cancel.querySelector("svg.lucide-x")).not.toBeNull();
+  cancel.click();
+  expect(onOpenChange).toHaveBeenCalledWith(false);
 });

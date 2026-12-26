@@ -1299,11 +1299,11 @@ watch(
               <SelectTrigger class="h-8 w-full text-xs">
                 <div class="flex min-w-0 items-center gap-2">
                   <DatabaseIcon v-if="connectionId" :db-type="connectionIconType(connectionId)" class="w-3.5 h-3.5 shrink-0" />
-                  <SelectValue :placeholder="t('diff.selectConnection')" />
+                  <SelectValue class="min-w-0 truncate" :placeholder="t('diff.selectConnection')" />
                 </div>
               </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                <SelectItem v-for="c in sqlConnections" :key="c.id" :value="c.id">
+              <SelectContent position="popper" align="start" class="database-export-options" hide-scroll-buttons>
+                <SelectItem v-for="c in sqlConnections" :key="c.id" :value="c.id" :title="c.name">
                   <div class="flex min-w-0 items-center gap-2">
                     <DatabaseIcon :db-type="c.driver_profile || c.db_type" class="w-3.5 h-3.5 shrink-0" />
                     <ConnectionGroupBadge :connection-id="c.id" />
@@ -1353,7 +1353,7 @@ watch(
                 <SelectTrigger class="h-8 w-full text-xs">
                   <SelectValue :placeholder="t('diff.selectDatabase')" />
                 </SelectTrigger>
-                <SelectContent position="popper" align="start">
+                <SelectContent position="popper" align="start" class="database-export-options" hide-scroll-buttons>
                   <SelectItem v-for="db in databases" :key="db" :value="db">{{ db }}</SelectItem>
                 </SelectContent>
               </Select>
@@ -1365,7 +1365,7 @@ watch(
                 <SelectTrigger class="h-8 w-full text-xs">
                   <SelectValue :placeholder="t('diff.selectSchema')" />
                 </SelectTrigger>
-                <SelectContent position="popper" align="start">
+                <SelectContent position="popper" align="start" class="database-export-options" hide-scroll-buttons>
                   <SelectItem v-if="store.getConfig(connectionId)?.db_type === 'postgres'" :value="POSTGRES_ALL_SCHEMAS">{{ t("databaseExport.allSchemas") }}</SelectItem>
                   <SelectItem v-for="s in schemas" :key="s" :value="s">{{ s }}</SelectItem>
                 </SelectContent>
@@ -1614,6 +1614,7 @@ watch(
       <DialogFooter>
         <template v-if="!isExporting && !exportDone && !exportError && !exportCancelled">
           <Button variant="outline" size="sm" @click="open = false">
+            <X class="w-3.5 h-3.5 mr-1.5" />
             {{ t("transfer.cancel") }}
           </Button>
           <Button size="sm" :disabled="!canExport" @click="startExport">
@@ -1646,6 +1647,35 @@ watch(
 </template>
 
 <style scoped>
+/* Keep the scrollbar reachable even when a name exceeds the window width. */
+:global(.database-export-options) {
+  max-width: var(--reka-select-content-available-width);
+}
+
+:global(.database-export-options [data-slot="select-item"] > span:last-child) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Reka hides the native scrollbar on its portalled viewport in favor of scroll buttons. */
+:global(.database-export-options [data-reka-select-viewport]) {
+  scrollbar-width: auto;
+}
+
+:global(.database-export-options [data-reka-select-viewport]::-webkit-scrollbar) {
+  display: block;
+  width: var(--dbx-workspace-scrollbar-size);
+}
+
+:global(.database-export-options [data-reka-select-viewport]::-webkit-scrollbar-thumb) {
+  border-radius: 999px;
+  background: var(--dbx-workspace-scrollbar-thumb);
+}
+
+:global(.database-export-options [data-reka-select-viewport]::-webkit-scrollbar-thumb:hover) {
+  background: var(--dbx-workspace-scrollbar-thumb-active);
+}
+
 .database-export-progress-indeterminate {
   width: 42%;
   animation: database-export-progress-slide 1.15s ease-in-out infinite;

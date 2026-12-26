@@ -947,6 +947,7 @@ const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMod
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
+const editShowQueryTabDatabaseIcon = ref(settingsStore.editorSettings.showQueryTabDatabaseIcon);
 const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
 const LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS: Record<string, string> = {
@@ -1541,6 +1542,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
+    showQueryTabDatabaseIcon: editShowQueryTabDatabaseIcon.value,
     tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
     dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea.value,
@@ -1686,7 +1688,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
   };
 }
 
-const editEditorSettingsBase = ref<EditorSettingsDraft>(editorSettingsDraftFromSettings(settingsStore.editorSettings));
+const editEditorSettingsBase = shallowRef(editorSettingsDraftFromSettings(settingsStore.editorSettings));
 const hasEditorDraftChanges = computed(() => editorSettingsDraftChanged(currentEditorSettingsDraft(), editEditorSettingsBase.value));
 
 // Defaults can also be changed from the result-grid menu while this dialog is
@@ -1697,11 +1699,11 @@ watch(
   ([pageSize, tableOpenPageSize, queryResultMaxRows]) => {
     if (editPageSize.value === editEditorSettingsBase.value.pageSize) {
       editPageSize.value = pageSize;
-      editEditorSettingsBase.value.pageSize = pageSize;
+      editEditorSettingsBase.value = { ...editEditorSettingsBase.value, pageSize };
     }
     if (editTableOpenPageSize.value === editEditorSettingsBase.value.tableOpenPageSize) {
       editTableOpenPageSize.value = tableOpenPageSize;
-      editEditorSettingsBase.value.tableOpenPageSize = tableOpenPageSize;
+      editEditorSettingsBase.value = { ...editEditorSettingsBase.value, tableOpenPageSize };
     }
     if (editQueryResultMaxRows.value === editEditorSettingsBase.value.queryResultMaxRows) {
       editQueryResultMaxRows.value = queryResultMaxRows;
@@ -2429,6 +2431,7 @@ function syncEditorSettingsDraftFromStore() {
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
+  editShowQueryTabDatabaseIcon.value = settingsStore.editorSettings.showQueryTabDatabaseIcon;
   editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
   editDataGridColumnCommentsInInfoArea.value = settingsStore.editorSettings.dataGridColumnCommentsInInfoArea;
@@ -2650,6 +2653,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
+  showQueryTabDatabaseIcon: editShowQueryTabDatabaseIcon,
   tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
   dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea,
@@ -3379,6 +3383,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
+    editShowQueryTabDatabaseIcon.value = DEFAULT_EDITOR_SETTINGS.showQueryTabDatabaseIcon;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
     editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
@@ -10386,6 +10391,10 @@ onUnmounted(() => {
               </div>
 
               <div class="settings-appearance-group">
+                <div data-settings-search-id="query-tab-database-icon-setting" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('query-tab-database-icon-setting')]">
+                  <Label for="query-tab-database-icon">{{ t("settings.showQueryTabDatabaseIcon") }}</Label>
+                  <Switch id="query-tab-database-icon" v-model="editShowQueryTabDatabaseIcon" />
+                </div>
                 <div data-settings-search-id="query-results-placement" :class="settingsSearchTargetClass('query-results-placement')" class="flex min-w-0 items-start justify-between gap-4">
                   <div class="min-w-0 space-y-1">
                     <Label for="query-results-on-right">{{ t("settings.queryResultsOnRight") }}</Label>

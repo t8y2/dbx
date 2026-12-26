@@ -42,6 +42,52 @@ describe("read-only write unlock", () => {
     expect(formatWriteUnlockRemaining(0)).toBe("0:00");
   });
 
+  it("distinguishes quoted DuckDB identifiers from write keywords", () => {
+    expect(sqlLooksLikeMutation('FROM orders SELECT "comment"', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('SELECT "into" FROM orders; FROM "delete" SELECT "a"";drop"', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('WITH "update" AS (SELECT 1) SELECT * FROM "update"', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('FROM orders SELECT "comment" INTO "archive"', "duckdb")).toBe(true);
+    expect(sqlLooksLikeMutation('FROM orders SELECT "comment"; DELETE FROM "orders"', "duckdb")).toBe(true);
+  });
+
+  it("scans DuckDB list elements without hiding writes after the list", () => {
+    expect(sqlLooksLikeMutation('FROM orders SELECT ["comment", "name"]', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('FROM orders SELECT [["delete"], ["update"]][1]', "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation("WITH src AS (SELECT ['drop', 'a;b'] AS tags) SELECT tags[1] FROM src", "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation('FROM orders SELECT ["into"] INTO archive', "duckdb")).toBe(true);
+    expect(sqlLooksLikeMutation('FROM orders SELECT ["name"]; DELETE FROM orders', "duckdb")).toBe(true);
+  });
+
+  it("only treats backslashes as escapes in DuckDB E-prefixed strings", () => {
+    expect(sqlLooksLikeMutation("SELECT [E'it\\'s;ok'] AS tags", "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation("SELECT e'it\\'s; DELETE FROM orders;'", "duckdb")).toBe(false);
+    expect(sqlLooksLikeMutation("SELECT E'it\\'s'; DELETE FROM orders", "duckdb")).toBe(true);
+    expect(sqlLooksLikeMutation("SELECT 'C:\\dir\\'; DELETE FROM orders", "duckdb")).toBe(true);
+  });
+
+  it("allows DuckDB reads and reports blocked operations even with a stale unlock", async () => {
+    const connection = { id: "analytics", db_type: "duckdb" as const, read_only: true };
+    const store = useReadOnlyUnlockStore();
+    store.rememberWindow(connection.id, 60_000);
+    expect(connectionIsEffectivelyReadOnly(connection)).toBe(true);
+    for (const sql of ["SELECT 1", "-- preview\nFROM orders", "FROM orders SELECT id; SELECT 2", "FROM orders SELECT replace(name, 'a', 'b')", "WITH src AS (SELECT name FROM orders) SELECT replace (name, 'a', 'b') FROM src"]) {
+      await expect(ensureReadOnlyWriteAccess({ connection, sql })).resolves.toBe(true);
+    }
+    expect(toast).not.toHaveBeenCalled();
+    expect(sqlLooksLikeMutation("FROM orders", "postgres")).toBe(true);
+    expect(sqlLooksLikeMutation("FROM orders SELECT replace(name, 'a', 'b'); INSERT INTO orders VALUES (1)", "duckdb")).toBe(true);
+    expect(sqlLooksLikeMutation("WITH src AS (SELECT 1) INSERT INTO orders SELECT * FROM src", "duckdb")).toBe(true);
+    for (const sql of ["FROM orders; DELETE FROM orders", "FROM orders SELECT id INTO archive", "UNKNOWN command"]) {
+      await expect(ensureReadOnlyWriteAccess({ connection, sql })).resolves.toBe(false);
+    }
+    await expect(ensureReadOnlyWriteAccess({ connection, treatAsMutation: true })).resolves.toBe(false);
+    expect(toast).toHaveBeenCalledTimes(4);
+    expect(toast).toHaveBeenCalledWith("connection.duckdbReadOnly", 5000);
+    expect(store.pending).toBeUndefined();
+    expect(unlockConnectionWrites).not.toHaveBeenCalled();
+    await expect(ensureReadOnlyWriteAccess({ connection: { ...connection, read_only: false }, sql: "DELETE FROM orders" })).resolves.toBe(true);
+  });
+
   it("never unlocks compatibility mode, even with a stale active window", async () => {
     const store = useReadOnlyUnlockStore();
     const connection = { id: "legacy", db_type: "mysql" as const, read_only: false, url_params: "dataCharset=GBK" };

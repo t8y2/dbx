@@ -2141,6 +2141,7 @@ export default withEnglishFallback({
     readOnly: "読み取り専用",
     readOnlyHint: "すべての書き込み操作（INSERT, UPDATE, DELETEなど）をブロックします",
     readOnlyExplanation: "読み取り専用モードでは、この接続への書き込みを直接ブロックします。データを変更するには、一時的に書き込みを解除する必要があります。",
+    duckdbReadOnly: "DuckDB の読み取り専用接続は一時的にロックを解除できません。書き込むには読み取り専用モードをオフにして再接続してください。",
     readOnlyBadge: "読み取り専用",
     proxy: "プロキシ",
     proxyType: "プロキシタイプ",

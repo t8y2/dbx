@@ -2669,6 +2669,7 @@ export default {
     docsNotesPath: "Notes file",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "Where documentation notes are stored. Leave empty to keep them in the app data directory, or point this at a file in your repository to review schema documentation in pull requests.",
+    duckdbReadOnly: "Read-only DuckDB connections cannot be temporarily unlocked. To write, disable read-only mode and reconnect.",
     readOnlyBadge: "Read-only",
     proxy: "Proxy",
     proxyType: "Proxy Type",

@@ -1557,6 +1557,7 @@ export default withEnglishFallback({
     docsNotesPath: "Not dosyası",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "Dokümantasyon notlarının saklandığı yer. Uygulama veri dizininde tutmak için boş bırakın veya şema dokümantasyonunu pull request'lerde incelemek için deponuzdaki bir dosyayı gösterin.",
+    duckdbReadOnly: "Salt okunur DuckDB bağlantılarının kilidi geçici olarak açılamaz. Yazmak için salt okunur modu kapatıp yeniden bağlanın.",
     readOnlyBadge: "Salt okunur",
     proxy: "Proxy",
     proxyType: "Proxy Türü",

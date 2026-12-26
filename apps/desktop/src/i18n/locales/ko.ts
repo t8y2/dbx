@@ -2186,6 +2186,7 @@ export default withEnglishFallback({
     docsNotesPath: "노트 파일",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "문서 노트를 저장할 위치입니다. 비워 두면 앱 데이터 디렉터리에 저장되며, 저장소 내 파일을 지정하면 스키마 문서를 풀 리퀘스트에서 검토할 수 있습니다.",
+    duckdbReadOnly: "DuckDB 읽기 전용 연결은 일시적으로 잠금을 해제할 수 없습니다. 쓰려면 읽기 전용 모드를 끄고 다시 연결하세요.",
     readOnlyBadge: "읽기 전용",
     proxy: "프록시",
     proxyType: "프록시 유형",

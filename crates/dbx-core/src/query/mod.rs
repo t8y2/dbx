@@ -936,7 +936,7 @@ pub async fn check_read_only_for_connection(state: &AppState, pool_key: &str, sq
             .map(|config| (config.id.clone(), config.name.clone(), config.db_type))
     };
     if let Some((connection_id, name, database_type)) = connection {
-        if !state.write_unlock_windows.is_active(&connection_id).await {
+        if database_type == DatabaseType::DuckDb || !state.write_unlock_windows.is_active(&connection_id).await {
             crate::query_execution_sql::check_read_only(sql, &name, database_type)?;
         }
     }
@@ -962,7 +962,7 @@ pub async fn check_read_only_for_connection_multi(
             .map(|config| (config.id.clone(), config.name.clone(), config.db_type))
     };
     if let Some((connection_id, name, database_type)) = connection {
-        if !state.write_unlock_windows.is_active(&connection_id).await {
+        if database_type == DatabaseType::DuckDb || !state.write_unlock_windows.is_active(&connection_id).await {
             for sql in statements {
                 crate::query_execution_sql::check_read_only(sql.as_ref(), &name, database_type)?;
             }
@@ -980,24 +980,33 @@ pub async fn connection_readonly_name(state: &AppState, connection_id: &str) -> 
     if mysql_data_charset_policy::enabled_for_connection(state, connection_id).await.unwrap_or(true) {
         return Some(format!("{connection_id} (MySQL dataCharset read-only)"));
     }
-    let name = {
+    let (name, database_type) = {
         let configs = state.configs.read().await;
-        configs.get(connection_id).filter(|c| c.read_only).map(|c| c.name.clone())?
+        configs.get(connection_id).filter(|c| c.read_only).map(|c| (c.name.clone(), c.db_type))?
     };
-    if state.write_unlock_windows.is_active(connection_id).await {
+    if database_type != DatabaseType::DuckDb && state.write_unlock_windows.is_active(connection_id).await {
         return None;
     }
     Some(name)
 }
 
-/// Shared by Desktop and Web; compatibility-readonly is never temporarily unlockable.
+/// Shared by Desktop and Web; physically read-only connections are never temporarily unlockable.
 pub async fn unlock_connection_writes_core(
     state: &AppState,
     connection_id: &str,
     duration_secs: u64,
 ) -> Result<u64, String> {
-    if !state.configs.read().await.contains_key(connection_id) {
-        return Err("Connection not found".into());
+    let (db_type, read_only) = state
+        .configs
+        .read()
+        .await
+        .get(connection_id)
+        .map(|config| (config.db_type, config.read_only))
+        .ok_or_else(|| "Connection not found".to_string())?;
+    if db_type == DatabaseType::DuckDb && read_only {
+        return Err(
+            "DuckDB read-only connections cannot be temporarily unlocked. Disable read-only and reconnect.".into()
+        );
     }
     mysql_data_charset_policy::reject_operation(state, connection_id, mysql_data_charset_policy::READ_ONLY).await?;
     state.write_unlock_windows.unlock(connection_id, duration_secs).await

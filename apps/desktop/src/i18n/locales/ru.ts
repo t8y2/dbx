@@ -2287,6 +2287,7 @@ export default withEnglishFallback({
     docsNotesPath: "Файл заметок",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "Где хранятся заметки документации. Оставьте пустым, чтобы хранить их в каталоге данных приложения, или укажите файл в вашем репозитории, чтобы просматривать документацию схемы в pull request.",
+    duckdbReadOnly: "Временная разблокировка соединений DuckDB в режиме только для чтения недоступна. Для записи отключите этот режим и подключитесь заново.",
     readOnlyBadge: "Только чтение",
     proxy: "Прокси",
     proxyType: "Тип прокси",

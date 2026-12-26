@@ -1853,6 +1853,7 @@ export default withEnglishFallback({
     docsNotesPath: "Plik notatek",
     docsNotesPathPlaceholder: "docs/dbx-docs.json",
     docsNotesPathHint: "Miejsce przechowywania notatek dokumentacji. Pozostaw puste, aby przechowywać je w katalogu danych aplikacji, lub wskaż plik w repozytorium, aby móc przeglądać zmiany dokumentacji schematu.",
+    duckdbReadOnly: "Połączeń DuckDB tylko do odczytu nie można tymczasowo odblokować. Aby zapisywać dane, wyłącz tryb tylko do odczytu i połącz się ponownie.",
     readOnlyBadge: "Tylko do odczytu",
     proxy: "Serwer proxy",
     proxyType: "Typ serwera proxy",

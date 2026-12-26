@@ -5,7 +5,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdout};
 use crate::wire as db;
 use crate::wire::{
     AttachedDatabaseConfig, DuckDbWorkerColumnParams, DuckDbWorkerConnectParams, DuckDbWorkerDatabaseParams,
-    DuckDbWorkerError, DuckDbWorkerExecuteParams, DuckDbWorkerMethod, DuckDbWorkerObjectSourceParams,
+    DuckDbWorkerError, DuckDbWorkerExecuteParams, DuckDbWorkerMethod, DuckDbWorkerObjectSourceParams, DuckDbWorkerPath,
     DuckDbWorkerRequest, DuckDbWorkerResponse, DuckDbWorkerTableParams,
 };
 
@@ -13,18 +13,22 @@ use crate::wire::{
 pub struct DuckDbWorkerSession {
     connection: Option<Arc<crate::connection::DuckDbConnection>>,
     attached_names: Vec<String>,
+    read_only: bool,
 }
 
 impl DuckDbWorkerSession {
     pub fn connect(&mut self, params: DuckDbWorkerConnectParams) -> Result<(), String> {
-        let path = expand_tilde(&params.path);
-        let connection = crate::connection::connect_path(&path)?;
+        let (path, read_only) = match params.path {
+            DuckDbWorkerPath::ReadWrite(path) => (path, false),
+            DuckDbWorkerPath::ReadOnly(path) => (path, true),
+        };
+        let connection = crate::connection::connect_path(&expand_tilde(&path), read_only)?;
         let mut attached_names = Vec::new();
         {
             let locked = connection.lock().map_err(|e| e.to_string())?;
             for attached in &params.attached_databases {
                 let path = expand_tilde(&attached.path);
-                crate::schema::duckdb_attach_database(&locked, &attached.name, &path)?;
+                crate::schema::duckdb_attach_database(&locked, &attached.name, &path, read_only)?;
                 attached_names.push(attached.name.clone());
             }
             if let Some(script) = params.init_script.as_deref() {
@@ -32,7 +36,7 @@ impl DuckDbWorkerSession {
                 // instead of parsing the SQL, so ATTACH without an alias,
                 // dynamic statements, and extension-specific syntax all count.
                 let before = duckdb_catalog_list(&locked)?;
-                crate::connection::run_init_script(&locked, script)?;
+                crate::connection::run_init_script(&locked, script, read_only)?;
                 for name in duckdb_catalog_list(&locked)? {
                     if !before.iter().any(|existing| existing.eq_ignore_ascii_case(&name))
                         && !attached_names.iter().any(|attached| attached.eq_ignore_ascii_case(&name))
@@ -44,6 +48,7 @@ impl DuckDbWorkerSession {
         }
         self.connection = Some(connection);
         self.attached_names = attached_names;
+        self.read_only = read_only;
         Ok(())
     }
 
@@ -143,7 +148,7 @@ impl DuckDbWorkerSession {
         let connection = self.connection.as_ref().ok_or("DuckDB worker is not connected")?.clone();
         let locked = connection.lock().map_err(|e| e.to_string())?;
         let path = expand_tilde(&attached.path);
-        crate::schema::duckdb_attach_database(&locked, &attached.name, &path)?;
+        crate::schema::duckdb_attach_database(&locked, &attached.name, &path, self.read_only)?;
         self.attached_names.push(attached.name);
         Ok(())
     }
@@ -528,18 +533,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worker_session_connects_to_memory_duckdb() {
-        let mut session = DuckDbWorkerSession::default();
-
-        session
-            .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
-                attached_databases: Vec::new(),
-                init_script: None,
-            })
-            .expect("connect");
-
-        assert_eq!(session.list_databases().expect("list databases")[0].name, "main");
+    fn worker_session_accepts_legacy_connect_requests_and_read_only_memory() {
+        for params in [serde_json::json!({"path": ":memory:"}), serde_json::json!({"readOnlyPath": ":memory:"})] {
+            let mut session = DuckDbWorkerSession::default();
+            session.connect(serde_json::from_value(params).unwrap()).expect("connect");
+            assert_eq!(session.list_databases().expect("list databases")[0].name, "main");
+        }
     }
 
     #[test]
@@ -547,7 +546,7 @@ mod tests {
         let mut session = DuckDbWorkerSession::default();
         session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: None,
             })
@@ -572,7 +571,7 @@ mod tests {
         let mut session = DuckDbWorkerSession::default();
         session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: Some("SET preserve_insertion_order = false".to_string()),
             })
@@ -627,7 +626,7 @@ mod tests {
         let mut session = DuckDbWorkerSession::default();
         session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: None,
             })
@@ -676,7 +675,7 @@ mod tests {
         let mut session = DuckDbWorkerSession::default();
         session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: None,
             })
@@ -716,7 +715,7 @@ mod tests {
         let mut session = DuckDbWorkerSession::default();
         session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: None,
             })
@@ -755,7 +754,7 @@ mod tests {
         );
         session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: Some(script),
             })
@@ -793,7 +792,7 @@ mod tests {
         let mut session = DuckDbWorkerSession::default();
         session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: Some(format!("ATTACH '{}';", attached_path.to_string_lossy().replace('\'', "''"))),
             })
@@ -813,7 +812,7 @@ mod tests {
         let mut session = DuckDbWorkerSession::default();
         let err = session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: Some("SELECT 1; SELECT * FROM missing_table;".to_string()),
             })
@@ -833,7 +832,7 @@ mod tests {
         let mut session = DuckDbWorkerSession::default();
         session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: None,
             })
@@ -892,7 +891,7 @@ mod tests {
         let mut session = DuckDbWorkerSession::default();
         session
             .connect(DuckDbWorkerConnectParams {
-                path: ":memory:".to_string(),
+                path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                 attached_databases: Vec::new(),
                 init_script: Some("SET preserve_insertion_order = false".to_string()),
             })
@@ -945,7 +944,7 @@ mod tests {
                     "req-connect",
                     DuckDbWorkerMethod::Connect,
                     DuckDbWorkerConnectParams {
-                        path: ":memory:".to_string(),
+                        path: DuckDbWorkerPath::ReadWrite(":memory:".to_string()),
                         attached_databases: Vec::new(),
                         init_script: None,
                     },

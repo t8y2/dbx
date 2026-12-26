@@ -394,7 +394,7 @@ mod tests {
              INSERT INTO analytics.metrics VALUES ('primary_schema_analytics');",
         )
         .expect("seed colliding primary schema");
-        crate::schema::duckdb_attach_database(&con, "analytics", attached_path.to_str().unwrap())
+        crate::schema::duckdb_attach_database(&con, "analytics", attached_path.to_str().unwrap(), false)
             .expect("attach analytics");
         let attached_names = vec!["analytics".to_string()];
 

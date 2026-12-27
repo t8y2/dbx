@@ -161,7 +161,8 @@ mod tests {
         fs::write(&executable, b"old").unwrap();
         let unexpected_auth = |_| panic!("writable parent should not need authorization");
         let valid = package(0o755);
-        for bad in [&package(0o644)[..], &valid[..valid.len() - 8]] {
+        let non_executable = package(0o644);
+        for bad in [non_executable.as_slice(), &valid[..valid.len() - 8]] {
             assert!(install(&app, bad, unexpected_auth).is_err());
             assert_eq!(fs::read(&executable).unwrap(), b"old");
         }

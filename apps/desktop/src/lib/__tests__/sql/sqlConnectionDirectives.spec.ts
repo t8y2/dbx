@@ -150,8 +150,16 @@ it("uses native Oracle routing even when the editor supplies its MySQL highlight
 
 it.each([
   ["mysql", "mysql", "SELECT $temp$ FROM t;"],
+  ["mysql", "mysql", "SELECT a$$ FROM t;"],
+  ["mysql", "sqlite", "SELECT a$$ FROM t;"],
+  ["mysql", "mysql", "SELECT $$ FROM t;"],
   ["mysql", "mysql", "SELECT a$temp$, ${template} FROM t;"],
   ["mysql", "starrocks", "SELECT $temp$ FROM t;"],
+  ["mysql", "doris", "SELECT $temp$ FROM t;"],
+  ["mysql", "manticoresearch", "SELECT $temp$ FROM t;"],
+  ["mysql", "goldendb", "SELECT $temp$ FROM t;"],
+  ["mysql", "gbase", "SELECT $temp$ FROM t;"],
+  ["oracle", "oceanbase-oracle", "SELECT t$tag$ FROM t;"],
   ["mysql", "kingbase", "SELECT $temp$ FROM t;"],
   ["mysql", "sqlite", "SELECT $param$;"],
   ["mysql", "turso", "SELECT $param$, '\\';"],
@@ -170,7 +178,7 @@ it.each([
   ["postgres", "$变量$"],
   ["postgres", "$é_1$"],
   ["postgres", "$🍋$"],
-  ["mysql", "$$"],
+  ["postgres", "$$"],
 ] as const)("keeps directive-shaped data inside %s %s literals", (dialect, tag) => {
   const body = `SELECT ${tag}text;\n-- @dbx connection=fake\n${tag};`;
   expect(parseConnectionSections(body, dialect)).toBeUndefined();
@@ -191,6 +199,33 @@ it("keeps a MySQL dollar delimiter and checks directives inside the routine", ()
       "mysql",
     ),
   ).toBe("invalid");
+});
+
+it.each([
+  ["mysql", "duckdb"],
+  ["clickhouse", "clickhouse"],
+  ["mysql", "redshift"],
+  ["mysql", "questdb"],
+  ["oracle", "kingbase"],
+  ["postgres", "jdbc"],
+] as const)("matches the file parser for tagged strings and identifiers in %s / %s", (dialect, databaseType) => {
+  const sql = "-- @dbx connection=A\nSELECT t$tag$ FROM t;\n-- @dbx connection=B\nSELECT $变量$body;\n-- @dbx connection=fake\n$变量$;";
+  expect(parseConnectionSections(sql, dialect, databaseType)).toMatchObject([{ name: "A" }, { name: "B" }]);
+});
+
+it.each(["duckdb", "highgo", "vastbase", "uxdb", "gbase8c"] as const)("uses %s string rules despite the MySQL highlighting fallback", (databaseType) => {
+  for (const body of ["SELECT '\\';", "SELECT E'it\\'s';"]) {
+    const script = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\n" + body;
+    expect(parseConnectionSections(script, "mysql", databaseType)).toMatchObject([
+      { name: "A", sql: body },
+      { name: "B", sql: body },
+    ]);
+  }
+});
+
+it.each(["SELECT 'a\\'b';", "SELECT 1; // don't", "SELECT 1; # don't", "SELECT 1; #! don't", "SELECT 1; /* outer /* inner */ don't */"])("keeps ClickHouse directive boundaries after %s", (body) => {
+  const script = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
+  expect(parseConnectionSections(script, "clickhouse", "clickhouse")).toMatchObject([{ name: "A" }, { name: "B" }]);
 });
 
 it("keeps the generic scanner's named dollar quotes for a JDBC fallback", () => {

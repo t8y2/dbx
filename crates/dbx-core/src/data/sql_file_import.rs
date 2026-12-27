@@ -90,6 +90,9 @@ impl SqlCompatibilityMode {
 #[derive(Debug, Clone)]
 struct SqlFileImportTarget {
     db_type: DatabaseType,
+    // Only the lexical parser uses JDBC fallback hints. Keep the import
+    // executor, table restore and transaction decisions on the original type.
+    parsing_dialect: DatabaseType,
     driver_profile: Option<String>,
     compatibility_mode: SqlCompatibilityMode,
 }
@@ -880,7 +883,7 @@ async fn execute_sql_file_content_inner(
     }
     let mut statements = split_sql_file_import_statements_with_control(
         file_content,
-        import_target.as_ref().map(|target| target.db_type),
+        import_target.as_ref().map(|target| target.parsing_dialect),
         import_target.as_ref().and_then(|target| target.compatibility_mode.as_mode_str()),
     );
 
@@ -1027,7 +1030,7 @@ async fn execute_sql_file_paths_with_options(
                 .as_ref()
                 .map(|target| {
                     SqlParsingOptions::for_database_type_and_compatibility(
-                        target.db_type,
+                        target.parsing_dialect,
                         target.compatibility_mode.as_mode_str(),
                     )
                 })
@@ -1038,7 +1041,7 @@ async fn execute_sql_file_paths_with_options(
             includes::prepare_sql_file_includes(
                 file_paths,
                 request.encoding,
-                target.as_ref().map(|target| target.db_type),
+                target.as_ref().map(|target| target.parsing_dialect),
                 options,
                 normalize_mysql_binary_literals,
                 &token,
@@ -2278,12 +2281,12 @@ impl StreamingSqlFileSplitter {
         let options = target
             .map(|target| {
                 SqlParsingOptions::for_database_type_and_compatibility(
-                    target.db_type,
+                    target.parsing_dialect,
                     target.compatibility_mode.as_mode_str(),
                 )
             })
             .unwrap_or_default();
-        Self::new(target.map(|target| target.db_type), options, zip_package)
+        Self::new(target.map(|target| target.parsing_dialect), options, zip_package)
     }
 
     // The editor ends a line comment on either CR or LF. Normalize only the
@@ -2541,12 +2544,12 @@ impl SqlServerBatchSplitter {
                         self.lexical_state = SqlServerLexicalState::Normal;
                     }
                 }
-                SqlServerLexicalState::BlockComment(depth) if ch == '/' && chars.peek() == Some(&'*') => {
-                    self.batch.push(chars.next().unwrap());
+                SqlServerLexicalState::BlockComment(depth) if ch == '/' && chars.next_if_eq(&'*').is_some() => {
+                    self.batch.push('*');
                     self.lexical_state = SqlServerLexicalState::BlockComment(depth + 1);
                 }
-                SqlServerLexicalState::BlockComment(depth) if ch == '*' && chars.peek() == Some(&'/') => {
-                    self.batch.push(chars.next().unwrap());
+                SqlServerLexicalState::BlockComment(depth) if ch == '*' && chars.next_if_eq(&'/').is_some() => {
+                    self.batch.push('/');
                     self.lexical_state = if depth == 1 {
                         SqlServerLexicalState::Normal
                     } else {
@@ -2865,12 +2868,14 @@ async fn sql_file_import_target(state: &AppState, connection_id: &str, database:
     } else {
         SqlCompatibilityMode::NotApplicable
     };
+    let db_type = crate::query::statement_split_database_type(&config);
     Some(SqlFileImportTarget {
         // Split with the connection's statement-splitting dialect, not its
         // routing `db_type`: a JDBC SQL Server connection keeps control-flow
         // batches whole (#13514), a JDBC Oracle connection keeps PL/SQL units
         // whole. The rest of the import still routes on the raw `db_type`.
-        db_type: crate::query::statement_split_database_type(&config),
+        db_type,
+        parsing_dialect: crate::sql::sql_file_parsing_dialect(&config, db_type),
         driver_profile: config.driver_profile,
         compatibility_mode,
     })
@@ -3936,6 +3941,7 @@ mod tests {
             &request,
             Some(&SqlFileImportTarget {
                 db_type: DatabaseType::Postgres,
+                parsing_dialect: DatabaseType::Postgres,
                 driver_profile: None,
                 compatibility_mode: SqlCompatibilityMode::NotApplicable
             }),
@@ -3946,6 +3952,7 @@ mod tests {
             &request,
             Some(&SqlFileImportTarget {
                 db_type: DatabaseType::Mysql,
+                parsing_dialect: DatabaseType::Mysql,
                 driver_profile: None,
                 compatibility_mode: SqlCompatibilityMode::NotApplicable
             }),
@@ -5140,6 +5147,7 @@ mod tests {
     fn relational_constraint_bypass_kind_covers_postgres_family_and_sqlserver() {
         let target = |db_type| SqlFileImportTarget {
             db_type,
+            parsing_dialect: db_type,
             driver_profile: None,
             compatibility_mode: SqlCompatibilityMode::NotApplicable,
         };

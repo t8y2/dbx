@@ -1,7 +1,7 @@
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { isMysqlRoutineBlockDatabase, isSqliteTriggerBlockDatabase, splitSqlStatementRanges } from "./sqlStatementRanges";
 import { matchDollarQuoteTag, tokenizeSqlSemantic } from "./semantic/tokens";
-import { SQL_REGION_DOLLAR_QUOTES } from "@/lib/editor/sqlRegionDialectPolicy";
+import { SQL_REGION_DOLLAR_QUOTES, SQL_REGION_STRING_POLICIES } from "@/lib/editor/sqlRegionDialectPolicy";
 import type { SqlStatementSyntaxDialect } from "./sqlParameters";
 import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
@@ -45,9 +45,12 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
   // Kingbase uses the selected compatibility dialect for lexical rules.
   const profile = databaseType && databaseType !== "kingbase" ? databaseType : dialect === "soql" ? undefined : dialect;
   const sqlite = isSqliteTriggerBlockDatabase(profile);
-  const parser = sqlite ? profile : dialect;
-  const postgresTags = dialect === "postgres" || (profile && SQL_REGION_DOLLAR_QUOTES[profile] === "tagged");
-  const anonymousOnly = sqlite || isMysqlRoutineBlockDatabase(profile);
+  // A MySQL highlighter does not imply MySQL backslash escapes. These
+  // tagged dialects follow the PostgreSQL distinction between '...' and E'...'.
+  const postgresStrings = profile && SQL_REGION_DOLLAR_QUOTES[profile] === "tagged" && SQL_REGION_STRING_POLICIES[profile] === "escape";
+  const parser = sqlite ? profile : postgresStrings ? "postgres" : dialect;
+  const postgresTags = dialect === "postgres" || (databaseType === "kingbase" && dialect === "oracle") || (profile && SQL_REGION_DOLLAR_QUOTES[profile] === "tagged");
+  const disableDollarQuotes = profile === "oceanbase-oracle" || sqlite || profile === "gbase" || isMysqlRoutineBlockDatabase(profile);
   const tags = new Map<number, string>();
   // A semicolon inside a stored routine is not a safe routing boundary.
   // Use the same dialect-aware statement ranges as the editor (including
@@ -56,13 +59,14 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
   // custom terminators can never hide comments from the semantic tokenizer.
   const statements = splitSqlStatementRanges(sql, parser === "soql" ? undefined : parser, {
     dollarQuoteTagAt(input, index) {
+      if (disableDollarQuotes) return;
       const tag = postgresTags ? postgresTagAt(input, index) : matchDollarQuoteTag(input, index);
-      if (!tag || (anonymousOnly && tag !== "$$")) return;
+      if (!tag) return;
       tags.set(index, tag);
       return tag;
     },
   });
-  const tokens = tokenizeSqlSemantic(sql, parser, { mysqlBackslashEscape: parser === "mysql", dollarQuoteTagAt: (_, index) => tags.get(index) });
+  const tokens = tokenizeSqlSemantic(sql, parser, { mysqlBackslashEscape: parser === "mysql" || parser === "clickhouse", dollarQuoteTagAt: (_, index) => tags.get(index) });
   let statementIndex = 0;
   const sections: SqlSection[] = [];
   let marker: { name: string; end: number } | undefined;

@@ -152,7 +152,8 @@ export function tokenizeSqlSemantic(
       }
     }
 
-    if (ch === "#" && (dialectId === "mysql" || dialectId === "doris")) {
+    const clickHouseComment = dialectId === "clickhouse" && ((ch === "/" && next === "/") || (ch === "#" && (next === " " || next === "!")));
+    if (clickHouseComment || (ch === "#" && (dialectId === "mysql" || dialectId === "doris"))) {
       index += 1;
       while (index < input.length && input[index] !== "\n" && input[index] !== "\r") index += 1;
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
@@ -167,9 +168,9 @@ export function tokenizeSqlSemantic(
 
     if (ch === "/" && next === "*") {
       index += 2;
-      // PostgreSQL and SQL Server allow block comments to nest; a plain scan
+      // PostgreSQL, ClickHouse and SQL Server allow block comments to nest; a plain scan
       // would stop at the inner `*/` and tokenize the rest as SQL.
-      if (dialectId === "postgres" || dialectId === "sqlserver") {
+      if (dialectId === "postgres" || dialectId === "clickhouse" || dialectId === "sqlserver") {
         let commentDepth = 1;
         while (index < input.length && commentDepth > 0) {
           if (input[index] === "/" && input[index + 1] === "*") {

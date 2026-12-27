@@ -14379,6 +14379,32 @@ fn rebuild_drop_table_sql(
     })
 }
 
+async fn check_mysql_doris_rebuild(
+    state: &AppState,
+    request: &TransferRequest,
+    target: &DatabaseType,
+) -> Result<(), String> {
+    if !matches!(target, DatabaseType::Mysql | DatabaseType::Doris) {
+        return Ok(());
+    }
+    let configs = state.configs.read().await;
+    let Some(source) = configs.get(&request.source_connection_id) else {
+        return Err(format!("Connection config not found: {}", request.source_connection_id));
+    };
+    let Some(destination) = configs.get(&request.target_connection_id) else {
+        return Err(format!("Connection config not found: {}", request.target_connection_id));
+    };
+    if mysql_doris::is_pair(
+        &effective_transfer_database_type(source),
+        target,
+        source.driver_profile.as_deref(),
+        destination.driver_profile.as_deref(),
+    ) {
+        return Err(mysql_doris::rebuild_error());
+    }
+    Ok(())
+}
+
 /// Build the SQL plan preview for a `drop_target_before_create` transfer.
 ///
 /// Pure planning and deliberately lightweight: it resolves target names, derives backup
@@ -14392,6 +14418,7 @@ async fn build_rebuild_preview(
     target_db_type: &DatabaseType,
     target_pool_key: &str,
 ) -> Result<TransferRebuildPreview, String> {
+    check_mysql_doris_rebuild(state, request, target_db_type).await?;
     // Resolve target names first, exactly like the rename pre-pass, so the preview cannot
     // disagree with execution about which table exists or what it will be renamed to.
     let mut resolved: Vec<(String, String, bool)> = Vec::with_capacity(request.tables.len());
@@ -15790,6 +15817,7 @@ pub async fn rename_tables_to_backup<F>(
 where
     F: FnMut(TransferProgress),
 {
+    check_mysql_doris_rebuild(state, request, &target_db_type).await?;
     check_data_charset_transfer(state, request).await?;
     let source_pool_key = ensure_transfer_pool(
         state,

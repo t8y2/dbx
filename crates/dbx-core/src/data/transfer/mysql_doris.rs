@@ -13,6 +13,34 @@ pub(super) fn is_pair(
         && db::doris::is_native_profile(target, target_profile)
 }
 
+// A MySQL connection can point at Doris. Do not let the MySQL rebuild
+// path rename an existing table before discovering that its constraints
+// and table model cannot be recreated by the converter.
+pub(super) fn rebuild_error() -> String {
+    format!(
+        "{}: rebuilding tables is not supported for Doris.",
+        crate::transfer_rebuild::DROP_TARGET_UNSUPPORTED_DATABASE
+    )
+}
+
+pub(super) fn target_schema<'a>(request: &'a TransferRequest, target: &DatabaseType) -> Result<&'a str, String> {
+    if request.drop_target_before_create {
+        return Err(rebuild_error());
+    }
+    if resolve_external_transfer_catalog(request.target_catalog.as_deref(), target).is_some() {
+        return Err("MySQL to Doris table creation requires the internal catalog".into());
+    }
+    // The MySQL profile writes through the selected database, without schema
+    // qualification. Never create a different table from the one INSERT uses.
+    if *target == DatabaseType::Mysql {
+        if !request.target_schema.is_empty() && request.target_schema != request.target_database {
+            return Err("Doris target schema must match the selected MySQL connection database".into());
+        }
+        return Ok("");
+    }
+    Ok(&request.target_schema)
+}
+
 fn column_type(column: &db::ColumnInfo) -> Result<String, String> {
     let raw = column.data_type.trim().to_ascii_uppercase();
     let base = raw.split(['(', ' ']).next().unwrap_or_default();

@@ -842,7 +842,10 @@ const sqliteSchemaRevision = ref<string>();
 const foreignKeys = ref<EditableStructureForeignKey[]>([]);
 const foreignKeyDefinitionBusy = ref(false);
 const foreignKeyReferenceColumns = ref<Record<string, ColumnInfo[]>>({});
+const foreignKeyReferenceSchemas = ref<string[]>([]);
+const foreignKeyReferenceTables = ref<Record<string, string[]>>({});
 const foreignKeyReferenceListPrefix = `oracle-fk-columns-${uuid()}`;
+const foreignKeyReferenceSchemaListId = `${foreignKeyReferenceListPrefix}-schemas`;
 const constraints = ref<ConstraintInfo[]>([]);
 const constraintsLoaded = ref(false);
 // Structured PostgreSQL partitioning view (partitioned parent, its descendant
@@ -6882,6 +6885,7 @@ function canEditForeignKeyDraft(foreignKey: EditableStructureForeignKey): boolea
 
 async function editOracleForeignKey(foreignKey: EditableStructureForeignKey) {
   if (!isOracleForeignKeyEditor.value || foreignKeyDefinitionBusy.value || saving.value || foreignKeysLoading.value || !foreignKey.original) return;
+  void loadOracleForeignKeyTargetOptions();
   const target = { ...primaryKeyTarget(), databaseType: databaseType.value === "oracle" ? ("oracle" as const) : ("oceanbase-oracle" as const) };
   const identity = JSON.stringify(target);
   foreignKeyDefinitionBusy.value = true;
@@ -6956,6 +6960,7 @@ function setOracleForeignKeyTarget(foreignKey: EditableStructureForeignKey, valu
   if (next === (schema ? foreignKey.refSchema : foreignKey.refTable)) return;
   if (schema) foreignKey.refSchema = next;
   else foreignKey.refTable = next;
+  if (schema) void loadOracleForeignKeyTables(foreignKey);
   foreignKey.refColumns = foreignKey.columns?.map(() => "");
   foreignKeyReferenceColumns.value[foreignKey.id] = [];
   syncForeignKeyPairText(foreignKey);
@@ -10463,6 +10468,8 @@ watch(
                   </div>
                   <Button variant="outline" size="sm" :disabled="!canEditForeignKeyDraft(fk)" @click="addOracleForeignKeyPair(fk)">{{ t("structureEditor.addColumn") }}</Button>
                   <datalist :id="foreignKeyReferenceListId(fk)"><option v-for="choice in foreignKeyReferenceColumns[fk.id] ?? []" :key="choice.name" :value="choice.name" /></datalist>
+                  <datalist :id="`${foreignKeyReferenceListPrefix}-${fk.id}-tables`"><option v-for="table in foreignKeyReferenceTables[fk.id] ?? []" :key="table" :value="table" /></datalist>
+                  <datalist :id="foreignKeyReferenceSchemaListId"><option v-for="schema in foreignKeyReferenceSchemas" :key="schema" :value="schema" /></datalist>
                   <div v-if="fk.oracleState" class="flex flex-wrap gap-3" data-oracle-foreign-key-state>
                     <label class="flex items-center gap-1"
                       ><input type="checkbox" data-oracle-foreign-key-enabled :class="structureCheckboxClass" :checked="fk.oracleState.enabled" :disabled="!canEditForeignKeyDraft(fk)" @change="setOracleForeignKeyState(fk, 'enabled', ($event.target as HTMLInputElement).checked)" />{{

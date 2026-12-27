@@ -234,6 +234,14 @@ impl ClickHouseStreamParser {
             return Ok(None);
         }
 
+        // Some versions emit the exception as a standalone JSON string.
+        // JSONCompactEachRow wraps real rows in arrays, even for one column.
+        if line.trim_start().starts_with('"') {
+            if let Ok(message) = serde_json::from_str::<String>(line) {
+                return Err(format!("ClickHouse error: {message}"));
+            }
+        }
+
         match self.line_index {
             0 => {
                 self.columns = parse_stream_string_array(line, "column names")?;
@@ -292,6 +300,11 @@ fn process_stream_buffer(
     on_item: &mut impl FnMut(ClickHouseQueryStreamItem) -> Result<(), String>,
 ) -> Result<(), String> {
     while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+        let marker = b"__exception__\r\n";
+        let line_start = buffer.strip_prefix(b"\r\n").unwrap_or(buffer);
+        if line_start.starts_with(marker) || marker.starts_with(line_start) {
+            break;
+        }
         let line_bytes: Vec<u8> = buffer.drain(..=newline).collect();
         let line_bytes = &line_bytes[..line_bytes.len().saturating_sub(1)];
         // String 列可以存任意字节，JSONCompactEachRow* 不校验 UTF-8 就原样输出；
@@ -437,8 +450,20 @@ fn clickhouse_exception_frame<'a>(body: &'a [u8], tag: &str) -> Option<&'a [u8]>
     // The length includes the line feed ClickHouse appends to the message.
     let message_start = footer_start.checked_sub(length.parse::<usize>().ok()?)?;
     let opening = format!("\r\n__exception__\r\n{tag}\r\n");
-    frame[..message_start].strip_suffix(opening.as_bytes())?;
+    let prefix = &frame[..message_start];
+    if !prefix.ends_with(opening.as_bytes()) && prefix != &opening.as_bytes()[2..] {
+        return None;
+    }
     Some(&frame[message_start..footer_start])
+}
+
+fn stream_exception_message<'a>(body: &'a [u8], tag: Option<&str>) -> Option<&'a [u8]> {
+    if let Some(tag) = tag {
+        return clickhouse_exception_frame(body, tag);
+    }
+    // Older servers prefix an out-of-format error with an untagged marker.
+    let message = body.strip_prefix(b"\r\n").unwrap_or(body).strip_prefix(b"__exception__\r\n")?;
+    (!message.is_empty()).then_some(message)
 }
 
 async fn stream_query_once(
@@ -463,15 +488,34 @@ async fn stream_query_once(
         client.extra_params.as_deref(),
     );
     log::info!("[clickhouse] stream query url={url} user={:?} has_pass={}", client.username, client.password.is_some());
-    let req = build_request(client, client.http.post(&url).body(sql.to_string()));
-    let resp = req.send().await.map_err(|e| format!("ClickHouse request failed: {e}"))?;
-    log::info!("[clickhouse] stream response status={}", resp.status());
-    if !resp.status().is_success() {
+    let mut use_out_of_format_errors = true;
+    let resp = loop {
+        let request_url = if use_out_of_format_errors {
+            format!("{url}&http_write_exception_in_output_format=0")
+        } else {
+            url.clone()
+        };
+        let req = build_request(client, client.http.post(request_url).body(sql.to_string()));
+        let resp = req.send().await.map_err(|e| format!("ClickHouse request failed: {e}"))?;
+        log::info!("[clickhouse] stream response status={}", resp.status());
+        if resp.status().is_success() {
+            break resp;
+        }
         let body = resp.text().await.unwrap_or_default();
+        if use_out_of_format_errors
+            && body.contains("http_write_exception_in_output_format")
+            && (body.contains("(READONLY)")
+                || body.contains("(UNKNOWN_SETTING)")
+                || body.contains("(SETTING_CONSTRAINT_VIOLATION)"))
+        {
+            use_out_of_format_errors = false;
+            continue;
+        }
         log::error!("[clickhouse] stream error body: {body}");
         return Err(format!("ClickHouse error: {body}"));
-    }
-
+    };
+    let exception_tag =
+        resp.headers().get("X-ClickHouse-Exception-Tag").and_then(|value| value.to_str().ok()).map(str::to_owned);
     let mut stream = resp.bytes_stream();
     let mut buffer = Vec::new();
     let mut parser = ClickHouseStreamParser::default();
@@ -501,14 +545,24 @@ async fn stream_query_once(
         let Some(chunk) = chunk else {
             break;
         };
-        let chunk = chunk.map_err(|e| format!("ClickHouse stream read failed: {e}"))?;
-        buffer.extend_from_slice(&chunk);
+        match chunk {
+            Ok(chunk) => buffer.extend_from_slice(&chunk),
+            Err(error) => {
+                if let Some(message) = stream_exception_message(&buffer, exception_tag.as_deref()) {
+                    return Err(format!("ClickHouse error: {}", String::from_utf8_lossy(message)));
+                }
+                return Err(format!("ClickHouse stream read failed: {error}"));
+            }
+        }
         match process_stream_buffer(&mut buffer, &mut parser, &mut emit_item) {
             Err(error) if error == CLICKHOUSE_STREAM_ROW_LIMIT_REACHED => return Ok(()),
             result => result?,
         }
     }
 
+    if let Some(message) = stream_exception_message(&buffer, exception_tag.as_deref()) {
+        return Err(format!("ClickHouse error: {}", String::from_utf8_lossy(message)));
+    }
     match process_stream_remainder(&mut buffer, &mut parser, &mut emit_item) {
         Err(error) if error == CLICKHOUSE_STREAM_ROW_LIMIT_REACHED => Ok(()),
         result => result,
@@ -1277,6 +1331,75 @@ mod tests {
         });
 
         (format!("http://{address}"), server)
+    }
+
+    #[tokio::test]
+    async fn single_column_stream_keeps_error_like_text_and_reports_out_of_format_errors() {
+        let prefix = "[\"message\"]\n[\"String\"]\n[\"Code: 395. DB::Exception: legitimate text\"]\n";
+        let message = "Code: 395. DB::Exception: actual failure\n";
+        let tag = "abcdefghijklmnop";
+        let framed =
+            format!("{prefix}\r\n__exception__\r\n{tag}\r\n{message}{} {tag}\r\n__exception__\r\n", message.len());
+        let scalar = format!("{prefix}{}\n", serde_json::to_string(message).unwrap());
+        let legacy = format!("{prefix}__exception__\r\n{message}");
+        for (body, exception_tag, expected_error) in [
+            (prefix, None, None),
+            (legacy.as_str(), None, Some(message)),
+            (scalar.as_str(), None, Some(message)),
+            (framed.as_str(), Some(tag), Some(message)),
+        ] {
+            use tokio::io::AsyncWriteExt;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let body = body.to_owned();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                assert!(request.contains("http_write_exception_in_output_format=0"));
+                if expected_error.is_none() {
+                    write_http_response(
+                        &mut socket,
+                        "500 Internal Server Error",
+                        "Code: 164. DB::Exception: Cannot modify 'http_write_exception_in_output_format' setting in readonly mode. (READONLY)",
+                    )
+                    .await;
+                    drop(socket);
+                    socket = listener.accept().await.unwrap().0;
+                    let retry = read_http_request(&mut socket).await;
+                    assert!(!retry.contains("http_write_exception_in_output_format"));
+                }
+                let tag_header =
+                    exception_tag.map_or_else(String::new, |tag| format!("X-ClickHouse-Exception-Tag: {tag}\r\n"));
+                let headers =
+                    format!("HTTP/1.1 200 OK\r\n{tag_header}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+                socket.write_all(headers.as_bytes()).await.unwrap();
+                // Split the marker across HTTP chunks and omit the terminator on errors.
+                let split = (prefix.len() + 5).min(body.len());
+                for part in [&body[..split], &body[split..]].into_iter().filter(|part| !part.is_empty()) {
+                    socket.write_all(format!("{:x}\r\n{part}\r\n", part.len()).as_bytes()).await.unwrap();
+                }
+                if expected_error.is_none() {
+                    socket.write_all(b"0\r\n\r\n").await.unwrap();
+                }
+            });
+            let client = ChClient::new(&format!("http://{address}"), None, None, Duration::from_secs(5));
+            let mut rows = Vec::new();
+            let result =
+                stream_query_with_max_rows(&client, "default", "SELECT message FROM logs", None, None, |item| {
+                    if let ClickHouseQueryStreamItem::Row(row) = item {
+                        rows.push(row);
+                    }
+                    Ok(())
+                })
+                .await;
+            server.await.unwrap();
+            assert_eq!(rows, vec![vec![serde_json::json!("Code: 395. DB::Exception: legitimate text")]]);
+            if let Some(error) = expected_error {
+                assert_eq!(result.unwrap_err(), format!("ClickHouse error: {error}"));
+            } else {
+                result.unwrap();
+            }
+        }
     }
 
     #[test]

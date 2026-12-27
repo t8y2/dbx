@@ -88,6 +88,15 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   function restorePendingResultRun(tab: QueryTab, executionId: string): boolean {
     const runId = pendingResultRunRestores.get(executionId);
     pendingResultRunRestores.delete(executionId);
+    if (tab.pendingResultRun?.id === executionId && tab.pendingResultRun.parallel) {
+      if (tab.activeResultRunId) return true;
+      const sibling = tab.parallelResultRuns?.[tab.parallelResultRuns.length - 1];
+      if (sibling) {
+        selection.invalidate(tab);
+        projectResultRun(tab, sibling);
+        return true;
+      }
+    }
     if (!runId) return false;
     const run = tab.resultRuns?.find((item) => item.id === runId);
     if (!run || !resultRunHasPayload(run)) return false;
@@ -195,6 +204,8 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
       if (!action.current()) return true;
     }
 
+    const pending = tab.parallelResultRuns?.[tab.parallelResultRuns.length - 1] ?? (tab.pendingResultRun?.parallel ? tab.pendingResultRun : undefined);
+    if (pending && (await action.select(pending.id))) return true;
     tab.activeResultRunId = undefined;
     clearResultPayload(tab);
     return true;
@@ -404,6 +415,41 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
       tab.resultCacheState = run.resultCacheState;
     }
     evictInactiveResultRunPayloads(tab);
+  }
+
+  // A completion fills only its reserved slot. The user may already be
+  // inspecting another result, including another request still in flight.
+  function captureParallelResult(source: QueryTab, worker: QueryTab, pending: QueryResultRun) {
+    const primary = worker.results?.[0] ?? worker.result;
+    const run: QueryResultRun = {
+      id: pending.id,
+      title: pending.title,
+      sequence: pending.sequence,
+      sql: pending.sql,
+      createdAt: pending.createdAt,
+      connectionId: pending.connectionId,
+      ...captureRunState(worker),
+      sourceLabel: primary?.sourceLabel,
+      sourceLabelKind: primary?.sourceLabelKind,
+      sourceName: primary?.sourceName,
+      resultCacheKey: undefined,
+      resultGridRevision: uuid(),
+    };
+    source.resultRuns = insertResultRun(source.resultRuns ?? [], run);
+    if (source.pendingResultRun && source.pendingResultRun.id !== run.id && !source.pendingResultRun.previousRunId) {
+      source.pendingResultRun.previousRunId = run.id;
+      pendingResultRunRestores.set(source.pendingResultRun.id, run.id);
+    }
+    if ((source.activeResultRunId ?? source.pendingResultRun?.id) === run.id) {
+      selection.invalidate(source);
+      void persistResultRun(source, run);
+      projectResultRun(source, run);
+    }
+    transferResultCount(worker, source, worker.resultViewGeneration, run);
+    // The original read has now published. Its cancellation fallback must
+    // be eligible for eviction even if the user switched back to this run.
+    if (source.pendingResultRun?.id === run.id) source.pendingResultRun = undefined;
+    evictInactiveResultRunPayloads(source);
   }
 
   function captureMultiDbExecutionWorkerResult(sourceTabId: string, workerId: string, sql: string, execution: MultiDbResultRunExecution): string | undefined {
@@ -689,6 +735,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     releaseResultLargeValues,
     releaseReplacedResultLargeValues,
     captureDisplayedResultRun,
+    captureParallelResult,
     captureMultiDbExecutionWorkerResult,
     toggleResultAutoSave,
     setResultAutoSave,

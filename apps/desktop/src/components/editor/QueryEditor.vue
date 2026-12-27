@@ -130,7 +130,7 @@ import { SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight
 import { buildSqlShortcutExecutionSql, enabledSqlShortcutActions, resolveSqlShortcutForDatabase, uniqueSqlShortcutBindings } from "@/lib/sql/sqlShortcutActions";
 import { resolveSqlShortcutTableToken } from "@/lib/sql/sqlShortcutTableTarget";
 import { normalizeShortcutSettings, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
-import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { isExecuteSqlInNewResultTabShortcut, matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { createCapsLockShiftShortcutHandler, needsCapsLockGuard, type CapsLockShiftShortcutBinding } from "@/lib/editor/capsLockShiftShortcut";
 import { trimmedSelectionLayer } from "@/lib/editor/codemirrorTrimmedSelectionLayer";
 import { highlightActiveCursorLineGutter } from "@/lib/editor/codemirrorActiveLineGutter";
@@ -1691,14 +1691,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
         (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
         () => !props.isExecuting,
       );
-  const executeInNewResultTabBindings = props.hideExecutionControls
-    ? []
-    : createQueryEditorExecutionShortcutBindings(
-        shortcuts.executeSqlInNewResultTab,
-        requestExecuteInNewResultTab,
-        (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
-        () => !props.isExecuting,
-      );
+  const executeInNewResultTabBindings = props.hideExecutionControls ? [] : createQueryEditorExecutionShortcutBindings(shortcuts.executeSqlInNewResultTab, requestExecuteInNewResultTab, (currentView) => shouldBlockExecutionShortcut(undefined, currentView, true));
   const explainBindings = props.enableExplainShortcut
     ? createQueryEditorExecutionShortcutBindings(
         shortcuts.explainSql,
@@ -1997,7 +1990,7 @@ const vimDbxActionHandlers: Partial<Record<ShortcutActionId, (currentView: Edito
     return true;
   },
   executeSqlInNewResultTab: (currentView) => {
-    if (props.hideExecutionControls || shouldBlockExecutionShortcut(undefined, currentView)) return true;
+    if (props.hideExecutionControls || shouldBlockExecutionShortcut(undefined, currentView, true)) return true;
     requestExecuteInNewResultTab();
     return true;
   },
@@ -3596,8 +3589,8 @@ function unfoldAll(): boolean {
   return codeMirrorRuntime.codeMirrorUnfoldAll?.(view.value) ?? false;
 }
 
-function shouldBlockExecutionShortcut(event?: KeyboardEvent, currentView: EditorViewType | null = view.value): boolean {
-  if (props.isExecuting) return true;
+function shouldBlockExecutionShortcut(event?: KeyboardEvent, currentView: EditorViewType | null = view.value, newResult = false): boolean {
+  if (props.isExecuting && !newResult && !(event && isExecuteSqlInNewResultTabShortcut(event, settingsStore.editorSettings.shortcuts))) return true;
   if (event?.repeat) return true;
   if (event && !event.isComposing && event.keyCode !== 229 && event.key !== "Process") {
     // A stalled IME can drop compositionend; a real key proves it is over.

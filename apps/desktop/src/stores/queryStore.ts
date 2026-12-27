@@ -154,7 +154,7 @@ import { agentProtocolQueryResultMaxRows, capSinglePagePaginationLimit, effectiv
 import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
-import { classifySqlRisk } from "@/lib/sql/sqlRisk";
+import { classifySqlRisk, sqlSafetyText } from "@/lib/sql/sqlRisk";
 import { externalSqlFileDisplayTitles, normalizeExternalSqlPath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
 import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState } from "@/composables/useDataGridEditor";
 import { combineDataGridOrderByInputs, copyDataGridSortBuilderStatesForTab } from "@/composables/useDataGridSortBuilder";
@@ -293,6 +293,7 @@ function snapshotClosedTab(tab: QueryTab): QueryTab {
     executionId: undefined,
     executingResultRunId: undefined,
     pendingResultRun: undefined,
+    parallelResultRuns: undefined,
     isExplaining: false,
     explainExecutionId: undefined,
     txnSessionId: undefined,
@@ -1961,6 +1962,7 @@ export const useQueryStore = defineStore("query", () => {
       ...source,
       id,
       pendingResultRun: undefined,
+      parallelResultRuns: undefined,
       connectionId: target.connectionId,
       catalog: target.catalog,
       database: target.database,
@@ -2001,7 +2003,7 @@ export const useQueryStore = defineStore("query", () => {
 
   async function removeMultiDbExecutionWorker(workerId: string, scopeId?: string): Promise<void> {
     const worker = multiDbExecutionWorkers.get(workerId);
-    const transferredResultSessionId = worker?.resultSessionId && tabs.value.some((tab) => tab.resultRuns?.some((run) => run.resultSessionId === worker.resultSessionId)) ? worker.resultSessionId : undefined;
+    const transferredResultSessionId = worker?.resultSessionId && tabs.value.some((tab) => tab.resultRuns?.some((run) => run.resultSessionId === worker.resultSessionId && run.resultClientSessionId === worker.resultClientSessionId)) ? worker.resultSessionId : undefined;
     await closeResultSession(worker, transferredResultSessionId);
     if (transferredResultSessionId && worker) {
       for (const suffix of BACKGROUND_CLIENT_SESSION_SUFFIXES) {
@@ -2145,6 +2147,7 @@ export const useQueryStore = defineStore("query", () => {
     releaseResultLargeValues,
     releaseReplacedResultLargeValues,
     captureDisplayedResultRun,
+    captureParallelResult,
     captureMultiDbExecutionWorkerResult,
     toggleResultAutoSave,
     setResultAutoSave,
@@ -2230,11 +2233,13 @@ export const useQueryStore = defineStore("query", () => {
     if (liveTab?.id === tab.id) {
       const savedRunId = tab.activeResultRunId;
       Object.assign(tab, liveTab);
-      if (liveTab.pendingResultRun && !liveTab.activeResultRunId) {
+      if ((liveTab.pendingResultRun && !liveTab.activeResultRunId) || liveTab.parallelResultRuns?.some((run) => run.id === liveTab.activeResultRunId)) {
         const previous = tab.resultRuns?.find((run) => run.id === savedRunId);
         if (previous) projectResultRun(tab, previous);
+        else tab.activeResultRunId = undefined;
       }
       tab.pendingResultRun = undefined;
+      tab.parallelResultRuns = undefined;
       tab.isExecuting = false;
       tab.isCancelling = false;
       tab.queryExecutionStartedAt = undefined;
@@ -5026,7 +5031,7 @@ export const useQueryStore = defineStore("query", () => {
     clearDataGridStructuredFilterStatesForTab(id);
     clearDataGridSearchStatesForTab(id);
     if (tabs.value[idx].txnSessionId) void rollbackTransaction(id);
-    if (tabs.value[idx].isExecuting) void cancelTabExecution(id);
+    if (tabs.value[idx].isExecuting) cancelEditorExecutions(tabs.value[idx]);
     if (tabs.value[idx].isExplaining) void cancelTabExplain(id);
     if (tab.mode !== "pl-debug") {
       void closeResultSession(tabs.value[idx]);
@@ -5532,7 +5537,7 @@ export const useQueryStore = defineStore("query", () => {
       clearDataGridStructuredFilterStatesForTab(tab.id);
       clearDataGridSearchStatesForTab(tab.id);
       if (tab.txnSessionId) void rollbackTransaction(tab.id);
-      if (tab.isExecuting) void cancelTabExecution(tab.id);
+      if (tab.isExecuting) cancelEditorExecutions(tab);
       if (tab.isExplaining) void cancelTabExplain(tab.id);
       if (tab.mode !== "pl-debug") {
         void closeResultSession(tab);
@@ -5815,7 +5820,7 @@ export const useQueryStore = defineStore("query", () => {
     beginClosingBrowserState(tab.id);
     clearDataGridStructuredFilterStatesForTab(tab.id);
     clearDataGridSearchStatesForTab(tab.id);
-    if (tab.isExecuting) void cancelTabExecution(tab.id);
+    if (tab.isExecuting) cancelEditorExecutions(tab);
     if (tab.isExplaining) void cancelTabExplain(tab.id);
     void closeResultSession(tab);
     void closeClientConnectionSession(tab);
@@ -6445,6 +6450,7 @@ export const useQueryStore = defineStore("query", () => {
   function updateDatabase(id: string, database: string, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab || tab.database === database) return;
+    cancelParallelReads(tab);
     if (tab.isExplaining) void cancelTabExplain(id);
     const connection = useConnectionStore().getConfig(tab.connectionId);
     const preserveMysqlSession = tab.mode === "query" && tab.autoCommit !== false && connection?.db_type === "mysql" && effectiveDatabaseTypeForConnection(connection) === "mysql";
@@ -6482,6 +6488,7 @@ export const useQueryStore = defineStore("query", () => {
   function updateCatalog(id: string, catalog: string | undefined, database: string, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((candidate) => candidate.id === id);
     if (!tab || (tab.catalog === catalog && tab.database === database)) return;
+    cancelParallelReads(tab);
     if (tab.isExplaining) void cancelTabExplain(id);
     rollbackTabTransaction(tab);
     void closeResultSession(tab);
@@ -6512,6 +6519,7 @@ export const useQueryStore = defineStore("query", () => {
       void cancelTabExplain(id);
       clearExplain(tab);
     }
+    cancelParallelReads(tab);
     rollbackTabTransaction(tab);
     const clearsQuerySchema = tab.mode === "query" && tab.schema && !schema && supportsClearableQuerySchema(useConnectionStore().getConfig(tab.connectionId)?.db_type);
     if (clearsQuerySchema) {
@@ -6533,6 +6541,7 @@ export const useQueryStore = defineStore("query", () => {
   function updateConnection(id: string, connectionId: string, database = "", options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab || tab.connectionId === connectionId) return;
+    cancelParallelReads(tab);
     if (tab.isExplaining) void cancelTabExplain(id);
     rollbackTabTransaction(tab, { resetAutoCommit: true, resetAutoCommitDbType: useConnectionStore().getConfig(connectionId)?.db_type });
     void closeResultSession(tab);
@@ -6612,7 +6621,15 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  const { beginExecution, setExecuting, setExecutingWithId, setErrorResult, cancelTabExecution, redisMonitors, pendingResultRunPreparations } = createExecutionLifecycle({
+  const {
+    beginExecution,
+    setExecuting,
+    setExecutingWithId,
+    setErrorResult,
+    cancelTabExecution: cancelExecution,
+    redisMonitors,
+    pendingResultRunPreparations,
+  } = createExecutionLifecycle({
     findExecutionTab,
     targetEpoch: manualTransactionTargetEpoch,
     restorePendingResultRun,
@@ -6643,16 +6660,125 @@ export const useQueryStore = defineStore("query", () => {
     await executeCurrentSql(tab.sql);
   }
 
-  async function executeCurrentSql(
-    sql: string,
-    options?: { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; manualSelection?: true; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number },
-  ) {
+  type EditorSqlOptions = { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; manualSelection?: true; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number };
+  type EditorRead = { parallel?: boolean; output?: QueryTab };
+  const runningEditorReads = new WeakMap<QueryTab, { id: string; sql: string; promote: () => boolean }>();
+
+  function independentRead(tab: QueryTab, sql: string) {
+    if (tab.mode !== "query" || tab.objectSource || tab.typeManagementDraft || tab.autoCommit === false || tab.txnSessionId || tab.txnStatus || tab.autoCommitOpenTransaction || tab.isCancelling || tab.isExplaining) return false;
+    const dialect = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
+    // Limit this to the editor dialects covered here. A leading SELECT is
+    // insufficient for other drivers (e.g. delimiter-free T-SQL batches).
+    if (dialect !== "mysql" && dialect !== "oracle" && dialect !== "hive") return false;
+    if (splitSqlStatementRanges(sql, dialect).length !== 1) return false;
+    const { statements } = classifySqlRisk(sql, { dialect });
+    if (statements.length !== 1 || statements[0]?.risk !== "read" || !["select", "with"].includes(statements[0].firstKeyword ?? "")) return false;
+    // Separate client sessions cannot share locks, variables or a transaction.
+    const text = sqlSafetyText(sql, dialect);
+    if (/\b(?:into|update|delete|insert|merge|exec|execute|lock|for\s+share|nextval|currval|next\s+value\s+for)\b|@|:=/i.test(text)) return false;
+    if (dialect === "mysql" && /\b(?:get_lock|release_lock|release_all_locks|last_insert_id|service_get_\w+_locks|service_release_locks)\s*\(/i.test(text)) return false;
+    return dialect !== "hive" || !/\b(?:transform|map|reduce)\b/i.test(text);
+  }
+
+  function canStartParallelRead(tab: QueryTab, sql: string) {
+    if (!tab.isExecuting || pendingResultRunPreparations.has(tab) || !independentRead(tab, sql)) return false;
+    if (!tab.executionId) return !!tab.parallelResultRuns?.length;
+    const primary = runningEditorReads.get(tab);
+    return primary?.id === tab.executionId && independentRead(tab, primary.sql);
+  }
+
+  function cancelParallelReads(tab: QueryTab) {
+    const workers = tab.parallelResultRuns;
+    if (!workers?.length) return;
+    tab.parallelResultRuns = undefined;
+    if (workers.some((run) => run.id === tab.activeResultRunId)) tab.activeResultRunId = undefined;
+    if (!tab.executionId) setExecuting(tab.id, false);
+    for (const worker of workers) void cancelExecution(worker.id);
+  }
+
+  function cancelEditorExecutions(tab: QueryTab) {
+    cancelParallelReads(tab);
+    void cancelExecution(tab.id);
+  }
+
+  function cancelTabExecution(id: string) {
+    const tab = findExecutionTab(id);
+    const selected = tab?.parallelResultRuns?.find((run) => run.id === tab.activeResultRunId);
+    if (selected) return cancelExecution(selected.id);
+    if (!tab?.executionId && tab?.parallelResultRuns?.length) return cancelExecution(tab.parallelResultRuns[tab.parallelResultRuns.length - 1]!.id);
+    return cancelExecution(id);
+  }
+
+  async function executeParallelRead(tab: QueryTab, sql: string, options: EditorSqlOptions) {
+    if (!canStartParallelRead(tab, sql)) return false;
+    if (tab.executionId && !runningEditorReads.get(tab)?.promote()) return false;
+
+    const epoch = manualTransactionTargetEpoch(tab);
+    const scope = uuid();
+    const id = createMultiDbExecutionWorker(tab.id, tab, scope);
+    if (!id) return false;
+    const worker = multiDbExecutionWorkers.get(id)!;
+    worker.resultAutoSave = false;
+    worker.explainClientSessionId = undefined;
+    const sequence = nextResultRunSequence(tab);
+    const pending = { id, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: tab.connectionId };
+    tab.parallelResultRuns = [...(tab.parallelResultRuns ?? []), pending];
+    resultSelection.invalidate(tab);
+    projectResultRun(tab, pending);
+
+    const current = () => findExecutionTab(tab.id) === tab && manualTransactionTargetEpoch(tab) === epoch && tab.parallelResultRuns?.some((run) => run.id === id);
+    function detach() {
+      if (!tab.parallelResultRuns?.some((run) => run.id === id)) return;
+      const remaining = tab.parallelResultRuns.filter((run) => run.id !== id);
+      tab.parallelResultRuns = remaining.length ? remaining : undefined;
+      if (tab.activeResultRunId === id && !tab.resultRuns?.some((run) => run.id === id)) {
+        tab.activeResultRunId = undefined;
+        const fallback = remaining[remaining.length - 1] ?? tab.pendingResultRun ?? tab.resultRuns?.[tab.resultRuns.length - 1];
+        if (fallback) void resultSelection.setActiveResultRun(tab.id, fallback.id);
+      }
+      if (!tab.executionId) {
+        if (!remaining.length) setExecuting(tab.id, false);
+        else tab.queryExecutionStartedAt = remaining[0]!.createdAt;
+      }
+    }
+
+    // Cancellation can settle before the driver returns, or the driver may
+    // never return. Release both the slot and its private session exactly once.
+    let disposal: Promise<void> | undefined;
+    const dispose = () => (disposal ??= removeMultiDbExecutionWorker(id, scope));
+    const stop = watch(
+      () => worker.isExecuting,
+      (running) => {
+        if (!running && worker.cancelRequestCount) {
+          detach();
+          void dispose();
+        }
+      },
+      { flush: "sync" },
+    );
+    let transferred = false;
+    try {
+      const produced = await executeTabSql(id, sql, { ...options, resultBaseSql: sql, openInNewResultTab: false, editorRead: { parallel: true } });
+      if (!produced || !worker.result || !current() || worker.cancelRequestCount) return false;
+      captureParallelResult(tab, worker, pending);
+      transferred = true;
+      return worker;
+    } finally {
+      stop();
+      detach();
+      if (!transferred) void releaseResultLargeValues(worker.result, ...(worker.results ?? []));
+      await dispose();
+    }
+  }
+
+  async function executeCurrentSql(sql: string, options?: EditorSqlOptions) {
     // Execution targets the requesting tab; only fall back to the global
     // active tab when the caller did not (or could not) capture one.
     const executionTabId = options?.tabId ?? activeTabId.value;
     if (!executionTabId) return;
     const tab = tabs.value.find((item) => item.id === executionTabId);
-    if (tab && (tab.isExecuting || pendingResultRunPreparations.has(tab))) return false;
+    if (tab && pendingResultRunPreparations.has(tab)) return false;
+    if (tab?.isExecuting) return options?.openInNewResultTab ? executeParallelRead(tab, sql, options) : false;
     const previousGridKeys = tab ? resultGroupGridInstanceKeys(tab) : [];
     if (tab?.mode === "query") {
       tab.resultSortColumn = undefined;
@@ -6661,7 +6787,9 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultSortMode = undefined;
       tab.resultSortedSql = undefined;
     }
-    const producedResult = await executeTabSql(executionTabId, sql, { resultBaseSql: sql, resultSortedSql: undefined, ...options });
+    const editorRead: EditorRead = {};
+    const producedResult = await executeTabSql(executionTabId, sql, { resultBaseSql: sql, resultSortedSql: undefined, editorRead, ...options });
+    if (editorRead.parallel) return producedResult && editorRead.output ? editorRead.output : false;
     if (producedResult !== false) {
       const current = tabs.value.find((item) => item.id === executionTabId);
       if (current?.result) {
@@ -7839,12 +7967,16 @@ export const useQueryStore = defineStore("query", () => {
       targetContext?: SqlExecutionTargetContext;
       executionTarget?: MultiDbExecutionTarget;
       onExecutionStarted?: () => void;
+      editorRead?: EditorRead;
       batchResume?: BatchSqlResumeOptions;
     },
   ) {
     assertUpdateAllowsInteraction();
     const tab = findExecutionTab(id);
     if (!tab || !sql.trim()) return;
+    // A grid reload or sort must not take over the editor's execution slot
+    // while another result is still being published on this tab.
+    if (tab.parallelResultRuns?.length || tab.pendingResultRun?.parallel) return false;
     const paginationResult = (options?.preservePageOnFailure || options?.appendResult) && tab.result && !isQueryExecutionErrorResult(tab.result) ? tab.result : undefined;
     if (paginationResult && resultPaginationFailures.get(paginationResult)?.kind === "session-lost") return false;
     const previousPaginationCursor = options?.pagination?.sessionId ?? tab.resultSessionId ?? paginationResult?.session_id;
@@ -8047,6 +8179,42 @@ export const useQueryStore = defineStore("query", () => {
       reapplyLocalSort: !!options?.reapplyLocalSort,
       sqlLength: sql.length,
     });
+    // Keep the ordinary execution path intact until a second explicit read
+    // actually arrives. Reserve the first slot before starting its sibling.
+    const editorRead = options?.editorRead;
+    if (editorRead && !editorRead.parallel) {
+      runningEditorReads.set(tab, {
+        id: executionId,
+        sql,
+        promote() {
+          if (!execution.current()) return false;
+          if (editorRead.parallel) return true;
+          if (!tab.pendingResultRun) {
+            if (tab.result && !tab.activeResultRunId) captureDisplayedResultRun(tab, previousDisplayedSql);
+            if (tab.activeResultRunId) pendingResultRunRestores.set(executionId, tab.activeResultRunId);
+            const sequence = nextResultRunSequence(tab);
+            tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: tab.queryExecutionStartedAt ?? Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId };
+          }
+          tab.pendingResultRun.parallel = true;
+          tab.executingResultRunId = null;
+          editorRead.parallel = true;
+          return true;
+        },
+      });
+    }
+    // Process the original response on a separate surface too. Projecting it
+    // onto the shared grid even briefly would replace another run's cursor.
+    function publicationTarget() {
+      const current = execution.current();
+      if (!current || !editorRead?.parallel || !current.pendingResultRun) return current;
+      const output = reactive<QueryTab>({ ...current, id: executionId, resultRuns: undefined, parallelResultRuns: undefined, pendingResultRun: undefined });
+      // Background counts validate their owner before transferring to the
+      // retained result. Register this surface only during publication.
+      multiDbExecutionWorkers.set(executionId, output);
+      projectResultRun(output, current.pendingResultRun);
+      editorRead.output = output;
+      return output;
+    }
     let queryBaseSql = options?.resultBaseSql ?? sql;
     let sqlToExecute = sql;
     let sqlBeforeEditableRewrite = sql;
@@ -9405,7 +9573,7 @@ export const useQueryStore = defineStore("query", () => {
           ];
         }
       }
-      if (!execution.current() || (paginationResult && execution.cancelled())) {
+      if (!execution.current() || ((paginationResult || editorRead?.parallel) && execution.cancelled())) {
         releaseDiscardedResponse(responseResults);
         return false;
       }
@@ -9611,7 +9779,7 @@ export const useQueryStore = defineStore("query", () => {
           console.warn("[DBX] Failed to resolve SAP HANA CURRENT_SCHEMA", error);
         }
       }
-      const current = execution.current();
+      const current = publicationTarget();
       if (current) {
         if (paginationResult && execution.cancelled()) {
           releaseDiscardedResponse(results);
@@ -9852,13 +10020,13 @@ export const useQueryStore = defineStore("query", () => {
         // Only sync the displayed run when it is still the run this execution
         // targeted; switching result runs mid-execution must not overwrite the
         // run the user is now looking at.
-        if (lockedResultRunId === null || current.activeResultRunId === lockedResultRunId) {
+        if (!editorRead?.parallel && (lockedResultRunId === null || current.activeResultRunId === lockedResultRunId)) {
           syncDisplayedResultRun(current, queryBaseSql, captureResultRun);
         }
         if (!batchPagination && !options?.appendResult && !resultLimitReached && !totalRowCountResolved && (current.mode === "query" || current.mode === "data") && current.result) {
           void countQueryTotalRowsInBackground({
             tab: current,
-            worker: multiDbExecutionWorkers.has(id),
+            worker: !!editorRead?.parallel || multiDbExecutionWorkers.has(id),
             connectionId: executionConnectionId,
             database: executionDatabase,
             schema: executionSchema,
@@ -9945,7 +10113,8 @@ export const useQueryStore = defineStore("query", () => {
           tab.txnPossiblyDirty = true;
         }
       }
-      const current = execution.current();
+      if (editorRead?.parallel && execution.cancelled()) return false;
+      const current = publicationTarget();
       if (current) {
         failBatchSqlExecution(current, executionId, e, current.isCancelling === true);
         const restoredRetainedResult = captureResultRun && (current.isCancelling || !executionDispatched) && restorePendingResultRun(current, executionId);
@@ -10016,14 +10185,16 @@ export const useQueryStore = defineStore("query", () => {
         // must not receive this execution's error either.
         if (refreshActiveResultRun) {
           refreshFailedPreservingRun = true;
-        } else if (lockedResultRunId === null || current.activeResultRunId === lockedResultRunId) {
+        } else if (!editorRead?.parallel && (lockedResultRunId === null || current.activeResultRunId === lockedResultRunId)) {
           syncDisplayedResultRun(current, queryBaseSql, captureResultRun);
         }
       }
     } finally {
       unsubscribeQueryMessages?.();
       if (tableDataNativeSelectionBlockOwner) finishDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
-      const current = execution.current();
+      const owner = execution.current();
+      if (runningEditorReads.get(tab)?.id === executionId) runningEditorReads.delete(tab);
+      const current = owner && (editorRead?.output ?? owner);
       if (current) {
         if (producedResult && current.result && current.liveQueryMessages?.length) {
           const results = current.results?.length ? current.results : [current.result];
@@ -10036,14 +10207,19 @@ export const useQueryStore = defineStore("query", () => {
         const liveBatch = liveBatchSqlExecutions.get(current);
         if (liveBatch?.executionId === executionId) current.batchSqlExecution = liveBatch;
         finishBatchSqlExecution(current, executionId, current.isCancelling === true);
-        if (current.activeResultRunId && current.result && !refreshFailedPreservingRun) {
+        if (editorRead?.parallel && owner?.pendingResultRun) {
+          if (producedResult && editorRead.output?.result) captureParallelResult(owner, editorRead.output, owner.pendingResultRun);
+          else if (!owner.activeResultRunId) restorePendingResultRun(owner, executionId);
+          multiDbExecutionWorkers.delete(executionId);
+          owner.liveQueryMessages = undefined;
+        } else if (current.activeResultRunId && current.result && !refreshFailedPreservingRun) {
           // Same ownership rule as the completion syncs above: never write into a
           // run this execution did not target.
           if (current.executingResultRunId === null || current.activeResultRunId === current.executingResultRunId) {
             syncActiveResultRunFromDisplayed(current);
           }
         }
-        if (captureResultRun && !current.activeResultRunId) restorePendingResultRun(current, executionId);
+        if (!editorRead?.parallel && captureResultRun && !current.activeResultRunId) restorePendingResultRun(current, executionId);
         if (producedResult && replacedMultiResultGridKeys.length > 0 && current.results !== previousMultiResults) {
           for (const key of replacedMultiResultGridKeys) clearDataGridPendingSnapshot(key);
         }
@@ -11396,6 +11572,7 @@ export const useQueryStore = defineStore("query", () => {
     waitForQueryDisplayMetadata,
     captureResultLegacyValuesForExport,
     executeCurrentTab,
+    canStartParallelRead,
     executeCurrentSql,
     executeTabSql,
     recordResultPaginationFailure,

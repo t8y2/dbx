@@ -2989,7 +2989,9 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   /** Ephemeral result run targeted by the current execution; null means a new run is being produced. */
   executingResultRunId?: string | null;
   /** Explicit new result tab, kept out of saved runs until the request publishes a result. */
-  pendingResultRun?: QueryResultRun & { previousRunId?: string };
+  pendingResultRun?: QueryResultRun & { previousRunId?: string; parallel?: boolean };
+  /** In-flight editor reads with independent sessions. Never persisted as results. */
+  parallelResultRuns?: QueryResultRun[];
   isExplaining?: boolean;
   explainExecutionId?: string;
   /** Per-run connection session for explain flows that require session state. */

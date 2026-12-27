@@ -243,7 +243,8 @@ function persistedTabSql(tab: QueryTab): Pick<SavedOpenTab, "sql" | "sqlTruncate
 export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
   return tabs.filter(shouldPersistOpenTab).map((tab) => {
     const persistedSql = persistedTabSql(tab);
-    const activeResultRunId = tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId;
+    const viewingWorker = tab.parallelResultRuns?.some((run) => run.id === tab.activeResultRunId);
+    const activeResultRunId = viewingWorker ? (tab.pendingResultRun?.previousRunId ?? tab.resultRuns?.[tab.resultRuns.length - 1]?.id) : (tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId);
     return {
       id: tab.id,
       ...(typeof tab.createdAt === "number" ? { createdAt: tab.createdAt } : {}),
@@ -403,6 +404,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         typeSourceEditing: false,
         executingResultRunId: undefined,
         pendingResultRun: undefined,
+        parallelResultRuns: undefined,
         editorViewport: restoredEditorViewport(tab),
         editorSelection: restoredEditorSelection(tab, sql.length),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),

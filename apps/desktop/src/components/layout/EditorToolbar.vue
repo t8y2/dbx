@@ -738,9 +738,9 @@ defineExpose({
             variant="ghost"
             size="icon"
             class="h-6 w-6 text-violet-600 hover:bg-violet-500/10 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200"
-            :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining || !hasExecutableSql"
+            :disabled="activeTab.isCancelling || activeTab.isExplaining || !hasExecutableSql"
             :aria-label="t('settings.shortcutExecuteSqlInNewResultTab')"
-            @mousedown.prevent="onExecutePointerDown"
+            @mousedown.left.prevent="emit('executePointerDown')"
             @click="onExecuteInNewResultTabClick"
           >
             <SquarePlay class="h-3.5 w-3.5" />

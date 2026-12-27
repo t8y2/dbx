@@ -6,21 +6,33 @@ import { expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import i18n from "@/i18n";
 import { summarizeSelection } from "@/lib/dataGrid/gridSelection";
+import { capSinglePagePaginationLimit } from "@/lib/dataGrid/queryResultRowLimit";
 import { appendQueryResultSegment } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { DatabaseType, QueryResult } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
-async function clickLoadAll(first: QueryResult, totalRowCount: number, { databaseType = "sqlserver", nextRows, maxRows = 100_000, cancelReload = false }: { databaseType?: DatabaseType; nextRows?: QueryResult["rows"]; maxRows?: number; cancelReload?: boolean } = {}) {
+async function clickLoadAll(
+  first: QueryResult,
+  totalRowCount: number,
+  { databaseType = "sqlserver", nextRows, pageOffset = 0, maxRows = 100_000, cancelReload = false }: { databaseType?: DatabaseType; pageOffset?: number; nextRows?: QueryResult["rows"]; maxRows?: number; cancelReload?: boolean } = {},
+) {
   const pinia = createPinia();
   setActivePinia(pinia);
   useSettingsStore().updateEditorSettings({ dataGridRenderMode: "canvas", infiniteScroll: false, queryResultMaxRowsEnabled: true, queryResultMaxRows: maxRows });
   const result = shallowRef(first);
   const loading = shallowRef(false);
+  const offsetRef = shallowRef(pageOffset);
+  const pageLimit = shallowRef(100);
+  const executedPageLimit = shallowRef(100);
   const paginate = vi.fn((offset: number, limit: number, _where?: string, _orderBy?: string, append?: boolean) => {
     if (cancelReload) loading.value = true;
     if (!nextRows) return;
-    const page = { ...first, rows: nextRows.slice(offset, offset + limit), page_has_more: false };
+    const { limit: executedLimit } = capSinglePagePaginationLimit({ offset, limit }, maxRows);
+    offsetRef.value = append ? pageOffset : offset;
+    pageLimit.value = append ? 100 : limit;
+    executedPageLimit.value = executedLimit;
+    const page = { ...first, rows: nextRows.slice(offset, offset + executedLimit), page_has_more: first.page_has_more === undefined ? undefined : offset + executedLimit < nextRows.length };
     result.value = append ? appendQueryResultSegment(first, page, maxRows) : page;
   });
   const host = document.createElement("div");
@@ -32,8 +44,9 @@ async function clickLoadAll(first: QueryResult, totalRowCount: number, { databas
         databaseType,
         result: result.value,
         loading: loading.value,
-        pageOffset: 0,
-        pageLimit: 100,
+        pageOffset: offsetRef.value,
+        pageLimit: pageLimit.value,
+        executedPageLimit: executedPageLimit.value,
         totalRowCount,
         pageSql: databaseType === "sqlserver" ? "SELECT TOP 100 Row_ID, ManufacturerDeliveryQuantity FROM Deliveries" : "SELECT Row_ID, ManufacturerDeliveryQuantity FROM Deliveries LIMIT 100",
         paginationEnabled: true,
@@ -52,7 +65,7 @@ async function clickLoadAll(first: QueryResult, totalRowCount: number, { databas
       loading.value = false;
       await nextTick();
     }
-    return { calls: paginate.mock.calls, result: result.value, showsPageCount: !!host.querySelector("[data-pagination-total-pages]") };
+    return { calls: paginate.mock.calls, allLoaded: host.textContent?.includes(i18n.global.t("grid.allLoaded")), result: result.value, showsPageCount: !!host.querySelector("[data-pagination-total-pages]") };
   } finally {
     app.unmount();
     host.remove();
@@ -100,7 +113,28 @@ it("continues a live result cursor and does not requery an exhausted SQL Server 
 
 it.each([100, 101])("keeps the existing %i rows when the SQL result has reached the row cap", async (count) => {
   const first: QueryResult = { columns: ["Row_ID"], rows: Array.from({ length: count }, (_, i) => [i + 1]), truncated: true, page_has_more: true, affected_rows: 0, execution_time_ms: 0 };
-  const { calls, result } = await clickLoadAll(first, 369, { maxRows: 100 });
+  const { calls, result, showsPageCount, allLoaded } = await clickLoadAll(first, 369, { maxRows: 100 });
+  expect(showsPageCount).toBe(true);
+  expect(allLoaded).toBe(false);
   expect(calls).toHaveLength(0);
   expect(result).toBe(first);
+});
+
+it.each([undefined, true])("keeps discrete SQL pages reachable after a capped reload from page two (page_has_more=%s)", async (pageHasMore) => {
+  const rows = Array.from({ length: 369 }, (_, i) => [i + 1]);
+  const first: QueryResult = { columns: ["Row_ID"], rows: rows.slice(100, 200), has_more: false, page_has_more: pageHasMore, affected_rows: 0, execution_time_ms: 0 };
+  const { calls, result, showsPageCount, allLoaded } = await clickLoadAll(first, rows.length, { pageOffset: 100, nextRows: rows, maxRows: 100 });
+  expect(calls).toHaveLength(1);
+  expect(result.rows).toEqual(rows.slice(0, 100));
+  expect(showsPageCount).toBe(true);
+  expect(allLoaded).toBe(false);
+});
+
+it("marks an exactly full reload complete when the SQL probe confirms exhaustion", async () => {
+  const rows = Array.from({ length: 200 }, (_, i) => [i + 1]);
+  const first: QueryResult = { columns: ["Row_ID"], rows: rows.slice(0, 100), has_more: false, page_has_more: true, affected_rows: 0, execution_time_ms: 0 };
+  const { result, showsPageCount, allLoaded } = await clickLoadAll(first, rows.length, { databaseType: "mysql", nextRows: rows, maxRows: 200 });
+  expect(result.rows).toEqual(rows);
+  expect(showsPageCount).toBe(false);
+  expect(allLoaded).toBe(true);
 });

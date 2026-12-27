@@ -663,12 +663,45 @@ struct SqlInsertWriter {
 /// written, so cancellation or an execution error cannot replace an existing
 /// destination with invalid JSON.
 struct JsonStreamWriter {
+    // Only duplicate labels need remapping. The first occurrence sets the order, the last present value wins.
+    duplicate_projection: Option<Vec<Vec<usize>>>,
     file: Option<BufWriter<File>>,
     target: Option<StagedExportTarget>,
     wrote_row: bool,
 }
 
+struct JsonExportRow<'a> {
+    columns: &'a [String],
+    row: &'a [Value],
+    projection: Option<&'a [Vec<usize>]>,
+}
+
+impl Serialize for JsonExportRow<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(groups) = self.projection {
+            return serializer.collect_map(groups.iter().filter_map(|indexes| {
+                let &index = indexes.iter().rev().find(|&&i| i < self.row.len())?;
+                Some((&self.columns[index], &self.row[index]))
+            }));
+        }
+        serializer.collect_map(self.columns.iter().zip(self.row))
+    }
+}
+
 impl JsonStreamWriter {
+    fn set_columns(&mut self, columns: &[String]) {
+        let mut positions = std::collections::HashMap::with_capacity(columns.len());
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for (index, name) in columns.iter().enumerate() {
+            let pos = *positions.entry(name).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[pos].push(index);
+        }
+        self.duplicate_projection = (groups.len() < columns.len()).then_some(groups);
+    }
+
     #[cfg(test)]
     fn create(request: &QueryResultExportRequest) -> Result<Self, String> {
         Self::create_for_export(request, false)
@@ -680,7 +713,7 @@ impl JsonStreamWriter {
         let mut file =
             BufWriter::new(File::create(path).map_err(|e| format!("Failed to create JSON export temp file: {e}"))?);
         file.write_all(b"[\n").map_err(|e| format!("Failed to start JSON export: {e}"))?;
-        Ok(Self { file: Some(file), target, wrote_row: false })
+        Ok(Self { file: Some(file), target, wrote_row: false, duplicate_projection: None })
     }
 
     fn write_row(&mut self, columns: &[String], row: &[Value]) -> Result<(), String> {
@@ -688,14 +721,8 @@ impl JsonStreamWriter {
         if self.wrote_row {
             file.write_all(b",\n").map_err(|e| format!("Failed to write JSON separator: {e}"))?;
         }
-        let mut object = serde_json::Map::new();
-        for (index, column) in columns.iter().enumerate() {
-            if let Some(value) = row.get(index) {
-                object.insert(column.clone(), value.clone());
-            }
-        }
-        serde_json::to_writer_pretty(&mut *file, &Value::Object(object))
-            .map_err(|e| format!("Failed to write JSON row: {e}"))?;
+        let object = JsonExportRow { columns, row, projection: self.duplicate_projection.as_deref() };
+        serde_json::to_writer_pretty(&mut *file, &object).map_err(|e| format!("Failed to write JSON row: {e}"))?;
         self.wrote_row = true;
         Ok(())
     }
@@ -3864,6 +3891,21 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(destination).unwrap(), "original");
             }
         }
+    }
+
+    #[test]
+    fn json_stream_writer_preserves_duplicate_labels_and_short_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request("json", None, None);
+        req.file_path = dir.path().join("rows.json").to_string_lossy().into_owned();
+        let mut writer = QueryResultExportWriter::new(&req, false).unwrap();
+        writer.set_columns(&["a".into(), "b".into(), "a".into()], &[], &[]).unwrap();
+        writer.write_row(&[json!(1), json!({"x": [2]}), json!(3)], None, None).unwrap();
+        writer.write_row(&[json!(4)], None, None).unwrap();
+        writer.finish(None).unwrap();
+        let first = serde_json::to_string_pretty(&json!({"a":3, "b":{"x":[2]}})).unwrap();
+        let last = serde_json::to_string_pretty(&json!({"a":4})).unwrap();
+        assert_eq!(std::fs::read_to_string(req.file_path).unwrap(), format!("[\n{first},\n{last}\n]\n"));
     }
 
     #[test]

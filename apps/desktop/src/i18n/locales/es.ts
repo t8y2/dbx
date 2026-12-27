@@ -10463,6 +10463,8 @@ export default withEnglishFallback({
     sidebarHoverEnabledDescription: "Pasa el cursor por el borde izquierdo para abrir temporalmente la barra lateral contraída. Si se desactiva, usa el botón de expansión o el atajo de teclado.",
     sidebarHoverDelay: "Retardo al pasar por el borde (ms)",
     sidebarHoverDelayDescription: "Ajusta la sensibilidad: los valores altos reducen las aperturas accidentales. Rango: 100–2000 ms; predeterminado: 300 ms.",
+    hoverTooltipDelay: "Retraso de información al pasar el cursor en conexiones y pestañas (ms)",
+    hoverTooltipDelayDescription: "Tiempo de espera en milisegundos antes de mostrar los detalles al pasar el cursor sobre conexiones y pestañas (0–3000 ms; 0 mantiene la visualización inmediata).",
     sidebarShowTooltips: "Sugerencias al pasar el cursor en la barra lateral",
     sidebarShowTooltipsDescription: "Muestra sugerencias con detalles al pasar el cursor sobre conexiones y objetos de la base de datos en la barra lateral. Desactívalo para ocultarlas.",
     sidebarShowUserAdmin: "Mostrar usuarios y permisos",

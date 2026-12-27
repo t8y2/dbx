@@ -11697,6 +11697,8 @@ export default {
     sidebarHoverEnabledDescription: "Hover at the left edge to temporarily open the collapsed sidebar. When disabled, use the expand button or keyboard shortcut.",
     sidebarHoverDelay: "Sidebar edge hover delay (ms)",
     sidebarHoverDelayDescription: "Adjust hover sensitivity: higher values reduce accidental opening. Range: 100–2000 ms; default: 300 ms.",
+    hoverTooltipDelay: "Connection & tab hover tooltip delay (ms)",
+    hoverTooltipDelayDescription: "Wait time in milliseconds before showing connection and tab hover details (0–3000 ms; 0 keeps immediate display).",
     sidebarShowTooltips: "Sidebar hover tooltips",
     sidebarShowTooltipsDescription: "Show detail tooltips when hovering connections and database objects in the sidebar. Turn off to stop hover popups.",
     sidebarShowUserAdmin: "Show users and permissions entries",

@@ -455,6 +455,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "navigation-sidebar-group-connection-counts", category: "navigation", titleKey: "settings.sidebarShowGroupConnectionCounts", descriptionKey: "settings.sidebarShowGroupConnectionCountsDescription", targetId: "sidebar-show-group-connection-counts" },
   { id: "navigation-sidebar-hover", category: "navigation", titleKey: "settings.sidebarHoverEnabled", descriptionKey: "settings.sidebarHoverEnabledDescription", targetId: "navigation" },
   { id: "navigation-sidebar-hover-delay", category: "navigation", titleKey: "settings.sidebarHoverDelay", descriptionKey: "settings.sidebarHoverDelayDescription", targetId: "navigation" },
+  { id: "navigation-hover-tooltip-delay", category: "navigation", titleKey: "settings.hoverTooltipDelay", descriptionKey: "settings.hoverTooltipDelayDescription", targetId: "navigation-hover-tooltip-delay" },
   { id: "navigation-sidebar-tooltips", category: "navigation", titleKey: "settings.sidebarShowTooltips", descriptionKey: "settings.sidebarShowTooltipsDescription", targetId: "navigation" },
   { id: "navigation-sidebar-indent", category: "navigation", titleKey: "settings.sidebarIndent", descriptionKey: "settings.sidebarIndentDescription", targetId: "navigation" },
   { id: "navigation-sidebar-font-size", category: "navigation", titleKey: "settings.sidebarFontSize", descriptionKey: "settings.sidebarFontSizeDescription", targetId: "navigation" },

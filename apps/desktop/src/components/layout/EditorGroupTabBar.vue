@@ -1931,6 +1931,7 @@ const tabTooltipSide = computed(() => {
   if (!isVerticalLayout.value) return "bottom" as const;
   return settingsStore.editorSettings.tabPlacement === "left" ? ("right" as const) : ("left" as const);
 });
+const tabHoverTooltipDelayMs = computed(() => (settingsStore.editorSettings.hoverTooltipDelayMs > 0 ? settingsStore.editorSettings.hoverTooltipDelayMs : undefined));
 function updateTabTooltipOpen(tabId: string, open: boolean) {
   if (open) {
     openTabTooltipId.value = tabId;
@@ -3030,7 +3031,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                       @transitionend.self="handleTabGroupTransitionEnd"
                     >
                       <TabGroupTreeGuides v-if="showTabTreeGuides" :guides="entry.treeGuides ?? []" />
-                      <Tooltip :open="openTabTooltipId === entry.tab.id" @update:open="updateTabTooltipOpen(entry.tab.id, $event)">
+                      <Tooltip :delay-duration="tabHoverTooltipDelayMs" :open="openTabTooltipId === entry.tab.id" @update:open="updateTabTooltipOpen(entry.tab.id, $event)">
                         <TooltipTrigger as-child>
                           <div
                             class="app-tab-pill group flex cursor-default items-center gap-1 px-2 text-xs transition-colors whitespace-nowrap select-none"
@@ -3115,7 +3116,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                 </template>
                 <template v-if="!section.pinned && showSpecialPageTabs && !isTwoRowLayout">
                   <CustomContextMenu v-if="specialPageTabs?.pluginCenterOpen" :items="getSpecialPageTabMenuItems('pluginCenter')" v-slot="{ onContextMenu }">
-                    <Tooltip :open="openTabTooltipId === 'special:plugin-center'" @update:open="updateTabTooltipOpen('special:plugin-center', $event)">
+                    <Tooltip :delay-duration="tabHoverTooltipDelayMs" :open="openTabTooltipId === 'special:plugin-center'" @update:open="updateTabTooltipOpen('special:plugin-center', $event)">
                       <TooltipTrigger as-child>
                         <div
                           data-plugin-center-tab

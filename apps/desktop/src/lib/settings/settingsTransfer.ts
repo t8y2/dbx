@@ -1,4 +1,4 @@
-import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
+import { HOVER_TOOLTIP_DELAY_MAX, HOVER_TOOLTIP_DELAY_MIN, SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
 import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, type EditorSettingsDraftKey, type EditorSettingsImportPatch } from "./editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, type ToolbarItemKey } from "./toolbarCustomization";
 import {
@@ -274,6 +274,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarShowPinnedObjects",
     "sidebarHoverEnabled",
     "sidebarHoverDelay",
+    "hoverTooltipDelayMs",
     "sidebarShowTooltips",
     "sidebarIndent",
     "sidebarFontSize",
@@ -491,6 +492,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
 
 const PASS_THROUGH_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (value: unknown) => boolean>> = {
   sidebarHoverDelay: (value) => typeof value === "number" && Number.isInteger(value) && value >= SIDEBAR_HOVER_DELAY_MIN && value <= SIDEBAR_HOVER_DELAY_MAX,
+  hoverTooltipDelayMs: (value) => typeof value === "number" && Number.isInteger(value) && value >= HOVER_TOOLTIP_DELAY_MIN && value <= HOVER_TOOLTIP_DELAY_MAX,
   // The editor font slider and the Ctrl+wheel zoom both clamp to this range.
   fontSize: (value) => typeof value === "number" && Number.isFinite(value) && value >= EDITOR_MIN_FONT_SIZE && value <= EDITOR_MAX_FONT_SIZE,
   sqlLineHeight: (value) => typeof value === "number" && value >= MIN_SQL_EDITOR_LINE_HEIGHT && value <= MAX_SQL_EDITOR_LINE_HEIGHT,

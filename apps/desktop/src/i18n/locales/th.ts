@@ -12169,6 +12169,8 @@ export default withEnglishFallback({
     sidebarHoverEnabledDescription: "วางเมาส์ที่ขอบซ้ายเพื่อเปิดแถบด้านข้างที่ยุบไว้ชั่วคราว เมื่อปิดใช้งาน ให้ใช้ปุ่มขยายหรือแป้นพิมพ์ลัด",
     sidebarHoverDelay: "เวลาหน่วงเมื่อวางเมาส์ที่ขอบ (มิลลิวินาที)",
     sidebarHoverDelayDescription: "ปรับความไว: ค่าที่สูงขึ้นช่วยลดการเปิดโดยไม่ตั้งใจ ช่วง: 100–2000 มิลลิวินาที ค่าเริ่มต้น: 300 มิลลิวินาที",
+    hoverTooltipDelay: "หน่วงเวลาแสดงข้อมูลเมื่อชี้การเชื่อมต่อและแท็บ (มิลลิวินาที)",
+    hoverTooltipDelayDescription: "ระยะเวลารอก่อนแสดงรายละเอียดเมื่อชี้เมาส์ที่การเชื่อมต่อและแถบแท็บ (0–3000 มิลลิวินาที; 0 คือแสดงทันทีตามค่าเริ่มต้น)",
     sidebarShowTooltips: "Tooltip เมื่อวางเหนือ Sidebar",
     sidebarShowTooltipsDescription: "แสดง Tooltip รายละเอียดเมื่อวางเหนือการเชื่อมต่อและออบเจ็กต์ฐานข้อมูลใน Sidebar ปิดเพื่อหยุด Popup",
     sidebarShowUserAdmin: "แสดงรายการผู้ใช้และสิทธิ์",

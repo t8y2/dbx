@@ -1,4 +1,4 @@
-import { normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
+import { normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeDuplicateTabTitleMode, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
 import { normalizeBackgroundImageSettings } from "@/lib/app/appBackgroundImage";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
@@ -188,6 +188,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarShowPinnedObjects",
   "sidebarHoverEnabled",
   "sidebarHoverDelay",
+  "hoverTooltipDelayMs",
   "sidebarShowTooltips",
   "sidebarIndent",
   "sidebarFontSize",
@@ -272,6 +273,7 @@ export function normalizeCompletionAutoActivationDelayDraft(value: unknown): num
 
 function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unknown {
   if (key === "sidebarHoverDelay") return normalizeSidebarHoverDelay(value);
+  if (key === "hoverTooltipDelayMs") return normalizeHoverTooltipDelayMs(value);
   if (key === "completionAutoActivationDelayMs") return normalizeCompletionAutoActivationDelayDraft(value);
   if (key === "pageSize" || key === "tableOpenPageSize") return normalizeTableOpenPageSizeDraft(value);
   if (key === "queryResultMaxRows") return normalizeQueryResultMaxRowsDraft(value);

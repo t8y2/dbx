@@ -8695,6 +8695,8 @@ export default withEnglishFallback({
     sidebarHoverEnabledDescription: "Yığılmış yan paneli müvəqqəti açmaq üçün kursoru sol kənarda saxlayın. Deaktiv olduqda açma düyməsini və ya klaviatura qısayolunu istifadə edin.",
     sidebarHoverDelay: "Yan panelin kənarında gözləmə müddəti (ms)",
     sidebarHoverDelayDescription: "Həssaslığı tənzimləyin: böyük dəyərlər təsadüfi açılmaları azaldır. Aralıq: 100–2000 ms; standart: 300 ms.",
+    hoverTooltipDelay: "Bağlantı və vərəq üzərinə gətirmə gecikməsi (ms)",
+    hoverTooltipDelayDescription: "Bağlantı və vərəqlərin üzərinə gətirdikdə təfərrüatların göstərilməsindən əvvəlki gözləmə vaxtı (0–3000 ms; 0 dərhal göstərməni saxlayır).",
     sidebarShowTooltips: "Yan paneldə kursor üzərinə gətirildikdə ipucları",
     sidebarShowTooltipsDescription: "Kursor yan paneldəki əlaqələrin və verilənlər bazası obyektlərinin üzərinə gətirildikdə ətraflı ipucları göstər. Bu pəncərələri dayandırmaq üçün söndürün.",
     sidebarShowUserAdmin: "İstifadəçi və icazə bölmələrini göstər",

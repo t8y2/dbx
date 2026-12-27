@@ -1140,7 +1140,7 @@ defineExpose({
     </div>
     <div ref="toolbarSelectorsRef" class="flex min-w-0 items-center" :class="toolbarTier === 3 ? 'gap-1' : 'gap-2'">
       <div class="flex min-w-7 items-center gap-1" :class="{ 'connection-required-prompt': connectionRequiredVisible }">
-        <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="250" :close-delay="80" surface="popover">
+        <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="Math.max(250, settingsStore.editorSettings.hoverTooltipDelayMs)" :close-delay="80" surface="popover">
           <ConnectionTreeSelect
             ref="connectionPickerRef"
             :model-value="activeConnectionValue"

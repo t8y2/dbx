@@ -10204,6 +10204,8 @@ export default withEnglishFallback({
     sidebarHoverEnabledDescription: "Passa il mouse sul bordo sinistro per aprire temporaneamente la barra laterale compressa. Se disattivato, usa il pulsante di espansione o la scorciatoia da tastiera.",
     sidebarHoverDelay: "Ritardo sul bordo della barra laterale (ms)",
     sidebarHoverDelayDescription: "Regola la sensibilità: valori più alti riducono le aperture accidentali. Intervallo: 100–2000 ms; predefinito: 300 ms.",
+    hoverTooltipDelay: "Ritardo tooltip al passaggio su connessioni e schede (ms)",
+    hoverTooltipDelayDescription: "Tempo di attesa in millisecondi prima di mostrare i dettagli al passaggio del mouse su connessioni e schede (0–3000 ms; 0 mantiene la visualizzazione immediata).",
     sidebarShowTooltips: "Tooltip al passaggio del mouse nella barra laterale",
     sidebarShowTooltipsDescription: "Mostra tooltip con dettagli al passaggio del mouse su connessioni e oggetti del database nella barra laterale. Disattiva per nasconderli.",
     sidebarShowUserAdmin: "Mostra utenti e permessi",

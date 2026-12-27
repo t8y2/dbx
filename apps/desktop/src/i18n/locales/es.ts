@@ -11999,6 +11999,7 @@ export default withEnglishFallback({
     mcpManualCommands: "Comandos de instalación manual (solo copiar)",
     mcpCmdUnavailable: "CMD solo es compatible con Windows x64; primero debe obtener el número de versión estable.",
     mcpVersionMismatch: "No se pudo verificar MCP {target}, se detectó {actual}. Actualice e inténtelo de nuevo.",
+    shortcutOpenPluginCenter: "Abrir el centro de plugins",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

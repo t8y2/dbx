@@ -9996,6 +9996,7 @@ export default withEnglishFallback({
     mcpManualCommands: "Manuel kurulum komutu (yalnızca kopyala)",
     mcpCmdUnavailable: "CMD yalnızca Windows x64'ü destekler; önce kararlı bir sürüm numarası alınmalıdır.",
     mcpVersionMismatch: "MCP {target} doğrulanamıyor, {actual} algılandı. Lütfen yenileyip tekrar deneyin.",
+    shortcutOpenPluginCenter: "Eklenti merkezini aç",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

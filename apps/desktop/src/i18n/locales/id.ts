@@ -10934,6 +10934,7 @@ export default withEnglishFallback({
     mcpManualCommands: "Perintah instalasi manual (hanya salin)",
     mcpCmdUnavailable: "CMD hanya mendukung Windows x64, perlu memperoleh nomor versi stabil terlebih dahulu.",
     mcpVersionMismatch: "Tidak dapat memverifikasi MCP {target}, terdeteksi {actual}. Silakan segarkan lalu coba lagi.",
+    shortcutOpenPluginCenter: "Buka Pusat Plugin",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

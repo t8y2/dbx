@@ -11818,6 +11818,7 @@ export default withEnglishFallback({
     mcpManualCommands: "수동 설치 명령(복사만)",
     mcpCmdUnavailable: "CMD는 Windows x64만 지원하므로 먼저 안정적인 버전 번호를 가져와야 합니다.",
     mcpVersionMismatch: "MCP {target}을(를) 확인할 수 없으며, {actual}이(가) 감지되었습니다. 새로 고친 후 다시 시도하세요.",
+    shortcutOpenPluginCenter: "플러그인 센터 열기",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

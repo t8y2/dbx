@@ -199,7 +199,11 @@ describe("query execution ownership", () => {
     ["mysql", "CREATE TEMPORARY TABLE session_data (id INT)", false, false],
     ["mysql", "SELECT 1; SET SESSION sql_mode = 'ANSI'", false, false],
     ["oracle", "ALTER SESSION SET CURRENT_SCHEMA = finance", false, false],
+    ["oracle", "BEGIN DBMS_SESSION.SET_IDENTIFIER('example'); END;", false, false],
+    ["oracle", "SELECT 'DBMS_SESSION.SET_IDENTIFIER' FROM dual", false, true],
     ["hive", "SET hive.execution.engine=tez", false, false],
+    ["hive", "CREATE TEMPORARY MACRO double_it(x INT) x * 2", false, false],
+    ["hive", "ADD JAR /data/functions.jar", false, false],
     // MySQL preserves the editor session on database switch, Oracle closes it.
     ["mysql", "CREATE TEMPORARY TABLE cache (id INT)", true, false],
     ["oracle", "ALTER SESSION SET CURRENT_SCHEMA = finance", true, true],
@@ -306,6 +310,27 @@ describe("query execution ownership", () => {
     expect(tab.isExecuting).toBe(false);
     expect(tab.result?.rows).toEqual([[7]]);
     expect(tab.resultRuns?.map((run) => run.id)).toEqual([kept.id]);
+  });
+
+  it.each([
+    ["oracle", ["SYS_CONTEXT('USERENV', 'SID')", "userenv /* session */ ('SESSIONID')", "SYS.DBMS_SESSION.UNIQUE_SESSION_ID", "dbms_lock.request(7)", "dbms_transaction.local_transaction_id"]],
+    ["mysql", ["PS_CURRENT_THREAD_ID()", "CURRENT_ROLE()", "* FROM performance_schema.session_status"]],
+    ["hive", ["current_database()", "logged_in_user()", "current_groups()"]],
+  ] as const)("keeps %s session-dependent reads on the editor connection", async (dialect, expressions) => {
+    const { store, id, tab } = setupSql(dialect);
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const first = store.executeCurrentSql("SELECT 1", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const expression of expressions) {
+      const sql = `SELECT ${expression}${dialect === "oracle" ? " FROM dual" : ""}`;
+      expect(store.canStartParallelRead(tab, sql), sql).toBe(false);
+      expect(await store.executeCurrentSql(sql, { tabId: id, openInNewResultTab: true }), sql).toBe(false);
+    }
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    expect(store.canStartParallelRead(tab, "SELECT 'SYS_CONTEXT()' AS label, userenv FROM reports /* DBMS_SESSION.fn() PS_CURRENT_THREAD_ID() current_groups() */")).toBe(true);
+    pending.resolve([emptyResult()]);
+    await first;
   });
 
   it.each(["oracle", "hive"] as const)("runs isolated %s queries and rejects session changes", async (dialect) => {

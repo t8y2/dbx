@@ -6675,10 +6675,14 @@ export const useQueryStore = defineStore("query", () => {
   function trackSessionState(tab: QueryTab, sql: string, dialect: DatabaseType | undefined) {
     if (dialect !== "mysql" && dialect !== "oracle" && dialect !== "hive") return;
     // Skip a second lexer pass for ordinary reads and large inserts.
-    if (!/\b(?:set|session|temporary|lock|prepare)\b|@/i.test(sql)) return;
+    const mayChangeHiveResources = dialect === "hive" && /\b(?:jar|file|archive)s?\b/i.test(sql);
+    const mayChangeOracleContext = dialect === "oracle" && /\bdbms_/i.test(sql);
+    if (!mayChangeHiveResources && !mayChangeOracleContext && !/\b(?:set|session|temporary|lock|prepare)\b|@/i.test(sql)) return;
     const text = sqlSafetyText(sql, dialect);
-    const changesSession = /(?:^|;)\s*(?:set\b|alter\s+session\b|create\s+(?:(?:global|private|local)\s+)?temporary\s+(?:table|function)\b|lock\s+tables\b|prepare\b)/i;
-    if (changesSession.test(text) || /\binto\s*@|@\w+\s*:=/i.test(text)) statefulSessions.set(toRaw(tab), {});
+    const changesSession = /(?:^|;)\s*(?:set\b|alter\s+session\b|create\s+(?:(?:global|private|local)\s+)?temporary\s+(?:table|function|macro)\b|lock\s+tables\b|prepare\b)/i;
+    const changesHiveResources = mayChangeHiveResources && /(?:^|;)\s*(?:add|delete)\s+(?:jar|file|archive)s?\b/i.test(text);
+    const changesOracleContext = mayChangeOracleContext && /\b(?:dbms_(?:session|application_info)\s*\.\s*(?:set_|clear_|modify_)|dbms_lock\s*\.\s*request\b)/i.test(text);
+    if (changesSession.test(text) || changesHiveResources || changesOracleContext || /\binto\s*@|@\w+\s*:=/i.test(text)) statefulSessions.set(toRaw(tab), {});
   }
 
   const runningEditorReads = new WeakMap<QueryTab, { id: string; sql: string; promote: () => boolean }>();
@@ -6696,8 +6700,11 @@ export const useQueryStore = defineStore("query", () => {
     // Separate client sessions cannot share locks, variables or a transaction.
     const text = sqlSafetyText(sql, dialect);
     if (/\b(?:into|update|delete|insert|merge|exec|execute|lock|for\s+share|nextval|currval|next\s+value\s+for)\b|@|:=/i.test(text)) return false;
-    if (dialect === "mysql" && /\bsql_calc_found_rows\b|\b(?:get_lock|release_lock|release_all_locks|last_insert_id|found_rows|row_count|connection_id|service_get_\w+_locks|service_release_locks)\s*\(/i.test(text)) return false;
-    return dialect !== "hive" || !/\b(?:transform|map|reduce)\b/i.test(text);
+    // Even a read-only expression can observe or mutate the session that runs it.
+    if (dialect === "oracle") return !/\b(?:sys_context|userenv)\s*\(|\b(?:dbms_session|dbms_lock|dbms_transaction|dbms_application_info)\s*\.|\bv\$mystat\b/i.test(text);
+    if (dialect === "hive") return !/\b(?:transform|map|reduce)\b|\b(?:current_database|logged_in_user|current_user|current_groups)\s*\(/i.test(text);
+    if (/\b(?:performance_schema|information_schema)\s*\.\s*session_(?:status|variables)\b/i.test(text)) return false;
+    return !/\bsql_calc_found_rows\b|\b(?:get_lock|release_lock|release_all_locks|last_insert_id|found_rows|row_count|connection_id|ps_current_thread_id|current_role|service_get_\w+_locks|service_release_locks)\s*\(/i.test(text);
   }
 
   function canStartParallelRead(tab: QueryTab, sql: string) {

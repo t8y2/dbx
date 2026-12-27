@@ -3979,38 +3979,6 @@ defineExpose({
 </style>
 
 <style>
-[data-sql-structure-hover-content="true"] {
-  scrollbar-color: color-mix(in oklab, var(--foreground) 42%, transparent) color-mix(in oklab, var(--muted) 65%, transparent);
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar {
-  width: 8px;
-  height: 0;
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar:horizontal {
-  display: none;
-  height: 0;
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar-track {
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--muted) 65%, transparent);
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar-thumb {
-  min-width: 32px;
-  min-height: 32px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--foreground) 42%, transparent);
-  background-clip: padding-box;
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
 [data-sql-structure-hover-scrollbar="true"] {
   position: relative;
   width: 100%;

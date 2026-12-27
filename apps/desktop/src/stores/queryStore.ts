@@ -6676,7 +6676,7 @@ export const useQueryStore = defineStore("query", () => {
     // Separate client sessions cannot share locks, variables or a transaction.
     const text = sqlSafetyText(sql, dialect);
     if (/\b(?:into|update|delete|insert|merge|exec|execute|lock|for\s+share|nextval|currval|next\s+value\s+for)\b|@|:=/i.test(text)) return false;
-    if (dialect === "mysql" && /\b(?:get_lock|release_lock|release_all_locks|last_insert_id|service_get_\w+_locks|service_release_locks)\s*\(/i.test(text)) return false;
+    if (dialect === "mysql" && /\bsql_calc_found_rows\b|\b(?:get_lock|release_lock|release_all_locks|last_insert_id|found_rows|row_count|connection_id|service_get_\w+_locks|service_release_locks)\s*\(/i.test(text)) return false;
     return dialect !== "hive" || !/\b(?:transform|map|reduce)\b/i.test(text);
   }
 

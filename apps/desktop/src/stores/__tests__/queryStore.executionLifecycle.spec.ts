@@ -203,7 +203,22 @@ describe("query execution ownership", () => {
     vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
     const first = store.executeCurrentSql("SELECT 1", { tabId: id });
     await vi.advanceTimersByTimeAsync(0);
-    for (const sql of ["UPDATE users SET n=1", "SELECT 1; SELECT 2", "SELECT * FROM users FOR UPDATE", "SELECT 1 INTO @x", "SELECT @x", "SELECT LAST_INSERT_ID(5)", "SELECT GET_LOCK('test', 0)", "SELECT 1 /*! INTO @x */", "SELECT NEXT VALUE FOR seq", "BEGIN"]) {
+    for (const sql of [
+      "UPDATE users SET n=1",
+      "SELECT 1; SELECT 2",
+      "SELECT * FROM users FOR UPDATE",
+      "SELECT 1 INTO @x",
+      "SELECT @x",
+      "SELECT LAST_INSERT_ID(5)",
+      "SELECT ROW_COUNT()",
+      "SELECT CONNECTION_ID()",
+      "SELECT FOUND_ROWS()",
+      "SELECT SQL_CALC_FOUND_ROWS id FROM users LIMIT 1",
+      "SELECT GET_LOCK('test', 0)",
+      "SELECT 1 /*! INTO @x */",
+      "SELECT NEXT VALUE FOR seq",
+      "BEGIN",
+    ]) {
       expect(await store.executeCurrentSql(sql, { tabId: id, openInNewResultTab: true })).toBe(false);
     }
     tab.autoCommitOpenTransaction = true;

@@ -360,8 +360,8 @@ export interface PluginHostBridgeApi {
   closeFolderHandle?(pluginId: string, folderHandleId: string): Promise<void>;
   /** Recently granted project folders as opaque ids plus a masked display label; absolute paths never reach the plugin. Entries flagged `needsConfirmation` require a fresh `pickFolder({ defaultRef: id })`. */
   recentFolders?(pluginId: string): Promise<Array<{ id: string; name: string; label: string; needsConfirmation?: boolean }>>;
-  /** Reopen a folder granted earlier by its opaque id without a dialog; ids this plugin never received are rejected. Rejects with `grant_needs_confirmation` when the directory identity changed. */
-  openFolderRef?(pluginId: string, reference: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null>;
+  /** Reopen a folder granted earlier by its opaque id without a dialog; ids this plugin never received are rejected, and so is a directory that no longer exists. Resolves with a handle and never resolves null; rejects with `grant_needs_confirmation` when the directory identity changed. */
+  openFolderRef?(pluginId: string, reference: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string }>;
   /** Whether this host receives OS file drops on the plugin's behalf (desktop only). */
   receiveOsDrops?: boolean;
   /** Whether this host can subscribe to host observation events; presence gates the `observations` capability. */

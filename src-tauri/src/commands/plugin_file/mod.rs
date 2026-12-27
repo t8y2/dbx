@@ -132,6 +132,12 @@ pub struct PluginFileState {
     /// Each entry owns a staging descriptor until the upload finishes, so an
     /// export that never completes leaves the previous file untouched.
     pub(crate) folder_chunks: Mutex<HashMap<String, folder::ChunkUpload>>,
+    /// Serialises reopening a persisted grant with revoking it. `openFolderRef`
+    /// verifies the record and inserts a handle while holding this, and a
+    /// revocation deletes the record and sweeps handles while holding it, so a
+    /// revocation can never leave a usable handle behind — not even for a reopen
+    /// that verified the record a moment before the user revoked it.
+    pub(crate) recent_gate: Mutex<()>,
 }
 
 impl PluginFileState {
@@ -278,7 +284,7 @@ use drop::open_dropped_plugin_files;
 pub(crate) use folder::{close_all_plugin_folders, forget_recent_folders};
 use folder::{
     close_folder, folder_list, folder_resolve_entry, folder_write_bytes, folder_write_bytes_chunk, folder_write_text,
-    open_folder, open_folder_with_identity, FolderHandleMeta, FolderListResult,
+    open_folder, FolderHandleMeta, FolderListResult,
 };
 pub use registry::close_all_plugin_files;
 use registry::{
@@ -568,19 +574,19 @@ pub async fn plugin_file_open_folder_ref(
     let install_dir = state.plugins.root_dir().join(&plugin_id);
     tauri::async_runtime::spawn_blocking(move || {
         let install_token = folder::install_token(&install_dir);
-        let (record, path, identity) = folder::verify_recent_grant(&data_dir, &reference, install_token.as_deref())
-            .map_err(|error| match error {
-                folder::RecentGrantError::Missing => "folder is not in this plugin's recent grants".to_string(),
-                folder::RecentGrantError::NeedsConfirmation => "grant_needs_confirmation".to_string(),
-            })?;
-        // Reopening counts as recent use. Reorder without recomputing the
-        // identity: a race here must not re-anchor the grant elsewhere.
-        folder::touch_recent_folder(&data_dir, &reference);
         let state = app.state::<PluginFileState>();
-        let mut meta =
-            open_folder_with_identity(state.inner(), &plugin_id, &path, &session_id, identity, record.read_only)?;
-        meta.id = Some(reference.clone());
-        Ok(Some(meta))
+        // Verification and the handle insert share one critical section with
+        // revocation, so a grant revoked from the settings surface cannot be
+        // reopened by a request that arrived a moment earlier.
+        folder::open_recent_folder(
+            state.inner(),
+            &data_dir,
+            &plugin_id,
+            &reference,
+            &session_id,
+            install_token.as_deref(),
+        )
+        .map(Some)
     })
     .await
     .map_err(|error| error.to_string())?

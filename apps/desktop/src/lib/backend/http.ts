@@ -6412,8 +6412,9 @@ export async function forgetPluginLocalFolderGrant(_pluginId: string, _reference
   return false;
 }
 
-export async function openPluginLocalFolderByRef(_pluginId: string, _reference: string, _sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
-  return null;
+export async function openPluginLocalFolderByRef(_pluginId: string, _reference: string, _sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string }> {
+  // Folder grants are a desktop host capability; the web build never wires this.
+  throw new Error("Plugin folder reopening is unavailable in the web build");
 }
 
 export async function closePluginSessionFolders(_pluginId: string, _sessionId: string): Promise<number> {

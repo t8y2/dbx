@@ -822,7 +822,13 @@ function createBridge() {
             const sessionId = folderSessionId;
             return tauriFileApi()
               .then(({ openPluginLocalFolderByRef }) => openPluginLocalFolderByRef(pluginId, reference, sessionId))
-              .then((meta) => adoptFolderHandle(pluginId, sessionId, meta));
+              .then((meta) => {
+                const adopted = adoptFolderHandle(pluginId, sessionId, meta);
+                // The grant is non-null by contract; the only way to land here is
+                // a workbench that closed while the folder was being reopened.
+                if (!adopted) throw new Error("the workbench closed while the folder was reopening");
+                return adopted;
+              });
           }
         : undefined,
       // OS drops (with folder expansion) are a desktop-host capability; the

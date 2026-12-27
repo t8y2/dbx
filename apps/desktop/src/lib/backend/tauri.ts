@@ -3567,8 +3567,8 @@ export async function forgetPluginLocalFolderGrant(pluginId: string, reference: 
   return invoke("plugin_file_forget_folder_grant", { pluginId, reference });
 }
 
-/** Reopen a previously granted folder by opaque id without a dialog; the host re-validates the grant. */
-export async function openPluginLocalFolderByRef(pluginId: string, reference: string, sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+/** Reopen a previously granted folder by opaque id without a dialog; the host re-validates the grant and rejects (it never resolves null) when the reference is unknown, the directory is gone or its identity changed. */
+export async function openPluginLocalFolderByRef(pluginId: string, reference: string, sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string }> {
   return invoke("plugin_file_open_folder_ref", { pluginId, sessionId, reference });
 }
 

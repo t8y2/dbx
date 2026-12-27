@@ -384,14 +384,24 @@ pub(super) fn forget_recent_folder(data_dir: &Path, id: &str) -> bool {
 /// Dropping only the record would leave a workbench that is already open with a
 /// working grant, so the handles anchored on the same directory are released
 /// too (their staged uploads included). Reports whether a record existed.
+///
+/// The removal and the sweep happen under the reopen gate (see
+/// [`open_recent_folder`]), so a `openFolderRef` that verified the record just
+/// before the user revoked it cannot insert a handle afterwards.
 pub(crate) fn revoke_recent_folder(state: &PluginFileState, data_dir: &Path, plugin_id: &str, id: &str) -> bool {
+    let Ok(_gate) = state.recent_gate.lock() else {
+        return false;
+    };
     let Some(record) = find_recent_folder(data_dir, id) else {
         return false;
     };
     let root = Path::new(&record.path);
+    // The record goes first: from here on a reopen verifies against a history
+    // that no longer contains this grant.
+    let revoked = forget_recent_folder(data_dir, id);
     let removed: Vec<String> = {
         let Ok(mut folders) = state.folders.lock() else {
-            return false;
+            return revoked;
         };
         let handles: Vec<String> = folders
             .iter()
@@ -407,7 +417,36 @@ pub(crate) fn revoke_recent_folder(state: &PluginFileState, data_dir: &Path, plu
         discard_chunk_uploads(state, |upload| removed.contains(&upload.folder_handle_id));
         log::info!("plugin folder: revoked {} live handle(s) with the grant", removed.len());
     }
-    forget_recent_folder(data_dir, id)
+    revoked
+}
+
+/// Reopens a persisted grant while holding the same gate revocation takes.
+///
+/// Verification and the handle insert are one critical section, so the two
+/// operations cannot interleave: either the handle exists when the sweep runs
+/// and is released with the record, or the record is already gone and this
+/// verification fails. Accepting a record that is being revoked would leave the
+/// plugin with a working handle after the user withdrew consent.
+pub(super) fn open_recent_folder(
+    state: &PluginFileState,
+    data_dir: &Path,
+    plugin_id: &str,
+    reference: &str,
+    session_id: &str,
+    install_token: Option<&str>,
+) -> Result<FolderHandleMeta, String> {
+    let _gate = state.recent_gate.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
+    let (record, path, identity) =
+        verify_recent_grant(data_dir, reference, install_token).map_err(|error| match error {
+            RecentGrantError::Missing => "folder is not in this plugin's recent grants".to_string(),
+            RecentGrantError::NeedsConfirmation => "grant_needs_confirmation".to_string(),
+        })?;
+    // Reopening counts as recent use. Reorder without recomputing the identity:
+    // a race here must not re-anchor the grant elsewhere.
+    touch_recent_folder(data_dir, reference);
+    let mut meta = open_folder_with_identity(state, plugin_id, &path, session_id, identity, record.read_only)?;
+    meta.id = Some(reference.to_string());
+    Ok(meta)
 }
 
 /// True when a persisted record may still be reopened without asking again:
@@ -2432,6 +2471,67 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "staging entries must be renamed away, found {leftovers:?}");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Revoking a grant while `openFolderRef` runs must not leave a usable handle
+    /// behind: record removal and the sweep share one critical section with the
+    /// verification and the insert.
+    #[test]
+    fn concurrent_revocation_and_reopen_leave_no_live_handle() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let data = temp_dir("revoke-race-data");
+        let dir = temp_dir("revoke-race-target");
+        let state = Arc::new(PluginFileState::default());
+        let opened = Arc::new(AtomicUsize::new(0));
+
+        for _ in 0..8 {
+            // A revocation consumes the record, so each round grants it again.
+            let id = record_grant(&data, &dir);
+            let token = current_token(&data);
+            let stop = Arc::new(AtomicBool::new(false));
+            let openers: Vec<_> = (0..4)
+                .map(|_| {
+                    let state = Arc::clone(&state);
+                    let opened = Arc::clone(&opened);
+                    let stop = Arc::clone(&stop);
+                    let data = data.clone();
+                    let id = id.clone();
+                    let token = token.clone();
+                    std::thread::spawn(move || {
+                        while !stop.load(Ordering::Relaxed) {
+                            if open_recent_folder(&state, &data, OWNER, &id, SESSION, token.as_deref()).is_ok() {
+                                opened.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    })
+                })
+                .collect();
+
+            // Give the openers a moment to verify and insert, then revoke under
+            // them: the gate has to close the window between those two steps.
+            std::thread::sleep(Duration::from_millis(2));
+            assert!(revoke_recent_folder(&state, &data, OWNER, &id), "the grant must exist");
+            stop.store(true, Ordering::Relaxed);
+            for opener in openers {
+                opener.join().unwrap();
+            }
+
+            assert!(
+                state.folders.lock().unwrap().is_empty(),
+                "revocation must release every handle opened through the grant"
+            );
+            // And the record is gone, so a later reopen cannot resurrect it.
+            assert_eq!(
+                open_recent_folder(&state, &data, OWNER, &id, SESSION, token.as_deref()).unwrap_err(),
+                "folder is not in this plugin's recent grants"
+            );
+        }
+        assert!(opened.load(Ordering::Relaxed) > 0, "the openers must have opened at least one handle");
+
+        let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

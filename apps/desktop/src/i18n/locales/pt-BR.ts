@@ -2893,6 +2893,7 @@ export default withEnglishFallback({
     startAutoRefresh: "Iniciar atualização automática",
     stopAutoRefresh: "Parar atualização automática",
     missingResultRun: "Este resultado não está mais disponível",
+    exportCompactArchive: "Salvar resultados compactos (versões antigas podem não abrir o arquivo)",
     exportResultArchive: "Salvar resultados",
     importResultArchive: "Importar Arquivo de Resultados",
     importedResultArchive: "Resultados importados",

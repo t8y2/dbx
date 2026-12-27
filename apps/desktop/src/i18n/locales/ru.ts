@@ -2810,6 +2810,7 @@ export default withEnglishFallback({
     startAutoRefresh: "Включить автообновление",
     stopAutoRefresh: "Остановить автообновление",
     missingResultRun: "Этот результат больше недоступен",
+    exportCompactArchive: "Сохранить компактно (старые версии могут не открыть файл)",
     exportResultArchive: "Сохранить результаты",
     importResultArchive: "Импорт архива результатов",
     importedResultArchive: "Импортированные результаты",

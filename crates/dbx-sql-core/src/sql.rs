@@ -177,6 +177,14 @@ pub struct SqlFileImportStatement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DollarQuotes {
+    Disabled,
+    Anonymous,
+    Ascii,
+    Postgres,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SqlDialectProfile {
     supports_hash_line_comments: bool,
     supports_slash_line_comments: bool,
@@ -212,7 +220,7 @@ struct SqlDialectProfile {
     supports_slash_line_block_delimiter: bool,
     supports_custom_delimiter_commands: bool,
     supports_mysql_routine_blocks: bool,
-    supports_dollar_quoted_strings: bool,
+    dollar_quotes: DollarQuotes,
     supports_postgres_dollar_quoted_routines: bool,
     supports_hana_script_blocks: bool,
     supports_firebird_routine_blocks: bool,
@@ -254,7 +262,7 @@ impl Default for SqlDialectProfile {
             supports_slash_line_block_delimiter: false,
             supports_custom_delimiter_commands: true,
             supports_mysql_routine_blocks: false,
-            supports_dollar_quoted_strings: true,
+            dollar_quotes: DollarQuotes::Ascii,
             supports_postgres_dollar_quoted_routines: false,
             supports_hana_script_blocks: false,
             supports_firebird_routine_blocks: false,
@@ -275,6 +283,8 @@ impl SqlDialectProfile {
     fn for_database_type(db_type: DatabaseType) -> Self {
         if matches!(db_type, DatabaseType::Mysql) {
             return Self {
+                // MySQL accepts '$' in identifiers. DELIMITER is handled separately.
+                dollar_quotes: DollarQuotes::Anonymous,
                 preserves_tdsql_leading_directives: crate::tdsql_mysql::preserves_leading_directives_for_database_type(
                     db_type,
                 ),
@@ -293,7 +303,7 @@ impl SqlDialectProfile {
         if matches!(db_type, DatabaseType::OceanbaseOracle) {
             return Self {
                 supports_backtick_identifiers: false,
-                supports_dollar_quoted_strings: false,
+                dollar_quotes: DollarQuotes::Disabled,
                 supports_custom_delimiter_commands: false,
                 ..Self::oracle_like()
             };
@@ -341,6 +351,7 @@ impl SqlDialectProfile {
             return Self {
                 supports_backslash_escaped_quotes: false,
                 supports_nested_block_comments: true,
+                dollar_quotes: DollarQuotes::Postgres,
                 supports_postgres_escape_strings: true,
                 ..Self::default()
             };
@@ -357,6 +368,8 @@ impl SqlDialectProfile {
             // SQLite strings have no backslash escapes: '\' is a one-character literal.
             return Self {
                 supports_backslash_escaped_quotes: false,
+                // $param$ is a named SQLite parameter, not a string opener.
+                dollar_quotes: DollarQuotes::Anonymous,
                 supports_sqlite_trigger_blocks: true,
                 ..Self::default()
             };
@@ -385,6 +398,23 @@ impl SqlDialectProfile {
                 | DatabaseType::Gbase8c
                 | DatabaseType::Kwdb
         )
+    }
+
+    // PostgreSQL accepts every high-bit byte in an unquoted identifier
+    // or tag. A dollar sign inside such an identifier is not a quote.
+    fn dollar_tag_can_follow(&self, previous: Option<char>) -> bool {
+        self.dollar_quotes != DollarQuotes::Postgres
+            || !previous.is_some_and(|ch| !ch.is_ascii() || is_identifier_continue_char(ch))
+    }
+
+    fn dollar_tag_char(&self, ch: char, first: bool) -> bool {
+        if matches!(self.dollar_quotes, DollarQuotes::Disabled | DollarQuotes::Anonymous) {
+            return false;
+        }
+        ch == '_'
+            || ch.is_ascii_alphabetic()
+            || (!first && ch.is_ascii_digit())
+            || (self.dollar_quotes == DollarQuotes::Postgres && !ch.is_ascii())
     }
 
     fn mysql_compatible() -> Self {
@@ -429,6 +459,7 @@ impl SqlDialectProfile {
             supports_backslash_escaped_quotes: false,
             supports_nested_block_comments: true,
             supports_oracle_style_routine_bodies: true,
+            dollar_quotes: DollarQuotes::Postgres,
             supports_postgres_escape_strings: true,
             supports_slash_line_block_delimiter: true,
             supports_psql_control_commands: true,
@@ -441,6 +472,7 @@ impl SqlDialectProfile {
             supports_backslash_escaped_quotes: false,
             supports_nested_block_comments: true,
             supports_postgres_dollar_quoted_routines: true,
+            dollar_quotes: DollarQuotes::Postgres,
             supports_postgres_escape_strings: true,
             supports_psql_control_commands: true,
             ..Self::oracle_like()
@@ -790,7 +822,10 @@ pub struct SqlStatementSplitter {
     /// increment it for every inner `/*`, so the inner `*/` does not end the
     /// comment and hand commented-out statements to the executor.
     block_comment_depth: usize,
-    dollar_quote_tag: Option<String>,
+    // Offsets in the current statement survive decoder and ZIP-part boundaries.
+    // A complete tag is also its own closing pattern, excluding the opener.
+    pending_dollar_tag_start: Option<usize>,
+    dollar_quote_tag: Option<std::ops::Range<usize>>,
     postgres_dollar_quoted_routine: bool,
     previous: Option<char>,
     pending_mysql_line_comment_dashes: bool,
@@ -910,20 +945,11 @@ impl SqlStatementSplitter {
                 continue;
             }
             if let Some(tag) = &self.dollar_quote_tag {
-                let tag_chars = tag.chars().collect::<Vec<_>>();
-                if starts_with_chars(&chars, i, &tag_chars) {
-                    for tag_ch in &tag_chars {
-                        self.buffer.push(*tag_ch);
-                        self.previous = Some(*tag_ch);
-                    }
-                    self.line_has_content = true;
-                    i += tag_chars.len();
-                    self.dollar_quote_tag = None;
-                    continue;
-                }
-
                 let ch = chars[i];
                 self.buffer.push(ch);
+                if ch == '$' && self.buffer[tag.end..].ends_with(&self.buffer[tag.clone()]) {
+                    self.dollar_quote_tag = None;
+                }
                 self.previous = Some(ch);
                 self.update_line_start(ch);
                 i += 1;
@@ -955,13 +981,11 @@ impl SqlStatementSplitter {
                     continue;
                 } else if self.previous == Some('*') && ch == '/' {
                     self.block_comment_depth -= 1;
-                    if self.block_comment_depth == 0 {
-                        // The closing slash must not pair with a following `/` or `*`.
-                        self.previous = None;
-                        self.update_line_start(ch);
-                        i += 1;
-                        continue;
-                    }
+                    // Even a nested closer must not reuse its slash to open another comment.
+                    self.previous = None;
+                    self.update_line_start(ch);
+                    i += 1;
+                    continue;
                 }
                 self.previous = Some(ch);
                 self.update_line_start(ch);
@@ -979,6 +1003,31 @@ impl SqlStatementSplitter {
             }
 
             if !self.in_single_quote && !self.in_double_quote && !self.in_backtick {
+                // A $tag$ may straddle any number of chunks. Accumulate a
+                // possible tag in the regular buffer so $1 and identifiers
+                // containing '$' remain ordinary SQL when no tag opens.
+                if self.options.profile.dollar_quotes != DollarQuotes::Disabled && self.custom_delimiter.is_none() {
+                    if let Some(start) = self.pending_dollar_tag_start.take() {
+                        if ch == '$' && !self.on_delimiter_line() {
+                            if self.options.profile.supports_postgres_dollar_quoted_routines
+                                && starts_with_postgres_dollar_quoted_routine_prefix(&self.buffer[..start])
+                            {
+                                self.postgres_dollar_quoted_routine = true;
+                            }
+                            self.buffer.push(ch);
+                            self.dollar_quote_tag = Some(start..self.buffer.len());
+                            self.previous = Some(ch);
+                            self.line_has_content = true;
+                            i += 1;
+                            continue;
+                        }
+                        if self.options.profile.dollar_tag_char(ch, self.buffer.len() == start + 1) {
+                            self.pending_dollar_tag_start = Some(start);
+                        }
+                    } else if ch == '$' && self.options.profile.dollar_tag_can_follow(self.previous) {
+                        self.pending_dollar_tag_start = Some(self.buffer.len());
+                    }
+                }
                 if self.options.profile.supports_oracle_q_quotes
                     && ch == '\''
                     && ends_with_oracle_q_quote_prefix(&self.buffer)
@@ -1041,35 +1090,12 @@ impl SqlStatementSplitter {
                 }
                 if ch == '/' && next == Some('*') {
                     self.block_comment_depth = 1;
-                    self.buffer.push(ch);
+                    self.buffer.push_str("/*");
                     // The opener's own asterisk must not read as a nested opener.
                     self.previous = None;
                     self.update_line_start(ch);
-                    i += 1;
+                    i += 2;
                     continue;
-                }
-                if let Some(tag) = self
-                    .options
-                    .profile
-                    .supports_dollar_quoted_strings
-                    .then(|| dollar_quote_tag_at(&chars, i))
-                    .flatten()
-                {
-                    if self.custom_delimiter.is_none() && !self.on_delimiter_line() {
-                        if self.options.profile.supports_postgres_dollar_quoted_routines
-                            && starts_with_postgres_dollar_quoted_routine_prefix(&self.buffer)
-                        {
-                            self.postgres_dollar_quoted_routine = true;
-                        }
-                        for tag_ch in tag.chars() {
-                            self.buffer.push(tag_ch);
-                            self.previous = Some(tag_ch);
-                        }
-                        self.line_has_content = true;
-                        i += tag.chars().count();
-                        self.dollar_quote_tag = Some(tag);
-                        continue;
-                    }
                 }
             }
 
@@ -2164,9 +2190,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                 i += 2;
                 continue;
             }
-            if let Some(tag) =
-                options.profile.supports_dollar_quoted_strings.then(|| dollar_quote_tag_at_str(sql, i)).flatten()
-            {
+            if let Some(tag) = dollar_quote_tag_at_str(sql, i, options.profile) {
                 if custom_delimiter.is_none() && !is_on_delimiter_line(sql, start, i, options) {
                     if options.profile.supports_postgres_dollar_quoted_routines
                         && starts_with_postgres_dollar_quoted_routine_prefix(&sql[start..i])
@@ -2479,9 +2503,12 @@ fn is_on_delimiter_line(sql: &str, range_start: usize, index: usize, options: Sq
     })
 }
 
-fn dollar_quote_tag_at_str(sql: &str, index: usize) -> Option<String> {
+fn dollar_quote_tag_at_str(sql: &str, index: usize, profile: SqlDialectProfile) -> Option<String> {
     let rest = &sql[index..];
-    if !rest.starts_with('$') {
+    if profile.dollar_quotes == DollarQuotes::Disabled
+        || !rest.starts_with('$')
+        || !profile.dollar_tag_can_follow(sql[..index].chars().next_back())
+    {
         return None;
     }
     let end = rest[1..].find('$')? + 1;
@@ -2490,7 +2517,11 @@ fn dollar_quote_tag_at_str(sql: &str, index: usize) -> Option<String> {
         return Some(tag.to_string());
     }
     let name = &tag[1..tag.len() - 1];
-    if !name.chars().all(|ch| ch == '_' || ch.is_ascii_alphanumeric()) {
+    if !name
+        .chars()
+        .enumerate()
+        .all(|(i, ch)| profile.dollar_tag_char(ch, i == 0 && profile.dollar_quotes == DollarQuotes::Postgres))
+    {
         return None;
     }
     Some(tag.to_string())
@@ -3952,6 +3983,8 @@ impl SqlScanner {
                 return;
             } else if self.previous == Some('*') && ch == '/' {
                 self.block_comment_depth -= 1;
+                self.previous = None;
+                return;
             }
             self.previous = Some(ch);
             return;
@@ -3982,9 +4015,7 @@ impl SqlScanner {
                 // The opener's own asterisk must not read as a nested opener.
                 self.previous = None;
                 return;
-            } else if let Some(tag) =
-                self.profile.supports_dollar_quoted_strings.then(|| dollar_quote_tag_at_str(sql, idx)).flatten()
-            {
+            } else if let Some(tag) = dollar_quote_tag_at_str(sql, idx, self.profile) {
                 self.dollar_quote_tag = Some(tag);
             }
         }
@@ -5687,35 +5718,6 @@ fn oracle_plsql_tokens_fallback(sql: &str) -> Vec<OraclePlSqlToken> {
     tokens
 }
 
-fn starts_with_chars(chars: &[char], start: usize, needle: &[char]) -> bool {
-    start + needle.len() <= chars.len() && chars[start..start + needle.len()] == *needle
-}
-
-fn dollar_quote_tag_at(chars: &[char], start: usize) -> Option<String> {
-    if chars.get(start) != Some(&'$') {
-        return None;
-    }
-
-    match chars.get(start + 1) {
-        Some('$') => return Some("$$".to_string()),
-        Some(ch) if ch.is_ascii_alphabetic() || *ch == '_' => {}
-        _ => return None,
-    }
-
-    let mut end = start + 2;
-    while let Some(ch) = chars.get(end) {
-        if *ch == '$' {
-            return Some(chars[start..=end].iter().collect());
-        }
-        if !ch.is_ascii_alphanumeric() && *ch != '_' {
-            return None;
-        }
-        end += 1;
-    }
-
-    None
-}
-
 pub fn has_executable_sql(statement: &str) -> bool {
     has_executable_sql_with_options(statement, SqlParsingOptions::default())
 }
@@ -5773,6 +5775,9 @@ fn has_executable_sql_with_options(statement: &str, options: SqlParsingOptions) 
                 continue;
             } else if previous == Some('*') && ch == '/' {
                 block_comment_depth -= 1;
+                previous = None;
+                i += 1;
+                continue;
             }
             previous = Some(ch);
             i += 1;
@@ -5811,7 +5816,7 @@ fn has_executable_sql_with_options(statement: &str, options: SqlParsingOptions) 
             block_comment_depth = 1;
             // The opener's own asterisk must not read as a nested opener.
             previous = None;
-            i += 1;
+            i += 2;
             continue;
         }
 
@@ -6756,6 +6761,32 @@ END PKG1;"#;
     }
 
     #[test]
+    fn dollar_tag_spelling_matches_the_connection_dialect() {
+        let pg = DatabaseType::Postgres;
+        for tag in ["$变量$", "$é_1$"] {
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(pg));
+            for ch in format!("SELECT {tag}\n").chars() {
+                assert!(splitter.push_chunk(&ch.to_string()).is_empty());
+            }
+            assert!(!splitter.can_start_file_directive(), "{tag}");
+            let tail = format!("-- @dbx connection=data\n;{tag}; SELECT 2;");
+            assert_eq!(splitter.push_chunk(&tail).len(), 2);
+            assert_eq!(splitter.incomplete_tail_reason(), None);
+            assert_eq!(statement_ranges_for_database(&format!("SELECT {tag}\n{tail}"), pg).len(), 2);
+        }
+
+        for (db, name) in [(pg, "a🍋$tag$"), (DatabaseType::Mysql, "$temp$"), (DatabaseType::Sqlite, "$param$")] {
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+            let first = format!("SELECT {name};\n");
+            assert_eq!(splitter.push_chunk(&first).len(), 1, "{db:?} {name}");
+            assert!(splitter.can_start_file_directive());
+            let second = format!("-- @dbx connection=other\nSELECT {name};");
+            assert_eq!(splitter.push_chunk(&second).len(), 1);
+            assert_eq!(statement_ranges_for_database(&(first + &second), db).len(), 2);
+        }
+    }
+
+    #[test]
     fn keeps_postgres_dollar_quoted_function_body_together() {
         let sql = "\
             CREATE FUNCTION bump_counter()\n\
@@ -7549,7 +7580,7 @@ SELECT 2;";
     fn sql_dialect_profiles_map_database_types_to_parser_capabilities() {
         let default = SqlDialectProfile::default();
         assert!(default.supports_custom_delimiter_commands);
-        assert!(default.supports_dollar_quoted_strings);
+        assert_eq!(default.dollar_quotes, super::DollarQuotes::Ascii);
         assert!(!default.supports_hash_line_comments);
         assert!(default.supports_backslash_escaped_quotes);
         assert!(!default.supports_postgres_escape_strings);

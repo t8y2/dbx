@@ -1,5 +1,6 @@
 //! Local SQL input for dbx_execute_batch. Only the server operator supplies the
 //! directory. A tool argument names one regular file, never a path or a URL.
+use dbx_core::models::connection::DatabaseType;
 use std::{
     fs::{self, OpenOptions},
     io::Read,
@@ -42,7 +43,7 @@ fn regular_file(metadata: &fs::Metadata) -> bool {
     true
 }
 
-fn read_script(dir: &Path, name: &str) -> Result<String, &'static str> {
+fn read_script(dir: &Path, name: &str, dialect: DatabaseType) -> Result<String, &'static str> {
     if name.contains(['/', '\\', ':'])
         || name.chars().any(char::is_control)
         || !Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
@@ -97,19 +98,14 @@ fn read_script(dir: &Path, name: &str) -> Result<String, &'static str> {
     }
     // This batch reads one file on one connection. Reject desktop directives
     // before dispatch so no part of the script runs with missing inputs.
-    if sql.split(['\r', '\n']).any(|line| {
-        line.trim_start()
-            .strip_prefix("--")
-            .and_then(|comment| comment.split_whitespace().next())
-            .is_some_and(|tag| tag.eq_ignore_ascii_case("@dbx") || tag.eq_ignore_ascii_case("@include"))
-    }) {
+    if dbx_core::data::sql_file_import::contains_sql_file_directive(&sql, dialect) {
         return Err("Desktop -- @dbx and -- @include directives are not supported in an MCP SQL file.");
     }
     Ok(sql)
 }
 
-pub(crate) async fn read(dir: PathBuf, name: String) -> Result<String, &'static str> {
-    tokio::task::spawn_blocking(move || read_script(&dir, &name)).await.map_err(|_| UNAVAILABLE)?
+pub(crate) async fn read(dir: PathBuf, name: String, dialect: DatabaseType) -> Result<String, &'static str> {
+    tokio::task::spawn_blocking(move || read_script(&dir, &name, dialect)).await.map_err(|_| UNAVAILABLE)?
 }
 
 #[cfg(test)]
@@ -123,7 +119,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(temp.path().join("outside.sql"), "SELECT 1").unwrap();
         fs::write(root.join("数据.SQL"), "\u{feff}SELECT '文本';\r\nSELECT 2;").unwrap();
-        assert_eq!(read_script(&root, "数据.SQL").unwrap(), "SELECT '文本';\r\nSELECT 2;");
+        assert_eq!(read_script(&root, "数据.SQL", DatabaseType::Postgres).unwrap(), "SELECT '文本';\r\nSELECT 2;");
         for invalid in [
             "",
             ".sql",
@@ -137,24 +133,53 @@ mod tests {
             "x.sql.txt",
             "file://a.sql",
         ] {
-            assert_eq!(read_script(&root, invalid), Err(INVALID), "{invalid:?}");
+            assert_eq!(read_script(&root, invalid, DatabaseType::Postgres), Err(INVALID), "{invalid:?}");
         }
         fs::create_dir(root.join("folder.sql")).unwrap();
-        assert_eq!(read_script(&root, "folder.sql"), Err(UNAVAILABLE));
-        assert_eq!(read_script(&root, "missing.sql"), Err(UNAVAILABLE));
+        assert_eq!(read_script(&root, "folder.sql", DatabaseType::Postgres), Err(UNAVAILABLE));
+        assert_eq!(read_script(&root, "missing.sql", DatabaseType::Postgres), Err(UNAVAILABLE));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(temp.path().join("outside.sql"), root.join("link.sql")).unwrap();
-            assert_eq!(read_script(&root, "link.sql"), Err(UNAVAILABLE));
+            assert_eq!(read_script(&root, "link.sql", DatabaseType::Postgres), Err(UNAVAILABLE));
         }
         fs::write(temp.path().join("linked.sql"), "SELECT 2").unwrap();
         fs::hard_link(temp.path().join("linked.sql"), root.join("second.sql")).unwrap();
-        assert_eq!(read_script(&root, "second.sql"), Err(UNAVAILABLE));
+        assert_eq!(read_script(&root, "second.sql", DatabaseType::Postgres), Err(UNAVAILABLE));
         #[cfg(unix)]
         {
             fs::rename(&root, temp.path().join("moved")).unwrap();
             std::os::unix::fs::symlink(temp.path(), &root).unwrap();
-            assert_eq!(read_script(&root, "outside.sql"), Err(UNAVAILABLE));
+            assert_eq!(read_script(&root, "outside.sql", DatabaseType::Postgres), Err(UNAVAILABLE));
+        }
+    }
+
+    #[test]
+    fn distinguishes_desktop_directives_from_sql_data() {
+        for (dialect, identifier) in
+            [(DatabaseType::Postgres, "a🍋$tag$"), (DatabaseType::Mysql, "$temp$"), (DatabaseType::Sqlite, "$param$")]
+        {
+            let sql = format!("SELECT {identifier};\n-- @dbx connection=other\nSELECT {identifier};");
+            assert!(dbx_core::data::sql_file_import::contains_sql_file_directive(&sql, dialect));
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for (dialect, sql) in [
+            (DatabaseType::Postgres, "SELECT $变量$\n-- @include missing.sql\n$变量$;"),
+            (DatabaseType::Postgres, "SELECT $body$\n-- @include x.sql\n-- @dbx conn=x\n$body$;"),
+            (DatabaseType::Mysql, "SELECT 'a''b\r\n  -- @include missing.sql\r\nc';"),
+            (DatabaseType::Postgres, "/*\n-- @include absent.sql\n*/ SELECT 1;"),
+            (DatabaseType::SqlServer, "SELECT [a]]b\r-- @dbx conn=x\rc];"),
+            (DatabaseType::SqlServer, "/* outer /* inner */\n-- @include missing.sql\n*/ SELECT 1;"),
+            (DatabaseType::Oracle, "SELECT q'[it’s 'text\n-- @include x.sql\n]' FROM dual;"),
+        ] {
+            let path = root.join("test.sql");
+            fs::write(&path, sql).unwrap();
+            assert_eq!(read_script(&root, "test.sql", dialect).unwrap(), sql);
+            for directive in ["-- @include missing.sql", "  -- @DbX connection=wrong"] {
+                fs::write(&path, format!("{sql}\r-- earlier comment\r\n{directive}\rDELETE FROM t;")).unwrap();
+                assert!(read_script(&root, "test.sql", dialect).is_err(), "{sql}: {directive}");
+            }
         }
     }
 
@@ -165,7 +190,7 @@ mod tests {
         let path = root.join("input.sql");
         let ordinary = "SELECT $$\n-- @dbx-app docs\n-- @include-example\n$$;";
         fs::write(&path, ordinary).unwrap();
-        assert_eq!(read_script(&root, "input.sql").unwrap(), ordinary);
+        assert_eq!(read_script(&root, "input.sql", DatabaseType::Postgres).unwrap(), ordinary);
         for bytes in [
             b"SELECT \0".as_slice(),
             b"\xef\xbb\xbf\xff",
@@ -174,11 +199,11 @@ mod tests {
             b"-- @include\nSELECT 1;",
         ] {
             fs::write(&path, bytes).unwrap();
-            assert!(read_script(&root, "input.sql").is_err());
+            assert!(read_script(&root, "input.sql", DatabaseType::Postgres).is_err());
         }
         fs::write(&path, b"\xff\xfeS\0E\0L\0E\0C\0T\0 \x001\0").unwrap();
-        assert_eq!(read_script(&root, "input.sql").unwrap(), "SELECT 1");
+        assert_eq!(read_script(&root, "input.sql", DatabaseType::Postgres).unwrap(), "SELECT 1");
         fs::File::create(&path).unwrap().set_len(MAX_BYTES + 1).unwrap();
-        assert_eq!(read_script(&root, "input.sql"), Err(TOO_LARGE));
+        assert_eq!(read_script(&root, "input.sql", DatabaseType::Postgres), Err(TOO_LARGE));
     }
 }

@@ -32,6 +32,39 @@ use crate::sql::{
 };
 use crate::types::QueryResult;
 
+/// Detect reserved whole-line desktop directives without expanding includes or
+/// accessing a file. A directive inside an unfinished statement is also an
+/// error, but directive-like data in strings and block comments is ordinary SQL.
+pub fn contains_sql_file_directive(sql: &str, database_type: DatabaseType) -> bool {
+    if !sql.contains('@') {
+        return false;
+    }
+    let options = SqlParsingOptions::for_database_type_and_compatibility(database_type, None);
+    let mut splitter = StreamingSqlFileSplitter::new(Some(database_type), options, false);
+    // Feed complete physical lines to the same lexer as desktop imports. Only
+    // the scan normalizes line endings, leaving the SQL to execute unchanged.
+    let normalized;
+    let sql = if sql.contains('\r') {
+        normalized = sql.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.as_str()
+    } else {
+        sql
+    };
+    for line in sql.split_inclusive('\n') {
+        if splitter.can_start_file_directive()
+            && line
+                .trim_start()
+                .strip_prefix("--")
+                .and_then(|comment| comment.split_whitespace().next())
+                .is_some_and(|tag| tag.eq_ignore_ascii_case("@dbx") || tag.eq_ignore_ascii_case("@include"))
+        {
+            return true;
+        }
+        splitter.push_chunk(line);
+    }
+    false
+}
+
 mod includes;
 mod mysql_insert_batch;
 use mysql_insert_batch::MySqlFilePacket;
@@ -2300,7 +2333,7 @@ impl StreamingSqlFileSplitterKind {
                 SqlServerLexicalState::SingleQuote => Some("unterminated string literal"),
                 SqlServerLexicalState::DoubleQuote => Some("unterminated quoted string"),
                 SqlServerLexicalState::BracketIdentifier => Some("unterminated bracket identifier"),
-                SqlServerLexicalState::BlockComment => Some("unclosed block comment"),
+                SqlServerLexicalState::BlockComment(_) => Some("unclosed block comment"),
             },
         }
     }
@@ -2336,7 +2369,7 @@ enum SqlServerLexicalState {
     DoubleQuote,
     BracketIdentifier,
     LineComment,
-    BlockComment,
+    BlockComment(usize),
 }
 
 impl SqlServerBatchSplitter {
@@ -2397,7 +2430,7 @@ impl SqlServerBatchSplitter {
                     }
                     '/' if chars.peek() == Some(&'*') => {
                         self.batch.push(chars.next().unwrap());
-                        self.lexical_state = SqlServerLexicalState::BlockComment;
+                        self.lexical_state = SqlServerLexicalState::BlockComment(1);
                     }
                     ';' if self.flush_semicolons && !starts_with_sqlserver_module_ddl(&self.batch) => {
                         self.push_batch(batches)
@@ -2425,9 +2458,17 @@ impl SqlServerBatchSplitter {
                         self.lexical_state = SqlServerLexicalState::Normal;
                     }
                 }
-                SqlServerLexicalState::BlockComment if ch == '*' && chars.peek() == Some(&'/') => {
+                SqlServerLexicalState::BlockComment(depth) if ch == '/' && chars.peek() == Some(&'*') => {
                     self.batch.push(chars.next().unwrap());
-                    self.lexical_state = SqlServerLexicalState::Normal;
+                    self.lexical_state = SqlServerLexicalState::BlockComment(depth + 1);
+                }
+                SqlServerLexicalState::BlockComment(depth) if ch == '*' && chars.peek() == Some(&'/') => {
+                    self.batch.push(chars.next().unwrap());
+                    self.lexical_state = if depth == 1 {
+                        SqlServerLexicalState::Normal
+                    } else {
+                        SqlServerLexicalState::BlockComment(depth - 1)
+                    };
                 }
                 _ => {}
             }

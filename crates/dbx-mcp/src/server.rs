@@ -3721,7 +3721,8 @@ impl DbxMcpServer {
                 let Some(dir) = self.sql_file_dir.as_ref().filter(|_| self.transport == McpTransport::Stdio) else {
                     return tool_error("SQL_FILE_DISABLED", "SQL files require stdio and an absolute DBX_MCP_SQL_DIR.");
                 };
-                match crate::sql_file::read(dir.clone(), name).await {
+                let dialect = dbx_core::query::statement_split_database_type(connection);
+                match crate::sql_file::read(dir.clone(), name, dialect).await {
                     Ok(sql) => sql,
                     Err(message) => return tool_error("SQL_FILE_INVALID", message),
                 }

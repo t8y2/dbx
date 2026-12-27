@@ -2799,6 +2799,7 @@ export default withEnglishFallback({
     startAutoRefresh: "開始自動重新整理",
     stopAutoRefresh: "停止自動重新整理",
     missingResultRun: "此結果已不再可用",
+    exportCompactArchive: "儲存精簡結果（舊版可能無法開啟）",
     exportResultArchive: "儲存結果",
     importResultArchive: "匯入結果封存",
     importedResultArchive: "已匯入的結果",

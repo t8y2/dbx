@@ -2970,6 +2970,7 @@ export default withEnglishFallback({
     startAutoRefresh: "เริ่มรีเฟรชอัตโนมัติ",
     stopAutoRefresh: "หยุดรีเฟรชอัตโนมัติ",
     missingResultRun: "ผลลัพธ์นี้ไม่พร้อมใช้งานแล้ว",
+    exportCompactArchive: "บันทึกผลลัพธ์แบบกะทัดรัด (เวอร์ชันเก่าอาจเปิดไม่ได้)",
     exportResultArchive: "บันทึกผลลัพธ์",
     importResultArchive: "นำเข้าคลังผลลัพธ์",
     importedResultArchive: "นำเข้าผลลัพธ์แล้ว",

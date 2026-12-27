@@ -1972,6 +1972,7 @@ export default withEnglishFallback({
     startAutoRefresh: "Avtomatik yeniləməni başlat",
     stopAutoRefresh: "Avtomatik yeniləməni dayandır",
     missingResultRun: "Bu nəticə artıq mövcud deyil",
+    exportCompactArchive: "Nəticələri yığcam saxla (köhnə versiyalar aça bilməyə bilər)",
     exportResultArchive: "Nəticələri yadda saxla",
     importResultArchive: "Nəticə arxivini idxal et",
     importedResultArchive: "İdxal edilmiş nəticələr",

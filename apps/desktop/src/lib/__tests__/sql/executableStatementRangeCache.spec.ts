@@ -1,3 +1,4 @@
+import { buildExecutionCandidates } from "@/lib/sql/sqlStatementRanges";
 import { ChangeSet, Text } from "@codemirror/state";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -12,6 +13,41 @@ import {
 import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 
 describe("executableStatementRangeCacheForDoc", () => {
+  it.each(["SELECT 1\n  SELECT 2;\n\n SELECT 3;", "SELECT * FROM (SELECT 1) t;", "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;\nSELECT 2;"])("reuses soft boundaries without changing cursor ownership for %s", (sql) => {
+    const doc = Text.of(sql.split("\n"));
+    const cache = executableStatementRangeCacheForDoc(null, doc, "mysql");
+    const hit = vi.spyOn(cache.softRanges!, "get");
+    for (let pos = 0; pos <= sql.length; pos++) {
+      for (const nested of [false, true]) {
+        expect(buildExecutionCandidates(sql, pos, "mysql", undefined, cache.statements, nested, cache.softRanges)).toEqual(buildExecutionCandidates(sql, pos, "mysql", undefined, undefined, nested));
+      }
+    }
+    expect(hit).toHaveBeenCalled();
+    const changed = executableStatementRangeCacheForDoc(cache, Text.of(["SELECT 3"]), "mysql");
+    expect(changed.softRanges).not.toBe(cache.softRanges);
+    expect(executableStatementRangeCacheForDoc(cache, doc, "postgres").softRanges).not.toBe(cache.softRanges);
+  });
+
+  it("reuses upstream soft boundaries alongside named region execution indexes", () => {
+    const sql = ["-- region A", "SELECT 1;", "SELECT 2;", "-- endregion", "SELECT 3;"].join("\n");
+    const doc = Text.of(sql.split("\n"));
+    const cache = executableStatementRangeCacheForDoc(null, doc, "mysql");
+    expect(cache.codeBlocks).toHaveLength(1);
+    expect(cache.executableCodeBlockByHeaderFrom.get(doc.line(1).from)).toBe(cache.codeBlocks[0]);
+    const hit = vi.spyOn(cache.softRanges!, "get");
+    for (let pos = 0; pos <= sql.length; pos++) {
+      for (const nested of [false, true]) {
+        expect(buildExecutionCandidates(sql, pos, "mysql", undefined, cache.statements, nested, cache.softRanges)).toEqual(buildExecutionCandidates(sql, pos, "mysql", undefined, undefined, nested));
+      }
+    }
+    expect(hit).toHaveBeenCalled();
+    expect(executableStatementRangeCacheForDoc(cache, doc, "mysql")).toBe(cache);
+    const edited = Text.of(["SELECT 3;"]);
+    const changed = executableStatementRangeCacheForDoc(cache, edited, "mysql");
+    expect(changed.softRanges).not.toBe(cache.softRanges);
+    expect(changed.executableCodeBlockByHeaderFrom.size).toBe(0);
+  });
+
   it("tracks MongoDB commands for current-statement framing", () => {
     const sql = 'db.users.find({})\n\ndb.getCollection("audit.logs").countDocuments({})';
     const doc = Text.of(sql.split("\n"));

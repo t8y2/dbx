@@ -4,7 +4,8 @@ import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStor
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { canReloadUnavailableDataTab, restoredDataTabReloadFilters } from "@/lib/table/tableDataRefresh";
 import { defaultViewForResult } from "@/lib/query/queryResultDefaultView";
-import { extractNeo4jNodeCells, projectNeo4jNodeResult } from "@/lib/neo4j/neo4jNodeResult";
+import { markQueryResultRowsRaw } from "@/lib/query/results/resultPayload";
+import { projectNeo4jNodeResult } from "@/lib/neo4j/neo4jNodeResult";
 import { useNeo4jNodeTableResult } from "@/composables/useNeo4jNodeTableResult";
 import type { DataGridExportSheet } from "@/composables/useDataGridExport";
 import { extractGraphCells, graphPropertyFromUpdateResult, type GraphEdge, type GraphNode, type GraphProperty, type GraphResult } from "@/lib/graph/graphResult";
@@ -956,8 +957,7 @@ async function fetchGridResultForExport(onProgress?: (info: { rowsExported: numb
   const isNeo4j = activeEffectiveDatabaseType.value === "neo4j";
   const result = await queryStore.fetchTabResultForExport(tabId, onProgress, probeRowLimit);
   if (!result || !isNeo4j) return result;
-  extractNeo4jNodeCells(result);
-  extractGraphCells(result);
+  markQueryResultRowsRaw(result);
   return projectNeo4jNodeResult(result);
 }
 function captureGridResultForExport() {
@@ -967,8 +967,7 @@ function captureGridResultForExport() {
   return async (onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void, control?: ExportReadControl) => {
     const result = await fetch(onProgress, control);
     if (!result || !isNeo4j) return result;
-    extractNeo4jNodeCells(result);
-    extractGraphCells(result);
+    markQueryResultRowsRaw(result);
     return projectNeo4jNodeResult(result);
   };
 }
@@ -2127,11 +2126,11 @@ function openPluginResultView(pluginId: string, contributionId: string, label: s
   });
 }
 
-async function exportResultArchive() {
+async function exportResultArchive(compact = false) {
   if (resultArchiveExporting.value) return;
   resultArchiveExporting.value = true;
   try {
-    const bytes = await queryStore.exportResultArchive(props.activeTab.id);
+    const bytes = await queryStore.exportResultArchive(props.activeTab.id, compact);
     if (!bytes) {
       toast(t("tabs.resultArchiveUnavailable"), 4000);
       return;

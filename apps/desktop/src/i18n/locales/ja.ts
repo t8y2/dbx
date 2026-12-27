@@ -3076,6 +3076,7 @@ export default withEnglishFallback({
     startAutoRefresh: "自動更新を開始",
     stopAutoRefresh: "自動更新を停止",
     missingResultRun: "この結果は利用できなくなりました",
+    exportCompactArchive: "コンパクト形式で保存（旧バージョンでは開けない場合があります）",
     exportResultArchive: "結果を保存",
     importResultArchive: "結果アーカイブをインポート",
     importedResultArchive: "結果をインポートしました",

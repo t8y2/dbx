@@ -2740,6 +2740,7 @@ export default withEnglishFallback({
     startAutoRefresh: "자동 새로고침 시작",
     stopAutoRefresh: "자동 새로고침 중지",
     missingResultRun: "이 결과는 더 이상 사용할 수 없습니다",
+    exportCompactArchive: "결과 압축 저장 (이전 버전에서는 열리지 않을 수 있음)",
     exportResultArchive: "결과 저장",
     importResultArchive: "결과 아카이브 가져오기",
     importedResultArchive: "결과를 가져왔습니다",

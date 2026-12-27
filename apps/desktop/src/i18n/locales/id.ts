@@ -2233,6 +2233,7 @@ export default withEnglishFallback({
     startAutoRefresh: "Mulai segarkan otomatis",
     stopAutoRefresh: "Hentikan segarkan otomatis",
     missingResultRun: "Hasil ini sudah tidak tersedia",
+    exportCompactArchive: "Simpan hasil ringkas (versi lama mungkin tidak dapat membukanya)",
     exportResultArchive: "Simpan Hasil",
     importResultArchive: "Impor Arsip Hasil",
     importedResultArchive: "Hasil diimpor",

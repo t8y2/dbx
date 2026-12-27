@@ -3046,6 +3046,7 @@ export default withEnglishFallback({
     startAutoRefresh: "开始自动刷新",
     stopAutoRefresh: "停止自动刷新",
     missingResultRun: "此结果已不可用",
+    exportCompactArchive: "保存紧凑结果（旧版可能无法打开）",
     exportResultArchive: "保存结果",
     importResultArchive: "导入结果归档",
     importedResultArchive: "导入的结果",

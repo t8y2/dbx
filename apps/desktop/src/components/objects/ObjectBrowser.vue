@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { objectContextMenuIcons } from "@/components/objects/objectContextMenuIcons";
 import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
 import { createDatabaseCollationOptionsForCharset, parseCreateDatabaseCharsetMetadata, type CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
@@ -284,7 +285,7 @@ import { customTypeCapabilities, isOracleFamilyTypeSource, sidebarObjectKindsFor
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
 import { schemaIndexIdentity, schemaIndexIsSameOwner } from "@/lib/table/schemaIndexNavigation";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { filterObjectBrowserTableColumns, sortObjectBrowserTableColumns, type ObjectBrowserTableColumnSort, type ObjectBrowserTableColumnSortKey } from "@/lib/table/objectBrowserTableInfo";
+import { filterObjectBrowserTableColumns, objectBrowserStructurePeekTarget, sortObjectBrowserTableColumns, type ObjectBrowserTableColumnSort, type ObjectBrowserTableColumnSortKey } from "@/lib/table/objectBrowserTableInfo";
 import { visibleMongoCollections } from "@/lib/sidebar/mongoCollectionMutation";
 import { createSidePanelRequestGuard } from "@/lib/table/sidePanelRequestGuard";
 import { runBatchTableTruncate } from "@/lib/table/batchTableTruncate";
@@ -506,10 +507,8 @@ const eventEditorKey = computed(() =>
 const { tableInfoHeaderRef, tableInfoActionLabelsCompact, observeTableInfoHeader, disconnectTableInfoHeader } = useTableInfoHeaderLayout();
 void tableInfoHeaderRef;
 const tableInfoTab = ref<TableInfoTab>("ddl");
-const tableOverviewStats = ref<ObjectStatistics | null>(null);
-const tableOverviewComment = ref<string | null>(null);
+const tableOverview = shallowRef<{ request: ObjectDdlRequest; stats: ObjectStatistics | null; comment: string | null } | null>(null);
 const tableOverviewLoading = ref(false);
-const tableOverviewLoaded = ref(false);
 const tableColumns = ref<ColumnInfo[]>([]);
 const tableColumnsLoading = ref(false);
 const tableColumnsLoaded = ref(false);
@@ -1989,7 +1988,7 @@ function onTableInfoColumnsKeydown(event: KeyboardEvent) {
   copyTableInfoColumnDetails();
 }
 const tableOverviewRows = computed(() => {
-  const stats = tableOverviewStats.value;
+  const stats = tableOverview.value?.stats;
   const source = sidePanelRow.value;
   const index = source?.type === "INDEX" ? schemaIndexIdentity(source) : null;
   const rows = [
@@ -1998,7 +1997,7 @@ const tableOverviewRows = computed(() => {
     { label: t("common.schema"), value: index?.parentSchema ?? (source?.schema || selectedSchema.value || props.database) },
     { label: t("common.database"), value: props.database },
     ...(sidePanelRow.value?.valid != null ? [{ label: t("objects.validity"), value: t(sidePanelRow.value.valid ? "objects.validStatus" : "objects.invalidStatus") }] : []),
-    { label: t("structureEditor.comment"), value: tableOverviewComment.value ?? "" },
+    { label: t("structureEditor.comment"), value: tableOverview.value?.comment ?? "" },
     { label: t("grid.tableInfoEstimatedRows"), value: formatObjectBrowserCount(stats?.estimated_rows) },
     { label: t("grid.tableInfoTotalSize"), value: formatObjectBrowserBytes(stats?.total_bytes) },
     { label: t("grid.tableInfoDataLength"), value: formatObjectBrowserBytes(stats?.data_length) },
@@ -2125,9 +2124,7 @@ async function openTableInfo(row: ObjectBrowserRow, initialTab?: TableInfoTab, f
   const epoch = sidePanelGuard.start();
   // Reset state
   tableColumns.value = [];
-  tableOverviewStats.value = null;
-  tableOverviewComment.value = null;
-  tableOverviewLoaded.value = false;
+  tableOverview.value = null;
   rawTableDdlContent.value = "";
   tableIndexes.value = [];
   tableIndexesError.value = "";
@@ -2185,7 +2182,7 @@ async function selectTableInfoTab(tab: TableInfoTab) {
 
 async function fetchTableOverview(force = false) {
   const row = sidePanelRow.value;
-  if (!row || (!force && tableOverviewLoaded.value)) return;
+  if (!row || (!force && tableOverview.value)) return;
   const epoch = sidePanelGuard.capture();
   const request = tableMetadataRequest(row);
   const schema = request.schema;
@@ -2200,9 +2197,7 @@ async function fetchTableOverview(force = false) {
       metadataLoadBudgetMs(props.connection.query_timeout_secs),
     );
     if (sidePanelGuard.isStale(epoch)) return;
-    tableOverviewStats.value = findTableStatistics(statistics, request.tableName, schema) ?? null;
-    tableOverviewComment.value = comment;
-    tableOverviewLoaded.value = true;
+    tableOverview.value = { request, stats: findTableStatistics(statistics, request.tableName, schema) ?? null, comment };
   } catch (error) {
     if (sidePanelGuard.isFresh(epoch)) toast(translateBackendError(t, error), 5000);
   } finally {
@@ -2521,9 +2516,7 @@ async function refreshActiveTableInfo() {
   sidePanelGuard.bump();
 
   if (tableInfoTab.value === "info") {
-    tableOverviewStats.value = null;
-    tableOverviewComment.value = null;
-    tableOverviewLoaded.value = false;
+    tableOverview.value = null;
     await fetchTableOverview(true);
   } else if (tableInfoTab.value === "ddl") {
     rawTableDdlContent.value = "";
@@ -3734,8 +3727,8 @@ function openViewData(row: ObjectBrowserRow) {
 }
 
 function peekTableStructure(row: ObjectBrowserRow) {
-  const { connectionId, database, schema, tableName, catalog } = tableMetadataRequest(row);
-  void openStructurePeek({ id: row.id, type: "table", label: tableName, connectionId, database, schema, catalog });
+  const overview = sidePanelMode.value === "table-info" ? tableOverview.value : null;
+  void openStructurePeek(objectBrowserStructurePeekTarget(row, tableMetadataRequest(row), overview));
 }
 
 function openStructureEditor(row: ObjectBrowserRow) {
@@ -7088,7 +7081,7 @@ function objectBrowserTableClipboardMenuState(item: ObjectBrowserRow) {
 
 function tableClipboardMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   if (isVictoriaMetrics.value) return [];
-  const copyItem: ContextMenuItem = { sidebarActionId: "contextMenu.copyTable", label: t("contextMenu.copyTable"), action: () => copySingleTableToClipboard(item), icon: Copy };
+  const copyItem: ContextMenuItem = { sidebarActionId: "contextMenu.copyTable", label: t("contextMenu.copyTable"), action: () => copySingleTableToClipboard(item), icon: objectContextMenuIcons.copyTable };
   const state = objectBrowserTableClipboardMenuState(item);
   if (state === "copy") return [copyItem];
   const pasteItem: ContextMenuItem = { sidebarActionId: "contextMenu.pasteTable", label: t("contextMenu.pasteTable"), action: openPasteTableDialog, icon: Clipboard };
@@ -7183,13 +7176,13 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     ...(canRename(item) ? [{ sidebarActionId: "contextMenu.renameObject", label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openNewQuery(item), icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery },
     ...(supportsAiAssistantContext(effectiveDatabaseType.value) ? [addToAiMenuItem(item)] : []),
-    ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: Network }] : []),
+    ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: objectContextMenuIcons.diagram }] : []),
     ...(canOpenTableImport.value ? [{ sidebarActionId: "contextMenu.importData", label: t("contextMenu.importData"), action: () => openTableImport(item), icon: Download }] : []),
     { sidebarActionId: "dataCompare.title", label: t("dataCompare.title"), action: () => openDataCompare(item), icon: ArrowRightLeft },
     { label: "", separator: true },
     exportDataSubmenu(item),
-    { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
-    { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: objectContextMenuIcons.exportDatabase },
+    { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: objectContextMenuIcons.exportStructure },
     copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
@@ -7227,11 +7220,11 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     },
     ...(canRename(item) ? [{ sidebarActionId: "contextMenu.renameObject", label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openNewQuery(item), icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery },
-    ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: Network }] : []),
+    ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: objectContextMenuIcons.diagram }] : []),
     { label: "", separator: true },
     exportDataSubmenu(item),
-    { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
-    { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: objectContextMenuIcons.exportDatabase },
+    { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: objectContextMenuIcons.exportStructure },
     copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
@@ -9031,6 +9024,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     v-if="structurePeekTarget"
     :key="structurePeekTarget.id"
     :table-name="structurePeekTarget.label"
+    :table-comment="structurePeekTarget.comment"
     :schema="structurePeekTarget.schema"
     :columns="structurePeekColumns"
     :loading="structurePeekLoading"

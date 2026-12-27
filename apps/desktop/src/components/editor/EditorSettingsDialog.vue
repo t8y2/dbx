@@ -2,7 +2,7 @@
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import ToolbarSettingsList from "@/components/editor/ToolbarSettingsList.vue";
 import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, mergeToolbarItemOrder, type ToolbarSettingsGroup, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
-import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
+import { HOVER_TOOLTIP_DELAY_MAX, HOVER_TOOLTIP_DELAY_MIN, SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { cleanupMcpHistoryRetention, loadMcpHistoryRetentionLimit, saveMcpHistoryRetentionLimit } from "@/lib/backend/api";
 import { HISTORY_RETENTION_LIMITS, useHistoryRetentionSetting } from "@/composables/useHistoryRetentionSetting";
 import { appUpdateCheckError, deriveAppUpdateStatus } from "@/composables/useAppUpdater";
@@ -135,6 +135,7 @@ import {
   type ClickTableNavigationTarget,
   type EditorSettings,
   type WebLogoPosition,
+  type WindowControlsStyle,
   type SnippetTriggerKey,
   type SqlCompletionTriggerMode,
   type SqlCompletionMatchMode,
@@ -939,6 +940,7 @@ const editAiSqlApplyTargetMode = ref<AiSqlApplyTargetMode>(settingsStore.editorS
 const editWelcomePageMode = ref<WelcomePageMode>(settingsStore.editorSettings.welcomePageMode);
 const editAppLayout = ref(settingsStore.editorSettings.appLayout);
 const editWebLogoPosition = ref<WebLogoPosition>(settingsStore.editorSettings.webLogoPosition);
+const editWindowControlsStyle = ref<WindowControlsStyle>(settingsStore.editorSettings.windowControlsStyle);
 const editDisconnectConnectionsOnExit = ref(settingsStore.editorSettings.disconnectConnectionsOnExit);
 const editTabLayout = ref(settingsStore.editorSettings.tabLayout);
 const editTabWrapMaxRows = ref(settingsStore.editorSettings.tabWrapMaxRows);
@@ -1207,6 +1209,7 @@ const editSidebarEmacsNavigation = ref(settingsStore.editorSettings.sidebarEmacs
 const editSidebarShowPinnedObjects = ref(settingsStore.editorSettings.sidebarShowPinnedObjects);
 const editSidebarHoverEnabled = ref(settingsStore.editorSettings.sidebarHoverEnabled);
 const editSidebarHoverDelay = ref(settingsStore.editorSettings.sidebarHoverDelay);
+const editHoverTooltipDelayMs = ref(settingsStore.editorSettings.hoverTooltipDelayMs);
 const editSidebarShowTooltips = ref(settingsStore.editorSettings.sidebarShowTooltips);
 const editSidebarIndent = ref(settingsStore.editorSettings.sidebarIndent);
 const editSidebarFontSize = ref(settingsStore.editorSettings.sidebarFontSize);
@@ -1538,6 +1541,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     welcomePageMode: editWelcomePageMode.value,
     appLayout: editAppLayout.value,
     webLogoPosition: editWebLogoPosition.value,
+    windowControlsStyle: editWindowControlsStyle.value,
     disconnectConnectionsOnExit: editDisconnectConnectionsOnExit.value,
     tabLayout: editTabLayout.value,
     tabWrapMaxRows: editTabWrapMaxRows.value,
@@ -1659,6 +1663,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarShowPinnedObjects: editSidebarShowPinnedObjects.value,
     sidebarHoverEnabled: editSidebarHoverEnabled.value,
     sidebarHoverDelay: editSidebarHoverDelay.value,
+    hoverTooltipDelayMs: normalizeHoverTooltipDelayMs(editHoverTooltipDelayMs.value),
     sidebarShowTooltips: editSidebarShowTooltips.value,
     sidebarIndent: editSidebarIndent.value,
     sidebarFontSize: editSidebarFontSize.value,
@@ -2431,6 +2436,7 @@ function syncEditorSettingsDraftFromStore() {
   editWelcomePageMode.value = settingsStore.editorSettings.welcomePageMode;
   editAppLayout.value = settingsStore.editorSettings.appLayout;
   editWebLogoPosition.value = settingsStore.editorSettings.webLogoPosition;
+  editWindowControlsStyle.value = settingsStore.editorSettings.windowControlsStyle;
   editDisconnectConnectionsOnExit.value = settingsStore.editorSettings.disconnectConnectionsOnExit;
   editTabLayout.value = settingsStore.editorSettings.tabLayout;
   editTabWrapMaxRows.value = settingsStore.editorSettings.tabWrapMaxRows;
@@ -2557,6 +2563,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarShowPinnedObjects.value = settingsStore.editorSettings.sidebarShowPinnedObjects;
   editSidebarHoverEnabled.value = settingsStore.editorSettings.sidebarHoverEnabled;
   editSidebarHoverDelay.value = settingsStore.editorSettings.sidebarHoverDelay;
+  editHoverTooltipDelayMs.value = settingsStore.editorSettings.hoverTooltipDelayMs;
   editSidebarShowTooltips.value = settingsStore.editorSettings.sidebarShowTooltips;
   editSidebarIndent.value = settingsStore.editorSettings.sidebarIndent;
   editSidebarFontSize.value = settingsStore.editorSettings.sidebarFontSize;
@@ -2657,6 +2664,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   welcomePageMode: editWelcomePageMode,
   appLayout: editAppLayout,
   webLogoPosition: editWebLogoPosition,
+  windowControlsStyle: editWindowControlsStyle,
   disconnectConnectionsOnExit: editDisconnectConnectionsOnExit,
   tabLayout: editTabLayout,
   tabWrapMaxRows: editTabWrapMaxRows,
@@ -2774,6 +2782,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarShowPinnedObjects: editSidebarShowPinnedObjects,
   sidebarHoverEnabled: editSidebarHoverEnabled,
   sidebarHoverDelay: editSidebarHoverDelay,
+  hoverTooltipDelayMs: editHoverTooltipDelayMs,
   sidebarShowTooltips: editSidebarShowTooltips,
   sidebarIndent: editSidebarIndent,
   sidebarFontSize: editSidebarFontSize,
@@ -3391,6 +3400,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarConnectionIconStyle.value = DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
     editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
     editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+    editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
     editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
     editTabLayout.value = DEFAULT_EDITOR_SETTINGS.tabLayout;
     editTabWrapMaxRows.value = DEFAULT_EDITOR_SETTINGS.tabWrapMaxRows;
@@ -3453,6 +3463,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
     editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
     editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
+    editHoverTooltipDelayMs.value = DEFAULT_EDITOR_SETTINGS.hoverTooltipDelayMs;
     editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
     editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
     editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
@@ -3627,6 +3638,7 @@ function resetAllDefaults() {
   editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
   editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
   editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+  editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
   editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
   editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
   editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
@@ -3741,6 +3753,7 @@ function resetAllDefaults() {
   editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
   editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
   editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
+  editHoverTooltipDelayMs.value = DEFAULT_EDITOR_SETTINGS.hoverTooltipDelayMs;
   editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
   editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
   editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
@@ -10613,6 +10626,22 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div v-if="!isWeb && !isMacOS()" data-settings-search-id="appearance-window-controls-style" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-window-controls-style')]">
+                <div class="space-y-1">
+                  <Label for="window-controls-style">{{ t("settings.windowControlsStyle") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.windowControlsStyleDescription") }}</p>
+                </div>
+                <Select :model-value="editWindowControlsStyle" @update:model-value="editWindowControlsStyle = $event as WindowControlsStyle">
+                  <SelectTrigger id="window-controls-style" class="h-8 w-44 shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="native">{{ t("settings.windowControlsStyleNative") }}</SelectItem>
+                    <SelectItem value="traffic-lights">{{ t("settings.windowControlsStyleTrafficLights") }}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
               <div v-if="!isWeb && getPlatform() === 'linux'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">
                   <Label for="linux-floating-frame">{{ t("settings.linuxFloatingFrame") }}</Label>
@@ -11409,6 +11438,27 @@ onUnmounted(() => {
                   </HelpTooltip>
                 </div>
                 <Switch id="sidebar-show-tooltips" v-model="editSidebarShowTooltips" />
+              </div>
+              <div data-settings-search-id="navigation-hover-tooltip-delay" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('navigation-hover-tooltip-delay')]">
+                <div class="space-y-1">
+                  <Label for="hover-tooltip-delay">{{ t("settings.hoverTooltipDelay") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.hoverTooltipDelayDescription") }}</p>
+                </div>
+                <Input
+                  id="hover-tooltip-delay"
+                  type="number"
+                  class="w-24 text-right"
+                  :min="HOVER_TOOLTIP_DELAY_MIN"
+                  :max="HOVER_TOOLTIP_DELAY_MAX"
+                  :step="100"
+                  :model-value="editHoverTooltipDelayMs"
+                  @update:model-value="
+                    (value: string | number) => {
+                      const n = typeof value === 'string' ? Number(value) : value;
+                      if (Number.isFinite(n)) editHoverTooltipDelayMs = n;
+                    }
+                  "
+                />
               </div>
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">

@@ -42,6 +42,7 @@ import {
   WrapText,
   Info,
   Rows3,
+  ChartColumn,
   RotateCcw,
   Pencil,
   Filter,
@@ -553,6 +554,7 @@ const DataGridMongoJsonPreview = defineAsyncComponent(() => import("@/components
 const DataGridDetailDialogs = defineAsyncComponent(() => import("@/components/grid/DataGridDetailDialogs.vue"));
 const DataGridBulkEditDialog = defineAsyncComponent(() => import("@/components/grid/DataGridBulkEditDialog.vue"));
 const DataGridCopyColumnNamesDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCopyColumnNamesDialog.vue"));
+const DataGridResultStatisticsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridResultStatisticsDialog.vue"));
 const DataGridInsertRowsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridInsertRowsDialog.vue"));
 const ExportProgressDialog = defineAsyncComponent(() => import("@/components/export/ExportProgressDialog.vue"));
 const FORMATTED_JSON_EDIT_WARNING_COUNT_STORAGE_KEY = "dbx-cell-detail-formatted-json-edit-warning-count";
@@ -5684,6 +5686,7 @@ const {
   conditionalUpdateExecution,
   coerceCellValue,
   canEditColumn,
+  clonedColumnClearPredicate,
   resetGridVerticalScroll,
   getResetScrollAfterResult,
   clearResetScrollAfterResult,
@@ -5842,6 +5845,8 @@ const saveToolbarState = computed(() =>
 const hasSearchBarSlot = computed(() => !!slots["search-bar"]);
 const hasResultToolbarLeadingSlot = computed(() => !!slots["result-toolbar-leading"]);
 const hasResultToolbarActionsSlot = computed(() => !!slots["result-toolbar-actions"]);
+const resultStatisticsOpen = ref(false);
+const canShowResultStatistics = computed(() => isResultsContext.value && hasResultToolbarActionsSlot.value && props.result.rows.length > 0 && props.result.columns.length > 0 && !props.result.execution_error && !props.result.server_message);
 const virtualRowIdentifierScope = computed<VirtualRowIdentifierScope | undefined>(() => {
   if (!props.connectionId || !props.database || !props.tableMeta?.tableName) return undefined;
   const scope = {
@@ -9468,6 +9473,7 @@ const CELL_FORMAT_CACHE_PRUNE_COUNT = 5_000;
 const CELL_FORMAT_CACHE_STRING_KEY_MAX_LENGTH = 512;
 
 const resolvedColumnFormatters = computed(() => props.result.columns.map((_, columnIndex) => columnFormatter(columnIndex)));
+const statisticsColumnIndexes = computed(() => visibleColumnIndexes.value.filter((index) => resolvedColumnFormatters.value[index]?.kind !== "mask"));
 const displayColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
 const exportColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter) => (formatter?.kind === "enum-mapping" ? undefined : formatter)));
 const exportDisplayColumnFormatters = computed(() => exportColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
@@ -11792,14 +11798,16 @@ interface PasteAsNewRowsContext {
   operation: ReturnType<typeof dataGridResultLifecycle.beginOperation>;
   lifecycle: number;
   columnIndexes: number[];
+  fromSelectedColumn: boolean;
 }
 
-function beginPasteAsNewRowsContext(): PasteAsNewRowsContext {
+function beginPasteAsNewRowsContext(startPosition?: number): PasteAsNewRowsContext {
   return {
     operation: dataGridResultLifecycle.beginOperation(),
     lifecycle: gridClipboardLifecycle,
     // Capture the column mapping with the result, before the asynchronous read.
-    columnIndexes: [...visibleColumnIndexes.value],
+    columnIndexes: visibleColumnIndexes.value.slice(startPosition),
+    fromSelectedColumn: startPosition !== undefined,
   };
 }
 
@@ -11817,9 +11825,9 @@ watch(
   },
 );
 
-async function pasteClipboardAsNewRows() {
+async function pasteClipboardAsNewRows(startPosition?: number) {
   if (!canInsertRows.value || isSaving.value || isConditionalUpdateActive.value) return;
-  const context = beginPasteAsNewRowsContext();
+  const context = beginPasteAsNewRowsContext(startPosition);
   if (!canReadClipboardText()) {
     pendingPasteAsNewRows.value = context;
     toast(t("grid.pasteAsNewRowsAwaitingPaste"), 8000);
@@ -11849,6 +11857,22 @@ async function pasteTextAsNewRows(text: string, context: PasteAsNewRowsContext) 
       if (options.signal?.aborted || options.isCurrent?.() === false) return undefined;
       const rows = insertPaste?.rows ?? (await parseDataGridClipboardInBatches(text, options, limits, clipboardNullText.value));
       if (!rows) return undefined;
+      if (context.fromSelectedColumn) {
+        if (insertPaste?.columnNames?.length) {
+          toast(t("grid.pasteNamedInsertHint", { action: t("grid.pasteAsNewRows") }), 5000);
+          return undefined;
+        }
+        const width = rows.reduce((max, row) => Math.max(max, row.length), 0);
+        if (width > columnIndexes.length) {
+          toast(t("grid.pasteColumnOverflow"), 5000);
+          return undefined;
+        }
+        const clearsOnInsert = clonedColumnClearPredicate();
+        if (columnIndexes.slice(0, width).some((index) => !canEditColumn(index) || clearsOnInsert(index))) {
+          toast(t("grid.batchAppendPasteReadonlyColumn"), 5000);
+          return undefined;
+        }
+      }
       return appendPastedRowsAsNewRowsInBatches(rows, columnIndexes, insertPaste?.columnNames, options);
     });
     if (!result || (!result.ok && result.reason === "cancelled")) return;
@@ -12177,6 +12201,7 @@ watch([replaceOpen, replaceScope], () => {
 watch(
   () => props.result,
   () => {
+    resultStatisticsOpen.value = false;
     replaceOpen.value = false;
     replaceColumn.value = -1;
   },
@@ -16352,6 +16377,7 @@ onActivated(() => {
   autoRefresh.start();
 });
 onDeactivated(() => {
+  resultStatisticsOpen.value = false;
   if (sqlPreviewMode.value === "dialog") closeSqlPreview();
   gridClipboardActive = false;
   binaryTextPreviewDetail.value = null;
@@ -17126,7 +17152,25 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
   const canHideIdenticalColumns = identicalColumnIndexes.length > 0;
   const identicalColumnCount = identicalColumnIndexes.length;
 
+  const headerStartPosition = contextHeaderVisibleColIdx.value;
+  const headerColumnIndex = contextHeaderColumnIndex.value;
+  const pasteFromHeader: ContextMenuItem[] =
+    canInsertRows.value && headerStartPosition !== null && headerColumnIndex !== null && canEditColumn(headerColumnIndex) && !clonedColumnClearPredicate()(headerColumnIndex)
+      ? [
+          {
+            label: t("grid.pasteNewRowsFromColumn"),
+            icon: ClipboardPaste,
+            disabled: isSaving.value,
+            action: () => {
+              gridRef.value?.focus({ preventScroll: true });
+              void pasteClipboardAsNewRows(headerStartPosition);
+            },
+          },
+        ]
+      : [];
+
   return createDataGridContextMenuItems(
+    pasteFromHeader,
     createDataGridColumnContextMenuItems({
       headerColumn: !!contextHeaderColumn.value,
       contextColumn: !!contextColumn.value,
@@ -17683,6 +17727,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <p class="whitespace-nowrap">{{ t("grid.tableDataPreviewLoadPageShortTitle") }}</p>
                 </TooltipContent>
               </Tooltip>
+              <LightTooltip v-if="canShowResultStatistics" :text="t('grid.resultStatistics')" side="bottom" :disabled="!compactDataGridToolbarActions" nowrap>
+                <Button variant="ghost" size="sm" class="data-grid-topbar-action-button h-5 shrink-0 px-1.5 text-xs" :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions }" :aria-label="t('grid.resultStatistics')" @click="resultStatisticsOpen = true">
+                  <ChartColumn class="data-grid-topbar-action-icon h-3 w-3" />
+                  <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.resultStatistics") }}</span>
+                </Button>
+              </LightTooltip>
               <slot v-if="hasResultToolbarActionsSlot" name="result-toolbar-actions" :compact="compactDataGridToolbarActions" />
               <DataGridVirtualRowIdentifier
                 v-if="showVirtualRowIdentifierControl"
@@ -19903,6 +19953,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </div>
       </template>
     </DataGridBulkEditDialog>
+    <DataGridResultStatisticsDialog v-if="resultStatisticsOpen && canShowResultStatistics" v-model:open="resultStatisticsOpen" :result="props.result" :column-indexes="statisticsColumnIndexes" :column-types="allColumnTypes" :column-kinds="allColumnTypeVisualKinds" />
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">
       <DialogContent data-grid-row-preparation class="sm:max-w-[420px]" :show-close-button="false" @interact-outside.prevent>

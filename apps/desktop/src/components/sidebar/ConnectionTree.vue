@@ -11,6 +11,8 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useSidebarMenuPresentation } from "@/composables/useSidebarMenuPresentation";
 import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
 import { useToast } from "@/composables/useToast";
+import { savedSqlClipboardFileIds } from "@/lib/savedSql/savedSqlClipboard";
+import { copySavedSqlFilesToSystemClipboard, isRecentFileClipboardCopy, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
 import type { ColumnInfo, ObjectSourceKind, QueryTab, TableInfo, TableNameFilter, TreeNode, TreeNodeType } from "@/types/database";
 import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { listEventTriggers } from "@/lib/backend/api";
@@ -130,6 +132,7 @@ import type { OracleTriggerSqlBinding } from "@/lib/database/oracleTriggerSql";
 import {
   SidebarDatabaseDdlDialog,
   SidebarDdlViewDialog,
+  SidebarElasticsearchCreateIndexDialog,
   SidebarElasticsearchIndexMetadataDialog,
   SidebarObjectSourceDialog,
   SidebarPostgresSequenceDialog,
@@ -228,6 +231,7 @@ const sidebarDdlOpen = ref(false);
 const sidebarDatabaseDdlTarget = ref<TreeNode | null>(null);
 const sidebarDatabaseDdlOpen = ref(false);
 const { target: sidebarStructureTarget, columns: sidebarStructureColumns, loading: sidebarStructureLoading, error: sidebarStructureError, open: openSidebarStructurePeekState, close: closeSidebarStructurePeek } = useTableStructurePeek();
+const createIndexConnectionId = ref<string | null>(null);
 const sidebarElasticsearchIndexMetadataTarget = ref<{ node: TreeNode; kind: ElasticsearchIndexMetadataKind } | null>(null);
 const sidebarElasticsearchIndexMetadataOpen = ref(false);
 const sidebarObjectSourceTarget = ref<{ node: TreeNode; initialEditing: boolean; initialSection?: ObjectDetailsSection; createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding> } | null>(null);
@@ -270,6 +274,7 @@ const sidebarObjectSourceFormatDialect = computed(() => sqlFormatDialectForDbTyp
 type SearchScope = "connection" | "database" | "schema" | "table" | "view";
 const selectedSearchScopes = ref<SearchScope[]>([]);
 const searchOnlySelectedDatabase = ref(false);
+const searchOnlyExpandedBranches = ref(false);
 const selectedSearchDatabase = computed(() => {
   if (!store.selectedTreeNodeId || store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1) return undefined;
   const database = resolveSelectedSidebarSearchDatabase(store.treeNodes, store.selectedTreeNodeId);
@@ -479,7 +484,7 @@ const sidebarListOptionItems = computed(() => [
     label: t("settings.sidebarSearchOpenedDatabasesOnly"),
     role: "menuitemcheckbox" as const,
     separatorBefore: true,
-    disabled: regexMode.value || settingsStore.editorSettings.sidebarGlobalSearchLocal,
+    disabled: searchOnlyExpandedBranches.value || regexMode.value || settingsStore.editorSettings.sidebarGlobalSearchLocal,
   },
   {
     value: "keep-inactive",
@@ -493,15 +498,21 @@ const sidebarListOptionItems = computed(() => [
     role: "menuitemcheckbox" as const,
     disabled: !selectedSearchDatabase.value && !searchOnlySelectedDatabase.value,
   },
+  {
+    value: "expanded-branches",
+    label: t("sidebar.searchExpandedBranchesOnly"),
+    role: "menuitemcheckbox" as const,
+  },
 ]);
 const selectedSidebarListOptions = computed(() => [
   `match:${searchMatchMode.value}`,
   `sort:${settingsStore.editorSettings.sidebarConnectionSortMode}`,
   ...selectedSearchScopes.value.map((scope) => `scope:${scope}`),
-  ...(settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && !activeSearchDatabase.value ? ["opened-databases"] : []),
+  ...(settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && !activeSearchDatabase.value && !searchOnlyExpandedBranches.value ? ["opened-databases"] : []),
   ...(searchOnlySelectedDatabase.value ? ["selected-database"] : []),
+  ...(searchOnlyExpandedBranches.value ? ["expanded-branches"] : []),
 ]);
-const hasCustomSidebarListOptions = computed(() => isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value || !!activeSearchDatabase.value);
+const hasCustomSidebarListOptions = computed(() => isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value || !!activeSearchDatabase.value || searchOnlyExpandedBranches.value);
 
 function updateConnectionListSortMode(mode: string) {
   if (mode === "manual" || mode === "asc" || mode === "desc") {
@@ -531,12 +542,16 @@ function toggleSearchScope(scope: SearchScope) {
 }
 
 function selectSidebarListOption(value: string) {
+  if (value === "expanded-branches") {
+    searchOnlyExpandedBranches.value = !searchOnlyExpandedBranches.value;
+    return;
+  }
   if (value === "selected-database") {
     if (selectedSearchDatabase.value || searchOnlySelectedDatabase.value) searchOnlySelectedDatabase.value = !searchOnlySelectedDatabase.value;
     return;
   }
   if (value === "opened-databases") {
-    if (!regexMode.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal) {
+    if (!searchOnlyExpandedBranches.value && !regexMode.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal) {
       const enabled = !!activeSearchDatabase.value || !settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly;
       searchOnlySelectedDatabase.value = false;
       settingsStore.updateEditorSettings({ sidebarSearchOpenedDatabasesOnly: enabled });
@@ -731,7 +746,7 @@ const qualifiedGlobalSearch = computed(() => {
 // them. In `schema.table` the first segment names the MySQL database.
 const databaseSearchQuery = computed(() => {
   const qualified = qualifiedGlobalSearch.value;
-  if (activeSearchDatabase.value || (searchableNodeTypes.value && !searchableNodeTypes.value.has("database"))) return "";
+  if (searchOnlyExpandedBranches.value || activeSearchDatabase.value || (searchableNodeTypes.value && !searchableNodeTypes.value.has("database"))) return "";
   return qualified ? (qualified.database ?? qualified.schema) : deferredSearchQuery.value;
 });
 watch([databaseSearchQuery, regexMode, searchMatchMode], ([query, regex, matchMode]) => void store.revealSidebarPagedSearchMatches(query, { regexMode: regex, matchMode }));
@@ -742,7 +757,7 @@ watch([databaseSearchQuery, regexMode, searchMatchMode], ([query, regex, matchMo
 const globalIndexSearchQuery = computed(() => qualifiedGlobalSearch.value?.name ?? deferredSearchQuery.value);
 
 const { scopes: globalTableSearchScopes, isLoading: isGlobalIndexLoading } = useSidebarSearchIndexes({
-  query: globalIndexSearchQuery,
+  query: computed(() => (searchOnlyExpandedBranches.value ? "" : globalIndexSearchQuery.value)),
   context: [
     ...globalSearchContext,
     () => {
@@ -761,7 +776,7 @@ const {
   removeVerifiedTriggerNode: removeVerifiedRemoteTriggerNode,
 } = useSidebarRemoteSearch({
   query: searchQuery,
-  enabled: computed(() => !regexMode.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal && !searchableNodeTypes.value),
+  enabled: computed(() => !searchOnlyExpandedBranches.value && !regexMode.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal && !searchableNodeTypes.value),
   context: [...globalSearchContext, () => store.sidebarObjectSearchRevision],
   load: loadGlobalRemoteSearchResults,
   onError: (error) => toast(error instanceof Error ? error.message : String(error), 5000),
@@ -802,10 +817,14 @@ function isGlobalTableIndexParent(node: TreeNode): boolean {
   return config?.db_type !== "sqlserver" && !(usesTreeSchemaMode(effectiveDatabaseTypeForConnection(config)) && !connectionUsesDatabaseObjectTreeMode(config)) && !connectionShouldDiscoverJdbcSchemas(config);
 }
 
+// Discovery can outlive the search scope. Metadata loaders expand their targets,
+// so restore the user's most recent toggle, including toggles made while loading.
+const pendingSearchExpansions = new Set<{ node: TreeNode; expanded: boolean | undefined }>();
 async function discoverGlobalSearchChildren(node: TreeNode): Promise<readonly TreeNode[]> {
   if (node.children?.some((child) => sidebarIndexedObjectGroupTypes.has(child.type) || child.type === "database" || child.type === "schema" || child.type === "doris-catalog")) return node.children;
   if (!node.connectionId || !store.connectedIds.has(node.connectionId) || store.isTreeNodeChildrenLoaded(node.id)) return node.children ?? [];
-  const wasExpanded = node.isExpanded;
+  const pending = { node, expanded: node.isExpanded };
+  pendingSearchExpansions.add(pending);
   try {
     if (node.type === "connection") {
       await store.loadConnectedConnectionRootForSidebarSearch(node.connectionId, { sidebarSearch: true });
@@ -814,7 +833,8 @@ async function discoverGlobalSearchChildren(node: TreeNode): Promise<readonly Tr
     }
     return node.children ?? [];
   } finally {
-    node.isExpanded = wasExpanded;
+    pendingSearchExpansions.delete(pending);
+    node.isExpanded = pending.expanded;
   }
 }
 
@@ -1011,16 +1031,21 @@ const filteredNodes = computed(() => {
   const treeSearchOptions = {
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
+    expandedOnly: searchOnlyExpandedBranches.value,
     searchExpandedIds: searchExpandedIds.value,
     resolveLabel: (node: TreeNode) => (node.type === "nacos-access-control" ? t("nacos.accessControlSidebarLabel") : node.label),
   };
   // Restrict the live tree before a qualified search projects only matching scope nodes.
   const database = deferredSearchQuery.value ? activeSearchDatabase.value : undefined;
   if (database) nodes = restrictSidebarSearchTreeToDatabase(nodes, database);
-  // Dotted text can also be a literal part of a connection name, such as an IP address.
-  const literalConnectionMatches = qualified && (!searchableNodeTypes.value || searchableNodeTypes.value.has("connection")) ? filterSidebarTree(nodes, deferredSearchQuery.value, searchCollapsedIds.value, connectionSearchNodeTypes, treeSearchOptions) : [];
-  nodes = filterGloballyIndexedTables(nodes, literalConnectionMatches, database);
-  nodes = mergeSidebarRemoteSearchResults(nodes, remoteSearchResults.value);
+  // Indexes may reconstruct collapsed paths. Skip even a previous snapshot
+  // while the search loaders are cancelling their in-flight requests.
+  if (!searchOnlyExpandedBranches.value) {
+    // Dotted text can also be a literal part of a connection name, such as an IP address.
+    const literalConnectionMatches = qualified && (!searchableNodeTypes.value || searchableNodeTypes.value.has("connection")) ? filterSidebarTree(nodes, deferredSearchQuery.value, searchCollapsedIds.value, connectionSearchNodeTypes, treeSearchOptions) : [];
+    nodes = filterGloballyIndexedTables(nodes, literalConnectionMatches, database);
+    nodes = mergeSidebarRemoteSearchResults(nodes, remoteSearchResults.value);
+  }
   if (settingsStore.editorSettings.hideCommonColumns) {
     nodes = hideSidebarCommonColumns(nodes, resolveHiddenCommonColumnNames(settingsStore.editorSettings), (name, connectionId) => {
       const config = store.getConfig(connectionId);
@@ -1029,8 +1054,8 @@ const filteredNodes = computed(() => {
   }
   if (settingsStore.editorSettings.sidebarObjectDisplay === "simple" && settingsStore.editorSettings.sidebarSimpleHideIndexes) nodes = hideSimpleSidebarIndexes(nodes);
 
-  // Qualified matches have already been filtered by name and namespace.
-  const q = qualified ? "" : deferredSearchQuery.value;
+  // Without an index projection, match qualified names against live rows.
+  const q = qualified && !searchOnlyExpandedBranches.value ? "" : deferredSearchQuery.value;
   nodes = filterSidebarTree(nodes, q, searchCollapsedIds.value, searchableNodeTypes.value, treeSearchOptions);
   if (q && !regexMode.value) {
     nodes = filterSidebarSearchRootsByConnectionState(nodes, store.connectedIds);
@@ -2136,6 +2161,7 @@ function sidebarDialogOpen(): boolean {
   return (
     sidebarDdlOpen.value ||
     sidebarDatabaseDdlOpen.value ||
+    !!createIndexConnectionId.value ||
     sidebarElasticsearchIndexMetadataOpen.value ||
     sidebarObjectSourceOpen.value ||
     !!sundbSequence.value ||
@@ -2701,6 +2727,10 @@ function onNodeToggled(node: TreeNode, expanded: boolean) {
   // Explicit cached toggles may act on a search copy; synchronize only the
   // expansion state, never replace the live subtree with projected children.
   syncSidebarTreeNodeExpansion(store.treeNodes, node, expanded);
+  for (const pending of pendingSearchExpansions) {
+    if (matchesSidebarActionTarget(pending.node, node)) pending.expanded = expanded;
+    else if (!expanded && pending.node.isExpanded === false) pending.expanded = false;
+  }
   if (isTreeSearchFiltering.value) return;
   sidebarLayoutMonitor.recordEvent({
     type: "expand-toggle",
@@ -2796,6 +2826,7 @@ function beginSidebarAction(): number {
   sidebarTableNameFilterOpen.value = false;
   sidebarDdlTarget.value = null;
   sidebarDatabaseDdlTarget.value = null;
+  createIndexConnectionId.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
   sundbSequence.value = undefined;
@@ -2866,6 +2897,19 @@ async function refreshAllSidebarTree() {
   } catch (e: any) {
     toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
   }
+}
+
+function openElasticsearchCreateIndex(connectionId: string) {
+  beginSidebarAction();
+  createIndexConnectionId.value = connectionId;
+}
+
+function openCreateIndexRequest(index: string, request: string) {
+  const connectionId = createIndexConnectionId.value;
+  if (connectionId && store.getConfig(connectionId)?.db_type === "elasticsearch") {
+    queryStore.createTab(connectionId, "default", `PUT /${index}`, "query", undefined, request, undefined, { forceNew: true });
+  }
+  createIndexConnectionId.value = null;
 }
 
 function openSidebarElasticsearchIndexMetadata(node: TreeNode, kind: ElasticsearchIndexMetadataKind) {
@@ -3163,6 +3207,7 @@ watch(sidebarTableNameFilterOpen, (open) => {
 
 function collapseAllTreeNodes() {
   store.collapseAllTreeNodes();
+  for (const pending of pendingSearchExpansions) pending.expanded = false;
   // 与 onSearchToggle 一致：scope-only 过滤也要填充 searchCollapsedIds，
   // 否则 filteredNodes 会用空集合把所有分组重建成展开态，“全部折叠”空操作。
   if (isTreeSearchFiltering.value) {
@@ -3553,12 +3598,35 @@ function requestSelectedConnectionDisconnect(): boolean {
   return false;
 }
 
+function copySavedSqlSidebarNodes(savedSqlFileIds: readonly string[]): void {
+  store.treeClipboard = { kind: "saved-sql-copy", fileIds: [...savedSqlFileIds] };
+  void (async () => {
+    let copiedCount = 0;
+    try {
+      const files = (await Promise.all(savedSqlFileIds.map((id) => savedSqlStore.ensureFileContent(id)))).filter((file): file is NonNullable<typeof file> => Boolean(file));
+      if (files.length === 0) return;
+      copiedCount = files.length;
+      await copySavedSqlFilesToSystemClipboard(files.map((file) => ({ fileName: file.name, sql: file.sql })));
+    } catch (error) {
+      toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+      return;
+    }
+    toast(t("savedSql.copied", { count: copiedCount }), 2000);
+  })();
+}
+
 function copySelectedSidebarNames(): boolean {
   const nodes = selectedSidebarNodesInVisibleOrder();
   if (nodes.length === 0) return false;
   const copiedCount = copySelectedConnectionsToClipboards(nodes, (connectionIds) => store.copyConnectionsToTreeClipboard(connectionIds), copyToClipboard);
   if (copiedCount > 0) {
     toast(t("connection.copied"), 2000);
+    return true;
+  }
+  const savedSqlFileIds = savedSqlClipboardFileIds(nodes);
+  if (savedSqlFileIds.length > 0) {
+    markFileClipboardCopyHandled();
+    copySavedSqlSidebarNodes(savedSqlFileIds);
     return true;
   }
   const tableNodes = nodes.filter((node) => node.type === "table" && !!node.connectionId && !!node.database);
@@ -3605,9 +3673,39 @@ function requestSelectedSidebarPaste(): boolean {
       .catch((e: any) => toast(t("connection.saveFailed", { message: e?.message || String(e) }), 5000));
     return true;
   }
-  if (clipboard?.kind !== "table-copy" || clipboard.tables.length === 0 || !selectedNodeId) return false;
+  if (!selectedNodeId) return false;
+  if (clipboard?.kind === "saved-sql-copy" && clipboard.fileIds.length > 0) {
+    return pasteHandlerRegistry.request(selectedNodeId);
+  }
+  if (clipboard?.kind !== "table-copy" || clipboard.tables.length === 0) return false;
 
   return pasteHandlerRegistry.request(selectedNodeId);
+}
+
+function onWindowCopy(event: ClipboardEvent) {
+  if (event.defaultPrevented || window.getSelection()?.toString()) return;
+  const active = document.activeElement;
+  if (!sidebarShortcutTargetIsActive(active) || !sidebarShortcutTargetAllowsAppShortcut(active)) return;
+  const nodes = selectedSidebarNodesInVisibleOrder();
+  const savedSqlFileIds = savedSqlClipboardFileIds(nodes);
+  if (savedSqlFileIds.length === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  if (isRecentFileClipboardCopy()) return;
+  markFileClipboardCopyHandled();
+  copySavedSqlSidebarNodes(savedSqlFileIds);
+}
+
+function onWindowPaste(event: ClipboardEvent) {
+  if (event.defaultPrevented) return;
+  const active = document.activeElement;
+  if (!sidebarShortcutTargetIsActive(active) || !sidebarShortcutTargetAllowsAppShortcut(active)) return;
+  if (store.treeClipboard?.kind !== "saved-sql-copy" || store.treeClipboard.fileIds.length === 0) return;
+  if (!requestSelectedSidebarPaste()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
 }
 
 onMounted(() => {
@@ -3615,6 +3713,8 @@ onMounted(() => {
   window.addEventListener("storage", refreshSidebarDatabaseAliases);
   sidebarLayoutMonitor.start();
   window.addEventListener("keydown", onWindowKeydown);
+  window.addEventListener("copy", onWindowCopy, true);
+  window.addEventListener("paste", onWindowPaste, true);
 });
 
 onUnmounted(() => {
@@ -3628,6 +3728,7 @@ onUnmounted(() => {
   sidebarContextMenuItems.value = [];
   sidebarDdlTarget.value = null;
   sidebarDatabaseDdlTarget.value = null;
+  createIndexConnectionId.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
   sundbSequence.value = undefined;
@@ -3639,6 +3740,8 @@ onUnmounted(() => {
   sidebarTreeItemDialogController.value = null;
   resetSidebarTreeDialogState();
   window.removeEventListener("keydown", onWindowKeydown);
+  window.removeEventListener("copy", onWindowCopy, true);
+  window.removeEventListener("paste", onWindowPaste, true);
   cancelPendingSidebarDataOpen();
   remoteTableSearchDebouncer.cancelAll();
   localTableSearchDebouncer.cancelAll();
@@ -3682,6 +3785,7 @@ defineExpose({
       @open-ddl="openSidebarDdl"
       @open-database-ddl="openSidebarDatabaseDdl"
       @peek-structure="openSidebarStructurePeek"
+      @create-elasticsearch-index="openElasticsearchCreateIndex"
       @open-elasticsearch-index-metadata="openSidebarElasticsearchIndexMetadata"
       @open-object-source="openSidebarObjectSource"
       @open-sundb-sequence="openSundbSequence"
@@ -3731,7 +3835,13 @@ defineExpose({
               <SidebarRegexToggleButton :label="t('sidebar.regexSearch')" :pressed="regexMode" :invalid="regexMode && compileSearchRegex(searchQuery).invalid" @toggle="regexMode = !regexMode" />
             </LightTooltip>
             <LightTooltip :text="t('sidebar.globalLocalSearchTooltip')" side="top" :delay="300">
-              <Switch size="sm" :model-value="settingsStore.editorSettings.sidebarGlobalSearchLocal" :disabled="regexMode" :aria-label="t('sidebar.globalLocalSearch')" @update:model-value="settingsStore.updateEditorSettings({ sidebarGlobalSearchLocal: Boolean($event) })" />
+              <Switch
+                size="sm"
+                :model-value="settingsStore.editorSettings.sidebarGlobalSearchLocal"
+                :disabled="regexMode || searchOnlyExpandedBranches"
+                :aria-label="t('sidebar.globalLocalSearch')"
+                @update:model-value="settingsStore.updateEditorSettings({ sidebarGlobalSearchLocal: Boolean($event) })"
+              />
             </LightTooltip>
           </div>
         </div>
@@ -3965,6 +4075,7 @@ defineExpose({
     <TableStructurePeekDialog
       v-if="sidebarStructureTarget"
       :table-name="sidebarStructureTarget.objectName || sidebarStructureTarget.label"
+      :table-comment="sidebarStructureTarget.comment"
       :schema="sidebarStructureTarget.schema"
       :columns="sidebarStructureColumns"
       :loading="sidebarStructureLoading"
@@ -3974,6 +4085,7 @@ defineExpose({
       @close="closeSidebarStructurePeek"
     />
 
+    <SidebarElasticsearchCreateIndexDialog v-if="createIndexConnectionId" :connection-name="store.getConfig(createIndexConnectionId)?.name ?? ''" @close="createIndexConnectionId = null" @preview="openCreateIndexRequest" />
     <SidebarElasticsearchIndexMetadataDialog
       v-if="sidebarElasticsearchIndexMetadataTarget"
       v-model:open="sidebarElasticsearchIndexMetadataOpen"
@@ -4118,7 +4230,7 @@ defineExpose({
     <div v-else-if="deferredSearchQuery && !isSidebarSearchLoading && filteredNodes.length === 0 && !(regexMode && compileSearchRegex(deferredSearchQuery).invalid)" class="px-3 py-5 text-center text-xs text-muted-foreground">
       <p role="status">{{ t("grid.noSearchResults") }}</p>
       <Button
-        v-if="!regexMode && !settingsStore.editorSettings.sidebarGlobalSearchLocal && settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && store.connectedIds.size > 0"
+        v-if="!searchOnlyExpandedBranches && !regexMode && !settingsStore.editorSettings.sidebarGlobalSearchLocal && settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && store.connectedIds.size > 0"
         variant="ghost"
         size="sm"
         class="mt-1 h-auto max-w-full whitespace-normal text-primary"

@@ -29,6 +29,7 @@ import RedisPubSubPanel from "./RedisPubSubPanel.vue";
 import RedisSlowlogPanel from "./RedisSlowlogPanel.vue";
 import RedisGroupedKeyList from "./RedisGroupedKeyList.vue";
 import RedisKeyGroupingDialog from "./RedisKeyGroupingDialog.vue";
+import RedisKeyGridDialog from "./RedisKeyGridDialog.vue";
 import { defaultRedisKeyGrouping, type RedisKeyGrouping } from "@/lib/redis/redisKeyGrouping";
 import * as api from "@/lib/backend/api";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
@@ -102,6 +103,7 @@ const isReadOnlyConnection = computed(() => {
 });
 const customGrouping = computed(() => connectionStore.getConfig(props.connectionId)?.redis_key_grouping ?? defaultRedisKeyGrouping());
 const groupingDialogOpen = ref(false);
+const keyGridOpen = ref(false);
 const groupingSaving = ref(false);
 const groupingError = ref("");
 const groupingStructureRevision = ref(0);
@@ -3928,6 +3930,7 @@ function unregisterRedisDbFlushedListener() {
 }
 
 function pauseRedisBrowserBackgroundWork() {
+  keyGridOpen.value = false;
   // Fetch All advances the cursor and duplicate filter before its local buffer
   // is committed. Discard that incomplete session so reactivation cannot skip
   // keys that were never rendered.
@@ -4100,6 +4103,7 @@ watch(
     }
     // ContentArea remounts this browser for scope changes; keep embedded uses
     // in sync as well so an old scan cannot populate the new scope.
+    keyGridOpen.value = false;
     transfer.value = undefined;
     commandDb.value = db;
     resetCommandDocumentation();
@@ -4256,6 +4260,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
 
 <template>
   <div ref="rootRef" class="h-full" :style="editorFontFamilyStyle">
+    <RedisKeyGridDialog v-if="keyGridOpen" :connection-id="connectionId" :db="db" :keys="filteredFlatKeys" @close="keyGridOpen = false" />
     <RedisKeyGroupingDialog v-model:open="groupingDialogOpen" :config="customGrouping" :saving="groupingSaving" :error="groupingError" @save="saveGrouping" />
     <Splitpanes class="redis-workspace-splitpanes h-full">
       <!-- Key tree (left) -->
@@ -4423,6 +4428,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
           </div>
 
           <div class="flex shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1">
+            <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" :disabled="selectionBusy || !filteredFlatKeys.length" @click="keyGridOpen = true">{{ t("redis.keyGrid") }}</Button>
             <Select :model-value="`filter-${keyTypeFilter}`" :disabled="selectionBusy" @update:model-value="setKeyTypeFilter">
               <SelectTrigger class="h-6 w-auto gap-1 px-2 text-xs" :aria-label="t('redis.filterKeyType')" data-redis-key-type-filter>
                 <SelectValue />

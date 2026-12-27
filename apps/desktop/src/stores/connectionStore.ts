@@ -2273,7 +2273,11 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function tableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {
-    return sidebarTableNameFilters.value[tableNameFilterScopeKey(parts)];
+    const scopedFilter = sidebarTableNameFilters.value[tableNameFilterScopeKey(parts)];
+    const kind = parts.nodeKind ?? "group-tables";
+    if (scopedFilter || (kind !== "group-tables" && kind !== "simple-tables")) return scopedFilter;
+    const databaseScope = tableNameFilterScopeKey({ ...parts, schema: undefined, nodeKind: "database" });
+    return sidebarTableNameFilters.value[databaseScope];
   }
 
   function activeTableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {

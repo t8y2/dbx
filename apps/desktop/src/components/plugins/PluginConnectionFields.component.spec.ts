@@ -153,6 +153,42 @@ it("preserves the existing port when all port bindings are hidden and warns abou
   expect(toast).toHaveBeenCalledOnce();
 });
 
+it.each([80, 443])("leaves the URL intact when changing port would toggle a protocol field visible on %i", (visiblePort) => {
+  const conditional = { ...scheme, visible_when: { field: "listener", one_of: [visiblePort] } };
+  const { paste, update, values } = mount([host, port, conditional], { listener: 80, scheme: "HTTP" });
+  expect(paste("https://service.test")).toBe(false);
+  expect(update).not.toHaveBeenCalled();
+  expect(values.value).toEqual({ listener: 80, scheme: "HTTP" });
+});
+
+it("leaves the URL intact if the path would select a different protocol field", () => {
+  const alternate = { ...scheme, key: "endpoint_protocol", visible_when: { field: "context_path", one_of: ["/admin"] } };
+  const { paste, update } = mount([host, port, alternate, scheme, path], { scheme: "HTTP", context_path: "/" });
+  expect(paste("https://service.test/admin")).toBe(false);
+  expect(update).not.toHaveBeenCalled();
+});
+
+it("leaves the URL intact if filling the path would activate a different path field", () => {
+  const alternate = { ...path, key: "base_path", visible_when: { field: "context_path", one_of: ["/admin"] } };
+  const { paste, update } = mount([host, port, scheme, alternate, path], { context_path: "/" });
+  expect(paste("https://service.test/admin")).toBe(false);
+  expect(update).not.toHaveBeenCalled();
+});
+
+it.each([
+  { stored: 8181, saved: 8181, warnings: 1 },
+  { stored: undefined, saved: 8080, warnings: 1 },
+  { stored: 443, saved: 443, warnings: 0 },
+  { stored: 0, saved: 0, warnings: 0 },
+])("checks HTTPS's implicit port against the final hidden port ($saved)", ({ stored, saved, warnings }) => {
+  const hidden = { field: "scheme", one_of: ["HTTP"] };
+  const { paste, config, values } = mount([host, scheme, { ...port, visible_when: hidden }, { ...port, key: "override", visible_when: hidden }], { scheme: "HTTP", listener: 80, override: stored });
+  expect(paste("https://service.test")).toBe(true);
+  expect(values.value).toMatchObject({ scheme: "HTTPS", listener: 80, override: stored });
+  expect(config()).toMatchObject({ host: "service.test", port: saved });
+  expect(toast).toHaveBeenCalledTimes(warnings);
+});
+
 it("leaves a pasted URL intact when filling the path would switch the active port", () => {
   const adminPort = { ...port, key: "admin_port", visible_when: { field: "context_path", one_of: ["/admin"] } };
   const { paste, update } = mount([host, scheme, port, path, adminPort], { listener: 80, admin_port: 8080 });

@@ -1,4 +1,5 @@
 import type { PluginFormField, PluginFormFieldBinding, PluginFormFieldValue } from "@/types/database";
+import { pluginConnectionPortValue } from "./frontendPlugin";
 import { pluginFieldIsVisible } from "./pluginFieldConditions";
 
 function parseHostUrl(input: string) {
@@ -64,7 +65,14 @@ export function pluginHostUrlUpdate(input: string, host: PluginFormField, fields
   if (!port && !protocol && !path) return;
   // A path or port can change field visibility again. Leave ambiguous URLs intact.
   if (endpoint("host")?.key !== host.key || endpoint("port") !== port) return;
+  if (configField(protocolKeys) !== protocol || configField(pathKeys) !== path) return;
+
+  // When every port is hidden, submission retains the last binding. A stale
+  // nonzero port overrides even an implicit HTTP(S) default in the tunnel.
+  const hiddenPort = !port && reversed.find((field) => field.binding === "port");
+  const retainedPort = hiddenPort ? pluginConnectionPortValue(hiddenPort, next[hiddenPort.key]) : 0;
+  const missingPort = !port && (url.explicitPort || (retainedPort > 0 && retainedPort !== url.port));
   const missingProtocol = !!protocol && String(next[protocol.key]).toLowerCase() !== url.protocol;
   const missingPath = path ? next[path.key] !== url.path : !!url.path;
-  return { values: next, incomplete: (!port && url.explicitPort) || missingProtocol || missingPath };
+  return { values: next, incomplete: missingPort || missingProtocol || missingPath };
 }

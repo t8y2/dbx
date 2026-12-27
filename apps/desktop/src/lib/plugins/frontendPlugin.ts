@@ -268,6 +268,12 @@ export function pluginConnectionFormValues(contribution: PluginConnectionProvide
   return values;
 }
 
+/** The port saved for a binding, including its default unless explicitly cleared. */
+export function pluginConnectionPortValue(field: PluginFormField, raw: PluginFormFieldValue | null): number {
+  const value = raw === undefined ? field.default : raw;
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(65535, Math.trunc(value))) : 0;
+}
+
 export function buildPluginConnectionConfig(pluginId: string, contribution: PluginConnectionProviderContribution, values: Record<string, PluginFormFieldValue>, existing?: ConnectionConfig): ConnectionConfig {
   const externalConfig: Record<string, unknown> = isRecord(existing?.external_config) ? clonePluginData(existing.external_config) : {};
   const connectionSecrets = { ...existing?.connection_secrets };
@@ -332,7 +338,7 @@ export function buildPluginConnectionConfig(pluginId: string, contribution: Plug
     } else if (binding === "host") {
       config.host = String(value || "");
     } else if (binding === "port") {
-      config.port = typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(65535, Math.trunc(value))) : 0;
+      config.port = pluginConnectionPortValue(field, raw);
     } else if (binding === "username") {
       config.username = String(value || "");
     } else if (binding === "password") {

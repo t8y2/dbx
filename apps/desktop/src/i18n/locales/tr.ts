@@ -1959,6 +1959,7 @@ export default withEnglishFallback({
     startAutoRefresh: "Otomatik yenilemeyi başlat",
     stopAutoRefresh: "Otomatik yenilemeyi durdur",
     missingResultRun: "Bu sonuç artık kullanılamıyor",
+    exportCompactArchive: "Sonuçları küçük boyutta kaydet (eski sürümler açamayabilir)",
     exportResultArchive: "Sonuçları Kaydet",
     importResultArchive: "Sonuç Arşivini İçe Aktar",
     importedResultArchive: "İçe aktarılan sonuçlar",

@@ -460,15 +460,6 @@ impl SqlDialectProfile {
         }
     }
 
-    /// The `;` split inside one SQL Server batch for "run statement at cursor".
-    /// It keeps the generic rules, but T-SQL strings have no backslash escapes.
-    fn sql_server_batch_statements() -> Self {
-        Self {
-            supports_backslash_escaped_quotes: Self::sql_server().supports_backslash_escaped_quotes,
-            ..Self::default()
-        }
-    }
-
     fn sap_hana() -> Self {
         Self { supports_hana_script_blocks: true, ..Self::default() }
     }
@@ -811,6 +802,9 @@ pub struct SqlStatementSplitter {
     /// stay O(N) across large PL/SQL package bodies and long comment preambles.
     buffer_has_executable_sql: bool,
     buffer_checked_len: usize,
+    /// Cached once the current SQL Server buffer is known to be a DECLARE batch;
+    /// avoids re-tokenizing a growing batch at every following semicolon.
+    sqlserver_declare_batch: bool,
     options: SqlParsingOptions,
 }
 
@@ -1155,6 +1149,14 @@ impl SqlStatementSplitter {
                         if self.db2_block.is_complete(&self.buffer) {
                             self.push_current_statement(&mut statements);
                         }
+                    } else if self.sqlserver_declare_batch || keeps_sqlserver_declare_batch(self.options, &self.buffer)
+                    {
+                        // T-SQL variables/temp tables declared in a batch stay in
+                        // scope until the batch ends (GO/end of script), never at
+                        // an inner semicolon. Keep the declaration and every
+                        // following statement in the same executable unit (#13824).
+                        self.sqlserver_declare_batch = true;
+                        self.buffer.push(ch);
                     } else if keeps_sqlserver_control_flow_batch(self.options, &self.buffer) {
                         // T-SQL does not end a control-flow batch at a semicolon
                         // (#9336, #13051, #13514): the inner `;` stays in the
@@ -1221,6 +1223,19 @@ impl SqlStatementSplitter {
                     let buf_end = self.buffer.len() - 1;
                     let last_line_start = self.buffer[..buf_end].rfind('\n').map_or(0, |p| p + 1);
                     let last_line = self.buffer[last_line_start..buf_end].trim();
+                    if self.options.profile.supports_go_batch_separator && last_line.eq_ignore_ascii_case("go") {
+                        self.buffer.truncate(last_line_start);
+                        self.push_current_statement(&mut statements);
+                        self.buffer_has_executable_sql = false;
+                        self.buffer_checked_len = 0;
+                        self.oracle_block.reset();
+                        self.db2_block.reset();
+                        self.postgres_dollar_quoted_routine = false;
+                        self.previous = None;
+                        self.line_has_content = false;
+                        i += 1;
+                        continue;
+                    }
                     if self.options.profile.supports_slash_line_block_delimiter && last_line == "/" {
                         let before = self.buffer[..last_line_start].trim();
                         if has_executable_sql_with_options(before, self.options) {
@@ -1431,6 +1446,12 @@ impl SqlStatementSplitter {
                 statements.push(SqlStatementWithControl { sql: before.to_string(), stop_on_error: self.stop_on_error });
             }
             self.buffer.clear();
+        } else if self.options.profile.supports_go_batch_separator && last_line.eq_ignore_ascii_case("go") {
+            let before = trimmed.rsplit_once('\n').map(|x| x.0).unwrap_or("").trim();
+            if has_executable_sql_with_options(before, self.options) {
+                statements.push(SqlStatementWithControl { sql: before.to_string(), stop_on_error: self.stop_on_error });
+            }
+            self.buffer.clear();
         } else if self.options.profile.supports_slash_line_block_delimiter && last_line == "/" {
             let before = trimmed.rsplit_once('\n').map(|x| x.0).unwrap_or("").trim();
             if has_executable_sql_with_options(before, self.options) {
@@ -1462,6 +1483,7 @@ impl SqlStatementSplitter {
         self.postgres_dollar_quoted_routine = false;
         self.previous = None;
         self.pending_mysql_line_comment_dashes = false;
+        self.sqlserver_declare_batch = false;
     }
 
     /// A backslash escapes a quote only where the dialect says so: MySQL for
@@ -1780,6 +1802,9 @@ fn split_statement_range_at_blank_lines(
     if keeps_oracle_style_block_together(options, &statement.text) {
         return vec![statement.clone()];
     }
+    if keeps_sqlserver_declare_batch(options, &statement.text) {
+        return vec![statement.clone()];
+    }
     if options.profile.supports_hana_script_blocks && starts_with_hana_script_block(&statement.text) {
         return vec![statement.clone()];
     }
@@ -2064,6 +2089,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
     let mut statement_has_executable_sql = false;
     let mut statement_checked_start = 0usize;
     let mut statement_checked_end = 0usize;
+    let mut sqlserver_declare_batch = false;
 
     while i < sql.len() {
         if let Some(tag) = &dollar_quote_tag {
@@ -2184,6 +2210,14 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                 // this line cannot act as a standalone block/delimiter directive and slicing `start..line_start` would panic.
                 if line_start >= start {
                     let line = sql[line_start..i].trim();
+                    if options.profile.supports_go_batch_separator && line.eq_ignore_ascii_case("go") {
+                        push_statement_range(&mut ranges, sql, start, line_start, options);
+                        start = i + ch.len_utf8();
+                        sqlserver_declare_batch = false;
+                        postgres_dollar_quoted_routine = false;
+                        i = start;
+                        continue;
+                    }
                     if options.profile.supports_slash_line_block_delimiter && line == "/" {
                         push_statement_range(&mut ranges, sql, start, line_start, options);
                         start = i + ch.len_utf8();
@@ -2306,6 +2340,12 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                             continue;
                         }
                         push_statement_range(&mut ranges, sql, start, i + ch.len_utf8(), options);
+                    } else if sqlserver_declare_batch || keeps_sqlserver_declare_batch(options, &sql[start..i]) {
+                        // Keep a T-SQL DECLARE batch (variable scope) together;
+                        // the trailing range push below emits the whole batch.
+                        sqlserver_declare_batch = true;
+                        i += ch.len_utf8();
+                        continue;
                     } else if keeps_sqlserver_control_flow_batch(options, &sql[start..i]) {
                         // T-SQL does not end a control-flow batch at a semicolon
                         // (#9336, #13051): the inner `;` stays in the batch and
@@ -2372,6 +2412,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                 }
                 i += ch.len_utf8();
                 start = i;
+                sqlserver_declare_batch = false;
                 postgres_dollar_quoted_routine = false;
             }
             _ => {
@@ -2382,6 +2423,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                             let end = i - delimiter.len();
                             push_statement_range(&mut ranges, sql, start, end, options);
                             start = i;
+                            sqlserver_declare_batch = false;
                             postgres_dollar_quoted_routine = false;
                         }
                     }
@@ -2397,6 +2439,10 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
         && parse_delimiter_command(last_line)
             .is_some_and(|_| !has_executable_sql_with_options(before_last_line, options))
     {
+        if let Some(line_start) = sql[start..].rfind('\n').map(|pos| start + pos + 1) {
+            push_statement_range(&mut ranges, sql, start, line_start, options);
+        }
+    } else if options.profile.supports_go_batch_separator && last_line.eq_ignore_ascii_case("go") {
         if let Some(line_start) = sql[start..].rfind('\n').map(|pos| start + pos + 1) {
             push_statement_range(&mut ranges, sql, start, line_start, options);
         }
@@ -2559,47 +2605,30 @@ fn find_sqlserver_statement_at_cursor(sql: &str, cursor_pos: usize) -> String {
     let profile = SqlDialectProfile::sql_server();
     let cursor = utf16_offset_to_byte_index(sql, cursor_pos);
     let batches = split_sql_batch_ranges(sql, profile);
+    let statement_at = |batch: &SqlStatementRange, control_cursor: Option<usize>, relative_cursor: usize| -> String {
+        if profile.keeps_sqlserver_module_batch_at_cursor && starts_with_sqlserver_module_ddl(&batch.text) {
+            return batch.text.clone();
+        }
+        if let Some(statement) = sqlserver_control_flow_statement_at(&batch.text, control_cursor) {
+            return statement;
+        }
+        find_statement_at_cursor_with_options(&batch.text, relative_cursor, SqlParsingOptions::from_profile(profile))
+    };
 
     for (idx, batch) in batches.iter().enumerate() {
         if cursor >= batch.start && cursor <= batch.end {
-            // Module DDL is checked before the block scan: a procedure body is
-            // itself a `BEGIN ... END` block, and the whole `CREATE`/`ALTER`
-            // batch is the execution unit there.
-            if profile.keeps_sqlserver_module_batch_at_cursor && starts_with_sqlserver_module_ddl(&batch.text) {
-                return batch.text.clone();
-            }
-            if let Some(statement) =
-                sqlserver_control_flow_statement_at(&batch.text, Some(cursor.saturating_sub(batch.start)))
-            {
-                return statement;
-            }
+            let relative_byte = cursor.saturating_sub(batch.start);
             let relative_cursor = sql[..cursor].encode_utf16().count() - sql[..batch.start].encode_utf16().count();
-            return find_statement_at_cursor_with_options(
-                &batch.text,
-                relative_cursor,
-                SqlParsingOptions::from_profile(SqlDialectProfile::sql_server_batch_statements()),
-            );
+            return statement_at(batch, Some(relative_byte), relative_cursor);
         }
-
         if cursor < batch.start {
             if let Some(prev) = idx.checked_sub(1).and_then(|prev_idx| batches.get(prev_idx)) {
-                if profile.keeps_sqlserver_module_batch_at_cursor && starts_with_sqlserver_module_ddl(&prev.text) {
-                    return prev.text.clone();
-                }
-                if let Some(statement) = sqlserver_control_flow_statement_at(&prev.text, None) {
-                    return statement;
-                }
                 let relative_cursor = prev.text.encode_utf16().count();
-                return find_statement_at_cursor_with_options(
-                    &prev.text,
-                    relative_cursor,
-                    SqlParsingOptions::from_profile(SqlDialectProfile::sql_server_batch_statements()),
-                );
+                return statement_at(prev, None, relative_cursor);
             }
             return batch.text.clone();
         }
     }
-
     batches.last().map(|batch| batch.text.clone()).unwrap_or_else(|| sql.trim().to_string())
 }
 
@@ -4481,6 +4510,28 @@ fn keeps_oracle_style_block_together(options: SqlParsingOptions, statement_head:
         return starts_with_oracle_plsql_block(statement_head);
     }
     options.profile.supports_oracle_style_routine_bodies && starts_with_oracle_style_routine_body(statement_head)
+}
+
+/// Whether this T-SQL batch declares a variable/table variable at batch
+/// scope. `DECLARE` inside a stored-module body is routine-local, so module DDL
+/// stays excluded; T-SQL variables declared in control-flow blocks are still
+/// batch-scoped, and splitting later `@var` references onto their own
+/// executions would fail with "Must declare the scalar variable" (#13824).
+fn keeps_sqlserver_declare_batch(options: SqlParsingOptions, statement_head: &str) -> bool {
+    if !options.profile.keeps_sqlserver_control_flow_batches {
+        return false;
+    }
+    let bytes = statement_head.as_bytes();
+    if bytes.len() < 7 || !bytes.windows(7).any(|window| window.eq_ignore_ascii_case(b"declare")) {
+        return false;
+    }
+    if starts_with_sqlserver_module_ddl(statement_head) {
+        return false;
+    }
+    sqlserver_top_level_tokens(statement_head).iter().any(|token| {
+        let prefixed = token.start > 0 && matches!(bytes[token.start - 1], b'@' | b'#' | b'$');
+        !prefixed && token.is_word("DECLARE")
+    })
 }
 
 /// Whether the statement opened so far is a T-SQL control-flow batch that the
@@ -9981,6 +10032,84 @@ END CATCH;";
             split_sql_statements_for_database(sql, DatabaseType::Mysql),
             vec!["SELECT 1", "# mysql comment\n\nSELECT 2 # trailing comment"]
         );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_declare_variable_batch_whole() {
+        let sql = "SET NOCOUNT ON;\nDECLARE @SerialNumber nvarchar(128)=N'HT#1';\nSELECT id FROM a WHERE sn=@SerialNumber;\nSELECT id FROM b WHERE sn=@SerialNumber;";
+        let statements = split_sql_statements_for_database(sql, DatabaseType::SqlServer);
+        assert_eq!(statements.len(), 2, "{statements:?}");
+        assert_eq!(statements[0], "SET NOCOUNT ON");
+        assert!(statements[1].starts_with("DECLARE @SerialNumber"), "{statements:?}");
+        assert!(statements[1].contains("SELECT id FROM a WHERE sn=@SerialNumber"), "{statements:?}");
+        assert!(statements[1].contains("SELECT id FROM b WHERE sn=@SerialNumber"), "{statements:?}");
+
+        let cursor = sql[..sql.find("SELECT id FROM b").unwrap()].encode_utf16().count();
+        let statement = find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer);
+        assert!(statement.contains("DECLARE @SerialNumber"), "{statement}");
+        assert!(statement.contains("SELECT id FROM b WHERE sn=@SerialNumber"), "{statement}");
+        let set_cursor = sql[..sql.find("SET NOCOUNT").unwrap()].encode_utf16().count();
+        assert_eq!(find_statement_at_cursor_for_database(sql, set_cursor, DatabaseType::SqlServer), "SET NOCOUNT ON");
+
+        let blank_line_sql = "DECLARE @x INT = 1;\n\n\nSELECT @x;";
+        assert_eq!(split_sql_statements_for_database(blank_line_sql, DatabaseType::SqlServer), vec![blank_line_sql]);
+        let blank_cursor = blank_line_sql[..blank_line_sql.find("SELECT @x").unwrap()].encode_utf16().count();
+        let blank_statement =
+            find_statement_at_cursor_for_database(blank_line_sql, blank_cursor, DatabaseType::SqlServer);
+        assert!(blank_statement.contains("DECLARE @x INT = 1"), "{blank_statement}");
+        assert!(blank_statement.contains("SELECT @x"), "{blank_statement}");
+
+        let go_sql = "DECLARE @x INT = 1;\nSELECT @x;\nGO\nDELETE FROM t;";
+        let go_statements = split_sql_statements_for_database(go_sql, DatabaseType::SqlServer);
+        assert_eq!(go_statements.len(), 2, "{go_statements:?}");
+        assert!(go_statements[0].contains("DECLARE @x INT = 1"), "{go_statements:?}");
+        assert!(go_statements[0].contains("SELECT @x"), "{go_statements:?}");
+        assert!(go_statements[1].contains("DELETE FROM t"), "{go_statements:?}");
+        assert!(
+            !go_statements.iter().any(|statement| statement
+                .split_whitespace()
+                .next()
+                .is_some_and(|first| first.eq_ignore_ascii_case("go"))),
+            "{go_statements:?}"
+        );
+
+        let trailing_go_sql = "SELECT 1\nGO";
+        assert_eq!(split_sql_statements_for_database(trailing_go_sql, DatabaseType::SqlServer), vec!["SELECT 1"]);
+
+        let unicode_block_sql = "SET NOCOUNT ON\n-- 中文注释\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND";
+        let unicode_cursor = unicode_block_sql[..unicode_block_sql.find("SELECT 1").unwrap()].encode_utf16().count();
+        let unicode_statement =
+            find_statement_at_cursor_for_database(unicode_block_sql, unicode_cursor, DatabaseType::SqlServer);
+        assert!(unicode_statement.contains("BEGIN"), "{unicode_statement}");
+        assert!(unicode_statement.contains("SELECT 2"), "{unicode_statement}");
+
+        let eof_sql = "SELECT 1;\nGO\nSELECT 2;\n";
+        let eof_cursor = eof_sql.encode_utf16().count();
+        assert_eq!(find_statement_at_cursor_for_database(eof_sql, eof_cursor, DatabaseType::SqlServer), "SELECT 2;");
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_does_not_treat_prefixed_identifiers_as_declare() {
+        let sql = "SELECT @declare FROM t; SELECT #declare FROM t2;";
+        let statements = split_sql_statements_for_database(sql, DatabaseType::SqlServer);
+        assert_eq!(statements, vec!["SELECT @declare FROM t", "SELECT #declare FROM t2"]);
+
+        let sql = "SELECT @declare FROM t; SELECT 2;";
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["SELECT @declare FROM t", "SELECT 2"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_block_declared_variable_batch_whole() {
+        for sql in [
+            "IF @f = 1 BEGIN DECLARE @x INT = 1; END; SELECT @x;",
+            "BEGIN TRY DECLARE @x INT = 1; SELECT @x; END TRY BEGIN CATCH SELECT 0; END CATCH; SELECT @x;",
+        ] {
+            let statements = split_sql_statements_for_database(sql, DatabaseType::SqlServer);
+            assert_eq!(statements, vec![sql], "{sql}");
+        }
     }
 
     // #13514: a JDBC SQL Server connection splits with the SQL Server profile

@@ -25,6 +25,7 @@ const primaryActions: Record<SidebarMenuScope, readonly string[]> = {
     "connection.cancelConnecting",
     "contextMenu.openConnection",
     "contextMenu.disconnectConnection",
+    "contextMenu.reconnectConnection",
     "contextMenu.newQuery",
     "savedSql.openDefaultQuery",
     "contextMenu.openDatabaseBrowser",
@@ -44,7 +45,7 @@ const primaryActions: Record<SidebarMenuScope, readonly string[]> = {
 
 const recommendedPrimaryActions: Partial<Record<SidebarMenuScope, readonly string[]>> = {
   connection: ["contextMenu.serverDashboard", "contextMenu.processList", "contextMenu.sqlServerTrace", "contextMenu.instanceInfo", "contextMenu.damengJobAdmin", "contextMenu.configureVisibleObjects", "visibleSchemas.title"],
-  database: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject", "visibleSchemas.title"],
+  database: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject", "contextMenu.tableNameFilters", "visibleSchemas.title"],
   schema: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   table: ["contextMenu.peekStructure", "contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   view: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
@@ -130,6 +131,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "contextMenu.editSchemaComment",
     "contextMenu.configureVisibleObjects",
     "visibleSchemas.title",
+    "contextMenu.tableNameFilters",
     "connectionGroup.moveToGroup",
     "connectionGroup.moveToNewGroup",
     "contextMenu.duplicateConnection",
@@ -146,6 +148,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
   ],
   manage: [
     "contextMenu.createDatabase",
+    "contextMenu.elasticsearchCreateIndex",
     "contextMenu.userAdmin",
     "contextMenu.processList",
     "contextMenu.sqlServerTrace",

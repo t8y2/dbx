@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
+import { createImeKeydownGuard } from "@/lib/common/imeKeydown";
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
 import type { CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -1044,7 +1045,32 @@ function fileTitleStyle(file: SavedSqlFile): CSSProperties | undefined {
 const renamingTarget = ref<{ type: "folder" | "file"; id: string } | null>(null);
 const renameValue = ref("");
 const renameInputRef = ref<HTMLInputElement | null>(null);
+const renameImeGuard = createImeKeydownGuard();
 let renameBlurTimer: number | undefined;
+
+function startRenameComposition() {
+  renameImeGuard.start();
+}
+
+function endRenameComposition() {
+  renameImeGuard.end();
+}
+
+function clearRenameCompositionEnd() {
+  renameImeGuard.clear();
+}
+
+function handleRenameEnter(event: KeyboardEvent) {
+  if (renameImeGuard.ownsKeydown(event)) return;
+  event.preventDefault();
+  void confirmRename();
+}
+
+function handleRenameEscape(event: KeyboardEvent) {
+  if (renameImeGuard.ownsKeydown(event)) return;
+  event.preventDefault();
+  cancelRename();
+}
 
 function cancelPendingRenameBlur() {
   if (renameBlurTimer === undefined) return;
@@ -1080,6 +1106,7 @@ function prepareRenameInput() {
   resetDragState();
   clearSelection();
   markSuppressedClick();
+  renameImeGuard.reset();
   renameInputRef.value = null;
 }
 
@@ -1118,6 +1145,7 @@ function startRenameFile(file: SavedSqlFile, options: { restoreFocusAfterEditorM
 async function confirmRename() {
   if (!renamingTarget.value) return;
   cancelPendingRenameBlur();
+  renameImeGuard.reset();
   const { type, id } = renamingTarget.value;
   const name = renameValue.value.trim();
   renamingTarget.value = null;
@@ -1136,6 +1164,7 @@ async function confirmRename() {
 
 function cancelRename() {
   cancelPendingRenameBlur();
+  renameImeGuard.reset();
   renamingTarget.value = null;
   renameValue.value = "";
 }
@@ -2068,8 +2097,11 @@ defineExpose({
                     data-preserve-editor-focus
                     data-no-drag="true"
                     class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-[13px] outline-none"
-                    @keydown.enter.prevent="confirmRename"
-                    @keydown.escape.prevent="cancelRename"
+                    @keydown.enter="handleRenameEnter"
+                    @compositionstart="startRenameComposition"
+                    @compositionend="endRenameComposition"
+                    @keyup="clearRenameCompositionEnd"
+                    @keydown.escape="handleRenameEscape"
                     @focus="handleRenameInputFocus"
                     @blur="handleRenameInputBlur"
                     @mousedown.stop
@@ -2123,8 +2155,11 @@ defineExpose({
                       data-preserve-editor-focus
                       data-no-drag="true"
                       class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-[13px] outline-none"
-                      @keydown.enter.prevent="confirmRename"
-                      @keydown.escape.prevent="cancelRename"
+                      @keydown.enter="handleRenameEnter"
+                      @compositionstart="startRenameComposition"
+                      @compositionend="endRenameComposition"
+                      @keyup="clearRenameCompositionEnd"
+                      @keydown.escape="handleRenameEscape"
                       @focus="handleRenameInputFocus"
                       @blur="handleRenameInputBlur"
                       @mousedown.stop

@@ -2215,7 +2215,7 @@ const colLabels = computed(() => {
     { key: "type", label: t("structureEditor.dataType"), widthIndex: 2 },
   ];
   if (columnEditorControls.value.length) labels.push({ key: "length", label: t("structureEditor.length"), widthIndex: 3 });
-  if (columnEditorControls.value.nullable) labels.push({ key: "nullable", label: t("structureEditor.nullable"), widthIndex: 4 });
+  if (columnEditorControls.value.nullable) labels.push({ key: "nullable", label: t("structureEditor.notNull"), widthIndex: 4 });
   if (columnEditorControls.value.primaryKey) labels.push({ key: "primaryKey", label: t("structureEditor.primaryKey"), widthIndex: 5 });
   if (columnEditorControls.value.defaultValue) labels.push({ key: "defaultValue", label: t("structureEditor.defaultValue"), widthIndex: 6 });
   if (columnEditorControls.value.comment) labels.push({ key: "comment", label: t("structureEditor.comment"), widthIndex: 7 });
@@ -2483,7 +2483,7 @@ function structureColumnClipboardValue(column: EditableStructureColumn, key: str
       return [dataTypeLengthInputValue(databaseType.value, column.dataType), dataTypeLengthUnitValue(databaseType.value, column.dataType)].filter(Boolean).join(" ");
     }
     case "nullable":
-      return column.isNullable ? t("structureEditor.yes") : t("structureEditor.no");
+      return !column.isNullable ? t("structureEditor.yes") : t("structureEditor.no");
     case "primaryKey":
       return column.isPrimaryKey ? t("structureEditor.yes") : t("structureEditor.no");
     case "defaultValue":
@@ -9900,7 +9900,7 @@ watch(
                             </div>
                           </td>
                           <td v-if="columnEditorControls.nullable" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('nullable')]">
-                            <input v-model="column.isNullable" type="checkbox" :class="structureCheckboxClass" :disabled="isColumnNullableDisabled(column)" :aria-label="t('structureEditor.nullable')" />
+                            <input v-model="column.isNullable" type="checkbox" :true-value="false" :false-value="true" :class="structureCheckboxClass" :disabled="isColumnNullableDisabled(column)" :aria-label="t('structureEditor.notNull')" />
                           </td>
                           <td v-if="columnEditorControls.primaryKey" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('primaryKey')]">
                             <input

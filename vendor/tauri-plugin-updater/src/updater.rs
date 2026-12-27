@@ -5,7 +5,6 @@
 use std::{
     collections::HashMap,
     ffi::OsString,
-    io::Cursor,
     path::{Path, PathBuf},
     str::FromStr,
     sync::Arc,
@@ -13,7 +12,7 @@ use std::{
 };
 
 #[cfg(not(target_os = "macos"))]
-use std::ffi::OsStr;
+use std::{ffi::OsStr, io::Cursor};
 
 use base64::Engine;
 use futures_util::StreamExt;
@@ -1138,84 +1137,19 @@ impl Update {
     /// │          └── ...
     /// └── ...
     fn install_inner(&self, bytes: &[u8]) -> Result<()> {
-        use flate2::read::GzDecoder;
-
-        let cursor = Cursor::new(bytes);
-        let mut extracted_files: Vec<PathBuf> = Vec::new();
-
-        // Create temp directories for backup and extraction
-        let tmp_backup_dir = tempfile::Builder::new().prefix("tauri_current_app").tempdir()?;
-
-        let tmp_extract_dir = tempfile::Builder::new().prefix("tauri_updated_app").tempdir()?;
-
-        let decoder = GzDecoder::new(cursor);
-        let mut archive = tar::Archive::new(decoder);
-
-        // Extract files to temporary directory
-        for entry in archive.entries()? {
-            let mut entry = entry?;
-            let collected_path: PathBuf = entry.path()?.iter().skip(1).collect();
-            let extraction_path = tmp_extract_dir.path().join(&collected_path);
-
-            // Ensure parent directories exist
-            if let Some(parent) = extraction_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-
-            if let Err(err) = entry.unpack(&extraction_path) {
-                // Cleanup on error
-                std::fs::remove_dir_all(tmp_extract_dir.path()).ok();
-                return Err(err.into());
-            }
-            extracted_files.push(extraction_path);
-        }
-
-        // Try to move the current app to backup
-        let move_result = std::fs::rename(&self.extract_path, tmp_backup_dir.path().join("current_app"));
-        let need_authorization = if let Err(err) = move_result {
-            if err.kind() == std::io::ErrorKind::PermissionDenied {
-                true
-            } else {
-                std::fs::remove_dir_all(tmp_extract_dir.path()).ok();
-                return Err(err.into());
-            }
-        } else {
-            false
-        };
-
-        if need_authorization {
-            log::debug!("app installation needs admin privileges");
-            // Use AppleScript to perform moves with admin privileges
-            let apple_script = format!(
-                "do shell script \"rm -rf '{src}' && mv -f '{new}' '{src}'\" with administrator privileges",
-                src = self.extract_path.display(),
-                new = tmp_extract_dir.path().display()
-            );
-
+        crate::macos::install(&self.extract_path, bytes, |apple_script| {
             let (tx, rx) = std::sync::mpsc::channel();
-            let res = (self.run_on_main_thread)(Box::new(move || {
+            (self.run_on_main_thread)(Box::new(move || {
                 let mut script = osakit::Script::new_from_source(osakit::Language::AppleScript, &apple_script);
-                script.compile().expect("invalid AppleScript");
-                let r = script.execute();
-                tx.send(r).unwrap();
-            }));
-            let result = rx.recv().unwrap();
-
-            if res.is_err() || result.is_err() {
-                std::fs::remove_dir_all(tmp_extract_dir.path()).ok();
-                return Err(Error::Io(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "Failed to move the new app into place",
-                )));
-            }
-        } else {
-            // Remove existing directory if it exists
-            if self.extract_path.exists() {
-                std::fs::remove_dir_all(&self.extract_path)?;
-            }
-            // Move the new app to the target path
-            std::fs::rename(tmp_extract_dir.path(), &self.extract_path)?;
-        }
+                let result = script
+                    .compile()
+                    .map_err(std::io::Error::other)
+                    .and_then(|_| script.execute().map(|_| ()).map_err(std::io::Error::other));
+                let _ = tx.send(result);
+            }))?;
+            rx.recv().map_err(std::io::Error::other)??;
+            Ok(())
+        })?;
 
         let _ = std::process::Command::new("touch").arg(&self.extract_path).status();
 

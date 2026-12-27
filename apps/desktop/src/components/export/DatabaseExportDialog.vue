@@ -237,11 +237,11 @@ const canExport = computed(() => {
 });
 
 function selectedTablesRequest(): string[] | undefined {
-  if (isPostgresAllSchemas.value || selectedOtherObjects.value) return undefined;
+  if (isPostgresAllSchemas.value || selectedOtherObjects.value || (!includeStructure.value && !includeData.value)) return undefined;
   // Omitting a name list means the whole schema, including unrelated routines.
   // A preselected table can happen to be the only table returned by a retry.
   if (keepPrefilledTableNames) return [...selectedTables.value];
-  return includeStructure.value || includeData.value ? buildSelectedTablesPayload(tables.value, selectedTables.value) : undefined;
+  return buildSelectedTablesPayload(tables.value, selectedTables.value);
 }
 
 function selectedObjectsRequest(): DatabaseExportSelectedObject[] | undefined {

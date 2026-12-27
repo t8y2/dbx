@@ -339,6 +339,33 @@ it.each(["table", "view", "multiple"])("keeps a %s prefill explicit after retry 
   expect(await exportRequest(host)).toMatchObject({ selectedTables: names, includeObjects: true });
 });
 
+it.each([
+  ["TABLE", false, false],
+  ["VIEW", false, false],
+  ["TABLE", true, false],
+  ["TABLE", false, true],
+] as const)("applies a %s prefill after retry only for structure=%s or data=%s", async (type, includeStructure, includeData) => {
+  mocks.desktop = false;
+  mocks.listTables.mockRejectedValueOnce(new Error("retry")).mockResolvedValueOnce([{ name: "orders", table_type: type }]);
+  const host = await mountDialog({ ...postgresPrefill, prefillTable: "orders" }, undefined, true);
+  await vi.waitFor(() => expect(host.textContent).toContain("databaseExport.tableLoadError"));
+  await selectOption(host, 2, "public");
+  await vi.waitFor(() => expect(host.textContent).toContain("orders"));
+  const toggle = (key: string) => [...host.querySelectorAll("div")].find((element) => element.textContent?.trim() === "databaseExport." + key)!.click();
+  if (!includeStructure) toggle("includeStructure");
+  if (!includeData) toggle("includeData");
+  await nextTick();
+  expect(await exportRequest(host)).toMatchObject({ includeStructure, includeData, includeObjects: true, selectedTables: includeStructure || includeData ? ["orders"] : undefined, selectedObjects: undefined });
+});
+
+it("preserves a typed object selection in an objects-only export", async () => {
+  mocks.desktop = false;
+  localStorage.setItem(DATABASE_EXPORT_OPTIONS_STORAGE_KEY, JSON.stringify({ includeStructure: false, includeData: false, includeObjects: true }));
+  const prefill = { ...postgresPrefill, prefillObjects: [{ objectType: "FUNCTION", name: "orders", signature: "(integer)" }] };
+  const host = await mountDialog(prefill);
+  expect(await exportRequest(host)).toMatchObject({ selectedTables: undefined, selectedObjects: prefill.prefillObjects, includeStructure: false, includeData: false, includeObjects: true });
+});
+
 it.each(["unfiltered", "select all", "change schema"])("keeps the ordinary whole-schema request for %s", async (action) => {
   mocks.desktop = false;
   const host = await mountDialog({ ...postgresPrefill, ...(action === "unfiltered" ? {} : { prefillTable: "orders" }) });

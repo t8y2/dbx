@@ -22,7 +22,8 @@ import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRunti
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { ColumnInfo, TableInfoTab } from "@/types/database";
+import { isSourceKind, supportsSqlServerSourceSearch } from "@/lib/database/sqlServerSourceSearch";
+import type { ColumnInfo, DatabaseSearchScope, DatabaseSourceKind, TableInfoTab } from "@/types/database";
 
 export type NavigationTarget = {
   connectionId: string;
@@ -44,8 +45,8 @@ export type NavigationTarget = {
   structuredOrderByInput?: string;
   /** Drill-back capture: the page the source tab was on (limit/offset of its live result). */
   page?: { limit?: number; offset?: number };
-  /** Database search: open the structure editor instead of a data preview. */
-  searchScope?: "data" | "structure";
+  searchScope?: DatabaseSearchScope;
+  sourceKind?: DatabaseSourceKind;
 };
 
 export interface NavigationOpenOptions {
@@ -776,6 +777,19 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
 
   async function openDatabaseSearchTarget(target: NavigationTarget) {
     dialogs.showDatabaseSearchDialog.value = false;
+    if (target.searchScope === "source") {
+      const config = connectionStore.getConfig(target.connectionId);
+      if (!target.schema || !target.tableName || !isSourceKind(target.sourceKind) || !supportsSqlServerSourceSearch(config?.db_type, config?.driver_profile)) return;
+      queryStore.openObjectSourceTabPending({
+        connectionId: target.connectionId,
+        database: target.database,
+        schema: target.schema,
+        title: `Source - ${target.schema}.${target.tableName}`,
+        initialEditing: false,
+        request: { name: target.tableName, objectType: target.sourceKind },
+      });
+      return;
+    }
     if (target.searchScope === "structure" && target.tableName) {
       const normalizedTableType = target.tableType?.trim().toUpperCase().replaceAll(" ", "_");
       const tableType = normalizedTableType === "MATERIALIZED_VIEW" ? "materialized_view" : isViewTableType(normalizedTableType) ? "view" : "table";

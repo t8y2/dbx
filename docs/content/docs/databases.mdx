@@ -164,6 +164,12 @@ Services such as RabbitMQ may expose separate business and management ports. A c
 
 DBX parses many common DSNs and URLs, but parameters vary by version and cloud vendor. After a successful connection test, still verify the actual database, schema, SSL, and privilege scope.
 
+### PolarDB Connection Mode
+
+Choose **PolarDB** when creating a connection, then select **MySQL** or **PostgreSQL** under **Connection Mode**. The default is MySQL (port `3306`, user `root`). Search for `PolarDB PG` and open PolarDB to start in PostgreSQL mode (port `5432`, user `postgres`).
+
+Switching modes keeps custom ports and usernames and resets driver-specific URL parameters. Check connection parameters and TLS settings against your instance before testing. Existing PolarDB MySQL connections continue to work.
+
 ### Elasticsearch API Key Authentication
 
 ![Elasticsearch API Key authentication](/screenshots/elasticsearch-api-key.png)

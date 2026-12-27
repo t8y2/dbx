@@ -1,10 +1,11 @@
-import { ref } from "vue";
+import { reactive, ref, toRefs } from "vue";
+import { createAppClosePersistence, type AppCloseAction, type AppClosePersistenceOptions, type AppCloseState } from "@/lib/app/appClosePersistence";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import * as api from "@/lib/backend/api";
 import { invoke } from "@tauri-apps/api/core";
 
-export type AppCloseAction = "quit" | "hide" | "window";
+export type { AppCloseAction };
 type AppCloseRequestTarget = "settings" | "quit" | "window";
 
 export interface AppCloseRequestOptions {
@@ -25,10 +26,16 @@ function parseCloseRequestPayload(payload: AppCloseRequestEventPayload | undefin
   return { target: payload === "quit" || payload === "window" ? payload : "settings" };
 }
 
-export function useCloseActionPrompt(options: { requestClose: (action: AppCloseAction, requestOptions?: AppCloseRequestOptions) => void; onQuitCancelled?: () => void }) {
+interface CloseActionPromptOptions extends Omit<AppClosePersistenceOptions, "close" | "cancelQuit"> {
+  requestClose: (action: AppCloseAction, requestOptions?: AppCloseRequestOptions) => void;
+  onQuitCancelled: () => void;
+}
+
+export function useCloseActionPrompt(options: CloseActionPromptOptions) {
   const settingsStore = useSettingsStore();
   const showCloseActionPrompt = ref(false);
-  const isQuitPrepared = ref(false);
+  const state = reactive<AppCloseState>({ pendingAppCloseAction: null, isQuitPrepared: false, draftPersistFailure: null });
+  const persistence = createAppClosePersistence(state, { ...options, close: performCloseAction, cancelQuit: cancelAppQuit });
   let quitRequestId: string | undefined;
   const unlistenHandles: Array<() => void> = [];
 
@@ -43,16 +50,11 @@ export function useCloseActionPrompt(options: { requestClose: (action: AppCloseA
       await api.completeWindowClose();
       return;
     }
-    try {
-      await api.completeAppClose(action, action === "quit" ? quitRequestId : undefined);
-    } catch (error) {
-      if (action === "quit") cancelAppQuit();
-      throw error;
-    }
+    await api.completeAppClose(action, action === "quit" ? quitRequestId : undefined);
   }
 
   function cancelAppQuit() {
-    isQuitPrepared.value = false;
+    state.isQuitPrepared = false;
     void invoke("cancel_app_quit", { quitRequestId }).catch(() => {});
     quitRequestId = undefined;
   }
@@ -99,16 +101,24 @@ export function useCloseActionPrompt(options: { requestClose: (action: AppCloseA
         .listen<AppCloseRequestEventPayload>("dbx-app-close-requested", (event: AppCloseRequestPayload) => {
           const request = parseCloseRequestPayload(event.payload);
           if (request.windowLabel && request.windowLabel !== currentWindow.label) return;
-          if (request.target === "quit") quitRequestId = request.quitRequestId;
+          if (request.target === "quit" && request.quitRequestId) {
+            quitRequestId = request.quitRequestId;
+            // A pending window close or hide cannot approve Quit. Release the native
+            // request before its target window can disappear, keeping the local decision.
+            if (state.pendingAppCloseAction === "window" || state.pendingAppCloseAction === "hide") {
+              cancelAppQuit();
+              return;
+            }
+          }
           handleCloseRequest(request.target);
         })
         .then((unlisten) => {
           unlistenHandles.push(unlisten);
           return import("@tauri-apps/api/event").then(({ listen }) =>
             listen("dbx-app-quit-cancelled", () => {
-              isQuitPrepared.value = false;
               quitRequestId = undefined;
-              options.onQuitCancelled?.();
+              if (state.pendingAppCloseAction === "quit") options.onQuitCancelled();
+              if (state.pendingAppCloseAction === "quit" || state.isQuitPrepared) persistence.reset();
             }),
           );
         })
@@ -128,7 +138,10 @@ export function useCloseActionPrompt(options: { requestClose: (action: AppCloseA
 
   return {
     showCloseActionPrompt,
-    isQuitPrepared,
+    ...toRefs(state),
+    finishCloseWithRequiredPersist: persistence.finish,
+    discardDraftsAndClose: persistence.discard,
+    cancelPendingAppClose: persistence.cancel,
     cancelAppQuit,
     chooseQuit,
     chooseMinimize,

@@ -1,54 +1,19 @@
 import type { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { uiTuning } from "@/lib/app/uiTuning";
 import { appendDebugLog } from "@/lib/backend/debugLog";
+import { isPlainClipboardShortcut } from "@/lib/common/clipboard";
 import { normalizeMultilineImeText, toMultilineImeEditorText } from "./queryEditorMultilineIme";
 
 /**
- * macOS 26/27 asks the web view to serialize the browser selection into an
- * attributed string whenever the pointer dwells over text services (the
- * Writing Tools check that follows a text selection). Resolving that string
- * means a colour lookup per styled run, so one request over a few hundred
- * highlighted lines of SQL costs well over 100 ms of web process main thread
- * time — and while one of the app's own menus sits on top of the selection
- * every pointer move over that menu asks again, which saturates the main
- * thread and makes right click, Esc and the whole window feel frozen.
+ * macOS text services can ask WebKit for attributed text repeatedly while a
+ * selection is visible (#10093). Character count doesn't bound the number of
+ * styled runs or requests. The desktop guard therefore keeps every non-empty
+ * range in CodeMirror and exposes just a caret to WebKit until native input.
+ * CodeMirror draws the highlight and copies from state. The caret stays in
+ * contentDOM so WebKit can still deliver beforeinput without a keydown.
  *
- * The browser selection does not have to cover the selection for the editor to
- * behave: CodeMirror paints the selection itself (`trimmedSelectionLayer`, and
- * `drawSelection` keeps the native one transparent), it copies from its own
- * state, and it ignores a selection parked outside its content element. So the
- * browser selection is parked on the editor chrome while an overlay menu covers
- * the editor, for as long as a pointer gesture is dragging a selection out, and
- * restored as soon as the menu closes or the pointer is released. On
- * macOS desktop a view plugin also holds any long selection for as long as it
- * exists, focused or not: a parked selection that survives focus loss cannot be
- * published again by a focus repair or by CodeMirror's next write, which is what
- * kept long documents stuttering with third-party fonts installed. Its
- * collapsed caret stays inside the editable so native input without a keydown
- * still arrives. The observer cache is updated together with that caret so
- * CodeMirror does not mistake the parked position for a user selection.
- *
- * A park never collapses a selection that already belongs to another element,
- * so a long editor selection can stay parked while the user selects text in the
- * grid, a chat, or a settings field.
- *
- * The drag is the case that is easiest to misread from a bug report: sweeping
- * the pointer to the edge of the editor autoscrolls and never leaves the
- * pointer on the text, so it stays smooth, while moving back up into the
- * already selected lines pays the serialization cost on every mouse move
- * (smooth in Chrome/Blink, which does not make that request at all).
- *
- * Parking outside `contentDOM` is what makes CodeMirror leave the editor state
- * alone (it maps a foreign selection back to the selection it already has), so
- * the parked selection stays where it is, but it also means CodeMirror's own
- * `copy`/`cut` handler declines the event — see `handleParkedClipboardEvent`,
- * which supplies the clipboard text in that window.
- */
-
-/**
- * Selections shorter than this are serialized cheaply enough that parking them
- * outside a gesture would only trade a measurable cost for an invisible one.
- * A pointer drag is the exception — see `keepNativeSelectionParkedDuringDrag`.
+ * The size threshold only applies to temporary menu/scroll protection and
+ * the legacy focused-only mode when persistent protection is switched off.
  */
 export const NATIVE_SELECTION_PARK_MIN_CHARS = 1000;
 
@@ -98,6 +63,11 @@ export function editorRootSelection(currentView: EditorView): Selection | null {
   if (root.nodeType !== 11) return (root as unknown as Document).getSelection();
   if (typeof root.getSelection === "function") return root.getSelection() ?? null;
   return root.ownerDocument?.getSelection() ?? null;
+}
+
+function ownsEditorSelection(view: EditorView, selection: Selection): boolean {
+  const owned = (node: Node | null) => node === view.dom || view.contentDOM.contains(node);
+  return owned(selection.anchorNode) && owned(selection.focusNode);
 }
 
 function isParkedEditorSelection(currentView: EditorView, selection: Selection): boolean {
@@ -157,8 +127,8 @@ const selectionWriteSuppressions = new WeakMap<EditorView, { users: number; rest
  * state, a parked selection is by definition not what the user sees.
  *
  * The suppression is narrow on purpose — it shadows the single method that
- * performs the write and keeps its read half, so CodeMirror still notices a
- * selection the browser moved on its own. It is restored by the park's
+ * performs the write. CodeMirror still observes native selectionchange
+ * events and DOM mutations. The method is restored by the park's
  * `release()`, and it refuses to touch a view whose internals do not look like
  * the ones it was written against.
  */
@@ -177,9 +147,15 @@ function suppressEditorSelectionWrites(currentView: EditorView): (() => void) | 
   if (Object.prototype.hasOwnProperty.call(docView, UPDATE_SELECTION)) return null;
   const updateSelection = docView[UPDATE_SELECTION];
   const suppressed = (mustRead?: boolean, fromPointer?: boolean) => {
-    // A press can collapse the previous selection before mouseup. Native input
-    // without keydown already targets this caret. Let CodeMirror publish it,
-    // and any new range that starts before the next parking frame.
+    // On refocus WebKit can clear the anchor or move it into a text node.
+    // The observer's old focus node cannot tell us whether to publish a range.
+    // Reconcile here, before CodeMirror can extend it, even within view.focus().
+    const persistent = editorParks.get(currentView)?.persistent;
+    if (persistent && !currentView.state.selection.main.empty) {
+      persistent();
+      return;
+    }
+    // A click can place a real input caret before the drag ends.
     const focus = observer.selectionRange.focusNode;
     if (currentView.state.selection.main.empty || (focus !== currentView.contentDOM && focus !== currentView.dom)) {
       return updateSelection.call(docView, mustRead, fromPointer);
@@ -295,7 +271,7 @@ function handleParkedClipboardEvent(currentView: EditorView, finalizeClipboardTe
   // `copy`/`cut` fire on the focused element; a parked selection only exists
   // while the editor owns the interaction, so anything else is somebody else's.
   const target = event.target as Node | null;
-  if (target && !currentView.dom.contains(target)) return;
+  if (target && target !== currentView.dom && !currentView.contentDOM.contains(target)) return;
   const payload = copiedEditorText(currentView, finalizeClipboardText);
   if (!payload) return;
   const data = event.clipboardData;
@@ -324,6 +300,8 @@ interface NativeSelectionParkConfig {
   /** See `suppressEditorSelectionWrites`. */
   suppressWrites?: boolean;
   insideContent?: boolean;
+  /** Follow CodeMirror writes and native changes instead of polling every frame. */
+  persistent?: boolean;
   /**
    * For long selections, restore on the next frame instead of inside
    * `release()`, and skip the restore when the browser selection is no longer
@@ -347,10 +325,10 @@ interface NativeSelectionParkConfig {
  * Overlapping windows share ownership. Restore only after the last one ends,
  * and never let a deferred restore run underneath a newer parking window.
  */
-const editorParks = new WeakMap<EditorView, { generation: number; active: Set<() => void>; outside: number }>();
+const editorParks = new WeakMap<EditorView, { generation: number; active: Set<() => void>; outside: number; persistent?: () => void }>();
 
 function createNativeSelectionPark(currentView: EditorView, config: NativeSelectionParkConfig): EditorNativeSelectionPark {
-  const { shouldKeepParked, finalizeClipboardText, suppressWrites = false, deferReleaseRestore = false, insideContent = false } = config;
+  const { shouldKeepParked, finalizeClipboardText, suppressWrites = false, deferReleaseRestore = false, insideContent = false, persistent = false } = config;
   let parks = editorParks.get(currentView);
   if (!parks) editorParks.set(currentView, (parks = { generation: 0, active: new Set(), outside: 0 }));
   parks.generation++;
@@ -366,11 +344,12 @@ function createNativeSelectionPark(currentView: EditorView, config: NativeSelect
   const park = () => {
     if (released || !shouldKeepParked()) return;
     const selection = editorRootSelection(currentView);
-    // Only ever collapse a selection that already belongs to the editor. A park
-    // can outlive focus now, and the user may be selecting text in the grid or
-    // a chat while it is held: re-collapsing there would steal that selection
-    // every frame.
-    if (!selection || !selection.anchorNode || !currentView.dom.contains(selection.anchorNode)) return;
+    if (!selection) return;
+    // A focused editor can start with no DOM selection. Never move an
+    // existing range belonging to a different editor or a nested search field.
+    if (selection.anchorNode) {
+      if (!ownsEditorSelection(currentView, selection)) return;
+    } else if (!persistent || !currentView.hasFocus) return;
     if (suppressWrites && !restoreWrites) restoreWrites = suppressEditorSelectionWrites(currentView);
     if (insideContent && !restoreWrites) return;
     const parkInsideContent = insideContent && parks.outside === 0;
@@ -388,12 +367,17 @@ function createNativeSelectionPark(currentView: EditorView, config: NativeSelect
       });
     }
   };
+  if (persistent) {
+    // Install before inspecting the DOM. On focus the old selection may
+    // still belong to another field until CodeMirror's first write.
+    restoreWrites = suppressEditorSelectionWrites(currentView);
+    parks.persistent = park;
+  }
   parks.active.add(park);
   park();
 
   const onCopy = (event: ClipboardEvent) => handleParkedClipboardEvent(currentView, finalizeClipboardText, () => released, event);
-  // `copy`/`cut` bubble through the document, so listening there catches the
-  // event no matter which editor chrome inside the view holds focus.
+  // Let CodeMirror handle clipboard events first, including multi-range copies.
   doc.addEventListener("copy", onCopy);
   doc.addEventListener("cut", onCopy);
 
@@ -402,7 +386,13 @@ function createNativeSelectionPark(currentView: EditorView, config: NativeSelect
     park();
     frame = win.requestAnimationFrame(keepParked);
   };
-  frame = win.requestAnimationFrame(keepParked);
+  const onSelectionChange = () => {
+    // WebKit may normalize a collapsed caret into the nearest text node.
+    // Never respond to our own collapse with another collapse.
+    if (editorRootSelection(currentView)?.isCollapsed === false) park();
+  };
+  if (persistent) doc.addEventListener("selectionchange", onSelectionChange);
+  else frame = win.requestAnimationFrame(keepParked);
 
   return {
     release(restoreSelection = true) {
@@ -410,7 +400,10 @@ function createNativeSelectionPark(currentView: EditorView, config: NativeSelect
       released = true;
       doc.removeEventListener("copy", onCopy);
       doc.removeEventListener("cut", onCopy);
-      win.cancelAnimationFrame(frame);
+      if (persistent) {
+        doc.removeEventListener("selectionchange", onSelectionChange);
+        if (parks.persistent === park) delete parks.persistent;
+      } else win.cancelAnimationFrame(frame);
       restoreWrites?.();
       restoreWrites = null;
       parks.active.delete(park);
@@ -420,7 +413,9 @@ function createNativeSelectionPark(currentView: EditorView, config: NativeSelect
       const restore = () => {
         if (parks.active.size || generation !== parks.generation) return;
         const live = editorRootSelection(currentView);
-        if (live && isDisplacedEditorSelection(currentView, live)) restoreSelectionFromState(currentView, live);
+        if (!live) return;
+        const normalizedCaret = persistent && live.isCollapsed && ownsEditorSelection(currentView, live);
+        if (normalizedCaret || isDisplacedEditorSelection(currentView, live)) restoreSelectionFromState(currentView, live);
       };
       if (restoreSelection) {
         // WebKit can insert at the parked offset zero before the next frame.
@@ -596,15 +591,13 @@ export function createQueryEditorNativeSelectionGuard(
     enabled: boolean;
     inputHandler: typeof EditorView.inputHandler;
     /**
-     * Hold a long selection parked for as long as it exists instead of only
-     * while the editor has focus. Defaults to the `uiTuning` dial; pass an
-     * explicit value in tests.
+     * Keep the existing tuning key for compatibility with ui-tuning.json.
      */
     parkLongSelections?: boolean;
   },
 ) {
   if (!options.enabled) return [];
-  const parkLongSelections = options.parkLongSelections ?? uiTuning.value.nativeSelectionParkLongSelections;
+  const persistentParking = options.parkLongSelections ?? uiTuning.value.nativeSelectionParkLongSelections;
   return plugin.fromClass(
     class {
       private park: EditorNativeSelectionPark | null = null;
@@ -632,18 +625,13 @@ export function createQueryEditorNativeSelectionGuard(
 
       private browserSelectionInsideEditor() {
         const selection = editorRootSelection(this.currentView);
-        const anchor = selection?.anchorNode ?? null;
-        return !!anchor && this.currentView.dom.contains(anchor);
+        return !!selection && ownsEditorSelection(this.currentView, selection);
       }
 
       private canPark = () => {
         if (this.nativeInputPending || this.composing || this.currentView.compositionStarted) return false;
-        if (!isLargeEditorSelection(this.currentView)) return false;
-        if (!parkLongSelections) return this.currentView.hasFocus;
-        // A parked caret already lives in the editor chrome, so an unfocused
-        // editor still owns the browser selection as long as nothing else
-        // claimed it (see the ownership check in `createNativeSelectionPark`).
-        return this.currentView.hasFocus || this.browserSelectionInsideEditor();
+        if (!persistentParking) return isLargeEditorSelection(this.currentView) && this.currentView.hasFocus;
+        return !this.currentView.state.selection.main.empty && (this.currentView.hasFocus || this.browserSelectionInsideEditor());
       };
 
       private sync() {
@@ -655,6 +643,7 @@ export function createQueryEditorNativeSelectionGuard(
         // an updateListener would allow the first expensive native write.
         this.park ??= createNativeSelectionPark(this.currentView, {
           shouldKeepParked: this.canPark,
+          persistent: persistentParking,
           finalizeClipboardText: options.finalizeClipboardText ?? ((text: string) => text),
           suppressWrites: true,
           insideContent: true,
@@ -695,7 +684,15 @@ export function createQueryEditorNativeSelectionGuard(
       };
 
       private onKeyDown = (event: KeyboardEvent) => {
-        if (event.defaultPrevented || ((event.metaKey || event.ctrlKey) && !event.getModifierState("AltGraph"))) return;
+        if (event.defaultPrevented) return;
+        // WebKit can retry a clipboard command when the DOM only has a
+        // caret. A second cut would then delete the entire current line.
+        // Restore for the native command just as for typing, then re-park.
+        if (this.park && (isPlainClipboardShortcut(event, "x") || isPlainClipboardShortcut(event, "c"))) {
+          this.onNativeInput();
+          return;
+        }
+        if ((event.metaKey || event.ctrlKey) && !event.getModifierState("AltGraph")) return;
         if (event.key.length === 1 || ["Enter", "Backspace", "Delete", "Dead", "Process", "Unidentified"].includes(event.key) || event.isComposing || event.keyCode === 229) this.onNativeInput();
       };
 
@@ -711,13 +708,7 @@ export function createQueryEditorNativeSelectionGuard(
 
       private onBlur = () => {
         this.nativeInputPending = false;
-        // Keep a long selection parked after focus leaves: the park already
-        // left a collapsed caret behind, and releasing here is what let a focus
-        // repair or the next CodeMirror write publish the full range again —
-        // the macOS 26/27 serialization cost scales with that range, so a
-        // third-party font turned it into a multi-second stall. Short
-        // selections and the `uiTuning` kill switch still hand it back.
-        if (!parkLongSelections) {
+        if (!persistentParking) {
           this.release(false);
           return;
         }

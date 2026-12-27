@@ -7,8 +7,10 @@ import type { TableImportRequest, TableImportSummary } from "@/lib/backend/api";
 import TableImportDialog from "../TableImportDialog.vue";
 
 const backend = vi.hoisted(() => ({
+  getConfig: vi.fn(),
   getColumns: vi.fn(),
   importTableFile: vi.fn(),
+  previewTableImportCreateSql: vi.fn(),
   cancelTableImport: vi.fn(),
 }));
 vi.mock("@/lib/backend/api", () => ({
@@ -30,7 +32,7 @@ vi.mock("@/lib/backend/api", () => ({
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
-    getConfig: () => ({ id: "db", name: "Local", db_type: "postgres" }),
+    getConfig: backend.getConfig,
     ensureConnected: async () => {},
     invalidateMetadataCache: () => {},
     refreshObjectListTreeNode: async () => {},
@@ -76,6 +78,7 @@ async function openWithCsv(prefillTable?: string) {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "postgres" });
   backend.getColumns.mockResolvedValue([{ name: "id", data_type: "integer", is_nullable: false, is_primary_key: true }]);
   backend.cancelTableImport.mockResolvedValue(undefined);
 });
@@ -88,6 +91,48 @@ afterEach(() => {
 });
 
 describe("TableImportDialog", () => {
+  it.each([
+    ["mysql", undefined, 10_000],
+    ["mysql", "mysql", 10_000],
+    ["mysql", "mariadb", 10_000],
+    ["mysql", "oceanbase", 10_000],
+    ["saphana", undefined, 10_000],
+    ["postgres", undefined, 5_000],
+    ["mysql", "tidb", 500],
+    ["oceanbase-oracle", undefined, 500],
+  ] as const)("shows and submits the import default for %s / %s", async (dbType, profile, expected) => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: dbType, driver_profile: profile });
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv("customers");
+    await click("Next");
+    await click("Next");
+    await vi.waitFor(() => expect(dialog()?.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe(String(expected)));
+    await click("Start Import");
+    await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
+    expect(backend.importTableFile.mock.calls[0]?.[0].batchSize).toBe(expected);
+  });
+
+  it.each([
+    ["mysql", "500", 500],
+    ["mysql", "", 10_000],
+    ["saphana", "1000", 1_000],
+    ["postgres", "200", 200],
+    ["postgres", "", 5_000],
+  ] as const)("resolves the edited %s batch size %s", async (dbType, value, expected) => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: dbType });
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv("customers");
+    await click("Next");
+    await click("Next");
+    await vi.waitFor(() => expect(buttons("Start Import")).toHaveLength(1));
+    const input = dialog()!.querySelector<HTMLInputElement>('input[type="number"]')!;
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("Start Import");
+    await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
+    expect(backend.importTableFile.mock.calls[0]?.[0].batchSize).toBe(expected);
+  });
+
   it("imports into the selected table by default and shows only the active Cancel action", async () => {
     const pending = Promise.withResolvers<TableImportSummary>();
     backend.importTableFile.mockReturnValue(pending.promise);
@@ -98,7 +143,7 @@ describe("TableImportDialog", () => {
 
     await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledOnce());
     const request: TableImportRequest = backend.importTableFile.mock.calls[0]![0];
-    expect(request).toMatchObject({ table: "customers", createTable: false, mappings: [{ sourceColumn: "id", targetColumn: "id" }] });
+    expect(request).toMatchObject({ table: "customers", createTable: false, batchSize: 5_000, mappings: [{ sourceColumn: "id", targetColumn: "id" }] });
     await click("Cancel");
     expect(backend.cancelTableImport).toHaveBeenCalledWith(request.importId);
     await vi.waitFor(() => {
@@ -112,11 +157,14 @@ describe("TableImportDialog", () => {
 
   it("creates a table from the file when opened from the database", async () => {
     backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest): Promise<TableImportSummary> => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    backend.previewTableImportCreateSql.mockResolvedValue("CREATE TABLE incoming (id integer)");
     await openWithCsv();
     await click("Next");
     await click("Next");
+    await click("Preview CREATE TABLE SQL");
+    await vi.waitFor(() => expect(backend.previewTableImportCreateSql).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "db", database: "test", schema: "public", table: "incoming" })));
     await click("Start Import");
     await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
-    expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject({ table: "incoming", createTable: true });
+    expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject({ database: "test", table: "incoming", createTable: true, batchSize: 5_000 });
   });
 });

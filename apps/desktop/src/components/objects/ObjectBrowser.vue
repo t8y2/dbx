@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { objectContextMenuIcons } from "@/components/objects/objectContextMenuIcons";
 import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
 import { createDatabaseCollationOptionsForCharset, parseCreateDatabaseCharsetMetadata, type CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
@@ -7,7 +8,6 @@ import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineChangeSql, parseMysqlTableEn
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { OBJECT_BROWSER_COMPACT_WIDTHS, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
-import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import DatabaseActionsMenu from "@/components/objects/DatabaseActionsMenu.vue";
@@ -218,12 +218,12 @@ import {
   type PasteTableMode,
   type TableClipboardContext,
 } from "@/lib/table/tableClipboard";
-import { buildSingleDdlExportFileContent } from "@/lib/export/ddlExport";
+import { objectBrowserStructureExport, tableDdlObjectType } from "@/lib/table/objectBrowserStructureExport";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
 import { buildReplayableObjectSourceSql, objectSourceExportFileName, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
-import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
+import { fetchTableDataForExport, skipMySqlViewExportCount } from "@/lib/table/tableDataExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinnedItems";
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
@@ -236,7 +236,7 @@ import { getTableMutationHistoryStoreOrNull, recordTableMutationHistory } from "
 import QueryEditor from "@/components/editor/QueryEditor.vue";
 import MySqlEventEditor from "@/components/objects/MySqlEventEditor.vue";
 import { sqlFormatDialectForDbType, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
-import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
+import { applyDdlDatabaseQualifier, applyTableDdlPreviewPreferences, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { isCancelSearchShortcut } from "@/lib/editor/keyboardShortcuts";
 import { parseSlashDelimitedRegexQuery } from "@/lib/common/searchPattern";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
@@ -306,6 +306,7 @@ import { eventEditorInstanceKey, resolveInitialEventEditorRequest } from "@/lib/
 import { createLocateTabMenuItem } from "@/lib/tabs/tabMenu";
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { popupTriggerKeepsFocusOnMousedown } from "@/lib/common/popupTriggerFocus";
+import ObjectSearchHistory from "@/components/ui/ObjectSearchHistory.vue";
 
 type ObjectFilter = ObjectBrowserFilter;
 type ObjectBrowserColumnKey = "select" | "name" | "type" | "engine" | "estimatedRows" | "totalBytes" | "autoIncrement" | "characterSet" | "collation" | "created_at" | "updated_at" | "comment";
@@ -439,6 +440,7 @@ let objectBrowserUnmounted = false;
 const rows = ref<ObjectBrowserRow[]>([]);
 const rootRef = ref<HTMLElement>();
 const search = ref(props.initialSearchQuery ?? "");
+const searchHistory = ref<InstanceType<typeof ObjectSearchHistory>>();
 /**
  * Single normalization for the first mount and for tab reuse. The sidebar sets
  * the preferred category when a group row is double-clicked; resolving it in one
@@ -516,7 +518,7 @@ const rawTableDdlContent = ref("");
 // #16698: this panel owns its DDL switches; the editor settings only seed them.
 const ddlPreferences = ref<DdlTextPreferences>(props.initialDdlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
 watch(ddlPreferences, (preferences) => emit("ddlPreferencesChange", preferences));
-const tableDdlContent = computed(() => applyDdlTextPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value));
+const tableDdlContent = computed(() => applyTableDdlPreviewPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value));
 const tableDdlLoading = ref(false);
 const tableDdlLoaded = ref(false);
 let tableDdlRequestId = 0;
@@ -4457,18 +4459,11 @@ async function confirmBatchEmptyTables() {
 
 async function exportStructure(row: ObjectBrowserRow) {
   try {
-    const schema = row.schema || selectedSchema.value || props.database;
-    const indexOptions: [boolean?, boolean?, string?] = (effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && row.type === "TABLE" && ddlPreferences.value.separateDdlIndexes ? [undefined, true, row.schema || selectedSchema.value || undefined] : [];
-    const ddl = await api.getTableDdl(props.connection.id, props.database, schema, row.name, tableDdlObjectType(row.type), props.catalog, true, ...indexOptions);
-    await saveFileContent(buildSingleDdlExportFileContent(applyDdlTextPreferences(ddl, effectiveDatabaseType.value, ddlPreferences.value)), `${row.name}.sql`, "SQL", "sql");
+    const content = await objectBrowserStructureExport(row, { connectionId: props.connection.id, database: props.database, selectedSchema: selectedSchema.value, catalog: props.catalog, databaseType: effectiveDatabaseType.value }, ddlPreferences.value);
+    await saveFileContent(content, `${row.name}.sql`, "SQL", "sql");
   } catch (e: any) {
     console.error("Export structure failed:", e);
   }
-}
-
-function tableDdlObjectType(type: ObjectBrowserRow["type"]): ObjectSourceKind | undefined {
-  if (type === "VIEW" || type === "MATERIALIZED_VIEW") return type;
-  return undefined;
 }
 
 async function exportDataLegacy(row: ObjectBrowserRow, format: "json") {
@@ -4482,6 +4477,8 @@ async function exportDataLegacy(row: ObjectBrowserRow, format: "json") {
     const clientSessionId = useAgentCursor ? `table-export:${generateDatabaseExportId()}` : undefined;
     const result = await fetchTableDataForExport({
       databaseType: exportDatabaseType,
+      pageSize: settingsStore.editorSettings.exportBatchSize,
+      rowLimit: settingsStore.editorSettings.exportRowLimitEnabled ? settingsStore.editorSettings.exportRowLimit : null,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId),
       schema,
       tableName: row.name,
@@ -4586,6 +4583,7 @@ function captureTableDataExport(row: ObjectBrowserRow) {
     catalog: props.catalog,
     schema: row.schema || selectedSchema.value,
     tableName: row.name,
+    tableType: row.type,
     databaseType: effectiveDatabaseType.value,
     identifierQuote: connectionStore.connectionIdentifierQuote(props.connection.id),
     settings: { ...settingsStore.editorSettings },
@@ -4679,6 +4677,8 @@ async function exportTableData(
         const clientSessionId = useAgentCursor ? `table-export:${generateDatabaseExportId()}` : undefined;
         const result = await fetchTableDataForExport({
           databaseType,
+          pageSize: settings.exportBatchSize,
+          rowLimit: settings.exportRowLimitEnabled ? settings.exportRowLimit : null,
           identifierQuote,
           schema,
           tableName,
@@ -4782,7 +4782,7 @@ async function exportTableData(
         ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         batchSize: settings.exportBatchSize,
-        skipCount: format === "sql",
+        skipCount: format === "sql" || skipMySqlViewExportCount(databaseType, captured.tableType),
         rowLimit,
       };
 
@@ -6906,7 +6906,17 @@ function focusSearch(target: Element | null = null): boolean {
   return true;
 }
 
+function recordSearch() {
+  searchHistory.value?.record(search.value);
+}
+
+function selectSearchHistory(query: string) {
+  search.value = query;
+  getSearchInput()?.focus();
+}
+
 function onSearchKeydown(event: KeyboardEvent) {
+  if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) recordSearch();
   if (!isCancelSearchShortcut(event)) return;
   event.preventDefault();
   clearObjectSearch();
@@ -7079,7 +7089,7 @@ function objectBrowserTableClipboardMenuState(item: ObjectBrowserRow) {
 
 function tableClipboardMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   if (isVictoriaMetrics.value) return [];
-  const copyItem: ContextMenuItem = { sidebarActionId: "contextMenu.copyTable", label: t("contextMenu.copyTable"), action: () => copySingleTableToClipboard(item), icon: Copy };
+  const copyItem: ContextMenuItem = { sidebarActionId: "contextMenu.copyTable", label: t("contextMenu.copyTable"), action: () => copySingleTableToClipboard(item), icon: objectContextMenuIcons.copyTable };
   const state = objectBrowserTableClipboardMenuState(item);
   if (state === "copy") return [copyItem];
   const pasteItem: ContextMenuItem = { sidebarActionId: "contextMenu.pasteTable", label: t("contextMenu.pasteTable"), action: openPasteTableDialog, icon: Clipboard };
@@ -7174,13 +7184,13 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     ...(canRename(item) ? [{ sidebarActionId: "contextMenu.renameObject", label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openNewQuery(item), icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery },
     ...(supportsAiAssistantContext(effectiveDatabaseType.value) ? [addToAiMenuItem(item)] : []),
-    ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: Network }] : []),
+    ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: objectContextMenuIcons.diagram }] : []),
     ...(canOpenTableImport.value ? [{ sidebarActionId: "contextMenu.importData", label: t("contextMenu.importData"), action: () => openTableImport(item), icon: Download }] : []),
     { sidebarActionId: "dataCompare.title", label: t("dataCompare.title"), action: () => openDataCompare(item), icon: ArrowRightLeft },
     { label: "", separator: true },
     exportDataSubmenu(item),
-    { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
-    { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: objectContextMenuIcons.exportDatabase },
+    { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: objectContextMenuIcons.exportStructure },
     copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
@@ -7218,11 +7228,11 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     },
     ...(canRename(item) ? [{ sidebarActionId: "contextMenu.renameObject", label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openNewQuery(item), icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery },
-    ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: Network }] : []),
+    ...(canOpenDiagram.value ? [{ sidebarActionId: "diagram.open", label: t("diagram.open"), action: () => openDiagram(item), icon: objectContextMenuIcons.diagram }] : []),
     { label: "", separator: true },
     exportDataSubmenu(item),
-    { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
-    { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: objectContextMenuIcons.exportDatabase },
+    { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: objectContextMenuIcons.exportStructure },
     copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
@@ -7511,8 +7521,9 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       <div class="flex flex-1 items-center gap-2">
         <div class="relative min-w-[12rem] flex-1">
           <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input v-model="search" data-object-search-input class="h-7 pl-8 pr-6 text-xs" :placeholder="isMongodb ? t('objects.searchCollections') : t('objects.search')" @keydown="onSearchKeydown" />
-          <button v-if="search" type="button" class="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @click="clearObjectSearch">
+          <Input v-model="search" data-object-search-input class="h-7 pl-8 pr-12 text-xs" :placeholder="isMongodb ? t('objects.searchCollections') : t('objects.search')" @change="recordSearch" @keydown="onSearchKeydown" />
+          <ObjectSearchHistory ref="searchHistory" scope="objects" class="absolute right-1 top-1/2 -translate-y-1/2" @select="selectSearchHistory" />
+          <button v-if="search" type="button" class="absolute right-6 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @click="clearObjectSearch">
             <X class="h-3 w-3" />
           </button>
         </div>
@@ -8962,6 +8973,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     :database-type="props.connection.db_type"
     :schema="procedureExecutionTarget.schema || selectedSchema"
     :routine-name="procedureExecutionTarget.name"
+    :routine-signature="procedureExecutionTarget.signature ?? undefined"
     @open-sql="openProcedureExecutionSql"
     @execute="executeProcedureSql"
   />

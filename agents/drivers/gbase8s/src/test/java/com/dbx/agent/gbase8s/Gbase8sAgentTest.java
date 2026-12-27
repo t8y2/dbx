@@ -29,6 +29,11 @@ import java.util.Set;
 
 class Gbase8sAgentTest {
     @Test
+    void tableDdlKeepsThePrecisionOfMoney() {
+        Assertions.assertTrue(new Gbase8sAgent().moneyTakesPrecision());
+    }
+
+    @Test
     void mapsMysqlCompatExtendedColumnTypes() {
         Assertions.assertEquals("BIGINT UNSIGNED", Gbase8sAgent.mapColType(66));
         Assertions.assertEquals("TINYINT", Gbase8sAgent.mapColType(67));
@@ -555,7 +560,7 @@ class Gbase8sAgentTest {
               "photo" BLOB,
               "document" CLOB,
               "is_active" BOOLEAN NOT NULL,
-              "notes" LVARCHAR,
+              "notes" LVARCHAR(2000),
               "meta" JSON
             );
             """, ddl);

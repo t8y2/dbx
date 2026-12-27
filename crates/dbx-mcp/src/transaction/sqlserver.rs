@@ -11,6 +11,7 @@ use super::{TransactionIo, TransactionIoError, TransactionIoSuccess, Transaction
 
 pub(crate) struct SqlServerTransactionIo {
     client: OwnedMutexGuard<SqlServerClient>,
+    database: String,
 }
 
 fn transaction_state(status: ManualTransactionStatus) -> Result<TransactionState, String> {
@@ -31,22 +32,33 @@ async fn probe(client: &mut SqlServerClient) -> Result<TransactionState, String>
 
 impl SqlServerTransactionIo {
     pub(crate) async fn new(mut client: OwnedMutexGuard<SqlServerClient>, database: &str) -> Result<Self, String> {
-        // A connection init script can switch catalogs or enable implicit
-        // transactions. Do not let either override the MCP session binding.
-        let binding =
-            sqlserver::execute_simple_batch_with_max_rows(&mut client, "SELECT DB_NAME(), @@OPTIONS & 2", Some(1))
-                .await?;
-        let row = binding.iter().find_map(|result| result.rows.first());
-        if !row.is_some_and(|row| {
-            row.get(1).and_then(|flag| flag.as_i64()) == Some(0)
-                && row.first().and_then(|name| name.as_str()) == Some(database)
-        }) || probe(&mut client).await? != TransactionState::Idle
+        // Verify a named catalog using the server's collation, not a local
+        // case fold. Bind an unspecified login default to its actual DB_NAME
+        // so it receives the same policy checks as an explicit database.
+        let binding = client
+            .query("SELECT DB_NAME(), @@OPTIONS & 2, CASE WHEN DB_ID(@P1) = DB_ID() THEN 1 ELSE 0 END", &[&database])
+            .await
+            .map_err(|e| e.to_string())?
+            .into_row()
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("SQL Server did not report its current database.")?;
+        let actual = binding
+            .try_get::<&str, _>(0)
+            .map_err(|e| e.to_string())?
+            .filter(|name| !name.trim().is_empty())
+            .ok_or("SQL Server did not report its current database.")?;
+        let implicit = binding.try_get::<i32, _>(1).map_err(|e| e.to_string())?;
+        let same_database = binding.try_get::<i32, _>(2).map_err(|e| e.to_string())?;
+        if implicit != Some(0)
+            || (!database.is_empty() && same_database != Some(1))
+            || probe(&mut client).await? != TransactionState::Idle
         {
             return Err(
                 "SQL Server requires an idle session in the requested database with IMPLICIT_TRANSACTIONS OFF.".into(),
             );
         }
-        Ok(Self { client })
+        Ok(Self { client, database: actual.to_owned() })
     }
 }
 
@@ -54,6 +66,10 @@ impl SqlServerTransactionIo {
 impl TransactionIo for SqlServerTransactionIo {
     fn database_type(&self) -> DatabaseType {
         DatabaseType::SqlServer
+    }
+
+    fn verified_database(&self) -> Option<&str> {
+        Some(&self.database)
     }
 
     async fn execute(
@@ -98,14 +114,14 @@ impl TransactionIo for SqlServerTransactionIo {
 pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> Result<(), String> {
     use sqlparser::{
         ast::{
-            AlterTableOperation, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName,
-            Statement, TableFactor, Value, Visit, Visitor,
+            AlterTableOperation, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName, Select,
+            SelectItem, Statement, TableFactor, Value, Visit, Visitor,
         },
         dialect::MsSqlDialect,
         parser::Parser,
-        tokenizer::{Token, Tokenizer},
+        tokenizer::{Location, Token, Tokenizer},
     };
-    use std::ops::ControlFlow;
+    use std::{collections::HashSet, ops::ControlFlow};
 
     fn safe_builtin(function: &Function) -> bool {
         let [part] = function.name.0.as_slice() else { return false };
@@ -132,9 +148,25 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
         }
     }
 
-    struct Scope;
+    // T-SQL does not require semicolons. The parser can consume the first
+    // word of the next statement as an alias. Require an explicit boundary
+    // for every unquoted alias, independently of its keyword dictionary.
+    struct Scope {
+        explicit_aliases: HashSet<Location>,
+    }
     impl Visitor for Scope {
         type Break = &'static str;
+
+        fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
+            for item in &select.projection {
+                if let SelectItem::ExprWithAlias { alias, .. } = item {
+                    if alias.quote_style.is_none() && !self.explicit_aliases.contains(&alias.span.start) {
+                        return ControlFlow::Break("Use AS or a delimited identifier for SQL Server column aliases.");
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        }
 
         fn pre_visit_relation(&mut self, name: &ObjectName) -> ControlFlow<Self::Break> {
             if name.0.len() > 2
@@ -150,12 +182,16 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
         }
 
         fn pre_visit_table_factor(&mut self, table: &TableFactor) -> ControlFlow<Self::Break> {
-            match table {
-                TableFactor::Table { args: None, .. }
-                | TableFactor::Derived { .. }
-                | TableFactor::NestedJoin { .. } => ControlFlow::Continue(()),
-                _ => ControlFlow::Break("Table functions are not allowed in SQL Server transaction sessions."),
+            let alias = match table {
+                TableFactor::Table { args: None, alias, .. }
+                | TableFactor::Derived { alias, .. }
+                | TableFactor::NestedJoin { alias, .. } => alias,
+                _ => return ControlFlow::Break("Table functions are not allowed in SQL Server transaction sessions."),
+            };
+            if alias.as_ref().is_some_and(|alias| !alias.explicit && alias.name.quote_style.is_none()) {
+                return ControlFlow::Break("Use AS or a delimited identifier for SQL Server table aliases.");
             }
+            ControlFlow::Continue(())
         }
 
         fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<Self::Break> {
@@ -174,16 +210,22 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
         return Err("Transaction session calls must contain exactly one SQL statement.".to_string());
     };
     let query = matches!(statement, Statement::Query(_));
-    let tokens = Tokenizer::new(&dialect, sql).tokenize().map_err(|error| error.to_string())?;
-    if sqlserver::manual_transaction_control_conflict(sql)
+    let mut tokens = Tokenizer::new(&dialect, sql).tokenize_with_location().map_err(|error| error.to_string())?;
+    tokens.retain(|token| !matches!(token.token, Token::Whitespace(_)));
+    let keyword = |token: &Token, expected: &str| matches!(token, Token::Word(word) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected));
+    let sequence = tokens.windows(3).any(|parts| {
+        keyword(&parts[0].token, "NEXT") && keyword(&parts[1].token, "VALUE") && keyword(&parts[2].token, "FOR")
+    });
+    if sequence
+        || sqlserver::manual_transaction_control_conflict(sql)
         || tokens.iter().any(|token| {
-            let Token::Word(word) = token else { return false };
+            let Token::Word(word) = &token.token else { return false };
             if word.quote_style.is_some() {
                 return false;
             }
             match word.value.to_ascii_uppercase().as_str() {
-                "GO" | "EXEC" | "EXECUTE" | "OPENQUERY" | "OPENROWSET" | "OPENDATASOURCE" | "OUTPUT" | "NEXT"
-                | "BULK" | "BEGIN" | "COMMIT" | "ROLLBACK" | "SAVE" | "USE" => true,
+                "GO" | "EXEC" | "EXECUTE" | "OPENQUERY" | "OPENROWSET" | "OPENDATASOURCE" | "OUTPUT" | "BULK"
+                | "BEGIN" | "COMMIT" | "ROLLBACK" | "SAVE" | "USE" => true,
                 // A WITH-prefixed write can parse as Statement::Query.
                 "INTO" | "INSERT" | "DELETE" | "UPDATE" | "MERGE" | "CREATE" | "ALTER" | "DROP" => query,
                 _ => false,
@@ -211,7 +253,9 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
     if !query && state.is_some_and(|state| state != TransactionState::Active) {
         return Err("SQL Server writes require an active transaction. Use dbx_begin_transaction first.".into());
     }
-    if let ControlFlow::Break(reason) = statement.visit(&mut Scope) {
+    let explicit_aliases =
+        tokens.windows(2).filter(|pair| keyword(&pair[0].token, "AS")).map(|pair| pair[1].span.start).collect();
+    if let ControlFlow::Break(reason) = statement.visit(&mut Scope { explicit_aliases }) {
         return Err(reason.into());
     }
     Ok(())
@@ -220,6 +264,22 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqlserver_requires_unambiguous_alias_boundaries_before_and_after_queueing() {
+        for state in [None, Some(TransactionState::Idle), Some(TransactionState::Active)] {
+            for sql in ["SELECT 1 SHUTDOWN", "SELECT 1 CHECKPOINT", "SELECT 1 RECONFIGURE"] {
+                assert!(validate_statement(sql, state).is_err(), "{sql} in {state:?}");
+            }
+            for sql in [
+                "SELECT 1 AS /* label */ result",
+                "SELECT 1 [checkpoint]",
+                "SELECT t.id AS id FROM dbo.t AS t ORDER BY t.id OFFSET 10 ROWS FETCH NEXT 10 ROWS ONLY",
+            ] {
+                validate_statement(sql, state).unwrap_or_else(|e| panic!("{sql}: {e}"));
+            }
+        }
+    }
 
     #[test]
     fn transaction_scope_rejects_unsafe_tsql_even_without_a_semicolon() {

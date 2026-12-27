@@ -85,6 +85,11 @@ pub trait TransactionIo: Send + 'static {
         DatabaseType::Mysql
     }
 
+    /// Canonical catalog returned by the server, when available.
+    fn verified_database(&self) -> Option<&str> {
+        None
+    }
+
     async fn execute(&mut self, sql: &str, max_rows: Option<usize>)
         -> Result<TransactionIoSuccess, TransactionIoError>;
 
@@ -298,6 +303,7 @@ struct TransactionOwnerInner {
 
 pub struct TransactionOwner {
     pub(crate) database_type: DatabaseType,
+    pub(crate) verified_database: Option<String>,
     inner: Arc<TransactionOwnerInner>,
 }
 
@@ -337,8 +343,9 @@ impl TransactionOwner {
             cleanup_timeout: config.cleanup_timeout,
         });
         let database_type = io.database_type();
+        let verified_database = io.verified_database().map(str::to_owned);
         tokio::spawn(run_owner(Box::new(io), receiver, inner.clone(), config, resource_permit));
-        Arc::new(Self { inner, database_type })
+        Arc::new(Self { inner, database_type, verified_database })
     }
 
     pub fn status(&self) -> TransactionStatus {
@@ -482,8 +489,6 @@ impl TransactionLease {
                 Err(error) => {
                     !continue_on_error
                         || matches!(error.state, TransactionState::Unknown | TransactionState::RollbackOnly)
-                        || (self.owner.database_type == DatabaseType::SqlServer
-                            && error.outcome == Some(TransactionOutcome::RolledBack))
                 }
             };
             results.push(result);
@@ -662,12 +667,16 @@ async fn handle_command(
             false
         }
         Ok(Err(TransactionIoError::SqlServer { state, message })) => {
-            // A transport fault or ambiguous COMMIT never enters this branch.
-            // When SQL Server has rolled back the transaction, prevent a
-            // continue-on-error batch from silently switching to auto-commit.
-            let outcome = (current.state != TransactionState::Idle && state == TransactionState::Idle)
-                .then_some(TransactionOutcome::RolledBack);
-            let status = TransactionStatus { state, outcome };
+            // A count of zero proves only that the transaction ended. It
+            // cannot distinguish rollback from commit. Dispose the owner
+            // before any remaining batch statements could auto-commit.
+            if current.state != TransactionState::Idle && state == TransactionState::Idle {
+                set_unknown(inner);
+                let status = *inner.status.lock().expect("transaction status lock");
+                let _ = command.response.send(Err(failure("TRANSACTION_STATE_UNKNOWN", message, None, status)));
+                return true;
+            }
+            let status = TransactionStatus { state, outcome: None };
             *inner.status.lock().expect("transaction status lock") = status;
             let _ = command.response.send(Err(failure("SQLSERVER_SERVER_ERROR", message, None, status)));
             false
@@ -945,7 +954,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlserver_failed_batch_cannot_continue_after_rollback_or_when_doomed() {
+    async fn sqlserver_failed_batch_stops_on_unexpected_transaction_end_or_when_doomed() {
         for state in [TransactionState::Idle, TransactionState::RollbackOnly] {
             let (mut io, probe) = ScriptedIo::new([
                 Step::Success { in_transaction: true },
@@ -962,9 +971,14 @@ mod tests {
                 .batch(vec!["UPDATE t SET v=1".into(), "DELETE FROM t".into()], None, true)
                 .await;
             assert_eq!(results.len(), 1);
-            assert_eq!(results[0].as_ref().unwrap_err().state, state);
-            assert!(owner.acquire().await.unwrap().commit().await.is_err());
-            if state == TransactionState::RollbackOnly {
+            let error = results[0].as_ref().unwrap_err();
+            if state == TransactionState::Idle {
+                assert_eq!(error.state, TransactionState::Unknown);
+                assert_eq!(error.outcome, Some(TransactionOutcome::Unknown));
+                assert!(owner.acquire().await.is_err());
+            } else {
+                assert_eq!(error.state, TransactionState::RollbackOnly);
+                assert!(owner.acquire().await.unwrap().commit().await.is_err());
                 let error = owner.acquire().await.unwrap().query("SELECT 1", None).await.unwrap_err();
                 assert_eq!(error.code, "TRANSACTION_ROLLBACK_REQUIRED");
                 owner.acquire().await.unwrap().rollback().await.unwrap();

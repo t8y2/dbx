@@ -344,9 +344,9 @@ Kafka 查看消息只需 **Read**（只读）权限，且不会提交消费位�
 
 该 opt-in 模式仅支持本地原生 MySQL 和 SQL Server 连接。DBX Web/`DBX_WEB_URL`、外部驱动 profile、兼容引擎及其他数据库类型会返回 `TRANSACTION_UNSUPPORTED`，不会静默退化为自动提交。MySQL 事务会话每次操作只接受一条经过解析的 `SELECT`（含锁定读）、`INSERT`、`UPDATE`、`DELETE` 或 `REPLACE`；原始事务控制、DDL/临时 DDL、`CALL`、`LOAD`、表锁、`SET`、`USE`、XA、文件/输出子句、可执行注释、优化器 hint 及多语句均会被拒绝。完整批次持有同一个操作槽位，并为每条语句返回执行后的事务状态。
 
-SQL Server 必须支持 `XACT_STATE()` 并关闭隐式事务（`IMPLICIT_TRANSACTIONS OFF`）。可在事务前、中、后执行 `SELECT @@SPID, @@TRANCOUNT, XACT_STATE()` 检查连接和事务状态。会话支持当前数据库中的部分 `SELECT` 查询和内置函数。事务开启后还可执行 `INSERT`、`UPDATE`、`DELETE` 和 `ALTER TABLE … ADD` 新增列操作，仍受写入和高风险 SQL 策略约束。例如，执行 `ALTER TABLE dbo.test_table ADD test_col INT NULL` 后，可在同一会话查询 `sys.columns`，再调用 `dbx_rollback_transaction` 撤销修改。原始事务控制、`USE`、`SET`、存储过程、其他 DDL 和跨库表引用均会被拒绝。
+SQL Server 必须支持 `XACT_STATE()` 并关闭隐式事务（`IMPLICIT_TRANSACTIONS OFF`）。DBX 会核实 SQL Server 返回的实际数据库名，包括未指定数据库时登录账号使用的默认库。可在事务前、中、后执行 `SELECT @@SPID, @@TRANCOUNT, XACT_STATE()` 检查连接和事务状态。会话支持当前数据库中的部分 `SELECT` 查询和内置函数。列别名和表别名请用 `AS` 显式指定或用方括号包裹。支持使用 `FETCH NEXT` 分页。事务开启后还可执行 `INSERT`、`UPDATE`、`DELETE` 和 `ALTER TABLE … ADD` 新增列操作，仍受写入和高风险 SQL 策略约束。例如，执行 `ALTER TABLE dbo.test_table ADD test_col INT NULL` 后，可在同一会话查询 `sys.columns`，再调用 `dbx_rollback_transaction` 撤销修改。原始事务控制、`USE`、`SET`、存储过程、其他 DDL 和跨库表引用均会被拒绝。
 
-每次 SQL Server 操作完成后，DBX 都会检查 `@@TRANCOUNT` 和 `XACT_STATE()`。若事务不可提交（`rollback_only`），请执行回滚或关闭会话。即使开启了 `continue_on_error`，批处理也会在事务不可提交或已被服务器自动回滚时停止。
+每次 SQL Server 操作完成后，DBX 都会检查 `@@TRANCOUNT` 和 `XACT_STATE()`。若事务不可提交（`rollback_only`），请执行回滚或关闭会话。若语句出错且事务意外结束，仅凭服务器状态无法确认是否回滚。此时 DBX 会返回 `unknown` 并释放连接。即使开启了 `continue_on_error`，上述两种情况都会停止批处理。
 
 响应包含 `transaction_state`（`idle`、`active`、`rollback_only` 或 `unknown`），并在适用时包含 `transaction_outcome`（`committed`、`rolled_back` 或 `unknown`）。普通 MySQL 语句错误可能仍让事务保持 active；DBX 会在同一连接上重新探测服务器状态后再返回。超时、取消、传输故障或丢失 `COMMIT` 确认会把结果永久标为 `unknown`，禁止该会话继续执行 SQL，并在不重放语句或 `COMMIT` 的前提下销毁连接。显式正值的连接查询超时同样用于事务操作；当连接配置为“无限制”（`0`）时，事务 owner 仍使用默认 300 秒操作上限，确保 busy 操作保持有界。关闭、过期和服务退出会对状态为 active 或 rollback_only 的事务执行有界回滚，然后销毁连接。会话的回收途径是 `dbx_close_session`、空闲超时或 MCP 服务退出。HTTP 传输层不持有任何会话，因此没有传输会话可供 `DELETE` 结束、也不会因空闲而丢失；承载状态的只有 `session_id` 句柄本身。
 

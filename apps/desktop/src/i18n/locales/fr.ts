@@ -883,6 +883,8 @@ export default withEnglishFallback({
     rightToolbarLabels: "Libellés de la barre d'outils de droite",
     saveRoutineToDatabase: "Enregistrer dans la base de données",
     showRightToolbarLabels: "Afficher les libellés de la barre d'outils de droite",
+    connectOrReconnect: "Connecter / Reconnecter",
+    confirmInterruptConnection: "« {name} » a des requêtes en cours d'exécution ou des transactions non fermées. Continuer peut interrompre des requêtes ou annuler des modifications non validées. Voulez-vous continuer ?",
   },
   multiDbExecute: {
     manualTransaction: "Transaction manuelle",

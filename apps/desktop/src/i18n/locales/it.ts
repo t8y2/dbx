@@ -1003,6 +1003,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "Etichette della barra degli strumenti a destra",
     showRightToolbarLabels: "Mostra le etichette della barra degli strumenti a destra",
     hideRightToolbarLabels: "Nascondi le etichette della barra degli strumenti a destra",
+    confirmInterruptConnection: "«{name}» ha query in esecuzione o transazioni non chiuse. Continuare potrebbe interrompere query o eseguire il rollback di modifiche non confermate. Continuare?",
   },
   multiDbExecute: {
     manualTransaction: "Transazione manuale",

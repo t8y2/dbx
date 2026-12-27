@@ -577,6 +577,7 @@ export default withEnglishFallback({
     alwaysOnTopOff: "Nie utrzymuj na wierzchu",
     blockDangerousRedisCommands: "Blokuj niebezpieczne polecenia",
     multiDbExecute: "Wykonaj w wielu bazach",
+    confirmInterruptConnection: "«{name}» ma uruchomione zapytanie lub niezamkniętą transakcję. Kontynuowanie może przerwać zapytanie lub wycofać niezatwierdzone zmiany. Czy kontynuować?",
   },
   multiDbExecute: {
     manualTransaction: "Transakcja ręczna",

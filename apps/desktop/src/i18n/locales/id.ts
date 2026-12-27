@@ -517,6 +517,7 @@ export default withEnglishFallback({
     copyMongoShell: "Salin shell yang dibuat",
     mongoShellCopied: "Perintah mongo shell disalin",
     multiDbExecute: "Eksekusi multi-database",
+    confirmInterruptConnection: "\"{name}\" memiliki kueri yang sedang berjalan atau transaksi yang belum ditutup. Melanjutkan dapat menghentikan kueri atau mengembalikan perubahan yang belum disimpan. Apakah Anda ingin melanjutkan?",
   },
   multiDbExecute: {
     manualTransaction: "Transaksi manual",

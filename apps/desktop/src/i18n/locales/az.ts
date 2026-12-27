@@ -363,6 +363,7 @@ export default withEnglishFallback({
     copyMongoShell: "Yaradılmış shell-i kopyala",
     mongoShellCopied: "Mongo shell əmri kopyalandı",
     multiDbExecute: "Bir neçə verilənlər bazasında icra et",
+    confirmInterruptConnection: "«{name}» üçün icra olunan sorğu və ya bağlanmamış tranzaksiya var. Davam etmək sorğunu kəsə və ya təsdiqlənməmiş dəyişiklikləri geri qaytara bilər. Davam edilsin?",
   },
   multiDbExecute: {
     manualTransaction: "Əl ilə tranzaksiya",

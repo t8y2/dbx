@@ -984,6 +984,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "Подписи правой панели инструментов",
     showRightToolbarLabels: "Показать подписи правой панели инструментов",
     hideRightToolbarLabels: "Скрыть подписи правой панели инструментов",
+    confirmInterruptConnection: "«{name}» имеет выполняющийся запрос или незакрытую транзакцию. Продолжение может прервать запрос или откатить незафиксированные изменения. Продолжить?",
   },
   multiDbExecute: {
     manualTransaction: "Ручная транзакция",

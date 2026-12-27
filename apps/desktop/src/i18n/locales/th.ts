@@ -1088,6 +1088,7 @@ export default withEnglishFallback({
     rightToolbarLabels: "ข้อความแถบเครื่องมือด้านขวา",
     showRightToolbarLabels: "แสดงข้อความแถบเครื่องมือด้านขวา",
     hideRightToolbarLabels: "ซ่อนข้อความแถบเครื่องมือด้านขวา",
+    confirmInterruptConnection: "「{name}」มีคิวรีที่กำลังทำงานหรือธุรกรรมที่ยังไม่ปิด การดำเนินการต่ออาจขัดจังหวะคิวรีหรือย้อนกลับการเปลี่ยนแปลงที่ยังไม่ได้คอมมิต ต้องการดำเนินการต่อหรือไม่",
   },
   multiDbExecute: {
     manualTransaction: "Transaction แบบ Manual",

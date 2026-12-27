@@ -1187,6 +1187,7 @@ export default withEnglishFallback({
     salesforceIdentityNonAdmin: "プロファイルに「すべてのデータの変更」権限はありません — 項目権限とレコード共有が適用されます",
     salesforceIdentityUnknownRights: "プロファイルに「すべてのデータの変更」権限があるか確認できませんでした",
     salesforceIdentityUnknownProfile: "不明なプロファイル",
+    confirmInterruptConnection: "「{name}」には実行中のクエリまたは閉じられていないトランザクションがあります。続行すると、クエリが中断されたり、未コミットの変更がロールバックされる可能性があります。続行しますか？",
   },
   multiDbExecute: {
     manualTransaction: "手動トランザクション",

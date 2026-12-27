@@ -9286,6 +9286,9 @@ export default withEnglishFallback({
       formatCsv: "CSV (плоская таблица)",
       success: "Сохранено",
     },
+    keyDetailPreview: "Предпросмотр",
+    openKeyDetailTab: "Открыть в новой вкладке",
+    closeKeyDetailTab: "Закрыть вкладку {key}",
   },
   mongoDump: {
     selectAll: "Выбрать все коллекции",

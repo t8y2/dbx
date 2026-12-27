@@ -6437,6 +6437,9 @@ export default withEnglishFallback({
         scriptingEngines: "Betik Motorları",
       },
     },
+    keyDetailPreview: "Önizleme",
+    openKeyDetailTab: "Yeni sekmede görüntüle",
+    closeKeyDetailTab: "{key} sekmesini kapat",
   },
   mongo: {
     documents: "{count} belge",

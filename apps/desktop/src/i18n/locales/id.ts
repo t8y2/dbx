@@ -7207,6 +7207,9 @@ export default withEnglishFallback({
         scriptingEngines: "Mesin Skrip",
       },
     },
+    keyDetailPreview: "Pratinjau",
+    openKeyDetailTab: "Lihat di tab baru",
+    closeKeyDetailTab: "Tutup tab {key}",
   },
   mongo: {
     documents: "{count} dokumen",

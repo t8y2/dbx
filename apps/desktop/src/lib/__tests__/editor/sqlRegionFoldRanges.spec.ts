@@ -20,7 +20,10 @@ describe("incremental SQL region folding", () => {
     }
 
     const wrapped = markerFree.state.update({
-      changes: [{ from: 0, insert: "-- region query\n" }, { from: markerFree.newDoc.length, insert: "\n-- endregion" }],
+      changes: [
+        { from: 0, insert: "-- region query\n" },
+        { from: markerFree.newDoc.length, insert: "\n-- endregion" },
+      ],
     });
     recordSqlRegionDocumentChange(wrapped);
     const ranges = sqlRegionFoldRangesForDoc(wrapped.newDoc);

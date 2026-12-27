@@ -1,0 +1,180 @@
+//! Local SQL input for dbx_execute_batch. Only the server operator supplies the
+//! directory. A tool argument names one regular file, never a path or a URL.
+use std::{
+    fs::{self, OpenOptions},
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+const MAX_BYTES: u64 = 8 * 1024 * 1024;
+const INVALID: &str = "Expected a .sql file name without a directory or drive.";
+const UNAVAILABLE: &str = "Cannot read a regular .sql file from the configured directory.";
+const TOO_LARGE: &str = "SQL file exceeds 8 MiB.";
+
+pub(crate) fn configured_directory() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("DBX_MCP_SQL_DIR")?);
+    // Never interpret an empty/relative setting as permission to read the cwd.
+    if !dir.is_absolute() {
+        return None;
+    }
+    dir.canonicalize().ok().filter(|path| path.is_dir())
+}
+
+fn regular_file(metadata: &fs::Metadata) -> bool {
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.nlink() != 1 {
+            return false;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+fn read_script(dir: &Path, name: &str) -> Result<String, &'static str> {
+    if name.contains(['/', '\\', ':'])
+        || name.chars().any(char::is_control)
+        || !Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
+    {
+        return Err(INVALID);
+    }
+    // A configured directory may have been moved and replaced with a symlink.
+    if dir.canonicalize().map_err(|_| UNAVAILABLE)? != dir {
+        return Err(UNAVAILABLE);
+    }
+    let path = dir.join(name);
+    if !regular_file(&fs::symlink_metadata(&path).map_err(|_| UNAVAILABLE)?) {
+        return Err(UNAVAILABLE);
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // Prevent a link or named pipe swapped in after the initial check from
+    // redirecting the open or blocking the server.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|_| UNAVAILABLE)?;
+    let metadata = file.metadata().map_err(|_| UNAVAILABLE)?;
+    if !regular_file(&metadata) {
+        return Err(UNAVAILABLE);
+    }
+    // Windows' stable MetadataExt does not expose the link count. Check
+    // the open handle so we inspect the same file we are about to read.
+    #[cfg(windows)]
+    if winapi_util::file::information(&file).map_err(|_| UNAVAILABLE)?.number_of_links() != 1 {
+        return Err(UNAVAILABLE);
+    }
+    if metadata.len() > MAX_BYTES {
+        return Err(TOO_LARGE);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|_| UNAVAILABLE)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(TOO_LARGE);
+    }
+    let sql = dbx_core::sql::decode_sql_file_bytes(&bytes).map_err(|_| "Cannot decode SQL file.")?;
+    if sql.contains('\0') {
+        return Err("SQL file contains a NUL character.");
+    }
+    // A batch has exactly one resolved connection. Never silently treat a
+    // desktop connection directive as a comment and route the whole script there.
+    if sql.split(['\r', '\n']).any(|line| {
+        line.trim_start()
+            .strip_prefix("--")
+            .and_then(|comment| comment.split_whitespace().next())
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("@dbx"))
+    }) {
+        return Err("Desktop -- @dbx directives are not supported in a single-connection MCP batch.");
+    }
+    Ok(sql)
+}
+
+pub(crate) async fn read(dir: PathBuf, name: String) -> Result<String, &'static str> {
+    tokio::task::spawn_blocking(move || read_script(&dir, &name)).await.map_err(|_| UNAVAILABLE)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_named_scripts_in_the_configured_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap().join("sql");
+        fs::create_dir(&root).unwrap();
+        fs::write(temp.path().join("outside.sql"), "SELECT 1").unwrap();
+        fs::write(root.join("数据.SQL"), "\u{feff}SELECT '文本';\r\nSELECT 2;").unwrap();
+        assert_eq!(read_script(&root, "数据.SQL").unwrap(), "SELECT '文本';\r\nSELECT 2;");
+        for invalid in [
+            "",
+            ".sql",
+            "../outside.sql",
+            r"..\outside.sql",
+            "/tmp/test.sql",
+            "dir/x.sql",
+            r"C:\x.sql",
+            "x.sql:stream.sql",
+            "a\0.sql",
+            "x.sql.txt",
+            "file://a.sql",
+        ] {
+            assert_eq!(read_script(&root, invalid), Err(INVALID), "{invalid:?}");
+        }
+        fs::create_dir(root.join("folder.sql")).unwrap();
+        assert_eq!(read_script(&root, "folder.sql"), Err(UNAVAILABLE));
+        assert_eq!(read_script(&root, "missing.sql"), Err(UNAVAILABLE));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(temp.path().join("outside.sql"), root.join("link.sql")).unwrap();
+            assert_eq!(read_script(&root, "link.sql"), Err(UNAVAILABLE));
+        }
+        fs::write(temp.path().join("linked.sql"), "SELECT 2").unwrap();
+        fs::hard_link(temp.path().join("linked.sql"), root.join("second.sql")).unwrap();
+        assert_eq!(read_script(&root, "second.sql"), Err(UNAVAILABLE));
+        #[cfg(unix)]
+        {
+            fs::rename(&root, temp.path().join("moved")).unwrap();
+            std::os::unix::fs::symlink(temp.path(), &root).unwrap();
+            assert_eq!(read_script(&root, "outside.sql"), Err(UNAVAILABLE));
+        }
+    }
+
+    #[test]
+    fn bounded_read_rejects_invalid_or_misrouted_scripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("input.sql");
+        let ordinary = "SELECT $$\n-- @dbx-app docs\n$$;";
+        fs::write(&path, ordinary).unwrap();
+        assert_eq!(read_script(&root, "input.sql").unwrap(), ordinary);
+        for bytes in
+            [b"SELECT \0".as_slice(), b"\xef\xbb\xbf\xff", b"SELECT 1;\r\n -- @DbX connection=other\r\nDELETE FROM t;"]
+        {
+            fs::write(&path, bytes).unwrap();
+            assert!(read_script(&root, "input.sql").is_err());
+        }
+        fs::write(&path, b"\xff\xfeS\0E\0L\0E\0C\0T\0 \x001\0").unwrap();
+        assert_eq!(read_script(&root, "input.sql").unwrap(), "SELECT 1");
+        fs::File::create(&path).unwrap().set_len(MAX_BYTES + 1).unwrap();
+        assert_eq!(read_script(&root, "input.sql"), Err(TOO_LARGE));
+    }
+}

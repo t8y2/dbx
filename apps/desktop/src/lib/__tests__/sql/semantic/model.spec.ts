@@ -492,6 +492,11 @@ describe("sqlSemanticHighlightSpans (#16599)", () => {
     return sqlSemanticHighlightSpans(sql, options).map((span) => [span.kind, sql.slice(span.start, span.end)]);
   }
 
+  it.each(["DISTINCT", "ALL"])("does not dim bare SQL values after SELECT %s in a CTE", (modifier) => {
+    const sql = `WITH c AS (SELECT ${modifier} CURRENT_DATE, id, extra FROM t) SELECT c.id FROM c`;
+    expect(highlightPairs(sql, { databaseType: "postgres" }).filter(([kind]) => kind === "unusedOutput")).toEqual([["unusedOutput", "extra"]]);
+  });
+
   it("separates schema qualifiers, table names, and table alias declarations/prefixes without coloring column names", () => {
     const sql = "SELECT pga.aggkind, pga.aggfnoid AS fn_id FROM pg_catalog.pg_aggregate pga WHERE pga.aggkind = 'n' ORDER BY pga.aggfnoid;";
     expect(highlightPairs(sql, { databaseType: "postgres" })).toEqual([

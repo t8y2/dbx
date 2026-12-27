@@ -4117,6 +4117,7 @@ export interface RedisKeyMetadata {
   key_raw: string;
   key_type?: string;
   ttl: number;
+  string_preview?: RedisBlob;
 }
 
 export interface RedisDatabaseInfo {
@@ -4297,11 +4298,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return invoke("redis_key_metadata_batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 
@@ -6727,6 +6729,23 @@ export interface TableImportPreview {
   sheets?: string[];
 }
 
+export interface TableImportSqlPreviewRequest {
+  connectionId: string;
+  database: string;
+  filePath: string;
+  sourceFormat: TableImportSourceFormat;
+  parseOptions: TableImportParseOptions;
+  schema: string;
+  table: string;
+  mappings: TableImportColumnMapping[];
+  targetColumnTypes: [string, string][];
+  primaryKeyColumns: string[];
+  mode: TableImportMode;
+  conflictPolicy: TableImportConflictPolicy;
+  batchSize: number;
+  dateTimeFormat?: string;
+}
+
 export interface TableImportPreparedSource {
   fingerprint: string;
   columns: string[];
@@ -6799,6 +6818,15 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export interface TableImportSqlPreview {
+  sql: string;
+  sampleRows: number;
+}
+
+export function previewTableImportWriteSql(request: TableImportSqlPreviewRequest): Promise<TableImportSqlPreview> {
+  return invoke("preview_table_import_write_sql", { request });
 }
 
 export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {

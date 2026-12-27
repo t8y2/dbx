@@ -3765,6 +3765,10 @@ export async function previewTableImportFile(fileOrPath: string | File | TableIm
   return res.json();
 }
 
+export function previewTableImportWriteSql(request: import("@/lib/backend/tauri").TableImportSqlPreviewRequest): Promise<import("@/lib/backend/tauri").TableImportSqlPreview> {
+  return post("/api/import/preview-write-sql", request);
+}
+
 export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
   return post("/api/import/create-table-sql", request);
 }
@@ -4425,11 +4429,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return post("/api/redis/key-metadata-batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 

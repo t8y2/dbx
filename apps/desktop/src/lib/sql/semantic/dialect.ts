@@ -33,11 +33,15 @@ function upperUnquoted(identifier: string, quoted?: boolean): string {
   return quoted ? identifier : identifier.toUpperCase();
 }
 
-/** Compare parsed source names. Case-folding dialects have already folded unquoted tokens. */
+/** After parsing, a second case fold would conflate quoted names with unquoted ones. */
+export function foldsUnquotedIdentifiers(dialect: SqlSemanticDialectAdapter): boolean {
+  return dialect.normalizeIdentifier === lowerUnquoted || dialect.normalizeIdentifier === upperUnquoted;
+}
+
 export function sqlSemanticSourceNamesEqual(dialectId: string, left: string, right: string): boolean {
   if (left === right) return true;
-  if (dialectId === "postgres" || dialectId === "oracle" || dialectId === "snowflake") return false;
-  return left.toLowerCase() === right.toLowerCase();
+  const dialect = SQL_SEMANTIC_DIALECTS[dialectId] ?? SQL_SEMANTIC_DIALECTS.generic;
+  return !foldsUnquotedIdentifiers(dialect) && left.toLowerCase() === right.toLowerCase();
 }
 
 const defaultProjectionAliasVisibility: SqlSemanticProjectionAliasVisibility = {

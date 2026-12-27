@@ -135,6 +135,12 @@ describe("WITH CTE columns in SELECT completion (#17428)", () => {
     expect(completeColumns(joined, options).labels).toEqual(["id", "user_id", "total_amount"]);
   });
 
+  it.each(["oracle", "snowflake"] as const)("folds only unquoted CTE references to uppercase in %s", (databaseType) => {
+    const prefix = 'WITH "c" AS (SELECT * FROM orders), "C" AS (SELECT * FROM users) SELECT | FROM ';
+    expect(completeColumns(prefix + "c", { databaseType }).context.referencedTables[0]?.starSources).toMatchObject([{ name: "USERS" }]);
+    expect(completeColumns(prefix + '"c"', { databaseType }).context.referencedTables[0]?.starSources).toMatchObject([{ name: "ORDERS" }]);
+  });
+
   it("keeps MySQL CTE references case-insensitive", () => {
     expect(completeColumns("WITH Recent AS (SELECT * FROM orders) SELECT | FROM recent").labels).toEqual(["id", "user_id", "total_amount"]);
   });

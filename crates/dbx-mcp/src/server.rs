@@ -543,7 +543,9 @@ pub struct OpenSessionRequest {
     #[schemars(extend("type" = "string"))]
     pub database: Option<String>,
     #[serde(default)]
-    #[schemars(description = "Eagerly reserve one native MySQL connection for explicit transaction tools")]
+    #[schemars(
+        description = "Eagerly reserve one native MySQL or SQL Server connection for explicit transaction tools"
+    )]
     pub enable_transactions: bool,
 }
 
@@ -3286,7 +3288,14 @@ impl DbxMcpServer {
                 let (session, expired) = self.sessions.resolve(session_id).await.into_parts();
                 self.close_backend_sessions_best_effort(expired).await;
                 match session {
-                    Some(session) if session.connection_id == connection.id => Some(session),
+                    Some(session) if session.connection_id == connection.id => {
+                        if session.transaction_owner.as_ref().is_some_and(|owner| {
+                            !transaction_connection_supported(connection) || owner.database_type != connection.db_type
+                        }) {
+                            return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
+                        }
+                        Some(session)
+                    }
                     Some(_) => {
                         return tool_error(
                             "SESSION_CONNECTION_MISMATCH",
@@ -3456,7 +3465,7 @@ impl DbxMcpServer {
         };
         let max_rows = request.max_rows.map(|value| value.clamp(1, MAX_EXECUTE_QUERY_ROWS as u64)).unwrap_or(100);
         if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
-            if let Err(error) = validate_transaction_sql_shape(&request.sql) {
+            if let Err(error) = validate_transaction_statement(&request.sql, connection.db_type, None) {
                 return tool_error("TRANSACTION_SQL_BLOCKED", error);
             }
             if let Some(reason) = confirmed_batch_sql_block_reason(
@@ -3489,9 +3498,10 @@ impl DbxMcpServer {
                 Err(error) => return error,
             };
             if !transaction_connection_supported(&refreshed.connection)
+                || refreshed.connection.db_type != owner.database_type
                 || refreshed.connection.id != session.connection_id
             {
-                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native MySQL connection changed.");
+                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
             }
             if let Err(error) = ensure_sql_database_scope(
                 &refreshed.database_scope,
@@ -3529,7 +3539,9 @@ impl DbxMcpServer {
                 Ok(permissions) => permissions,
                 Err(error) => return error,
             };
-            if let Err(error) = validate_transaction_sql_shape(&request.sql) {
+            if let Err(error) =
+                validate_transaction_statement(&request.sql, connection.db_type, Some(owner.status().state))
+            {
                 return tool_error("TRANSACTION_SQL_BLOCKED", error);
             }
             if let Some(reason) = confirmed_batch_sql_block_reason(
@@ -3671,7 +3683,14 @@ impl DbxMcpServer {
                 let (session, expired) = self.sessions.resolve(session_id).await.into_parts();
                 self.close_backend_sessions_best_effort(expired).await;
                 match session {
-                    Some(session) if session.connection_id == connection.id => Some(session),
+                    Some(session) if session.connection_id == connection.id => {
+                        if session.transaction_owner.as_ref().is_some_and(|owner| {
+                            !transaction_connection_supported(connection) || owner.database_type != connection.db_type
+                        }) {
+                            return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
+                        }
+                        Some(session)
+                    }
                     Some(_) => {
                         return tool_error(
                             "SESSION_CONNECTION_MISMATCH",
@@ -3808,7 +3827,7 @@ impl DbxMcpServer {
                 );
             }
             for statement in &execution_plan.statements {
-                if let Err(error) = validate_transaction_sql_shape(statement) {
+                if let Err(error) = validate_transaction_statement(statement, connection.db_type, None) {
                     return tool_error("TRANSACTION_SQL_BLOCKED", error);
                 }
             }
@@ -3831,9 +3850,10 @@ impl DbxMcpServer {
                 Err(error) => return error,
             };
             if !transaction_connection_supported(&refreshed.connection)
+                || refreshed.connection.db_type != owner.database_type
                 || refreshed.connection.id != session.connection_id
             {
-                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native MySQL connection changed.");
+                return tool_error("TRANSACTION_UNSUPPORTED", "The bound native connection changed.");
             }
             if let Err(error) =
                 ensure_sql_database_scope(&refreshed.database_scope, &refreshed.connection, &session.database, sql)
@@ -3873,7 +3893,9 @@ impl DbxMcpServer {
                 return tool_error("SQL_BLOCKED", message);
             }
             for statement in &execution_plan.statements {
-                if let Err(error) = validate_transaction_sql_shape(statement) {
+                if let Err(error) =
+                    validate_transaction_statement(statement, connection.db_type, Some(owner.status().state))
+                {
                     return tool_error("TRANSACTION_SQL_BLOCKED", error);
                 }
             }
@@ -4080,7 +4102,7 @@ impl DbxMcpServer {
         if request.enable_transactions && !transaction_connection_supported(connection) {
             return tool_error(
                 "TRANSACTION_UNSUPPORTED",
-                "Fixed-session transactions require a native local MySQL connection without an external driver profile.",
+                "Fixed-session transactions require a native local MySQL or SQL Server connection without an external driver profile.",
             );
         }
         let (session, expired) = if request.enable_transactions {
@@ -4125,7 +4147,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_begin_transaction",
-        description = "Begin a transaction on a transaction-enabled native MySQL session",
+        description = "Begin a transaction on a transaction-enabled native MySQL or SQL Server session",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     async fn begin_transaction_tool(
@@ -4169,7 +4191,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_commit_transaction",
-        description = "Commit the active transaction; committed is reported only after MySQL acknowledges COMMIT",
+        description = "Commit the active transaction; committed is reported only after the database acknowledges COMMIT",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn commit_transaction_tool(
@@ -5893,10 +5915,12 @@ impl DbxMcpServer {
                 connection_name: None,
             })
             .await?;
-        if !transaction_connection_supported(&resolved.connection) {
+        if !transaction_connection_supported(&resolved.connection)
+            || session.transaction_owner.as_ref().is_none_or(|owner| owner.database_type != resolved.connection.db_type)
+        {
             return Err(tool_error(
                 "TRANSACTION_UNSUPPORTED",
-                "The session connection is no longer a native MySQL connection.",
+                "The session connection is no longer the bound native connection.",
             ));
         }
         ensure_database_in_scope(&resolved.database_scope, &session.database)?;
@@ -7919,7 +7943,7 @@ fn mcp_permissions(
 }
 
 fn transaction_connection_supported(connection: &dbx_core::models::connection::ConnectionConfig) -> bool {
-    crate::backend::native_mysql_transaction_connection(connection)
+    crate::backend::native_transaction_connection(connection)
 }
 
 /// Read the DBX_MCP_CONFIRMED_WRITE_SQL env var (set by the CLI agent when the
@@ -7962,6 +7986,18 @@ fn confirmed_batch_sql_block_reason(
          Attempted: {}",
         confirmed, sql
     ))
+}
+
+fn validate_transaction_statement(
+    sql: &str,
+    database_type: DatabaseType,
+    state: Option<crate::transaction::TransactionState>,
+) -> Result<(), String> {
+    match database_type {
+        DatabaseType::Mysql => validate_transaction_sql_shape(sql),
+        DatabaseType::SqlServer => crate::transaction::validate_sqlserver_statement(sql, state),
+        _ => Err("Unsupported transaction session type.".to_string()),
+    }
 }
 
 fn validate_transaction_sql_shape(sql: &str) -> Result<(), String> {
@@ -9172,6 +9208,7 @@ mod tests {
     }
 
     struct FakeTransactionIo {
+        database_type: DatabaseType,
         in_transaction: bool,
         executed_sql: Arc<std::sync::Mutex<Vec<String>>>,
         block_next_sql: Arc<std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>>,
@@ -9180,6 +9217,10 @@ mod tests {
 
     #[async_trait]
     impl crate::transaction::TransactionIo for FakeTransactionIo {
+        fn database_type(&self) -> DatabaseType {
+            self.database_type
+        }
+
         async fn execute(
             &mut self,
             sql: &str,
@@ -9191,7 +9232,7 @@ mod tests {
                 block.notified().await;
             }
             match sql {
-                "START TRANSACTION" => self.in_transaction = true,
+                "START TRANSACTION" | "BEGIN TRANSACTION" => self.in_transaction = true,
                 "COMMIT" | "ROLLBACK" => self.in_transaction = false,
                 _ => {}
             }
@@ -9901,6 +9942,7 @@ mod tests {
                 .map_err(|_| "Too many open transaction-enabled MCP sessions (max 32).".to_string())?;
             let owner = crate::transaction::TransactionOwner::spawn_with_resource_permit(
                 FakeTransactionIo {
+                    database_type: _connection.db_type,
                     in_transaction: false,
                     executed_sql: self.transaction_owner_sql.clone(),
                     block_next_sql: self.transaction_block_next_sql.clone(),
@@ -14248,6 +14290,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sqlserver_transaction_session_keeps_ddl_and_inspection_on_one_owner() {
+        let policy = McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() };
+        let mut sqlserver = connection("sqlserver", "sqlserver", "sqlserver", "app");
+        sqlserver.driver_profile = Some("sqlserver-jtds".into());
+        assert!(!transaction_connection_supported(&sqlserver));
+        sqlserver.driver_profile = Some("sqlserver".into());
+        let backend = Arc::new(FakeBackend { connections: vec![sqlserver], policy, ..Default::default() });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        let opened = server
+            .open_session(Parameters(OpenSessionRequest {
+                selector: selector("sqlserver"),
+                database: None,
+                enable_transactions: true,
+            }))
+            .await;
+        let session_id = opened_session_id(&opened);
+        let request = |sql: &str| {
+            Parameters(ExecuteQueryRequest {
+                selector: selector("sqlserver"),
+                database: None,
+                sql: sql.into(),
+                session_id: Some(session_id.clone()),
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: None,
+            })
+        };
+        let transaction = || Parameters(TransactionSessionRequest { session_id: session_id.clone() });
+        let alter = "ALTER TABLE dbo.test_table ADD test_col INT NULL";
+        let inspect = "SELECT name, max_length FROM sys.columns WHERE object_id = OBJECT_ID('dbo.test_table')";
+        let state = "SELECT @@SPID, @@TRANCOUNT, XACT_STATE()";
+        let blocked = server.execute_query(request(alter)).await;
+        assert!(result_text(&blocked).contains("TRANSACTION_SQL_BLOCKED"), "{}", result_text(&blocked));
+        let begun = server.begin_transaction(transaction()).await;
+        assert!(!begun.is_error.unwrap_or(false), "{}", result_text(&begun));
+        for sql in [state, alter, inspect] {
+            let result = server.execute_query(request(sql)).await;
+            assert!(!result.is_error.unwrap_or(false), "{}", result_text(&result));
+            assert_eq!(result.structured_content.as_ref().unwrap()["transaction_state"], "active");
+        }
+        for sql in ["COMMIT TRANSACTION", "USE master", "SELECT 1; ROLLBACK"] {
+            assert!(server.execute_query(request(sql)).await.is_error.unwrap_or(false));
+        }
+        *backend.policy_override.lock().unwrap() = Some(McpGlobalPolicy { read_only: true, ..Default::default() });
+        assert!(server.execute_query(request(alter)).await.is_error.unwrap_or(false));
+        let blocked = server.commit_transaction(transaction()).await;
+        assert!(result_text(&blocked).contains("MCP_READ_ONLY"), "{}", result_text(&blocked));
+        let rolled_back = server.rollback_transaction(transaction()).await;
+        assert_eq!(rolled_back.structured_content.as_ref().unwrap()["transaction_outcome"], "rolled_back");
+        let closed = server.close_session(Parameters(CloseSessionRequest { session_id })).await;
+        assert!(!closed.is_error.unwrap_or(false));
+        assert_eq!(
+            *backend.transaction_owner_sql.lock().unwrap(),
+            ["BEGIN TRANSACTION", state, alter, inspect, "ROLLBACK"]
+        );
+    }
+
+    #[tokio::test]
     async fn opted_in_session_exposes_transaction_tools_and_structured_state() {
         let policy = McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() };
         let backend = Arc::new(FakeBackend {
@@ -14318,7 +14419,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transaction_opt_in_rejects_non_mysql_external_profiles_and_unsupported_backends() {
+    async fn transaction_opt_in_rejects_external_profiles_and_unsupported_backends() {
         let postgres_backend = Arc::new(FakeBackend {
             connections: vec![connection("pg", "pg", "postgres", "app")],
             ..Default::default()

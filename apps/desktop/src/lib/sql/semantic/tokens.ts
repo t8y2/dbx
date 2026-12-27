@@ -107,6 +107,8 @@ export function tokenizeSqlSemantic(
   dialectId = "mysql",
   options?: {
     mysqlDashCommentRequiresWhitespace?: boolean;
+    dashCommentAt?: (input: string, index: number) => boolean;
+    bracketIdentifiers?: boolean;
     mysqlBackslashEscape?: boolean;
     mysqlDoubleQuoteIsString?: boolean;
     squareBracketsAsDelimiters?: boolean;
@@ -139,7 +141,7 @@ export function tokenizeSqlSemantic(
       continue;
     }
 
-    if (ch === "-" && next === "-" && (!mysqlDashCommentRequiresWhitespace || index + 2 >= input.length || /\s/.test(input[index + 2] ?? ""))) {
+    if (ch === "-" && next === "-" && (options?.dashCommentAt?.(input, index) ?? (!mysqlDashCommentRequiresWhitespace || index + 2 >= input.length || /\s/.test(input[index + 2] ?? "")))) {
       index += 2;
       while (index < input.length && input[index] !== "\n" && input[index] !== "\r") index += 1;
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
@@ -251,7 +253,7 @@ export function tokenizeSqlSemantic(
       continue;
     }
 
-    if (ch === "[" && !options?.squareBracketsAsDelimiters) {
+    if (ch === "[" && options?.bracketIdentifiers !== false && !options?.squareBracketsAsDelimiters) {
       const quoted = readQuoted(input, start, "[", "]");
       index = quoted.end;
       tokens.push(token("quoted_identifier", input.slice(start, index), start, index, depth, "[", quoted.closed));

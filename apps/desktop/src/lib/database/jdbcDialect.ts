@@ -58,7 +58,18 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
     .filter(Boolean)
     .join("\n");
   if (!haystack) return undefined;
-  return JDBC_DIALECT_MATCHERS.find((matcher) => matcher.pattern.test(haystack))?.type;
+  const dialect = JDBC_DIALECT_MATCHERS.find((matcher) => matcher.pattern.test(haystack))?.type;
+  if (dialect) return dialect;
+  if (!connectionString && !isJdbcAseProfile(connection) && usesJtdsSyntax(connection)) return "sqlserver";
+}
+
+// A redacted jTDS URL can point to SQL Server or Sybase. Both use T-SQL,
+// but a syntax choice must not enable SQL Server metadata for Sybase.
+function usesJtdsSyntax(connection: JdbcDialectConnection): boolean {
+  if (connection.jdbc_driver_class?.trim().toLowerCase() !== "net.sourceforge.jtds.jdbc.driver" || isGbase8sProfile(connection.driver_profile)) return false;
+  const url = connection.connection_string?.trim();
+  if (url && !isSavedCredential(url)) return /^jdbc:jtds:sybase:/i.test(url);
+  return !/^(?:dm\d*|dm6-custom)$/i.test(connection.driver_profile?.trim() ?? "");
 }
 
 export function jdbcDriverProfileUsesSchemaQualification(driverProfile?: string): boolean {
@@ -425,6 +436,7 @@ export function codeMirrorSqlDialectForConnection(connection?: JdbcDialectConnec
   const kingbaseType = kingbaseSqlDatabaseType(connection);
   if (kingbaseType) return kingbaseType;
   const databaseType = effectiveDatabaseTypeForConnection(connection);
+  if (databaseType === "jdbc" && connection && usesJtdsSyntax(connection) && !inferJdbcDialect(connection)) return "sqlserver";
   if (databaseType === "kingbase") return "postgres";
   if (databaseType === "clickhouse") return "clickhouse";
   return codeMirrorSqlDialect(databaseType);

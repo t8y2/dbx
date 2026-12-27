@@ -63,6 +63,7 @@ function postgresTagAt(sql: string, index: number) {
 // highlighter. An unidentified JDBC driver keeps its generic dollar tags.
 function directiveProfile(databaseType: DatabaseType | undefined, dialect: SqlStatementSyntaxDialect): DatabaseType | undefined {
   const syntax = dialect === "soql" ? undefined : dialect;
+  if (databaseType === "gbase") return "mysql";
   if (databaseType === "kingbase") return syntax === "oracle" ? "gaussdb" : syntax;
   if (databaseType === "jdbc" && syntax && syntax !== "mysql") return syntax;
   return databaseType ?? syntax;
@@ -74,6 +75,13 @@ function directiveParser(profile: DatabaseType | undefined, dialect: SqlStatemen
   if (SQL_REGION_DOLLAR_QUOTES[profile] === "tagged" && SQL_REGION_STRING_POLICIES[profile] === "escape") return "postgres";
   if (isSqliteTriggerBlockDatabase(profile) || profile === "firebird" || profile === "saphana" || profile === "db2" || profile === "influxdb3" || profile === "sqlserver" || profile === "clickhouse") return profile;
   return dialect;
+}
+
+// MySQL parses 1--1 as subtraction. Keep malformed --@dbx visible to
+// the directive validator instead of silently executing it on the old target.
+function mysqlDirectiveDashComment(input: string, index: number): boolean {
+  const next = index + 2;
+  return next === input.length || /[\s\p{Cc}]/u.test(input[next]!) || /^@dbx\b/i.test(input.slice(next, next + 5));
 }
 
 // A directive is a standalone line comment, never a line inside a quoted
@@ -88,8 +96,13 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
   const backslashEscapes = parser === "mysql" || parser === "clickhouse" || parser === "saphana" || parser === "db2" || parser === "influxdb3";
   // A fallback MySQL highlighter must not turn DB2 names or HANA local
   // temporary tables into comments and hide the statement terminator.
-  const hashLineComments = parser === "clickhouse" || isMysqlRoutineBlockDatabase(profile);
-  const disableDollarQuotes = profile === "firebird" || profile === "oceanbase-oracle" || isSqliteTriggerBlockDatabase(profile) || profile === "gbase" || isMysqlRoutineBlockDatabase(profile);
+  const mysql = isMysqlRoutineBlockDatabase(profile);
+  const hashLineComments = parser === "clickhouse" || mysql;
+  const dashCommentAt = mysql ? mysqlDirectiveDashComment : undefined;
+  // Arrays can contain ']' as data. IRIS uses [ as a standalone Contains operator.
+  const squareBracketsAsDelimiters = postgresTags || profile === "doris" || profile === "starrocks";
+  const bracketIdentifiers = !squareBracketsAsDelimiters && profile !== "iris";
+  const disableDollarQuotes = profile === "firebird" || profile === "oceanbase-oracle" || isSqliteTriggerBlockDatabase(profile) || mysql;
   const tags = new Map<number, string>();
   // A semicolon inside a stored routine is not a safe routing boundary.
   // Use the same dialect-aware statement ranges as the editor (including
@@ -99,6 +112,8 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
   const statements = splitSqlStatementRanges(sql, parser === "soql" ? undefined : parser, {
     backslashEscapes,
     hashLineComments,
+    dashCommentAt,
+    bracketIdentifiers,
     dollarQuoteTagAt(input, index) {
       if (disableDollarQuotes) return;
       // An ASCII tag inside an identifier such as col$tag$ is ordinary text.
@@ -112,6 +127,9 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
   const tokens = tokenizeSqlSemantic(sql, parser === "gaussdb" ? "postgres" : parser, {
     mysqlBackslashEscape: backslashEscapes,
     hashLineComments,
+    dashCommentAt,
+    bracketIdentifiers,
+    squareBracketsAsDelimiters,
     oracleQQuotes: oracle || profile === "firebird",
     nestedBlockComments: parser === "db2" || parser === "influxdb3",
     dollarQuoteTagAt: (_, index) => tags.get(index),

@@ -435,7 +435,12 @@ function isAsciiAlphanumeric(ch: string): boolean {
  * only the statement text (the trailing semicolon and inter-statement
  * whitespace are excluded so editor highlights stay tight).
  */
-export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; hashLineComments?: boolean }, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): RawStatement[] {
+export function splitSqlStatementRanges(
+  sql: string,
+  databaseType?: DatabaseType,
+  parameterOptions?: SqlParameterOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; hashLineComments?: boolean; dashCommentAt?: (input: string, index: number) => boolean; bracketIdentifiers?: boolean },
+  mysqlDelimiterCommands?: MysqlDelimiterCommand[],
+): RawStatement[] {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (isHttpJsonRestDatabaseType(databaseType)) {
     const requests = splitElasticsearchRestRequestRanges(sql);
@@ -695,7 +700,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     }
 
     // Line comments consume up to (and including) the newline.
-    if ((ch === "-" && next === "-") || sqlStartsSlashLineComment(sql, i, databaseType, parameterOptions?.syntaxDialect)) {
+    if ((ch === "-" && next === "-" && (parameterOptions?.dashCommentAt?.(sql, i) ?? true)) || sqlStartsSlashLineComment(sql, i, databaseType, parameterOptions?.syntaxDialect)) {
       pendingMysqlDirectiveStart = -1;
       pendingMysqlDirectiveLineEnd = -1;
       const newline = sql.indexOf("\n", i);
@@ -765,7 +770,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       i += 1;
       continue;
     }
-    if (ch === "[" && usesBracketIdentifierQuotes(databaseType)) {
+    if (ch === "[" && parameterOptions?.bracketIdentifiers !== false && usesBracketIdentifierQuotes(databaseType)) {
       markContent(i);
       state = "bracket";
       i += 1;

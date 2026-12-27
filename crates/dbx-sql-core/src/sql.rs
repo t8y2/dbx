@@ -341,9 +341,6 @@ impl SqlDialectProfile {
         if matches!(db_type, DatabaseType::Redshift | DatabaseType::Questdb) {
             return Self { dollar_quotes: DollarQuotes::Postgres, ..Self::default() };
         }
-        if matches!(db_type, DatabaseType::Gbase) {
-            return Self { dollar_quotes: DollarQuotes::Disabled, ..Self::default() };
-        }
 
         if matches!(db_type, DatabaseType::DuckDb) {
             return Self {
@@ -538,6 +535,7 @@ impl SqlDialectProfile {
                 | DatabaseType::StarRocks
                 | DatabaseType::ManticoreSearch
                 | DatabaseType::Goldendb
+                | DatabaseType::Gbase
         )
     }
 
@@ -663,6 +661,15 @@ pub fn sql_file_parsing_dialect(
     static DM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:dm[0-9]*|dm6-custom)$").unwrap());
     if hidden_url && DM.is_match(profile) {
         return Dameng;
+    }
+    // Like ASE, jTDS Sybase uses T-SQL syntax without changing the driver.
+    // The editor may only see the driver class when the URL is redacted.
+    let jtds_sybase = url.get(.."jdbc:jtds:sybase:".len()).is_some_and(|s| s.eq_ignore_ascii_case("jdbc:jtds:sybase:"));
+    if dialect.is_none()
+        && (hidden_url || jtds_sybase)
+        && class.eq_ignore_ascii_case("net.sourceforge.jtds.jdbc.Driver")
+    {
+        return SqlServer;
     }
     // Only fall back to the backend driver resolver when the editor had
     // no match. A recognized generic profile (Phoenix) must remain generic.
@@ -7032,12 +7039,14 @@ END PKG1;"#;
 
     #[test]
     fn jdbc_file_grammar_matches_the_desktop_for_mixed_profiles_and_urls() {
-        let cases: Vec<(&str, &str, DatabaseType)> =
-            serde_json::from_str(include_str!("../tests/jdbc-dialect-cases.json")).unwrap();
-        for (url, profile, expected) in cases {
+        #[derive(serde::Deserialize)]
+        struct Case<'a>(&'a str, &'a str, DatabaseType, #[serde(default)] Option<&'a str>);
+        let cases: Vec<Case<'_>> = serde_json::from_str(include_str!("../tests/jdbc-dialect-cases.json")).unwrap();
+        for Case(url, profile, expected, class) in cases {
             let config = serde_json::from_value(serde_json::json!({
                 "id": "c", "name": "test", "db_type": "jdbc", "host": "localhost", "port": 0,
                 "username": "", "password": "", "driver_profile": profile, "connection_string": url,
+                "jdbc_driver_class": class,
             }))
             .unwrap();
             assert_eq!(super::sql_file_parsing_dialect(&config, DatabaseType::Jdbc), expected, "{url} / {profile}");
@@ -7129,6 +7138,17 @@ END PKG1;"#;
         assert_eq!(dialect(&config), Redshift);
         config.jdbc_driver_class = Some("custom.Driver".into());
         assert_eq!(dialect(&config), Jdbc);
+    }
+
+    #[test]
+    fn gbase_file_grammar_preserves_mysql_comments_and_routine_boundaries() {
+        let mut splitter =
+            SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Gbase));
+        assert!(splitter.push_chunk("# it's a comment\n").is_empty());
+        assert!(splitter.can_start_file_directive());
+        assert!(splitter.push_chunk("CREATE PROCEDURE p() BEGIN SELECT 1;\n").is_empty());
+        assert_eq!(splitter.push_chunk("SELECT 2; END;\n").len(), 1);
+        assert!(splitter.can_start_file_directive());
     }
 
     #[test]

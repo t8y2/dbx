@@ -338,3 +338,46 @@ it("keeps the PostgreSQL string boundary when the JDBC URL uses H2", () => {
   expect(hasConnectionScript(text, configs[0])).toBe(true);
   expect(planConnectionScript(text, "postgres", configs, profile, source)?.steps.map((s) => s.target.connectionId)).toEqual(["c1", "c2"]);
 });
+
+it.each(["SELECT 1--1;", "SELECT 1--'1\n';"])("keeps a real target change after MySQL subtraction in %s", (body) => {
+  const text = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B 两个字\nUPDATE t SET x=1;";
+  expect(hasConnectionScript(text.slice(text.indexOf("SELECT")), connections[0])).toBe(true);
+  expect(planConnectionScript(text, "mysql", connections, "mysql", source)?.steps).toMatchObject([
+    { target: { connectionId: "c1" }, sql: body },
+    { target: { connectionId: "c2" }, sql: "UPDATE t SET x=1;" },
+  ]);
+});
+
+it("rejects unspaced MySQL directives outside literals only", () => {
+  expect(parseConnectionSections("--@dbx connection=A\nSELECT 1;", "mysql", "mysql")).toBe("invalid");
+  expect(parseConnectionSections("SELECT '--@dbx connection=A';", "mysql", "mysql")).toBeUndefined();
+});
+
+it.each([{ db_type: "gbase" }, { db_type: "jdbc", connection_string: "jdbc:gbase://server/db" }] as const)("preserves a target change after a GBase hash comment on $db_type", (config) => {
+  const configs = connections.map((connection) => ({ ...connection, ...config }));
+  const text = "-- @dbx connection=A\nSELECT 1; # it's a comment\n-- @dbx connection=B 两个字\nUPDATE t SET x=1;";
+  expect(hasConnectionScript(text.slice(text.indexOf("SELECT")), configs[0])).toBe(true);
+  expect(planConnectionScript(text, "mysql", configs, effectiveDatabaseTypeForConnection(configs[0]), source)?.steps.map((s) => s.target.connectionId)).toEqual(["c1", "c2"]);
+});
+
+it("uses SQL Server path quoting for a class-only jTDS connection", () => {
+  const configs = connections.map((connection) => ({ ...connection, db_type: "jdbc" as const, jdbc_driver_class: "net.sourceforge.jtds.jdbc.Driver" }));
+  const text = "-- @dbx connection=A\nSELECT 'C:\\temp\\';\n-- @dbx connection=B 两个字\nUPDATE t SET x=1;";
+  expect(hasConnectionScript(text.slice(text.indexOf("SELECT")), configs[0])).toBe(true);
+  expect(planConnectionScript(text, "sqlserver", configs, effectiveDatabaseTypeForConnection(configs[0]), source)?.steps.map((s) => s.target.connectionId)).toEqual(["c1", "c2"]);
+});
+
+it.each([
+  ["postgres", "postgres", "SELECT ARRAY[']'];"],
+  ["mysql", "duckdb", "SELECT [']'];"],
+  ["clickhouse", "clickhouse", "SELECT [']'];"],
+  ["mysql", "doris", "SELECT [']'];"],
+  ["mysql", "starrocks", "SELECT [']'];"],
+  ["mysql", "iris", "SELECT 1 FROM t WHERE name [ 'DBX';"],
+] as const)("keeps the next directive after non-identifier brackets in %s / %s", (dialect, databaseType, body) => {
+  const script = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nUPDATE t SET x=1;";
+  expect(parseConnectionSections(script, dialect, databaseType)).toMatchObject([
+    { name: "A", sql: body },
+    { name: "B", sql: "UPDATE t SET x=1;" },
+  ]);
+});

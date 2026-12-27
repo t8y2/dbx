@@ -898,6 +898,17 @@ describe("schema qualification scope", () => {
   });
 });
 
-it.each(jdbcDialectCases)("resolves %s with profile %s the same way as the SQL file guard", (connection_string, driver_profile, expected) => {
-  expect(effectiveDatabaseTypeForConnection({ db_type: "jdbc", connection_string, driver_profile })).toBe(expected);
+it.each(jdbcDialectCases)("resolves %s with profile %s the same way as the SQL file guard", (connection_string, driver_profile, expected, jdbc_driver_class) => {
+  const config = { db_type: "jdbc" as const, connection_string, driver_profile, jdbc_driver_class };
+  const type = effectiveDatabaseTypeForConnection(config);
+  const syntax = type === "jdbc" && codeMirrorSqlDialectForConnection(config) === "sqlserver" ? "sqlserver" : type;
+  expect(syntax).toBe(expected);
+});
+
+it.each(["jdbc:jtds:sybase://db", "__DBX_SAVED_CREDENTIAL__:connection"])("keeps jTDS syntax separate from metadata for %s", (connection_string) => {
+  const config = { db_type: "jdbc" as const, connection_string, jdbc_driver_class: "net.sourceforge.jtds.jdbc.Driver" };
+  expect(effectiveDatabaseTypeForConnection(config)).toBe("jdbc");
+  expect(codeMirrorSqlDialectForConnection(config)).toBe("sqlserver");
+  expect(codeMirrorSqlDialectForConnection({ ...config, driver_profile: "phoenix" })).toBe("mysql");
+  expect(codeMirrorSqlDialectForConnection({ ...config, driver_profile: "gbase8s" })).toBe("mysql");
 });

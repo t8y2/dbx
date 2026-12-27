@@ -16,7 +16,7 @@ const scalarTypes = {
   pydantic: { string: "str", integer: "int", number: "float", boolean: "bool", unknown: "Any" },
 };
 
-const pythonReserved = new Set("and or not del elif raise except list dict str float bytes json schema schema_json copy validate parse_raw parse_obj parse_file from_orm construct update_forward_refs".split(" "));
+const pythonReserved = new Set("and or not del elif raise except list dict str float bytes json schema schema_json copy validate parse_raw parse_obj parse_file from_orm construct update_forward_refs mro register".split(" "));
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

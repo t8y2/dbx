@@ -70,6 +70,15 @@ describe("JSON models", () => {
     expect(generateJsonModel(source, "Root", "typescript").approximate).toBe(true);
   });
 
+  it("avoids shadowing Pydantic metaclass methods even when their prefixed names are taken", () => {
+    const source = '{"field_mro": 1, "mro": true, "register": "x", "field_register": 2}';
+    const { code } = generateJsonModel(source, "Root", "pydantic");
+    expect(code).toContain("field_mro: int");
+    expect(code).toContain('field_mro2: bool = Field(alias="mro")');
+    expect(code).toContain('field_register: str = Field(alias="register")');
+    expect(code).toContain('field_register2: int = Field(alias="field_register")');
+  });
+
   it("rejects isolated UTF-16 surrogates that cannot be encoded as field aliases", () => {
     for (const source of ['{"\\ud800": 1}', '{"nested":{"x\\udfff":2}}']) expect(generateJsonModel(source, "Root", "pydantic")).toMatchObject({ code: "", error: "invalid" });
     expect(generateJsonModel('{"\\ud83d\\ude00":1}', "Root", "pydantic").code).toContain('alias="😀"');

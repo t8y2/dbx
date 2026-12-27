@@ -11862,6 +11862,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "เมื่อปิด จะไม่แสดงไอคอน แต่การปิดหน้าต่างยังซ่อน DBX เบื้องหลังเหมือนเดิม",
     quitOnClose: "ออกเมื่อปิดหน้าต่าง",
     quitOnCloseDescription: "เมื่อเปิด การคลิกปุ่มปิดจะออกจาก DBX ทั้งหมดแทนการซ่อนไปยัง Tray คุณเปลี่ยนได้ภายหลังในการตั้งค่ารูปลักษณ์",
+    disconnectConnectionsOnExit: "ตัดการเชื่อมต่อทั้งหมดเมื่อออกจากโปรแกรม",
+    disconnectConnectionsOnExitDescription: "ตัดการเชื่อมต่อฐานข้อมูลที่ใช้งานอยู่ทั้งหมดโดยอัตโนมัติก่อนออกจาก DBX",
     closeActionPromptTitle: "ปิดหน้าต่าง",
     closeActionPromptDescription: "เลือกสิ่งที่จะเกิดขึ้นเมื่อคลิกปุ่มปิด คุณเปลี่ยนได้ภายหลังที่ Settings > Appearance",
     closeActionQuit: "ออกจาก DBX",

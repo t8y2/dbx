@@ -11487,6 +11487,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "Если отключено, значок не отображается, но закрытие окна по-прежнему скрывает DBX в фоне, как и раньше.",
     quitOnClose: "Выходить при закрытии окна",
     quitOnCloseDescription: "Если включено, нажатие кнопки закрытия полностью завершает DBX вместо сворачивания в трей. Это можно изменить позже в настройках внешнего вида.",
+    disconnectConnectionsOnExit: "Закрывать все подключения при выходе",
+    disconnectConnectionsOnExitDescription: "Автоматически отключать все активные подключения к базам данных перед выходом из DBX.",
     closeActionPromptTitle: "Закрытие окна",
     closeActionPromptDescription: "Выберите, что происходит при нажатии кнопки закрытия. Это можно изменить позже в разделе «Настройки > Внешний вид».",
     closeActionQuit: "Завершить DBX",

@@ -9594,6 +9594,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "Gdy wyłączone, ikona nie jest wyświetlana, ale zamknięcie okna nadal ukrywa DBX w tle.",
     quitOnClose: "Wyjdź przy zamykaniu okna",
     quitOnCloseDescription: "Gdy włączone, kliknięcie przycisku zamykania całkowicie zamyka DBX zamiast minimalizować go do zasobnika. Możesz to zmienić w ustawieniach Wyglądu.",
+    disconnectConnectionsOnExit: "Rozłącz wszystkie połączenia przy zamykaniu",
+    disconnectConnectionsOnExitDescription: "Automatycznie rozłącza wszystkie aktywne połączenia z bazami danych przed zamknięciem DBX.",
     closeActionPromptTitle: "Zamknij okno",
     closeActionPromptDescription: "Wybierz, co ma się stać po kliknięciu przycisku zamknięcia. Możesz to zmienić później w Ustawienia > Wygląd.",
     closeActionQuit: "Wyjdź z DBX",

@@ -10481,6 +10481,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "Lorsque cette option est désactivée, aucune icône n'est affichée, mais la fermeture de la fenêtre continue de masquer DBX en arrière-plan comme avant.",
     quitOnClose: "Quitter à la fermeture de la fenêtre",
     quitOnCloseDescription: "Lorsque cette option est activée, un clic sur le bouton de fermeture quitte complètement DBX au lieu de le masquer dans la zone de notification. Vous pourrez le modifier plus tard dans les paramètres d'apparence.",
+    disconnectConnectionsOnExit: "Fermer toutes les connexions à la sortie",
+    disconnectConnectionsOnExitDescription: "Déconnecte automatiquement toutes les connexions actives aux bases de données avant de quitter DBX.",
     closeActionPromptTitle: "Fermer la fenêtre",
     closeActionPromptDescription: "Choisissez ce qui se passe lorsque vous cliquez sur le bouton de fermeture. Vous pourrez le modifier plus tard dans Paramètres > Apparence.",
     closeActionQuit: "Quitter DBX",

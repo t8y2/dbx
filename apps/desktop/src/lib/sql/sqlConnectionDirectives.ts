@@ -2,7 +2,7 @@ import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { isMysqlRoutineBlockDatabase, isOracleLikeDatabase, isSqliteTriggerBlockDatabase, splitSqlStatementRanges, statementParsingDatabaseType } from "./sqlStatementRanges";
 import { matchDollarQuoteTag, tokenizeSqlSemantic } from "./semantic/tokens";
-import { SQL_REGION_DOLLAR_QUOTES, SQL_REGION_STRING_POLICIES } from "@/lib/editor/sqlRegionDialectPolicy";
+import { SQL_REGION_DOLLAR_QUOTES, SQL_REGION_IDENTIFIER_POLICIES, SQL_REGION_STRING_POLICIES } from "@/lib/editor/sqlRegionDialectPolicy";
 import type { SqlStatementSyntaxDialect } from "./sqlParameters";
 import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
@@ -100,8 +100,9 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
   const hashLineComments = parser === "clickhouse" || mysql;
   const dashCommentAt = mysql ? mysqlDirectiveDashComment : undefined;
   // Arrays can contain ']' as data. IRIS uses [ as a standalone Contains operator.
-  const squareBracketsAsDelimiters = postgresTags || profile === "doris" || profile === "starrocks";
-  const bracketIdentifiers = !squareBracketsAsDelimiters && profile !== "iris";
+  const identifiers = profile && SQL_REGION_IDENTIFIER_POLICIES[profile];
+  const bracketIdentifiers = identifiers === "sqlite" || identifiers === "sqlserver" || identifiers === "access";
+  const squareBracketsAsDelimiters = !bracketIdentifiers && profile !== "iris";
   const disableDollarQuotes = profile === "firebird" || profile === "oceanbase-oracle" || isSqliteTriggerBlockDatabase(profile) || mysql;
   const tags = new Map<number, string>();
   // A semicolon inside a stored routine is not a safe routing boundary.

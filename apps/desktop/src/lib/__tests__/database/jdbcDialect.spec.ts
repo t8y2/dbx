@@ -905,8 +905,9 @@ it.each(jdbcDialectCases)("resolves %s with profile %s the same way as the SQL f
   expect(syntax).toBe(expected);
 });
 
-it.each(["jdbc:jtds:sybase://db", "__DBX_SAVED_CREDENTIAL__:connection"])("keeps jTDS syntax separate from metadata for %s", (connection_string) => {
+it.each([undefined, "", "  ", "jdbc:jtds:sybase://db", "__DBX_SAVED_CREDENTIAL__:connection"])("keeps jTDS syntax separate from metadata for %s", (connection_string) => {
   const config = { db_type: "jdbc" as const, connection_string, jdbc_driver_class: "net.sourceforge.jtds.jdbc.Driver" };
+  expect(inferJdbcDialect(config)).toBeUndefined();
   expect(effectiveDatabaseTypeForConnection(config)).toBe("jdbc");
   expect(codeMirrorSqlDialectForConnection(config)).toBe("sqlserver");
   expect(codeMirrorSqlDialectForConnection({ ...config, driver_profile: "phoenix" })).toBe("mysql");

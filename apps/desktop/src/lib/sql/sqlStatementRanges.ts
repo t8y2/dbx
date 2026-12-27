@@ -425,6 +425,11 @@ function isAsciiAlphanumeric(ch: string): boolean {
   return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9");
 }
 
+type SqlLineCommentOptions = SqlParameterOptions & {
+  hashLineComments?: boolean;
+  dashCommentAt?: (input: string, index: number) => boolean;
+};
+
 /**
  * Parse the SQL document into top-level statement ranges delimited by `;`.
  *
@@ -438,7 +443,7 @@ function isAsciiAlphanumeric(ch: string): boolean {
 export function splitSqlStatementRanges(
   sql: string,
   databaseType?: DatabaseType,
-  parameterOptions?: SqlParameterOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; hashLineComments?: boolean; dashCommentAt?: (input: string, index: number) => boolean; bracketIdentifiers?: boolean },
+  parameterOptions?: SqlLineCommentOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; bracketIdentifiers?: boolean },
   mysqlDelimiterCommands?: MysqlDelimiterCommand[],
 ): RawStatement[] {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
@@ -665,6 +670,12 @@ export function splitSqlStatementRanges(
     if (state === "bracket") {
       markContent(i);
       if (ch === "]") {
+        // SQL Server escapes a closing bracket as ]]. Keep the file
+        // directive scan aligned with the semantic tokenizer.
+        if (parameterOptions?.bracketIdentifiers && databaseType === "sqlserver" && next === "]") {
+          i += 2;
+          continue;
+        }
         state = "none";
       }
       i += 1;
@@ -700,14 +711,7 @@ export function splitSqlStatementRanges(
     }
 
     // Line comments consume up to (and including) the newline.
-    if ((ch === "-" && next === "-" && (parameterOptions?.dashCommentAt?.(sql, i) ?? true)) || sqlStartsSlashLineComment(sql, i, databaseType, parameterOptions?.syntaxDialect)) {
-      pendingMysqlDirectiveStart = -1;
-      pendingMysqlDirectiveLineEnd = -1;
-      const newline = sql.indexOf("\n", i);
-      i = newline === -1 ? len : newline + 1;
-      continue;
-    }
-    if (parameterOptions?.hashLineComments !== false && startsHashLineComment(sql, i, databaseType, parameterOptions)) {
+    if (startsLineComment(sql, i, databaseType, parameterOptions)) {
       pendingMysqlDirectiveStart = -1;
       pendingMysqlDirectiveLineEnd = -1;
       const newline = sql.indexOf("\n", i);
@@ -2118,8 +2122,12 @@ function skipBalancedParens(sql: string, pos: number, databaseType?: DatabaseTyp
   return null;
 }
 
-export function startsLineComment(sql: string, pos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
-  return (sql[pos] === "-" && sql[pos + 1] === "-") || sqlStartsSlashLineComment(sql, pos, databaseType, parameterOptions?.syntaxDialect) || startsHashLineComment(sql, pos, databaseType, parameterOptions);
+export function startsLineComment(sql: string, pos: number, databaseType?: DatabaseType, parameterOptions?: SqlLineCommentOptions): boolean {
+  return (
+    (sql[pos] === "-" && sql[pos + 1] === "-" && (parameterOptions?.dashCommentAt?.(sql, pos) ?? true)) ||
+    sqlStartsSlashLineComment(sql, pos, databaseType, parameterOptions?.syntaxDialect) ||
+    (parameterOptions?.hashLineComments !== false && startsHashLineComment(sql, pos, databaseType, parameterOptions))
+  );
 }
 
 export function startsHashLineComment(sql: string, pos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
@@ -2547,7 +2555,7 @@ const MYSQL_ROUTINE_WORD_RE = /[A-Za-z_][\w$]*/y;
  */
 function mysqlRoutineTokens(
   sql: string,
-  parameterOptions?: SqlParameterOptions,
+  parameterOptions?: SqlLineCommentOptions,
   fromIndex = 0,
   toIndex = sql.length,
   initialState: MysqlRoutineLexState = "none",
@@ -2621,12 +2629,8 @@ function mysqlRoutineTokens(
       continue;
     }
 
-    if ((ch === "-" && next === "-") || sqlStartsSlashLineComment(sql, i, databaseType, parameterOptions?.syntaxDialect)) {
-      state = "lineComment";
-      i += 2;
-      continue;
-    }
-    if (startsHashLineComment(sql, i, databaseType, parameterOptions)) {
+    // Use the outer scanner's comment policy so 1--1; cannot hide END.
+    if (startsLineComment(sql, i, databaseType, parameterOptions)) {
       state = "lineComment";
       i += 1;
       continue;

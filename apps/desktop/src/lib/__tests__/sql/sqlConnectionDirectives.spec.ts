@@ -374,10 +374,49 @@ it.each([
   ["mysql", "doris", "SELECT [']'];"],
   ["mysql", "starrocks", "SELECT [']'];"],
   ["mysql", "iris", "SELECT 1 FROM t WHERE name [ 'DBX';"],
+  ["mysql", "trino", "SELECT ARRAY[']'];"],
+  ["mysql", "prestosql", "SELECT ARRAY[']'];"],
+  ["mysql", "bigquery", "SELECT [']'];"],
+  ["mysql", "spanner", "SELECT ARRAY[']'];"],
+  ["mysql", "hive", "SELECT a[']'] FROM t;"],
+  ["mysql", "spark", "SELECT a[']'] FROM t;"],
+  ["mysql", "snowflake", "SELECT [']'];"],
+  ["mysql", "cassandra", "SELECT a[']'] FROM t;"],
+  ["mysql", "jdbc", "SELECT ARRAY[']'];"],
 ] as const)("keeps the next directive after non-identifier brackets in %s / %s", (dialect, databaseType, body) => {
   const script = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nUPDATE t SET x=1;";
   expect(parseConnectionSections(script, dialect, databaseType)).toMatchObject([
     { name: "A", sql: body },
     { name: "B", sql: "UPDATE t SET x=1;" },
   ]);
+});
+
+it.each(["SELECT 1--1;", "SELECT 1--'1\n';", "SELECT 1--1; SELECT 2--2;", "SELECT 1; -- END;\nSELECT 2;"])("keeps a MySQL procedure intact before changing targets after %s", (statement) => {
+  const routine = "CREATE PROCEDURE p() BEGIN " + statement + " END;";
+  const text = "-- @dbx connection=A\n" + routine + "\n-- @dbx connection=B 两个字\nUPDATE t SET x=1;";
+  expect(planConnectionScript(text, "mysql", connections, "mysql", source)?.steps).toMatchObject([
+    { target: { connectionId: "c1" }, sql: routine },
+    { target: { connectionId: "c2" }, sql: "UPDATE t SET x=1;" },
+  ]);
+});
+
+it("rejects a target change inside a MySQL procedure after subtraction", () => {
+  const text = "-- @dbx connection=A\nCREATE PROCEDURE p() BEGIN SELECT 1--1;\n-- @dbx connection=B\nUPDATE t SET x=1; END;";
+  expect(parseConnectionSections(text, "mysql", "mysql")).toBe("invalid");
+});
+
+it.each(["sqlite", "rqlite", "turso", "cloudflare-d1", "access", "sqlserver"] as const)("ignores directive text inside a %s bracketed identifier", (dbType) => {
+  const body = "SELECT [a\n-- @dbx connection=hidden\n];";
+  const sql = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
+  expect(parseConnectionSections(sql, "mysql", dbType)).toMatchObject([{ name: "A", sql: body }, { name: "B" }]);
+});
+
+it("keeps SQL Server escaped brackets quoted in both scans", () => {
+  const body = "SELECT [a]]it's\n-- @dbx connection=hidden\n];";
+  const sql = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
+  expect(parseConnectionSections(sql, "sqlserver", "jdbc")).toMatchObject([{ name: "A", sql: body }, { name: "B" }]);
+});
+
+it("rejects a target change inside an unfinished Trino array", () => {
+  expect(parseConnectionSections("-- @dbx connection=A\nSELECT ARRAY[1;\n-- @dbx connection=B\nSELECT 2;", "mysql", "trino")).toBe("invalid");
 });

@@ -58,12 +58,10 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
     .filter(Boolean)
     .join("\n");
   if (!haystack) return undefined;
-  const dialect = JDBC_DIALECT_MATCHERS.find((matcher) => matcher.pattern.test(haystack))?.type;
-  if (dialect) return dialect;
-  if (!connectionString && !isJdbcAseProfile(connection) && usesJtdsSyntax(connection)) return "sqlserver";
+  return JDBC_DIALECT_MATCHERS.find((matcher) => matcher.pattern.test(haystack))?.type;
 }
 
-// A redacted jTDS URL can point to SQL Server or Sybase. Both use T-SQL,
+// A missing or redacted jTDS URL can point to SQL Server or Sybase. Both use T-SQL,
 // but a syntax choice must not enable SQL Server metadata for Sybase.
 function usesJtdsSyntax(connection: JdbcDialectConnection): boolean {
   if (connection.jdbc_driver_class?.trim().toLowerCase() !== "net.sourceforge.jtds.jdbc.driver" || isGbase8sProfile(connection.driver_profile)) return false;

@@ -841,6 +841,7 @@ export default withEnglishFallback({
     sortConnectionsManual: "Kolejność ręczna",
     sortConnectionsAscending: "Nazwa: A–Z",
     sortConnectionsDescending: "Nazwa: Z–A",
+    keepInactiveVisible: "Pokazuj nieaktywne połączenia i bazy danych",
     searchConnectionSkipped: "Podczas wyszukiwania pominięto połączenie: {message}",
     searchScopeConnection: "Połączenie",
     searchScopeDatabase: "Baza danych",

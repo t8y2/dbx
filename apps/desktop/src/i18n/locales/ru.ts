@@ -1254,6 +1254,7 @@ export default withEnglishFallback({
     sortConnectionsManual: "Ручной порядок",
     sortConnectionsAscending: "Имя: А–Я",
     sortConnectionsDescending: "Имя: Я–А",
+    keepInactiveVisible: "Показывать неактивные подключения и базы данных",
     searchConnectionSkipped: "Поиск пропустил это подключение: {message}",
     searchScopeConnection: "Подключение",
     searchScopeDatabase: "База данных",

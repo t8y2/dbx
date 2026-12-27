@@ -781,6 +781,7 @@ export default withEnglishFallback({
     sortConnectionsManual: "Urutan manual",
     sortConnectionsAscending: "Nama: A–Z",
     sortConnectionsDescending: "Nama: Z–A",
+    keepInactiveVisible: "Tetap tampilkan koneksi dan basis data yang tidak aktif",
     searchConnectionSkipped: "Pencarian melewati koneksi ini: {message}",
     searchScopeConnection: "Koneksi",
     searchScopeDatabase: "Database",

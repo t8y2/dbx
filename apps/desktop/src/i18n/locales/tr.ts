@@ -582,6 +582,7 @@ export default withEnglishFallback({
     sortConnectionsManual: "Elle sıralama",
     sortConnectionsAscending: "Ad: A–Z",
     sortConnectionsDescending: "Ad: Z–A",
+    keepInactiveVisible: "Etkin olmayan bağlantıları ve veritabanlarını göster",
     searchConnectionSkipped: "Arama bu bağlantıyı atladı: {message}",
     searchScopeConnection: "Bağlantı",
     searchScopeDatabase: "Veritabanı",

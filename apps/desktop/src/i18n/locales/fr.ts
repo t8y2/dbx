@@ -1153,6 +1153,7 @@ export default withEnglishFallback({
     sortConnectionsManual: "Ordre manuel",
     sortConnectionsAscending: "Nom : A–Z",
     sortConnectionsDescending: "Nom : Z–A",
+    keepInactiveVisible: "Afficher les connexions et bases de données inactives",
     searchConnectionSkipped: "La recherche a ignoré cette connexion : {message}",
     searchScopeConnection: "Connexion",
     searchScopeDatabase: "Base de données",

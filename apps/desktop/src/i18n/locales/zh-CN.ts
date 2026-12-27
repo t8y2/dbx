@@ -1428,6 +1428,7 @@ export default withEnglishFallback({
     sortConnectionsManual: "手动排序",
     sortConnectionsAscending: "名称：A–Z",
     sortConnectionsDescending: "名称：Z–A",
+    keepInactiveVisible: "搜索时保留未活跃的连接和数据库",
     searchConnectionSkipped: "搜索已跳过该连接：{message}",
     searchScopeConnection: "连接",
     searchScopeDatabase: "数据库",

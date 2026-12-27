@@ -42,7 +42,7 @@ import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearch
 import { createSidebarTableCommentUpdates, patchSidebarTableComments } from "@/lib/sidebar/sidebarTableCommentUpdates";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { runSidebarSearchTasks } from "./sidebarSearchTaskRunner";
-import { resolveSelectedSidebarSearchDatabase, resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase } from "@/lib/sidebar/sidebarSearchDatabaseScope";
+import { retainInactiveSidebarNodes, resolveSelectedSidebarSearchDatabase, resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import { useSidebarSearchIndexes } from "@/composables/useSidebarSearchIndexes";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
 import { collectSidebarRemoteSearchResults, mergeSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
@@ -277,6 +277,7 @@ const activeSearchDatabase = computed(() => (searchOnlySelectedDatabase.value ? 
 watch(selectedSearchDatabase, (database) => {
   if (!database) searchOnlySelectedDatabase.value = false;
 });
+const keepInactiveVisible = ref(false);
 const searchCollapsedIds = ref<Set<string>>(new Set());
 const searchExpandedIds = ref<Set<string>>(new Set());
 let searchTimer: number | undefined;
@@ -476,6 +477,12 @@ const sidebarListOptionItems = computed(() => [
     disabled: regexMode.value || settingsStore.editorSettings.sidebarGlobalSearchLocal,
   },
   {
+    value: "keep-inactive",
+    label: t("sidebar.keepInactiveVisible"),
+    role: "menuitemcheckbox" as const,
+    disabled: !!activeSearchDatabase.value,
+  },
+  {
     value: "selected-database",
     label: t("sidebar.searchSelectedDatabaseOnly"),
     role: "menuitemcheckbox" as const,
@@ -529,6 +536,10 @@ function selectSidebarListOption(value: string) {
       searchOnlySelectedDatabase.value = false;
       settingsStore.updateEditorSettings({ sidebarSearchOpenedDatabasesOnly: enabled });
     }
+    return;
+  }
+  if (value === "keep-inactive") {
+    if (!activeSearchDatabase.value) keepInactiveVisible.value = !keepInactiveVisible.value;
     return;
   }
   if (value === "match:fuzzy" || value === "match:contains" || value === "match:exact") {
@@ -1023,6 +1034,21 @@ const filteredNodes = computed(() => {
   return nodes;
 });
 
+// Inactive rows are navigation targets, not hits or additional search scopes.
+const navigationNodes = computed(() => {
+  const query = deferredSearchQuery.value;
+  if (!keepInactiveVisible.value || !query || activeSearchDatabase.value || (regexMode.value && compileSearchRegex(query).invalid)) return filteredNodes.value;
+  return retainInactiveSidebarNodes(displayedTreeNodes.value, filteredNodes.value, {
+    connectedIds: store.connectedIds,
+    isChildrenLoaded: store.isTreeNodeChildrenLoaded,
+    openDatabaseKeys: queryStore.openDatabaseKeys,
+    collapsedIds: searchCollapsedIds.value,
+    expandedIds: searchExpandedIds.value,
+    showConnectedOnly: showConnectedConnectionsOnly.value,
+    connectionNamesOnly: selectedSearchScopes.value.length === 1 && selectedSearchScopes.value[0] === "connection",
+  });
+});
+
 const sidebarSearchHighlightResolver = computed(() => {
   const scoped = collectScopedSidebarSearchQueries({
     nodes: filteredNodes.value,
@@ -1051,12 +1077,12 @@ const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
       if (node.children?.length) visit(node.children);
     }
   };
-  visit(filteredNodes.value);
+  visit(navigationNodes.value);
   return connectionIds;
 });
 
 const flatNodes = computed<FlatTreeNode[]>(() => {
-  const nodes = insertSidebarTableSearchControls(flattenTree(filteredNodes.value), {
+  const nodes = insertSidebarTableSearchControls(flattenTree(navigationNodes.value), {
     enabled: shouldRenderSidebarTableSearchControls(),
     sidebarObjectDisplay: settingsStore.editorSettings.sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,
@@ -1070,7 +1096,7 @@ const flatNodes = computed<FlatTreeNode[]>(() => {
 // tree-size changes so its anomaly reports can describe the transition.
 function readExpandedSidebarConnections(): SidebarExpandedConnectionInfo[] {
   const expanded: SidebarExpandedConnectionInfo[] = [];
-  for (const node of filteredNodes.value) {
+  for (const node of navigationNodes.value) {
     if (node.type !== "connection" && node.type !== "connection-group") continue;
     if (!node.isExpanded) continue;
     let descendantCount = 0;
@@ -1090,7 +1116,7 @@ function readExpandedSidebarConnections(): SidebarExpandedConnectionInfo[] {
 // programmatic one (the schema shows up here without one).
 function readExpandedSidebarSchemas(): Array<{ id: string; label: string }> {
   const expanded: Array<{ id: string; label: string }> = [];
-  for (const connection of filteredNodes.value) {
+  for (const connection of navigationNodes.value) {
     if (connection.type !== "connection" && connection.type !== "connection-group") continue;
     const stack = [...(connection.children ?? [])];
     while (stack.length > 0) {
@@ -2636,7 +2662,7 @@ function onSearchToggle(node: TreeNode) {
   const expanded = new Set(searchExpandedIds.value);
   if (node.isExpanded) {
     next.add(node.id);
-    if (node.type === "group-partitions") expanded.delete(node.id);
+    expanded.delete(node.id);
     const collectDescendants = (children: readonly TreeNode[]) => {
       for (const child of children) {
         next.add(child.id);
@@ -2649,7 +2675,7 @@ function onSearchToggle(node: TreeNode) {
     if (node.children?.length) collectDescendants(node.children);
   } else {
     next.delete(node.id);
-    if (node.type === "group-partitions") expanded.add(node.id);
+    if (node.type === "group-partitions" || (keepInactiveVisible.value && node.children?.length)) expanded.add(node.id);
   }
   searchCollapsedIds.value = next;
   searchExpandedIds.value = expanded;
@@ -3689,9 +3715,9 @@ defineExpose({
             <LightDropdown
               model-value=""
               :items="sidebarListOptionItems"
-              :selected-values="selectedSidebarListOptions"
+              :selected-values="keepInactiveVisible && !activeSearchDatabase ? [...selectedSidebarListOptions, 'keep-inactive'] : selectedSidebarListOptions"
               :aria-label="sidebarListOptionsLabel"
-              :trigger-class="['shrink-0 h-6 w-6 flex items-center justify-center rounded border border-border hover:bg-accent', hasCustomSidebarListOptions ? 'text-primary bg-primary/10 border-primary/30' : 'text-muted-foreground'].join(' ')"
+              :trigger-class="['shrink-0 h-6 w-6 flex items-center justify-center rounded border border-border hover:bg-accent', hasCustomSidebarListOptions || keepInactiveVisible ? 'text-primary bg-primary/10 border-primary/30' : 'text-muted-foreground'].join(' ')"
               item-icon-class="h-3.5 w-3.5"
               content-class="w-max min-w-0"
               max-height="calc(100vh - 16px)"
@@ -4060,7 +4086,7 @@ defineExpose({
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">
       {{ t("sidebar.noConnections") }}
     </div>
-    <div v-else-if="deferredSearchQuery && !isSidebarSearchLoading && flatNodes.length === 0 && !(regexMode && compileSearchRegex(deferredSearchQuery).invalid)" class="px-3 py-5 text-center text-xs text-muted-foreground">
+    <div v-else-if="deferredSearchQuery && !isSidebarSearchLoading && filteredNodes.length === 0 && !(regexMode && compileSearchRegex(deferredSearchQuery).invalid)" class="px-3 py-5 text-center text-xs text-muted-foreground">
       <p role="status">{{ t("grid.noSearchResults") }}</p>
       <Button
         v-if="!regexMode && !settingsStore.editorSettings.sidebarGlobalSearchLocal && settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && store.connectedIds.size > 0"

@@ -1494,6 +1494,7 @@ export default {
     sortConnectionsManual: "Manual order",
     sortConnectionsAscending: "Name: A–Z",
     sortConnectionsDescending: "Name: Z–A",
+    keepInactiveVisible: "Keep inactive connections and databases visible",
     searchConnectionSkipped: "Search skipped this connection: {message}",
     searchScopeConnection: "Connection",
     searchScopeDatabase: "Database",

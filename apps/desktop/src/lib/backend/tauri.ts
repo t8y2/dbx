@@ -477,6 +477,15 @@ export interface SavedSqlSyncRequest {
   entries: SavedSqlSyncEntry[];
 }
 
+export interface SavedSqlClipboardFile {
+  fileName: string;
+  sql: string;
+}
+
+export interface SavedSqlClipboardRequest {
+  files: SavedSqlClipboardFile[];
+}
+
 export interface WebDavConfig {
   endpoint: string;
   username?: string;
@@ -1573,8 +1582,8 @@ export async function writeExternalSqlFile(path: string, content: string, option
   });
 }
 
-export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string, defaultDirectory?: string): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
-  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8", defaultDirectory });
+export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string, defaultDirectory?: string, saveInDefaultDirectory?: boolean): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
+  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8", defaultDirectory, ...(saveInDefaultDirectory ? { saveInDefaultDirectory } : {}) });
 }
 
 export interface SqlFileEntry {
@@ -3925,6 +3934,14 @@ export async function syncSavedSqlDirectory(request: SavedSqlSyncRequest): Promi
   return invoke("sync_saved_sql_directory", { request });
 }
 
+export async function copySavedSqlFilesToClipboard(request: SavedSqlClipboardRequest): Promise<void> {
+  return invoke("copy_saved_sql_files_to_clipboard", { request });
+}
+
+export async function copyFilePathsToClipboard(paths: string[]): Promise<void> {
+  return invoke("copy_file_paths_to_clipboard", { paths });
+}
+
 export async function saveSidebarLayout(layout: import("@/types/database").SidebarLayout): Promise<void> {
   return invoke("save_sidebar_layout", { layout });
 }
@@ -4119,6 +4136,7 @@ export interface RedisKeyMetadata {
   key_raw: string;
   key_type?: string;
   ttl: number;
+  string_preview?: RedisBlob;
 }
 
 export interface RedisDatabaseInfo {
@@ -4299,11 +4317,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return invoke("redis_key_metadata_batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 
@@ -6729,6 +6748,23 @@ export interface TableImportPreview {
   sheets?: string[];
 }
 
+export interface TableImportSqlPreviewRequest {
+  connectionId: string;
+  database: string;
+  filePath: string;
+  sourceFormat: TableImportSourceFormat;
+  parseOptions: TableImportParseOptions;
+  schema: string;
+  table: string;
+  mappings: TableImportColumnMapping[];
+  targetColumnTypes: [string, string][];
+  primaryKeyColumns: string[];
+  mode: TableImportMode;
+  conflictPolicy: TableImportConflictPolicy;
+  batchSize: number;
+  dateTimeFormat?: string;
+}
+
 export interface TableImportPreparedSource {
   fingerprint: string;
   columns: string[];
@@ -6801,6 +6837,15 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export interface TableImportSqlPreview {
+  sql: string;
+  sampleRows: number;
+}
+
+export function previewTableImportWriteSql(request: TableImportSqlPreviewRequest): Promise<TableImportSqlPreview> {
+  return invoke("preview_table_import_write_sql", { request });
 }
 
 export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {

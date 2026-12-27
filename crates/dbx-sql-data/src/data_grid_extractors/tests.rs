@@ -2014,6 +2014,12 @@ fn sql_insert_skips_generated_and_computed_columns() {
     assert!(result.text.contains("(\"id\", \"name\")"));
     assert_eq!(result.omitted_columns, vec!["search_text"]);
 
+    // PostgreSQL always excludes generated columns, even with the generic override.
+    let postgres = extract_data_grid_selection(include_computed_request.clone()).expect("PostgreSQL INSERT");
+    assert!(!postgres.text.contains("search_text"));
+    assert_eq!(postgres.omitted_columns, vec!["search_text"]);
+
+    include_computed_request.database_type = None;
     let included =
         extract_data_grid_selection(include_computed_request).expect("SQL INSERT extraction with computed columns");
     assert!(included.text.contains("search_text"));

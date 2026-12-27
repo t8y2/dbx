@@ -61,13 +61,23 @@ fn unpack(work: &Path, bytes: &[u8]) -> Result<PathBuf> {
     {
         return Err(Error::InvalidUpdaterFormat);
     }
-    for file in fs::read_dir(path.join("Contents/MacOS"))? {
-        let metadata = file?.metadata()?;
-        if metadata.is_file() && metadata.len() > 0 && metadata.permissions().mode() & 0o111 != 0 {
-            return Ok(path);
-        }
+    // A helper executable alone does not make a launchable application.
+    let info_path = path.join("Contents/Info.plist");
+    if !info_path.symlink_metadata()?.is_file() {
+        return Err(Error::InvalidUpdaterFormat);
     }
-    Err(Error::InvalidUpdaterFormat)
+    let info = plist::Value::from_file(info_path).map_err(|_| Error::InvalidUpdaterFormat)?;
+    let executable = info
+        .as_dictionary()
+        .and_then(|dict| dict.get("CFBundleExecutable"))
+        .and_then(plist::Value::as_string)
+        .filter(|name| !name.trim().is_empty() && Path::new(name).file_name() == Some(OsStr::new(name)))
+        .ok_or(Error::InvalidUpdaterFormat)?;
+    let metadata = path.join("Contents/MacOS").join(executable).symlink_metadata()?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.permissions().mode() & 0o111 == 0 {
+        return Err(Error::InvalidUpdaterFormat);
+    }
+    Ok(path)
 }
 
 fn finish_install(work: TempDir, backup: &Path, staged: &Path, app: &Path) -> Result<()> {
@@ -141,15 +151,54 @@ cd -P .. && /bin/rmdir "$work" || :"#,
 mod tests {
     use super::*;
 
-    fn package(mode: u32) -> Vec<u8> {
+    const INFO: &[u8] =
+        br#"<plist version="1.0"><dict><key>CFBundleExecutable</key><string>DBX</string></dict></plist>"#;
+
+    fn package(mode: u32, info: Option<&[u8]>) -> Vec<u8> {
         let writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         let mut tar = tar::Builder::new(writer);
-        let mut header = tar::Header::new_gnu();
-        header.set_mode(mode);
-        header.set_size(3);
-        header.set_cksum();
-        tar.append_data(&mut header, "DBX.app/Contents/MacOS/DBX", &b"new"[..]).unwrap();
+        let mut append = |path: &str, mode: u32, data: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(mode);
+            header.set_size(data.len() as u64);
+            header.set_cksum();
+            tar.append_data(&mut header, path, data).unwrap();
+        };
+        append("DBX.app/Contents/MacOS/DBX", mode, b"new");
+        if let Some(info) = info {
+            append("DBX.app/Contents/Info.plist", 0o644, info);
+        }
         tar.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn rejects_incomplete_bundles_before_moving_the_installed_app() {
+        let dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let app = dir.path().join("DBX.app");
+        fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        let executable = app.join("Contents/MacOS/DBX");
+        let plist = app.join("Contents/Info.plist");
+        fs::write(&executable, b"old").unwrap();
+        fs::write(&plist, INFO).unwrap();
+        let wrong_name =
+            br#"<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Other</string></dict></plist>"#;
+        let nested_name =
+            br#"<plist version="1.0"><dict><key>CFBundleExecutable</key><string>./DBX</string></dict></plist>"#;
+        for info in [
+            None,
+            Some(b"".as_slice()),
+            Some(b"   "),
+            Some(b"<plist>"),
+            Some(b"<plist><dict/></plist>"),
+            Some(wrong_name),
+            Some(nested_name),
+        ] {
+            let result = install(&app, &package(0o755, info), |_| panic!("invalid bundle requested authorization"));
+            assert!(result.is_err(), "unexpectedly accepted {info:?}");
+            assert_eq!(fs::read(&executable).unwrap(), b"old");
+            assert_eq!(fs::read(&plist).unwrap(), INFO);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]
@@ -160,14 +209,18 @@ mod tests {
         let executable = app.join("Contents/MacOS/DBX");
         fs::write(&executable, b"old").unwrap();
         let unexpected_auth = |_| panic!("writable parent should not need authorization");
-        let valid = package(0o755);
-        let non_executable = package(0o644);
+        let valid = package(0o755, Some(INFO));
+        let non_executable = package(0o644, Some(INFO));
         for bad in [non_executable.as_slice(), &valid[..valid.len() - 8]] {
             assert!(install(&app, bad, unexpected_auth).is_err());
             assert_eq!(fs::read(&executable).unwrap(), b"old");
         }
         install(&app, &valid, unexpected_auth).unwrap();
         assert_eq!(fs::read(&executable).unwrap(), b"new");
+        let mut binary = Vec::new();
+        plist::Value::from_reader(io::Cursor::new(INFO)).unwrap().to_writer_binary(&mut binary).unwrap();
+        install(&app, &package(0o755, Some(&binary)), unexpected_auth).unwrap();
+        assert_eq!(fs::read(app.join("Contents/Info.plist")).unwrap(), binary);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

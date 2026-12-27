@@ -1,3 +1,3 @@
 Based on tauri-plugin-updater 2.10.1. Keeps upstream licenses. Adds offline restore_update using the same construction as network check, verify using the configured signing key, and checks ShellExecuteW before Windows process exit. Cached metadata never supplies executable paths or runtime configuration. HTTP 429 asset errors expose Retry-After and X-RateLimit-Reset to the desktop retry policy.
 
-On macOS, stage replacements beside the installed bundle, including when the move requires authorization. Keep the previous app until the replacement is in place and retain the backup if rollback fails.
+On macOS, check the new bundle's Info.plist and declared executable before replacing the app. Stage replacements beside the installed bundle, including when the move requires authorization. Keep the previous app until the replacement is in place and retain the backup if rollback fails.

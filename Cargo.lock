@@ -9990,6 +9990,7 @@ dependencies = [
  "minisign-verify",
  "osakit",
  "percent-encoding",
+ "plist",
  "reqwest 0.13.4",
  "rustls 0.23.43",
  "semver",

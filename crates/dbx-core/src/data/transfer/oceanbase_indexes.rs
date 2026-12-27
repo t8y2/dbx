@@ -10,7 +10,10 @@ pub(super) fn supports_target(db_type: &DatabaseType, profile: Option<&str>) -> 
         && profile.is_none_or(|p| matches!(p.trim().to_ascii_lowercase().as_str(), "" | "mysql" | "mariadb"))
 }
 
-pub(super) fn show_indexes_sql(database: &str, table: &str) -> String {
+pub(super) fn show_indexes_sql(database: &str, schema: &str, table: &str) -> String {
+    // Match mysql_table_metadata_catalog: the selected schema can differ
+    // from the pool's default database and contain a table of the same name.
+    let database = if schema.trim().is_empty() { database } else { schema };
     let quote = |name| quote_identifier(name, &DatabaseType::Mysql);
     if database.trim().is_empty() {
         format!("SHOW INDEX FROM {}", quote(table))
@@ -49,7 +52,7 @@ pub(super) fn append_to_ddl(
     let direction = field("Collation")?;
     let expression = result.columns.iter().position(|name| name.eq_ignore_ascii_case("Expression"));
     let visible = result.columns.iter().position(|name| name.eq_ignore_ascii_case("Visible"));
-    let names: HashSet<_> = target_columns.iter().map(|column| column.name.as_str()).collect();
+    let columns: HashMap<_, _> = target_columns.iter().map(|column| (column.name.as_str(), column)).collect();
     let mut indexes = BTreeMap::new();
     for row in &result.rows {
         let key = row.get(name).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).ok_or("Missing index name")?;
@@ -79,8 +82,13 @@ pub(super) fn append_to_ddl(
         }
         let source = row.get(column).and_then(|v| v.as_str()).ok_or_else(invalid)?;
         let target = column_case.apply(source);
-        if !names.contains(target.as_str()) {
-            return Err(format!("Unknown column '{source}' in index '{key}'"));
+        let target_column =
+            columns.get(target.as_str()).ok_or_else(|| format!("Unknown column '{source}' in index '{key}'"))?;
+        // A named generated column can have a NULL Expression in SHOW INDEX.
+        // The generic table generator cannot reproduce its computation, and
+        // data transfer skips it, so indexing it would index the wrong values.
+        if is_mysql_generated_column_extra(target_column.extra.as_deref()) {
+            return Err(format!("Cannot recreate index '{key}' on generated column '{source}'"));
         }
         let mut part = quote_identifier(&target, &DatabaseType::Mysql);
         let sub_part = row.get(prefix).ok_or_else(invalid)?;
@@ -146,8 +154,17 @@ mod tests {
         assert!(!supports_target(&DatabaseType::Mysql, Some("oceanbase")));
         assert!(!supports_target(&DatabaseType::Mysql, Some("doris")));
         assert!(!supports_target(&DatabaseType::Postgres, None));
-        assert_eq!(show_indexes_sql("db`a", "old.name"), "SHOW INDEX FROM `db``a`.`old.name`");
-        assert_eq!(show_indexes_sql("", "t"), "SHOW INDEX FROM `t`");
+    }
+
+    #[test]
+    fn reads_indexes_from_the_same_schema_as_the_source_columns() {
+        assert_eq!(
+            show_indexes_sql("default_db", "regional`east", "old.name"),
+            "SHOW INDEX FROM `regional``east`.`old.name`"
+        );
+        assert_eq!(show_indexes_sql("db`a", "  ", "old.name"), "SHOW INDEX FROM `db``a`.`old.name`");
+        assert_eq!(show_indexes_sql("db", "", "t"), "SHOW INDEX FROM `db`.`t`");
+        assert_eq!(show_indexes_sql("", "", "t"), "SHOW INDEX FROM `t`");
     }
 
     #[test]
@@ -179,6 +196,18 @@ mod tests {
         assert_eq!(ddl.matches("PRIMARY KEY").count(), 1);
         assert!(ddl.contains("KEY `i``x` (`A``B`)"), "{ddl}");
         assert!(ddl.ends_with("UNIQUE KEY `uk` (`A``B`(12), `ID` DESC)\n) COMMENT='a ) comment'"), "{ddl}");
+    }
+
+    #[test]
+    fn rejects_a_generated_key_column_even_without_an_index_expression() {
+        let result = metadata(json!([["uq_city", "city_key", 1, 0, "BTREE", null, "A"]]));
+        for extra in ["STORED GENERATED", "VIRTUAL GENERATED", "GENERATED ALWAYS AS (lower(city)) STORED"] {
+            let columns = [db::ColumnInfo { name: "CITY_KEY".into(), extra: Some(extra.into()), ..Default::default() }];
+            let mut ddl = "CREATE TABLE `t` (`CITY_KEY` VARCHAR(40))".to_owned();
+            let error = append_to_ddl(&mut ddl, &result, &columns, TransferColumnNameCase::Upper).unwrap_err();
+            assert!(error.contains("generated column 'city_key'"));
+            assert!(!ddl.contains("UNIQUE KEY"));
+        }
     }
 
     #[test]

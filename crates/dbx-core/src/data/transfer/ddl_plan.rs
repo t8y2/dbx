@@ -347,7 +347,7 @@ pub(super) async fn prepare_table_ddl(
         && !reused_source_ddl
         && oceanbase_indexes::supports_target(target_db_type, target_driver_profile.as_deref())
     {
-        let sql = oceanbase_indexes::show_indexes_sql(&request.source_database, table);
+        let sql = oceanbase_indexes::show_indexes_sql(&request.source_database, &request.source_schema, table);
         let result = execute_read_on_pool(state, source_pool_key, &sql)
             .await
             .map_err(|e| format!("Failed to inspect OceanBase indexes for table '{table}': {e}"))?;

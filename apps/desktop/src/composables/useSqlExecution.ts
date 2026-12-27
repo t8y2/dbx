@@ -8,7 +8,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
 import { resultGridInstanceKey } from "@/lib/tabs/tabPresentation";
-import { isSingleDatabase, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
+import { isSingleDatabase, supportsSqlFileExecution, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { supportsConnectionScopedQueryExecution } from "@/lib/database/databaseFeatureSupport";
 import { supportsTransaction } from "@/lib/database/databaseFeatureSupport";
 import * as api from "@/lib/backend/api";
@@ -28,6 +28,7 @@ import { isElasticsearchRestRequestText, parseElasticsearchRestRequestTarget, sp
 import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
 import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
+import { parseConnectionSections, scriptConnectionIdentity } from "@/lib/sql/sqlConnectionDirectives";
 import { assessProductionSql } from "@/lib/database/productionSafety";
 import { evaluateSqlDangerGuard, type SqlDangerGuardDecision } from "@/lib/sql/ddlExecutionGuard";
 import { ensureReadOnlyWriteAccess, writeBlockedMessageKey } from "@/lib/database/readOnlyWriteAccess";
@@ -97,6 +98,7 @@ interface TargetSqlExecutionInput {
   connection: ConnectionConfig;
   sql: string;
   executionTarget?: MultiDbExecutionTarget;
+  connectionScript?: boolean;
   resultRun?: {
     batchId: string;
     title: string;
@@ -423,6 +425,19 @@ export function useSqlExecution(deps: {
     reportDeferredExecution({ status: "started", ok: false, errorMessage: translateBackendError(t, error), tabId });
   }
 
+  // Current-statement execution and selections can omit a leading directive.
+  // Detect it on the whole editor snapshot before consulting any write guard.
+  function connectionScript(sql: string | undefined, connection: ConnectionConfig | undefined) {
+    return !!sql && parseConnectionSections(sql, connection ? codeMirrorSqlDialectForConnection(connection) : undefined) !== undefined;
+  }
+
+  function blockSingleConnectionScript(sql: string, tab: QueryTab | undefined, connection: ConnectionConfig | undefined, source?: SqlExecutionOverride) {
+    const editor = isSqlExecutionSnapshot(source) ? source.fullSql : tab?.sql;
+    if (!connectionScript(editor, connection) && (editor === sql || !connectionScript(sql, connection))) return false;
+    toast(t("multiDbExecute.scriptRequired"), 5000);
+    return true;
+  }
+
   async function tryExecute(sqlOverride?: SqlExecutionOverride, options: SqlExecutionOptions = {}): Promise<SqlExecutionOutcome> {
     const sourceTab = resolveExecutionTab(options.tabId);
     if (sourceTab && isObjectDependencySection(sourceTab)) {
@@ -436,6 +451,10 @@ export function useSqlExecution(deps: {
     }
     const { sql, sourceOffset, editorViewportRequestId: snapshotRequestId, manualSelection } = await resolvedExecutableSql(sqlOverride, context);
     const editorViewportRequestId = snapshotRequestId ?? options.editorViewportRequestId;
+    if (blockSingleConnectionScript(sql, sourceTab, context.connection, sqlOverride)) {
+      cancelEditorViewportRequest(editorViewportRequestId);
+      return notStarted("blocked", context.tabId);
+    }
     const executionOptions = {
       ...options,
       editorViewportRequestId,
@@ -647,7 +666,15 @@ export function useSqlExecution(deps: {
     if (!context) {
       return false;
     }
-    const { sql, sourceOffset } = await resolvedExecutableSql(undefined, context);
+    // Directives always preview the entire script. A selection or the caret
+    // alone cannot tell us where its statements should run.
+    const editor = resolveExecutionTab(context.tabId)?.sql;
+    const script = connectionScript(editor, context.connection);
+    const { sql, sourceOffset } = await resolvedExecutableSql(script ? editor : undefined, context);
+    if (script && !connectionScript(sql, context.connection)) {
+      toast(t("multiDbExecute.scriptInvalid"), 5000);
+      return false;
+    }
     if (!sql.trim()) return false;
     if (supportsSqlTemplateParameters(context.connection, sql)) {
       const parameterPrompt = prepareSqlParameterDialog(sql, sourceOffset, { tabId: context.tabId, syntaxDialect: context.connection ? codeMirrorSqlDialectForConnection(context.connection) : undefined }, onReady);
@@ -726,6 +753,11 @@ export function useSqlExecution(deps: {
     }
     const executionConnection = tab.connectionId ? (connectionStore.getConfig(tab.connectionId) ?? (tab.connectionId === deps.activeConnection.value?.id ? deps.activeConnection.value : undefined)) : undefined;
     const executionDatabaseType = executionConnection?.db_type;
+    if (connectionScript(sql, executionConnection)) {
+      toast(t("multiDbExecute.scriptRequired"), 5000);
+      cancelEditorViewportRequest(options.editorViewportRequestId);
+      return notStarted("blocked", executionTabId);
+    }
     if (requiresConnectionSelection(tab, executionConnection)) {
       deps.onMissingConnection?.(executionTabId);
       cancelEditorViewportRequest(options.editorViewportRequestId);
@@ -892,6 +924,17 @@ export function useSqlExecution(deps: {
     const tabCancelRequested = (count: number) => (tab.cancelRequestCount ?? 0) !== count;
     if (cancelRequested()) return finish({ status: "cancelled" });
     if (!sql.trim()) return finish({ status: "failed", errorMessage: t("explain.emptySql") });
+    if (connectionScript(sql, connection)) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptInvalid") });
+    // Object editors and non-SQL command surfaces have their own dispatch paths.
+    if (input.connectionScript && (tab.objectSource || !supportsSqlFileExecution(effectiveDatabaseTypeForConnection(connection)))) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptInvalid") });
+    // A destination can be replaced under the same ID while the operator
+    // answers an unlock, production or danger prompt. Do not transfer consent.
+    const approvedIdentity = input.connectionScript ? scriptConnectionIdentity(connection) : undefined;
+    const destinationChanged = () => {
+      if (!approvedIdentity) return false;
+      const matches = connectionStore.connections.filter((candidate) => candidate.name === connection.name);
+      return matches.length !== 1 || matches[0]!.id !== executionTab.connectionId || scriptConnectionIdentity(matches[0]!) !== approvedIdentity;
+    };
     const dangerDecision = assessSqlDangerGuard(sql, connection);
     if (dangerDecision.action === "block-ddl") {
       const blockedDdlMessage = formatBlockedDdlMessage(dangerDecision.operations);
@@ -981,6 +1024,11 @@ export function useSqlExecution(deps: {
     }
 
     if (cancelRequested()) return finish({ status: "cancelled" });
+    if (destinationChanged()) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptConnection") });
+    const assertScriptDestination = () => {
+      if (cancelRequested()) throw new Error(t("dangerDialog.cancel"));
+      if (destinationChanged()) throw new Error(t("multiDbExecute.scriptConnection"));
+    };
     const cancelRequestCount = tab.cancelRequestCount ?? 0;
     if (input.manualTransaction && (!input.executionTarget || !supportsTransaction(effectiveDatabaseTypeForConnection(connection), connection.db_type))) {
       return finish({ status: "failed", errorMessage: t("multiDbExecute.manualUnsupported") });
@@ -1078,6 +1126,7 @@ export function useSqlExecution(deps: {
         const results: NonNullable<QueryTab["results"]> = [];
         for (const [statementIndex, statement] of (statements.length ? statements : [{ sql, from: 0, to: sql.length }]).entries()) {
           if (cancelRequested()) return await failedManualResult("cancelled");
+          if (destinationChanged()) return await failedManualResult("failed", t("multiDbExecute.scriptConnection"));
           const statementResults = await (shouldReportOracleCompilationErrors(databaseType, statement.sql)
             ? api.executeInManualTransaction(manualSessionId, statement.sql, executionTab.database, executionTab.schema, maxRows, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true)
             : api.executeInManualTransaction(manualSessionId, statement.sql, executionTab.database, executionTab.schema, maxRows));
@@ -1100,6 +1149,7 @@ export function useSqlExecution(deps: {
         const multiSourceLimit = Math.min(MULTI_SOURCE_MAX_ROWS_PER_SOURCE, effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows) ?? MULTI_SOURCE_MAX_ROWS_PER_SOURCE);
         await queryStore.executeTabSql(executionTabId, sql, {
           resultBaseSql: sql,
+          ...(input.connectionScript ? { stopOnStatementError: true, assertScriptDestination } : {}),
           // A multi-database run is read to be inspected and exported as one
           // merged table, so every source fetches a real body of rows instead of
           // the editor's first page. The user's own result-row limit still wins.
@@ -1122,6 +1172,8 @@ export function useSqlExecution(deps: {
       // union every target's rows into the merged multi-source view. Snapshot it
       // before recording the run: later cleanup releases the worker payload.
       const mergeResult = snapshotResultForMerge(latest.result);
+      // The first result may be a USE or SELECT before several writes.
+      const affectedRows = input.connectionScript && latest.results?.length ? latest.results.reduce((total, result) => total + (result.affected_rows ?? 0), 0) : latest.result?.affected_rows;
       const resultStatus = success ? (input.manualTransaction ? "pending_commit" : "success") : "failed";
       recordedRunId = captureWorkerResult(resultStatus, errorMessage);
       const executionDuration = resultExecutionTimeMs(latest, elapsedMs());
@@ -1136,7 +1188,7 @@ export function useSqlExecution(deps: {
           error: errorMessage,
           activity_kind: classifySqlActivityKind(sql),
           operation: primarySqlOperation(sql),
-          affected_rows: success ? latest.result?.affected_rows : undefined,
+          affected_rows: success ? affectedRows : undefined,
         });
         if (success) {
           await refreshMetadataAfterSqlExecution(connectionStore, executionTab.connectionId, executionTab.database, sql, executionTab.schema, {
@@ -1148,7 +1200,7 @@ export function useSqlExecution(deps: {
         transaction.canCommit = true;
         retainedWorker = true;
         recordCommittedOutcome = recordOutcome;
-        return finish({ status: "pending_commit", transaction, result: mergeResult });
+        return finish({ status: "pending_commit", transaction, affectedRows, result: mergeResult });
       }
       await recordOutcome();
       if (input.manualTransaction) return await failedManualResult("failed", errorMessage);
@@ -1161,7 +1213,7 @@ export function useSqlExecution(deps: {
       }
       // A target that ran inside a manual transaction keeps its own worker and
       // session alive, and reports the transaction the merged view settles.
-      return finish(success ? { status: "success", errorMessage, result: mergeResult } : { status: "failed", errorMessage, result: mergeResult });
+      return finish(success ? { status: "success", errorMessage, affectedRows, result: mergeResult } : { status: "failed", errorMessage, affectedRows, result: mergeResult });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       captureWorkerResult("failed", errorMessage);
@@ -1247,6 +1299,7 @@ export function useSqlExecution(deps: {
       return;
     }
     const { sql, sourceOffset } = await resolvedExecutableSql(sqlOverride, context);
+    if (blockSingleConnectionScript(sql, sourceTab, context.connection, sqlOverride)) return;
     const tab = resolveExecutionTab(context.tabId);
     if (!tab) {
       return;

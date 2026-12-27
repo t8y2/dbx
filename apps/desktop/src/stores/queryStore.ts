@@ -7840,6 +7840,10 @@ export const useQueryStore = defineStore("query", () => {
       executionTarget?: MultiDbExecutionTarget;
       onExecutionStarted?: () => void;
       batchResume?: BatchSqlResumeOptions;
+      /** A failed USE must not send the rest of a directed section to the default database. */
+      stopOnStatementError?: boolean;
+      /** Revalidate after async preparation and once more at the transport boundary. */
+      assertScriptDestination?: () => void;
     },
   ) {
     assertUpdateAllowsInteraction();
@@ -7919,7 +7923,7 @@ export const useQueryStore = defineStore("query", () => {
     const startedAt = performance.now();
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
     const batchResume = options?.batchResume;
-    const continueOnBatchError = batchResume?.continueOnError ?? settingsStore.editorSettings.continueOnErrorOnBatch;
+    const continueOnBatchError = options?.stopOnStatementError ? false : (batchResume?.continueOnError ?? settingsStore.editorSettings.continueOnErrorOnBatch);
     // Keep the last query result mounted while a replacement query is running.
     // Clearing it first unmounts DataGrid and its toolbar, so a slow query makes
     // the result actions disappear until the new response arrives (issue #10008).
@@ -8092,6 +8096,7 @@ export const useQueryStore = defineStore("query", () => {
       const connStore = useConnectionStore();
       const executionTarget = resumedExecutionTarget ?? options?.executionTarget;
       const usesExternalExecutionTarget = !!executionTarget;
+      options?.assertScriptDestination?.();
       let conn = connStore.getConfig(executionConnectionId);
       let mongoGeneratedShell: string | undefined;
       let mongoSqlConsidered = false;
@@ -8126,6 +8131,7 @@ export const useQueryStore = defineStore("query", () => {
         queryExecutionLog("info", "ensure-connected:done", { traceId, elapsed: elapsed() });
       }
       if (execution.cancelled()) return false;
+      options?.assertScriptDestination?.();
       conn = connStore.getConfig(executionConnectionId);
       if (parsedMongoCommands === undefined && conn?.db_type === "mongodb") {
         applyMongoSql(conn.db_type);
@@ -9138,6 +9144,7 @@ export const useQueryStore = defineStore("query", () => {
       const dataTabMeta = tab.mode === "data" ? (options?.tablePreviewMetadata ?? tableMetaForDataTab(tab)) : undefined;
       const useTableDataPreview = canUseTableDataLargeValuePreview(effectiveDbType, dataTabMeta?.columns ?? [], dataTabMeta?.primaryKeys ?? []);
       const executeWithoutManualTransaction = (): Promise<QueryResult[]> => {
+        options?.assertScriptDestination?.();
         queryExecutionLog("info", "execute-multi:start", { traceId, elapsed: elapsed() });
         // Query and data tabs use a tab-scoped pool so repeated executions keep
         // connection-local state and avoid MySQL pool resets on every refresh.
@@ -9175,6 +9182,7 @@ export const useQueryStore = defineStore("query", () => {
           timeoutSecs: queryTimeoutSecs,
           catalog: executionCatalog,
           continueOnError: continueOnBatchError,
+          ...(options?.assertScriptDestination ? { assertDestination: options.assertScriptDestination } : {}),
           // MySQL-family connections only use this; other drivers ignore it.
           ...(settingsStore.editorSettings.keepExplicitTransactionInAutoCommit ? { preserveExplicitTransaction: true } : {}),
           ...(tab.mode === "query" && shouldReportOracleCompilationErrors(effectiveDbType, sqlToExecute) ? { reportCompilationErrors: true } : {}),

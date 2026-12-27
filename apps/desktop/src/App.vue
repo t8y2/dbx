@@ -1576,13 +1576,14 @@ async function executeMultiDbTarget(input: { target: MultiDbExecutionTarget; sou
     sql: input.sql,
     executionTarget: input.target,
     resultRun: {
-      batchId: input.scopeId,
+      batchId: input.context.batchId,
       title: multiExecuteTargetLabel(input.target),
       target: input.target,
     },
     sourceOffset: input.context.sourceOffset,
     syntaxDialect: codeMirrorSqlDialectForConnection(connection),
     manualTransaction: input.context.manualTransaction,
+    connectionScript: input.context.connectionScript,
     blockDangerousRedisCommands: blockDangerousRedisCommands.value,
     targetLabel: multiExecuteTargetLabel(input.target),
     // The confirmation must list the whole fan-out, not just this target.

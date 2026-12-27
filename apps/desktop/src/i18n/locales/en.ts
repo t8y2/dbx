@@ -1224,6 +1224,11 @@ export default {
     multiDbExecute: "Multi-db execute",
   },
   multiDbExecute: {
+    scriptRequired: "Use Multi-db execute to review the full script with connection directives.",
+    scriptInvalid: "Start each section with -- {'@'}dbx connection=name on its own line. End statements between sections with a semicolon.",
+    scriptConnection: "A connection name is missing, ambiguous or has changed. Check the script and reopen it.",
+    scriptReview: "Run the full script in this order. Each section runs independently. Rolling back another connection cannot undo committed changes.",
+    scriptContinue: "Continue after a failed or skipped section",
     manualTransaction: "Manual transaction",
     manualWarning: "Each target has its own transaction. Commit and rollback apply to one target at a time; commits across databases are not atomic. DDL and explicit transaction commands may commit independently. Cancellation waits for the active statement before rollback.",
     pendingCommit: "Awaiting commit",

@@ -885,6 +885,11 @@ export default withEnglishFallback({
     showRightToolbarLabels: "Afficher les libellés de la barre d'outils de droite",
   },
   multiDbExecute: {
+    scriptRequired: "Utilisez l’exécution multi-bases pour vérifier le script entier et ses directives de connexion.",
+    scriptInvalid: "Commencez chaque section par -- {'@'}dbx connection=nom sur une ligne distincte. Terminez les instructions entre les sections par un point-virgule.",
+    scriptConnection: "Un nom de connexion est introuvable, ambigu ou modifié. Vérifiez le script et rouvrez-le.",
+    scriptReview: "Le script entier sera exécuté dans cet ordre. Les sections sont indépendantes. Un retour arrière sur une autre connexion ne peut pas annuler les changements validés.",
+    scriptContinue: "Continuer après une section en échec ou ignorée",
     manualTransaction: "Transaction manuelle",
     manualWarning:
       "Chaque cible a sa propre transaction. La validation et l'annulation s'appliquent à une cible à la fois ; les validations entre bases de données ne sont pas atomiques. Le DDL et les commandes de transaction explicites peuvent être validés indépendamment. L'annulation attend la fin de l'instruction en cours avant le retour arrière.",

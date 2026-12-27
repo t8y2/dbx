@@ -1188,6 +1188,11 @@ export default withEnglishFallback({
     salesforceIdentityUnknownProfile: "不明なプロファイル",
   },
   multiDbExecute: {
+    scriptRequired: "接続指示を含むスクリプト全体を「複数DB実行」で確認してください。",
+    scriptInvalid: "各セクションの先頭に -- {'@'}dbx connection=接続名 を単独の行で記述し、次のセクションの前に文をセミコロンで終えてください。",
+    scriptConnection: "接続名が見つからないか、重複または変更されています。スクリプトを確認して開き直してください。",
+    scriptReview: "スクリプト全体をこの順で実行します。各セクションは独立しており、他の接続でのロールバックではコミット済みの変更を取り消せません。",
+    scriptContinue: "失敗またはスキップ後も次のセクションに進む",
     manualTransaction: "手動トランザクション",
     manualWarning: "各対象は独立したトランザクションを使用し、個別にコミットまたはロールバックします。データベース間のコミットはアトミックではありません。DDL や明示的なトランザクション文は独自にコミットする場合があります。キャンセル時は実行中の文が終了してからロールバックします。",
     pendingCommit: "コミット待ち",

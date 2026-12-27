@@ -1015,6 +1015,11 @@ export default withEnglishFallback({
     salesforceIdentityUnknownProfile: "Perfil desconhecido",
   },
   multiDbExecute: {
+    scriptRequired: "Use a execução em vários bancos para revisar todo o script com diretivas de conexão.",
+    scriptInvalid: "Inicie cada seção com -- {'@'}dbx connection=nome em uma linha separada. Termine as instruções entre seções com ponto e vírgula.",
+    scriptConnection: "Um nome de conexão está ausente, duplicado ou alterado. Confira o script e abra-o novamente.",
+    scriptReview: "O script inteiro será executado nesta ordem. Cada seção é independente. Uma reversão em outra conexão não desfaz alterações confirmadas.",
+    scriptContinue: "Continuar após falha ou omissão de uma seção",
     manualTransaction: "Transação manual",
     manualWarning: "Cada destino usa uma transação independente, confirmada ou revertida separadamente. Os commits entre bancos não são atômicos. DDL e comandos explícitos podem confirmar por conta própria. O cancelamento aguarda o término da instrução ativa antes de reverter.",
     pendingCommit: "Aguardando commit",

@@ -578,6 +578,11 @@ export default withEnglishFallback({
     multiDbExecute: "Wykonaj w wielu bazach",
   },
   multiDbExecute: {
+    scriptRequired: "Użyj wykonania w wielu bazach, aby sprawdzić cały skrypt z dyrektywami połączeń.",
+    scriptInvalid: "Każdą sekcję zacznij od -- {'@'}dbx connection=nazwa w osobnym wierszu. Zakończ instrukcje między sekcjami średnikiem.",
+    scriptConnection: "Nazwa połączenia nie istnieje, jest niejednoznaczna lub zmieniona. Sprawdź skrypt i otwórz go ponownie.",
+    scriptReview: "Cały skrypt wykona się w tej kolejności. Każda sekcja jest niezależna. Wycofanie na innym połączeniu nie cofnie zatwierdzonych zmian.",
+    scriptContinue: "Kontynuuj po błędzie lub pominięciu sekcji",
     manualTransaction: "Transakcja ręczna",
     manualWarning:
       "Każda docelowa baza ma własną transakcję. Zatwierdzanie i wycofywanie dotyczą pojedynczej bazy; zatwierdzenia w różnych bazach nie są atomowe. Polecenia DDL i jawne transakcje mogą zatwierdzać się niezależnie. Anulowanie czeka na zakończenie aktywnego polecenia przed wycofaniem.",

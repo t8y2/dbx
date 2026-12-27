@@ -2389,6 +2389,8 @@ export async function executeMulti(
   schema?: string,
   executionId?: string,
   options?: {
+    /** Local-only precondition, never serialized. */
+    assertDestination?: () => void;
     maxRows?: number;
     catalog?: string;
     fetchSize?: number;
@@ -2412,6 +2414,8 @@ export async function executeMulti(
     reportCompilationErrors?: boolean;
   },
 ): Promise<QueryResult[]> {
+  const { assertDestination, ...invokeOptions } = options ?? {};
+  assertDestination?.();
   const diagnosticsEnabled = isDebugLoggingEnabled();
   const startedAt = diagnosticsEnabled ? performance.now() : 0;
   try {
@@ -2421,7 +2425,7 @@ export async function executeMulti(
       sql,
       schema,
       executionId,
-      ...options,
+      ...invokeOptions,
     });
     if (diagnosticsEnabled) {
       appendDebugLog("info", "[DBX][query-transport:tauri]", {
@@ -2468,6 +2472,7 @@ export async function executeMultiWithProgress(
   onProgress: (progress: ExecuteMultiProgress) => void,
   schema?: string,
   options?: {
+    assertDestination?: () => void;
     maxRows?: number;
     catalog?: string;
     fetchSize?: number;
@@ -2490,11 +2495,12 @@ export async function executeMultiWithProgress(
   },
 ): Promise<QueryResult[]> {
   const executionId = options?.executionId ?? uuid();
-  const { executionId: _executionId, ...invokeOptions } = options ?? {};
+  const { executionId: _executionId, assertDestination, ...invokeOptions } = options ?? {};
   const unlisten = await listen<ExecuteMultiProgress>("query-batch-progress", (event) => {
     if (event.payload.executionId === executionId) onProgress(event.payload);
   });
   try {
+    assertDestination?.();
     return await invoke("execute_multi", { connectionId, database, sql, schema, executionId, ...invokeOptions });
   } catch (error) {
     throw new BackendErrorException(error);

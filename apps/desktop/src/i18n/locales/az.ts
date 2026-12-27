@@ -364,6 +364,11 @@ export default withEnglishFallback({
     multiDbExecute: "Bir neçə verilənlər bazasında icra et",
   },
   multiDbExecute: {
+    scriptRequired: "Bağlantı göstərişləri olan skripti tam nəzərdən keçirmək üçün çoxbazalı icranı seçin.",
+    scriptInvalid: "Hər bölməni ayrıca sətirdə -- {'@'}dbx connection=ad ilə başlayın. Bölmələr arasında sorğunu nöqtəli vergüllə bitirin.",
+    scriptConnection: "Bağlantı adı tapılmadı, təkrarlanır və ya dəyişib. Skripti yoxlayıb yenidən açın.",
+    scriptReview: "Bütün skript bu ardıcıllıqla icra olunur. Hər bölmə müstəqildir. Başqa bağlantıda geri qaytarma təsdiqlənmiş dəyişiklikləri ləğv etmir.",
+    scriptContinue: "Bölmə uğursuz olsa və ya ötürülsə, davam et",
     manualTransaction: "Əl ilə tranzaksiya",
     manualWarning: "Hər hədəf ayrıca tranzaksiya istifadə edir və ayrıca təsdiqlənir və ya geri qaytarılır. Verilənlər bazaları arasında təsdiqləmə atomik deyil. DDL və açıq tranzaksiya əmrləri müstəqil təsdiqlənə bilər. Ləğv zamanı geri qaytarmadan əvvəl aktiv əmrin bitməsi gözlənilir.",
     pendingCommit: "Təsdiq gözlənilir",

@@ -3318,6 +3318,11 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
+        if let Some(session) = &session {
+            if let Err(error) = validate_session_database(session, &database) {
+                return error;
+            }
+        }
         let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
             Ok(binding) => binding,
             Err(error) => return error,
@@ -3696,13 +3701,18 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
+        if let Some(session) = &session {
+            if let Err(error) = validate_session_database(session, &database) {
+                return error;
+            }
+        }
+        // A pinned session makes USE/SET CATALOG meaningful, so database
+        // switching is allowed — unless a hard database scope is configured.
+        let allow_database_switch = session.is_some() && self.scope.database.is_none();
         let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
             Ok(binding) => binding,
             Err(error) => return error,
         };
-        // A pinned session makes USE/SET CATALOG meaningful, so database
-        // switching is allowed — unless a hard database scope is configured.
-        let allow_database_switch = session.is_some() && self.scope.database.is_none();
         if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, sql) {
             return error;
         }
@@ -7860,6 +7870,24 @@ fn effective_policy_for_database(
     effective_policy_for_database_with_groups(policy, &[], connection, database)
 }
 
+fn session_bound_database(session: &McpSession) -> &str {
+    session.transaction_owner.as_ref().and_then(|owner| owner.verified_database.as_deref()).unwrap_or(&session.database)
+}
+
+// Check the caller's selector before loading any batch input. A client may
+// repeat the login selector or the canonical name returned by open_session.
+#[allow(clippy::result_large_err)]
+fn validate_session_database(session: &McpSession, requested: &str) -> Result<(), CallToolResult> {
+    let bound = session_bound_database(session);
+    if requested != session.database && requested != bound {
+        return Err(tool_error(
+            "SESSION_DATABASE_MISMATCH",
+            format!("Session \"{}\" is bound to database \"{bound}\", not \"{requested}\".", session.id),
+        ));
+    }
+    Ok(())
+}
+
 /// A verified SQL Server catalog can differ from the selector (case or
 /// login default). Recheck both names on every use, including queued work.
 /// Neither spelling may grant permissions denied by the other.
@@ -7875,17 +7903,7 @@ fn session_database_policy(
     let Some(session) = session else {
         return Ok((requested.to_owned(), effective(requested)));
     };
-    let bound = session
-        .transaction_owner
-        .as_ref()
-        .and_then(|owner| owner.verified_database.as_deref())
-        .unwrap_or(&session.database);
-    if requested != session.database && requested != bound {
-        return Err(tool_error(
-            "SESSION_DATABASE_MISMATCH",
-            format!("Session \"{}\" is bound to database \"{bound}\", not \"{requested}\".", session.id),
-        ));
-    }
+    let bound = session_bound_database(session);
     ensure_database_in_scope(&resolved.database_scope, bound)?;
     let mut policy = effective(bound);
     if session.database != bound {
@@ -14367,18 +14385,11 @@ mod tests {
         for sql in ["SELECT 1 SHUTDOWN", "SELECT 1 CHECKPOINT", "SELECT 1 RECONFIGURE", r#"SELECT 1 FETCH "c""#] {
             let result = server.execute_query(query(sql)).await;
             assert!(result.is_error.unwrap_or(false), "{sql}");
-            let batch = server
-                .execute_batch(Parameters(ExecuteBatchQueryRequest {
-                    selector: selector("sqlserver"),
-                    database: None,
-                    sql: sql.into(),
-                    session_id: Some(session_id.clone()),
-                    cell_window: CellWindowArgs::default(),
-                    continue_on_error: None,
-                    use_transaction: None,
-                    timeout_secs: None,
-                }))
-                .await;
+            let batch_request = serde_json::from_value(json!({
+                "connection_id": "sqlserver", "sql": sql, "session_id": session_id
+            }))
+            .unwrap();
+            let batch = server.execute_batch(Parameters(batch_request)).await;
             assert!(batch.is_error.unwrap_or(false), "{sql}");
         }
         assert_eq!(*backend.transaction_owner_sql.lock().unwrap(), ["SELECT 1 AS result"]);

@@ -611,6 +611,7 @@ export default withEnglishFallback({
     locateSqlFile: "SQL fayl siyahısında tap",
     locateActiveTab: "Yan paneldə tap",
     searchSelectedDatabaseOnly: "Yalnız seçilmiş verilənlər bazasında axtar",
+    searchExpandedBranchesOnly: "Yalnız açılmış budaqlarda axtar",
     searchInSelectedDatabase: "Axtar: {name}",
   },
   savedSql: {

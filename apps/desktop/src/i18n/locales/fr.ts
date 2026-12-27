@@ -1189,6 +1189,7 @@ export default withEnglishFallback({
     searchMaterializedViewsInCurrentScope: "Rechercher des vues matérialisées dans cette base de données...",
     searchViewsInCurrentScope: "Rechercher des vues dans cette base de données...",
     searchSelectedDatabaseOnly: "Rechercher uniquement dans la base de données sélectionnée",
+    searchExpandedBranchesOnly: "Rechercher uniquement dans les branches dépliées",
     searchInSelectedDatabase: "Rechercher {name}",
   },
   savedSql: {

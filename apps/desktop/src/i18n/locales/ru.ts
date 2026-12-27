@@ -1287,6 +1287,7 @@ export default withEnglishFallback({
     importSqlark: "Импорт конфигурации SQLark",
     searchAllDatabases: "Поиск во всех базах данных",
     searchSelectedDatabaseOnly: "Искать только в выбранной базе данных",
+    searchExpandedBranchesOnly: "Искать только в развёрнутых ветках",
     searchInSelectedDatabase: "Поиск {name}",
   },
   savedSql: {

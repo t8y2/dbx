@@ -94,6 +94,28 @@ fn update(registry: &mut impl Registry, exe: &str, change: Option<(&str, bool)>)
     Ok(enabled)
 }
 
+// An entry may have been repurposed since registration. Only remove
+// matching values, never repair partial registrations during uninstall.
+fn unregister_all(registry: &mut impl Registry, exe: &str) {
+    let command = format!(r#""{exe}" "%1""#);
+    if !registry.read(COMMAND_KEY, "").is_ok_and(|v| v.is_some_and(|s| s.eq_ignore_ascii_case(&command))) {
+        return;
+    }
+    let mut remove = |key: &str, name: &str, expected: &str| {
+        if registry.read(key, name).is_ok_and(|v| v.is_some_and(|s| s.eq_ignore_ascii_case(expected))) {
+            let _ = registry.write(key, name, None);
+        }
+    };
+    for ext in EXTENSIONS {
+        remove(&open_with(ext), PROG_ID, "");
+        remove(ASSOCIATIONS, &format!(".{ext}"), PROG_ID);
+    }
+    remove(REGISTERED, APP_ID, CAPABILITIES);
+    remove(CAPABILITIES, "ApplicationName", "DBX");
+    remove(CAPABILITIES, "ApplicationDescription", "DBX SQL Editor");
+    remove(COMMAND_KEY, "", &command);
+}
+
 #[cfg(windows)]
 mod native {
     use super::*;
@@ -120,6 +142,14 @@ mod native {
         }
     }
 
+    pub fn unregister_file_associations() {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let Some(path) = exe.to_str() else { return };
+        unregister_all(&mut RegKey::predef(HKEY_CURRENT_USER), path);
+        // SAFETY: SHCNE_ASSOCCHANGED takes no item pointers.
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, std::ptr::null(), std::ptr::null()) };
+    }
+
     pub(crate) fn apply(change: Option<(&str, bool)>) -> io::Result<Vec<String>> {
         let exe = std::env::current_exe()?;
         let path = exe.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid executable path"))?;
@@ -140,6 +170,8 @@ mod native {
 
 #[cfg(windows)]
 pub(crate) use native::apply;
+#[cfg(windows)]
+pub use native::unregister_file_associations;
 
 #[cfg(test)]
 mod tests {
@@ -172,6 +204,39 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn uninstall_only_removes_associations_owned_by_this_copy() {
+        let mut registry = TestRegistry::default();
+        let default = (r"Software\Classes\.sql".to_string(), String::new());
+        registry.data.insert(default, "Editor".to_string());
+        let untouched = registry.data.clone();
+        for ext in EXTENSIONS {
+            update(&mut registry, EXE, Some((ext, true))).unwrap();
+        }
+        let registered = registry.data.clone();
+        unregister_all(&mut registry, r"D:\Other\DBX.exe");
+        assert_eq!(registry.data, registered);
+        unregister_all(&mut registry, EXE);
+        assert_eq!(registry.data, untouched);
+        unregister_all(&mut registry, EXE);
+        assert_eq!(registry.data, untouched);
+    }
+
+    #[test]
+    fn uninstall_skips_foreign_values_without_abandoning_other_extensions() {
+        let mut registry = TestRegistry::default();
+        for ext in ["sql", "db"] {
+            update(&mut registry, EXE, Some((ext, true))).unwrap();
+        }
+        let other = BTreeMap::from([
+            ((ASSOCIATIONS.to_string(), ".sql".to_string()), "Other.Editor".to_string()),
+            ((CAPABILITIES.to_string(), "ApplicationName".to_string()), "Other".to_string()),
+        ]);
+        registry.data.extend(other.clone());
+        unregister_all(&mut registry, EXE);
+        assert_eq!(registry.data, other);
     }
 
     #[test]

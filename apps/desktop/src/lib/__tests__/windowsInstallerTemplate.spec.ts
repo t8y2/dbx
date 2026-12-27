@@ -252,7 +252,7 @@ it("remembers a handler only after a successful manual NSIS upgrade uninstall", 
   expect(before).toContain("Call DbxReadAssociationCommand");
   expect(before).toContain('$R7 S== "$\\"$4\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
   expect(before).toContain('StrCpy $5 "$4"');
-  expect(uninstall).toMatch(/ExecWait '\$R1' \$0[\s\S]*?\$0 <> 0[\s\S]*?Abort\s+\$\{EndIf\}\s+StrCpy \$DbxPreviousAssociationDir "\$5"\s+reinst_done:/);
+  expect(uninstall).toMatch(/ExecWait '\$R1' \$0[\s\S]*?\$0 <> 0[\s\S]*?Abort\s+\$\{EndIf\}\s+StrCpy \$R9 0[\s\S]*?DbxRepairLegacy[\s\S]*?StrCpy \$DbxPreviousAssociationDir "\$5"\s+reinst_done:/);
 });
 
 it("rechecks ownership after extraction and retargets only the shared DBX command", () => {
@@ -290,4 +290,48 @@ it("checks both the installed command and the legacy default before restoring a 
   expect(install).toContain('!insertmacro DbxRetireAssociation "sql" "SQL Script"');
   for (const ext of ["db", "sqlite", "sqlite3", "duckdb"]) expect(install).toContain('!insertmacro DbxRetireAssociation "' + ext + '" "Database File"');
   expect(install).toContain("!insertmacro UPDATEFILEASSOC");
+});
+
+it("repairs a self-referencing legacy backup only after the verified uninstall removed its class", () => {
+  const remember = template.split("!macro DbxRememberLegacy")[1].split("!macroend")[0];
+  const repair = template.split("!macro DbxRepairLegacy")[1].split("!macroend")[0];
+  expect(remember).toContain('$R7 S== "$4\\${MAINBINARYNAME}.exe $\\"%1$\\""');
+  expect(remember).toContain("StrCpy $DbxDefault_${EXT} $R7");
+  expect(remember).toContain("StrCpy $DbxBackup_${EXT} $6");
+  const read = template.split("!macro DbxReadLegacyDefault")[1].split("!macroend")[0];
+  expect(read).toMatch(/RegGetValueW[\s\S]*?\$7 = 2\s+ClearErrors[\s\S]*?\$\{Else\}\s+SetErrors/);
+  expect(repair).toContain("$DbxLegacy_${EXT} <> 0");
+  expect(repair).toContain("$DbxLegacy_${EXT} = 2");
+  expect(repair).toMatch(/\$DbxDefault_\$\{EXT\} == "\$\{CLASS\}"[\s\S]*?RegOpenKeyExW\(p 0x80000000[\s\S]*?\$\{Else\}[\s\S]*?RegOpenKeyExW\(p 0x80000001/);
+  expect(repair).toContain('$R7 == "${CLASS}"');
+  expect(repair).toContain("$R7 S== $DbxBackup_${EXT}");
+  expect(repair).toContain("$R8 S== $DbxBackup_${EXT}");
+  expect(repair).toContain('$DbxDefault_${EXT} != "${CLASS}"');
+  expect(repair).toContain('WriteRegStr HKCU "Software\\Classes\\.${EXT}" "" "$DbxDefault_${EXT}"');
+  expect(repair).toMatch(/RegOpenKeyExW[\s\S]*?\$7 = 2 ; ERROR_FILE_NOT_FOUND[\s\S]*?DeleteRegValue HKCU/);
+  expect(repair).not.toMatch(/DeleteRegKey|UserChoice/);
+  const leave = template.split("Function PageLeaveReinstall")[1].split("FunctionEnd")[0];
+  const run = leave.lastIndexOf("ExecWait '$R1' $0");
+  expect(run).toBeGreaterThan(0);
+  for (const ext of ["sql", "db", "sqlite", "sqlite3", "duckdb"]) {
+    expect(leave.slice(0, run)).toContain('!insertmacro DbxRememberLegacy "' + ext + '"');
+    expect(leave.slice(run)).toContain('!insertmacro DbxRepairLegacy "' + ext + '"');
+  }
+  const retire = template.split("!macro DbxRetireLegacyClass")[1].split("!macroend")[0];
+  expect(retire).toContain('$R7 == "$INSTDIR\\${MAINBINARYNAME}.exe $\\"%1$\\""');
+  expect(retire).not.toMatch(/DeleteRegKey (?!\/ifempty)/);
+});
+
+it("invokes per-user association cleanup before MSI removal, excluding repairs and upgrades", () => {
+  const tauri = resolve(process.cwd(), "src-tauri");
+  const wix = JSON.parse(readFileSync(resolve(tauri, "tauri.windows.conf.json"), "utf8")).bundle.windows.wix;
+  const fragment = readFileSync(resolve(tauri, wix.fragmentPaths[0]), "utf8");
+  expect(fragment).toContain('<ComponentGroup Id="' + wix.componentGroupRefs[0] + '">');
+  expect(fragment).toContain('FileKey="Path"');
+  expect(fragment).toContain('Execute="deferred" Impersonate="yes"');
+  expect(fragment).toContain('Action="DbxUnregisterFileAssociations" Before="RemoveFiles"');
+  expect(fragment).toContain('Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE');
+  expect(fragment).toContain('ExeCommand="--dbx-unregister-file-associations"');
+  const main = readFileSync(resolve(tauri, "src/main.rs"), "utf8");
+  expect(main).toMatch(/--dbx-unregister-file-associations[\s\S]*?dbx_lib::unregister_file_associations\(\);\s+return;[\s\S]*?dbx_lib::run\(\)/);
 });

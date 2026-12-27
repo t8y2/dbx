@@ -2,6 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    if std::env::args_os().skip(1).eq(["--dbx-unregister-file-associations"]) {
+        dbx_lib::unregister_file_associations();
+        return;
+    }
     if dbx_lib::run_backup_worker_if_requested() {
         return;
     }

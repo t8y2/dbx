@@ -1,5 +1,11 @@
 {
   "bundle": {
-    "fileAssociations": []
+    "fileAssociations": [],
+    "windows": {
+      "wix": {
+        "fragmentPaths": ["windows/wix/file-associations.wxs"],
+        "componentGroupRefs": ["DbxFileAssociationCleanup"]
+      }
+    }
   }
 }

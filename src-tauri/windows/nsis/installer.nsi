@@ -372,7 +372,107 @@ Function DbxReadAssociationCommand
   StrCpy $R7 ""
 FunctionEnd
 
+; Older uninstallers restore *_backup and delete the generic class. After
+; two old installs the backup can itself be the class being deleted. Remember
+; ownership per extension only inside this installer's verified upgrade path.
+Var DbxLegacy_sql
+Var DbxDefault_sql
+Var DbxBackup_sql
+Var DbxLegacy_db
+Var DbxDefault_db
+Var DbxBackup_db
+Var DbxLegacy_sqlite
+Var DbxDefault_sqlite
+Var DbxBackup_sqlite
+Var DbxLegacy_sqlite3
+Var DbxDefault_sqlite3
+Var DbxBackup_sqlite3
+Var DbxLegacy_duckdb
+Var DbxDefault_duckdb
+Var DbxBackup_duckdb
+
+; ReadRegStr reports both a missing default and access failures as "".
+; Only treat ERROR_FILE_NOT_FOUND as an absent value.
+!macro DbxReadLegacyDefault EXT
+  StrCpy $7 0
+  ClearErrors
+  ReadRegStr $R7 HKCU "Software\Classes\.${EXT}" ""
+  ${If} ${Errors}
+    System::Call 'advapi32::RegGetValueW(p 0x80000001, w "Software\Classes\.${EXT}", p 0, i 2, p 0, p 0, p 0) i .r7'
+    ${If} $7 = 2
+      ClearErrors
+      StrCpy $R7 ""
+    ${Else}
+      SetErrors
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro DbxRememberLegacy EXT CLASS
+  ClearErrors
+  ReadRegStr $R7 HKCU "Software\Classes\${CLASS}\shell\open\command" ""
+  ${IfNot} ${Errors}
+  ${AndIf} $R7 S== "$4\${MAINBINARYNAME}.exe $\"%1$\""
+    !insertmacro DbxReadLegacyDefault "${EXT}"
+    ${IfNot} ${Errors}
+      ReadRegStr $6 HKCU "Software\Classes\.${EXT}" "${CLASS}_backup"
+      ${IfNot} ${Errors}
+        StrCpy $DbxDefault_${EXT} $R7
+        StrCpy $DbxBackup_${EXT} $6
+        ; Keep an explicitly empty REG_SZ distinct from a missing default.
+        ${If} $7 = 2
+          StrCpy $DbxLegacy_${EXT} 2
+        ${Else}
+          StrCpy $DbxLegacy_${EXT} 1
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro DbxRepairLegacy EXT CLASS
+  ${If} $DbxLegacy_${EXT} <> 0
+    ; The old uninstaller overwrote even a user's newer choice. Only
+    ; compensate if its exact backup was restored and the class is gone.
+    ClearErrors
+    ReadRegStr $R7 HKCU "Software\Classes\.${EXT}" ""
+    ReadRegStr $R8 HKCU "Software\Classes\.${EXT}" "${CLASS}_backup"
+    ${IfNot} ${Errors}
+    ${AndIf} $R7 S== $DbxBackup_${EXT}
+    ${AndIf} $R8 S== $DbxBackup_${EXT}
+      ${If} $DbxDefault_${EXT} == "${CLASS}"
+        ; A machine-wide handler can still serve a self-referencing backup.
+        System::Call 'advapi32::RegOpenKeyExW(p 0x80000000, w "${CLASS}", i 0, i 0x20019, *p .r6) i .r7'
+      ${Else}
+        ; A machine-wide class must not suppress the user's newer choice.
+        System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "Software\Classes\${CLASS}", i 0, i 0x20019, *p .r6) i .r7'
+      ${EndIf}
+      ${If} $7 = 0
+        System::Call 'advapi32::RegCloseKey(p r6)'
+      ${ElseIf} $7 = 2 ; ERROR_FILE_NOT_FOUND
+        ${If} $DbxLegacy_${EXT} = 2
+          DeleteRegValue HKCU "Software\Classes\.${EXT}" ""
+        ${ElseIf} $DbxDefault_${EXT} != "${CLASS}"
+          WriteRegStr HKCU "Software\Classes\.${EXT}" "" "$DbxDefault_${EXT}"
+        ${ElseIf} $R7 == "${CLASS}"
+        ${OrIf} $R7 == ""
+          DeleteRegValue HKCU "Software\Classes\.${EXT}" ""
+        ${EndIf}
+        ${IfNot} ${Errors}
+          DeleteRegValue HKCU "Software\Classes\.${EXT}" "${CLASS}_backup"
+          StrCpy $R9 1
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 Function PageLeaveReinstall
+  StrCpy $DbxLegacy_sql 0
+  StrCpy $DbxLegacy_db 0
+  StrCpy $DbxLegacy_sqlite 0
+  StrCpy $DbxLegacy_sqlite3 0
+  StrCpy $DbxLegacy_duckdb 0
   StrCpy $DbxPreviousAssociationDir ""
   ${NSD_GetState} $R2 $R1
 
@@ -437,6 +537,16 @@ Function PageLeaveReinstall
         ${If} $R7 < ${NSIS_MAX_STRLEN}
           ReadRegStr $R8 HKCU "${UNINSTKEY}" "InstallLocation"
           ReadRegStr $R9 HKCU "${UNINSTKEY}" "MainBinaryName"
+          ${IfNot} ${Errors}
+          ${AndIf} $R8 S== "$\"$4$\""
+          ${AndIf} $R9 S== "${MAINBINARYNAME}.exe"
+            !insertmacro DbxRememberLegacy "sql" "SQL Script"
+            !insertmacro DbxRememberLegacy "db" "Database File"
+            !insertmacro DbxRememberLegacy "sqlite" "Database File"
+            !insertmacro DbxRememberLegacy "sqlite3" "Database File"
+            !insertmacro DbxRememberLegacy "duckdb" "Database File"
+            ClearErrors
+          ${EndIf}
           Call DbxReadAssociationCommand
           ${If} $R8 S== "$\"$4$\""
           ${AndIf} $R9 S== "${MAINBINARYNAME}.exe"
@@ -476,6 +586,16 @@ Function PageLeaveReinstall
       MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
       Abort
     ${EndIf}
+    StrCpy $R9 0
+    !insertmacro DbxRepairLegacy "sql" "SQL Script"
+    !insertmacro DbxRepairLegacy "db" "Database File"
+    !insertmacro DbxRepairLegacy "sqlite" "Database File"
+    !insertmacro DbxRepairLegacy "sqlite3" "Database File"
+    !insertmacro DbxRepairLegacy "duckdb" "Database File"
+    ${If} $R9 == 1
+      !insertmacro UPDATEFILEASSOC
+    ${EndIf}
+    ClearErrors
     StrCpy $DbxPreviousAssociationDir "$5"
   reinst_done:
 FunctionEnd
@@ -1067,18 +1187,22 @@ FunctionEnd
 ; class name into the extension's default. Restore its backup only when both
 ; the default and the handler still belong to this installation.
 !macro DbxRetireAssociation EXT CLASS
+  ClearErrors
   ReadRegStr $R7 HKCU "Software\Classes\${CLASS}\shell\open\command" ""
   ${If} $R7 == "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+  ${AndIfNot} ${Errors}
     ReadRegStr $R7 HKCU "Software\Classes\.${EXT}" ""
-    ${If} $R7 == "${CLASS}"
-      ReadRegStr $R8 HKCU "Software\Classes\.${EXT}" "${CLASS}_backup"
-      ClearErrors
-      ${If} $R8 == ""
-      ${OrIf} $R8 == "${CLASS}"
-        DeleteRegValue HKCU "Software\Classes\.${EXT}" ""
-      ${Else}
-        WriteRegStr HKCU "Software\Classes\.${EXT}" "" "$R8"
+    ReadRegStr $R8 HKCU "Software\Classes\.${EXT}" "${CLASS}_backup"
+    ${IfNot} ${Errors}
+      ${If} $R7 == "${CLASS}"
+        ${If} $R8 == ""
+        ${OrIf} $R8 == "${CLASS}"
+          DeleteRegValue HKCU "Software\Classes\.${EXT}" ""
+        ${Else}
+          WriteRegStr HKCU "Software\Classes\.${EXT}" "" "$R8"
+        ${EndIf}
       ${EndIf}
+      ; Never restore over a default the user has already changed.
       ${IfNot} ${Errors}
         StrCpy $R9 1
         DeleteRegValue HKCU "Software\Classes\.${EXT}" "${CLASS}_backup"
@@ -1095,6 +1219,57 @@ FunctionEnd
     DeleteRegValue HKCU "${KEY}" "${NAME}"
   ${EndIf}
 !macroend
+
+; Retire only values written by the old APP_ASSOCIATE macro. A third
+; party can add its own verbs and values under these generic class names.
+!macro DbxRetireLegacyClass CLASS DESCRIPTION
+  ClearErrors
+  ReadRegStr $R7 HKCU "Software\Classes\${CLASS}\shell\open\command" ""
+  ${IfNot} ${Errors}
+  ${AndIf} $R7 == "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+    !insertmacro DbxDeleteMatchingValue "Software\Classes\${CLASS}\shell\open\command" "" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+    !insertmacro DbxDeleteMatchingValue "Software\Classes\${CLASS}\shell\open" "" "Open with ${PRODUCTNAME}"
+    !insertmacro DbxDeleteMatchingValue "Software\Classes\${CLASS}\shell" "" "open"
+    !insertmacro DbxDeleteMatchingValue "Software\Classes\${CLASS}\DefaultIcon" "" "$INSTDIR\${MAINBINARYNAME}.exe,0"
+    !insertmacro DbxDeleteMatchingValue "Software\Classes\${CLASS}" "" "${DESCRIPTION}"
+    DeleteRegKey /ifempty HKCU "Software\Classes\${CLASS}\shell\open\command"
+    DeleteRegKey /ifempty HKCU "Software\Classes\${CLASS}\shell\open"
+    DeleteRegKey /ifempty HKCU "Software\Classes\${CLASS}\shell"
+    DeleteRegKey /ifempty HKCU "Software\Classes\${CLASS}\DefaultIcon"
+    DeleteRegKey /ifempty HKCU "Software\Classes\${CLASS}"
+    StrCpy $R9 1
+  ${EndIf}
+!macroend
+
+Function DbxRetireLegacyClasses
+  ; A failed restore must not strand an existing default without a command.
+  !insertmacro DbxReadLegacyDefault "sql"
+  ${IfNot} ${Errors}
+  ${AndIf} $R7 != "SQL Script"
+    !insertmacro DbxRetireLegacyClass "SQL Script" "SQL script"
+  ${EndIf}
+  !insertmacro DbxReadLegacyDefault "db"
+  ${If} ${Errors}
+  ${OrIf} $R7 == "Database File"
+    Return
+  ${EndIf}
+  !insertmacro DbxReadLegacyDefault "sqlite"
+  ${If} ${Errors}
+  ${OrIf} $R7 == "Database File"
+    Return
+  ${EndIf}
+  !insertmacro DbxReadLegacyDefault "sqlite3"
+  ${If} ${Errors}
+  ${OrIf} $R7 == "Database File"
+    Return
+  ${EndIf}
+  !insertmacro DbxReadLegacyDefault "duckdb"
+  ${If} ${Errors}
+  ${OrIf} $R7 == "Database File"
+    Return
+  ${EndIf}
+  !insertmacro DbxRetireLegacyClass "Database File" "Database file"
+FunctionEnd
 
 !macro DbxForgetAssociation EXT
   !insertmacro DbxDeleteMatchingValue "Software\Classes\.${EXT}\OpenWithProgids" "com.dbx.app.File" ""
@@ -1139,6 +1314,7 @@ Section Install
   !insertmacro DbxRetireAssociation "sqlite" "Database File"
   !insertmacro DbxRetireAssociation "sqlite3" "Database File"
   !insertmacro DbxRetireAssociation "duckdb" "Database File"
+  Call DbxRetireLegacyClasses
   ${If} $R9 == 1
     !insertmacro UPDATEFILEASSOC
   ${EndIf}

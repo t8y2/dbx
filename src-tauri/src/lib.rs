@@ -41,6 +41,8 @@ mod windows_appcompat;
 mod windows_appcompat_state;
 #[cfg(any(windows, test))]
 mod windows_file_associations;
+#[cfg(target_os = "windows")]
+pub use windows_file_associations::unregister_file_associations;
 #[cfg(any(target_os = "windows", test))]
 mod windows_maximize_bounds;
 #[cfg(any(windows, test))]

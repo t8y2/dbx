@@ -478,6 +478,7 @@ fn add_mq_routes(router: Router<Arc<WebState>>) -> Router<Arc<WebState>> {
         .route("/mq/topics/list-page", post(routes::mq::list_topics_page))
         .route("/mq/topics/create", post(routes::mq::create_topic))
         .route("/mq/topics/delete", post(routes::mq::delete_topic))
+        .route("/mq/topics/delete-kafka-records", post(routes::mq::delete_kafka_records))
         .route("/mq/topics/update-partitions", post(routes::mq::update_partitions))
         .route("/mq/topics/stats", post(routes::mq::get_topic_stats))
         .route("/mq/topics/message-counts", post(routes::mq::get_topic_message_counts))

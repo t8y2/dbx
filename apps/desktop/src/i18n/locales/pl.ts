@@ -11680,6 +11680,13 @@ export default withEnglishFallback({
     tabRawApi: "Surowe API",
   },
   mqMessages: {
+    deleteRecords: "Usuń wiadomości",
+    deleteRecordsWarning: "Trwale usunąć wiadomości z tematu „{topic}” we wskazanych zakresach? Nie będzie można ich odtworzyć nawet od najwcześniejszego offsetu. Temat i jego ustawienia zostaną zachowane.",
+    allPartitions: "Wszystkie partycje",
+    deleteBefore: "Offset końcowy (bez niego)",
+    deleteRecordsUnavailable: "Nie można zweryfikować ID tematu i zakresów offsetów. Sprawdź wersje brokera i sterownika.",
+    deleteRecordsSuccess: "Usunięto wybrane wiadomości z tematu „{topic}”.",
+    deleteRecordsFailed: "Część partycji mogła już ulec zmianie. Sprawdź offsety przed ponowną próbą.",
     title: "Aktualizacja zabezpieczeń danych",
     clear: "Wyczyść",
     selectNamespaceOrTopicFirst: "Najpierw wybierz przestrzeń nazw lub temat",

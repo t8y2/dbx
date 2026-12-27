@@ -182,6 +182,32 @@ pub async fn mq_delete_topic_core(state: &AppState, conn_id: &str, topic: TopicR
     adapter.delete_topic(&topic, force).await
 }
 
+pub async fn mq_delete_kafka_records_core(
+    state: &AppState,
+    conn_id: &str,
+    request: KafkaDeleteRecords,
+) -> Result<(), String> {
+    // Never start a fresh connection to carry out an old preview. Check the
+    // lifecycle and write permission immediately before handing off to Kafka.
+    let lifecycle = state.connection_lifecycle_snapshot(conn_id);
+    let unlocked = state.write_unlock_windows.is_active(conn_id).await;
+    let adapter = state.mq_registry.get_cached_adapter(conn_id).await;
+    {
+        let configs = state.configs.try_read().map_err(|_| "Connection busy. Review the Kafka topic again.")?;
+        let config = configs.get(conn_id).ok_or("Connection not found")?;
+        if config.read_only && !unlocked {
+            return Err(format!("Read-only mode: connection '{}' blocks Kafka record deletion.", config.name));
+        }
+    }
+    if lifecycle.generation().to_string() != request.connection_generation
+        || !state.connection_lifecycle_is_current(conn_id, &lifecycle)
+    {
+        return Err("Connection changed. Review the Kafka topic again.".into());
+    }
+    let adapter = adapter.ok_or("Kafka connection closed. Review the topic again.")?;
+    adapter.delete_kafka_records(request).await
+}
+
 pub async fn mq_update_partitions_core(
     state: &AppState,
     conn_id: &str,
@@ -194,8 +220,13 @@ pub async fn mq_update_partitions_core(
 }
 
 pub async fn mq_get_topic_stats_core(state: &AppState, conn_id: &str, topic: TopicRef) -> Result<TopicStats, String> {
+    let lifecycle = state.connection_lifecycle_snapshot(conn_id);
     let adapter = get_adapter(state, conn_id).await?;
-    adapter.get_topic_stats(&topic).await
+    let mut stats = adapter.get_topic_stats(&topic).await?;
+    if adapter.system_kind() == MqSystemKind::Kafka && stats.raw.get("topicId").is_some() {
+        stats.raw["connectionGeneration"] = lifecycle.generation().to_string().into();
+    }
+    Ok(stats)
 }
 
 pub async fn mq_get_topic_message_counts_core(
@@ -1097,6 +1128,36 @@ mod tests {
         .expect_err("read-only write should fail");
 
         assert!(err.contains("Read-only mode"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn kafka_record_deletion_requires_the_same_live_writable_connection() {
+        let (state, dir) = test_state_with(mq_connection(true)).await;
+        let id = "readonly-mq";
+        let lifecycle = state.connection_lifecycle_snapshot(id);
+        let request = || KafkaDeleteRecords {
+            connection_generation: lifecycle.generation().to_string(),
+            topic: "orders".into(),
+            topic_id: "broker-topic-id".into(),
+            partition_count: 1,
+            ranges: vec![KafkaDeleteRange { partition: 0, begin_offset: "2".into(), before_offset: "9".into() }],
+        };
+        let err = mq_delete_kafka_records_core(&state, id, request()).await.unwrap_err();
+        assert!(err.contains("Read-only mode"), "{err}");
+        let mut configs = state.configs.write().await;
+        configs.get_mut(id).unwrap().read_only = false;
+        let err = mq_delete_kafka_records_core(&state, id, request()).await.unwrap_err();
+        assert!(err.contains("Connection busy"), "{err}");
+        drop(configs);
+        let err = mq_delete_kafka_records_core(&state, id, request()).await.unwrap_err();
+        assert!(err.contains("connection closed"), "{err}");
+        state.invalidate_connection_lifecycle(id);
+        let err = mq_delete_kafka_records_core(&state, id, request()).await.unwrap_err();
+        assert!(err.contains("Connection changed"), "{err}");
+        state.configs.write().await.remove(id);
+        let err = mq_delete_kafka_records_core(&state, id, request()).await.unwrap_err();
+        assert!(err.contains("Connection not found"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

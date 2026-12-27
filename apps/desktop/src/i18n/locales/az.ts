@@ -10771,6 +10771,13 @@ export default withEnglishFallback({
     tabRawApi: "Xam API",
   },
   mqMessages: {
+    deleteRecords: "Mesajları sil",
+    deleteRecordsWarning: "“{topic}” mövzusunda göstərilən aralıqlardakı mesajlar həmişəlik silinsin? Silinən mesajları hətta ən erkən ofsetdən də təkrar oxumaq mümkün olmayacaq. Mövzu və parametrləri saxlanacaq.",
+    allPartitions: "Bütün bölmələr",
+    deleteBefore: "Son ofset (daxil deyil)",
+    deleteRecordsUnavailable: "Mövzu ID-si və ofset aralıqları təsdiqlənmir. Broker və sürücü versiyalarını yoxlayın.",
+    deleteRecordsSuccess: "“{topic}” mövzusundan seçilmiş mesajlar silindi.",
+    deleteRecordsFailed: "Bəzi bölmələr artıq dəyişmiş ola bilər. Yenidən cəhd etməzdən əvvəl ofsetləri yoxlayın.",
     title: "Mesaj göndər",
     clear: "Təmizlə",
     selectNamespaceOrTopicFirst: "Əvvəlcə ad məkanı və ya mövzu seçin",

@@ -13229,6 +13229,13 @@ export default withEnglishFallback({
     tabAcl: "ACL",
   },
   mqMessages: {
+    deleteRecords: "メッセージを削除",
+    deleteRecordsWarning: "「{topic}」の下記範囲のメッセージを完全に削除しますか？削除後は最初のオフセットからも再生できません。トピックと設定は保持されます。",
+    allPartitions: "すべてのパーティション",
+    deleteBefore: "終了オフセット（含まない）",
+    deleteRecordsUnavailable: "トピック ID とオフセット範囲を確認できません。ブローカーとドライバーのバージョンを確認してください。",
+    deleteRecordsSuccess: "「{topic}」の選択範囲のメッセージを削除しました。",
+    deleteRecordsFailed: "一部のパーティションは変更済みの可能性があります。再試行前にオフセットを確認してください。",
     title: "メッセージ送信",
     clear: "クリア",
     selectNamespaceOrTopicFirst: "先に名前空間またはトピックを選択してください",

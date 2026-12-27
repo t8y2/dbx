@@ -13896,6 +13896,13 @@ export default {
     tabRawApi: "Raw API",
   },
   mqMessages: {
+    deleteRecords: "Delete messages",
+    deleteRecordsWarning: "Permanently delete the messages in the ranges shown for “{topic}”? Deleted messages cannot be replayed, even from the earliest offset. The topic and its configuration will be kept.",
+    allPartitions: "All partitions",
+    deleteBefore: "Before offset (exclusive)",
+    deleteRecordsUnavailable: "Cannot verify the topic ID and offset ranges. Check the broker and driver versions.",
+    deleteRecordsSuccess: "Deleted the selected messages from “{topic}”.",
+    deleteRecordsFailed: "Some partitions may already have changed. Review the offsets before retrying.",
     title: "Send Message",
     clear: "Clear",
     selectNamespaceOrTopicFirst: "Select a namespace or topic first",

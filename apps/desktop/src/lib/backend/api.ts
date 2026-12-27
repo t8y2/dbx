@@ -908,6 +908,7 @@ export const mqListTopics = forward("mqListTopics");
 export const mqListTopicsPage = forward("mqListTopicsPage");
 export const mqCreateTopic = forward("mqCreateTopic");
 export const mqDeleteTopic = forward("mqDeleteTopic");
+export const mqDeleteKafkaRecords = forward("mqDeleteKafkaRecords");
 export const mqUpdatePartitions = forward("mqUpdatePartitions");
 export const mqGetTopicStats = forward("mqGetTopicStats");
 export const mqGetTopicMessageCounts = forward("mqGetTopicMessageCounts");

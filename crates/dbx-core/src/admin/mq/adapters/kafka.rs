@@ -143,7 +143,17 @@ impl KafkaAdmin {
         if client.is_none() {
             *client = Some(Self::spawn_connected_client(&self.config, self.launch.clone()).await?);
         }
-        let result = client.as_mut().unwrap().call_typed_with_timeout(method, params, timeout).await;
+        Self::call_connected(&mut client, method, params, timeout).await
+    }
+
+    async fn call_connected<T: DeserializeOwned + Send + 'static>(
+        client: &mut Option<AgentDriverClient>,
+        method: &str,
+        params: serde_json::Value,
+        timeout: Option<Duration>,
+    ) -> Result<T, String> {
+        let connected = client.as_mut().ok_or("Kafka connection closed. Review the topic again.")?;
+        let result = connected.call_typed_with_timeout(method, params, timeout).await;
         if matches!(
             &result,
             Err(AgentCallError::Transport { .. } | AgentCallError::Timeout { .. } | AgentCallError::Canceled { .. })
@@ -292,6 +302,20 @@ impl MessageQueueAdmin for KafkaAdmin {
 
     async fn delete_topic(&self, topic: &TopicRef, _force: bool) -> Result<(), String> {
         self.call_ok("mq_delete_topic", serde_json::json!({ "name": topic.topic })).await
+    }
+
+    async fn delete_kafka_records(&self, request: KafkaDeleteRecords) -> Result<(), String> {
+        let mut params = serde_json::to_value(request).map_err(|err| err.to_string())?;
+        params["timeout_ms"] = serde_json::json!(self.config.request_timeout_ms());
+        // Do not queue a destructive action behind unrelated RPCs or reconnect
+        // after the service has checked the reviewed connection and write grant.
+        let mut client = self.client.try_lock().map_err(|_| "Kafka is busy. Review the topic again.")?;
+        let result: serde_json::Value =
+            Self::call_connected(&mut client, "mq_delete_kafka_records", params, self.config.rpc_timeout()).await?;
+        if result["ok"] != true {
+            return Err("Kafka did not confirm the record deletion".into());
+        }
+        Ok(())
     }
 
     async fn update_partitions(&self, topic: &TopicRef, partitions: u32) -> Result<(), String> {
@@ -1798,6 +1822,28 @@ for line in sys.stdin:
         let mut config = kafka_config(serde_json::json!({ "bootstrapServers": "broker:9092" }), MqAuth::None, false);
         config.query_timeout_secs = 1;
         (KafkaAdmin::new(config, launch).await.expect("connect fake Kafka agent"), directory)
+    }
+
+    #[tokio::test]
+    async fn kafka_record_deletion_never_queues_or_reconnects() {
+        let (admin, directory) = recoverable_test_admin().await;
+        let request = || KafkaDeleteRecords {
+            connection_generation: "0".into(),
+            topic: "orders".into(),
+            topic_id: "topic-id".into(),
+            partition_count: 1,
+            ranges: vec![KafkaDeleteRange { partition: 0, begin_offset: "0".into(), before_offset: "3".into() }],
+        };
+        let mut client = admin.client.lock().await;
+        let err = admin.delete_kafka_records(request()).await.unwrap_err();
+        assert!(err.contains("Kafka is busy"), "{err}");
+        client.take();
+        drop(client);
+        let err = admin.delete_kafka_records(request()).await.unwrap_err();
+        assert!(err.contains("connection closed"), "{err}");
+        let calls = std::fs::read_to_string(directory.path().join("calls.txt")).unwrap();
+        assert_eq!(calls.lines().filter(|line| *line == "spawn").count(), 1);
+        assert!(!calls.contains("mq_delete_kafka_records"));
     }
 
     async fn assert_recovered_topics(admin: &KafkaAdmin) {

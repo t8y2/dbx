@@ -14372,6 +14372,13 @@ export default withEnglishFallback({
     tabRawApi: "Raw API",
   },
   mqMessages: {
+    deleteRecords: "ลบข้อความ",
+    deleteRecordsWarning: "ต้องการลบข้อความใน “{topic}” ตามช่วงที่แสดงอย่างถาวรหรือไม่ ข้อความที่ลบจะไม่สามารถอ่านซ้ำได้แม้เริ่มจากออฟเซ็ตแรก โดยจะเก็บหัวข้อและการตั้งค่าไว้",
+    allPartitions: "ทุกพาร์ติชัน",
+    deleteBefore: "ก่อนออฟเซ็ต (ไม่รวม)",
+    deleteRecordsUnavailable: "ไม่สามารถตรวจสอบ ID หัวข้อและช่วงออฟเซ็ตได้ โปรดตรวจสอบเวอร์ชันโบรกเกอร์และไดรเวอร์",
+    deleteRecordsSuccess: "ลบข้อความที่เลือกใน “{topic}” แล้ว",
+    deleteRecordsFailed: "บางพาร์ติชันอาจเปลี่ยนแปลงไปแล้ว โปรดตรวจสอบออฟเซ็ตก่อนลองอีกครั้ง",
     title: "ส่งข้อความ",
     clear: "ล้าง",
     selectNamespaceOrTopicFirst: "เลือก Namespace หรือ Topic ก่อน",

@@ -13848,6 +13848,13 @@ export default withEnglishFallback({
     tabRawApi: "Raw API",
   },
   mqMessages: {
+    deleteRecords: "清理消息",
+    deleteRecordsWarning: "确定永久删除「{topic}」中以下区间的消息吗？删除后无法恢复，即使从最早位点开始也无法回放。Topic 及其配置将保留。",
+    allPartitions: "所有分区",
+    deleteBefore: "截止位点（不含）",
+    deleteRecordsUnavailable: "无法核实 Topic ID 和位点范围，请检查 Broker 和驱动版本。",
+    deleteRecordsSuccess: "已清理「{topic}」中所选范围的消息。",
+    deleteRecordsFailed: "部分分区可能已清理。请核对位点后再试。",
     title: "发送消息",
     clear: "清空",
     selectNamespaceOrTopicFirst: "请先选择命名空间或主题",

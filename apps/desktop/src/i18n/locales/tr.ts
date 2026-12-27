@@ -10675,6 +10675,13 @@ export default withEnglishFallback({
     tabRawApi: "Ham API",
   },
   mqMessages: {
+    deleteRecords: "İletileri sil",
+    deleteRecordsWarning: "“{topic}” konusundaki belirtilen aralıklardaki iletiler kalıcı olarak silinsin mi? Silinen iletiler en erken ofsetten bile tekrar okunamaz. Konu ve ayarları korunur.",
+    allPartitions: "Tüm bölümler",
+    deleteBefore: "Bitiş ofseti (hariç)",
+    deleteRecordsUnavailable: "Konu kimliği ve ofset aralıkları doğrulanamıyor. Aracı ve sürücü sürümlerini kontrol edin.",
+    deleteRecordsSuccess: "“{topic}” konusundaki seçili iletiler silindi.",
+    deleteRecordsFailed: "Bazı bölümler zaten değişmiş olabilir. Yeniden denemeden önce ofsetleri kontrol edin.",
     title: "Mesaj Gönder",
     clear: "Temizle",
     selectNamespaceOrTopicFirst: "Önce bir ad alanı veya konu seçin",

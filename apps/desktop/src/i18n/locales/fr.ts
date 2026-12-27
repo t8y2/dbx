@@ -13178,6 +13178,13 @@ export default withEnglishFallback({
     tabRawApi: "API brute",
   },
   mqMessages: {
+    deleteRecords: "Supprimer les messages",
+    deleteRecordsWarning: "Supprimer définitivement les messages de « {topic} » dans les plages indiquées ? Ils seront illisibles même depuis le premier offset. Le sujet et sa configuration seront conservés.",
+    allPartitions: "Toutes les partitions",
+    deleteBefore: "Offset de fin exclu",
+    deleteRecordsUnavailable: "Impossible de vérifier l’identifiant du sujet et les offsets. Vérifiez les versions du broker et du pilote.",
+    deleteRecordsSuccess: "Les messages sélectionnés de « {topic} » ont été supprimés.",
+    deleteRecordsFailed: "Certaines partitions ont peut-être déjà changé. Vérifiez les offsets avant de réessayer.",
     title: "Envoyer un message",
     clear: "Effacer",
     selectNamespaceOrTopicFirst: "Sélectionnez d'abord un namespace ou un topic",

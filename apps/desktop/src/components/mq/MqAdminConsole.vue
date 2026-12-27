@@ -75,7 +75,7 @@ const isProductionConnection = computed(() => !!connectionStore.getConfig(props.
 const configuredSystemKind = computed(() => resolveMqSystemKindFromConnection(connectionStore.getConfig(props.connectionId)));
 const FLAT_MQ_CONTEXT = "_flat_mq";
 const connectionFingerprint = computed(() => JSON.stringify([props.connectionId, connectionStore.getConfig(props.connectionId), connectionStore.metadataGenerationFor?.(props.connectionId)]));
-let handshakeGeneration = 0;
+const handshakeGeneration = ref(0);
 let mounted = false;
 
 function normalizeFlatMqTenant(tenant: string | undefined, systemKind: MqSystemKind | undefined): string | undefined {
@@ -247,7 +247,7 @@ function tabLabelKey(tab: MqTab): string {
 
 // Methods
 async function loadClusterInfo(generation: number, fingerprint: string) {
-  const current = () => mounted && generation === handshakeGeneration && fingerprint === connectionFingerprint.value;
+  const current = () => mounted && generation === handshakeGeneration.value && fingerprint === connectionFingerprint.value;
   if (!current()) return;
   loading.value = true;
   error.value = undefined;
@@ -267,12 +267,12 @@ async function loadClusterInfo(generation: number, fingerprint: string) {
 async function refreshConnectionCapabilities(generation: number) {
   // Coalesce synchronous config edits before reconnecting or starting a handshake.
   await Promise.resolve();
-  if (!mounted || generation !== handshakeGeneration) return;
+  if (!mounted || generation !== handshakeGeneration.value) return;
   const fingerprint = connectionFingerprint.value;
   try {
     await connectionStore.ensureConnected(props.connectionId, { skipIfClosedByUser: true });
   } catch (e) {
-    if (generation !== handshakeGeneration) return;
+    if (generation !== handshakeGeneration.value) return;
     console.warn("[DBX] ensureConnected failed for", props.connectionId, e);
   }
   await loadClusterInfo(generation, fingerprint);
@@ -464,7 +464,7 @@ watch(
 watch(
   connectionFingerprint,
   () => {
-    const generation = ++handshakeGeneration;
+    const generation = ++handshakeGeneration.value;
     capabilities.value = undefined;
     clusterInfo.value = undefined;
     loading.value = false;
@@ -480,11 +480,11 @@ watch(
 // Lifecycle
 onMounted(() => {
   mounted = true;
-  void refreshConnectionCapabilities(++handshakeGeneration);
+  void refreshConnectionCapabilities(++handshakeGeneration.value);
 });
 onUnmounted(() => {
   mounted = false;
-  handshakeGeneration++;
+  handshakeGeneration.value++;
 });
 </script>
 
@@ -635,6 +635,8 @@ onUnmounted(() => {
       <MessageTracePanel v-else-if="activeTab === 'trace' && isRocketMqCluster && canMessageTrace" :connection-id="connectionId" :tenant="effectiveTenant" :namespace="effectiveNamespace" :topic="selectedTopic" :read-only="readOnly" :mq-system-kind="mqSystemKind" />
       <KafkaMessagesPanel
         v-else-if="activeTab === 'messages' && canBrowseKafkaMessages"
+        :connection-revision="handshakeGeneration"
+        :confirm-write="confirmMqWrite"
         :connection-id="connectionId"
         :tenant="effectiveTenant"
         :namespace="effectiveNamespace"

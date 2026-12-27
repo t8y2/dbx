@@ -12803,6 +12803,13 @@ export default withEnglishFallback({
     tabAcl: "ACL",
   },
   mqMessages: {
+    deleteRecords: "Elimina messaggi",
+    deleteRecordsWarning: "Eliminare definitivamente i messaggi di «{topic}» negli intervalli indicati? Non si potranno rileggere neanche dal primo offset. Il topic e la sua configurazione saranno mantenuti.",
+    allPartitions: "Tutte le partizioni",
+    deleteBefore: "Offset finale escluso",
+    deleteRecordsUnavailable: "Impossibile verificare l’ID del topic e gli offset. Controlla le versioni di broker e driver.",
+    deleteRecordsSuccess: "Messaggi selezionati eliminati da «{topic}».",
+    deleteRecordsFailed: "Alcune partizioni potrebbero essere già cambiate. Controlla gli offset prima di riprovare.",
     title: "Invia messaggio",
     clear: "Pulisci",
     selectNamespaceOrTopicFirst: "Seleziona prima un namespace o un topic",

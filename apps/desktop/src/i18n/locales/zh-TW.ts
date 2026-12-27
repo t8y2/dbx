@@ -12770,6 +12770,13 @@ export default withEnglishFallback({
     tabAcl: "ACL",
   },
   mqMessages: {
+    deleteRecords: "清理訊息",
+    deleteRecordsWarning: "確定永久刪除「{topic}」中以下範圍的訊息嗎？刪除後無法復原，即使從最早位移開始也無法重播。將保留 Topic 及其設定。",
+    allPartitions: "所有分割區",
+    deleteBefore: "截止位移（不含）",
+    deleteRecordsUnavailable: "無法驗證 Topic ID 和位移範圍，請檢查 Broker 和驅動程式版本。",
+    deleteRecordsSuccess: "已清理「{topic}」中所選範圍的訊息。",
+    deleteRecordsFailed: "部分分割區可能已清理。請核對位移後再試。",
     title: "傳送訊息",
     clear: "清空",
     selectNamespaceOrTopicFirst: "請先選取命名空間或主題",

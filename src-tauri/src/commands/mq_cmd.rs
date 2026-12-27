@@ -159,6 +159,16 @@ pub async fn mq_delete_topic(
 }
 
 #[tauri::command]
+pub async fn mq_delete_kafka_records(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    request: dbx_core::mq::KafkaDeleteRecords,
+) -> Result<(), String> {
+    ensure_connection_writable(&state, &connection_id, "Delete Kafka records").await?;
+    dbx_core::mq::service::mq_delete_kafka_records_core(&state, &connection_id, request).await
+}
+
+#[tauri::command]
 pub async fn mq_update_partitions(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

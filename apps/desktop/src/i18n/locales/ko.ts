@@ -12504,6 +12504,13 @@ export default withEnglishFallback({
     tabRawApi: "원시 API",
   },
   mqMessages: {
+    deleteRecords: "메시지 삭제",
+    deleteRecordsWarning: "“{topic}”의 아래 범위에 있는 메시지를 영구 삭제할까요? 삭제한 메시지는 최초 오프셋부터도 다시 재생할 수 없습니다. 토픽과 설정은 유지됩니다.",
+    allPartitions: "모든 파티션",
+    deleteBefore: "끝 오프셋(제외)",
+    deleteRecordsUnavailable: "토픽 ID와 오프셋 범위를 확인할 수 없습니다. 브로커와 드라이버 버전을 확인하세요.",
+    deleteRecordsSuccess: "“{topic}”에서 선택한 메시지를 삭제했습니다.",
+    deleteRecordsFailed: "일부 파티션은 이미 변경되었을 수 있습니다. 재시도하기 전에 오프셋을 확인하세요.",
     title: "메시지 보내기",
     clear: "지우기",
     selectNamespaceOrTopicFirst: "먼저 네임스페이스나 토픽을 선택하세요",

@@ -4,6 +4,7 @@ import type {
   MqClusterInfo,
   ClusterInfo,
   KafkaBrokerConfig,
+  KafkaDeleteRecords,
   TenantInfo,
   TenantConfig,
   NamespaceRef,
@@ -204,6 +205,10 @@ export async function mqCreateTopic(connectionId: string, topic: TopicRef, parti
 
 export async function mqDeleteTopic(connectionId: string, topic: TopicRef, force: boolean): Promise<void> {
   return invoke("mq_delete_topic", { connectionId, topic, force });
+}
+
+export async function mqDeleteKafkaRecords(connectionId: string, request: KafkaDeleteRecords): Promise<void> {
+  return invoke("mq_delete_kafka_records", { connectionId, request });
 }
 
 export async function mqUpdatePartitions(connectionId: string, topic: TopicRef, partitions: number): Promise<void> {

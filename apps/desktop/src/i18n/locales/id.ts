@@ -11618,6 +11618,13 @@ export default withEnglishFallback({
     tabRawApi: "Raw API",
   },
   mqMessages: {
+    deleteRecords: "Hapus pesan",
+    deleteRecordsWarning: "Hapus permanen pesan “{topic}” dalam rentang berikut? Pesan yang dihapus tidak dapat diputar ulang bahkan dari offset paling awal. Topik dan konfigurasinya tetap tersimpan.",
+    allPartitions: "Semua partisi",
+    deleteBefore: "Offset akhir (eksklusif)",
+    deleteRecordsUnavailable: "ID topik dan rentang offset tidak dapat diverifikasi. Periksa versi broker dan driver.",
+    deleteRecordsSuccess: "Pesan terpilih di “{topic}” telah dihapus.",
+    deleteRecordsFailed: "Beberapa partisi mungkin telah berubah. Periksa offset sebelum mencoba lagi.",
     title: "Kirim Pesan",
     clear: "Bersihkan",
     selectNamespaceOrTopicFirst: "Pilih namespace atau topik terlebih dahulu",

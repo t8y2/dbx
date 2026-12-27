@@ -14017,6 +14017,13 @@ export default withEnglishFallback({
     tabRawApi: "Raw API",
   },
   mqMessages: {
+    deleteRecords: "Удалить сообщения",
+    deleteRecordsWarning: "Безвозвратно удалить сообщения из топика «{topic}» в указанных диапазонах? Их нельзя будет перечитать даже с самого раннего смещения. Топик и его настройки сохранятся.",
+    allPartitions: "Все разделы",
+    deleteBefore: "До смещения (не включая)",
+    deleteRecordsUnavailable: "Не удалось проверить ID топика и диапазоны смещений. Проверьте версии брокера и драйвера.",
+    deleteRecordsSuccess: "Выбранные сообщения из топика «{topic}» удалены.",
+    deleteRecordsFailed: "Некоторые разделы уже могли измениться. Проверьте смещения перед повторной попыткой.",
     title: "Отправить сообщение",
     clear: "Очистить",
     selectNamespaceOrTopicFirst: "Сначала выберите пространство имён или тему",

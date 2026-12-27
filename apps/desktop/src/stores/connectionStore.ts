@@ -4785,6 +4785,22 @@ export const useConnectionStore = defineStore("connection", () => {
     await updateVisibleDatabasesConfig(connectionId, visibleDatabases);
   }
 
+  async function updateVisibleDatabaseAfterRename(connectionId: string, oldName: string, newName: string) {
+    const config = getConfig(connectionId);
+    if (!config) return;
+    const rename = (names: string[]) => [...new Set(names.map((name) => (name === oldName ? newName : name)))];
+    const knownNames = primaryVisibleObjectNames.value[connectionId];
+    if (knownNames?.includes(oldName)) recordPrimaryVisibleObjectNames(connectionId, rename(knownNames));
+    if (!config.visible_databases?.includes(oldName)) return;
+
+    // The server has already renamed this database. Keep the in-session filter
+    // usable even if saving fails, and never replay an old connection list after the save.
+    const updated = { ...config, visible_databases: rename(config.visible_databases) };
+    connections.value = connections.value.map((item) => (item.id === connectionId ? updated : item));
+    invalidateCompletionCache(connectionId);
+    if (!updated.one_time) await persistConnections([updated]);
+  }
+
   async function updateVisibleDatabasesConfig(connectionId: string, visibleDatabases: string[] | undefined) {
     const idx = connections.value.findIndex((connection) => connection.id === connectionId);
     if (idx < 0) return;
@@ -9449,6 +9465,7 @@ export const useConnectionStore = defineStore("connection", () => {
     setVisibleDatabaseFilter,
     clearVisibleDatabases,
     ensureVisibleDatabase,
+    updateVisibleDatabaseAfterRename,
     setVisibleSchemas,
     updateSidebarPreferencesAfterSchemaRename,
     clearVisibleSchemas,

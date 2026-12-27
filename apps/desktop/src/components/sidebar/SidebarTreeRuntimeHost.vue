@@ -5139,10 +5139,15 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
 }
 
 async function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
-  if (!node.connectionId) return;
+  if (!node.connectionId || !node.database) return;
   toast(t("contextMenu.renameObjectSuccess", { oldName: node.label, newName }), 3000);
   showRenameObjectDialog.value = false;
   const previousDatabaseNode = createSidebarActionTarget(node);
+  try {
+    await connectionStore.updateVisibleDatabaseAfterRename(node.connectionId, node.database, newName);
+  } catch (error) {
+    toast(t("connection.saveFailed", { message: translateBackendError(t, error) }), { persistent: true });
+  }
   const liveNode = findSidebarActionTarget(connectionStore.treeNodes, previousDatabaseNode);
   // Both table and schema loaders locate the database by its current connection:name key.
   const renamed = { id: `${node.connectionId}:${newName}`, label: newName, database: newName };
@@ -5150,7 +5155,14 @@ async function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
   connectionStore.updateDatabaseVGroupMember(previousDatabaseNode, newName);
   try {
     if (!liveNode) await connectionStore.loadDatabases(node.connectionId, { force: true, connectedOnly: true });
-    connectionStore.replacePinnedTreeNode(previousDatabaseNode, { ...previousDatabaseNode, ...renamed });
+    const replacement = { ...previousDatabaseNode, ...renamed };
+    connectionStore.replacePinnedTreeNode(previousDatabaseNode, replacement);
+    if (liveNode || findSidebarActionTarget(connectionStore.treeNodes, replacement)) {
+      const oldId = previousDatabaseNode.id;
+      if (connectionStore.selectedTreeNodeId === oldId) connectionStore.selectedTreeNodeId = renamed.id;
+      if (connectionStore.treeSelectionAnchorId === oldId) connectionStore.treeSelectionAnchorId = renamed.id;
+      if (connectionStore.selectedTreeNodeIds.includes(oldId)) connectionStore.selectedTreeNodeIds = [...new Set(connectionStore.selectedTreeNodeIds.map((id) => (id === oldId ? renamed.id : id)))];
+    }
     if (liveNode) await connectionStore.refreshTreeNode(liveNode);
   } catch (error) {
     if (!liveNode) connectionStore.removePinnedTreeNodes([previousDatabaseNode]);

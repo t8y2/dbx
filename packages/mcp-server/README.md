@@ -158,7 +158,7 @@ Ask the MCP client to:
 | `dbx_execute_query` | Execute SQL or a supported MongoDB shell command, returning 100 rows by default (up to 1000 with `max_rows`), with optional per-call `timeout_secs` (1–3600) |
 | `dbx_query` | Run one read-only SQL statement (SELECT, SHOW, DESC/DESCRIBE, EXPLAIN or WITH), with optional per-call `timeout_secs` (1–3600); writes, DDL, multi-statement scripts, EXPLAIN ANALYZE and locking reads are rejected |
 | `dbx_explain_query` | Return the dialect-aware estimated execution plan (structured summary and raw plan) for one read-only SQL query without executing it (no EXPLAIN ANALYZE), with optional `timeout_secs` (1–60) |
-| `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script), with optional per-call `timeout_secs` (1–3600). Use either `sql` or `sql_file` (a .sql file name in `DBX_MCP_SQL_DIR`, up to 8 MiB, stdio only). |
+| `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script), with optional per-call `timeout_secs` (1–3600). Use either `sql` or `sql_file` (a .sql file name in `DBX_MCP_SQL_DIR`, up to 8 MiB, stdio only, without `-- @dbx` or `-- @include`). |
 | `dbx_open_session` | Open a stateful SQL query session pinned to one backend connection |
 | `dbx_close_session` | Close a session and release its pinned connection resources |
 | `dbx_execute_redis_command` | Execute a Redis command |
@@ -565,7 +565,7 @@ MCP 配置：
 | `dbx_describe_table` | 获取字段和表结构 |
 | `dbx_get_schema_context` | 获取适合 AI 使用的紧凑 Schema 上下文 |
 | `dbx_execute_query` | 执行 SQL 或支持的 MongoDB Shell 命令，默认返回 100 行，可用 `max_rows` 参数提高到最多 1000 行 |
-| `dbx_execute_batch` | 一次执行包含多条语句的 SQL 脚本，按语句返回结果（多语句脚本搭配 `use_transaction` 时返回单个合并结果）。传入 `sql` 或 `sql_file` 二选一，后者为 `DBX_MCP_SQL_DIR` 内的 .sql 文件名，最大 8 MiB，仅限 stdio。 |
+| `dbx_execute_batch` | 一次执行包含多条语句的 SQL 脚本，按语句返回结果（多语句脚本搭配 `use_transaction` 时返回单个合并结果）。传入 `sql` 或 `sql_file` 二选一，后者为 `DBX_MCP_SQL_DIR` 内的 .sql 文件名，最大 8 MiB，仅限 stdio，不支持 `-- @dbx` 和 `-- @include`。 |
 | `dbx_open_session` | 为 SQL 连接打开固定后端连接的有状态查询会话 |
 | `dbx_close_session` | 关闭会话并释放固定连接资源 |
 | `dbx_execute_redis_command` | 执行 Redis 命令 |

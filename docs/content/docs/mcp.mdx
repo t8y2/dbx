@@ -341,7 +341,7 @@ For a local stdio server, set `DBX_MCP_SQL_DIR` to the absolute path of a dedica
 }
 ```
 
-Only a plain `.sql` file name is accepted. Subdirectories, symbolic links, URLs and desktop connection directives are rejected. SQL file decoding follows DBX's encoding detection. The selected connection, database scope, approvals, transaction settings and history work as for inline SQL. The file contents may therefore appear in history and results. Local file access is disabled by default and is unavailable over Streamable HTTP.
+Only a plain `.sql` file name is accepted. Subdirectories, symbolic links, URLs and desktop directives (`-- @dbx`, `-- @include`) are rejected. SQL file decoding follows DBX's encoding detection. The selected connection, database scope, approvals, transaction settings and history work as for inline SQL. The file contents may therefore appear in history and results. Local file access is disabled by default and is unavailable over Streamable HTTP.
 
 ## Stateful Query Sessions
 

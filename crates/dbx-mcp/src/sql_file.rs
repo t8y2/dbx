@@ -95,15 +95,15 @@ fn read_script(dir: &Path, name: &str) -> Result<String, &'static str> {
     if sql.contains('\0') {
         return Err("SQL file contains a NUL character.");
     }
-    // A batch has exactly one resolved connection. Never silently treat a
-    // desktop connection directive as a comment and route the whole script there.
+    // This batch reads one file on one connection. Reject desktop directives
+    // before dispatch so no part of the script runs with missing inputs.
     if sql.split(['\r', '\n']).any(|line| {
         line.trim_start()
             .strip_prefix("--")
             .and_then(|comment| comment.split_whitespace().next())
-            .is_some_and(|tag| tag.eq_ignore_ascii_case("@dbx"))
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("@dbx") || tag.eq_ignore_ascii_case("@include"))
     }) {
-        return Err("Desktop -- @dbx directives are not supported in a single-connection MCP batch.");
+        return Err("Desktop -- @dbx and -- @include directives are not supported in an MCP SQL file.");
     }
     Ok(sql)
 }
@@ -163,12 +163,16 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let path = root.join("input.sql");
-        let ordinary = "SELECT $$\n-- @dbx-app docs\n$$;";
+        let ordinary = "SELECT $$\n-- @dbx-app docs\n-- @include-example\n$$;";
         fs::write(&path, ordinary).unwrap();
         assert_eq!(read_script(&root, "input.sql").unwrap(), ordinary);
-        for bytes in
-            [b"SELECT \0".as_slice(), b"\xef\xbb\xbf\xff", b"SELECT 1;\r\n -- @DbX connection=other\r\nDELETE FROM t;"]
-        {
+        for bytes in [
+            b"SELECT \0".as_slice(),
+            b"\xef\xbb\xbf\xff",
+            b"SELECT 1;\r\n -- @DbX connection=other\r\nDELETE FROM t;",
+            b"SELECT 1;\r\n -- @include \"init.sql\"\r\nDELETE FROM t;",
+            b"-- @include\nSELECT 1;",
+        ] {
             fs::write(&path, bytes).unwrap();
             assert!(read_script(&root, "input.sql").is_err());
         }

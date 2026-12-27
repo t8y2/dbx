@@ -1306,23 +1306,29 @@ enum DatabaseScope {
 
 impl McpScope {
     pub fn from_env() -> Self {
-        let mut connection_ids = scoped_connection_ids(std::env::var("DBX_MCP_SCOPE_CONNECTION_IDS").ok().as_deref());
+        Self::from_settings(|key| std::env::var_os(key))
+    }
+
+    fn from_settings(read: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        // Non-Unicode and empty settings must not silently disable a group restriction.
+        let setting = |key: &str| read(key).map(|raw| raw.into_string().unwrap_or_default());
+        let non_empty =
+            |key: &str| setting(key).map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+        let mut connection_ids = scoped_connection_ids(setting("DBX_MCP_SCOPE_CONNECTION_IDS").as_deref());
         if connection_ids.is_empty() {
-            if let Some(connection_id) = non_empty_env("DBX_MCP_SCOPE_CONNECTION_ID") {
+            if let Some(connection_id) = non_empty("DBX_MCP_SCOPE_CONNECTION_ID") {
                 connection_ids.push(connection_id);
             }
         }
-        // Non-Unicode and empty settings must not silently disable a restriction.
-        let setting = |key| std::env::var_os(key).map(|raw| raw.into_string().unwrap_or_default());
         Self {
             connection_ids,
             group_ids: setting("DBX_MCP_SCOPE_GROUP_IDS").map(|raw| scoped_connection_ids(Some(&raw))),
             group_paths: setting("DBX_MCP_SCOPE_GROUPS")
                 .or_else(|| setting("DBX_MCP_SCOPE_GROUP"))
                 .map(|raw| scoped_group_paths(&raw)),
-            connection_name: non_empty_env("DBX_MCP_SCOPE_CONNECTION_NAME"),
-            database: non_empty_env("DBX_MCP_SCOPE_DATABASE"),
-            schema: non_empty_env("DBX_MCP_SCOPE_SCHEMA"),
+            connection_name: non_empty("DBX_MCP_SCOPE_CONNECTION_NAME"),
+            database: non_empty("DBX_MCP_SCOPE_DATABASE"),
+            schema: non_empty("DBX_MCP_SCOPE_SCHEMA"),
         }
     }
 
@@ -1335,6 +1341,26 @@ impl McpScope {
 
     fn group_scope_enabled(&self) -> bool {
         self.group_ids.is_some() || self.group_paths.is_some()
+    }
+
+    fn validate_group_paths(&self, layout: &dbx_core::mcp_policy::McpGroupLayout) -> Result<(), String> {
+        // Two sibling groups can have the same display name. Never silently
+        // widen a path selector to both groups; stable IDs disambiguate them.
+        for prefix in self.group_paths.iter().flatten() {
+            let mut matches =
+                layout.groups.iter().chain(layout.connections.values()).filter(|path| path.names.starts_with(prefix));
+            if let Some(first) = matches.next() {
+                let Some(ids) = first.ids.get(..prefix.len()) else {
+                    return Err("MCP_POLICY_UNAVAILABLE: missing group IDs for scoped path.".into());
+                };
+                if ids.iter().any(|id| id.trim().is_empty())
+                    || matches.any(|path| path.ids.get(..prefix.len()) != Some(ids))
+                {
+                    return Err("Ambiguous MCP group path. Use DBX_MCP_SCOPE_GROUP_IDS instead.".into());
+                }
+            }
+        }
+        Ok(())
     }
 
     fn matches_group(&self, path: Option<&dbx_core::mcp_policy::McpConnectionGroupPath>) -> bool {
@@ -5892,24 +5918,10 @@ impl DbxMcpServer {
         &self,
         policy: &McpGlobalPolicy,
     ) -> Result<HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>, String> {
-        match self.backend.load_connection_group_details().await {
-            Ok(paths) => {
-                // Two sibling groups can have the same display name. Never silently
-                // widen a path selector to both groups; stable IDs disambiguate them.
-                for prefix in self.scope.group_paths.iter().flatten() {
-                    let mut matches = paths.values().filter(|path| path.names.starts_with(prefix));
-                    if let Some(first) = matches.next() {
-                        let Some(ids) = first.ids.get(..prefix.len()) else {
-                            return Err("MCP_POLICY_UNAVAILABLE: missing group IDs for scoped path.".into());
-                        };
-                        if ids.iter().any(|id| id.trim().is_empty())
-                            || matches.any(|path| path.ids.get(..prefix.len()) != Some(ids))
-                        {
-                            return Err("Ambiguous MCP group path. Use DBX_MCP_SCOPE_GROUP_IDS instead.".into());
-                        }
-                    }
-                }
-                Ok(paths)
+        match self.backend.load_connection_group_layout().await {
+            Ok(layout) => {
+                self.scope.validate_group_paths(&layout)?;
+                Ok(layout.connections)
             }
             Err(error)
                 if self.scope.group_scope_enabled() || dbx_core::mcp_policy::policy_uses_connection_groups(policy) =>
@@ -8589,10 +8601,6 @@ fn mongo_aggregate_target_databases(pipeline: &str, active_database: &str) -> Re
         .map_err(|error| tool_error("QUERY_ERROR", error.strip_prefix("QUERY_ERROR: ").unwrap_or(&error)))
 }
 
-fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
-}
-
 #[cfg(feature = "mq-admin")]
 fn format_peek_messages_result(
     result: dbx_core::mq::PeekMessagesResult,
@@ -8710,8 +8718,8 @@ fn format_send_message_result(
 fn scoped_group_paths(value: &str) -> Vec<Vec<String>> {
     value
         .split(',')
-        .map(|path| path.trim().split('/').map(|part| part.trim().to_string()).collect::<Vec<_>>())
-        .filter(|parts| parts.iter().all(|part| !part.is_empty()))
+        .map(|path| path.split('/').map(str::to_owned).collect::<Vec<_>>())
+        .filter(|parts| parts.iter().all(|part| !part.trim().is_empty()))
         .collect()
 }
 
@@ -13162,6 +13170,53 @@ mod tests {
         assert!(!scope.matches(&named));
     }
 
+    #[test]
+    fn group_scope_reads_exact_names_and_only_falls_back_when_unset() {
+        let read = |vars: &[(&str, &str)]| {
+            McpScope::from_settings(|key| vars.iter().find(|(name, _)| *name == key).map(|(_, raw)| (*raw).into()))
+        };
+        let old = read(&[("DBX_MCP_SCOPE_CONNECTION_ID", " c1 ")]);
+        assert_eq!(old.connection_ids, ["c1"]);
+        assert!(!old.group_scope_enabled());
+        let scope = read(&[("DBX_MCP_SCOPE_GROUP", " Dev/A ,Dev/B")]);
+        assert!(!scope.matches_group(Some(&project_path("a1", "A"))));
+        assert!(scope.matches_group(Some(&project_path("b1", "B"))));
+        let mut padded = project_path("a1", "A ");
+        padded.names[0] = " Dev".into();
+        assert!(scope.matches_group(Some(&padded)));
+        for key in ["DBX_MCP_SCOPE_GROUPS", "DBX_MCP_SCOPE_GROUP_IDS"] {
+            let empty = read(&[(key, ""), ("DBX_MCP_SCOPE_GROUP", "Dev")]);
+            assert!(empty.group_scope_enabled());
+            assert!(!empty.matches_group(Some(&project_path("a1", "A"))));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_group_settings_fail_closed() {
+        use std::os::unix::ffi::OsStringExt;
+        for name in ["DBX_MCP_SCOPE_GROUPS", "DBX_MCP_SCOPE_GROUP_IDS", "DBX_MCP_SCOPE_GROUP"] {
+            let scope = McpScope::from_settings(|key| (key == name).then(|| std::ffi::OsString::from_vec(vec![0xff])));
+            assert!(scope.group_scope_enabled());
+            assert!(!scope.matches_group(Some(&project_path("a1", "A"))));
+        }
+    }
+
+    #[test]
+    fn group_scope_rejects_an_empty_sibling_with_the_same_path() {
+        let layout = dbx_core::mcp_policy::connection_group_layout(&json!({
+            "groups": [{"id":"empty","name":"Dev"}, {"id":"live","name":"Dev"}],
+            "order": [{"type":"group","id":"empty","children":[]},
+                      {"type":"group","id":"live","connectionIds":["db"]}]
+        }))
+        .unwrap();
+        let scope = McpScope { group_paths: Some(scoped_group_paths("Dev")), ..Default::default() };
+        assert!(scope.validate_group_paths(&layout).is_err());
+        let by_id = McpScope { group_ids: Some(vec!["live".into()]), ..Default::default() };
+        assert!(by_id.validate_group_paths(&layout).is_ok());
+        assert!(by_id.matches_group(layout.connections.get("db")));
+    }
+
     fn project_path(id: &str, name: &str) -> dbx_core::mcp_policy::McpConnectionGroupPath {
         dbx_core::mcp_policy::McpConnectionGroupPath {
             ids: vec!["dev".into(), id.into()],
@@ -13191,7 +13246,7 @@ mod tests {
             ]),
             ..Default::default()
         });
-        let scope = McpScope { group_paths: Some(scoped_group_paths("Dev/A, Dev/B")), ..Default::default() };
+        let scope = McpScope { group_paths: Some(scoped_group_paths("Dev/A,Dev/B")), ..Default::default() };
         let server = DbxMcpServer::with_runtime_options(backend.clone(), scope.clone(), false);
         let list = server.load_scoped_connections().await.unwrap();
         assert_eq!(list.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);

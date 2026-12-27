@@ -563,7 +563,7 @@ Updated servers do not let `DBX_MCP_ALLOW_WRITES` or `DBX_MCP_ALLOW_DANGEROUS_SQ
 | `DBX_MCP_SCOPE_CONNECTION_ID` | Compatibility scope for one connection ID |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | Compatibility scope for multiple connection IDs |
 | `DBX_MCP_SCOPE_GROUP_IDS` | Comma-separated stable group IDs including descendants. Prefer IDs over names |
-| `DBX_MCP_SCOPE_GROUPS` | Case-sensitive paths from the root, e.g. `Dev/A,Dev/B`. Falls back to `DBX_MCP_SCOPE_GROUP` if unset. Use IDs for ambiguous paths |
+| `DBX_MCP_SCOPE_GROUPS` | Exact paths from the root (case and spaces matter), e.g. `Dev/A,Dev/B`. Falls back to `DBX_MCP_SCOPE_GROUP` if unset. Use IDs for ambiguous paths |
 | `DBX_MCP_SCOPE_CONNECTION_NAME` | Restrict the session to one connection name |
 | `DBX_MCP_SCOPE_DATABASE` | Restrict the session to one database |
 | `DBX_MCP_DEBUG_SQL` | Include SQL in temporary diagnostics |

@@ -101,6 +101,7 @@ func (c *connector) Driver() driver.Driver {
 	return &Driver{}
 }
 
+var _ driver.ExecerContext = (*sqlConnection)(nil)
 var _ driver.QueryerContext = (*sqlConnection)(nil)
 
 // sqlConnection implements driver.Conn
@@ -138,12 +139,19 @@ func (c *sqlConnection) PrepareContext(ctx context.Context, query string) (drive
 // Exec executes a query that doesn't return rows.
 // Implements driver.Execer
 func (c *sqlConnection) Exec(query string, args []driver.Value) (driver.Result, error) {
-	return c.ExecContext(context.Background(), query, args)
+	return c.exec(context.Background(), query, len(args))
 }
 
-// ExecContext executes a query that doesn't return rows.
-func (c *sqlConnection) ExecContext(ctx context.Context, query string, args []driver.Value) (driver.Result, error) {
-	if len(args) > 0 {
+// ExecContext forwards the statement context through database/sql.
+func (c *sqlConnection) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	return c.exec(ctx, query, len(args))
+}
+
+func (c *sqlConnection) exec(ctx context.Context, query string, argCount int) (driver.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if argCount > 0 {
 		return nil, fmt.Errorf("query parameters are not supported by Hive")
 	}
 

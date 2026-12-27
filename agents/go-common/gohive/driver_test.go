@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -34,8 +35,9 @@ func TestCursorEffectiveFetchSize(t *testing.T) {
 // Exercise database/sql's interface selection, not a direct call to QueryContext.
 // Its legacy Query fallback silently drops the statement context.
 type fetchProbe struct {
-	maxRows int64
-	hasMore bool
+	maxRows   int64
+	hasMore   bool
+	onExecute func(context.Context) error
 }
 
 func (p *fetchProbe) Driver() driver.Driver { return &Driver{} }
@@ -51,6 +53,11 @@ func (p *fetchProbe) Call(ctx context.Context, method string, args, result thrif
 	status := &hiveserver.TStatus{StatusCode: hiveserver.TStatusCode_SUCCESS_STATUS}
 	switch out := result.(type) {
 	case *hiveserver.TCLIServiceExecuteStatementResult:
+		if p.onExecute != nil {
+			if err := p.onExecute(ctx); err != nil {
+				return thrift.ResponseMeta{}, err
+			}
+		}
 		out.Success = &hiveserver.TExecuteStatementResp{Status: status, OperationHandle: &hiveserver.TOperationHandle{HasResultSet: true}}
 	case *hiveserver.TCLIServiceGetResultSetMetadataResult:
 		out.Success = &hiveserver.TGetResultSetMetadataResp{Status: status, Schema: &hiveserver.TTableSchema{}}
@@ -65,6 +72,25 @@ func (p *fetchProbe) Call(ctx context.Context, method string, args, result thrif
 		return thrift.ResponseMeta{}, fmt.Errorf("unexpected call: %s", method)
 	}
 	return thrift.ResponseMeta{}, nil
+}
+
+func TestSQLExecPropagatesCancellationDuringSchemaSwitch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	db := sql.OpenDB(&fetchProbe{onExecute: func(rpcContext context.Context) error {
+		cancel()
+		return rpcContext.Err()
+	}})
+	defer db.Close()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "USE default"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("schema switch error = %v, want context canceled", err)
+	}
 }
 
 func TestSQLQueryUsesStatementFetchSize(t *testing.T) {

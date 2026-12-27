@@ -2552,19 +2552,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Replacing an existing destination — and one a reader still holds open —
-    /// must work on every platform: the atomic write swaps the directory entry,
-    /// so a save never fails just because the file already exists.
+    /// Replacing an existing destination must work everywhere: the atomic write
+    /// swaps the directory entry, so a save never fails just because the file
+    /// already exists.
     #[test]
-    fn atomic_write_replaces_existing_and_open_destination() {
+    fn atomic_write_replaces_existing_destination() {
         let state = PluginFileState::default();
         let dir = temp_dir("replace-existing");
         let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
         folder_write_text(&state, OWNER, &meta.folder_handle_id, "doc.erm", "one", true).unwrap();
-        // The reader stays open across the second write.
-        let reader = std::fs::File::open(dir.join("doc.erm")).unwrap();
         folder_write_text(&state, OWNER, &meta.folder_handle_id, "doc.erm", "two", true).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("doc.erm")).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows refuses to replace an entry that another handle still has open, so
+    /// the save reports the failure and keeps the previous content; Unix replaces
+    /// the entry in place.
+    #[test]
+    fn save_while_a_reader_holds_the_destination() {
+        let state = PluginFileState::default();
+        let dir = temp_dir("replace-open-reader");
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+        folder_write_text(&state, OWNER, &meta.folder_handle_id, "doc.erm", "one", true).unwrap();
+        let reader = std::fs::File::open(dir.join("doc.erm")).unwrap();
+        let written = folder_write_text(&state, OWNER, &meta.folder_handle_id, "doc.erm", "two", true);
+        if cfg!(windows) {
+            assert!(written.is_err(), "windows must refuse to replace an open entry");
+            assert_eq!(std::fs::read_to_string(dir.join("doc.erm")).unwrap(), "one");
+        } else {
+            written.unwrap();
+            assert_eq!(std::fs::read_to_string(dir.join("doc.erm")).unwrap(), "two");
+        }
         drop(reader);
         let _ = std::fs::remove_dir_all(&dir);
     }

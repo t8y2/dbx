@@ -1100,6 +1100,7 @@ export interface RememberedConnectionDatabase {
 export type SnippetTriggerKey = "tab" | "space" | "both";
 
 export type WebLogoPosition = "left" | "right" | "hidden";
+export type WindowControlsStyle = "native" | "traffic-lights";
 
 export interface EditorSettings {
   snippetTriggerKey: SnippetTriggerKey;
@@ -1212,6 +1213,7 @@ export interface EditorSettings {
   tabGroupFollowsSidebar: boolean;
   appLayout: "separated" | "classic";
   webLogoPosition: WebLogoPosition;
+  windowControlsStyle: WindowControlsStyle;
   pageSize: number;
   tableOpenPageSize: number;
   tableOpenSortMode: "none" | "database" | "local";
@@ -1706,6 +1708,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabGroupFollowsSidebar: false,
   appLayout: "classic",
   webLogoPosition: "left",
+  windowControlsStyle: "native",
   pageSize: 100,
   tableOpenPageSize: 100,
   tableOpenSortMode: "none",
@@ -2007,6 +2010,10 @@ function normalizeTabLayout(value: unknown): TabLayoutMode {
 
 export function normalizeWebLogoPosition(value: unknown): WebLogoPosition {
   return value === "right" || value === "hidden" ? value : "left";
+}
+
+export function normalizeWindowControlsStyle(value: unknown): WindowControlsStyle {
+  return value === "traffic-lights" ? "traffic-lights" : "native";
 }
 
 function normalizeTabPlacement(value: unknown): TabPlacement {
@@ -2565,6 +2572,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabGroupFollowsSidebar: settings.tabGroupFollowsSidebar === true,
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
     webLogoPosition: normalizeWebLogoPosition(settings.webLogoPosition),
+    windowControlsStyle: normalizeWindowControlsStyle(settings.windowControlsStyle),
     pageSize: normalizeResultPageSize(settings.pageSize),
     tableOpenPageSize: normalizeResultPageSize(settings.tableOpenPageSize, DEFAULT_EDITOR_SETTINGS.tableOpenPageSize),
     tableOpenSortMode: settings.tableOpenSortMode === "database" || settings.tableOpenSortMode === "local" ? settings.tableOpenSortMode : "none",
@@ -3657,6 +3665,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabGroupFollowsSidebar !== undefined) editorSettings.value.tabGroupFollowsSidebar = partial.tabGroupFollowsSidebar === true;
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;
     if (partial.webLogoPosition !== undefined) editorSettings.value.webLogoPosition = normalizeWebLogoPosition(partial.webLogoPosition);
+    if (partial.windowControlsStyle !== undefined) editorSettings.value.windowControlsStyle = normalizeWindowControlsStyle(partial.windowControlsStyle);
     if (partial.pageSize !== undefined) editorSettings.value.pageSize = normalizeResultPageSize(partial.pageSize);
     if (partial.tableOpenPageSize !== undefined) editorSettings.value.tableOpenPageSize = normalizeResultPageSize(partial.tableOpenPageSize, DEFAULT_EDITOR_SETTINGS.tableOpenPageSize);
     if (partial.tableOpenSortMode !== undefined) editorSettings.value.tableOpenSortMode = partial.tableOpenSortMode === "database" || partial.tableOpenSortMode === "local" ? partial.tableOpenSortMode : "none";

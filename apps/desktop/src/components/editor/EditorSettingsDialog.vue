@@ -135,6 +135,7 @@ import {
   type ClickTableNavigationTarget,
   type EditorSettings,
   type WebLogoPosition,
+  type WindowControlsStyle,
   type SnippetTriggerKey,
   type SqlCompletionTriggerMode,
   type SqlCompletionMatchMode,
@@ -937,6 +938,7 @@ const editAiSqlApplyTargetMode = ref<AiSqlApplyTargetMode>(settingsStore.editorS
 const editWelcomePageMode = ref<WelcomePageMode>(settingsStore.editorSettings.welcomePageMode);
 const editAppLayout = ref(settingsStore.editorSettings.appLayout);
 const editWebLogoPosition = ref<WebLogoPosition>(settingsStore.editorSettings.webLogoPosition);
+const editWindowControlsStyle = ref<WindowControlsStyle>(settingsStore.editorSettings.windowControlsStyle);
 const editTabLayout = ref(settingsStore.editorSettings.tabLayout);
 const editTabWrapMaxRows = ref(settingsStore.editorSettings.tabWrapMaxRows);
 const editCrossWindowTabDragPreviewEnabled = ref(settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
@@ -1532,6 +1534,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     welcomePageMode: editWelcomePageMode.value,
     appLayout: editAppLayout.value,
     webLogoPosition: editWebLogoPosition.value,
+    windowControlsStyle: editWindowControlsStyle.value,
     tabLayout: editTabLayout.value,
     tabWrapMaxRows: editTabWrapMaxRows.value,
     crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled.value,
@@ -2421,6 +2424,7 @@ function syncEditorSettingsDraftFromStore() {
   editWelcomePageMode.value = settingsStore.editorSettings.welcomePageMode;
   editAppLayout.value = settingsStore.editorSettings.appLayout;
   editWebLogoPosition.value = settingsStore.editorSettings.webLogoPosition;
+  editWindowControlsStyle.value = settingsStore.editorSettings.windowControlsStyle;
   editTabLayout.value = settingsStore.editorSettings.tabLayout;
   editTabWrapMaxRows.value = settingsStore.editorSettings.tabWrapMaxRows;
   editCrossWindowTabDragPreviewEnabled.value = settingsStore.editorSettings.crossWindowTabDragPreviewEnabled;
@@ -2643,6 +2647,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   welcomePageMode: editWelcomePageMode,
   appLayout: editAppLayout,
   webLogoPosition: editWebLogoPosition,
+  windowControlsStyle: editWindowControlsStyle,
   tabLayout: editTabLayout,
   tabWrapMaxRows: editTabWrapMaxRows,
   crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled,
@@ -3373,6 +3378,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarConnectionIconStyle.value = DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
     editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
     editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+    editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
     editTabLayout.value = DEFAULT_EDITOR_SETTINGS.tabLayout;
     editTabWrapMaxRows.value = DEFAULT_EDITOR_SETTINGS.tabWrapMaxRows;
     editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
@@ -3605,6 +3611,7 @@ function resetAllDefaults() {
   editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
   editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
   editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+  editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
   editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
   editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
   editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
@@ -10572,6 +10579,22 @@ onUnmounted(() => {
                   <Label for="tab-group-follows-sidebar">{{ t("settings.tabGroupFollowsSidebar") }}</Label>
                   <Switch id="tab-group-follows-sidebar" v-model="editTabGroupFollowsSidebar" />
                 </div>
+              </div>
+
+              <div v-if="!isWeb && !isMacOS()" data-settings-search-id="appearance-window-controls-style" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-window-controls-style')]">
+                <div class="space-y-1">
+                  <Label for="window-controls-style">{{ t("settings.windowControlsStyle") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.windowControlsStyleDescription") }}</p>
+                </div>
+                <Select :model-value="editWindowControlsStyle" @update:model-value="editWindowControlsStyle = $event as WindowControlsStyle">
+                  <SelectTrigger id="window-controls-style" class="h-8 w-44 shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="native">{{ t("settings.windowControlsStyleNative") }}</SelectItem>
+                    <SelectItem value="traffic-lights">{{ t("settings.windowControlsStyleTrafficLights") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
               <div v-if="!isWeb && getPlatform() === 'linux'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

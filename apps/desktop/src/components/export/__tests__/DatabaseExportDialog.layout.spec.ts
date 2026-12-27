@@ -2,12 +2,15 @@
 import { createApp, defineComponent, h, nextTick, type App } from "vue";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import DatabaseExportDialog from "../DatabaseExportDialog.vue";
+import { DATABASE_EXPORT_OPTIONS_STORAGE_KEY } from "@/lib/export/databaseExportOptions";
 import type { ConnectionConfig } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
   listDatabases: vi.fn(),
   listSchemas: vi.fn(),
   listTables: vi.fn(),
+  exportDatabaseSql: vi.fn(),
+  desktop: true,
   connections: [] as ConnectionConfig[],
 }));
 
@@ -15,7 +18,7 @@ vi.mock("@/lib/backend/api", () => ({
   listDatabases: mocks.listDatabases,
   listSchemas: mocks.listSchemas,
   listTables: mocks.listTables,
-  exportDatabaseSql: vi.fn(),
+  exportDatabaseSql: mocks.exportDatabaseSql,
   beginDatabaseBackupSnapshot: vi.fn(),
   rollbackManualTransaction: vi.fn(),
   cancelDatabaseExport: vi.fn(),
@@ -31,7 +34,7 @@ vi.mock("@/stores/connectionStore", () => ({
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({ editorSettings: { defaultExportMode: "immediate" } }),
 }));
-vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.desktop }));
 vi.mock("@/lib/export/exportPath", () => ({
   promptExportSavePath: vi.fn(async () => undefined),
   revealExportedPath: vi.fn(async () => undefined),
@@ -79,6 +82,7 @@ const mounted: Array<{ app: App; host: HTMLElement }> = [];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.desktop = true;
   localStorage.clear();
   mocks.connections = [mysqlConnection, postgresConnection];
   mocks.listDatabases.mockResolvedValue([{ name: "analytics_dw" }, { name: "order_center" }]);
@@ -96,7 +100,7 @@ afterEach(() => {
   }
 });
 
-async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string; prefillTable?: string; prefillAllDatabases?: boolean }, onOpenChange?: (open: boolean) => void, initiallyDisabled = false) {
+async function mountDialog(prefill: { prefillConnectionId: string; prefillDatabase: string; prefillSchema?: string; prefillTable?: string; prefillTables?: string[]; prefillAllDatabases?: boolean }, onOpenChange?: (open: boolean) => void, initiallyDisabled = false) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -115,6 +119,17 @@ async function mountDialog(prefill: { prefillConnectionId: string; prefillDataba
     expect(exportButton!.disabled).toBe(initiallyDisabled);
   });
   return host;
+}
+
+async function exportRequest(host: HTMLElement) {
+  // Exercise the same selection builders as the desktop save dialog, without
+  // interacting with a native picker or creating any files.
+  mocks.exportDatabaseSql.mockRejectedValueOnce(new Error("stop after request capture"));
+  const button = [...host.querySelectorAll("button")].find((el) => el.textContent?.trim() === "databaseExport.export")!;
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  button.click();
+  await vi.waitFor(() => expect(mocks.exportDatabaseSql).toHaveBeenCalledOnce());
+  return mocks.exportDatabaseSql.mock.calls[0]![0];
 }
 
 it("renders with a widened responsive dialog container and full-width select triggers (#15601)", async () => {
@@ -311,4 +326,35 @@ it.each(["schema", "table"])("does not fall back to a broader export if the requ
   expect(exportButton.disabled).toBe(true);
   if (schemaMissing) expect(mocks.listTables).not.toHaveBeenCalled();
   else expect(host.textContent).toContain("databaseExport.tableLoadError");
+});
+
+it.each(["table", "view", "multiple"])("keeps a %s prefill explicit after retry even when it covers every listed row", async (kind) => {
+  mocks.desktop = false;
+  const names = kind === "multiple" ? ["customers", "orders"] : ["orders"];
+  if (kind === "view") localStorage.setItem(DATABASE_EXPORT_OPTIONS_STORAGE_KEY, JSON.stringify({ includeObjects: false }));
+  mocks.listTables.mockRejectedValueOnce(new Error("retry")).mockResolvedValueOnce(names.map((name) => ({ name, table_type: kind === "view" ? "VIEW" : "TABLE" })));
+  const host = await mountDialog({ ...postgresPrefill, ...(kind === "multiple" ? { prefillTables: names } : { prefillTable: names[0] }) }, undefined, true);
+  await vi.waitFor(() => expect(mocks.listTables).toHaveBeenCalledOnce());
+  await selectOption(host, 2, "public");
+  expect(await exportRequest(host)).toMatchObject({ selectedTables: names, includeObjects: true });
+});
+
+it.each(["unfiltered", "select all", "change schema"])("keeps the ordinary whole-schema request for %s", async (action) => {
+  mocks.desktop = false;
+  const host = await mountDialog({ ...postgresPrefill, ...(action === "unfiltered" ? {} : { prefillTable: "orders" }) });
+  if (action === "select all") [...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === "databaseExport.selectAllTables")!.click();
+  if (action === "change schema") await selectOption(host, 2, "reporting");
+  expect(await exportRequest(host)).toMatchObject({ selectedTables: undefined, selectedObjects: undefined });
+});
+
+it.each(["selectAllTables", "clearTables"])("does not widen a prefill when %s has no matching rows", async (action) => {
+  mocks.desktop = false;
+  mocks.listTables.mockResolvedValueOnce([{ name: "orders", table_type: "TABLE" }]);
+  const host = await mountDialog({ ...postgresPrefill, prefillTable: "orders" });
+  const filter = host.querySelector<HTMLInputElement>('input[placeholder="databaseExport.filterTables"]')!;
+  filter.value = "not-a-match";
+  filter.dispatchEvent(new Event("input"));
+  await vi.waitFor(() => expect(host.textContent).not.toContain("orders"));
+  [...host.querySelectorAll("button")].find((button) => button.textContent?.trim() === "databaseExport." + action)!.click();
+  expect(await exportRequest(host)).toMatchObject({ selectedTables: ["orders"] });
 });

@@ -68,6 +68,7 @@ const schemas = ref<string[]>([]);
 const loadingMeta = ref(false);
 const tables = ref<string[]>([]);
 const selectedTables = ref<string[]>([]);
+let keepPrefilledTableNames = false;
 // Set when the dialog opens with objects picked in the object browser: the picked
 // objects the table list cannot show (routines, sequences, packages, ...). The whole
 // selection is then sent as typed `selectedObjects` (#13940).
@@ -237,6 +238,9 @@ const canExport = computed(() => {
 
 function selectedTablesRequest(): string[] | undefined {
   if (isPostgresAllSchemas.value || selectedOtherObjects.value) return undefined;
+  // Omitting a name list means the whole schema, including unrelated routines.
+  // A preselected table can happen to be the only table returned by a retry.
+  if (keepPrefilledTableNames) return [...selectedTables.value];
   return includeStructure.value || includeData.value ? buildSelectedTablesPayload(tables.value, selectedTables.value) : undefined;
 }
 
@@ -349,6 +353,7 @@ let selectionVersion = 0;
 let prefillPending = false;
 function beginSelection(prefill: boolean) {
   prefillPending = prefill;
+  keepPrefilledTableNames = false;
   const version = ++selectionVersion;
   tables.value = [];
   selectedTables.value = [];
@@ -465,7 +470,8 @@ async function selectSchema(value: string, prefill = prefillPending && value ===
     }
     const preferredSet = new Set(preferredTables.filter((name) => names.includes(name) && !viewTypeNames.has(name)));
     const nonTablePrefills = preferredTables.filter((name) => !names.includes(name) || viewTypeNames.has(name));
-    if (nonTablePrefills.length > 0) {
+    keepPrefilledTableNames = !!preferredTable || preferredTables.length > 0;
+    if (nonTablePrefills.length > 0 || (preferredTable && viewTypeNames.has(preferredTable))) {
       includeObjects.value = true;
     }
     const matchedTableNames = names.filter((name) => preferredSet.has(name));
@@ -478,6 +484,7 @@ async function selectSchema(value: string, prefill = prefillPending && value ===
 }
 
 function toggleTable(table: string) {
+  keepPrefilledTableNames = false;
   const selected = new Set(selectedTables.value);
   if (selected.has(table)) {
     selected.delete(table);
@@ -490,11 +497,15 @@ function toggleTable(table: string) {
 function selectAllTables() {
   const selected = new Set(selectedTables.value);
   for (const name of filteredTables.value) selected.add(name);
+  if (filteredTables.value.length < tables.value.length && selected.size === selectedTables.value.length) return;
+  keepPrefilledTableNames = false;
   selectedTables.value = tables.value.filter((name) => selected.has(name));
 }
 
 function clearSelectedTables() {
   const removing = new Set(filteredTables.value);
+  if (!selectedTables.value.some((name) => removing.has(name))) return;
+  keepPrefilledTableNames = false;
   selectedTables.value = selectedTables.value.filter((name) => !removing.has(name));
 }
 

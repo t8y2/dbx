@@ -25,6 +25,7 @@ const primaryActions: Record<SidebarMenuScope, readonly string[]> = {
     "connection.cancelConnecting",
     "contextMenu.openConnection",
     "contextMenu.disconnectConnection",
+    "contextMenu.reconnectConnection",
     "contextMenu.newQuery",
     "savedSql.openDefaultQuery",
     "contextMenu.openDatabaseBrowser",

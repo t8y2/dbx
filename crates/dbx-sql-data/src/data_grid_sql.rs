@@ -8778,6 +8778,7 @@ mod tests {
         let regular_statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,

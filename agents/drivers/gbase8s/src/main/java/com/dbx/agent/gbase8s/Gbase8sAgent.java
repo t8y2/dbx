@@ -517,6 +517,11 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     }
 
     @Override
+    protected boolean moneyTakesPrecision() {
+        return true;
+    }
+
+    @Override
     public List<ColumnInfo> getColumns(String schema, String table) {
         try {
             Connection conn = requireConnection();

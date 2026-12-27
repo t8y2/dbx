@@ -1,10 +1,10 @@
-import { computed, watch, type Ref } from "vue";
+import { computed, ref, watch, type Ref } from "vue";
 import type { ConnectionConfig, DatabaseStorageInfo, ObjectStatistics, TreeNode } from "@/types/database";
 import * as api from "@/lib/backend/api";
 import type { useSettingsStore } from "@/stores/settingsStore";
 import type { MetadataScopeInput } from "@/lib/metadata/metadataLoadScope";
 import { MetadataResultCache } from "@/lib/metadata/metadataResultCache";
-import { applySidebarDatabaseStorage, applySidebarTableStorage, sidebarDatabaseNames, supportsSidebarDatabaseStorage, supportsSidebarTableStorage, type SidebarTableStorageScope } from "@/lib/sidebar/sidebarDatabaseStorage";
+import { applySidebarDatabaseStorage, applySidebarTableStorage, indexSidebarTableStorage, sidebarDatabaseNames, sidebarTableStorageScopeForNode, supportsSidebarDatabaseStorage, supportsSidebarTableStorage, type SidebarTableStorageScope } from "@/lib/sidebar/sidebarDatabaseStorage";
 
 const SIDEBAR_DATABASE_STORAGE_CACHE_TTL_MS = 30_000;
 const SIDEBAR_DATABASE_STORAGE_CACHE_MAX_ENTRIES = 32;
@@ -24,7 +24,8 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     maxEntries: SIDEBAR_DATABASE_STORAGE_CACHE_MAX_ENTRIES,
   });
   const sidebarDatabaseStorageInFlight = new Map<string, Promise<DatabaseStorageInfo[]>>();
-  const sidebarTableStorageCache = new MetadataResultCache<ObjectStatistics[]>({
+  const sidebarTableStorageRevision = ref(0);
+  const sidebarTableStorageCache = new MetadataResultCache<Map<string, number | null>>({
     ttlMs: SIDEBAR_DATABASE_STORAGE_CACHE_TTL_MS,
     maxEntries: SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES,
   });
@@ -44,7 +45,7 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
 
   function clearSidebarStorageCaches(connectionId: string, database?: string) {
     if (database === undefined) sidebarDatabaseStorageCache.invalidate({ connectionId });
-    sidebarTableStorageCache.invalidate(database === undefined ? { connectionId } : { connectionId, database });
+    if (sidebarTableStorageCache.invalidate(database === undefined ? { connectionId } : { connectionId, database })) sidebarTableStorageRevision.value++;
     const connectionPrefix = `${connectionId}\0`;
     if (database === undefined) {
       for (const key of sidebarDatabaseStorageInFlight.keys()) {
@@ -99,6 +100,15 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     return `${scope.connectionId}\0${scope.database}\0${scope.schema}`;
   }
 
+  function sidebarTableSizeBytes(node: TreeNode): number | null | undefined {
+    if (node.sizeBytes !== undefined) return node.sizeBytes;
+    const scope = sidebarTableStorageScopeForNode(node);
+    if (!scope || !connectedIds.value.has(scope.connectionId)) return;
+    // Search results can represent tables that have not been loaded into the live tree.
+    void sidebarTableStorageRevision.value;
+    return sidebarTableStorageCache.get(sidebarTableStorageCacheScope(scope), { allowStale: true })?.value.get(node.label);
+  }
+
   async function loadSidebarTableStorage(scope: SidebarTableStorageScope, options?: { force?: boolean }): Promise<void> {
     if ((settingsStore.editorSettings.sidebarObjectInfoMode !== "size" && settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-and-size") || !connectedIds.value.has(scope.connectionId)) return;
     if (!supportsSidebarTableStorage(getConfig(scope.connectionId))) return;
@@ -118,8 +128,10 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     try {
       const statistics = await request;
       if (sidebarTableStorageInFlight.get(requestKey) !== request || !connectedIds.value.has(scope.connectionId)) return;
-      sidebarTableStorageCache.set(cacheScope, statistics);
-      applySidebarTableStorage(treeNodes.value, scope, statistics);
+      const sizes = indexSidebarTableStorage(scope, statistics);
+      sidebarTableStorageCache.set(cacheScope, sizes);
+      sidebarTableStorageRevision.value++;
+      applySidebarTableStorage(treeNodes.value, scope, sizes);
     } catch (error) {
       console.debug("[DBX][sidebar-table-storage:unavailable]", { ...scope, error });
     } finally {
@@ -153,5 +165,6 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     clearSidebarStorageCaches,
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
+    sidebarTableSizeBytes,
   };
 }

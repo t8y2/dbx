@@ -19,6 +19,18 @@ use crate::startup_cleanup::{StartupChildExit, StartupCleanupGuard};
 
 type PendingAgentResponse = tokio::sync::oneshot::Sender<Result<Value, String>>;
 
+// Borrow large parameter batches instead of rebuilding the entire JSON tree for the envelope.
+fn serialize_agent_request(id: u64, method: &str, params: &Value) -> serde_json::Result<String> {
+    #[derive(Serialize)]
+    struct Request<'a> {
+        jsonrpc: &'static str,
+        id: u64,
+        method: &'a str,
+        params: &'a Value,
+    }
+    serde_json::to_string(&Request { jsonrpc: "2.0", id, method, params })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RuntimeCallPolicy {
     CancelSession,
@@ -322,8 +334,7 @@ impl AgentRuntimeClient {
             None
         };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let request = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        let request_line = serde_json::to_string(&request)
+        let request_line = serialize_agent_request(id, method, &params)
             .map_err(|e| AgentCallError::Transport { message: format!("Failed to serialize JSON-RPC request: {e}") })?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.pending
@@ -655,6 +666,10 @@ async fn wait_for_shared_agent_reaper(child_reaped: Arc<AtomicBool>) {
     }
 }
 
+fn take_agent_result(mut response: Value) -> Option<Value> {
+    response.get_mut("result").map(Value::take)
+}
+
 fn decode_agent_response<T: DeserializeOwned>(
     response: Value,
     strict_structured_errors: bool,
@@ -663,12 +678,12 @@ fn decode_agent_response<T: DeserializeOwned>(
     if let Some(err) = response.get("error") {
         return Err(parse_agent_call_error(err, strict_structured_errors, expected_session_id));
     }
-    let result = response.get("result").ok_or_else(|| AgentCallError::ContractViolation {
+    let result = take_agent_result(response).ok_or_else(|| AgentCallError::ContractViolation {
         rpc_code: None,
         message: "Agent response missing both 'result' and 'error'".to_string(),
         reason: ContractViolationReason::MissingResultOrError,
     })?;
-    serde_json::from_value(result.clone()).map_err(|e| AgentCallError::ContractViolation {
+    serde_json::from_value(result).map_err(|e| AgentCallError::ContractViolation {
         rpc_code: None,
         message: format!("Failed to deserialize agent result: {e}"),
         reason: ContractViolationReason::InvalidResult,
@@ -1531,6 +1546,7 @@ pub enum AgentCapability {
     NativeJobSessionV1,
     NativeJobLegacyObV1,
     DatapumpV1,
+    QueryPageBytesV1,
     MultiSession,
     StructuredErrorV1,
 }
@@ -1613,7 +1629,7 @@ fn parse_agent_rpc_error_header(header: &str) -> (Option<i64>, String) {
 }
 
 impl AgentCapability {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::ZooKeeperEndpointRoutes,
         Self::Connect,
         Self::TestConnection,
@@ -1645,6 +1661,7 @@ impl AgentCapability {
         Self::NativeJobSessionV1,
         Self::ExactMetadataIdentityV1,
         Self::DatapumpV1,
+        Self::QueryPageBytesV1,
         Self::MultiSession,
         Self::StructuredErrorV1,
         Self::BlobBindStatementsV1,
@@ -1660,6 +1677,7 @@ impl AgentCapability {
             Self::NativeJobSessionV1 => "native_job_session_v1",
             Self::NativeJobLegacyObV1 => "native_job_legacy_ob_v1",
             Self::DatapumpV1 => "datapump_v1",
+            Self::QueryPageBytesV1 => "query_page_bytes_v1",
             Self::Connect => "connect",
             Self::TestConnection => "test_connection",
             Self::Metadata => "metadata",
@@ -2567,14 +2585,8 @@ impl AgentDriverClient {
         self.next_id += 1;
         let id = self.next_id;
 
-        let request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let request_line =
-            serde_json::to_string(&request).map_err(|e| format!("Failed to serialize JSON-RPC request: {e}"))?;
+        let request_line = serialize_agent_request(id, method, &params)
+            .map_err(|e| format!("Failed to serialize JSON-RPC request: {e}"))?;
 
         // A dedicated SQL Server query must remain cancellable even before
         // the Agent consumes its JSON request. Keep other clients unchanged.
@@ -2660,9 +2672,8 @@ impl AgentDriverClient {
             let response_id = agent_json_rpc_response_id(&resp);
             let result = if let Some(err) = resp.get("error") {
                 Err(format_agent_rpc_error(err))
-            } else if let Some(result_val) = resp.get("result") {
-                serde_json::from_value::<T>(result_val.clone())
-                    .map_err(|e| format!("Failed to deserialize agent result: {e}"))
+            } else if let Some(result_val) = take_agent_result(resp) {
+                serde_json::from_value::<T>(result_val).map_err(|e| format!("Failed to deserialize agent result: {e}"))
             } else {
                 Err(format!("Agent response missing both 'result' and 'error': {line}"))
             };
@@ -4175,6 +4186,7 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
             | AgentCapability::MongoRenameCollection
             | AgentCapability::MongoFindCursor
             | AgentCapability::DatapumpV1
+            | AgentCapability::QueryPageBytesV1
     ) {
         return handshake.map(|value| value.supports(capability)).unwrap_or(false);
     }
@@ -5200,6 +5212,19 @@ for line in sys.stdin:
         let suffixed = format!("{}: fallback failed", violation.into_legacy_string());
         assert!(matches!(agent_error_from_legacy(&suffixed, None), AgentCallError::ContractViolation { .. }));
         assert_eq!(crate::backend_error::BackendError::from_legacy_string(&suffixed).code(), "DBX-JDBC-5002");
+    }
+
+    #[test]
+    fn agent_response_moves_nested_results_and_distinguishes_missing_from_null() {
+        use serde_json::{json, Value};
+        let response = json!({"result": [["hello", null]], "id": 1});
+        let ptr = response["result"][0][0].as_str().unwrap().as_ptr();
+        let rows = decode_agent_response::<Vec<Vec<Option<String>>>>(response, false, None).unwrap();
+        assert_eq!(rows[0][0].as_ref().unwrap().as_ptr(), ptr);
+        assert_eq!(rows[0][1], None);
+        assert_eq!(decode_agent_response::<Value>(json!({"result": null}), false, None).unwrap(), Value::Null);
+        assert!(decode_agent_response::<Value>(json!({}), false, None).is_err());
+        assert!(decode_agent_response::<Value>(json!({"error":{"message":"bad"}, "result":1}), false, None).is_err());
     }
 
     #[test]
@@ -7632,6 +7657,20 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn serializes_agent_request_with_bound_parameters() {
+        let params = serde_json::json!({
+            "agentSessionId": "session",
+            "boundStatements": [{"parameters": ["中文\n\"'", null, true, 1234]}],
+        });
+        let line = super::serialize_agent_request(42, "execute_batch", &params).unwrap();
+        assert!(!line.contains('\n'));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            serde_json::json!({"jsonrpc":"2.0", "id":42, "method":"execute_batch", "params":params})
+        );
+    }
+
+    #[test]
     fn builds_agent_handshake_request_params() {
         let params = agent_handshake_params("0.5.13");
 
@@ -7677,6 +7716,7 @@ for line in sys.stdin:
         let bound = vec![dbx_types::types::BlobBoundStatement {
             preview_sql: previews[0].clone(),
             sql: "UPDATE t SET b=?".into(),
+            parameters: Vec::new(),
             blob_parameters: vec!["00ff80".into()],
         }];
         let error = client
@@ -7754,7 +7794,8 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::NativeJobLegacyObV1.as_str(), "native_job_legacy_ob_v1");
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
         assert_eq!(AgentCapability::DatapumpV1.as_str(), "datapump_v1");
-        assert_eq!(AgentCapability::ALL.len(), 35);
+        assert_eq!(AgentCapability::QueryPageBytesV1.as_str(), "query_page_bytes_v1");
+        assert_eq!(AgentCapability::ALL.len(), 36);
     }
 
     #[test]
@@ -8237,6 +8278,7 @@ for line in sys.stdin:
             AgentCapability::Ddl,
             AgentCapability::MultiSession,
             AgentCapability::StructuredErrorV1,
+            AgentCapability::QueryPageBytesV1,
         ]
         .iter()
         .map(|capability| capability.as_str())
@@ -8246,7 +8288,7 @@ for line in sys.stdin:
     fn multi_session_capabilities() -> Vec<&'static str> {
         default_sql_capabilities()
             .into_iter()
-            .filter(|capability| *capability != AgentCapability::StructuredErrorV1.as_str())
+            .filter(|capability| !matches!(*capability, "structured_error_v1" | "query_page_bytes_v1"))
             .collect()
     }
 }

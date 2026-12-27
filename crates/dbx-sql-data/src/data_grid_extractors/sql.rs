@@ -537,11 +537,14 @@ fn ensure_sql_builder_budget(context: &ExtractContext<'_>) -> Result<(), DataGri
         }));
     // WHERE-clause output (and SELECT built from a cell selection, which reuses
     // the same predicate builder) repeats every selected column's identifier
-    // once per row via OR'd row groups, just like SqlUpdates/row-by-row insert.
+    // once per row via OR'd row groups, just like SqlUpdates/row-by-row insert
+    // and single-row INSERT dialects (Oracle, OceanBase Oracle, SAP HANA).
     let repeats_identifiers_per_row = context.request.extractor == super::DataGridExtractorId::SqlDeletes
         || context.request.extractor == super::DataGridExtractorId::SqlUpdates
         || context.request.extractor == super::DataGridExtractorId::SqlDeletesInserts
         || context.request.options.sql.insert_mode == crate::data_grid_sql::DataGridCopyInsertMode::RowByRow
+        || (context.request.extractor == super::DataGridExtractorId::SqlInserts
+            && context.request.database_type.is_some_and(uses_single_row_insert_statements))
         || context.request.extractor == super::DataGridExtractorId::WhereClause
         || (context.request.extractor == super::DataGridExtractorId::SqlSelect
             && context.request.selection_kind == super::DataGridSelectionKind::Cells);

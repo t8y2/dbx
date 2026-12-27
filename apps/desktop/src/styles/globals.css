@@ -3244,6 +3244,29 @@ html.dark .dbx-panel {
   overflow-wrap: anywhere;
 }
 
-.table-info-columns .table-info-column-name > span {
+.table-info-columns .table-info-column-label > span {
   max-width: 100%;
+}
+
+@container (min-width: 32rem) {
+  .table-info-columns .table-info-column-label {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+
+  .table-info-columns .table-info-column-label:has(> .table-info-column-comment) > span {
+    max-width: 55%;
+  }
+
+  .table-info-columns .table-info-column-label > span > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .table-info-columns .table-info-column-comment {
+    min-width: 0;
+    margin-top: 0;
+  }
 }

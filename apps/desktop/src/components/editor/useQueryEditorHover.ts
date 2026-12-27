@@ -2,7 +2,7 @@ import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
-import { applyDdlDatabaseQualifier, ddlQuoteFoldingDialectFor, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
+import { applyDdlDatabaseQualifier, applyTableDdlPreviewPreferences, ddlQuoteFoldingDialectFor, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
@@ -13,7 +13,6 @@ import { extractQualifiedIdentifierAt, isSqlKeyword, splitQualifiedIdentifier, s
 import { buildHoverTableSql, ddlForHoverPreview, hoverTableMatchesScope, quoteIdentifier, quoteQualifiedName, reformatHoverDdl, scopeHoverTables, type HoverTableScope } from "@/lib/editor/hoverTableSql";
 import { matchHoverTableCandidates, resolveHoverTableLookupTarget } from "@/lib/editor/hoverTableLookup";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
-import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import * as api from "@/lib/backend/api";
 import { tableCompletionComment, type SqlCompletionColumn } from "@/lib/sql/sqlCompletion";
@@ -301,7 +300,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
             metadataLoadFailed = false;
           }
         }
-        if (sqlContent) sqlContent = applyDdlTextPreferences(sqlContent, databaseType, preferences);
+        if (sqlContent) sqlContent = applyTableDdlPreviewPreferences(sqlContent, databaseType, preferences);
         else if (separateIndexes) metadataLoadFailed = true;
         // Re-check after async metadata load — the context menu may have opened
         // while the DDL request was in flight, and we must not display a hover

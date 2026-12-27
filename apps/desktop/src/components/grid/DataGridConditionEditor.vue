@@ -663,7 +663,25 @@ onUnmounted(() => {
   document.removeEventListener("pointerdown", onDocumentPointerDown, true);
 });
 
-defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberHistory });
+function isColumnDropTarget(target: Element | null): boolean {
+  return !props.disabled && !composing.value && !!target && (target === inputRef.value || target === overlayRef.value);
+}
+
+function insertColumnReference(text: string): boolean {
+  const target = activeEditor.value;
+  if (!target || !isColumnDropTarget(target)) return false;
+  closeConditionUndoGroup();
+  const from = target.selectionStart;
+  const to = target.selectionEnd;
+  modelValue.value = modelValue.value.slice(0, from) + text + modelValue.value.slice(to);
+  selectionStart.value = from + text.length;
+  selectionEnd.value = selectionStart.value;
+  editor.dismiss();
+  focusAfterAccept();
+  return true;
+}
+
+defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberHistory, isColumnDropTarget, insertColumnReference });
 </script>
 
 <template>

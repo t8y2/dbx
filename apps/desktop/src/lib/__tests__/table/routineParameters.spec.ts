@@ -96,6 +96,20 @@ describe("Oracle standalone routine loading", () => {
     apiMocks.getObjectSource.mockReset();
   });
 
+  it("retries without DEFAULTED only when the Oracle dictionary lacks that column", async () => {
+    apiMocks.executeQuery.mockRejectedValueOnce(new Error('ORA-00904: "DEFAULTED": invalid identifier')).mockResolvedValueOnce(queryResult(["name", "data_type", "mode", "ordinal", "has_default"], [["P", "NUMBER", "IN", 1, null]]));
+    const options = { connectionId: "conn", database: "db", databaseType: "oracle" as const, schema: "DBX_DEBUG", routineName: "DBX_PROBE" };
+    await expect(loadRoutineParameters(options)).resolves.toEqual([{ name: "P", dataType: "NUMBER", mode: "IN", ordinal: 1, hasDefault: false }]);
+    expect(apiMocks.executeQuery.mock.calls.map((call) => call[2])).toEqual([ORACLE_STANDALONE_SQL, ORACLE_STANDALONE_SQL.replace("DEFAULTED", "NULL")]);
+  });
+
+  it.each(["oracle", "dameng", "oceanbase-oracle"] as const)("preserves unrelated dictionary errors on %s", async (databaseType) => {
+    const error = new Error(databaseType === "oracle" ? 'ORA-00904: "DEFAULTED_FLAG": invalid identifier' : 'ORA-00904: "DEFAULTED": invalid identifier');
+    apiMocks.executeQuery.mockRejectedValue(error);
+    await expect(loadRoutineParameters({ connectionId: "conn", database: "db", databaseType, schema: "APP", routineName: "P" })).rejects.toBe(error);
+    expect(apiMocks.executeQuery).toHaveBeenCalledTimes(1);
+  });
+
   it("loads standalone metadata and maps parameter modes, ordinals and defaults", async () => {
     apiMocks.executeQuery.mockResolvedValue(
       queryResult(
@@ -147,6 +161,12 @@ describe("Oracle package procedure execution", () => {
   beforeEach(() => {
     apiMocks.getObjectSource.mockReset().mockResolvedValue({ source: spec });
     apiMocks.executeQuery.mockReset();
+  });
+
+  it("preserves the overload guard when a legacy Oracle package lacks DEFAULTED", async () => {
+    apiMocks.executeQuery.mockRejectedValueOnce('ORA-00904: "A"."DEFAULTED": invalid identifier').mockResolvedValueOnce(queryResult(columns, [["inValue", "NUMBER", "IN", 1, null, 2]]));
+    await expect(loadOraclePackageProcedureParameters(target)).resolves.toEqual({ unavailable: "overloaded" });
+    expect(apiMocks.executeQuery.mock.calls[1]?.[2]).toBe(apiMocks.executeQuery.mock.calls[0]?.[2].replace("a.DEFAULTED", "NULL"));
   });
 
   it("loads the exact public member and generates a three-part call with defaults and output", async () => {

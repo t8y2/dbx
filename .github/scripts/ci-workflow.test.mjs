@@ -112,19 +112,23 @@ test("Agent and Rust matrices are bounded and do not cancel sibling failures", (
     assert.match(content, /fail-fast: false/);
     assert.ok(content.includes(`max-parallel: ${parallel}`));
     assert.ok(content.includes(`fromJSON(needs.changes.outputs.${output})`));
-    assert.match(content, /if: needs\.changes\.outputs\.[\w_]+ == 'true'/);
+    assert.match(content, /if: \$\{\{ false \}\}/);
     if (name.startsWith("agent-")) assert.ok(content.includes("needs: [changes, fast-checks, agent-checks]"));
   }
 });
 
-test("stable Rust, Agent and overall gates always inspect selected upstream results", () => {
+test("CNB-owned aggregates stay disabled while the GitHub-native gate remains active", () => {
   for (const [name, mode, dependencies] of [
     ["rust", "rust", ["fast-checks", "rust-fmt-clippy", "rust-test"]],
     ["agents", "agents", ["fast-checks", "agent-checks", "agent-rust", "agent-go", "agent-integration", "agent-java"]],
     ["frontend", "frontend", ["frontend-checks", "frontend-typecheck", "frontend-test"]],
-    ["ci", "all", ["rust", "agents", "frontend", "packages", "windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver", "nix-packaging"]],
+    ["ci", "github-native", ["windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver"]],
   ]) {
     const content = job(name);
+    if (name !== "ci") {
+      assert.match(content, /if: \$\{\{ false \}\}/);
+      continue;
+    }
     // A superseded run must not leave a failing gate behind: when the workflow is
     // cancelled the selected upstream jobs are cancelled too, and `always()` alone
     // would still run the gate and report those cancellations as failures.

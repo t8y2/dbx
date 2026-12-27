@@ -16,6 +16,7 @@ export interface StatementRange {
 
 export interface QueryEditorSurfaceHandle {
   focusSqlEditor(): boolean;
+  focusDataGrid?(): boolean;
   focusSearch(target?: Element | null): boolean;
   focusWhere(): boolean;
   openGoToColumn(): boolean;

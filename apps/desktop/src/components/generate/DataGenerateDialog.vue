@@ -218,7 +218,8 @@ async function loadColumns(schema: string, table: string) {
     database: props.prefillDatabase,
     rowCount: 1000,
     columns: cols.map((c: ColumnInfo) => {
-      const isAI = c.extra === "auto_increment" || (c.column_default?.toLowerCase().includes("nextval") ?? false);
+      const isIdentity = dbType.value === "sqlserver" && /^identity\b/i.test(c.extra?.trim() ?? "");
+      const isAI = isIdentity || c.extra === "auto_increment" || (c.column_default?.toLowerCase().includes("nextval") ?? false);
       const gKey = findGeneratorKey(c.name, c.data_type, isAI);
       const attrs = {
         dataType: c.data_type,
@@ -265,7 +266,8 @@ async function updateTableSelection(schema: string, table: string, checked: bool
     if (panelTableKey.value === key) panelTableKey.value = null;
   }
   for (const col of configs[key]?.columns ?? []) {
-    checkedColumns[colKey(schema, table, col.columnName)] = checked;
+    // SQL Server 默认禁止显式写入 IDENTITY，整表勾选时交给数据库生成
+    checkedColumns[colKey(schema, table, col.columnName)] = checked && !(dbType.value === "sqlserver" && col.isAutoIncrement);
   }
 }
 
@@ -636,7 +638,10 @@ const tableOrder = ref<string[]>([]);
 // Preserve the configured order, then append tables checked after the order dialog was closed.
 const selectedKeys = computed(() => [...new Set([...tableOrder.value, ...Object.keys(checkedTables)])].filter((key) => checkedTables[key]));
 const selectedTables = computed(() => selectedKeys.value.map((key) => configs[key]).filter(Boolean));
-const hasSelectedTables = computed(() => selectedTables.value.length > 0 && selectedTables.value.length === selectedKeys.value.length);
+const hasSelectedTables = computed(() => {
+  if (!selectedTables.value.length || selectedTables.value.length !== selectedKeys.value.length) return false;
+  return selectedTables.value.every((cfg) => cfg.columns.some((col) => checkedColumns[colKey(cfg.schema, cfg.tableName, col.columnName)] !== false));
+});
 
 function openOrderDialog() {
   tableOrder.value = [...selectedKeys.value];

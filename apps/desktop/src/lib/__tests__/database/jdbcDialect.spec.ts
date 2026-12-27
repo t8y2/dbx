@@ -1,3 +1,4 @@
+import jdbcDialectCases from "../../../../../../crates/dbx-sql-core/tests/jdbc-dialect-cases.json";
 import { describe, expect, it } from "vitest";
 import type { ConnectionConfig } from "@/types/database";
 import { databaseObjectTreeNodeSchema } from "@/lib/database/databaseFeatureSupport";
@@ -895,4 +896,8 @@ describe("schema qualification scope", () => {
     expect(sqlServerQualifiesSqlWithTabSchema({ db_type: "kingbase" })).toBe(false);
     expect(sqlServerQualifiesSqlWithTabSchema(undefined)).toBe(false);
   });
+});
+
+it.each(jdbcDialectCases)("resolves %s with profile %s the same way as the SQL file guard", (connection_string, driver_profile, expected) => {
+  expect(effectiveDatabaseTypeForConnection({ db_type: "jdbc", connection_string, driver_profile })).toBe(expected);
 });

@@ -3747,10 +3747,17 @@ impl DbxMcpServer {
         // Only probe a pool after file, session and database-scope validation.
         // Ordinary SQL and inline batches need no additional connection lookup.
         let script = if from_file && dbx_core::data::sql_file_import::has_sql_file_directive_candidate(&script) {
-            let dialect = dbx_core::sql::sql_file_parsing_dialect(
-                connection,
-                dbx_core::query::statement_split_database_type(connection),
-            );
+            let driver = dbx_core::query::statement_split_database_type(connection);
+            let dialect = dbx_core::sql::sql_file_parsing_dialect(connection, driver);
+            // A stale profile must not hide a directive from the execution lexer.
+            let script = if driver != DatabaseType::Jdbc && driver != dialect {
+                match crate::sql_file::validate(script, driver, None).await {
+                    Ok(sql) => sql,
+                    Err(message) => return tool_error("SQL_FILE_INVALID", message),
+                }
+            } else {
+                script
+            };
             let mode = if matches!(connection.db_type, DatabaseType::Kingbase | DatabaseType::OpenGauss) {
                 self.backend.sql_file_compatibility_mode(connection, &database).await
             } else {

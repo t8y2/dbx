@@ -9314,6 +9314,24 @@ mod tests {
     use tokio::time::timeout;
 
     #[test]
+    fn jdbc_file_grammar_applies_editor_priority_after_driver_resolution() {
+        for (url, profile, driver, grammar) in [
+            ("jdbc:h2:mem:test", "postgres", DatabaseType::Jdbc, DatabaseType::Postgres),
+            ("jdbc:postgresql://db", "mysql", DatabaseType::Postgres, DatabaseType::Mysql),
+            ("jdbc:sqlserver://db", "postgres", DatabaseType::SqlServer, DatabaseType::Postgres),
+        ] {
+            let config = serde_json::from_value(serde_json::json!({
+                "id": "c", "name": "test", "db_type": "jdbc", "host": "localhost", "port": 0,
+                "username": "", "password": "", "driver_profile": profile, "connection_string": url,
+            }))
+            .unwrap();
+            let resolved = crate::query::statement_split_database_type(&config);
+            assert_eq!(resolved, driver, "{url}");
+            assert_eq!(crate::sql::sql_file_parsing_dialect(&config, resolved), grammar, "{url}");
+        }
+    }
+
+    #[test]
     fn mysql_session_lost_message_keeps_the_statement_error() {
         let message = mysql_session_lost_message(
             Some("Input/output error: Driver error: Connection to the server is closed."),

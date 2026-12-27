@@ -1,3 +1,4 @@
+import { SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import type { ColumnInfo, ForeignKeyInfo, IndexInfo, ObjectSourceKind, TableInfo, TriggerInfo } from "@/types/database";
 import { isSchemaDiffView } from "@/lib/schema/schemaDiffTableFilter";
 import type { SchemaDiffCompareOptions } from "@/types/schemaDiff";
@@ -26,6 +27,16 @@ const DEFAULT_SCHEMA_DIFF_METADATA_CONCURRENCY = 6;
  * regardless of driver profile.
  */
 const SQLSERVER_SCHEMA_DIFF_METADATA_CONCURRENCY = 1;
+
+/**
+ * Compares at or above this table count load SQL Server metadata through the
+ * batched reader (#14405) instead of fanning out four requests per table. The
+ * win is positive at any size, but small schemas finish in a round trip or two
+ * anyway, and the per-table readers keep progress and partial-failure
+ * granularity. The backend splits the list further into
+ * `SQLSERVER_BATCH_METADATA_TABLES_PER_QUERY`-sized queries.
+ */
+const SQLSERVER_BATCH_METADATA_MIN_TABLES = 12;
 
 function normalizeConcurrencyLimit(limit: number): number {
   return Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 1;
@@ -240,6 +251,20 @@ export interface SchemaDiffMetadataApi {
   listIndexes(connectionId: string, database: string, schema: string, table: string): Promise<IndexInfo[]>;
   listForeignKeys(connectionId: string, database: string, schema: string, table: string): Promise<ForeignKeyInfo[]>;
   listTriggers(connectionId: string, database: string, schema: string, table: string): Promise<TriggerInfo[]>;
+  /**
+   * Optional schema-wide batch (#14405): one request per compare side replaces
+   * the four-per-table fan-out. Both transports implement it; test stubs
+   * without it keep the per-table readers, and a failed batch falls back to
+   * them too.
+   */
+  loadSchemaDiffMetadata?(connectionId: string, database: string, schema: string, tables: readonly string[]): Promise<SchemaDiffTableMetadataBatch>;
+}
+
+export interface SchemaDiffTableMetadataBatch {
+  columns: Record<string, ColumnInfo[]>;
+  indexes: Record<string, IndexInfo[]>;
+  foreignKeys: Record<string, ForeignKeyInfo[]>;
+  triggers: Record<string, TriggerInfo[]>;
 }
 
 export interface SchemaDiffMetadataProgress {
@@ -253,6 +278,7 @@ export interface SchemaDetailLoadContext {
   database: string;
   schema: string;
   dbType: string;
+  driverProfile?: string;
   options: SchemaDiffCompareOptions;
   /** Tables to load without DDL; see `schemaDiffDeferredDdlTables`. */
   deferredDdlTables?: ReadonlySet<string>;
@@ -297,6 +323,44 @@ export async function loadSchemaDetails(tables: TableInfo[], context: SchemaDeta
   let completed = 0;
 
   try {
+    const loadBatch = api.loadSchemaDiffMetadata?.bind(api);
+    // Views are compared by DDL alone. Count only objects that need catalog rows.
+    const batchTables =
+      loadBatch && context.options.refreshMetadata && context.options.tables && context.dbType?.toLowerCase() === "sqlserver" && context.driverProfile?.trim().toLowerCase() !== SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY
+        ? tables.filter((table) => !isSchemaDiffView(table)).map((table) => table.name)
+        : [];
+    const batch =
+      loadBatch && batchTables.length >= SQLSERVER_BATCH_METADATA_MIN_TABLES
+        ? await runMetadataQuery(() => loadBatch(context.connectionId, context.database, context.schema, batchTables)).catch((error: unknown) => {
+            // A failed catalog batch can still be read through the per-table API.
+            if (context.signal?.aborted) throw error;
+            return undefined;
+          })
+        : undefined;
+    if (batch) {
+      const ddlByTable = await mapWithConcurrency(tables, concurrency, async (table) => {
+        context.signal?.throwIfAborted();
+        const loadPlan = schemaDiffMetadataLoadPlan(isSchemaDiffView(table), context.options);
+        // The batch never carries DDL: deferred tables load it in the
+        // preview panel (#14408), and the remaining added/removed tables and
+        // views are usually a handful of requests.
+        const ddl = loadPlan.ddl && !context.deferredDdlTables?.has(table.name) ? await runMetadataQuery(() => api.getTableDdl(context.connectionId, context.database, context.schema, table.name, isViewOrMaterializedView(table.table_type))) : "";
+        context.signal?.throwIfAborted();
+        context.onProgress?.({ current: ++completed, total: tables.length, objectName: table.name });
+        return ddl;
+      });
+      return tables.map((table, index) => {
+        const loadPlan = schemaDiffMetadataLoadPlan(isSchemaDiffView(table), context.options);
+        return {
+          name: table.name,
+          columns: loadPlan.columns ? (batch.columns[table.name] ?? []) : [],
+          indexes: loadPlan.indexes ? (batch.indexes[table.name] ?? []) : [],
+          foreignKeys: loadPlan.foreignKeys ? (batch.foreignKeys[table.name] ?? []) : [],
+          triggers: loadPlan.triggers ? (batch.triggers[table.name] ?? []) : [],
+          ddl: ddlByTable[index],
+        };
+      });
+    }
     return await mapWithConcurrency(tables, concurrency, async (table) => {
       context.signal?.throwIfAborted();
       const objectType = isViewOrMaterializedView(table.table_type);

@@ -346,6 +346,23 @@ test("defaults query-result export row limit settings", () => {
   assert.equal(normalizeEditorSettings({ queryExportKeysetOptimizationEnabled: "nope" as any }).queryExportKeysetOptimizationEnabled, true);
 });
 
+test("preserves an enabled row cap from upstream and a later opt-out after reload", async () => {
+  const key = "dbx-app-state:editor_settings";
+  await withMockLocalStorage({ [key]: JSON.stringify({ ...DEFAULT_EDITOR_SETTINGS, exportRowLimitEnabled: true, exportRowLimit: 2450 }) }, async () => {
+    setActivePinia(createPinia());
+    const settings = useSettingsStore();
+    await settings.initEditorSettings();
+    assert.equal(settings.editorSettings.exportRowLimitEnabled, true);
+    assert.equal(settings.editorSettings.exportRowLimit, 2450);
+    await settings.updateEditorSettingsAndPersist({ exportRowLimitEnabled: false });
+    setActivePinia(createPinia());
+    const reloaded = useSettingsStore();
+    await reloaded.initEditorSettings();
+    assert.equal(reloaded.editorSettings.exportRowLimitEnabled, false);
+    assert.equal(reloaded.editorSettings.exportRowLimit, 2450);
+  });
+});
+
 test("normalizes editor theme settings", () => {
   assert.equal(DEFAULT_EDITOR_SETTINGS.theme, "app");
   assert.equal(normalizeEditorSettings({}).theme, "app");

@@ -34,6 +34,8 @@ export interface SchemaDiffSessionConfig {
   targetSchema: string;
   sourceDbType: string;
   targetDbType: DatabaseType;
+  sourceDriverProfile?: string;
+  targetDriverProfile?: string;
   /**
    * Product type behind a JDBC `sourceDbType`/`targetDbType` (see
    * `schemaDiffEngineDatabaseType`). The diff engine and strict Oracle routine
@@ -237,6 +239,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
           database: input.sourceDatabase,
           schema: input.sourceSchema,
           dbType: input.sourceDbType,
+          driverProfile: input.sourceDriverProfile,
           options: sessionOptions,
           deferredDdlTables: schemaDiffDeferredDdlTables(input.sourceDbType, sourceTables, targetTables, sessionOptions.tableMappings),
           signal,
@@ -254,6 +257,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
           database: input.targetDatabase,
           schema: input.targetSchema,
           dbType: input.targetDbType,
+          driverProfile: input.targetDriverProfile,
           options: sessionOptions,
           deferredDdlTables: schemaDiffDeferredDdlTables(input.targetDbType, sourceTables, targetTables, sessionOptions.tableMappings),
           signal,

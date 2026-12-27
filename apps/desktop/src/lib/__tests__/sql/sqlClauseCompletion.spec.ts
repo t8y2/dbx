@@ -130,3 +130,16 @@ describe("UPDATE with the previous SELECT filter", () => {
     expect(complete(sql, {}, sql.indexOf("  WHERE") + 1).context.updateContinuation).toBeUndefined();
   });
 });
+
+describe("multi-table completion (#17168)", () => {
+  it.each(["JOIN ", "LEFT JOIN ", "STRAIGHT_JOIN ", ",", ", "])("offers tables after %j with semantic completion enabled", (suffix) => {
+    const sql = "SELECT * FROM customers" + (suffix.startsWith(",") ? "" : " ") + suffix;
+    const result = new SqlCompletionAnalysisEngine().analyze({ sql, cursor: sql.length, databaseType: "mysql", dialect: "mysql", semanticCompletionEnabled: true });
+    expect(result.positionalEligible).toBe(true);
+    if (sql.endsWith(" ")) expect(result.whitespaceContext).toBe("from");
+    expect(result.completionContext.suggestTables).toBe(true);
+  });
+  it.each(["SELECT * FROM t JOIN |orders", "SELECT * FROM t, |orders", "SELECT * FROM t WHERE a IN (1, |", "SELECT * FROM t ORDER BY a, |", "SELECT * FROM t JOIN x ON f(x.a, |"])("does not start a table list at %j", (source) => {
+    expect(sqlWhitespaceCompletionContext(source.replace("|", ""), source.indexOf("|"), { databaseType: "mysql" })).toBeNull();
+  });
+});

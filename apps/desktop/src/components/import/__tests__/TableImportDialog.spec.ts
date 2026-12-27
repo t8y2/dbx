@@ -10,6 +10,7 @@ const backend = vi.hoisted(() => ({
   getConfig: vi.fn(),
   getColumns: vi.fn(),
   importTableFile: vi.fn(),
+  previewTableImportCreateSql: vi.fn(),
   cancelTableImport: vi.fn(),
 }));
 vi.mock("@/lib/backend/api", () => ({
@@ -156,11 +157,14 @@ describe("TableImportDialog", () => {
 
   it("creates a table from the file when opened from the database", async () => {
     backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest): Promise<TableImportSummary> => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    backend.previewTableImportCreateSql.mockResolvedValue("CREATE TABLE incoming (id integer)");
     await openWithCsv();
     await click("Next");
     await click("Next");
+    await click("Preview CREATE TABLE SQL");
+    await vi.waitFor(() => expect(backend.previewTableImportCreateSql).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "db", database: "test", schema: "public", table: "incoming" })));
     await click("Start Import");
     await vi.waitFor(() => expect(buttons("Done")).toHaveLength(1));
-    expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject({ table: "incoming", createTable: true, batchSize: 5_000 });
+    expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject({ database: "test", table: "incoming", createTable: true, batchSize: 5_000 });
   });
 });

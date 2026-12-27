@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { createImeKeydownGuard } from "@/lib/common/imeKeydown";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type { CSSProperties } from "vue";
@@ -32,6 +33,7 @@ import {
   Play,
   Trash2,
   Settings,
+  Undo2,
   Upload,
   X,
 } from "@lucide/vue";
@@ -1044,7 +1046,32 @@ function fileTitleStyle(file: SavedSqlFile): CSSProperties | undefined {
 const renamingTarget = ref<{ type: "folder" | "file"; id: string } | null>(null);
 const renameValue = ref("");
 const renameInputRef = ref<HTMLInputElement | null>(null);
+const renameImeGuard = createImeKeydownGuard();
 let renameBlurTimer: number | undefined;
+
+function startRenameComposition() {
+  renameImeGuard.start();
+}
+
+function endRenameComposition() {
+  renameImeGuard.end();
+}
+
+function clearRenameCompositionEnd() {
+  renameImeGuard.clear();
+}
+
+function handleRenameEnter(event: KeyboardEvent) {
+  if (renameImeGuard.ownsKeydown(event)) return;
+  event.preventDefault();
+  void confirmRename();
+}
+
+function handleRenameEscape(event: KeyboardEvent) {
+  if (renameImeGuard.ownsKeydown(event)) return;
+  event.preventDefault();
+  cancelRename();
+}
 
 function cancelPendingRenameBlur() {
   if (renameBlurTimer === undefined) return;
@@ -1080,6 +1107,7 @@ function prepareRenameInput() {
   resetDragState();
   clearSelection();
   markSuppressedClick();
+  renameImeGuard.reset();
   renameInputRef.value = null;
 }
 
@@ -1118,6 +1146,7 @@ function startRenameFile(file: SavedSqlFile, options: { restoreFocusAfterEditorM
 async function confirmRename() {
   if (!renamingTarget.value) return;
   cancelPendingRenameBlur();
+  renameImeGuard.reset();
   const { type, id } = renamingTarget.value;
   const name = renameValue.value.trim();
   renamingTarget.value = null;
@@ -1136,6 +1165,7 @@ async function confirmRename() {
 
 function cancelRename() {
   cancelPendingRenameBlur();
+  renameImeGuard.reset();
   renamingTarget.value = null;
   renameValue.value = "";
 }
@@ -1173,9 +1203,7 @@ async function executeBatchDelete() {
   const folderIds = Array.from(selectedFolderIds.value);
 
   // Delete files first, then folders
-  for (const fileId of fileIds) {
-    await savedSqlStore.deleteFile(fileId);
-  }
+  await savedSqlStore.deleteFiles(fileIds);
   for (const folderId of folderIds) {
     await savedSqlStore.deleteFolder(folderId);
   }
@@ -1183,6 +1211,16 @@ async function executeBatchDelete() {
   showBatchDeleteConfirm.value = false;
   clearSelection();
   toast(t("sqlLibrary.batchDeleteSuccess", { count: fileIds.length + folderIds.length }), 2000);
+}
+
+async function undoFileOperation() {
+  try {
+    const failures = await savedSqlStore.undoFileOperation();
+    if (failures.length > 0) toast(savedSqlBatchErrorMessage(failures, t), 5000);
+  } catch (error) {
+    console.warn("[DBX][saved-sql:undo:error]", error);
+    toast(t("sqlLibrary.undoFileOperationFailed", { message: savedSqlErrorMessage(error, t) }), 5000);
+  }
 }
 
 async function moveFilesToFolder(fileIds: string[], folderId?: string) {
@@ -2044,6 +2082,11 @@ defineExpose({
       <SqlLibraryStorageHelp />
       <span v-if="hasSelection" class="text-[12px] text-muted-foreground ml-1">({{ selectedCount }})</span>
       <span class="flex-1" />
+      <LightTooltip :text="t('sqlLibrary.undoFileOperation')" side="bottom" :delay="0" nowrap :disabled="!savedSqlStore.canUndoFileOperation">
+        <Button variant="ghost" size="icon" class="h-5 w-5" :aria-label="t('sqlLibrary.undoFileOperation')" :disabled="!savedSqlStore.canUndoFileOperation" @click="undoFileOperation">
+          <Undo2 class="h-3 w-3" />
+        </Button>
+      </LightTooltip>
       <LightTooltip :text="t('sqlLibrary.collapseAll')" side="bottom" :delay="0" :close-delay="0" nowrap :disabled="!hasAnyFolder()">
         <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="!hasAnyFolder()" @click="collapseAllFolders">
           <ChevronsDownUp class="h-3 w-3" />
@@ -2112,7 +2155,7 @@ defineExpose({
     </div>
 
     <div ref="libraryTree" tabindex="0" class="min-h-0 flex-1 overflow-y-auto py-1 focus:outline-none" @mouseenter="pointerInsideLibraryTree = true" @mouseleave="pointerInsideLibraryTree = false">
-      <CustomContextMenu :items="contextMenuItems" @close="clearContextTarget">
+      <CustomContextMenu :items="() => contextMenuItems" @close="clearContextTarget">
         <template #default="{ onContextMenu }">
           <div
             class="h-full"
@@ -2175,8 +2218,11 @@ defineExpose({
                     data-preserve-editor-focus
                     data-no-drag="true"
                     class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-[13px] outline-none"
-                    @keydown.enter.prevent="confirmRename"
-                    @keydown.escape.prevent="cancelRename"
+                    @keydown.enter="handleRenameEnter"
+                    @compositionstart="startRenameComposition"
+                    @compositionend="endRenameComposition"
+                    @keyup="clearRenameCompositionEnd"
+                    @keydown.escape="handleRenameEscape"
                     @focus="handleRenameInputFocus"
                     @blur="handleRenameInputBlur"
                     @mousedown.stop
@@ -2230,8 +2276,11 @@ defineExpose({
                       data-preserve-editor-focus
                       data-no-drag="true"
                       class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-[13px] outline-none"
-                      @keydown.enter.prevent="confirmRename"
-                      @keydown.escape.prevent="cancelRename"
+                      @keydown.enter="handleRenameEnter"
+                      @compositionstart="startRenameComposition"
+                      @compositionend="endRenameComposition"
+                      @keyup="clearRenameCompositionEnd"
+                      @keydown.escape="handleRenameEscape"
                       @focus="handleRenameInputFocus"
                       @blur="handleRenameInputBlur"
                       @mousedown.stop

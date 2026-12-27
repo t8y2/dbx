@@ -32,6 +32,7 @@ import {
   Play,
   Trash2,
   Settings,
+  Undo2,
   Upload,
   X,
 } from "@lucide/vue";
@@ -1172,9 +1173,7 @@ async function executeBatchDelete() {
   const folderIds = Array.from(selectedFolderIds.value);
 
   // Delete files first, then folders
-  for (const fileId of fileIds) {
-    await savedSqlStore.deleteFile(fileId);
-  }
+  await savedSqlStore.deleteFiles(fileIds);
   for (const folderId of folderIds) {
     await savedSqlStore.deleteFolder(folderId);
   }
@@ -1182,6 +1181,16 @@ async function executeBatchDelete() {
   showBatchDeleteConfirm.value = false;
   clearSelection();
   toast(t("sqlLibrary.batchDeleteSuccess", { count: fileIds.length + folderIds.length }), 2000);
+}
+
+async function undoFileOperation() {
+  try {
+    const failures = await savedSqlStore.undoFileOperation();
+    if (failures.length > 0) toast(savedSqlBatchErrorMessage(failures, t), 5000);
+  } catch (error) {
+    console.warn("[DBX][saved-sql:undo:error]", error);
+    toast(t("sqlLibrary.undoFileOperationFailed", { message: savedSqlErrorMessage(error, t) }), 5000);
+  }
 }
 
 async function moveFilesToFolder(fileIds: string[], folderId?: string) {
@@ -1923,6 +1932,11 @@ defineExpose({
       <SqlLibraryStorageHelp />
       <span v-if="hasSelection" class="text-[12px] text-muted-foreground ml-1">({{ selectedCount }})</span>
       <span class="flex-1" />
+      <LightTooltip :text="t('sqlLibrary.undoFileOperation')" side="bottom" :delay="0" nowrap :disabled="!savedSqlStore.canUndoFileOperation">
+        <Button variant="ghost" size="icon" class="h-5 w-5" :aria-label="t('sqlLibrary.undoFileOperation')" :disabled="!savedSqlStore.canUndoFileOperation" @click="undoFileOperation">
+          <Undo2 class="h-3 w-3" />
+        </Button>
+      </LightTooltip>
       <LightTooltip :text="t('sqlLibrary.collapseAll')" side="bottom" :delay="0" :close-delay="0" nowrap :disabled="!hasAnyFolder()">
         <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="!hasAnyFolder()" @click="collapseAllFolders">
           <ChevronsDownUp class="h-3 w-3" />
@@ -1991,7 +2005,7 @@ defineExpose({
     </div>
 
     <div ref="libraryTree" class="min-h-0 flex-1 overflow-y-auto py-1">
-      <CustomContextMenu :items="contextMenuItems" @close="clearContextTarget">
+      <CustomContextMenu :items="() => contextMenuItems" @close="clearContextTarget">
         <template #default="{ onContextMenu }">
           <div
             class="h-full"

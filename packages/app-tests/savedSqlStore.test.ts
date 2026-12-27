@@ -13,8 +13,9 @@ const apiMock = vi.hoisted(() => ({
   loadSavedSqlFile: vi.fn<(id: string) => Promise<SavedSqlFile | null>>(),
   saveSavedSqlFolder: vi.fn<(folder: SavedSqlFolder) => Promise<SavedSqlFolder>>(),
   updateSavedSqlTargets: vi.fn(async (updates: SavedSqlTargetUpdate[]): Promise<(string | null)[]> => updates.map(() => null)),
-  deleteSavedSqlFile: vi.fn(async (_id: string) => {}),
-  saveSavedSqlFile: vi.fn<(file: SavedSqlFile) => Promise<SavedSqlFile>>(),
+  deleteSavedSqlFile: vi.fn<(id: string, undoSnapshot?: boolean) => Promise<SavedSqlFile | null>>(),
+  saveSavedSqlFile: vi.fn<(file: SavedSqlFile, restore?: boolean) => Promise<SavedSqlFile>>(),
+  restoreSavedSqlFileLocation: vi.fn<(id: string, fromFolderId: string | undefined, toFolderId: string | undefined, orderIndex: number) => Promise<void>>(),
   syncSavedSqlDirectory: vi.fn<() => Promise<void>>(),
 }));
 
@@ -25,7 +26,9 @@ beforeEach(() => {
   apiMock.loadSavedSqlLibrary.mockResolvedValue({ folders: [], files: [] });
   apiMock.loadSavedSqlFile.mockResolvedValue(null);
   apiMock.saveSavedSqlFolder.mockImplementation(async (folder) => folder);
+  apiMock.deleteSavedSqlFile.mockResolvedValue(null);
   apiMock.saveSavedSqlFile.mockImplementation(async (file) => file);
+  apiMock.restoreSavedSqlFileLocation.mockResolvedValue();
   apiMock.syncSavedSqlDirectory.mockResolvedValue();
   vi.clearAllMocks();
 });
@@ -1694,6 +1697,82 @@ test("a queued delete survives a failed batch without recreating the file", asyn
   assert.equal(apiMock.deleteSavedSqlFile.mock.calls.length, 1);
   assert.equal(store.getFile(files[0].id), undefined);
   assert.equal(store.getFile("other")?.database, "first");
+});
+
+test("undoing a batch deletion restores later files and retries only the conflict", async () => {
+  const first = targetReservationFile({ id: "blocked", name: "blocked.sql" });
+  const second = targetReservationFile({ id: "restorable", name: "restorable.sql", folderId: "another-folder" });
+  const stored = new Map([first, second].map((file) => [file.id, file]));
+  const conflict = new Error("The original SQL library folder no longer exists.");
+  let folderExists = false;
+  apiMock.loadSavedSqlLibrary.mockImplementation(async () => ({ folders: [], files: [...stored.values()] }));
+  apiMock.deleteSavedSqlFile.mockImplementation(async (id, snapshot) => {
+    const file = stored.get(id);
+    stored.delete(id);
+    return snapshot ? (file ?? null) : null;
+  });
+  apiMock.saveSavedSqlFile.mockImplementation(async (file, restore) => {
+    assert.equal(restore, true);
+    if (file.id === first.id && !folderExists) throw conflict;
+    stored.set(file.id, file);
+    return file;
+  });
+  const store = useSavedSqlStore();
+  await store.initFromStorage();
+  await store.deleteFiles([first.id, second.id]);
+
+  assert.deepEqual(await store.undoFileOperation(), [{ fileName: first.name, error: conflict }]);
+  assert.equal(store.getFile(first.id), undefined);
+  assert.equal(store.getFile(second.id)?.sql, second.sql);
+  assert.equal(store.canUndoFileOperation, true);
+
+  folderExists = true;
+  assert.deepEqual(await store.undoFileOperation(), []);
+  assert.equal(store.getFile(first.id)?.sql, first.sql);
+  assert.equal(store.canUndoFileOperation, false);
+  assert.deepEqual(apiMock.saveSavedSqlFile.mock.calls.map(([file]) => file.id), [first.id, second.id, first.id]);
+});
+
+test("retrying a failed move restores the original order without moving successful files again", async () => {
+  const first = targetReservationFile({ id: "first", name: "first.sql", orderIndex: 0 });
+  const second = targetReservationFile({ id: "second", name: "second.sql", orderIndex: 1 });
+  const third = targetReservationFile({ id: "third", name: "third.sql", orderIndex: 2 });
+  const stored = new Map([first, second, third].map((file) => [file.id, file]));
+  const conflict = new Error("The SQL file was moved or deleted in another window.");
+  let firstMovedElsewhere = true;
+  apiMock.loadSavedSqlLibrary.mockImplementation(async () => ({ folders: [], files: [...stored.values()] }));
+  apiMock.saveSavedSqlFile.mockImplementation(async (file) => {
+    stored.set(file.id, { ...stored.get(file.id), ...file });
+    return file;
+  });
+  apiMock.restoreSavedSqlFileLocation.mockImplementation(async (id, from, to, orderIndex) => {
+    if (id === first.id && firstMovedElsewhere) throw conflict;
+    const file = stored.get(id)!;
+    assert.equal(file.folderId, from);
+    for (const sibling of stored.values()) {
+      if (sibling.folderId === to && (sibling.orderIndex ?? 0) >= orderIndex) {
+        stored.set(sibling.id, { ...sibling, orderIndex: (sibling.orderIndex ?? 0) + 1 });
+      }
+    }
+    stored.set(id, { ...file, folderId: to, orderIndex });
+  });
+  const store = useSavedSqlStore();
+  await store.initFromStorage();
+  await store.moveFilesToFolder([first.id, second.id], "destination");
+
+  assert.deepEqual(await store.undoFileOperation(), [{ fileName: first.name, error: conflict }]);
+  assert.deepEqual(store.filesInFolder("folder-1").map((file) => file.id), [second.id, third.id]);
+  assert.equal(store.canUndoFileOperation, true);
+
+  firstMovedElsewhere = false;
+  assert.deepEqual(await store.undoFileOperation(), []);
+  assert.deepEqual(store.filesInFolder("folder-1").map((file) => file.id), [first.id, second.id, third.id]);
+  assert.equal(store.canUndoFileOperation, false);
+  assert.deepEqual(apiMock.restoreSavedSqlFileLocation.mock.calls.map(([id, , , index]) => [id, index]), [
+    [first.id, 0],
+    [second.id, 0],
+    [first.id, 0],
+  ]);
 });
 
 test("a no-op batch preserves a default's schema and skips persistence", async () => {

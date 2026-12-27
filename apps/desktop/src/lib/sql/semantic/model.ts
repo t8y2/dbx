@@ -722,7 +722,10 @@ function parseCteBodyProjectionShapes(dialect: SqlSemanticDialectAdapter, bodyTo
     if (shape?.output) outputs.push(shape.output);
     if (shape?.star) stars.push(shape.star);
   }
-  return { outputs, stars, parts };
+  // Navigation needs all set operands for lineage, while each projected star
+  // inherits its output names from the sources of the first operand only.
+  const branchEnd = stars.length ? bodyTokens.find((token) => token.depth === selectDepth && token.kind === "word" && SET_OPERATORS.has(token.normalized))?.span.start : undefined;
+  return { outputs, stars, parts, branchEnd };
 }
 
 /** Parses row sources visible inside one CTE body; preceding CTEs are in scope for chaining. */
@@ -794,7 +797,7 @@ function parseCteSources(state: ParseState): SqlSemanticRowSource[] {
     if (enrich && bodyTokens.length <= CTE_ENRICHMENT_BODY_TOKEN_LIMIT) {
       const shapes = parseCteBodyProjectionShapes(state.dialect, bodyTokens);
       cteStars = shapes.stars;
-      if (cteStars.length) cteProjection = { parts: shapes.parts, aliases: explicitColumns.length ? bodyColumns : undefined };
+      if (cteStars.length) cteProjection = { parts: shapes.parts, aliases: explicitColumns.length ? bodyColumns : undefined, branchEnd: shapes.branchEnd };
       if (explicitColumns.length > 0) {
         // Explicit `WITH c(a,b)` names win; body projection origins are inherited positionally
         // so hover comments can still trace through the list, while navigation lands on list items.
@@ -929,7 +932,7 @@ function parseSubquerySource(state: ParseState, openIndex: number, introducer: s
       // Outer column aliases rename the outputs so `x.a` resolves; tracing stays on the body side.
       cteOutputs: applyDerivedTableColumnAliases(shapes.outputs, shapes.stars, alias.columns),
       cteStars: shapes.stars,
-      ...(shapes.stars.length ? { cteProjection: { parts: shapes.parts, aliases: alias.columns } } : {}),
+      ...(shapes.stars.length ? { cteProjection: { parts: shapes.parts, aliases: alias.columns, branchEnd: shapes.branchEnd } } : {}),
       // Enrichment stops here: derived tables nested inside this inline view are not parsed again,
       // so depth can never re-parse arbitrarily nested views on every model build.
       bodySources: parseCteBodySources({ ...state, enrichDerivedTables: false }, bodyTokens, state.cteSources),

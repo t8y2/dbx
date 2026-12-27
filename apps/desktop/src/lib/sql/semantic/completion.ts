@@ -136,6 +136,7 @@ function collectCteStarExpansion(model: SqlSemanticModel, definition: SqlSemanti
       continue;
     }
     for (const source of definition.bodySources ?? []) {
+      if (definition.cteProjection.branchEnd !== undefined && source.sourceSpan.start >= definition.cteProjection.branchEnd) continue;
       if (!starMatchesBodySource(model.dialectId, source, part.qualifierParts)) continue;
       if (source.kind === "cte" || source.kind === "subquery") {
         const upstream = source.kind === "cte" ? boundCteDefinition(model, source) : source;
@@ -451,6 +452,16 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
   const suggestRoutines = scope.kind === "routine" || (suggestColumns && base.suggestRoutines && !base.exclusiveColumnSuggestions);
   const projectionAliases = sqlSemanticProjectionAliasColumns(model).map((column) => column.name);
 
+  // A nested SELECT can activate the scoped parser. Preserve its visibility
+  // rules, but retain star projections for the CTE references it kept.
+  if (base.referencedTablesScoped) {
+    const semanticReferences = referencedTables;
+    referencedTables = base.referencedTables.map((ref) => {
+      if (ref.kind !== "cte" || ref.columns?.length) return ref;
+      return semanticReferences.find((source) => source.cteProjection && source.alias === ref.alias && sqlSemanticSourceNamesEqual(model.dialectId, source.name, ref.name)) ?? ref;
+    });
+  }
+
   return {
     ...base,
     replacementRange: replacementRangeAlignedWithPrefix(model, prefix, replacementRange),
@@ -467,7 +478,7 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
     exclusiveRoutineSuggestions: scope.kind === "routine",
     prioritizeSelectAliases: base.prioritizeSelectAliases || projectionAliases.length > 0,
     selectAliases: projectionAliases.length > 0 ? projectionAliases : base.selectAliases,
-    referencedTables: base.referencedTablesScoped ? base.referencedTables : referencedTables.length > 0 ? referencedTables : base.referencedTables,
+    referencedTables: referencedTables.length > 0 ? referencedTables : base.referencedTables,
     insertTable: model.cursorIntent.kind === "insert_column" ? mutationTarget?.name : base.insertTable,
     insertDatabase: model.cursorIntent.kind === "insert_column" ? mutationDatabase : base.insertDatabase,
     insertSchema: model.cursorIntent.kind === "insert_column" ? mutationSchema : base.insertSchema,

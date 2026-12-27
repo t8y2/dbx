@@ -4,7 +4,8 @@ import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStor
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { canReloadUnavailableDataTab, restoredDataTabReloadFilters } from "@/lib/table/tableDataRefresh";
 import { defaultViewForResult } from "@/lib/query/queryResultDefaultView";
-import { extractNeo4jNodeCells, projectNeo4jNodeResult } from "@/lib/neo4j/neo4jNodeResult";
+import { markQueryResultRowsRaw } from "@/lib/query/results/resultPayload";
+import { projectNeo4jNodeResult } from "@/lib/neo4j/neo4jNodeResult";
 import { useNeo4jNodeTableResult } from "@/composables/useNeo4jNodeTableResult";
 import type { DataGridExportSheet } from "@/composables/useDataGridExport";
 import { extractGraphCells, graphPropertyFromUpdateResult, type GraphEdge, type GraphNode, type GraphProperty, type GraphResult } from "@/lib/graph/graphResult";
@@ -956,8 +957,7 @@ async function fetchGridResultForExport(onProgress?: (info: { rowsExported: numb
   const isNeo4j = activeEffectiveDatabaseType.value === "neo4j";
   const result = await queryStore.fetchTabResultForExport(tabId, onProgress, probeRowLimit);
   if (!result || !isNeo4j) return result;
-  extractNeo4jNodeCells(result);
-  extractGraphCells(result);
+  markQueryResultRowsRaw(result);
   return projectNeo4jNodeResult(result);
 }
 function captureGridResultForExport() {
@@ -967,8 +967,7 @@ function captureGridResultForExport() {
   return async (onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void, control?: ExportReadControl) => {
     const result = await fetch(onProgress, control);
     if (!result || !isNeo4j) return result;
-    extractNeo4jNodeCells(result);
-    extractGraphCells(result);
+    markQueryResultRowsRaw(result);
     return projectNeo4jNodeResult(result);
   };
 }
@@ -985,6 +984,14 @@ async function loadQueryResultSourceDdl(): Promise<string | undefined> {
     txnSessionId: props.activeTab.autoCommit === false ? props.activeTab.txnSessionId : undefined,
   });
 }
+function executeResultFilterInNewTab(sql: string) {
+  const connectionId = activeResultConnectionId.value;
+  if (!connectionId) return;
+  const catalog = activeResultExecutionTarget.value?.catalog ?? props.activeTab.catalog;
+  const tabId = queryStore.createTab(connectionId, activeResultDatabase.value, t("grid.filterValueOnServer"), "query", activeResultSchema.value, sql, catalog, { forceNew: true });
+  emit("executeSql", tabId, sql);
+}
+
 function openQueryResultTransfer() {
   if (props.activeTab.result) {
     queryResultTransferSourceTabId.value = props.activeTab.id;
@@ -1079,17 +1086,19 @@ watch(
     tabId: props.activeTab.id,
     displayMode: resultRunDisplayMode.value,
     runIds: resultRuns.value.map((run) => run.id),
-    activeRunId: props.activeTab.activeResultRunId,
+    activeRunId: activeResultRunItem.value?.id,
+    pending: activeResultRunItem.value?.pending,
   }),
   (current, previous) => {
     const switchedTab = current.tabId !== previous.tabId;
     const switchedDisplayMode = current.displayMode !== previous.displayMode;
     const activeRunChanged = current.activeRunId !== previous.activeRunId;
 
-    // Appending a fresh result must keep the user's horizontal position stable.
+    // Explicit new tabs should be visible immediately. Automatically appended
+    // results keep the user's horizontal position stable.
     // Reused result slots, tab/display-mode changes, and keyboard/close flows
     // still reveal the active run when it may be outside the visible strip.
-    if (switchedTab || switchedDisplayMode || (activeRunChanged && !resultRunIdsWereAppended(previous.runIds, current.runIds))) {
+    if (switchedTab || switchedDisplayMode || (activeRunChanged && (current.pending || !resultRunIdsWereAppended(previous.runIds, current.runIds)))) {
       revealActiveResultRunAfterRender();
       return;
     }
@@ -2117,11 +2126,11 @@ function openPluginResultView(pluginId: string, contributionId: string, label: s
   });
 }
 
-async function exportResultArchive() {
+async function exportResultArchive(compact = false) {
   if (resultArchiveExporting.value) return;
   resultArchiveExporting.value = true;
   try {
-    const bytes = await queryStore.exportResultArchive(props.activeTab.id);
+    const bytes = await queryStore.exportResultArchive(props.activeTab.id, compact);
     if (!bytes) {
       toast(t("tabs.resultArchiveUnavailable"), 4000);
       return;
@@ -2148,6 +2157,7 @@ function beginResultInteraction() {
 }
 
 async function removeResultRun(runId: string) {
+  if (props.activeTab.pendingResultRun?.id === runId) return;
   if (executionCompletion) executionCompletion.revoked = true;
   const removedActiveRun = props.activeTab.activeResultRunId === runId;
   const tab = props.activeTab;
@@ -2192,6 +2202,9 @@ function saveResultRunRename() {
 }
 
 function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): ContextMenuItem[] {
+  if (run.pending) return [];
+  const savedRuns = props.activeTab.resultRuns ?? [];
+  const index = savedRuns.findIndex((item) => item.id === run.id);
   return [
     {
       label: t("tabs.renameResultRun"),
@@ -2214,19 +2227,19 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
     {
       label: t("tabs.closeOtherResultRuns"),
       action: () => void closeResultRange(run.id, "closeOtherResultRuns"),
-      disabled: resultRuns.value.length <= 1,
+      disabled: savedRuns.length <= 1,
       icon: X,
     },
     {
       label: t("tabs.closeResultRunsToLeft"),
       action: () => void closeResultRange(run.id, "closeResultRunsToLeft"),
-      disabled: resultRuns.value.findIndex((item) => item.id === run.id) <= 0,
+      disabled: index <= 0,
       icon: X,
     },
     {
       label: t("tabs.closeResultRunsToRight"),
       action: () => void closeResultRange(run.id, "closeResultRunsToRight"),
-      disabled: resultRuns.value.findIndex((item) => item.id === run.id) >= resultRuns.value.length - 1,
+      disabled: index >= savedRuns.length - 1,
       icon: X,
     },
   ];
@@ -2284,7 +2297,7 @@ async function focusResultRunByIndex(index: number) {
   const tab = props.activeTab;
   if (!(await selectResultRun(run.id))) return;
   await nextTick();
-  if (tab !== props.activeTab || tab.activeResultRunId !== run.id || resultRuns.value[index]?.id !== run.id) return;
+  if (tab !== props.activeTab || activeResultRunItem.value?.id !== run.id || resultRuns.value[index]?.id !== run.id) return;
   const runTabs = resultTabsScrollerRef.value?.querySelectorAll<HTMLElement>("[data-result-run-tab]");
   const runTab = runTabs?.[index];
   runTab?.focus({ preventScroll: true });
@@ -2869,19 +2882,23 @@ defineExpose({
                             type="button"
                             role="tab"
                             data-result-run-tab
+                            :aria-busy="run.pending"
                             :tabindex="run.active ? 0 : -1"
                             :aria-selected="run.active"
                             :data-active-result-run="run.active ? 'true' : undefined"
-                            class="flex h-full select-none items-center gap-1 whitespace-nowrap pl-2.5 pr-1 text-xs font-medium outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                            class="flex h-full select-none items-center gap-1 whitespace-nowrap pl-2.5 text-xs font-medium outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                            :class="run.pending ? 'pr-2.5' : 'pr-1'"
                             @click="selectResultRunFromTab(run.id)"
                             @keydown="onResultRunTabKeydown($event, runIndex)"
                             @mousedown.middle.stop.prevent="removeResultRun(run.id)"
                           >
                             <span v-if="resultRunColor(run.id)" data-result-connection-color class="h-2 w-2 shrink-0 rounded-full" :style="{ backgroundColor: resultRunColor(run.id) }" aria-hidden="true" />
-                            <Pin v-if="run.pinned" class="h-3 w-3 shrink-0 fill-current text-primary" />
+                            <Loader2 v-if="run.pending" class="h-3 w-3 shrink-0 animate-spin text-primary" />
+                            <Pin v-else-if="run.pinned" class="h-3 w-3 shrink-0 fill-current text-primary" />
                             {{ run.title || run.sourceLabel || resultRunFallbackLabel(run.sequence) }}
                           </button>
                           <button
+                            v-if="!run.pending"
                             type="button"
                             class="mr-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                             :title="t('tabs.removeRun', { n: run.sequence })"
@@ -2900,6 +2917,7 @@ defineExpose({
                     <DropdownMenuTrigger as-child>
                       <Button variant="ghost" size="sm" class="h-6 max-w-48 gap-1 px-2 text-xs">
                         <span v-if="activeResultColor" data-result-connection-color class="h-2 w-2 shrink-0 rounded-full" :style="{ backgroundColor: activeResultColor }" aria-hidden="true" />
+                        <Loader2 v-if="activeResultRunItem?.pending" class="h-3 w-3 shrink-0 animate-spin text-primary" />
                         <span class="min-w-0 truncate">{{ activeResultRunItem ? activeResultRunItem.title || activeResultRunItem.sourceLabel || resultRunFallbackLabel(activeResultRunItem.sequence) : t("tabs.resultRuns") }}</span>
                         <ChevronDown class="h-3.5 w-3.5 shrink-0" />
                       </Button>
@@ -2908,11 +2926,13 @@ defineExpose({
                       <CustomContextMenu v-for="run in resultRuns" :key="run.id" :items="() => resultRunContextMenuItems(run)" v-slot="{ onContextMenu }">
                         <DropdownMenuItem class="flex items-center gap-2 pr-1" @select="selectResultRunFromTab(run.id)" @contextmenu="onContextMenu" @mousedown.middle.stop.prevent="removeResultRun(run.id)">
                           <span v-if="resultRunColor(run.id)" data-result-connection-color class="h-2 w-2 shrink-0 rounded-full" :style="{ backgroundColor: resultRunColor(run.id) }" aria-hidden="true" />
-                          <Check v-if="run.active" class="h-3.5 w-3.5 shrink-0" />
+                          <Loader2 v-if="run.pending" class="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+                          <Check v-else-if="run.active" class="h-3.5 w-3.5 shrink-0" />
                           <span v-else class="h-3.5 w-3.5 shrink-0" />
                           <Pin v-if="run.pinned" class="h-3 w-3 shrink-0 fill-current text-primary" />
                           <span class="min-w-0 flex-1 truncate">{{ run.title || run.sourceLabel || resultRunFallbackLabel(run.sequence) }}</span>
                           <button
+                            v-if="!run.pending"
                             type="button"
                             class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
                             :title="t('tabs.removeRun', { n: run.sequence })"
@@ -3582,6 +3602,7 @@ defineExpose({
                 :full-export-result="fetchGridResultForExport"
                 :capture-full-export-result="captureGridResultForExport"
                 :capture-query-result-export-request="hasNeo4jNodes ? undefined : (queued: boolean) => queryStore.captureQueryResultExportRequest(activeTab.id, queued)"
+                :on-execute-result-filter="executeResultFilterInNewTab"
                 :transfer-query-result="openQueryResultTransfer"
                 :query-result-export-request="
                   hasNeo4jNodes

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { shouldAutoRevealExportedFile, revealExportedFile, notifyExportComplete } from "@/lib/export/exportReveal";
+import { previewLocale, restoreLocalePreview } from "@/i18n";
 
 const mocks = vi.hoisted(() => ({
   isTauriRuntime: vi.fn(),
@@ -151,6 +152,30 @@ describe("exportReveal", () => {
       const action = toast.mock.calls[0][2];
       action.onClick();
       expect(mocks.revealExportedPath).toHaveBeenCalledWith("/path/to/result.csv");
+    });
+
+    it.each([
+      { locale: "en", label: "Failed to open folder: Permission denied" },
+      { locale: "zh-CN", label: "打开文件夹失败：Permission denied" },
+    ] as const)("shows the $locale failure toast when opening the folder fails", async ({ locale, label }) => {
+      await previewLocale(locale);
+      try {
+        mocks.isTauriRuntime.mockReturnValue(true);
+        mocks.revealExportedPath.mockRejectedValueOnce(new Error("Permission denied"));
+        const toast = vi.fn();
+
+        notifyExportComplete({
+          filePath: "/tmp/exported.csv",
+          message: "Exported",
+          openFolderLabel: "Open Folder",
+          toast,
+        });
+        const action = toast.mock.calls[0][2];
+        action.onClick();
+        await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(label, 5000));
+      } finally {
+        await restoreLocalePreview();
+      }
     });
 
     it("auto-reveals the file when autoOpenExportFolder is enabled", () => {

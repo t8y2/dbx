@@ -77,6 +77,54 @@ describe("WITH CTE columns in SELECT completion (#17428)", () => {
     expect(completeColumns(prefix + "c.user_k| FROM c").labels).toEqual(["user_key"]);
   });
 
+  it.each(["UNION ALL", "INTERSECT", "EXCEPT"])("uses only the first branch's star columns across %s", (operator) => {
+    const columnsByTable = new Map(metadata.columnsByTable);
+    columnsByTable.set(
+      "payments",
+      ["payment_id", "payer", "amount"].map((name) => ({ name, table: "payments", dataType: "bigint" })),
+    );
+    const { context, labels } = completeColumns(`WITH c AS (SELECT * FROM orders ${operator} SELECT * FROM payments) SELECT c.| FROM c`, { columnsByTable });
+    expect(context.referencedTables[0]?.starSources?.map((ref) => ref.name)).toEqual(["orders"]);
+    expect(labels).toEqual(["id", "user_id", "total_amount"]);
+  });
+
+  it("keeps JOIN sources after a nested UNION and excludes its later branches", () => {
+    const columnsByTable = new Map(metadata.columnsByTable);
+    columnsByTable.set("accounts", [
+      { name: "account_id", table: "accounts", dataType: "int" },
+      { name: "login", table: "accounts", dataType: "varchar" },
+    ]);
+    const { labels } = completeColumns("WITH c AS (SELECT * FROM (SELECT * FROM users UNION ALL SELECT * FROM accounts) x JOIN orders o ON x.id = o.user_id) SELECT c.| FROM c", { columnsByTable });
+    expect(labels.sort()).toEqual(["id", "total_amount", "user_id", "username"]);
+  });
+
+  it("renames each reference's duplicate columns before deduplication and prefix filtering", () => {
+    const columnsByTable = new Map(metadata.columnsByTable);
+    columnsByTable.set("orders", [
+      { name: "id", table: "orders", dataType: "bigint", comment: "Order ID" },
+      { name: "amount", table: "orders", dataType: "decimal" },
+    ]);
+    columnsByTable.set("users", [
+      { name: "id", table: "users", dataType: "bigint", comment: "User ID" },
+      { name: "username", table: "users", dataType: "varchar" },
+    ]);
+    const prefix = "WITH c AS (SELECT o.*, u.* FROM orders o JOIN users u ON o.id = u.id) SELECT ";
+    const from = " FROM c AS x(order_id, amount, user_id, username)";
+    const options = { databaseType: "postgres" as const, columnsByTable };
+    const { labels, items } = completeColumns(prefix + "x.|" + from, options);
+    expect(labels.sort()).toEqual(["amount", "order_id", "user_id", "username"]);
+    expect(items.find((item) => item.label === "user_id")?.comment).toBe("User ID");
+    expect(completeColumns(prefix + "x.user_i|" + from, options).labels).toEqual(["user_id"]);
+    const join = from + " JOIN c AS y(a,b,c,d) ON x.order_id = y.a";
+    expect(completeColumns(prefix + "x.|" + join, options).labels.sort()).toEqual(labels);
+    expect(completeColumns(prefix + "y.|" + join, options).labels.sort()).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("keeps unresolved slots before applying outer column aliases", () => {
+    const { labels } = completeColumns("WITH c AS (SELECT m.*, 1 AS tail FROM missing m) SELECT x.| FROM c AS x(first)", { databaseType: "postgres" });
+    expect(labels.sort()).toEqual(["first", "tail"]);
+  });
+
   it("binds quoted CTE references to the matching PostgreSQL definition across chained stars", () => {
     const prefix = 'WITH "C" AS (SELECT * FROM orders), "c" AS (SELECT * FROM users)';
     const options = { databaseType: "postgres" as const };
@@ -96,6 +144,12 @@ describe("WITH CTE columns in SELECT completion (#17428)", () => {
     for (const name of ["first_id", "second_id"]) {
       expect(items.find((item) => item.label === name)?.comment).toBe("Order ID");
     }
+  });
+
+  it("preserves a mixed-case PostgreSQL schema selected in the editor for star lookups", () => {
+    const columnsByTable = new Map([["Tenant.Orders:quoted:s=1:t=1", [{ name: "tenant_id", table: "Orders" }]]]);
+    const { labels } = completeColumns('WITH c AS (SELECT * FROM "Orders") SELECT c.| FROM c', { databaseType: "postgres", currentSchema: "Tenant", columnsByTable });
+    expect(labels).toEqual(["tenant_id"]);
   });
 
   it.each(["postgres", "dameng", "oracle"] as const)("preserves quoted schema and table identity in %s star lookups", (databaseType) => {

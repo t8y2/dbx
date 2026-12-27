@@ -1,13 +1,14 @@
 // @vitest-environment happy-dom
 
-import { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { reactive, shallowRef } from "vue";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { QueryEditorProps } from "../queryEditorTypes";
-import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import { buildSqlCompletionItemsFromContext, type SqlCompletionColumn, type SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import { analyzeSqlCompletion } from "@/lib/sql/sqlCompletionAnalysis";
+import { sqlSnippetDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 
 import { COMPLETION_TABLE_PREFETCH_LIMIT, type PersistedCompletionTables } from "@/lib/metadata/completionCachePersistence";
 
@@ -24,7 +25,7 @@ afterEach(() => {
 function createHarness(overrides: Partial<QueryEditorProps> = {}) {
   const props = reactive<QueryEditorProps>({ modelValue: "SELECT id FROM users", databaseType: "postgres", dialect: "postgres", connectionId: "connection", database: "demo", schema: "public", ...overrides });
   const store = {
-    getConfig: vi.fn(() => undefined),
+    getConfig: vi.fn((): JdbcDialectConnection | undefined => undefined),
     completionCacheRevision: vi.fn(() => 0),
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
     lookupLocalCompletionColumns: vi.fn((): SqlCompletionColumn[] => []),
@@ -49,6 +50,80 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
 }
 
 describe("QueryEditor completion persistence", () => {
+  it("reads a quoted Kingbase star from the same cache key in Oracle mode", () => {
+    const { metadata, store } = createHarness({ databaseType: "kingbase", schema: "PUBLIC" });
+    const config = { db_type: "kingbase" as const, database_info: { compatibilityMode: "oracle" } };
+    store.getConfig.mockReturnValue(config);
+    const sql = 'WITH c AS (SELECT * FROM "Sales"."Orders") SELECT c. FROM c';
+    const { completionContext } = analyzeSqlCompletion({ sql, cursor: sql.indexOf(" FROM c"), databaseType: "kingbase", semanticCompletionEnabled: true });
+    const source = completionContext.referencedTables[0]!.starSources![0]!;
+    const columnsByTable = new Map([[metadata.completionCacheKey(source), [{ name: "exact_id", table: "Orders" }]]]);
+    const items = buildSqlCompletionItemsFromContext(completionContext, { tables: [], columnsByTable, databaseType: sqlSnippetDatabaseTypeForConnection(config), currentSchema: "PUBLIC" });
+    expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(["exact_id"]);
+  });
+
+  it("keeps PostgreSQL catalog names distinct and folds only bare SQL references", () => {
+    const { metadata } = createHarness({ schema: "public" });
+    const mixed = { name: "Users", schema: "public" };
+    const lower = { name: "users", schema: "public" };
+    const bare = { ...mixed, nameQuoted: false };
+    const quoted = { ...mixed, nameQuoted: true };
+    expect(metadata.completionCacheKey(mixed)).toBe(metadata.completionCacheKey(quoted));
+    expect(metadata.completionCacheKey(bare)).toBe(metadata.completionCacheKey(lower));
+    expect(metadata.completionCacheKey(quoted)).not.toBe(metadata.completionCacheKey(lower));
+    expect(metadata.completionTablesMatch(mixed, bare)).toBe(false);
+    expect(metadata.completionTablesMatch(lower, bare)).toBe(true);
+    expect(metadata.mergeCompletionTables([mixed], [lower])).toEqual([mixed, lower]);
+  });
+
+  it("retries PostgreSQL star expansion only against the matching table spelling", async () => {
+    const { metadata, store } = createHarness({ schema: undefined });
+    store.listCompletionTables.mockResolvedValue([
+      { name: "Users", schema: "other" },
+      { name: "users", schema: "public" },
+    ]);
+    await metadata.ensureColumnsForTable({ name: "users", nameQuoted: false });
+    expect(store.listCompletionColumns).toHaveBeenLastCalledWith("connection", "demo", "users", "public", expect.anything(), undefined);
+  });
+
+  it("distinguishes selected and resolved PostgreSQL schemas from unquoted SQL identifiers", async () => {
+    const { metadata, store } = createHarness({ schema: "Tenant" });
+    const mixed = { name: "users", schema: "Tenant" };
+    const lower = { name: "users", schema: "tenant" };
+    const unquoted = { ...mixed, schemaQuoted: false };
+    const quoted = { ...mixed, schemaQuoted: true };
+    expect(metadata.completionCacheKey({ name: "users" })).toBe(metadata.completionCacheKey(quoted));
+    expect(metadata.completionCacheKey(mixed)).toBe(metadata.completionCacheKey(quoted));
+    expect(metadata.completionCacheKey(unquoted)).toBe(metadata.completionCacheKey(lower));
+    expect(metadata.completionPrefixCacheKey(mixed, undefined, "id")).not.toBe(metadata.completionPrefixCacheKey(lower, undefined, "id"));
+    expect(metadata.completionMetadataTarget(unquoted)?.schema).toBe("tenant");
+    expect(metadata.completionTablesMatch(quoted, unquoted)).toBe(false);
+    expect(metadata.mergeCompletionTables([mixed], [lower])).toEqual([mixed, lower]);
+    store.listCompletionColumns.mockResolvedValueOnce([{ name: "mixed_id", table: "users" }]).mockResolvedValueOnce([{ name: "lower_id", table: "users" }]);
+    await metadata.ensureColumnsForTable({ name: "users" });
+    await metadata.ensureColumnsForTable(mixed, unquoted);
+    expect(metadata.getCachedColumnsForTable(quoted)?.[0]?.name).toBe("mixed_id");
+    expect(metadata.getCachedColumnsForTable(lower)?.[0]?.name).toBe("lower_id");
+  });
+
+  it("propagates a failed PostgreSQL search_path lookup to the diagnostic error handler", async () => {
+    const { metadata, store } = createHarness({ schema: undefined });
+    const table = { name: "users", span: { start_line: 1, end_line: 1, start_column: 1, end_column: 5 } };
+    store.listCompletionTables.mockRejectedValueOnce(new Error("timeout"));
+    await expect(metadata.findExactSemanticDiagnosticTable(table)).rejects.toThrow("timeout");
+    expect(store.listCompletionTables).toHaveBeenCalledWith("connection", "demo", "users", expect.any(Number), undefined, false, undefined, undefined, expect.objectContaining({ requireComplete: true }));
+    await expect(metadata.findExactSemanticDiagnosticTable(table)).resolves.toBeNull();
+  });
+
+  it("uses search_path instead of an unrelated cached schema when retrying star expansion", async () => {
+    const { metadata, store } = createHarness({ schema: undefined });
+    store.lookupLocalCompletionTables.mockReturnValue([{ name: "users", schema: "tenant" }]);
+    store.listCompletionTables.mockResolvedValue([{ name: "users", schema: "Tenant" }]);
+    store.listCompletionColumns.mockResolvedValueOnce([]).mockResolvedValueOnce([{ name: "id", table: "users", schema: "Tenant" }]);
+    await metadata.ensureColumnsForTable({ name: "users" });
+    expect(store.listCompletionColumns).toHaveBeenLastCalledWith("connection", "demo", "users", "Tenant", expect.anything(), undefined);
+  });
+
   it("merges the persisted table snapshot while the remote prefetch runs", async () => {
     const { metadata, store } = createHarness({ database: "shop", databaseType: "mysql", dialect: "mysql", schema: undefined });
     store.loadPersistedCompletionTables.mockResolvedValue({

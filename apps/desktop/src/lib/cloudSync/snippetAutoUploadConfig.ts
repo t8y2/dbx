@@ -65,7 +65,9 @@ export function readSnippetAutoUploadConfig(): SnippetAutoUploadConfig {
 }
 
 export function writeSnippetAutoUploadFields(provider: SnippetProvider, instanceUrl: string | undefined, values: { enabled: boolean; intervalMinutes: unknown }) {
-  safeLocalStorageSet(preferenceKey("enabled", provider, instanceUrl), String(values.enabled));
+  const enabledKey = preferenceKey("enabled", provider, instanceUrl);
+  // At quota even changing "true" to "false" can fail. A missing key also disables uploads.
+  if (!safeLocalStorageSet(enabledKey, String(values.enabled)) && !values.enabled) safeLocalStorageRemove(enabledKey);
   safeLocalStorageSet(preferenceKey("interval", provider, instanceUrl), String(normalizedSnippetAutoUploadInterval(values.intervalMinutes)));
   if (typeof window !== "undefined") window.dispatchEvent(new Event(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT));
 }

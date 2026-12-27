@@ -11595,9 +11595,9 @@ export default withEnglishFallback({
     routineSourceOpenModeDialog: "Finestra a comparsa",
     routineSourceOpenModeDialogDescription: "Apre il codice sorgente in una finestra di dialogo a comparsa per una rapida visualizzazione e modifica.",
     syncSnippetPassphrase: "Password di crittografia dello snippet",
-    syncSnippetPassphraseDescription: "Crittografa l'intero snapshot GitHub/Gitee. Non viene salvata ed è separata dalla password per le credenziali sincronizzate.",
+    syncSnippetPassphraseDescription: "Crittografa l'intero snapshot GitHub/Gitee. È separata dalla password per le credenziali sincronizzate.",
     syncSnippetRememberPassphrase: "Salva in modo sicuro la password di crittografia su questo dispositivo",
-    syncSnippetRememberPassphraseDescription: "Viene crittografata con la chiave di questo dispositivo e non viene mai aggiunta agli snapshot. Il caricamento automatico richiede un token salvato e questa password.",
+    syncSnippetRememberPassphraseDescription: "Viene crittografata con la chiave di questo dispositivo. Il caricamento automatico richiede un token salvato e questa password.",
     syncSnippetAutoUpload: "Carica automaticamente gli snapshot",
     syncSnippetAutoUploadInterval: "Intervallo",
     syncSnippetAutoUploadDescription:

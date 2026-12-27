@@ -1,7 +1,7 @@
 import { onMounted, onUnmounted } from "vue";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { appendDebugLog } from "@/lib/backend/debugLog";
-import { snippetPassphraseStatus, snippetSyncSettings, snippetSyncUpload, snippetTokenStatus } from "@/lib/backend/api";
+import { snippetPassphraseStatus, snippetSyncSettings, snippetSyncUpload, snippetTokenStatus, type SnippetSyncConfig, type SnippetSyncSummary } from "@/lib/backend/api";
 import {
   isSnippetAutoUploadProtected,
   markSnippetAutoUploadProtected,
@@ -14,6 +14,30 @@ import {
   writeSnippetLastSuccessfulUpload,
   writeSnippetRemoteContentHash,
 } from "@/lib/cloudSync/snippetAutoUploadConfig";
+
+// Capture the destination before the manual request. A response can advance
+// that snippet's version, but only the current snippet owns the instance switch.
+export function prepareManualSnippetSync({ provider, instanceUrl, snippetId }: SnippetSyncConfig, currentAccount: () => SnippetSyncConfig) {
+  const baseline = snippetId ? readSnippetRemoteContentHash(provider, instanceUrl, snippetId) : undefined;
+  return async (summary: SnippetSyncSummary, encryptedSecretsPresent: boolean) => {
+    const id = summary.snippetId;
+    if (summary.provider !== provider || !id || (snippetId && snippetId !== id)) return false;
+    const readHash = () => readSnippetRemoteContentHash(provider, instanceUrl, id);
+    if (readHash() !== baseline) return false;
+    writeSnippetRemoteContentHash(provider, instanceUrl, id, summary.remoteContentHash);
+    const protectedHash = encryptedSecretsPresent && readHash() === summary.remoteContentHash ? summary.remoteContentHash : undefined;
+    if (protectedHash) markSnippetAutoUploadProtected(provider, instanceUrl, id, protectedHash);
+
+    const saved = protectedHash && snippetId && readSnippetAutoUploadConfig().enabled ? await snippetSyncSettings(provider, instanceUrl).catch(() => undefined) : undefined;
+    const current = currentAccount();
+    const active = readSnippetAutoUploadConfig();
+    if (current.provider !== provider || current.instanceUrl !== instanceUrl || current.snippetId !== snippetId || active.provider !== provider || active.instanceUrl !== instanceUrl) return false;
+    if (saved && saved.snippetId?.trim() !== snippetId) return false;
+    if (protectedHash && readHash() !== protectedHash) return false;
+    if (saved && active.enabled) writeSnippetAutoUploadFields(provider, instanceUrl, { enabled: false, intervalMinutes: active.intervalMinutes });
+    return true;
+  };
+}
 
 export function useSnippetAutoUpload() {
   const settingsStore = useSettingsStore();
@@ -86,9 +110,12 @@ export function useSnippetAutoUpload() {
           const message = error instanceof Error ? error.message : String(error);
           const protectedSnapshot = message.includes("Automatic upload is paused because this snippet includes encrypted credentials");
           const needsManualSync = protectedSnapshot || message.includes("remote snippet changed since this device last synchronized") || message.includes("legacy unencrypted") || message.includes("failed with HTTP 404") || message.includes("Snippet does not contain");
-          if (needsManualSync && (await stillCurrent())) {
-            if (protectedSnapshot) markSnippetAutoUploadProtected(provider, instanceUrl, snippetId, remoteContentHash);
-            pause();
+          if (needsManualSync) {
+            // A failed settings read cannot authorize pausing the instance. Keep
+            // the provider's error and the evidence for this exact version.
+            const current = await stillCurrent().catch(() => undefined);
+            if (protectedSnapshot && (current || (current === undefined && readBaseline() === remoteContentHash))) markSnippetAutoUploadProtected(provider, instanceUrl, snippetId, remoteContentHash);
+            if (current) pause();
           }
           throw error;
         }

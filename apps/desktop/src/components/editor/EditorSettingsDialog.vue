@@ -269,6 +269,7 @@ import {
   type S3Config,
 } from "@/lib/backend/api";
 import type { DesktopSettings } from "@/lib/backend/tauri";
+import { prepareManualSnippetSync } from "@/composables/useSnippetAutoUpload";
 import {
   MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES,
   isSnippetAutoUploadProtected,
@@ -6340,6 +6341,10 @@ function persistSnippetRemoteContentHash(snippetId: string, remoteContentHash: s
   const provider = snippetProvider.value;
   const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
   writeSnippetRemoteContentHash(provider, instanceUrl, snippetId, remoteContentHash);
+  refreshSnippetRemoteContentHash(provider, instanceUrl, snippetId);
+}
+
+function refreshSnippetRemoteContentHash(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string) {
   const cache = new Map(snippetRemoteContentHashCache.value);
   cache.set(snippetRemoteContentHashKey(provider, instanceUrl, snippetId), readSnippetRemoteContentHash(provider, instanceUrl, snippetId) ?? null);
   snippetRemoteContentHashCache.value = cache;
@@ -7051,27 +7056,34 @@ async function confirmSyncSelection(selection: SyncSelection) {
     if (syncSelectionMode.value === "upload") {
       snippetIncludeSecrets.value = selection.includeSecrets;
       await runSnippetAction("upload", async () => {
-        const summary = await snippetSyncUpload(currentSnippetConfig(), settingsStore.editorSettings, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
+        const config = currentSnippetConfig();
+        const recordUpload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+        const includeSecrets = selection.includeSecrets;
+        const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, includeSecrets, includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
+        if (!(await recordUpload(summary, includeSecrets))) return "";
         snippetId.value = summary.snippetId;
-        await persistSnippetSyncId();
-        const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-        writeSnippetAutoUploadSelection(snippetProvider.value, instanceUrl, selection);
-        persistSnippetRemoteContentHash(summary.snippetId, summary.remoteContentHash);
-        writeSnippetLastSuccessfulUpload(snippetProvider.value, instanceUrl, summary.snippetId);
+        refreshSnippetRemoteContentHash(config.provider, config.instanceUrl, summary.snippetId);
+        writeSnippetAutoUploadSelection(config.provider, config.instanceUrl, selection);
+        writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
+        if (!config.snippetId) await persistSnippetSyncId();
         return t("settings.syncSnippetUploadSuccess", { bytes: summary.bytes, id: summary.snippetId });
       });
       return;
     }
     snippetRestoreSecrets.value = selection.includeSecrets;
     await runSnippetAction("download", async () => {
-      const result = await snippetSyncDownload(currentSnippetConfig(), snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
-      persistSnippetRemoteContentHash(result.summary.snippetId, result.summary.remoteContentHash);
+      const config = currentSnippetConfig();
+      const recordDownload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+      const result = await snippetSyncDownload(config, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
+      const current = await recordDownload(result.summary, result.applySummary.encryptedSecretsPresent);
+      if (current) refreshSnippetRemoteContentHash(config.provider, config.instanceUrl, result.summary.snippetId);
       if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
       await tunnelProfileStore.refresh();
       await settingsStore.reloadAiConfigs();
+      if (!current) return "";
       let message = t("settings.syncSnippetDownloadSuccess", { bytes: result.summary.bytes, id: result.summary.snippetId });
       if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsSkipped")}`;
       if (result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsApplied")}`;

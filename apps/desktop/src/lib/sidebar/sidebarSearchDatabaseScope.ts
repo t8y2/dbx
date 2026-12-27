@@ -1,4 +1,5 @@
-import type { TreeNode, TreeNodeType } from "@/types/database";
+import type { QueryTab, TreeNode, TreeNodeType } from "@/types/database";
+import { activeTabSidebarTarget, matchesTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import { sidebarDatabaseOpenKey } from "@/lib/sidebar/sidebarDatabaseOpenState";
 import { findNodePathByIdentity } from "@/lib/sidebar/sidebarSearchTree";
 
@@ -7,6 +8,10 @@ import { findNodePathByIdentity } from "@/lib/sidebar/sidebarSearchTree";
 // a database participates in the automatic search only when the user actually
 // opened it — children loaded in the tree or referenced by an open editor tab.
 const searchScopeDatabaseTypes = new Set<TreeNodeType>(["database", "mongo-db", "vector-database", "linked-server-catalog"]);
+
+// The database type filter also covers navigation entries that do not expose
+// searchable object trees. Keep them out of automatic metadata discovery.
+export const sidebarDatabaseSearchNodeTypes: ReadonlySet<TreeNodeType> = new Set<TreeNodeType>([...searchScopeDatabaseTypes, "redis-db", "mq-tenant", "nacos-namespace", "consul-root"]);
 
 export function resolveSelectedSidebarSearchDatabase(nodes: readonly TreeNode[], selectedId: string, ancestorDatabase?: TreeNode): TreeNode | undefined {
   for (const node of nodes) {
@@ -88,7 +93,8 @@ interface InactiveSidebarOptions extends Omit<SidebarSearchDatabaseScopeOptions,
   collapsedIds: ReadonlySet<string>;
   expandedIds: ReadonlySet<string>;
   showConnectedOnly: boolean;
-  connectionNamesOnly: boolean;
+  searchableNodeTypes?: ReadonlySet<TreeNodeType>;
+  openTabs: readonly QueryTab[];
 }
 
 // Only walk paths that can lead to a database. Never reinsert stale tables,
@@ -96,8 +102,21 @@ interface InactiveSidebarOptions extends Omit<SidebarSearchDatabaseScopeOptions,
 const databaseContainers = new Set<TreeNodeType>(["connection-group", "connection", "doris-catalog", "linked-server-root", "linked-server"]);
 
 export function retainInactiveSidebarNodes(roots: readonly TreeNode[], matches: TreeNode[], options: InactiveSidebarOptions): TreeNode[] {
+  const types = options.searchableNodeTypes;
+  const retainDatabases = !types || [...types].some((type) => sidebarDatabaseSearchNodeTypes.has(type));
+  const retainConnections = !options.showConnectedOnly && (!types || types.has("connection"));
+  if (!retainConnections && !retainDatabases) return matches;
+
+  // These tabs use the connection's default database or an empty string.
+  // Match the actual tenant, namespace or KV browser instead of that key.
+  const openTargets = options.openTabs.filter((tab) => tab.mode === "mq" || tab.mode === "nacos" || tab.mode === "consul").map(activeTabSidebarTarget);
+  function isOpened(node: TreeNode): boolean {
+    if (node.type === "mq-tenant" || node.type === "nacos-namespace" || node.type === "consul-root") return openTargets.some((target) => target && matchesTarget(node, target));
+    return isOpenedDatabaseNode(node, options);
+  }
+
   // A qualified search may project an indexed database directly at the root.
-  const rootDatabases = new Set(matches.filter((node) => searchScopeDatabaseTypes.has(node.type)).map((node) => node.id));
+  const rootDatabases = new Set(matches.filter((node) => sidebarDatabaseSearchNodeTypes.has(node.type)).map((node) => node.id));
 
   function merge(nodes: readonly TreeNode[], hits: TreeNode[]): TreeNode[] {
     const positions = new Map(hits.map((node, index) => [node.id, index]));
@@ -105,14 +124,14 @@ export function retainInactiveSidebarNodes(roots: readonly TreeNode[], matches: 
     for (const node of nodes) {
       const index = positions.get(node.id);
       const offline = node.type === "connection" && (!node.connectionId || !options.connectedIds.has(node.connectionId));
-      if (offline || searchScopeDatabaseTypes.has(node.type)) {
-        if (index !== undefined || (offline && options.showConnectedOnly)) continue;
-        if (!offline && (options.connectionNamesOnly || rootDatabases.has(node.id) || isOpenedDatabaseNode(node, options))) continue;
+      if (offline || sidebarDatabaseSearchNodeTypes.has(node.type)) {
+        if (index !== undefined || (types && !types.has(node.type))) continue;
+        if (offline ? !retainConnections : rootDatabases.has(node.id) || isOpened(node)) continue;
         result.push({ ...node, isExpanded: false, children: [] });
         continue;
       }
       const databaseFolder = node.type === "table-vgroup" && node.vgroupKind === "databases";
-      if ((!databaseFolder && !databaseContainers.has(node.type)) || !node.children?.length || (options.connectionNamesOnly && node.type === "connection")) continue;
+      if ((!databaseFolder && !databaseContainers.has(node.type)) || !node.children?.length || (!retainDatabases && node.type === "connection")) continue;
       const hit = index === undefined ? undefined : hits[index];
       const children = merge(node.children, hit?.children ?? []);
       if (!children.length) continue;

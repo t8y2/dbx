@@ -1,7 +1,7 @@
 import { computed, ref, type Ref } from "vue";
 import { expect, test } from "vitest";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
-import { retainInactiveSidebarNodes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
+import { retainInactiveSidebarNodes, sidebarDatabaseSearchNodeTypes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import { filterSidebarTree, mergeSidebarRegexIndexScopes, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
 import type { TreeNode } from "@/types/database";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
@@ -167,22 +167,24 @@ test.each(["orders", "mydb.orders"])("keeps inactive rows separate from search h
     computed,
     ref,
     retainInactiveSidebarNodes,
+    sidebarDatabaseSearchNodeTypes,
     displayedTreeNodes: ref(roots),
     filteredNodes: ref(matches),
     store: { connectedIds: new Set(["conn"]), isTreeNodeChildrenLoaded: (id: string) => id === active.id },
-    queryStore: { openDatabaseKeys: new Set<string>() },
+    queryStore: { openDatabaseKeys: new Set<string>(), tabs: [] },
     deferredSearchQuery: ref(query),
     showConnectedConnectionsOnly: ref(false),
     activeSearchDatabase: ref<TreeNode>(),
     isTreeSearchFiltering: ref(true),
     searchCollapsedIds: ref(new Set()),
     searchExpandedIds: ref(new Set()),
-    selectedSearchScopes: ref([]),
+    selectedSearchScopes: ref<string[]>([]),
     regexMode: ref(false),
   };
-  const script = compileConnectionTreeTestScript(["keepInactiveVisible", "onSearchToggle", "selectSidebarListOption", "navigationNodes"]);
-  const view = new Function(...Object.keys(bindings), `${script}; return { navigationNodes, selectSidebarListOption, onSearchToggle };`)(...Object.values(bindings)) as {
+  const script = compileConnectionTreeTestScript(["keepInactiveVisible", "onSearchToggle", "selectSidebarListOption", "navigationNodes", "hasSearchScopeFilter", "searchableNodeTypes", "SEARCH_SCOPE_TO_NODE_TYPES", "resetSearchExpandedIdsForQueryChange"]);
+  const view = new Function(...Object.keys(bindings), `${script}; return { navigationNodes, selectSidebarListOption, onSearchToggle, resetSearchExpandedIdsForQueryChange };`)(...Object.values(bindings)) as {
     navigationNodes: Ref<TreeNode[]>;
+    resetSearchExpandedIdsForQueryChange: (query: string, previous: string) => void;
     onSearchToggle: (node: TreeNode) => void;
     selectSidebarListOption: (value: string) => void;
   };
@@ -198,6 +200,17 @@ test.each(["orders", "mydb.orders"])("keeps inactive rows separate from search h
   bindings.activeSearchDatabase.value = undefined;
   bindings.showConnectedConnectionsOnly.value = false;
   bindings.filteredNodes.value = [];
+  for (const scopes of [["table"], ["schema", "view"], ["table", "view"]]) {
+    bindings.selectedSearchScopes.value = scopes;
+    expect(view.navigationNodes.value).toEqual([]);
+  }
+  bindings.selectedSearchScopes.value = ["connection", "view"];
+  expect(labels(view.navigationNodes.value)).toEqual(["folder", "offline"]);
+  bindings.selectedSearchScopes.value = ["database", "table"];
+  expect(labels(view.navigationNodes.value)).toEqual(["north", "cold"]);
+  bindings.selectedSearchScopes.value = ["database", "connection"];
+  expect(labels(view.navigationNodes.value)).toEqual(["folder", "offline", "north", "cold"]);
+  bindings.selectedSearchScopes.value = [];
   bindings.displayedTreeNodes.value = [folder, { ...root, isExpanded: false }];
   for (const index of [0, 1]) {
     expect(view.navigationNodes.value[index].isExpanded).toBe(false);
@@ -207,6 +220,13 @@ test.each(["orders", "mydb.orders"])("keeps inactive rows separate from search h
     expect(view.navigationNodes.value[index].isExpanded).toBe(false);
     expect(bindings.displayedTreeNodes.value[index].isExpanded).toBe(false);
   }
+  bindings.selectedSearchScopes.value = ["database"];
+  view.resetSearchExpandedIdsForQueryChange("", query);
+  expect(bindings.searchCollapsedIds.value.has(root.id)).toBe(true);
+  bindings.selectedSearchScopes.value = [];
+  view.resetSearchExpandedIdsForQueryChange("", query);
+  bindings.displayedTreeNodes.value = [root];
+  expect(view.navigationNodes.value[0].isExpanded).toBe(true);
   view.selectSidebarListOption("keep-inactive");
   expect(view.navigationNodes.value).toEqual([]);
 });

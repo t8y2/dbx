@@ -42,7 +42,7 @@ import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearch
 import { createSidebarTableCommentUpdates, patchSidebarTableComments } from "@/lib/sidebar/sidebarTableCommentUpdates";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { runSidebarSearchTasks } from "./sidebarSearchTaskRunner";
-import { retainInactiveSidebarNodes, resolveSelectedSidebarSearchDatabase, resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase } from "@/lib/sidebar/sidebarSearchDatabaseScope";
+import { retainInactiveSidebarNodes, resolveSelectedSidebarSearchDatabase, resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase, sidebarDatabaseSearchNodeTypes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import { useSidebarSearchIndexes } from "@/composables/useSidebarSearchIndexes";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
 import { collectSidebarRemoteSearchResults, mergeSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
@@ -309,6 +309,9 @@ function resetSearchExpandedIdsForQueryChange(value: string, previousValue: stri
   const normalized = regexMode.value ? value.trim() : value.trim().toLowerCase();
   const previousNormalized = regexMode.value ? previousValue.trim() : previousValue.trim().toLowerCase();
   if (!normalized || normalized !== previousNormalized) searchExpandedIds.value = new Set();
+  // Once the unfiltered tree is back, its live expansion should control the
+  // next search's navigation paths. A type-only projection still needs its folds.
+  if (!normalized && !selectedSearchScopes.value.length) searchCollapsedIds.value = new Set();
 }
 
 watch(
@@ -398,7 +401,7 @@ function shouldRenderSidebarTableSearchControls(): boolean {
 
 const SEARCH_SCOPE_TO_NODE_TYPES: Record<SearchScope, TreeNodeType[]> = {
   connection: ["connection"],
-  database: ["database", "redis-db", "mq-tenant", "nacos-namespace", "consul-root", "mongo-db"],
+  database: [...sidebarDatabaseSearchNodeTypes],
   schema: ["schema"],
   table: ["table", "mongo-collection", "mongo-bucket", "dynamodb-table", "vector-collection", "elasticsearch-index"],
   view: ["view"],
@@ -1045,7 +1048,8 @@ const navigationNodes = computed(() => {
     collapsedIds: searchCollapsedIds.value,
     expandedIds: searchExpandedIds.value,
     showConnectedOnly: showConnectedConnectionsOnly.value,
-    connectionNamesOnly: selectedSearchScopes.value.length === 1 && selectedSearchScopes.value[0] === "connection",
+    searchableNodeTypes: searchableNodeTypes.value,
+    openTabs: queryStore.tabs,
   });
 });
 

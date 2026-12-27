@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TableVGroupLayout, TreeNode } from "@/types/database";
+import type { QueryTab, TableVGroupLayout, TreeNode } from "@/types/database";
 import { flattenTree } from "@/composables/useFlatTree";
 import { applyTableVGroupsToChildren } from "@/lib/table/tableVGroup";
 import { isSidebarSearchPrunedDatabaseNode, resolveSidebarSearchDatabaseScope, retainInactiveSidebarNodes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
@@ -116,7 +116,7 @@ describe("isSidebarSearchPrunedDatabaseNode", () => {
 });
 
 describe("retaining inactive rows during sidebar search", () => {
-  const options = { ...OPTIONS, connectedIds: new Set(["conn-1"]), collapsedIds: new Set<string>(), expandedIds: new Set<string>(), showConnectedOnly: false, connectionNamesOnly: false };
+  const options = { ...OPTIONS, connectedIds: new Set(["conn-1"]), collapsedIds: new Set<string>(), expandedIds: new Set<string>(), showConnectedOnly: false, openTabs: [] };
 
   it("keeps only inactive navigation paths without revealing stale descendants or changing the live tree", () => {
     const stale: TreeNode = { id: "t", type: "table", label: "stale" };
@@ -132,7 +132,39 @@ describe("retaining inactive rows during sidebar search", () => {
     ]);
     expect(group.isExpanded).toBe(true);
     expect(cold.children).toEqual([stale]);
-    expect(retainInactiveSidebarNodes([group], [], { ...options, connectionNamesOnly: true })[0].children?.map((node) => node.id)).toEqual(["offline"]);
+    expect(retainInactiveSidebarNodes([group], [], { ...options, searchableNodeTypes: new Set(["connection"]) })[0].children?.map((node) => node.id)).toEqual(["offline"]);
+  });
+
+  it("retains only the database-level entry types enabled by a search scope", () => {
+    const types = ["database", "mongo-db", "vector-database", "linked-server-catalog", "redis-db", "mq-tenant", "nacos-namespace", "consul-root"] as const;
+    const root = connectionNode(types.map((type) => databaseNode(type, type, { type })));
+    for (const type of types) {
+      const result = retainInactiveSidebarNodes([root], [], { ...options, searchableNodeTypes: new Set([type]) });
+      expect(result[0]?.children?.map((child) => child.type)).toEqual([type]);
+    }
+  });
+
+  it("checks tab identity for tenant, namespace, Consul and Redis navigation rows", () => {
+    const connectionId = "conn-1";
+    const root = connectionNode([
+      { id: "t1", label: "open", type: "mq-tenant", connectionId, mqTenant: "t1" },
+      { id: "t2", label: "closed", type: "mq-tenant", connectionId, mqTenant: "t2" },
+      { id: "public", label: "public", type: "nacos-namespace", connectionId, nacosNamespace: "" },
+      { id: "ns", label: "closed", type: "nacos-namespace", connectionId, nacosNamespace: "ns" },
+      { id: "kv", label: "keys", type: "consul-root", connectionId, database: "" },
+      databaseNode("r0", "0", { type: "redis-db" }),
+      databaseNode("r1", "1", { type: "redis-db" }),
+    ]);
+    const openTabs = [
+      { mode: "mq", connectionId, mqTenant: "t1" },
+      { mode: "nacos", connectionId, nacosNamespace: "" },
+      { mode: "nacos", connectionId: "other", nacosNamespace: "ns" },
+      { mode: "consul-overview", connectionId },
+    ] as QueryTab[];
+    const visible = () => retainInactiveSidebarNodes([root], [], { ...options, openTabs, openDatabaseKeys: new Set(["conn-1\x00", "conn-1\x000"]) })[0]?.children?.map((node) => node.id);
+    expect(visible()).toEqual(["t2", "ns", "kv", "r1"]);
+    openTabs.push({ mode: "consul", connectionId } as QueryTab);
+    expect(visible()).toEqual(["t2", "ns", "r1"]);
   });
 
   it("keeps unopened databases in their virtual folders but skips table groups", () => {

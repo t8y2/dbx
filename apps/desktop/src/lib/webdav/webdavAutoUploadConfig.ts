@@ -8,6 +8,7 @@ export const WEB_DAV_SYNC_SUCCESS_EVENT = "dbx:webdav-sync-succeeded";
 export const SYNC_METHOD_STORAGE_KEY = "dbx-sync-method";
 export const WEB_DAV_LAST_UPLOAD_AT_STORAGE_KEY = "dbx-webdav-last-upload-at";
 export const WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY = "dbx-webdav-remember-password";
+export const WEB_DAV_PASSWORD_TARGETS_STORAGE_KEY = "dbx-webdav-password-targets";
 export const WEB_DAV_AUTO_UPLOAD_CONFIG_CHANGED_EVENT = "dbx:webdav-auto-upload-config-changed";
 const WEB_DAV_TARGET_STATE_KEYS: FileSyncTargetStateKeys = {
   lastSuccessfulSync: WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY,
@@ -54,6 +55,55 @@ export function webDavSyncTarget(config: WebDavConfig): string {
     username: config.username?.trim() || "",
     remotePath: config.remotePath?.trim() || DEFAULT_WEB_DAV_REMOTE_PATH,
   });
+}
+
+export function readWebDavPasswordTargets(): WebDavConfig[] {
+  const raw = safeLocalStorageGet(WEB_DAV_PASSWORD_TARGETS_STORAGE_KEY);
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const targets: WebDavConfig[] = [];
+    const seen = new Set<string>();
+    for (const value of parsed) {
+      if (!value || typeof value !== "object") continue;
+      const candidate = value as Partial<WebDavConfig>;
+      if (typeof candidate.endpoint !== "string" || !candidate.endpoint.trim()) continue;
+      const target: WebDavConfig = {
+        endpoint: candidate.endpoint.trim(),
+        username: typeof candidate.username === "string" && candidate.username.trim() ? candidate.username.trim() : undefined,
+        remotePath: typeof candidate.remotePath === "string" && candidate.remotePath.trim() ? candidate.remotePath.trim() : DEFAULT_WEB_DAV_REMOTE_PATH,
+      };
+      const key = webDavSyncTarget(target);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      targets.push(target);
+    }
+    return targets;
+  } catch {
+    return [];
+  }
+}
+
+export function writeWebDavPasswordTargets(targets: WebDavConfig[]) {
+  const seen = new Set<string>();
+  const sanitized = targets.flatMap((config) => {
+    if (!config.endpoint.trim()) return [];
+    const target: WebDavConfig = {
+      endpoint: config.endpoint.trim(),
+      username: config.username?.trim() || undefined,
+      remotePath: config.remotePath?.trim() || DEFAULT_WEB_DAV_REMOTE_PATH,
+    };
+    const key = webDavSyncTarget(target);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [target];
+  });
+  if (sanitized.length) {
+    safeLocalStorageSet(WEB_DAV_PASSWORD_TARGETS_STORAGE_KEY, JSON.stringify(sanitized));
+  } else {
+    safeLocalStorageRemove(WEB_DAV_PASSWORD_TARGETS_STORAGE_KEY);
+  }
 }
 
 export function readWebDavLastSuccessfulSync(config: WebDavConfig): string | null {
@@ -193,6 +243,7 @@ export function clearWebDavConfig() {
     safeLocalStorageRemove(key);
   }
   safeLocalStorageRemove(WEB_DAV_REMEMBER_PASSWORD_STORAGE_KEY);
+  safeLocalStorageRemove(WEB_DAV_PASSWORD_TARGETS_STORAGE_KEY);
   safeLocalStorageRemove(WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY);
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(WEB_DAV_AUTO_UPLOAD_CONFIG_CHANGED_EVENT));

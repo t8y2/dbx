@@ -1,5 +1,8 @@
 #![recursion_limit = "256"]
 
+use std::{io, net::Ipv4Addr};
+use tokio::net::TcpListener;
+
 pub use dbx_platform::path_utils;
 pub use dbx_types::{models, types};
 
@@ -19,37 +22,34 @@ pub mod ssh_config;
 pub mod ssh_host_key;
 pub mod wkb;
 
-/// A free port for a local tunnel.
-///
-/// `portpicker` only accepts ports that are also free on IPv6, so it finds none on a computer
-/// without IPv6. The system then picks a port that is free on every IPv4 address, because a
-/// tunnel may also listen for the local network.
-pub fn pick_local_port() -> Option<u16> {
-    or_ipv4_port(portpicker::pick_unused_port())
-}
-
-fn or_ipv4_port(picked: Option<u16>) -> Option<u16> {
-    picked.or_else(|| {
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-        listener.local_addr().ok().map(|address| address.port())
-    })
+/// Binds and holds the IPv4 listener a tunnel will use. Port zero lets the
+/// OS assign an available port as part of binding that listener.
+pub async fn bind_ipv4_tunnel_listener(address: Ipv4Addr, port: u16) -> io::Result<(TcpListener, u16)> {
+    let listener = TcpListener::bind((address, port)).await?;
+    let local_port = listener.local_addr()?.port();
+    Ok((listener, local_port))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{or_ipv4_port, pick_local_port};
-    use std::net::{Ipv4Addr, TcpListener};
+    use super::{bind_ipv4_tunnel_listener, io, Ipv4Addr};
+    use std::net::SocketAddr;
 
-    #[test]
-    fn a_picked_tunnel_port_can_be_bound() {
-        // `None` is what `portpicker` returns without IPv6.
-        for port in [pick_local_port(), or_ipv4_port(None)] {
-            let port = port.expect("a free local port");
-            assert_ne!(port, 0);
-            for address in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED] {
-                TcpListener::bind((address, port)).expect("bind the picked port");
-            }
+    #[tokio::test]
+    async fn automatic_tunnel_ports_stay_bound_on_the_requested_address() {
+        for address in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED] {
+            let (first, first_port) = bind_ipv4_tunnel_listener(address, 0).await.unwrap();
+            let (second, second_port) = bind_ipv4_tunnel_listener(address, 0).await.unwrap();
+
+            assert_ne!(first_port, 0);
+            assert_ne!(second_port, 0);
+            assert_ne!(first_port, second_port);
+            assert_eq!(first.local_addr().unwrap(), SocketAddr::from((address, first_port)));
+            assert_eq!(second.local_addr().unwrap(), SocketAddr::from((address, second_port)));
+            assert_eq!(
+                bind_ipv4_tunnel_listener(address, first_port).await.unwrap_err().kind(),
+                io::ErrorKind::AddrInUse
+            );
         }
-        assert_eq!(or_ipv4_port(Some(1)), Some(1), "a port that was found is kept");
     }
 }

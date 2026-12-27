@@ -6715,17 +6715,19 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function cancelParallelReads(tab: QueryTab) {
+    // The first read still owns the editor session after the last worker
+    // finishes. A target change must cancel it too, but leave standalone runs alone.
+    if (tab.pendingResultRun?.parallel || tab.parallelResultRuns?.length) cancelEditorExecutions(tab);
+  }
+
+  function cancelEditorExecutions(tab: QueryTab) {
+    if (tab.executionId) void cancelExecution(tab.id);
     const workers = tab.parallelResultRuns;
     if (!workers?.length) return;
     tab.parallelResultRuns = undefined;
     if (workers.some((run) => run.id === tab.activeResultRunId)) tab.activeResultRunId = undefined;
     if (!tab.executionId) setExecuting(tab.id, false);
     for (const worker of workers) void cancelExecution(worker.id);
-  }
-
-  function cancelEditorExecutions(tab: QueryTab) {
-    cancelParallelReads(tab);
-    void cancelExecution(tab.id);
   }
 
   function cancelTabExecution(id: string) {

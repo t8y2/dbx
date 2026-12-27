@@ -397,10 +397,20 @@ describe("query execution ownership", () => {
     expect(tab.resultRuns).toBeUndefined();
   });
 
-  it("retires parallel workers on target changes without publishing stale rows", async () => {
+  it.each(["database", "connection", "catalog", "schema"])("retires both parallel reads when changing %s before either query returns", async (target) => {
     const { store, id, tab, a, b, first, second, result, two } = await parallelReads();
-    store.updateDatabase(id, "other");
+    const ids = [tab.executionId, store.getExecutionTab(two.id)?.executionId];
+    vi.mocked(api.cancelQuery).mockResolvedValue(true);
+    if (target === "database") store.updateDatabase(id, "other");
+    else if (target === "connection") store.updateConnection(id, "other");
+    else if (target === "catalog") store.updateCatalog(id, "catalog", "other");
+    else store.updateSchema(id, "other");
+    for (const executionId of ids) expect(api.cancelQuery).toHaveBeenCalledWith(executionId);
     expect(tab.parallelResultRuns).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(tab.pendingResultRun).toBeUndefined();
+    expect(tab.isExecuting).toBe(false);
+    expect(store.getExecutionTab(two.id)).toBeUndefined();
     a.resolve([result(1)]);
     b.resolve([result(2)]);
     await Promise.all([first, second]);
@@ -408,6 +418,36 @@ describe("query execution ownership", () => {
     expect(tab.resultRuns).toBeUndefined();
     expect(tab.isExecuting).toBe(false);
     expect(store.getExecutionTab(two.id)).toBeUndefined();
+  });
+
+  it.each(["first", "worker"])("cancels only the remaining read after the %s finishes, even if cancellation fails", async (completed) => {
+    const { store, id, tab, a, b, first, second, result, two } = await parallelReads(true);
+    const remaining = completed === "first" ? store.getExecutionTab(two.id)?.executionId : tab.executionId;
+    (completed === "first" ? a : b).resolve([result(1)]);
+    await (completed === "first" ? first : second);
+    vi.mocked(api.cancelQuery).mockRejectedValue(new Error("connection closed"));
+    store.updateDatabase(id, "other");
+    expect(api.cancelQuery).toHaveBeenCalledExactlyOnceWith(remaining);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.pendingResultRun).toBeUndefined();
+    expect(tab.parallelResultRuns).toBeUndefined();
+    (completed === "first" ? b : a).resolve([result(2)]);
+    await Promise.all([first, second]);
+    expect(tab.result).toBeUndefined();
+  });
+
+  it("does not cancel a standalone new-result query as a parallel read on a database switch", async () => {
+    const { store, id } = setupSql();
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const first = store.executeCurrentSql("SELECT 1", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    store.updateDatabase(id, "other");
+    expect(api.cancelQuery).not.toHaveBeenCalled();
+    pending.resolve([emptyResult()]);
+    await first;
   });
 
   it("runs a third query after the initial owner finishes and only persists completed selections", async () => {

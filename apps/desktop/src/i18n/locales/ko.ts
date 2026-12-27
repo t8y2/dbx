@@ -10615,6 +10615,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "액세스 토큰을 입력하고 저장 옵션을 선택한 다음 테스트를 눌러 이 기기에 저장하세요",
     syncSnippetAutoUploadMissingPassphrase: "스니펫 암호화 비밀번호를 입력하고 저장 옵션을 선택한 다음 테스트를 눌러 이 기기에 저장하세요",
     syncSnippetAutoUploadMissingSnippet: "스니펫을 만들고 원격 기준을 설정하려면 한 번 수동으로 업로드하세요",
+    syncSnippetAutoUploadProtected: "원격 스냅샷에 암호화된 인증 정보가 있어 자동 업로드가 일시 중지되었습니다. 이 스니펫은 수동으로 동기화하세요. 다시 시작하려면 인증 정보가 없는 스냅샷을 수동으로 동기화한 뒤 자동 업로드를 다시 켜세요.",
     syncSnippetAutoUploadMissingBaseline: "이 스니펫을 한 번 수동으로 업로드하거나 다운로드하세요. 테스트는 연결만 확인하며 기준을 만들지 않습니다",
     syncSnippetLastSuccessfulUpload: "최근 업로드 성공 시간: {time}",
     syncSnippetTestSuccess: "스니펫 동기화 대상에 접근할 수 있습니다.",

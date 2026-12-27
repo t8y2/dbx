@@ -11904,6 +11904,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "introduzca el token de acceso, marque la opción para guardarlo y pulse Probar para guardarlo en este dispositivo",
     syncSnippetAutoUploadMissingPassphrase: "introduzca la contraseña de cifrado del fragmento, marque la opción para guardarla y pulse Probar para guardarla en este dispositivo",
     syncSnippetAutoUploadMissingSnippet: "suba manualmente una vez para crear un fragmento y establecer la referencia remota",
+    syncSnippetAutoUploadProtected: "La carga automática se ha pausado porque la instantánea remota contiene credenciales cifradas. Sincronice este fragmento manualmente. Para reanudar la carga automática, sincronice manualmente una instantánea sin credenciales y vuelva a activarla.",
     syncSnippetAutoUploadMissingBaseline: "suba o descargue correctamente este fragmento una vez; Probar solo comprueba el acceso y no establece una referencia",
     syncSnippetLastSuccessfulUpload: "Última carga correcta: {time}",
     syncSnippetIncludeSecrets: "Incluir credenciales cifradas al subir",

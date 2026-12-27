@@ -12436,6 +12436,7 @@ export default withEnglishFallback({
     syncSnippetTokenDescription: "โทเค็น GitHub ต้องมีสิทธิ์เขียน Gist ส่วน Personal Access Token ของ GitLab ต้องมี Scope api โทเค็นจะไม่ถูกใส่ใน Snapshot ซิงค์",
     syncSnippetPassphrase: "รหัสผ่านเข้ารหัส Snippet",
     syncSnippetPassphraseDescription: "เข้ารหัส Snapshot ของ Snippet ทั้งหมด รหัสผ่านจะไม่ถูกบันทึกและแยกจากรหัสผ่านข้อมูลรับรองที่ซิงค์",
+    syncSnippetAutoUploadProtected: "หยุดการอัปโหลดอัตโนมัติชั่วคราวเนื่องจากสแนปชอตระยะไกลมีข้อมูลรับรองที่เข้ารหัส โปรดซิงค์ Snippet นี้ด้วยตนเอง หากต้องการเปิดใช้อีกครั้ง ให้ซิงค์สแนปชอตที่ไม่มีข้อมูลรับรองด้วยตนเองแล้วเปิดการอัปโหลดอัตโนมัติอีกครั้ง",
     syncSnippetIncludeSecrets: "รวมข้อมูลรับรองที่เข้ารหัสเมื่ออัปโหลด",
     syncSnippetRestoreSecrets: "กู้คืนข้อมูลรับรองที่เข้ารหัสเมื่อดาวน์โหลด",
     syncSnippetTestSuccess: "เข้าถึงปลายทางซิงค์ Snippet ได้",

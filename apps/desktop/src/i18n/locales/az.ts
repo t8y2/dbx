@@ -8936,6 +8936,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "Giriş tokenini daxil edin, saxlama seçimini işarələyin və bu cihazda saxlamaq üçün Test düyməsinə basın",
     syncSnippetAutoUploadMissingPassphrase: "Kod parçasının şifrələmə parolunu daxil edin, saxlama seçimini işarələyin və bu cihazda saxlamaq üçün Test düyməsinə basın",
     syncSnippetAutoUploadMissingSnippet: "Kod parçası yaratmaq və uzaq bazanı qurmaq üçün bir dəfə əl ilə yükləyin",
+    syncSnippetAutoUploadProtected: "Uzaq ani görüntüdə şifrələnmiş giriş məlumatları olduğu üçün avtomatik yükləmə dayandırılıb. Bu kod parçasını əl ilə sinxronlaşdırın. Davam etmək üçün giriş məlumatları olmayan ani görüntünü əl ilə sinxronlaşdırın və avtomatik yükləməni yenidən aktivləşdirin.",
     syncSnippetAutoUploadMissingBaseline: "Bu kod parçasını bir dəfə əl ilə uğurla yükləyin və ya endirin; Test yalnız əlçatanlığı yoxlayır, baza yaratmır",
     syncSnippetLastSuccessfulUpload: "Son uğurlu yükləmə: {time}",
     syncSnippetIncludeSecrets: "Yükləyərkən şifrələnmiş giriş məlumatlarını daxil et",

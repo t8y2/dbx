@@ -3,6 +3,8 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { appendDebugLog } from "@/lib/backend/debugLog";
 import { snippetPassphraseStatus, snippetSyncSettings, snippetSyncUpload, snippetTokenStatus } from "@/lib/backend/api";
 import {
+  isSnippetAutoUploadProtected,
+  markSnippetAutoUploadProtected,
   readSnippetAutoUploadConfig,
   readSnippetAutoUploadSelection,
   readSnippetRemoteContentHash,
@@ -24,10 +26,6 @@ export function useSnippetAutoUpload() {
     timer = undefined;
   }
 
-  function stopAutoUpload(provider: "github" | "gitee" | "gitlab", instanceUrl: string | undefined, intervalMinutes: number) {
-    writeSnippetAutoUploadFields(provider, instanceUrl, { enabled: false, intervalMinutes });
-  }
-
   function schedule() {
     clearTimer();
     const config = readSnippetAutoUploadConfig();
@@ -38,41 +36,76 @@ export function useSnippetAutoUpload() {
   }
 
   async function runAutoUpload() {
-    if (uploading || !readSnippetAutoUploadConfig().enabled) return;
+    const { provider, instanceUrl, enabled } = readSnippetAutoUploadConfig();
+    if (uploading || !enabled) return;
     uploading = true;
-    let config = readSnippetAutoUploadConfig();
+    const isActive = () => {
+      const current = readSnippetAutoUploadConfig();
+      return current.enabled && current.provider === provider && current.instanceUrl === instanceUrl;
+    };
+    const pause = () => writeSnippetAutoUploadFields(provider, instanceUrl, { enabled: false, intervalMinutes: readSnippetAutoUploadConfig().intervalMinutes });
     try {
       await withSnippetSyncLock(async () => {
-        config = readSnippetAutoUploadConfig();
-        if (!config.enabled) return;
-        const settings = await snippetSyncSettings(config.provider, config.instanceUrl);
+        if (!isActive()) return;
+        const settings = await snippetSyncSettings(provider, instanceUrl);
+        if (!isActive()) return;
         const snippetId = settings.snippetId?.trim();
-        const remoteContentHash = snippetId ? readSnippetRemoteContentHash(config.provider, config.instanceUrl, snippetId) : undefined;
+        const readBaseline = () => (snippetId ? readSnippetRemoteContentHash(provider, instanceUrl, snippetId) : undefined);
+        const remoteContentHash = readBaseline();
+        // The switch belongs to the instance. A different snippet or a newer
+        // baseline can take its place during any of these async calls.
+        const stillCurrent = async () => {
+          if (!isActive()) return false;
+          const current = await snippetSyncSettings(provider, instanceUrl);
+          return isActive() && current.snippetId?.trim() === snippetId && readBaseline() === remoteContentHash;
+        };
         if (!snippetId || !remoteContentHash) {
-          stopAutoUpload(config.provider, config.instanceUrl, config.intervalMinutes);
+          if (!(await stillCurrent())) return;
+          pause();
           appendDebugLog("error", "[DBX][snippet:auto-upload:paused]", "A manual upload or download is required before automatic uploads can start.");
           return;
         }
 
-        const account = { provider: config.provider, instanceUrl: config.instanceUrl, snippetId };
+        if (isSnippetAutoUploadProtected(provider, instanceUrl, snippetId)) {
+          if (await stillCurrent()) pause();
+          return;
+        }
+        const account = { provider, instanceUrl, snippetId };
         const [tokenStatus, passphraseStatus] = await Promise.all([snippetTokenStatus(account), snippetPassphraseStatus(account)]);
+        if (!(await stillCurrent())) return;
         if (!tokenStatus.hasSavedToken || !passphraseStatus.hasSavedPassphrase) {
-          stopAutoUpload(config.provider, config.instanceUrl, config.intervalMinutes);
+          pause();
           appendDebugLog("error", "[DBX][snippet:auto-upload:paused]", "A saved snippet token and encryption password are required for automatic uploads.");
           return;
         }
 
-        const summary = await snippetSyncUpload(account, settingsStore.editorSettings, undefined, false, undefined, readSnippetAutoUploadSelection(config.provider, config.instanceUrl), remoteContentHash, true);
+        let summary;
+        try {
+          summary = await snippetSyncUpload(account, settingsStore.editorSettings, undefined, false, undefined, readSnippetAutoUploadSelection(provider, instanceUrl), remoteContentHash, true);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          const protectedSnapshot = message.includes("Automatic upload is paused because this snippet includes encrypted credentials");
+          const needsManualSync = protectedSnapshot || message.includes("remote snippet changed since this device last synchronized") || message.includes("legacy unencrypted") || message.includes("failed with HTTP 404") || message.includes("Snippet does not contain");
+          if (needsManualSync && (await stillCurrent())) {
+            if (protectedSnapshot) markSnippetAutoUploadProtected(provider, instanceUrl, snippetId, remoteContentHash);
+            pause();
+          }
+          throw error;
+        }
+        // A successful upload advances the original snippet even if the user
+        // switched away. Never overwrite a newer baseline from another window.
+        if (summary.snippetId !== snippetId || readBaseline() !== remoteContentHash) return;
         if (!summary.remoteContentHash) {
-          stopAutoUpload(config.provider, config.instanceUrl, config.intervalMinutes);
+          if (!(await stillCurrent())) return;
+          pause();
           appendDebugLog("error", "[DBX][snippet:auto-upload:paused]", "The provider did not return a remote content hash.");
           return;
         }
-        writeSnippetRemoteContentHash(config.provider, config.instanceUrl, summary.snippetId, summary.remoteContentHash);
-        if (!summary.unchanged) writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
+        writeSnippetRemoteContentHash(provider, instanceUrl, snippetId, summary.remoteContentHash);
+        if (!summary.unchanged) writeSnippetLastSuccessfulUpload(provider, instanceUrl, snippetId);
         appendDebugLog("info", "[DBX][snippet:auto-upload:success]", {
-          provider: config.provider,
-          snippetId: summary.snippetId,
+          provider,
+          snippetId,
           bytes: summary.bytes,
           unchanged: summary.unchanged,
           exportedAt: summary.exportedAt,
@@ -80,16 +113,7 @@ export function useSnippetAutoUpload() {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("remote snippet changed since this device last synchronized")) {
-        stopAutoUpload(config.provider, config.instanceUrl, config.intervalMinutes);
-      }
-      if (message.includes("encrypted credentials")) {
-        stopAutoUpload(config.provider, config.instanceUrl, config.intervalMinutes);
-      }
-      if (message.includes("legacy unencrypted") || message.includes("failed with HTTP 404") || message.includes("Snippet does not contain")) {
-        stopAutoUpload(config.provider, config.instanceUrl, config.intervalMinutes);
-      }
-      appendDebugLog("error", "[DBX][snippet:auto-upload:error]", { provider: config.provider, message });
+      appendDebugLog("error", "[DBX][snippet:auto-upload:error]", { provider, message });
     } finally {
       uploading = false;
     }

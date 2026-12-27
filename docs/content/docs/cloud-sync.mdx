@@ -12,7 +12,7 @@ DBX can package connections, application settings, and saved SQL into a snapshot
 Choose a provider under **Settings → Sync**:
 
 - **WebDAV**: Best when you already use a NAS, Nextcloud, or another WebDAV service. Supports scheduled uploads.
-- **GitHub / Gitee / GitLab snippets**: Stores the snapshot in a private snippet, including on self-managed GitLab. It is currently exposed in Desktop only; uploads and downloads are manual and never merge automatically.
+- **GitHub / Gitee / GitLab snippets**: Stores the snapshot in a private snippet, including on self-managed GitLab. Desktop supports scheduled uploads. Downloads still require manual confirmation.
 
 ## What Is Synchronized
 
@@ -195,4 +195,8 @@ DBX stores it automatically. You can also find it in the URL of the GitHub Gist 
 
 ### Can multiple devices synchronize automatically?
 
-Snippet synchronization currently uses manual upload and download and does not merge concurrent changes. Download the latest snapshot before uploading to avoid replacing changes from another device.
+Enable automatic uploads on only one device per snippet. DBX does not merge concurrent changes. Download the latest snapshot before uploading to avoid replacing changes from another device.
+
+### Why did automatic uploads pause?
+
+Automatic uploads exclude encrypted credentials. If the remote snapshot contains credentials, DBX pauses automatic uploads to preserve them. Sync that snippet manually. For scheduled uploads, you can create a separate snippet without credentials, upload it manually once, then enable automatic uploads.

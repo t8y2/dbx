@@ -98,10 +98,38 @@ export function readSnippetRemoteContentHash(provider: SnippetProvider, instance
   return safeLocalStorageGet(snippetRemoteContentHashKey(provider, instanceUrl, snippetId)) || undefined;
 }
 
+// Only a provider response can establish this. A local "include secrets"
+// preference says nothing about the contents of an existing remote snapshot.
+function protectedVersionKey(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string) {
+  return `dbx-snippet-auto-upload-protected-${snippetScope(provider, instanceUrl)}-${encodeURIComponent(snippetId.trim())}`;
+}
+
+// Keep the explanation available in this window if storage is full.
+const unsavedProtectedVersions = new Map<string, string>();
+
+export function isSnippetAutoUploadProtected(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string): boolean {
+  const hash = readSnippetRemoteContentHash(provider, instanceUrl, snippetId);
+  const key = protectedVersionKey(provider, instanceUrl, snippetId);
+  return !!hash && (unsavedProtectedVersions.get(key) === hash || safeLocalStorageGet(key) === hash);
+}
+
+export function markSnippetAutoUploadProtected(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string, hash: string) {
+  const key = protectedVersionKey(provider, instanceUrl, snippetId);
+  if (safeLocalStorageSet(key, hash)) unsavedProtectedVersions.delete(key);
+  else unsavedProtectedVersions.set(key, hash);
+}
+
 export function writeSnippetRemoteContentHash(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string, remoteContentHash: string | undefined) {
   const key = snippetRemoteContentHashKey(provider, instanceUrl, snippetId);
-  if (remoteContentHash) safeLocalStorageSet(key, remoteContentHash);
-  else safeLocalStorageRemove(key);
+  if (remoteContentHash) {
+    if (!safeLocalStorageSet(key, remoteContentHash)) return;
+  } else {
+    safeLocalStorageRemove(key);
+    if (safeLocalStorageGet(key)) return;
+  }
+  const protectedKey = protectedVersionKey(provider, instanceUrl, snippetId);
+  if (unsavedProtectedVersions.get(protectedKey) !== remoteContentHash) unsavedProtectedVersions.delete(protectedKey);
+  if (safeLocalStorageGet(protectedKey) !== remoteContentHash) safeLocalStorageRemove(protectedKey);
 }
 
 function snippetLastUploadKey(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string): string {

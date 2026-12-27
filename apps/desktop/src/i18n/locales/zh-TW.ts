@@ -10733,6 +10733,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "輸入存取權杖，勾選儲存選項，再按「測試」將其儲存至此裝置",
     syncSnippetAutoUploadMissingPassphrase: "輸入程式碼片段加密密碼，勾選儲存選項，再按「測試」將其儲存至此裝置",
     syncSnippetAutoUploadMissingSnippet: "先手動上傳一次，建立程式碼片段並設定遠端基準",
+    syncSnippetAutoUploadProtected: "遠端快照含有加密的敏感資訊，自動上傳已暫停。請手動同步此程式碼片段。如要恢復，請先手動同步不含敏感資訊的快照，再啟用自動上傳。",
     syncSnippetAutoUploadMissingBaseline: "手動成功上傳或下載此程式碼片段一次；「測試」只會檢查連線，不會建立基準",
     syncSnippetLastSuccessfulUpload: "最近上傳成功時間：{time}",
     syncSnippetIncludeSecrets: "上傳時包含加密認證資訊",

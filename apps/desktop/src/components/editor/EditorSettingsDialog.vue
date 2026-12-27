@@ -271,6 +271,7 @@ import {
 import type { DesktopSettings } from "@/lib/backend/tauri";
 import {
   MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES,
+  isSnippetAutoUploadProtected,
   normalizedSnippetAutoUploadInterval,
   readSnippetAutoUploadConfig,
   readSnippetLastSuccessfulUpload,
@@ -6302,9 +6303,16 @@ const snippetAutoUploadRequirements = computed(() => {
   }
   return requirements;
 });
-const snippetAutoUploadReady = computed(() => !snippetSyncSettingsLoading.value && snippetAutoUploadRequirements.value.length === 0);
+const snippetAutoUploadProtected = ref(false);
+function refreshSnippetProtection() {
+  const id = snippetId.value.trim();
+  snippetAutoUploadProtected.value = !!id && isSnippetAutoUploadProtected(snippetProvider.value, activeSnippetInstanceUrl.value, id);
+}
+watch([snippetProvider, activeSnippetInstanceUrl, snippetId, snippetRemoteContentHashCache], refreshSnippetProtection);
+const snippetAutoUploadReady = computed(() => !snippetSyncSettingsLoading.value && !snippetAutoUploadProtected.value && snippetAutoUploadRequirements.value.length === 0);
 const snippetAutoUploadSetupHint = computed(() => {
   if (snippetSyncSettingsLoading.value) return t("settings.syncSnippetAutoUploadChecking");
+  if (snippetAutoUploadProtected.value) return t("settings.syncSnippetAutoUploadProtected");
   return t("settings.syncSnippetAutoUploadNeedsSetup", {
     requirements: snippetAutoUploadRequirements.value.join(t("settings.syncSnippetAutoUploadRequirementSeparator")),
   });
@@ -6333,7 +6341,7 @@ function persistSnippetRemoteContentHash(snippetId: string, remoteContentHash: s
   const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
   writeSnippetRemoteContentHash(provider, instanceUrl, snippetId, remoteContentHash);
   const cache = new Map(snippetRemoteContentHashCache.value);
-  cache.set(snippetRemoteContentHashKey(provider, instanceUrl, snippetId), remoteContentHash || null);
+  cache.set(snippetRemoteContentHashKey(provider, instanceUrl, snippetId), readSnippetRemoteContentHash(provider, instanceUrl, snippetId) ?? null);
   snippetRemoteContentHashCache.value = cache;
 }
 
@@ -6390,9 +6398,11 @@ async function refreshSnippetSyncSettings(provider = snippetProvider.value, inst
 
 async function persistSnippetSyncId() {
   const id = snippetId.value.trim();
-  const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-  await saveSnippetSyncId(snippetProvider.value, id || undefined, instanceUrl);
-  if (!id || !readSnippetRemoteContentHash(snippetProvider.value, instanceUrl, id)) snippetAutoUploadEnabled.value = false;
+  const provider = snippetProvider.value;
+  const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
+  await saveSnippetSyncId(provider, id || undefined, instanceUrl);
+  if (provider !== snippetProvider.value || (provider === "gitlab" && instanceUrl !== activeSnippetInstanceUrl.value) || id !== snippetId.value.trim()) return;
+  if (!id || !readSnippetRemoteContentHash(provider, instanceUrl, id) || isSnippetAutoUploadProtected(provider, instanceUrl, id)) snippetAutoUploadEnabled.value = false;
 }
 
 function commitSnippetInstance() {
@@ -6493,6 +6503,7 @@ async function clearSnippetSavedPassphrase() {
 }
 
 function syncSnippetPreferences() {
+  refreshSnippetProtection();
   const config = readSnippetAutoUploadConfig();
   snippetAutoUploadEnabled.value = config.enabled;
   snippetAutoUploadIntervalMinutes.value = config.intervalMinutes;
@@ -13624,7 +13635,7 @@ LIMIT 100;</pre>
                         <Input id="snippet-auto-upload-interval" v-model.number="snippetAutoUploadIntervalMinutes" type="number" min="1" :max="MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!snippetAutoUploadEnabled" />
                         <span class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadMinutes") }}</span>
                       </div>
-                      <p class="text-xs text-muted-foreground" aria-live="polite">
+                      <p v-if="!snippetAutoUploadProtected" class="text-xs text-muted-foreground" aria-live="polite">
                         {{ snippetAutoUploadIntervalHint }}
                       </p>
                       <p class="text-xs text-muted-foreground">

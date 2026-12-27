@@ -1,0 +1,189 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isSnippetAutoUploadProtected, markSnippetAutoUploadProtected, readSnippetAutoUploadConfig, readSnippetRemoteContentHash, writeSnippetAutoUploadFields, writeSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
+import { useSnippetAutoUpload } from "../useSnippetAutoUpload";
+
+const api = vi.hoisted(() => ({ snippetSyncSettings: vi.fn(), snippetTokenStatus: vi.fn(), snippetSyncUpload: vi.fn() }));
+vi.mock("vue", () => ({ onMounted: () => {}, onUnmounted: () => {} }));
+vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: {} }) }));
+vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn() }));
+vi.mock("@/lib/backend/api", () => ({
+  ...api,
+  snippetPassphraseStatus: async () => ({ hasSavedPassphrase: true }),
+}));
+
+const instance = "https://gitlab.example";
+const target = ["gitlab", instance, "42"] as const;
+const paused = "Automatic upload is paused because this snippet includes encrypted credentials. Use manual upload to keep the credentials protected.";
+
+beforeEach(() => {
+  localStorage.setItem("dbx-snippet-provider", "gitlab");
+  localStorage.setItem("dbx-gitlab-instance-url", instance);
+  writeSnippetRemoteContentHash(...target, "v1");
+  writeSnippetAutoUploadFields("gitlab", instance, { enabled: true, intervalMinutes: 5 });
+  api.snippetSyncSettings.mockResolvedValue({ snippetId: "42" });
+  api.snippetTokenStatus.mockResolvedValue({ hasSavedToken: true });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+  writeSnippetRemoteContentHash(...target, undefined);
+  localStorage.clear();
+});
+
+it("explains the pause only for the protected version and leaves its baseline intact", async () => {
+  api.snippetSyncUpload.mockRejectedValue(new Error(paused));
+  const { runSnippetAutoUpload } = useSnippetAutoUpload();
+  await runSnippetAutoUpload();
+  await runSnippetAutoUpload();
+  expect(api.snippetSyncUpload).toHaveBeenCalledOnce();
+  expect(readSnippetAutoUploadConfig()).toMatchObject({ enabled: false, intervalMinutes: 5 });
+  expect(readSnippetRemoteContentHash(...target)).toBe("v1");
+  expect(isSnippetAutoUploadProtected(...target)).toBe(true);
+  writeSnippetRemoteContentHash("gitlab", instance, "43", "v1");
+  writeSnippetRemoteContentHash("gitlab", "https://other.example", "42", "v1");
+  expect(isSnippetAutoUploadProtected("gitlab", instance, "43")).toBe(false);
+  expect(isSnippetAutoUploadProtected("gitlab", "https://other.example", "42")).toBe(false);
+
+  writeSnippetRemoteContentHash(...target, "v1");
+  expect(isSnippetAutoUploadProtected(...target)).toBe(true);
+  writeSnippetAutoUploadFields("gitlab", instance, { enabled: true, intervalMinutes: 15 });
+  await runSnippetAutoUpload();
+  expect(api.snippetSyncUpload).toHaveBeenCalledOnce();
+  expect(readSnippetAutoUploadConfig()).toMatchObject({ enabled: false, intervalMinutes: 15 });
+  writeSnippetRemoteContentHash(...target, "v2");
+  expect(isSnippetAutoUploadProtected(...target)).toBe(false);
+  expect(readSnippetAutoUploadConfig().enabled).toBe(false);
+  api.snippetSyncUpload.mockResolvedValue({ snippetId: "42", remoteContentHash: "v3" });
+  writeSnippetAutoUploadFields("gitlab", instance, { enabled: true, intervalMinutes: 15 });
+  await runSnippetAutoUpload();
+  expect(readSnippetRemoteContentHash(...target)).toBe("v3");
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+});
+
+it("keeps ordinary uploads enabled and uses the updated baseline on the next run", async () => {
+  api.snippetSyncUpload.mockResolvedValue({ snippetId: "42", remoteContentHash: "v2" });
+  const { runSnippetAutoUpload } = useSnippetAutoUpload();
+  await runSnippetAutoUpload();
+  await runSnippetAutoUpload();
+  expect(api.snippetSyncUpload.mock.calls.map((args) => [args[3], args[6], args[7]])).toEqual([
+    [false, "v1", true],
+    [false, "v2", true],
+  ]);
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+  expect(isSnippetAutoUploadProtected(...target)).toBe(false);
+});
+
+it.each(["instance", "snippet", "baseline"])("ignores a stale pause after switching %s", async (change) => {
+  api.snippetSyncUpload.mockImplementation(async () => {
+    if (change === "instance") {
+      localStorage.setItem("dbx-gitlab-instance-url", "https://other.example");
+      writeSnippetAutoUploadFields("gitlab", "https://other.example", { enabled: true, intervalMinutes: 12 });
+    } else if (change === "snippet") {
+      api.snippetSyncSettings.mockResolvedValue({ snippetId: "43" });
+    } else {
+      writeSnippetRemoteContentHash(...target, "v2");
+    }
+    throw paused;
+  });
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+  localStorage.setItem("dbx-gitlab-instance-url", instance);
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+  expect(isSnippetAutoUploadProtected(...target)).toBe(false);
+});
+
+it("does not mark a snapshot protected on unrelated storage errors", async () => {
+  api.snippetSyncUpload.mockRejectedValue(new Error("Failed to read encrypted credentials from local storage"));
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(isSnippetAutoUploadProtected(...target)).toBe(false);
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+});
+
+it("does not upload if the current account changes while loading settings", async () => {
+  api.snippetSyncSettings.mockImplementation(async () => {
+    localStorage.setItem("dbx-snippet-provider", "github");
+    return { snippetId: "42" };
+  });
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(api.snippetSyncUpload).not.toHaveBeenCalled();
+});
+
+it("does not upload the previous snippet if the saved ID changes during credential checks", async () => {
+  writeSnippetRemoteContentHash("gitlab", instance, "43", "v1");
+  api.snippetTokenStatus.mockImplementation(async () => {
+    api.snippetSyncSettings.mockResolvedValue({ snippetId: "43" });
+    return { hasSavedToken: true };
+  });
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(api.snippetSyncUpload).not.toHaveBeenCalled();
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+});
+
+it.each(["failed with HTTP 404", "legacy unencrypted", "Snippet does not contain", "remote snippet changed since this device last synchronized", "missing hash"])("does not disable the next snippet on a stale response (%s)", async (reason) => {
+  writeSnippetRemoteContentHash("gitlab", instance, "43", "v1");
+  api.snippetSyncUpload.mockImplementation(async () => {
+    api.snippetSyncSettings.mockResolvedValue({ snippetId: "43" });
+    if (reason === "missing hash") return { snippetId: "42" };
+    throw new Error(reason);
+  });
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+});
+
+it("does not overwrite a newer protected baseline on a stale successful response", async () => {
+  api.snippetSyncUpload.mockImplementation(async () => {
+    writeSnippetRemoteContentHash(...target, "v3");
+    markSnippetAutoUploadProtected(...target, "v3");
+    return { snippetId: "42", remoteContentHash: "v2" };
+  });
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(readSnippetRemoteContentHash(...target)).toBe("v3");
+  expect(isSnippetAutoUploadProtected(...target)).toBe(true);
+});
+
+it.each(["-protected-", "-remote-hash-"])("keeps the pause visible if storage rejects writes to %s", async (keyPart) => {
+  const storage = localStorage;
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.getItem(key),
+    setItem(key: string, value: string) {
+      if (key.includes(keyPart)) throw new DOMException("Storage full", "QuotaExceededError");
+      storage.setItem(key, value);
+    },
+    removeItem: (key: string) => storage.removeItem(key),
+  });
+  api.snippetSyncUpload.mockRejectedValue(new Error(paused));
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(readSnippetAutoUploadConfig().enabled).toBe(false);
+  expect(isSnippetAutoUploadProtected(...target)).toBe(true);
+  writeSnippetRemoteContentHash(...target, "v2");
+  const updated = keyPart !== "-remote-hash-";
+  expect(readSnippetRemoteContentHash(...target)).toBe(updated ? "v2" : "v1");
+  expect(isSnippetAutoUploadProtected(...target)).toBe(!updated);
+});
+
+it.each(["switch", "disable"])("records a completed upload for its original snippet even after a %s", async (action) => {
+  writeSnippetRemoteContentHash("gitlab", instance, "43", "other");
+  api.snippetSyncUpload.mockImplementation(async () => {
+    if (action === "switch") api.snippetSyncSettings.mockResolvedValue({ snippetId: "43" });
+    else writeSnippetAutoUploadFields("gitlab", instance, { enabled: false, intervalMinutes: 12 });
+    return { snippetId: "42", remoteContentHash: "v2" };
+  });
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(readSnippetRemoteContentHash(...target)).toBe("v2");
+  expect(readSnippetRemoteContentHash("gitlab", instance, "43")).toBe("other");
+  expect(readSnippetAutoUploadConfig().enabled).toBe(action === "switch");
+});
+
+it.each(["protected", "missing"])("verifies the saved ID before pausing for a %s baseline", async (state) => {
+  if (state === "protected") markSnippetAutoUploadProtected(...target, "v1");
+  else writeSnippetRemoteContentHash(...target, undefined);
+  writeSnippetRemoteContentHash("gitlab", instance, "43", "v1");
+  api.snippetSyncSettings.mockResolvedValueOnce({ snippetId: "42" }).mockResolvedValue({ snippetId: "43" });
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(api.snippetSyncUpload).not.toHaveBeenCalled();
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+});

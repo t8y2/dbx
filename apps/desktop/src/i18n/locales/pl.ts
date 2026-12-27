@@ -10157,6 +10157,7 @@ export default withEnglishFallback({
     syncSnippetTokenDescription: "Tokeny GitHub wymagają uprawnienia zapisu Gists; osobiste tokeny dostępu GitLab wymagają zakresu api. Tokeny nigdy nie są dołączane do migawki synchronizacji.",
     syncSnippetPassphrase: "Hasło szyfrowania wstawki kodu",
     syncSnippetPassphraseDescription: "Szyfruje całą migawkę wstawki kodu. Nie jest zapisywane i działa niezależnie od hasła zsynchronizowanych poświadczeń.",
+    syncSnippetAutoUploadProtected: "Automatyczne przesyłanie wstrzymano, ponieważ zdalna migawka zawiera zaszyfrowane dane logowania. Synchronizuj tę wstawkę ręcznie. Aby wznowić automatyczne przesyłanie, zsynchronizuj ręcznie migawkę bez danych logowania i ponownie włącz tę opcję.",
     syncSnippetIncludeSecrets: "Dołączaj zaszyfrowane poświadczenia podczas przesyłania",
     syncSnippetRestoreSecrets: "Przywracaj zaszyfrowane poświadczenia podczas pobierania",
     syncSnippetTestSuccess: "Cel synchronizacji wstawki kodu jest dostępny.",

@@ -562,9 +562,13 @@ MCP 设置页的三个页签使用界面中的名称：**接入方式**、**能�
 | `DBX_MCP_ALLOW_WRITES` | `0`/`false` 强制本次运行只读，包括已配置的分组、连接和单库权限；`1`/`true` 不会扩大中央策略授权。适用于本地和 Web 后端。 |
 | `DBX_MCP_SCOPE_CONNECTION_ID` | 兼容旧配置：限制为一个连接 ID |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | 兼容旧配置：限制为多个连接 ID |
+| `DBX_MCP_SCOPE_GROUP_IDS` | 逗号分隔的分组 ID，包含子分组。推荐使用稳定 ID |
+| `DBX_MCP_SCOPE_GROUPS` | 从根分组开始的完整路径，区分大小写，例如 `开发/甲,开发/乙`。未设置时可用 `DBX_MCP_SCOPE_GROUP`。重名路径请改用 ID |
 | `DBX_MCP_SCOPE_CONNECTION_NAME` | 限制为一个连接名称 |
 | `DBX_MCP_SCOPE_DATABASE` | 限制为一个数据库 |
 | `DBX_MCP_DEBUG_SQL` | 临时诊断时输出 SQL |
+
+每次请求按当前侧栏分组及其子分组筛选连接。分组、连接和全局授权取交集。分组限制为空或没有匹配项时不允许任何连接，分组模式下隐藏连接管理和桌面工具。分组名称包含逗号或斜杠时请使用 ID。
 
 ## 常见问题
 

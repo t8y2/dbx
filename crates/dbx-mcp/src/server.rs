@@ -1277,6 +1277,9 @@ impl PluginToolsMode {
 #[derive(Clone, Debug, Default)]
 pub struct McpScope {
     pub connection_ids: Vec<String>,
+    /// None means unset. An explicitly empty group restriction matches nothing.
+    pub group_ids: Option<Vec<String>>,
+    pub group_paths: Option<Vec<Vec<String>>>,
     pub connection_name: Option<String>,
     pub database: Option<String>,
     pub schema: Option<String>,
@@ -1309,8 +1312,14 @@ impl McpScope {
                 connection_ids.push(connection_id);
             }
         }
+        // Non-Unicode and empty settings must not silently disable a restriction.
+        let setting = |key| std::env::var_os(key).map(|raw| raw.into_string().unwrap_or_default());
         Self {
             connection_ids,
+            group_ids: setting("DBX_MCP_SCOPE_GROUP_IDS").map(|raw| scoped_connection_ids(Some(&raw))),
+            group_paths: setting("DBX_MCP_SCOPE_GROUPS")
+                .or_else(|| setting("DBX_MCP_SCOPE_GROUP"))
+                .map(|raw| scoped_group_paths(&raw)),
             connection_name: non_empty_env("DBX_MCP_SCOPE_CONNECTION_NAME"),
             database: non_empty_env("DBX_MCP_SCOPE_DATABASE"),
             schema: non_empty_env("DBX_MCP_SCOPE_SCHEMA"),
@@ -1318,7 +1327,26 @@ impl McpScope {
     }
 
     fn enabled(&self) -> bool {
-        self.connection_scope_enabled() || self.database.is_some() || self.schema.is_some()
+        self.group_scope_enabled()
+            || self.connection_scope_enabled()
+            || self.database.is_some()
+            || self.schema.is_some()
+    }
+
+    fn group_scope_enabled(&self) -> bool {
+        self.group_ids.is_some() || self.group_paths.is_some()
+    }
+
+    fn matches_group(&self, path: Option<&dbx_core::mcp_policy::McpConnectionGroupPath>) -> bool {
+        if !self.group_scope_enabled() {
+            return true;
+        }
+        let Some(path) = path else { return false };
+        self.group_ids.as_ref().is_none_or(|ids| ids.iter().any(|id| path.ids.contains(id)))
+            && self
+                .group_paths
+                .as_ref()
+                .is_none_or(|paths| paths.iter().any(|prefix| !prefix.is_empty() && path.names.starts_with(prefix)))
     }
 
     fn connection_scope_enabled(&self) -> bool {
@@ -2709,19 +2737,7 @@ impl DbxMcpServer {
             Ok(connections) if connections.is_empty() => {
                 structured_text(json!({ "connections": [] }), "No connections configured in DBX.")
             }
-            Ok(connections) => {
-                let group_paths = self.backend.load_connection_group_details().await.unwrap_or_default();
-                let rows = connections
-                    .iter()
-                    .map(|connection| {
-                        let mut summary = ConnectionSummary::from(connection);
-                        summary.group_path =
-                            group_paths.get(&connection.id).map(|path| path.names.clone()).unwrap_or_default();
-                        summary
-                    })
-                    .collect::<Vec<_>>();
-                structured_text(json!({ "connections": rows }), format_connections(&rows))
-            }
+            Ok(rows) => structured_text(json!({ "connections": rows }), format_connections(&rows)),
             Err(error) => backend_tool_error("CONNECTION_LOAD_ERROR", error),
         }
     }
@@ -5848,7 +5864,7 @@ impl DbxMcpServer {
         }
     }
 
-    async fn load_scoped_connections(&self) -> Result<Vec<dbx_core::models::connection::ConnectionConfig>, String> {
+    async fn load_scoped_connections(&self) -> Result<Vec<ConnectionSummary>, String> {
         let policy = self.backend.load_mcp_global_policy().await?;
         let access = self.backend.load_mcp_access_policy().await?;
         let connections = self.backend.load_connections().await?;
@@ -5862,6 +5878,13 @@ impl DbxMcpServer {
                 resolved.visible && resolved.level >= dbx_core::mcp_access::McpAccessLevel::Read
             })
             .filter(|connection| !self.scope.connection_scope_enabled() || self.scope.matches(connection))
+            .filter(|connection| self.scope.matches_group(group_paths.get(&connection.id)))
+            .map(|connection| {
+                // Report the same membership snapshot used for authorization.
+                let mut summary = ConnectionSummary::from(&connection);
+                summary.group_path = group_paths.get(&connection.id).map(|path| path.names.clone()).unwrap_or_default();
+                summary
+            })
             .collect())
     }
 
@@ -5870,8 +5893,27 @@ impl DbxMcpServer {
         policy: &McpGlobalPolicy,
     ) -> Result<HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>, String> {
         match self.backend.load_connection_group_details().await {
-            Ok(paths) => Ok(paths),
-            Err(error) if dbx_core::mcp_policy::policy_uses_connection_groups(policy) => {
+            Ok(paths) => {
+                // Two sibling groups can have the same display name. Never silently
+                // widen a path selector to both groups; stable IDs disambiguate them.
+                for prefix in self.scope.group_paths.iter().flatten() {
+                    let mut matches = paths.values().filter(|path| path.names.starts_with(prefix));
+                    if let Some(first) = matches.next() {
+                        let Some(ids) = first.ids.get(..prefix.len()) else {
+                            return Err("MCP_POLICY_UNAVAILABLE: missing group IDs for scoped path.".into());
+                        };
+                        if ids.iter().any(|id| id.trim().is_empty())
+                            || matches.any(|path| path.ids.get(..prefix.len()) != Some(ids))
+                        {
+                            return Err("Ambiguous MCP group path. Use DBX_MCP_SCOPE_GROUP_IDS instead.".into());
+                        }
+                    }
+                }
+                Ok(paths)
+            }
+            Err(error)
+                if self.scope.group_scope_enabled() || dbx_core::mcp_policy::policy_uses_connection_groups(policy) =>
+            {
                 Err(format!("MCP_POLICY_UNAVAILABLE: {error}"))
             }
             Err(_) => Ok(HashMap::new()),
@@ -6263,6 +6305,8 @@ impl DbxMcpServer {
                 let matches_type = types.contains(&connection.db_type)
                     || (descriptor.name == "dbx_explain_query" && supports_estimated_plan_for_connection(connection));
                 matches_type
+                    && (!self.scope.connection_scope_enabled() || self.scope.matches(connection))
+                    && self.scope.matches_group(group_paths.get(&connection.id))
                     && policy_allows_connection(&policy, group_paths.get(&connection.id), connection)
                     && connection_has_tool_access(
                         &access,
@@ -6391,7 +6435,9 @@ impl DbxMcpServer {
                 .into_iter()
                 .find(|connection| connection.id == id)
                 .ok_or_else(|| tool_error("CONNECTION_NOT_FOUND", format!("Connection with id \"{id}\" not found.")))?;
-            if self.scope.connection_scope_enabled() && !self.scope.matches(&connection) {
+            if !self.scope.matches_group(group_paths.get(&connection.id))
+                || (self.scope.connection_scope_enabled() && !self.scope.matches(&connection))
+            {
                 return Err(tool_error(
                     "CONNECTION_OUT_OF_SCOPE",
                     format!("Connection \"{id}\" is outside this DBX AI session scope."),
@@ -6405,6 +6451,24 @@ impl DbxMcpServer {
             }
             ensure_access(&connection)?;
             return Ok(resolved_connection(policy, connection, group_paths.get(id)));
+        }
+        if self.scope.group_scope_enabled() {
+            let name = selector.connection_name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+            let mut candidates = connections.into_iter().filter(|connection| {
+                name.is_none_or(|name| connection.name.eq_ignore_ascii_case(name))
+                    && (!self.scope.connection_scope_enabled() || self.scope.matches(connection))
+                    && self.scope.matches_group(group_paths.get(&connection.id))
+                    && policy_allows_connection(&policy, group_paths.get(&connection.id), connection)
+                    && ensure_access(connection).is_ok()
+            });
+            let Some(connection) = candidates.next() else {
+                return Err(tool_error("CONNECTION_OUT_OF_SCOPE", "No matching connection in this MCP group scope."));
+            };
+            if candidates.next().is_some() {
+                return Err(tool_error("AMBIGUOUS_CONNECTION", "Select one connection by connection_id."));
+            }
+            let path = group_paths.get(&connection.id);
+            return Ok(resolved_connection(policy, connection, path));
         }
         if self.scope.connection_scope_enabled() {
             let connection = connections
@@ -6474,7 +6538,9 @@ impl DbxMcpServer {
             let Some(plugin_id) = config.plugin_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) else {
                 continue;
             };
-            if self.scope.connection_scope_enabled() && !self.scope.matches(&config) {
+            if !self.scope.matches_group(group_paths.get(&config.id))
+                || (self.scope.connection_scope_enabled() && !self.scope.matches(&config))
+            {
                 continue;
             }
             if !policy_allows_connection(&policy, group_paths.get(&config.id), &config) {
@@ -8641,6 +8707,14 @@ fn format_send_message_result(
     output
 }
 
+fn scoped_group_paths(value: &str) -> Vec<Vec<String>> {
+    value
+        .split(',')
+        .map(|path| path.trim().split('/').map(|part| part.trim().to_string()).collect::<Vec<_>>())
+        .filter(|parts| parts.iter().all(|part| !part.is_empty()))
+        .collect()
+}
+
 fn scoped_connection_ids(value: Option<&str>) -> Vec<String> {
     let mut ids = Vec::new();
     for id in value.unwrap_or_default().split(',').map(str::trim).filter(|id| !id.is_empty()) {
@@ -9275,6 +9349,8 @@ mod tests {
 
     type RecordedPluginToolCalls = std::sync::Mutex<Vec<(String, String, Option<String>, serde_json::Value)>>;
 
+    type GroupDetails = HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>;
+
     struct FakeBackend {
         connections: Vec<ConnectionConfig>,
         policy: McpGlobalPolicy,
@@ -9321,7 +9397,8 @@ mod tests {
         explain_result: Option<Result<dbx_core::query::plugin_plan::PluginPlanResult, String>>,
         /// Desktop reply returned by `bridge_request`; `None` = app not running.
         bridge_error: Option<String>,
-        group_details: HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>,
+        group_details: GroupDetails,
+        group_override: std::sync::Mutex<Option<Result<GroupDetails, String>>>,
         #[cfg(feature = "mq-admin")]
         peek_result: Option<dbx_core::mq::PeekMessagesResult>,
     }
@@ -9369,6 +9446,7 @@ mod tests {
                 explain_result: None,
                 bridge_error: None,
                 group_details: HashMap::new(),
+                group_override: Default::default(),
                 #[cfg(feature = "mq-admin")]
                 peek_result: None,
             }
@@ -9728,7 +9806,7 @@ mod tests {
         async fn load_connection_group_details(
             &self,
         ) -> Result<HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>, String> {
-            Ok(self.group_details.clone())
+            self.group_override.lock().unwrap().clone().unwrap_or_else(|| Ok(self.group_details.clone()))
         }
 
         async fn bridge_request(&self, _path: &str, _body: serde_json::Value) -> Result<(), String> {
@@ -13077,12 +13155,136 @@ mod tests {
         let scope = McpScope {
             connection_ids: vec!["first".to_string()],
             connection_name: Some("scope-name".to_string()),
-            database: None,
-            schema: None,
+            ..Default::default()
         };
 
         assert!(scope.matches(&first));
         assert!(!scope.matches(&named));
+    }
+
+    fn project_path(id: &str, name: &str) -> dbx_core::mcp_policy::McpConnectionGroupPath {
+        dbx_core::mcp_policy::McpConnectionGroupPath {
+            ids: vec!["dev".into(), id.into()],
+            names: vec!["Dev".into(), name.into()],
+        }
+    }
+
+    #[tokio::test]
+    async fn group_scope_intersects_global_and_connection_rules_without_defaulting_to_first() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![
+                connection("hidden", "Shared", "sqlite", "main"),
+                connection("a", "Shared", "sqlite", "main"),
+                connection("b", "Second", "sqlite", "main"),
+                connection("outside", "Shared", "sqlite", "main"),
+                connection("loose", "Loose", "sqlite", "main"),
+            ],
+            policy: McpGlobalPolicy {
+                allowed_connection_ids: Some(vec!["a".into(), "b".into(), "outside".into(), "loose".into()]),
+                ..Default::default()
+            },
+            group_details: HashMap::from([
+                ("a".into(), project_path("a1", "A")),
+                ("b".into(), project_path("b1", "B")),
+                ("hidden".into(), project_path("a1", "A")),
+                ("outside".into(), project_path("a2", "A2")),
+            ]),
+            ..Default::default()
+        });
+        let scope = McpScope { group_paths: Some(scoped_group_paths("Dev/A, Dev/B")), ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope.clone(), false);
+        let list = server.load_scoped_connections().await.unwrap();
+        assert_eq!(list.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(list[0].group_path, ["Dev", "A"]);
+        assert!(!server.tool_router.list_all().iter().any(|tool| tool.name == "dbx_add_connection"));
+        for id in ["hidden", "outside", "loose"] {
+            assert!(server.resolve_connection(&selector(id)).await.is_err());
+        }
+        for (name, expected) in [("Shared", "a"), ("second", "b")] {
+            let by_name = ConnectionSelector { connection_id: None, connection_name: Some(name.into()) };
+            assert_eq!(server.resolve_connection(&by_name).await.unwrap().connection.id, expected);
+        }
+        let implicit = ConnectionSelector { connection_id: None, connection_name: None };
+        let err = server.resolve_connection(&implicit).await.err().unwrap();
+        assert!(result_text(&err).contains("AMBIGUOUS_CONNECTION"));
+        let narrowed = McpScope { connection_ids: vec!["outside".into(), "b".into()], ..scope };
+        let server = DbxMcpServer::with_runtime_options(backend, narrowed, false);
+        assert_eq!(server.resolve_connection(&implicit).await.unwrap().connection.id, "b");
+        assert!(server.resolve_connection(&selector("a")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn group_scope_limits_advertised_tools_and_requires_stable_path_ids() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("a", "A", "redis", "0"), connection("b", "B", "sqlite", "main")],
+            group_details: HashMap::from([
+                ("a".into(), project_path("a1", "A")),
+                ("b".into(), project_path("b1", "B")),
+            ]),
+            ..Default::default()
+        });
+        let scope = McpScope { group_paths: Some(scoped_group_paths("Dev")), ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope.clone(), false);
+        assert!(server.visible_scoped_tools().await.unwrap().0.contains("dbx_execute_redis_command"));
+        let narrowed = McpScope { connection_ids: vec!["b".into()], ..scope };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), narrowed, false);
+        assert!(!server.visible_scoped_tools().await.unwrap().0.contains("dbx_execute_redis_command"));
+        let mut missing_id = project_path("b1", "B");
+        missing_id.ids.clear();
+        *backend.group_override.lock().unwrap() = Some(Ok(HashMap::from([("b".into(), missing_id)])));
+        assert!(server.load_scoped_connections().await.is_err());
+        assert!(server.resolve_connection(&selector("b")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn group_scope_reloads_membership_for_lists_plugin_bindings_and_calls() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![plugin_connection("p", "Plugin", "io.dbx.example")],
+            group_details: HashMap::from([("p".into(), project_path("a1", "A"))]),
+            ..Default::default()
+        });
+        let scope = McpScope { group_ids: Some(vec!["dev".into()]), ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+        assert_eq!(server.allowed_plugin_connections().await.unwrap()["io.dbx.example"][0].0, "p");
+        assert!(server.resolve_connection(&selector("p")).await.is_ok());
+        *backend.group_override.lock().unwrap() = Some(Ok(HashMap::new()));
+        assert!(server.allowed_plugin_connections().await.unwrap().is_empty());
+        assert!(server.resolve_connection(&selector("p")).await.is_err());
+        assert!(server.load_scoped_connections().await.unwrap().is_empty());
+        *backend.group_override.lock().unwrap() = Some(Err("layout unavailable".into()));
+        assert!(server.load_scoped_connections().await.is_err());
+        assert!(server.resolve_connection(&selector("p")).await.is_err());
+        *backend.group_override.lock().unwrap() = None;
+        assert_eq!(server.load_scoped_connections().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn group_scope_rejects_ambiguous_paths_and_never_widens_empty_selections() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("a", "A", "sqlite", "main"), connection("b", "B", "sqlite", "main")],
+            group_details: HashMap::from([
+                ("a".into(), project_path("a1", "A")),
+                ("b".into(), project_path("a2", "A")),
+            ]),
+            ..Default::default()
+        });
+        for (paths, ids, count) in [
+            (Some("Dev/A"), None, None),
+            (Some("Dev"), None, Some(2)),
+            (Some("Dev"), Some("a1"), Some(1)),
+            (Some("Dev"), Some(""), Some(0)),
+            (Some("A"), None, Some(0)),
+            (Some(", , /,Dev//A"), None, Some(0)),
+            (None, Some("missing"), Some(0)),
+        ] {
+            let scope = McpScope {
+                group_paths: paths.map(scoped_group_paths),
+                group_ids: ids.map(|s| scoped_connection_ids(Some(s))),
+                ..Default::default()
+            };
+            let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+            assert_eq!(server.load_scoped_connections().await.ok().map(|rows| rows.len()), count);
+        }
     }
 
     #[tokio::test]

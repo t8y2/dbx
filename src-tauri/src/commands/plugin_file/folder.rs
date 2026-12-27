@@ -2088,6 +2088,7 @@ fn nt_open_child(
     };
     // NTSTATUS values below zero are failures.
     if status < 0 {
+        log::warn!("plugin folder: cannot open an entry inside the grant (ntstatus {status:#010x})");
         return Err("cannot open grant entry".to_string());
     }
     // SAFETY: a successful NtCreateFile returns an owned handle.
@@ -2129,15 +2130,16 @@ fn is_directory(file: &File) -> bool {
 fn rename_child_at(directory: &File, from: &str, to: &str) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Wdk::Storage::FileSystem::{
-        FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
+        FileRenameInformation, NtSetInformationFile, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+        FILE_SYNCHRONOUS_IO_NONALERT,
     };
-    use windows_sys::Win32::Storage::FileSystem::{
-        FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
-    };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_RENAME_INFO, FILE_RENAME_INFO_0};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
     // FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS: replace the
     // destination even when a reader still holds it open.
-    const RENAME_FLAGS: u32 = 0x1 | 0x2;
+    const REPLACE: u32 = 0x1;
+    const POSIX: u32 = 0x2;
 
     let source = nt_open_child(
         directory,
@@ -2154,37 +2156,52 @@ fn rename_child_at(directory: &File, from: &str, to: &str) -> Result<(), String>
     // to that field and the real name follows it in the same buffer.
     let name_offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
     let mut buffer = vec![0u8; name_offset + name_bytes];
-    let header = FILE_RENAME_INFO {
-        Anonymous: FILE_RENAME_INFO_0 { Flags: RENAME_FLAGS },
-        RootDirectory: directory.as_raw_handle() as _,
-        FileNameLength: name_bytes as u32,
-        FileName: [0u16; 1],
-    };
-    // SAFETY: `header` is exactly `name_offset` bytes up to `FileName` and the
-    // destination buffer holds the header plus the name.
+    // SAFETY: the destination buffer holds the header plus the name.
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            &header as *const FILE_RENAME_INFO as *const u8,
-            buffer.as_mut_ptr(),
-            name_offset,
-        );
         std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, buffer.as_mut_ptr().add(name_offset), name_bytes);
     }
-    // SAFETY: `source` is a live handle with DELETE access, the buffer is valid
-    // for its length, and the class expects a FILE_RENAME_INFO layout.
-    let renamed = unsafe {
-        SetFileInformationByHandle(
-            source.as_raw_handle() as _,
-            FileRenameInfo,
-            buffer.as_ptr() as *const _,
-            buffer.len() as u32,
-        )
-    };
-    if renamed == 0 {
-        log::warn!("plugin folder: cannot replace an entry inside the granted directory");
-        return Err("cannot replace file".to_string());
+    // `NtSetInformationFile` is called directly instead of going through
+    // `SetFileInformationByHandle`: the Win32 wrapper rejects a destination that
+    // is relative to `RootDirectory` with ERROR_INVALID_PARAMETER, which made
+    // every save fail on Windows. The NT call performs the anchored rename.
+    let mut last_status = 0;
+    for flags in [REPLACE | POSIX, REPLACE] {
+        let header = FILE_RENAME_INFO {
+            Anonymous: FILE_RENAME_INFO_0 { Flags: flags },
+            RootDirectory: directory.as_raw_handle() as _,
+            FileNameLength: name_bytes as u32,
+            FileName: [0u16; 1],
+        };
+        // SAFETY: `header` is exactly `name_offset` bytes up to `FileName`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                &header as *const FILE_RENAME_INFO as *const u8,
+                buffer.as_mut_ptr(),
+                name_offset,
+            );
+        }
+        let mut status_block: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: `source` owns a live handle with DELETE access, the buffer is
+        // valid for its length, and the class expects a FILE_RENAME_INFORMATION
+        // layout.
+        let status = unsafe {
+            NtSetInformationFile(
+                source.as_raw_handle() as _,
+                &mut status_block,
+                buffer.as_ptr() as *const _,
+                buffer.len() as u32,
+                FileRenameInformation,
+            )
+        };
+        if status >= 0 {
+            return Ok(());
+        }
+        last_status = status;
+        // Some filesystems reject POSIX semantics; the plain replace below still
+        // covers the common case, and both codes are logged for diagnosis.
+        log::warn!("plugin folder: cannot replace an entry (flags {flags:#x}, ntstatus {status:#010x})");
     }
-    Ok(())
+    Err(format!("cannot replace file ({last_status:#010x})"))
 }
 
 #[cfg(test)]
@@ -2532,6 +2549,23 @@ mod tests {
         assert!(opened.load(Ordering::Relaxed) > 0, "the openers must have opened at least one handle");
 
         let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Replacing an existing destination — and one a reader still holds open —
+    /// must work on every platform: the atomic write swaps the directory entry,
+    /// so a save never fails just because the file already exists.
+    #[test]
+    fn atomic_write_replaces_existing_and_open_destination() {
+        let state = PluginFileState::default();
+        let dir = temp_dir("replace-existing");
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+        folder_write_text(&state, OWNER, &meta.folder_handle_id, "doc.erm", "one", true).unwrap();
+        // The reader stays open across the second write.
+        let reader = std::fs::File::open(dir.join("doc.erm")).unwrap();
+        folder_write_text(&state, OWNER, &meta.folder_handle_id, "doc.erm", "two", true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("doc.erm")).unwrap(), "two");
+        drop(reader);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

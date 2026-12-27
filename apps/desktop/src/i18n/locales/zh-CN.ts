@@ -11654,7 +11654,7 @@ export default withEnglishFallback({
     sidebarHoverDelay: "侧边栏贴边触发延迟（毫秒）",
     sidebarHoverDelayDescription: "调整感应区灵敏度：数值越大，越不容易误触。范围 100–2000 毫秒，默认 300 毫秒。",
     hoverTooltipDelay: "连接与标签悬停信息延时（毫秒）",
-    hoverTooltipDelayDescription: "鼠标悬停在连接或标签栏上等待多少毫秒后再显示详情提示（0–3000 毫秒，0 表示保持默认即时显示）。",
+    hoverTooltipDelayDescription: "鼠标悬停在连接或标签栏上显示详情提示的最短等待时间（0–3000 毫秒，0 表示保持默认延时）。",
     sidebarShowTooltips: "侧边栏悬浮提示",
     sidebarShowTooltipsDescription: "在侧边栏的连接和数据库对象上悬浮时显示详情提示；关闭后悬浮不再弹出。",
     sidebarShowUserAdmin: "显示用户与权限入口",

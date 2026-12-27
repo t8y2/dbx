@@ -9898,7 +9898,7 @@ export default withEnglishFallback({
     sidebarHoverDelay: "Opóźnienie najechania na krawędź (ms)",
     sidebarHoverDelayDescription: "Dostosuj czułość: wyższe wartości ograniczają przypadkowe otwieranie. Zakres: 100–2000 ms; domyślnie: 300 ms.",
     hoverTooltipDelay: "Opóźnienie podpowiedzi połączeń i kart (ms)",
-    hoverTooltipDelayDescription: "Czas oczekiwania w milisekundach przed wyświetleniem szczegółów po najechaniu na połączenia i karty (0–3000 ms; 0 zachowuje natychmiastowe wyświetlanie).",
+    hoverTooltipDelayDescription: "Minimalny czas oczekiwania w milisekundach przed wyświetleniem szczegółów po najechaniu na połączenia i karty (0–3000 ms; 0 zachowuje domyślne opóźnienie).",
     sidebarShowTooltips: "Podpowiedzi na pasku bocznym",
     sidebarShowTooltipsDescription: "Pokazuj dymki ze szczegółami po najechaniu na połączenia i obiekty bazy danych na pasku bocznym. Wyłącz, aby zatrzymać wyskakujące podpowiedzi.",
     sidebarShowUserAdmin: "Pokaż użytkowników i uprawnienia",

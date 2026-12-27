@@ -10577,7 +10577,7 @@ export default withEnglishFallback({
     sidebarHoverDelay: "Atraso ao passar pela borda (ms)",
     sidebarHoverDelayDescription: "Ajuste a sensibilidade: valores maiores reduzem aberturas acidentais. Intervalo: 100–2000 ms; padrão: 300 ms.",
     hoverTooltipDelay: "Atraso da dica ao passar o mouse em conexões e abas (ms)",
-    hoverTooltipDelayDescription: "Tempo de espera em milissegundos antes de exibir os detalhes ao passar o mouse sobre conexões e abas (0–3000 ms; 0 mantém a exibição imediata).",
+    hoverTooltipDelayDescription: "Tempo mínimo de espera em milissegundos antes de exibir os detalhes ao passar o mouse sobre conexões e abas (0–3000 ms; 0 mantém o atraso padrão).",
     sidebarShowTooltips: "Dicas ao passar o mouse na barra lateral",
     sidebarShowTooltipsDescription: "Mostra dicas com detalhes ao passar o mouse sobre conexões e objetos do banco de dados na barra lateral. Desative para ocultá-las.",
     sidebarShowUserAdmin: "Mostrar usuários e permissões",

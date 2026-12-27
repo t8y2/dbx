@@ -10337,7 +10337,7 @@ export default withEnglishFallback({
     sidebarHoverDelay: "사이드바 가장자리 호버 지연(ms)",
     sidebarHoverDelayDescription: "호버 감도를 조절합니다. 값이 클수록 실수로 열릴 가능성이 줄어듭니다. 범위: 100–2000ms, 기본값: 300ms.",
     hoverTooltipDelay: "연결 및 탭 호버 정보 지연 시간 (ms)",
-    hoverTooltipDelayDescription: "연결이나 탭에 마우스를 올린 후 상세 정보를 표시하기 전 대기 시간(0–3000 ms, 0은 기본 즉시 표시).",
+    hoverTooltipDelayDescription: "연결이나 탭에 마우스를 올린 후 상세 정보를 표시하기 전 최소 대기 시간(0–3000 ms, 0은 기본 지연 유지).",
     sidebarShowTooltips: "사이드바 호버 툴팁",
     sidebarShowTooltipsDescription: "사이드바에서 연결 및 데이터베이스 개체에 마우스를 올리면 상세 툴팁을 표시합니다. 끄면 표시되지 않습니다.",
     sidebarShowUserAdmin: "사용자 및 권한 항목 표시",

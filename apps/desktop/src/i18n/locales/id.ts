@@ -9475,7 +9475,7 @@ export default withEnglishFallback({
     sidebarHoverDelay: "Jeda kursor di tepi bilah sisi (ms)",
     sidebarHoverDelayDescription: "Atur sensitivitas: nilai lebih tinggi mengurangi pembukaan yang tidak disengaja. Rentang: 100–2000 ms; default: 300 ms.",
     hoverTooltipDelay: "Jeda tooltip arahkan kursor koneksi & tab (ms)",
-    hoverTooltipDelayDescription: "Waktu tunggu dalam milidetik sebelum menampilkan detail saat mengarahkan kursor ke koneksi dan tab (0–3000 ms; 0 mempertahankan tampilan langsung).",
+    hoverTooltipDelayDescription: "Waktu tunggu minimum dalam milidetik sebelum menampilkan detail saat mengarahkan kursor ke koneksi dan tab (0–3000 ms; 0 mempertahankan jeda bawaan).",
     sidebarShowTooltips: "Tooltip hover bilah sisi",
     sidebarShowTooltipsDescription: "Tampilkan tooltip detail saat mengarahkan kursor ke koneksi dan objek database di bilah sisi. Nonaktifkan untuk menghentikan popup hover.",
     sidebarShowUserAdmin: "Tampilkan pengguna dan izin",

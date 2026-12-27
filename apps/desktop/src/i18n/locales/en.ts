@@ -11698,7 +11698,7 @@ export default {
     sidebarHoverDelay: "Sidebar edge hover delay (ms)",
     sidebarHoverDelayDescription: "Adjust hover sensitivity: higher values reduce accidental opening. Range: 100–2000 ms; default: 300 ms.",
     hoverTooltipDelay: "Connection & tab hover tooltip delay (ms)",
-    hoverTooltipDelayDescription: "Wait time in milliseconds before showing connection and tab hover details (0–3000 ms; 0 keeps immediate display).",
+    hoverTooltipDelayDescription: "Minimum wait time in milliseconds before showing connection and tab hover details (0–3000 ms; 0 keeps the default delay).",
     sidebarShowTooltips: "Sidebar hover tooltips",
     sidebarShowTooltipsDescription: "Show detail tooltips when hovering connections and database objects in the sidebar. Turn off to stop hover popups.",
     sidebarShowUserAdmin: "Show users and permissions entries",

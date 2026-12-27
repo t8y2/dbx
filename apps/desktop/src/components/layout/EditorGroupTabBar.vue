@@ -91,6 +91,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { QUERY_TAB_GROUP_SELECT_EVENT, QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
+import { TAB_HOVER_TOOLTIP_DEFAULT_DELAY_MS, resolveHoverTooltipDelayMs } from "@/lib/sidebar/sidebarHoverSettings";
 import { useTabScroll } from "@/composables/useTabScroll";
 import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
 import { useTabTitleTruncation } from "@/composables/useTabTitleTruncation";
@@ -1931,7 +1932,7 @@ const tabTooltipSide = computed(() => {
   if (!isVerticalLayout.value) return "bottom" as const;
   return settingsStore.editorSettings.tabPlacement === "left" ? ("right" as const) : ("left" as const);
 });
-const tabHoverTooltipDelayMs = computed(() => (settingsStore.editorSettings.hoverTooltipDelayMs > 0 ? settingsStore.editorSettings.hoverTooltipDelayMs : undefined));
+const tabHoverTooltipDelayMs = computed(() => resolveHoverTooltipDelayMs(settingsStore.editorSettings.hoverTooltipDelayMs, TAB_HOVER_TOOLTIP_DEFAULT_DELAY_MS));
 function updateTabTooltipOpen(tabId: string, open: boolean) {
   if (open) {
     openTabTooltipId.value = tabId;

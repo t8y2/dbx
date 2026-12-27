@@ -28,7 +28,7 @@ function cypherRelationshipPosition(tokens: GraphQueryToken[]) {
   if (word(i - 1) !== "." && (word(i) === "SHOW" || word(i) === "IS")) return true;
   // Cypher 5 type predicates accept IS [NOT] TYPED or ::, including nested list and union types.
   if (word(i) === "ANY") i--;
-  if (word(i) === "|" || (word(i) === "<" && word(i - 1) === "LIST")) {
+  if (word(i) === "|" || (word(i) === "<" && ["LIST", "ANY"].includes(word(i - 1) ?? ""))) {
     while (i >= 0 && word(i) !== "TYPED" && word(i) !== ":") {
       if (!/^(?:[A-Z]+|[<>|]+)$/.test(word(i) ?? "") || ["AND", "OR", "RETURN", "WHERE", "IN", "AS"].includes(word(i) ?? "")) return false;
       i--;

@@ -24,7 +24,7 @@ describe("Neo4j Cypher completion profile", () => {
     expect(getGraphCompletionContext(source, source.length, "neo4j").objects).toEqual(["KNOWS"]);
   });
 
-  it.each(["IS TYPED", "IS NOT TYPED", "IS ::", "::", "IS TYPED LIST<", "IS TYPED NODE |"])("offers relationship types after %s", (predicate) => {
+  it.each(["IS TYPED", "IS NOT TYPED", "IS ::", "::", "IS TYPED LIST<", "IS TYPED NODE |", "IS TYPED ANY<", ":: LIST<ANY<"])("offers relationship types after %s", (predicate) => {
     const source = `MATCH (n) RETURN n ${predicate} rel`;
     const context = getGraphCompletionContext(source, source.length, "neo4j");
     expect(buildGraphCompletionItems(context, "neo4j")[0]).toMatchObject({ type: "keyword", label: "RELATIONSHIP" });

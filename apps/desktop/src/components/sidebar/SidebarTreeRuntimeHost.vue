@@ -5138,17 +5138,24 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   }
 }
 
-function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
+async function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
+  if (!node.connectionId) return;
   toast(t("contextMenu.renameObjectSuccess", { oldName: node.label, newName }), 3000);
   showRenameObjectDialog.value = false;
-  const previousDatabaseNode = { ...node };
-  const liveNode = findSidebarActionTarget(connectionStore.treeNodes, createSidebarActionTarget(node)) ?? node;
-  liveNode.label = newName;
-  liveNode.database = newName;
+  const previousDatabaseNode = createSidebarActionTarget(node);
+  const liveNode = findSidebarActionTarget(connectionStore.treeNodes, previousDatabaseNode);
+  // Both table and schema loaders locate the database by its current connection:name key.
+  const renamed = { id: `${node.connectionId}:${newName}`, label: newName, database: newName };
+  if (liveNode) Object.assign(liveNode, renamed, { children: [], hiddenChildren: undefined });
   connectionStore.updateDatabaseVGroupMember(previousDatabaseNode, newName);
-  const renamedNode: TreeNode = { ...liveNode, label: newName, database: newName };
-  connectionStore.replacePinnedTreeNode(liveNode, renamedNode);
-  void connectionStore.refreshTreeNode(liveNode);
+  try {
+    if (!liveNode) await connectionStore.loadDatabases(node.connectionId, { force: true, connectedOnly: true });
+    connectionStore.replacePinnedTreeNode(previousDatabaseNode, { ...previousDatabaseNode, ...renamed });
+    if (liveNode) await connectionStore.refreshTreeNode(liveNode);
+  } catch (error) {
+    if (!liveNode) connectionStore.removePinnedTreeNodes([previousDatabaseNode]);
+    toast(t("contextMenu.objectMutationRefreshFailed", { message: translateBackendError(t, error) }), { persistent: true });
+  }
 }
 
 async function confirmRenameObject() {
@@ -5195,7 +5202,7 @@ async function confirmRenameObject() {
         throw new Error(mysqlDatabaseRenameErrorMessage(error));
       }
       renameApplied = true;
-      applyDatabaseRenameToTree(node, newName);
+      await applyDatabaseRenameToTree(node, newName);
       return;
     }
     if (node.type === "database") {
@@ -5239,7 +5246,7 @@ async function confirmRenameObject() {
       });
       if (executed === undefined) return;
       renameApplied = true;
-      applyDatabaseRenameToTree(node, newName);
+      await applyDatabaseRenameToTree(node, newName);
       return;
     }
 

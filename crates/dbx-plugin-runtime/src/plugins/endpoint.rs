@@ -27,12 +27,7 @@ pub fn resolve_plugin_remote_endpoint(
 ) -> Result<Option<(String, u16)>, String> {
     let trimmed_host = config.host.trim();
     if !trimmed_host.is_empty() {
-        if let Some((_, authority)) = trimmed_host.split_once("://") {
-            // URL parsers may repair an empty authority or turn a backslash
-            // into a slash. Do not silently tunnel to a different host.
-            if authority.starts_with('/') || authority.contains('\\') {
-                return Err("Invalid plugin connection host endpoint: malformed URL authority".to_string());
-            }
+        if trimmed_host.contains("://") {
             // A complete host URL supplies its own scheme. Protocol overrides
             // only apply to the separate hostless endpoint field below.
             let endpoint = parse_endpoint_host_port(trimmed_host, None)
@@ -183,8 +178,9 @@ fn normalize_http_protocol(raw: &str) -> Result<String, String> {
     }
 }
 
-fn parse_endpoint_host_port(raw_value: &str, protocol_override: Option<&str>) -> Result<(String, u16), String> {
-    let trimmed = raw_value.trim();
+// Validate the original spelling before resolving or rewriting either kind of
+// endpoint. URL parsers can repair an empty authority or treat '\' as '/'.
+fn parse_endpoint_url(trimmed: &str) -> Result<Option<(reqwest::Url, Option<u16>)>, String> {
     if trimmed.is_empty() {
         return Err("endpoint is empty".to_string());
     }
@@ -192,12 +188,25 @@ fn parse_endpoint_host_port(raw_value: &str, protocol_override: Option<&str>) ->
         return Err("endpoint must not contain whitespace or control characters".to_string());
     }
 
-    if let Some((_, after_scheme)) = trimmed.split_once("://") {
-        let mut url = reqwest::Url::parse(trimmed).map_err(|err| format!("invalid URL ({err})"))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(format!("unsupported URL scheme '{}' (expected http or https)", url.scheme()));
-        }
-        let explicit_port = extract_explicit_authority_port(after_scheme)?;
+    if trimmed.contains('\\') {
+        return Err("endpoint must not contain a backslash".to_string());
+    }
+    let Some((_, after_scheme)) = trimmed.split_once("://") else {
+        return Ok(None);
+    };
+    if after_scheme.starts_with('/') {
+        return Err("malformed URL authority".to_string());
+    }
+    let url = reqwest::Url::parse(trimmed).map_err(|err| format!("invalid URL ({err})"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!("unsupported URL scheme '{}' (expected http or https)", url.scheme()));
+    }
+    Ok(Some((url, extract_explicit_authority_port(after_scheme)?)))
+}
+
+fn parse_endpoint_host_port(raw_value: &str, protocol_override: Option<&str>) -> Result<(String, u16), String> {
+    let trimmed = raw_value.trim();
+    if let Some((mut url, explicit_port)) = parse_endpoint_url(trimmed)? {
         if let Some(proto) = protocol_override {
             let _ = url.set_scheme(proto);
         }
@@ -297,11 +306,7 @@ fn rewrite_endpoint_value(
 ) -> Result<String, String> {
     let trimmed = raw_value.trim();
     let formatted_host = format_authority_host(runtime_host);
-    if trimmed.contains("://") {
-        let mut url = reqwest::Url::parse(trimmed).map_err(|err| format!("invalid URL ({err})"))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(format!("unsupported URL scheme '{}' (expected http or https)", url.scheme()));
-        }
+    if let Some((mut url, _)) = parse_endpoint_url(trimmed)? {
         let had_trailing_slash = trimmed.ends_with('/') && url.query().is_none() && url.fragment().is_none();
         let had_empty_path =
             matches!(url.path(), "" | "/") && !had_trailing_slash && url.query().is_none() && url.fragment().is_none();
@@ -547,6 +552,16 @@ mod tests {
             plugin_config("", 0, Some(serde_json::json!({ "endpoint": "s3.internal", "endpoint_protocol": "ftp" })));
         let err = resolve_plugin_remote_endpoint(&bad_proto, None).unwrap_err();
         assert!(err.contains("unsupported endpoint protocol"), "err={err}");
+    }
+
+    #[test]
+    fn rejects_repaired_hostless_urls_on_both_resolution_and_rewrite() {
+        let provider = s3_provider();
+        for raw in ["https:///host", r"http://host\path", r"\host", "http://[::1]:"] {
+            let config = plugin_config("", 0, Some(serde_json::json!({ "endpoint": raw })));
+            assert!(resolve_plugin_remote_endpoint(&config, Some(&provider)).is_err(), "{raw}");
+            assert!(rewrite_plugin_endpoint_for_tunnel(&config, Some(&provider), "127.0.0.1", 54321).is_err(), "{raw}");
+        }
     }
 
     #[test]

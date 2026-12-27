@@ -117,9 +117,23 @@ it("selects a protocol before checking the visibility of path fields and resets 
   expect(toast).not.toHaveBeenCalled();
 });
 
-it("does not silently invent a protocol selection or an absent port binding", async () => {
+it.each(["https://example.org", "http://[::1]/app:8080"])("allows a provider without a port binding to derive its default from %s", (url) => {
+  const { paste, values } = mount([host, scheme, path]);
+  expect(paste(url)).toBe(true);
+  expect(values.value.scheme).toBe(new URL(url).protocol.slice(0, -1).toUpperCase());
+  expect(toast).not.toHaveBeenCalled();
+});
+
+it.each(["https://service.example:9443/root", "https://[::1]:443/root"])("warns when an explicit port cannot be stored for %s", (url) => {
+  const { paste, values } = mount([host, scheme, path]);
+  expect(paste(url)).toBe(true);
+  expect(values.value).toEqual({ address: new URL(url).hostname, scheme: "HTTPS", context_path: "/root" });
+  expect(toast).toHaveBeenCalledOnce();
+});
+
+it("does not silently invent a protocol selection even without an explicit port", async () => {
   const { paste, values } = mount([host, { ...scheme, options: [{ label: "HTTP", value: "http" }] }, path], { scheme: "http" });
-  paste("https://service.example:9443/root");
+  paste("https://service.example/root");
   await nextTick();
   expect(values.value).toEqual({ address: "service.example", scheme: "http", context_path: "/root" });
   expect(toast).toHaveBeenCalledTimes(1);

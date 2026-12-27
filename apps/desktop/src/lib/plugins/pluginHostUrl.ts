@@ -13,6 +13,9 @@ function parseHostUrl(input: string) {
     return {
       host: url.hostname,
       port: Number(url.port || (url.protocol === "https:" ? 443 : 80)),
+      // URL.port omits explicit default ports. Inspect only the authority,
+      // so colons inside an IPv6 address or path never count as a port.
+      explicitPort: /:\d+$/.test(authority),
       protocol: url.protocol.slice(0, -1),
       path: url.pathname.replace(/\/+$/, ""),
     };
@@ -57,5 +60,5 @@ export function pluginHostUrlUpdate(input: string, host: PluginFormField, fields
   if (!port && !protocol && !path) return;
   const missingProtocol = !!protocol && String(next[protocol.key]).toLowerCase() !== url.protocol;
   const missingPath = path ? next[path.key] !== url.path : !!url.path;
-  return { values: next, incomplete: !port || missingProtocol || missingPath };
+  return { values: next, incomplete: (!port && url.explicitPort) || missingProtocol || missingPath };
 }

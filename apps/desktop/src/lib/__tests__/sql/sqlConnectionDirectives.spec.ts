@@ -101,3 +101,49 @@ it("captures a connection change under the same name and id without exposing cre
   expect(next.steps[0]).not.toEqual(original.steps[0]);
   expect(JSON.stringify(next.steps)).not.toContain("test-credential");
 });
+
+it.each(["postgres", "oracle"] as const)("keeps the editor selection and carries the other %s connection's configured schema", (db_type) => {
+  const configs = connections.map((config, index) => ({ ...config, db_type, default_schema: index ? "REPORTS" : "DEFAULT" }));
+  const plan = planConnectionScript(sql, db_type, configs, db_type, { ...source, schema: "SELECTED" })!;
+  expect(plan.steps.map((step) => step.target.schema)).toEqual(["SELECTED", "REPORTS", "SELECTED"]);
+  expect(
+    planConnectionScript(
+      sql,
+      "mysql",
+      connections.map((c) => ({ ...c, default_schema: "ignored" })),
+      "mysql",
+      source,
+    )!.steps[1]!.target.schema,
+  ).toBeUndefined();
+});
+
+it.each([
+  ["sqlserver", "SELECT 1\r\n  Go  "],
+  ["sqlserver", "CREATE PROCEDURE p AS BEGIN SELECT 1; END;\nGO"],
+  ["oracle", "BEGIN\n  NULL;\nEND;\n /"],
+] as const)("accepts a standalone %s batch separator recognized by the statement splitter", (dialect, body) => {
+  const script = "-- @dbx connection=A\n" + body + "\n-- section note\n-- @dbx connection=B\nSELECT 2;";
+  const sections = parseConnectionSections(script, dialect);
+  expect(sections).toEqual([
+    { name: "A", sql: body + "\n-- section note", offset: script.indexOf(body) },
+    { name: "B", sql: "SELECT 2;", offset: script.indexOf("SELECT 2;") },
+  ]);
+});
+
+it.each([
+  ["sqlserver", "GO"],
+  ["sqlserver", "SELECT go"],
+  ["sqlserver", "SELECT 'GO'"],
+  ["sqlserver", "SELECT 1;\nGO 2"],
+  ["oracle", "/"],
+  ["oracle", "SELECT amount /"],
+  ["mysql", "SELECT 1;\nGO"],
+] as const)("refuses an empty or unsupported %s boundary in %s", (dialect, body) => {
+  expect(parseConnectionSections("-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;", dialect)).toBe("invalid");
+});
+
+it("uses native Oracle routing even when the editor supplies its MySQL highlighting fallback", () => {
+  const text = "-- @dbx connection=A\nBEGIN\n  SELECT q'[a'b\n-- @dbx connection=fake\n]' FROM dual;\nEND;\n/\n-- @dbx connection=B 两个字\nSELECT 2 FROM dual;";
+  const configs = connections.map((config) => ({ ...config, db_type: "oracle" as const }));
+  expect(planConnectionScript(text, "mysql", configs, "oracle", source)!.steps.map((s) => s.name)).toEqual(["A", "B 两个字"]);
+});

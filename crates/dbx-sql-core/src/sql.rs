@@ -794,6 +794,8 @@ pub struct SqlStatementSplitter {
     postgres_dollar_quoted_routine: bool,
     previous: Option<char>,
     pending_mysql_line_comment_dashes: bool,
+    dash_comment_start: Option<usize>,
+    saw_connection_directive: bool,
     /// Open Oracle `q'...'` literal, if any.
     oracle_q_quote: OracleQQuoteState,
     /// PL/SQL block state of the buffered statement, advanced at each `;`.
@@ -820,7 +822,22 @@ pub struct SqlStatementWithControl {
     pub stop_on_error: bool,
 }
 
+/// The editor reserves the @dbx word in dash comments, including malformed
+/// directives. Call only after the dialect lexer has identified a real comment.
+pub fn is_dbx_directive_body(body: impl Iterator<Item = char>) -> bool {
+    let mut body = body.skip_while(|&ch| matches!(ch, ' ' | '\t'));
+    "@dbx".chars().all(|expected| body.next().is_some_and(|ch| ch.eq_ignore_ascii_case(&expected)))
+        && !body.next().is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 impl SqlStatementSplitter {
+    /// Keep the start offset across decoder chunks. An unterminated last line
+    /// is only classified at EOF, so a split "@dbx_example" stays a comment.
+    pub fn has_connection_directive(&self, eof: bool) -> bool {
+        self.saw_connection_directive
+            || (eof && self.dash_comment_start.is_some_and(|start| is_dbx_directive_body(self.buffer[start..].chars())))
+    }
+
     pub fn with_options(options: SqlParsingOptions) -> Self {
         Self { options, ..Self::default() }
     }
@@ -854,6 +871,9 @@ impl SqlStatementSplitter {
         if self.pending_mysql_line_comment_dashes {
             if let Some(first) = chars.first().copied() {
                 self.in_line_comment = dash_dash_starts_line_comment(self.options.profile, Some(first));
+                if self.in_line_comment {
+                    self.dash_comment_start = Some(self.buffer.len());
+                }
                 self.pending_mysql_line_comment_dashes = false;
             }
         }
@@ -936,6 +956,8 @@ impl SqlStatementSplitter {
             if self.in_line_comment {
                 self.buffer.push(ch);
                 if ch == '\n' {
+                    self.saw_connection_directive = self.has_connection_directive(true);
+                    self.dash_comment_start = None;
                     self.in_line_comment = false;
                 }
                 self.previous = Some(ch);
@@ -1012,6 +1034,7 @@ impl SqlStatementSplitter {
                     if dash_dash_starts_line_comment(self.options.profile, next) {
                         self.in_line_comment = true;
                         self.buffer.push(ch);
+                        self.dash_comment_start = Some(self.buffer.len());
                         self.previous = Some(ch);
                         self.update_line_start(ch);
                         i += 1;

@@ -3,19 +3,22 @@ import { expect, it, vi } from "vitest";
 import { createApp, h, nextTick } from "vue";
 import { createPinia } from "pinia";
 import { createI18n } from "vue-i18n";
+import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { ConnectionConfig } from "@/types/database";
 import type { MultiDbExecutionAdapter } from "@/composables/useMultiDbExecution";
 import MultiDbExecuteDialog from "../MultiDbExecuteDialog.vue";
 
 const sql = "-- @dbx connection=first\nUPDATE t SET x=1;\n-- @dbx connection=second\nUSE tenant;\nUPDATE t SET x=2;";
-function mountScript(executeTarget: MultiDbExecutionAdapter["executeTarget"]) {
+function mountScript(executeTarget: MultiDbExecutionAdapter["executeTarget"], databaseType: "mysql" | "postgres" = "mysql") {
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
-  store.connections = ["first", "second"].map((id) => ({ id, name: id, db_type: "mysql", database: "" }) as ConnectionConfig);
+  const database = databaseType === "postgres" ? "app" : "";
+  store.connections = ["first", "second"].map((id) => ({ id, name: id, db_type: databaseType, database, default_schema: id === "second" ? "reporting" : undefined }) as ConnectionConfig);
+  if (databaseType === "postgres") vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
   const host = document.createElement("div");
   document.body.appendChild(host);
-  const app = createApp({ render: () => h(MultiDbExecuteDialog, { open: true, sql, launchId: 1, sourceTabId: "tab", databaseType: "mysql", syntaxDialect: "mysql", initialTargets: [{ connectionId: "first", database: "" }], executeTarget }) });
+  const app = createApp({ render: () => h(MultiDbExecuteDialog, { open: true, sql, launchId: 1, sourceTabId: "tab", databaseType, syntaxDialect: databaseType, initialTargets: [{ connectionId: "first", database }], executeTarget }) });
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false, messages: { en: {} } }));
   app.mount(host);
@@ -71,5 +74,23 @@ it("does not silently rebind a removed target to a different connection with the
     expect(run).not.toHaveBeenCalled();
   } finally {
     dispose();
+  }
+});
+
+it("previews and validates the destination default schema before allowing execution", async () => {
+  vi.spyOn(api, "listDatabases").mockResolvedValue([{ name: "app" }]);
+  const schemas = vi.spyOn(api, "listSchemas").mockResolvedValue(["public"]);
+  const run = vi.fn();
+  const { execute, dispose } = mountScript(run, "postgres");
+  try {
+    await vi.waitFor(() => expect(document.body.textContent).toContain("multiDbExecute.targetSchemaMissing"));
+    expect(schemas).toHaveBeenCalledWith("second", "app");
+    expect(document.body.textContent).toContain("second / app / reporting");
+    expect(execute().disabled).toBe(true);
+    execute().click();
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+    vi.restoreAllMocks();
   }
 });

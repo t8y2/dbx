@@ -28,7 +28,7 @@ import { isElasticsearchRestRequestText, parseElasticsearchRestRequestTarget, sp
 import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
 import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
-import { parseConnectionSections, scriptConnectionIdentity } from "@/lib/sql/sqlConnectionDirectives";
+import { hasConnectionScript, scriptConnectionIdentity } from "@/lib/sql/sqlConnectionDirectives";
 import { assessProductionSql } from "@/lib/database/productionSafety";
 import { evaluateSqlDangerGuard, type SqlDangerGuardDecision } from "@/lib/sql/ddlExecutionGuard";
 import { ensureReadOnlyWriteAccess, writeBlockedMessageKey } from "@/lib/database/readOnlyWriteAccess";
@@ -427,13 +427,9 @@ export function useSqlExecution(deps: {
 
   // Current-statement execution and selections can omit a leading directive.
   // Detect it on the whole editor snapshot before consulting any write guard.
-  function connectionScript(sql: string | undefined, connection: ConnectionConfig | undefined) {
-    return !!sql && parseConnectionSections(sql, connection ? codeMirrorSqlDialectForConnection(connection) : undefined) !== undefined;
-  }
-
   function blockSingleConnectionScript(sql: string, tab: QueryTab | undefined, connection: ConnectionConfig | undefined, source?: SqlExecutionOverride) {
     const editor = isSqlExecutionSnapshot(source) ? source.fullSql : tab?.sql;
-    if (!connectionScript(editor, connection) && (editor === sql || !connectionScript(sql, connection))) return false;
+    if (!hasConnectionScript(editor, connection) && (editor === sql || !hasConnectionScript(sql, connection))) return false;
     toast(t("multiDbExecute.scriptRequired"), 5000);
     return true;
   }
@@ -669,9 +665,9 @@ export function useSqlExecution(deps: {
     // Directives always preview the entire script. A selection or the caret
     // alone cannot tell us where its statements should run.
     const editor = resolveExecutionTab(context.tabId)?.sql;
-    const script = connectionScript(editor, context.connection);
+    const script = hasConnectionScript(editor, context.connection);
     const { sql, sourceOffset } = await resolvedExecutableSql(script ? editor : undefined, context);
-    if (script && !connectionScript(sql, context.connection)) {
+    if (script && !hasConnectionScript(sql, context.connection)) {
       toast(t("multiDbExecute.scriptInvalid"), 5000);
       return false;
     }
@@ -753,7 +749,7 @@ export function useSqlExecution(deps: {
     }
     const executionConnection = tab.connectionId ? (connectionStore.getConfig(tab.connectionId) ?? (tab.connectionId === deps.activeConnection.value?.id ? deps.activeConnection.value : undefined)) : undefined;
     const executionDatabaseType = executionConnection?.db_type;
-    if (connectionScript(sql, executionConnection)) {
+    if (hasConnectionScript(sql, executionConnection)) {
       toast(t("multiDbExecute.scriptRequired"), 5000);
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("blocked", executionTabId);
@@ -924,7 +920,7 @@ export function useSqlExecution(deps: {
     const tabCancelRequested = (count: number) => (tab.cancelRequestCount ?? 0) !== count;
     if (cancelRequested()) return finish({ status: "cancelled" });
     if (!sql.trim()) return finish({ status: "failed", errorMessage: t("explain.emptySql") });
-    if (connectionScript(sql, connection)) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptInvalid") });
+    if (hasConnectionScript(sql, connection)) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptInvalid") });
     // Object editors and non-SQL command surfaces have their own dispatch paths.
     if (input.connectionScript && (tab.objectSource || !supportsSqlFileExecution(effectiveDatabaseTypeForConnection(connection)))) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptInvalid") });
     // A destination can be replaced under the same ID while the operator

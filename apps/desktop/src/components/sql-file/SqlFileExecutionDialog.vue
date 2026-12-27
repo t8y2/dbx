@@ -436,11 +436,6 @@ watch([restoreSelectedTables, canSelectTables, () => previews.value[0]?.filePath
 const canStart = computed(() => {
   const connection = selectedConnection.value;
   if (previewError.value || previews.value.length === 0 || !connection || executionLocked.value || loadingPreview.value || loadingDatabases.value) return false;
-  if (props.prefillDroppedPaths?.length) {
-    if (!targetNamespace.value || targetNamespace.value !== targetNamespace.value.trim()) return false;
-    if (schemaPickerApplies.value && targetSchema.value !== targetSchema.value.trim()) return false;
-    if (connection.id === props.prefillConnectionId && props.prefillSchema && schemaPickerApplies.value && targetNamespace.value === props.prefillDatabase && !targetSchema.value.trim()) return false;
-  }
   if (restoreSelectedTables.value && (loadingTables.value || tableScanError.value || selectedTables.value.length === 0)) return false;
   let hasDatabaseContext = false;
   const canExecuteWithoutSelectedDatabase = previews.value.every((item) => {
@@ -448,6 +443,16 @@ const canStart = computed(() => {
     hasDatabaseContext ||= item.establishesDatabaseContext === true;
     return true;
   });
+  if (props.prefillDroppedPaths?.length) {
+    const namespace = targetNamespace.value;
+    if (!namespace || namespace !== namespace.trim()) return false;
+    if (schemaPickerApplies.value) {
+      // An explicit switch to the default is valid once the dropped schema
+      // was found. A pending, failed or empty lookup must not imply consent.
+      const schema = targetSchema.value || droppedSchema(connection.id, namespace);
+      if (schema && (schema !== schema.trim() || !schemaOptions.value.includes(schema))) return false;
+    }
+  }
   return !!targetNamespace.value.trim() || !requiresSqlFileTargetDatabaseSelection(connection, canExecuteWithoutSelectedDatabase);
 });
 
@@ -627,19 +632,23 @@ let schemaLoadToken = 0;
 let loadedSchemaKey = "";
 let pendingPreferredSchema = "";
 
+function droppedSchema(id: string, database: string) {
+  return props.prefillDroppedPaths?.length && id === props.prefillConnectionId && database === props.prefillDatabase ? props.prefillSchema : undefined;
+}
+
 async function loadSchemasForDatabase(id: string, database: string, preferredSchema = "") {
   const token = ++schemaLoadToken;
   const key = `${id}\0${database}`;
   loadedSchemaKey = key;
   schemaOptions.value = [];
   targetSchema.value = "";
-  if (!schemaPickerApplies.value || !database) return;
-  loadingSchemas.value = true;
+  loadingSchemas.value = schemaPickerApplies.value && !!database;
+  if (!loadingSchemas.value) return;
   try {
     const names = await listSchemas(id, database, true);
     if (token !== schemaLoadToken) return;
     schemaOptions.value = [...names].sort((a, b) => a.localeCompare(b));
-    const wanted = preferredSchema.trim();
+    const wanted = droppedSchema(id, database) ?? preferredSchema.trim();
     // Stay on the connection's default search_path when the preferred schema is not
     // available, rather than silently picking an unrelated one.
     targetSchema.value = wanted && names.includes(wanted) ? wanted : "";
@@ -717,6 +726,7 @@ async function createTargetDatabase() {
   const connection = selectedConnection.value;
   const name = newDatabaseName.value.trim();
   if (!id || !connection || !name || creatingDatabase.value) return;
+  const isCurrent = () => session === dialogGeneration && open.value && connectionId.value === id;
   creatingDatabase.value = true;
   try {
     await store.ensureConnected(id);
@@ -727,25 +737,26 @@ async function createTargetDatabase() {
       name,
       identifierQuote: store.connectionIdentifierQuote?.(id),
     });
+    if (!isCurrent()) return;
     const result = await executeWithProductionSqlGuard({
       connection,
       database: "",
       sql,
       source: t("sqlFile.title"),
-      execute: () => executeQuery(id, "", sql),
+      execute: async () => (isCurrent() ? executeQuery(id, "", sql) : undefined),
     });
-    if (result === undefined) return;
+    if (result === undefined || !isCurrent()) return;
     await store.ensureVisibleDatabase(id, name);
     await store.loadDatabases(id, { force: true });
-    if (session !== dialogGeneration || !open.value || connectionId.value !== id) return;
+    if (!isCurrent()) return;
     newDatabaseOpen.value = false;
     newDatabaseName.value = "";
     // The reload keeps the current namespace when the list contains it, so select the new database first.
     targetNamespace.value = name;
     await loadDatabasesForConnection(id);
-    toast(t("sqlFile.newDatabaseCreated", { name }), 3000);
+    if (isCurrent()) toast(t("sqlFile.newDatabaseCreated", { name }), 3000);
   } catch (error) {
-    toast(t("sqlFile.newDatabaseFailed", { message: formatError(error) }), { persistent: true });
+    if (isCurrent()) toast(t("sqlFile.newDatabaseFailed", { message: formatError(error) }), { persistent: true });
   } finally {
     if (session === dialogGeneration) creatingDatabase.value = false;
   }
@@ -1208,6 +1219,8 @@ watch(
     if (!value) {
       ++dialogGeneration;
       ++previewGeneration;
+      ++databaseLoadToken;
+      ++schemaLoadToken;
       if (!running.value) void releaseManagedPreviews();
       if (manualTransaction.value && running.value) void cancelExecution();
       else if (txnSessionId.value) void finishTransaction(false);

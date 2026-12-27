@@ -288,7 +288,51 @@ describe("SQL file drops", () => {
     }
   });
 
-  it.each(["file picker", "database creation"])("ignores a late %s result after reopening for a new drop", async (operation) => {
+  async function createDatabase(root: HTMLElement) {
+    root.querySelector<HTMLButtonElement>("[data-sql-file-new-database]")!.click();
+    await nextTick();
+    const input = root.querySelector<HTMLInputElement>("[data-sql-file-new-database-form] input")!;
+    input.value = "newdb";
+    input.dispatchEvent(new Event("input"));
+    await nextTick();
+    root.querySelector<HTMLButtonElement>("[data-sql-file-new-database-form] button")!.click();
+  }
+
+  it("still reports a database creation failure in the active dialog", async () => {
+    api.executeQuery.mockRejectedValueOnce(new Error("creation denied"));
+    const { app, root, execute } = await mountExecutionDialog([path], "sales");
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      await createDatabase(root);
+      await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("sqlFile.newDatabaseFailed", { persistent: true }));
+      expect(root.querySelector<HTMLButtonElement>("[data-sql-file-new-database-form] button")!.disabled).toBe(false);
+      expect(api.executeSqlFiles).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("does not run a pending database creation confirmed after the dialog closes", async () => {
+    const gate = Promise.withResolvers<boolean>();
+    requestConfirmation.mockReturnValueOnce(gate.promise);
+    store.connections[0]!.is_production = true;
+    const { app, root, open, execute } = await mountExecutionDialog([path], "sales");
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      await createDatabase(root);
+      await vi.waitFor(() => expect(requestConfirmation).toHaveBeenCalledOnce());
+      open.value = false;
+      await nextTick();
+      gate.resolve(true);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(api.executeQuery).not.toHaveBeenCalled();
+    } finally {
+      store.connections[0]!.is_production = false;
+      app.unmount();
+    }
+  });
+
+  it.each(["file picker", "database creation", "database creation failure"])("ignores a late %s result after reopening for a new drop", async (operation) => {
     const gate = Promise.withResolvers<string[]>();
     const paths = ["first.sql"];
     const { app, root, open, execute } = await mountExecutionDialog(paths, "sales");
@@ -302,13 +346,7 @@ describe("SQL file drops", () => {
         await vi.waitFor(() => expect(pickFiles).toHaveBeenCalledOnce());
       } else {
         api.executeQuery.mockReturnValueOnce(gate.promise);
-        root.querySelector<HTMLButtonElement>("[data-sql-file-new-database]")!.click();
-        await nextTick();
-        const input = root.querySelector<HTMLInputElement>("[data-sql-file-new-database-form] input")!;
-        input.value = "newdb";
-        input.dispatchEvent(new Event("input"));
-        await nextTick();
-        root.querySelector<HTMLButtonElement>("[data-sql-file-new-database-form] button")!.click();
+        await createDatabase(root);
         await vi.waitFor(() => expect(api.executeQuery).toHaveBeenCalledOnce());
       }
       open.value = false;
@@ -317,10 +355,54 @@ describe("SQL file drops", () => {
       open.value = true;
       await vi.waitFor(() => expect(api.previewSqlFile).toHaveBeenCalledWith("next.sql", "auto"));
       api.listDatabases.mockResolvedValue([{ name: "db" }, { name: "newdb" }]);
-      gate.resolve(["stale.sql"]);
+      if (operation === "database creation failure") gate.reject(new Error("old connection failed"));
+      else gate.resolve(["stale.sql"]);
       await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(toast).not.toHaveBeenCalled();
       execute().click();
       await vi.waitFor(() => expect(api.executeSqlFiles).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "target", database: "db", schema: "sales" }), ["next.sql"]));
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("waits for the dropped schema to resolve and allows an explicit switch to the connection default", async () => {
+    const gate = Promise.withResolvers<string[]>();
+    api.listSchemas.mockReturnValueOnce(gate.promise);
+    const { app, root, execute } = await mountExecutionDialog([path], "sales");
+    try {
+      await vi.waitFor(() => expect(api.listSchemas).toHaveBeenCalledWith("target", "db", true));
+      expect(execute().disabled).toBe(true);
+      gate.resolve(["sales"]);
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      const schema = root.querySelector<HTMLInputElement>("[data-sql-file-schema] input")!;
+      expect(schema.value).toBe("sales");
+      schema.value = "__dbx_default_schema__";
+      schema.dispatchEvent(new Event("change"));
+      await nextTick();
+      expect(execute().disabled).toBe(false);
+      execute().click();
+      await vi.waitFor(() => expect(api.executeSqlFiles).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "target", database: "db" }), [path]));
+      expect(api.executeSqlFiles.mock.calls[0]![0]).not.toHaveProperty("schema");
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("restores the dropped schema instead of inferring default when returning to the original database", async () => {
+    api.listDatabases.mockResolvedValue([{ name: "db" }, { name: "other" }]);
+    const { app, root, execute } = await mountExecutionDialog([path], "sales");
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      const database = root.querySelector<HTMLInputElement>("[data-test-namespace]")!;
+      for (const name of ["other", "db"]) {
+        api.listSchemas.mockClear();
+        database.value = name;
+        database.dispatchEvent(new Event("change"));
+        await vi.waitFor(() => expect(api.listSchemas).toHaveBeenCalledWith("target", name, true));
+        await nextTick();
+        expect(root.querySelector<HTMLInputElement>("[data-sql-file-schema] input")!.value).toBe(name === "db" ? "sales" : "__dbx_default_schema__");
+      }
     } finally {
       app.unmount();
     }

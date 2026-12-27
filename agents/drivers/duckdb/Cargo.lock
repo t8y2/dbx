@@ -1591,6 +1591,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "sqlparser",
  "sysinfo",
  "tokio",
  "tokio-util",

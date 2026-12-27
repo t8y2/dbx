@@ -19,6 +19,7 @@ let vimClipboardConfigured = false;
 <script setup lang="ts">
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { recordSqlDocumentChange } from "@/lib/sql/sqlWorkerDocument";
+import { recordSqlRegionDocumentChange } from "@/lib/editor/sqlRegionFoldRanges";
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { keywordRecasedOnSpace, useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
 import { useQueryEditorPointer } from "./useQueryEditorPointer";
@@ -2909,6 +2910,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         // History commands can skip state filters. Check before applying any
         // part of the batch so a rejected edit cannot also advance history.
         if (!documentState.isSyncingDocument() && transactions.some((tr) => tr.docChanged && tr.startState.readOnly)) return;
+        for (const transaction of transactions) recordSqlRegionDocumentChange(transaction);
         currentView.update(transactions);
       },
       onReady() {

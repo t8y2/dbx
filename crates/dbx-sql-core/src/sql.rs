@@ -3199,6 +3199,7 @@ fn next_mysql_routine_word(tokens: &[String], index: usize) -> Option<&str> {
 }
 
 fn mysql_routine_tokens(sql: &str) -> Vec<String> {
+    let profile = SqlDialectProfile::mysql_compatible();
     let chars = sql.chars().collect::<Vec<_>>();
     let mut tokens = Vec::new();
     let mut in_line_comment = false;
@@ -3275,7 +3276,7 @@ fn mysql_routine_tokens(sql: &str) -> Vec<String> {
             continue;
         }
 
-        if ch == '-' && next == Some('-') {
+        if ch == '-' && next == Some('-') && dash_dash_starts_line_comment(profile, chars.get(i + 2).copied()) {
             in_line_comment = true;
             i += 2;
             continue;
@@ -7854,6 +7855,27 @@ SELECT 3;";
             split_sql_statements_for_database(sql, DatabaseType::Mysql),
             vec!["CREATE PROCEDURE p()\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND", "SELECT 3"]
         );
+    }
+
+    #[test]
+    fn mysql_routine_distinguishes_subtraction_from_dash_comments() {
+        let prefix = "CREATE PROCEDURE p() BEGIN SELECT 1--";
+        for db in [DatabaseType::Mysql, DatabaseType::Gbase] {
+            for tail in ["1;", "'1';", " END;\n;", "\tBEGIN;\n;", "\u{1}END;\n;"] {
+                let routine = format!("{prefix}{tail} END");
+                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+                assert!(splitter.push_chunk(prefix).is_empty());
+                assert!(splitter.push_chunk(tail).is_empty());
+                assert!(!splitter.is_at_file_directive_boundary());
+                assert_eq!(splitter.push_chunk(" END;\n"), vec![routine.as_str()], "{db:?}: {tail:?}");
+                assert!(splitter.is_at_file_directive_boundary());
+
+                let script = format!("{routine};\nSELECT 2;");
+                let ranges = statement_ranges_for_database(&script, db);
+                let texts: Vec<_> = ranges.iter().map(|range| range.text.as_str()).collect();
+                assert_eq!(texts, vec![routine.as_str(), "SELECT 2"], "{db:?}: {tail:?}");
+            }
+        }
     }
 
     #[test]

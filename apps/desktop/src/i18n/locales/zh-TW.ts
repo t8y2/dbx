@@ -9333,6 +9333,8 @@ export default withEnglishFallback({
     sidebarHoverEnabledDescription: "滑鼠停留在左側邊緣時暫時展開已收合的側邊欄。關閉後可使用展開按鈕或快捷鍵。",
     sidebarHoverDelay: "側邊欄貼邊觸發延遲（毫秒）",
     sidebarHoverDelayDescription: "調整感應區靈敏度：數值越大，越不容易誤觸。範圍 100–2000 毫秒，預設 300 毫秒。",
+    hoverTooltipDelay: "連線與分頁懸停資訊延遲（毫秒）",
+    hoverTooltipDelayDescription: "滑鼠懸停在連線或分頁列上顯示詳細提示的最短等待時間（0–3000 毫秒，0 表示維持預設延遲）。",
     sidebarShowTooltips: "側邊欄懸浮提示",
     sidebarShowTooltipsDescription: "在側邊欄的連線與資料庫物件上懸浮時顯示詳細提示；關閉後懸浮不再彈出。",
     sidebarShowUserAdmin: "顯示使用者與權限入口",

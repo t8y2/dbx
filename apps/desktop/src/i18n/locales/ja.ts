@@ -10603,6 +10603,8 @@ export default withEnglishFallback({
     sidebarHoverEnabledDescription: "左端にマウスを合わせると、折りたたんだサイドバーを一時的に表示します。無効時は展開ボタンまたはショートカットを使用できます。",
     sidebarHoverDelay: "サイドバーのホバー待機時間（ミリ秒）",
     sidebarHoverDelayDescription: "感度を調整します。値が大きいほど誤表示を防げます。範囲: 100～2000ミリ秒、既定値: 300ミリ秒。",
+    hoverTooltipDelay: "接続・タブのホバー表示遅延（ミリ秒）",
+    hoverTooltipDelayDescription: "接続やタブにマウスを乗せてから詳細ツールチップを表示するまでの最小待機時間（0–3000 ms、0 で既定の遅延を維持）。",
     sidebarShowTooltips: "サイドバーのホバーツールチップ",
     sidebarShowTooltipsDescription: "サイドバーで接続やデータベースオブジェクトにホバーしたときに詳細ツールチップを表示します。オフにすると表示されません。",
     sidebarShowUserAdmin: "ユーザーと権限の項目を表示",

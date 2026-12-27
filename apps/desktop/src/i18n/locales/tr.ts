@@ -8638,6 +8638,8 @@ export default withEnglishFallback({
     sidebarHoverEnabledDescription: "Daraltılmış yan çubuğu geçici olarak açmak için fareyi sol kenarda tutun. Devre dışıyken genişletme düğmesini veya klavye kısayolunu kullanın.",
     sidebarHoverDelay: "Yan çubuk kenarında bekleme süresi (ms)",
     sidebarHoverDelayDescription: "Hassasiyeti ayarlayın: yüksek değerler yanlışlıkla açılmayı azaltır. Aralık: 100–2000 ms; varsayılan: 300 ms.",
+    hoverTooltipDelay: "Bağlantı ve sekme üzerine gelme gecikmesi (ms)",
+    hoverTooltipDelayDescription: "Bağlantı ve sekmelerin üzerine gelindiğinde ayrıntıların gösterilmesinden önceki en az bekleme süresi (0–3000 ms; 0 varsayılan gecikmeyi korur).",
     sidebarShowTooltips: "Kenar çubuğu ipuçları",
     sidebarShowTooltipsDescription: "Kenar çubuğunda bağlantıların ve veritabanı nesnelerinin üzerine gelindiğinde ayrıntı ipuçlarını göster. Açılır ipuçlarını durdurmak için kapatın.",
     sidebarShowUserAdmin: "Kullanıcı ve izin girişlerini göster",

@@ -12301,6 +12301,8 @@ export default withEnglishFallback({
     sidebarConnectionIconStyle_classic: "Badges classiques",
     sidebarHoverDelay: "Délai de survol du bord de la barre latérale (ms)",
     sidebarHoverDelayDescription: "Ajustez la sensibilité du survol : des valeurs élevées réduisent les ouvertures accidentelles. Plage : 100 à 2000 ms ; par défaut : 300 ms.",
+    hoverTooltipDelay: "Délai d'infobulle au survol des connexions et onglets (ms)",
+    hoverTooltipDelayDescription: "Temps d'attente minimal en millisecondes avant d'afficher les détails au survol des connexions et onglets (0–3000 ms ; 0 conserve le délai par défaut).",
     sidebarHoverEnabled: "Développer la barre latérale au survol du bord",
     sidebarHoverEnabledDescription: "Survolez le bord gauche pour ouvrir temporairement la barre latérale repliée. Si désactivé, utilisez le bouton de développement ou le raccourci clavier.",
     sidebarShowGroupConnectionCounts: "Afficher le nombre de connexions par groupe",

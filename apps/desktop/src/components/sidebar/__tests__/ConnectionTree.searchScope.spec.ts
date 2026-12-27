@@ -222,6 +222,34 @@ test("expanded branches restrict global matches to visible rows and preserve the
   expect(visible()).toEqual(expect.arrayContaining(["index_view", "index_second"]));
 });
 
+test("a previous collapse-all does not hide live rows reopened before an expanded-only search", () => {
+  const view = fixture("simple");
+  const database = view.databases[0]!;
+  view.openDatabase(database);
+  const visible = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  view.searchQuery.value = "first";
+  view.collapseAllTreeNodes();
+  expect(visible()).toEqual(["conn"]);
+  view.searchQuery.value = "";
+  view.openDatabase(database);
+  view.selectSidebarListOption("expanded-branches");
+  view.searchQuery.value = "first";
+  expect(visible()).toEqual(["conn", database.id, database.children![0]!.id]);
+  view.onNodeToggled(view.filteredNodes.value[0]!.children![0]!, false);
+  expect(visible()).toEqual([]);
+});
+
+test("expanded-only matches preserve the live expansion of descendants even with stale search markers", () => {
+  const view = fixture("simple");
+  const database = view.databases[0]!;
+  view.openDatabase(database);
+  const collapsed = new Set([database.id]);
+  const filtered = (expandedOnly: boolean) => flattenTree(filterSidebarTree(view.store.treeNodes, "north", collapsed, undefined, { expandedOnly })).map(({ id }) => id);
+  expect(filtered(true)).toContain(database.children![0]!.id);
+  expect(filtered(false)).not.toContain(database.children![0]!.id);
+  expect(database.isExpanded).toBe(true);
+});
+
 test("qualified searches in expanded branches match the object, not its schema or group label", () => {
   const view = fixture();
   const database = view.databases[0]!;

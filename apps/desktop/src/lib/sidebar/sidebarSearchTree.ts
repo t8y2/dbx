@@ -85,7 +85,9 @@ export function filterSidebarTree(nodes: TreeNode[], query: string, collapsedIds
   const qualified = matcherOptions?.expandedOnly && !matcherOptions.regexMode ? splitQualifiedTableQuery(query) : null;
   return filterSidebarTreeWithMatcher(nodes, {
     matchLabel,
-    collapsedIds,
+    // Global search can remember a collapse after the live branch is reopened.
+    // Expanded-only filtering follows the live tree, including preserved children.
+    collapsedIds: matcherOptions?.expandedOnly ? new Set<string>() : collapsedIds,
     searchableNodeTypes,
     resolveLabel,
     query,

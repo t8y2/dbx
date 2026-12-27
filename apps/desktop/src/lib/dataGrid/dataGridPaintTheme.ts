@@ -181,7 +181,7 @@ export function dataGridConnectionColors(color: string | undefined, production: 
   if (!tint || !tint.a) return;
   const base = isDark ? { r: 32, g: 32, b: 34, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
   const blend = (amount: number) => formatRgb(mixRgb({ ...tint, a: 1 }, amount * tint.a, base, 100 - amount * tint.a));
-  return { header: blend(isDark ? 21 : 15), rowNumber: blend(isDark ? 12 : 9) };
+  return { header: blend(isDark ? 21 : 15), headerHover: blend(isDark ? 30 : 23), rowNumber: blend(isDark ? 12 : 9) };
 }
 
 function parseColorMix(value: string): string | null {

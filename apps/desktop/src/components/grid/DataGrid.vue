@@ -3557,6 +3557,7 @@ triggerGrowColumnWidths = growColumnWidthsToFitSamples;
 const resultGridBackground = computed(() => (props.context === "results" ? settingsStore.editorSettings.dataGridResultBackground : ""));
 const gridStyle = computed(() => ({
   "--data-grid-connection-header-bg": connectionColors.value?.header,
+  "--data-grid-connection-header-hover-bg": connectionColors.value?.headerHover,
   "--data-grid-row-number-default-bg": connectionColors.value?.rowNumber,
   ...(resultGridBackground.value ? { "--data-grid-background": resultGridBackground.value } : {}),
   ...columnVars.value,
@@ -20181,7 +20182,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 [data-grid-root].data-grid--dark .data-grid-header-cell:hover,
 :global(.dark) [data-grid-root] .data-grid-header-cell:hover {
-  background-color: rgb(46, 47, 51) !important;
+  background-color: var(--data-grid-connection-header-hover-bg, rgb(46, 47, 51)) !important;
 }
 
 .data-grid-header-cell--selected {

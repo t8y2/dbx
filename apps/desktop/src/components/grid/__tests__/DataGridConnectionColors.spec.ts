@@ -31,14 +31,19 @@ it.each([
     await nextTick();
     const style = host.querySelector<HTMLElement>("[data-grid-root]")!.style;
     const header = () => style.getPropertyValue("--data-grid-connection-header-bg");
+    const hover = () => style.getPropertyValue("--data-grid-connection-header-hover-bg");
     const gutter = () => style.getPropertyValue("--data-grid-row-number-default-bg");
     const headerColumnTint = () => host.querySelector(".data-grid-header-cell [data-column-color-tint]");
     expect(headerColumnTint()).not.toBeNull();
     expect(header()).toBe("");
+    expect(hover()).toBe("");
     settings.updateEditorSettings({ dataGridConnectionColors: true });
     await nextTick();
     expect(headerColumnTint()).toBeNull();
     const green = header();
+    const greenHover = hover();
+    expect(greenHover).toMatch(/^rgb\(/);
+    expect(greenHover).not.toBe(green);
     const greenGutter = gutter();
     expect(green).toMatch(/^rgb\(/);
     expect(greenGutter).toMatch(/^rgb\(/);
@@ -48,6 +53,8 @@ it.each([
     const red = header();
     expect(red).toMatch(/^rgb\(/);
     expect(red).not.toBe(green);
+    expect(hover()).not.toBe(greenHover);
+    expect(hover()).not.toBe(red);
     expect(gutter()).not.toBe(greenGutter);
     connections.connections[0]!.color = "";
     await nextTick();
@@ -55,6 +62,7 @@ it.each([
     database.value = "test_db";
     await nextTick();
     expect(header()).toBe("");
+    expect(hover()).toBe("");
     expect(gutter()).toBe("");
     expect(headerColumnTint()).not.toBeNull();
     connections.connections[0]!.is_production = true;
@@ -63,6 +71,7 @@ it.each([
     settings.updateEditorSettings({ dataGridConnectionColors: false });
     await nextTick();
     expect(header()).toBe("");
+    expect(hover()).toBe("");
     expect(gutter()).toBe("");
   } finally {
     app.unmount();
@@ -87,6 +96,8 @@ it.each([true, false])("uses a softer opaque gutter tint and ignores missing or 
     const [, r, g] = /^rgb\((\d+), (\d+), \d+\)$/.exec(color)!;
     return Number(r) - Number(g);
   };
+  expect(contrast(green.headerHover)).toBeLessThan(contrast(green.header));
+  expect(contrast(red.headerHover)).toBeGreaterThan(contrast(red.header));
   expect(contrast(green.header)).toBeLessThan(contrast(green.rowNumber));
   expect(contrast(green.rowNumber)).toBeLessThan(0);
   expect(contrast(red.header)).toBeGreaterThan(contrast(red.rowNumber));

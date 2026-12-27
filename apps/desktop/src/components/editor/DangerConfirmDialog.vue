@@ -79,6 +79,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   confirm: [];
   "cancel-running": [];
+  "dismiss-running": [];
 }>();
 
 const code = computed(() => props.details || props.sql);
@@ -89,7 +90,10 @@ const highlightedTail = computed(() => highlight(preview.value.tail));
 const dialogOpen = computed({
   get: () => open.value,
   set: (value) => {
-    if (props.loading && !value) return;
+    if (props.loading && !value) {
+      if (props.cancelable) emit("dismiss-running");
+      return;
+    }
     open.value = value;
   },
 });
@@ -135,7 +139,7 @@ async function copyFullCode() {
 
 <template>
   <Dialog v-model:open="dialogOpen">
-    <DialogContent :class="$slots.preview ? 'flex h-[85vh] min-h-0 flex-col sm:max-w-[1120px]' : 'sm:max-w-[480px]'" @open-auto-focus="onDangerDialogOpenAutoFocus" @close-auto-focus="onDangerDialogCloseAutoFocus">
+    <DialogContent :class="$slots.preview ? 'flex h-[85vh] min-h-0 flex-col sm:max-w-[1120px]' : 'sm:max-w-[480px]'" @pointer-down-outside="loading && $event.preventDefault()" @open-auto-focus="onDangerDialogOpenAutoFocus" @close-auto-focus="onDangerDialogCloseAutoFocus">
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2 text-destructive">
           <AlertTriangle class="h-5 w-5" />

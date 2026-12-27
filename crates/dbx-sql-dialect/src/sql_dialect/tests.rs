@@ -301,6 +301,33 @@ fn maps_table_pagination_strategy_by_database_type() {
     assert_eq!(table_pagination_strategy(None), TablePaginationStrategy::LimitOffset);
 }
 
+/// #17706: H2 2.x rejects `LIMIT` in its Oracle, MSSQLServer, Derby and STRICT modes.
+#[test]
+fn h2_table_data_pages_use_fetch_first_instead_of_limit() {
+    let page = |offset| {
+        build_table_data_select_sql(TableDataSelectSqlOptions {
+            database_type: Some(DatabaseType::H2),
+            schema: Some("PUBLIC".to_string()),
+            table_name: "USERS".to_string(),
+            primary_keys: vec!["ID".to_string()],
+            columns: vec!["ID".to_string(), "NAME".to_string()],
+            limit: Some(100),
+            offset,
+            ..Default::default()
+        })
+    };
+
+    let first = page(None);
+    assert!(first.ends_with(" FETCH FIRST 100 ROWS ONLY"), "{first}");
+    let second = page(Some(100));
+    assert!(second.ends_with(" OFFSET 100 ROWS FETCH FIRST 100 ROWS ONLY"), "{second}");
+    assert!(!first.contains("LIMIT") && !second.contains("LIMIT"), "{first} / {second}");
+
+    let h2 = Some(DatabaseType::H2);
+    assert_eq!(pagination_strategy(h2, PaginationContext::BoundedRead), TablePaginationStrategy::FetchFirst);
+    assert_eq!(pagination_strategy(h2, PaginationContext::UserQuery), TablePaginationStrategy::LimitOffset);
+}
+
 /// #14604: Teradata rejects `LIMIT`, so a user query must run unmodified and rely
 /// on the agent's row cap instead of a rewritten page.
 #[test]
@@ -596,6 +623,45 @@ fn builds_select_sql_with_limit_syntax_for_database_type() {
         }),
         "SELECT * FROM root.test.device2 LIMIT 100;"
     );
+}
+
+#[test]
+fn tdengine_table_preview_uses_selected_database_without_a_schema() {
+    // The sidebar passes the effective TDengine dialect for both native and JDBC connections.
+    for include_database_name in [false, true] {
+        let sql = build_table_data_select_sql_with_database(
+            TableDataSelectSqlOptions {
+                database_type: Some(DatabaseType::Tdengine),
+                database: Some(" metrics ".to_string()),
+                table_name: "meter`01".to_string(),
+                table_type: Some("TABLE".to_string()),
+                limit: Some(100),
+                guard_unbounded_scan: true,
+                ..Default::default()
+            },
+            include_database_name,
+        );
+        assert_eq!(sql, "SELECT * FROM `metrics`.`meter``01` LIMIT 100;");
+    }
+}
+
+#[test]
+fn tdengine_stable_preview_qualifies_the_database_and_keeps_the_scan_guard() {
+    let preview = |database: Option<&str>, schema: Option<&str>| {
+        build_table_data_select_sql(TableDataSelectSqlOptions {
+            database_type: Some(DatabaseType::Tdengine),
+            driver_profile: Some("tdengine".to_string()),
+            database: database.map(str::to_string),
+            schema: schema.map(str::to_string),
+            table_name: "meters".to_string(),
+            table_type: Some("STABLE".to_string()),
+            guard_unbounded_scan: true,
+            ..Default::default()
+        })
+    };
+    assert_eq!(preview(Some("metrics"), None), "SELECT tbname, * FROM `metrics`.`meters` LIMIT 0;");
+    assert_eq!(preview(Some(" "), Some("fallback")), "SELECT tbname, * FROM `fallback`.`meters` LIMIT 0;");
+    assert_eq!(preview(None, None), "SELECT tbname, * FROM `meters` LIMIT 0;");
 }
 
 #[test]

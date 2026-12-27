@@ -312,6 +312,51 @@ describe("multi-result preservation after submit", () => {
     };
   }
 
+  test("reloading one sorted result preserves its batch variables for export", async () => {
+    const restoreStorage = installMemoryStorage();
+    const originalFetch = globalThis.fetch;
+    const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
+    const setup = "SET @id = 7";
+    const sql = "SELECT id FROM orders WHERE id = @id";
+    const sorted = `${sql} ORDER BY id DESC`;
+    const result = { columns: ["id"], rows: [[7]], affected_rows: 0, execution_time_ms: 1 };
+    globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/query/prepare-pagination-plan") return Response.json({ sqlToExecute: JSON.parse(String(init?.body)).options.sql, useAgentResultSession: false });
+      if (url === "/api/query/execute-multi") return Response.json([{ ...result, statement_index: 0 }]);
+      if (url === "/api/query/analyze-editability") return Response.json({ editable: false, reason: "complex-source" });
+      return new Response("unexpected request: " + url, { status: 500 });
+    });
+
+    try {
+      setActivePinia(createPinia());
+      useConnectionStore().addEphemeralConnection(conn("mysql-1"));
+      const store = useQueryStore();
+      const id = store.createTab("mysql-1", "app", "query", "query");
+      const tab = store.tabs.find((item) => item.id === id)!;
+      tab.resultBaseSql = `${setup};\n${sql}`;
+      tab.resultSortedSql = sorted;
+      tab.results = [
+        { ...result, columns: [], rows: [], sourceStatement: setup, statement_index: 0 },
+        { ...result, rows: [[1]], sourceStatement: sql, statement_index: 1 },
+      ];
+      tab.activeResultIndex = 1;
+      tab.result = tab.results[1];
+
+      await useDataGridActions(computed(() => tab)).onReloadData(id, sql);
+      assert.deepEqual(tab.result?.rows, [[7]]);
+      assert.equal(tab.result?.sourceStatement, sql);
+      assert.equal(tab.result?.statement_index, 1);
+      assert.equal(tab.results?.length, 2);
+      const request = await store.buildQueryResultExportRequest(id, { exportId: "reload", filePath: "orders.xlsx", format: "xlsx" });
+      assert.equal(request?.sql, sorted);
+      assert.deepEqual(request?.setupSql, [setup]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      restoreStorage();
+    }
+  });
+
   test("submit edit on first result preserves the second result", async () => {
     const restoreStorage = installMemoryStorage();
     const originalFetch = globalThis.fetch;

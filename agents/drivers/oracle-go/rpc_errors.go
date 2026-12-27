@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 
 	"github.com/sijms/go-ora/v2/network"
 )
@@ -98,6 +99,10 @@ func errorResponse(id json.RawMessage, err error, method, sessionID string) resp
 		data.Category, data.SessionDisposition = "canceled", "quarantine"
 	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netError) && netError.Timeout():
 		data.Category, data.SessionDisposition = "timeout", "quarantine"
+	case stage == "fetch" && data.VendorCode != nil && oracleConnectionCode(*data.VendorCode) &&
+		(strings.Contains(err.Error(), "ORA-02063:") || strings.Contains(err.Error(), "ORA-02068:")):
+		// The connection error came from a remote link. Only the result cursor is lost.
+		data.Category = "sql"
 	case errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, net.ErrClosed) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netError) ||
 		data.VendorCode != nil && (oracleConnectionCode(*data.VendorCode) || stage == "connect" || stage == "validate"):

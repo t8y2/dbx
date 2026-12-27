@@ -69,7 +69,7 @@ This guide gets you through three things:
     ```
 
     - **Standard Linux DEB** works directly on some Kylin V11 desktops. The standard build requires glibc 2.34 or later. Dependencies include WebKitGTK 4.1, GTK 3 and libappindicator3.
-    - **Compatibility DEB** targets Kylin V10 and UnionTech UOS desktops with glibc 2.28 or later, GTK 3.24 or later and WebKitGTK 4.0 (version 2.36 or later). Choose Linux DEB in the [download menu](/en). Update in the app or install a newer version of the same package.
+    - **Compatibility DEB** targets Kylin V10 and UnionTech UOS desktops with glibc 2.28 or later, GTK 3.24 or later and WebKitGTK 4.0 (version 2.36 or later). Choose Linux DEB in the [download menu](/en). After installation, search for **DBX (Kylin)** in the applications menu or run `dbx-kylin` in a terminal. The app is installed in `/usr/lib/dbx-kylin/`. If no desktop shortcut appears, right-click the menu entry and choose **Send to Desktop** if available. Update in the app or install a newer version of the same package.
     - **Linux browser package** is an option for Kylin Server editions with glibc older than 2.28 or systems missing desktop dependencies. Use the static browser package or see the Docker tab. Avoid replacing system glibc to install DBX.
 
     Check dependencies with `apt -s install ./filename.deb`, substituting the actual package filename.
@@ -121,6 +121,8 @@ This guide gets you through three things:
     | `DBX_WEB_CAPTCHA` | Not set (`auto` in the UI) | Pins the login captcha and greys out 设置 → 安全: `always` (every login), `auto` (default, only after a failed attempt), `off` (trusted networks; the failure lockout still applies). Unset it to manage the policy from the UI |
     | `DBX_DATA_DIR` | `/app/data` | Persistent data directory |
     | `DBX_PORT` | `4224` | Container listen port |
+    | `DBX_WEB_LOGIN_NAME` | `DBX` | Name on the login and initial password setup pages, for example `Development` |
+    | `DBX_WEB_LOGIN_LOGO` | Built-in logo | Image filename in the Web static directory. For example, add `-v "$PWD/team.png:/app/static/team.png:ro" -e DBX_WEB_LOGIN_LOGO=team.png`. Use letters A–Z or a–z, digits, hyphens or underscores before the PNG, JPG, JPEG or WebP extension. The file is public. If it fails to load, DBX shows its built-in logo. |
     | `DBX_PUBLIC_BASE_PATH` | `/` | Deploy below a subpath, such as `/dbx` |
 
     With password viewing disabled, existing connections continue to use credentials stored on the server. Password fields show a fixed placeholder; leaving them unchanged preserves the saved value, and entering a new value replaces it. Changing a connection target while reusing hidden credentials is rejected; enter replacement credentials instead. Restart the server and reload the browser after changing this variable.

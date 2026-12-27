@@ -16,7 +16,8 @@ import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRunti
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { ColumnInfo, TableInfoTab } from "@/types/database";
+import { isSourceKind, supportsSqlServerSourceSearch } from "@/lib/database/sqlServerSourceSearch";
+import type { ColumnInfo, DatabaseSearchScope, DatabaseSourceKind, TableInfoTab } from "@/types/database";
 
 export type NavigationTarget = {
   connectionId: string;
@@ -28,8 +29,8 @@ export type NavigationTarget = {
   comment?: string | null;
   columnName?: string;
   whereInput?: string;
-  /** Database search: open the structure editor instead of a data preview. */
-  searchScope?: "data" | "structure";
+  searchScope?: DatabaseSearchScope;
+  sourceKind?: DatabaseSourceKind;
 };
 
 export interface NavigationOpenOptions {
@@ -266,7 +267,8 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     const eagerColumns = firstPage?.columns ?? eagerMetadata?.metadata.columns ?? [];
     const eagerPrimaryKeys = firstPage?.primaryKeys ?? eagerMetadata?.metadata.primaryKeys ?? [];
     const locatorTableKey = rowIdLocatorTableKey(target.connectionId, target.database, tableSchema, target.catalog, target.tableName);
-    const eagerIncludeRowId = Boolean(eagerMetadata) && shouldIncludeSyntheticRowId(effectiveDbType, eagerPrimaryKeys, targetTableType, eagerMetadata?.metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config);
+    const eagerTableType = effectiveDbType === "postgres" ? (eagerMetadata?.metadata.tableType ?? targetTableType) : targetTableType;
+    const eagerIncludeRowId = Boolean(eagerMetadata) && shouldIncludeSyntheticRowId(effectiveDbType, eagerPrimaryKeys, eagerTableType, eagerMetadata?.metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config);
     const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, physicalTablePrimaryKeys(eagerColumns, eagerMetadata?.metadata.indexes, effectiveDbType), identifierQuote);
     const tableSelectSqlOptions = {
       databaseType: effectiveDbType,
@@ -278,7 +280,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       database: target.database,
       tableName: target.tableName,
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
-      tableType: targetTableType,
+      tableType: eagerTableType,
       columns: eagerColumns.map((column) => column.name),
       primaryKeys: eagerPrimaryKeys,
       includeRowId: eagerIncludeRowId,
@@ -381,13 +383,14 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       // 异步窗口内 tab 可能已被复用为其他目标：旧请求的元数据不得落地、
       // 不得解除新目标的 pending
       if (!isCurrentTarget() || !isCurrentGeneration()) return;
-      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, targetTableType, metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
+      const resolvedTableType = effectiveDbType === "postgres" ? (metadata.tableType ?? targetTableType) : targetTableType;
+      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, resolvedTableType, metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
       queryStore.setTableMeta(tabId, {
         schema: tableSchema,
         catalog: target.catalog,
         database: target.database,
         tableName: target.tableName,
-        tableType: targetTableType,
+        tableType: resolvedTableType,
         columns,
         primaryKeys,
         ...(metadata.accessMethod ? { accessMethod: metadata.accessMethod } : {}),
@@ -404,7 +407,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
           tableName: target.tableName,
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           guardUnboundedScan: true,
-          tableType: targetTableType,
+          tableType: resolvedTableType,
           whereInput,
           primaryKeys,
           columns: columns.map((column) => column.name),
@@ -491,6 +494,19 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
 
   async function openDatabaseSearchTarget(target: NavigationTarget) {
     dialogs.showDatabaseSearchDialog.value = false;
+    if (target.searchScope === "source") {
+      const config = connectionStore.getConfig(target.connectionId);
+      if (!target.schema || !target.tableName || !isSourceKind(target.sourceKind) || !supportsSqlServerSourceSearch(config?.db_type, config?.driver_profile)) return;
+      queryStore.openObjectSourceTabPending({
+        connectionId: target.connectionId,
+        database: target.database,
+        schema: target.schema,
+        title: `Source - ${target.schema}.${target.tableName}`,
+        initialEditing: false,
+        request: { name: target.tableName, objectType: target.sourceKind },
+      });
+      return;
+    }
     if (target.searchScope === "structure" && target.tableName) {
       const normalizedTableType = target.tableType?.trim().toUpperCase().replaceAll(" ", "_");
       const tableType = normalizedTableType === "MATERIALIZED_VIEW" ? "materialized_view" : isViewTableType(normalizedTableType) ? "view" : "table";

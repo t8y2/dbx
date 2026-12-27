@@ -478,6 +478,36 @@ class PlDebugManagerTest {
     }
 
     @Test
+    void connectionFailureDuringAbortDoesNotConfirmCancellation() throws Exception {
+        try (ExecutorService client = Executors.newSingleThreadExecutor()) {
+            CountDownLatch opening = new CountDownLatch(1);
+            CountDownLatch failOpen = new CountDownLatch(1);
+            OceanBaseOracleAgent agent = new OceanBaseOracleAgent(() -> {
+                opening.countDown();
+                assertTrue(failOpen.await(3, TimeUnit.SECONDS));
+                throw new SQLException("connection failed during abort");
+            });
+            String id = "failed-open";
+            Future<?> start = client.submit(() -> agent.plDebugStart(request(id)));
+            try {
+                assertTrue(opening.await(2, TimeUnit.SECONDS));
+                assertEquals(false, agent.plDebugAbort(id).get("cancelConfirmed"));
+            } finally {
+                failOpen.countDown();
+            }
+            assertThrows(ExecutionException.class, () -> start.get(2, TimeUnit.SECONDS));
+            var status = agent.plDebugStatus(id);
+            assertEquals("failed", status.get("startState"));
+            assertNotNull(status.get("startError"));
+            assertEquals(false, status.get("targetDispatched"));
+            assertEquals(true, status.get("cancelRequested"));
+            assertEquals("not_started", status.get("executionOutcome"));
+            assertEquals(false, status.get("cancelConfirmed"));
+            assertEquals(false, agent.plDebugAbort(id).get("cancelConfirmed"));
+        }
+    }
+
+    @Test
     void publishesTheNativeIdentityBeforeDebugOnAndHonoursEarlyCancellation() throws Exception {
         try (PlDebugLifecycleTest.Fixture jdbc = new PlDebugLifecycleTest.Fixture()) {
             AtomicReference<PlDebugSession> published = new AtomicReference<>();

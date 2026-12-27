@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"os"
@@ -23,6 +24,7 @@ import (
 
 	"gitea.com/kingbase/gokb/oid"
 	"gitea.com/kingbase/gokb/scram"
+	"github.com/emmansun/gmsm/sm3"
 )
 
 // Common error types
@@ -1218,15 +1220,16 @@ func (cn *conn) auth(r *readBuf, o values) {
 		// from the server..
 
 	case 10:
-		sc := scram.NewClient(sha256.New, o["user"], o["password"])
+		mechanism, newHash := chooseSCRAMMechanism(r)
+		sc := scram.NewClient(newHash, o["user"], o["password"])
 		sc.Step(nil)
 		if sc.Err() != nil {
-			errorf("SCRAM-SHA-256 error: %s", sc.Err().Error())
+			errorf("%s error: %s", mechanism, sc.Err().Error())
 		}
 		scOut := sc.Out()
 
 		w := cn.writeBuf('p')
-		w.string("SCRAM-SHA-256")
+		w.string(mechanism)
 		w.int32(len(scOut))
 		w.bytes(scOut)
 		cn.send(w)
@@ -1243,7 +1246,7 @@ func (cn *conn) auth(r *readBuf, o values) {
 		nextStep := r.next(len(*r))
 		sc.Step(nextStep)
 		if sc.Err() != nil {
-			errorf("SCRAM-SHA-256 error: %s", sc.Err().Error())
+			errorf("%s error: %s", mechanism, sc.Err().Error())
 		}
 
 		scOut = sc.Out()
@@ -1263,12 +1266,45 @@ func (cn *conn) auth(r *readBuf, o values) {
 		nextStep = r.next(len(*r))
 		sc.Step(nextStep)
 		if sc.Err() != nil {
-			errorf("SCRAM-SHA-256 error: %s", sc.Err().Error())
+			errorf("%s error: %s", mechanism, sc.Err().Error())
 		}
 
 	default:
 		errorf("unknown authentication response: %d", code)
 	}
+}
+
+// chooseSCRAMMechanism consumes the server's AuthenticationSASL mechanism
+// list. KingbaseES deployments configured for national cryptography advertise
+// SCRAM-SM3, while ordinary PostgreSQL-compatible deployments advertise
+// SCRAM-SHA-256. Prefer SM3 whenever it is available so the client matches the
+// server's stored SM3 verifier instead of sending a SHA-256 mechanism name.
+func chooseSCRAMMechanism(r *readBuf) (string, func() hash.Hash) {
+	mechanisms := make([]string, 0, 2)
+	for len(*r) > 0 {
+		mechanism := r.string()
+		if mechanism == "" {
+			break
+		}
+		mechanisms = append(mechanisms, mechanism)
+	}
+	for _, mechanism := range mechanisms {
+		if strings.EqualFold(mechanism, "SCRAM-SM3") {
+			return mechanism, sm3.New
+		}
+	}
+	for _, mechanism := range mechanisms {
+		if strings.EqualFold(mechanism, "SCRAM-SHA-256") {
+			return mechanism, sha256.New
+		}
+	}
+	if len(mechanisms) == 0 {
+		// Older Kingbase builds have been observed to omit the list while still
+		// using the PostgreSQL SCRAM-SHA-256 flow. Preserve the old fallback.
+		return "SCRAM-SHA-256", sha256.New
+	}
+	errorf("unsupported SCRAM authentication mechanisms: %q", mechanisms)
+	return "", sha256.New
 }
 
 type format int

@@ -346,6 +346,23 @@ test("defaults query-result export row limit settings", () => {
   assert.equal(normalizeEditorSettings({ queryExportKeysetOptimizationEnabled: "nope" as any }).queryExportKeysetOptimizationEnabled, true);
 });
 
+test("preserves an enabled row cap from upstream and a later opt-out after reload", async () => {
+  const key = "dbx-app-state:editor_settings";
+  await withMockLocalStorage({ [key]: JSON.stringify({ ...DEFAULT_EDITOR_SETTINGS, exportRowLimitEnabled: true, exportRowLimit: 2450 }) }, async () => {
+    setActivePinia(createPinia());
+    const settings = useSettingsStore();
+    await settings.initEditorSettings();
+    assert.equal(settings.editorSettings.exportRowLimitEnabled, true);
+    assert.equal(settings.editorSettings.exportRowLimit, 2450);
+    await settings.updateEditorSettingsAndPersist({ exportRowLimitEnabled: false });
+    setActivePinia(createPinia());
+    const reloaded = useSettingsStore();
+    await reloaded.initEditorSettings();
+    assert.equal(reloaded.editorSettings.exportRowLimitEnabled, false);
+    assert.equal(reloaded.editorSettings.exportRowLimit, 2450);
+  });
+});
+
 test("normalizes editor theme settings", () => {
   assert.equal(DEFAULT_EDITOR_SETTINGS.theme, "app");
   assert.equal(normalizeEditorSettings({}).theme, "app");
@@ -1117,7 +1134,7 @@ test("AI partner presets reuse a supported runtime adapter", () => {
 
 test("API AI provider settings expose and persist a default model ID", () => {
   const source = readFileSync("apps/desktop/src/components/editor/EditorSettingsDialog.vue", "utf8");
-  const modelControl = source.indexOf('<Input v-model="aiEditModel"');
+  const modelControl = source.search(/<Input\b[^>]*\sv-model="aiEditModel"/);
 
   assert.ok(modelControl >= 0);
   assert.match(source.slice(modelControl - 300, modelControl + 300), /v-if="!aiIsCcSwitchProvider && !aiIsCliProvider"[\s\S]*t\("ai\.defaultModel"\)[\s\S]*t\('ai\.manualModelPlaceholder'\)/);

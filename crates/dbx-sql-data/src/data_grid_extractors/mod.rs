@@ -22,7 +22,8 @@ use sql::{
     write_sql_updates, write_where_clause,
 };
 
-const DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+const DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+const DATA_GRID_EXTRACTOR_MAX_FILE_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
 const DATA_GRID_EXTRACTOR_MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
 const DATA_GRID_EXTRACTOR_MAX_ROWS: usize = 100_000;
 const DATA_GRID_EXTRACTOR_MAX_COLUMNS: usize = 10_000;
@@ -45,12 +46,21 @@ pub fn extract_data_grid_selection(
         ));
     }
     let context = build_context(&request)?;
-    let mut output = BoundedOutput::new(DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES);
+    let output_limit = match request.destination {
+        DataGridExtractDestination::Clipboard => DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES,
+        DataGridExtractDestination::File => DATA_GRID_EXTRACTOR_MAX_FILE_OUTPUT_BYTES,
+    };
+    let mut output = BoundedOutput::new(output_limit);
     let metadata = write_extraction(&context, &mut output);
     if output.exceeded_limit() {
         return Err(DataGridExtractError::new(
             DataGridExtractErrorCode::OutputTooLarge,
-            "Extracted clipboard output exceeds 32 MiB; export the data to a file instead.",
+            match request.destination {
+                DataGridExtractDestination::Clipboard => {
+                    "Extracted clipboard output exceeds 32 MiB; export the data to a file instead."
+                }
+                DataGridExtractDestination::File => "Extracted file output exceeds 512 MiB.",
+            },
         ));
     }
     let metadata = metadata?;

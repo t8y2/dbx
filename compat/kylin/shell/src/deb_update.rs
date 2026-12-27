@@ -56,6 +56,24 @@ fn version(text: &str) -> Result<[u32; 4]> {
     Ok(numbers)
 }
 
+// Only the installed side may be a beta. The shell reports SemVer while
+// dpkg-query returns a tilde, both sorting below the same stable version.
+fn is_upgrade(stable: &str, installed: &str) -> Result<bool> {
+    let target = version(stable)?;
+    let Some((base, build)) = installed.split_once("-beta.").or_else(|| installed.split_once("~beta.")) else {
+        return Ok(target > version(installed)?);
+    };
+    let (date, sequence) = build.split_once('.').ok_or("无效 Beta 版本")?;
+    if base.contains('-')
+        || date.len() != 8
+        || sequence.is_empty()
+        || !date.bytes().chain(sequence.bytes()).all(|c| c.is_ascii_digit())
+    {
+        return Err("无效 Beta 版本".into());
+    }
+    Ok(target >= version(base)?)
+}
+
 #[derive(Clone)]
 pub struct Offer {
     envelope: Vec<u8>,
@@ -105,7 +123,7 @@ impl Offer {
     }
     pub fn info(&self, system: bool) -> Result<Value> {
         Ok(json!({"current_version":running_version(),"latest_version":self.version,
-            "update_available":version(&self.version)?>version(running_version())?,
+            "update_available":is_upgrade(&self.version, running_version())?,
             "portable_mode":false,"manual_update_only":!system,"channel":"stable",
             "release_name":format!("DBX {}",self.version),"release_tag":self.tag(),
             "release_url":self.release(),"release_notes":self.notes}))
@@ -138,7 +156,7 @@ impl Offer {
         Ok(())
     }
     pub fn download(&self, cancel: &AtomicBool, mut progress: impl FnMut(u64, u64)) -> Result<Prepared> {
-        if version(&self.version)? <= version(running_version())? {
+        if !is_upgrade(&self.version, running_version())? {
             return Err("更新版本未递增".into());
         }
         if cancel.load(Ordering::Acquire) {
@@ -272,7 +290,7 @@ pub fn install_verified() -> Result<()> {
     offer.transfer(input, File::create(&path).map_err(err)?, |_| Ok(()))?;
     check_deb(&offer, &path)?;
     let installed = field(Command::new("/usr/bin/dpkg-query").args(["-W", "-f=${Version}", PACKAGE]))?;
-    if version(&offer.version)? <= version(&installed)? {
+    if !is_upgrade(&offer.version, &installed)? {
         return Err("拒绝安装相同或更低版本".into());
     }
     let status = Command::new("/usr/bin/dpkg")
@@ -300,4 +318,23 @@ fn check_deb(offer: &Offer, path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_upgrade;
+
+    #[test]
+    fn only_stable_offers_can_upgrade_installed_betas() {
+        for current in ["0.6.84-beta.20261219.1", "0.6.84~beta.20261219.1"] {
+            assert!(is_upgrade("0.6.84", current).unwrap());
+            assert!(is_upgrade("0.6.84-1", current).unwrap());
+            assert!(!is_upgrade("0.6.83-9", current).unwrap());
+            assert!(is_upgrade("0.6.84-beta.20261220.1", current).is_err());
+        }
+        assert!(is_upgrade("0.6.84", "0.6.84~beta.20261219.bad").is_err());
+        assert!(!is_upgrade("0.6.84", "0.6.84").unwrap());
+        assert!(!is_upgrade("0.6.84", "0.6.84-1").unwrap());
+        assert!(is_upgrade("0.6.84-2", "0.6.84-1").unwrap());
+    }
 }

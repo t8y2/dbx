@@ -36,6 +36,7 @@ fn run(state: &mut State, req: &Value, reply: &Reply) -> Result<Value, String> {
     let op = req["op"].as_str().unwrap_or_default();
     let attempt = req["attempt"].as_str().unwrap_or_default();
     match op {
+        "packageVersions" => Ok(json!(crate::apt_info::versions())),
         "check" => {
             let offer = deb_update::check()?;
             let info = offer.info(deb_update::system_install())?;

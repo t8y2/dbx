@@ -1,5 +1,6 @@
 import type { ConnectionConfig } from "@/types/database";
 import { connectionTransportRouteHint } from "@/lib/connection/transportRoute";
+import { mysqlTlsServerName } from "@/lib/connection/mysqlTlsCapabilities";
 
 type Translate = {
   (key: string): string;
@@ -41,6 +42,7 @@ function hasJdbcUrlParam(params: URLSearchParams, key: string): boolean {
 }
 
 function mysqlTlsMode(config: ConnectionConfig): string {
+  if (mysqlTlsServerName(config.url_params)) return "verify_identity";
   const parsed = normalizeUrlParams(config.url_params);
   // MySQL clients use ssl-mode, sslmode and sslMode spellings; keep hint behavior aligned with backend parsing.
   const mode = urlParamValue(parsed, "ssl-mode").trim().toLowerCase().replace("-", "_");

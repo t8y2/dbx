@@ -16,6 +16,7 @@
           - /usr/local/cargo/git
           - /root/.local/share/pnpm
           - ./target
+          - /root/.cache/sccache
           - ./node_modules
       services:
         - vscode

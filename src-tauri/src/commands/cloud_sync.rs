@@ -51,12 +51,20 @@ pub struct SnippetDownloadResult {
     pub apply_summary: ApplySnapshotSummary,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopMigrationStatus {
+    #[serde(flatten)]
+    status: MigrationPreflight,
+    temporary_workspace: bool,
+}
+
 #[tauri::command]
 pub async fn migration_status(
     state: State<'_, Arc<AppState>>,
     gate: State<'_, Arc<crate::migration_gate::MigrationGate>>,
     retry: Option<bool>,
-) -> Result<MigrationPreflight, String> {
+) -> Result<DesktopMigrationStatus, String> {
     let result = if retry.unwrap_or(false) {
         state.storage.retry_data_migration_inspection().await
     } else {
@@ -65,7 +73,7 @@ pub async fn migration_status(
     // Restoring the original key must release the native gate too, not just
     // hide the frontend recovery screen.
     gate.set_ready(result.as_ref().is_ok_and(|status| status.is_ready()));
-    result
+    result.map(|status| DesktopMigrationStatus { status, temporary_workspace: crate::temporary_workspace::active() })
 }
 
 #[tauri::command]

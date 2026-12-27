@@ -97,3 +97,46 @@ it("projects changes on demand, shares clean rows and never mutates source cells
   changes.clear();
   expect(sourceRowItem(ref, original, changes, false, clean).data).toBe(original);
 });
+
+it("matches full placement order and reverse lookup for nested and missing anchors", () => {
+  let seed = 713;
+  function pick(limit: number) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % limit;
+  }
+  for (let trial = 0; trial < 120; trial++) {
+    const size = pick(43);
+    const newRowMeta = Array.from({ length: pick(30) + 1 }, (_, i) => ({
+      token: 2 * i + 1,
+      placement: pick(5) === 0 ? null : { anchorId: pick(3) === 0 ? -(2 * pick(i + 2) + 1) : pick(size + 3), position: pick(2) === 0 ? ("above" as const) : ("below" as const) },
+    }));
+    const options = { filter: "all" as const, statusAt: () => "clean" as const, newRowMeta, newRowCount: newRowMeta.length + 1, draftRowId: -1000 };
+    const expected = createGridRowModel({ ...options, source: Array.from({ length: size }, (_, i) => i) });
+    const actual = createGridRowModel({ ...options, source: size });
+    expect(actual.ids()).toEqual(expected.ids());
+    expect(actual.slice()).toEqual(expected.slice());
+    expect(actual.ids().map((id) => actual.indexOf(id))).toEqual(expected.ids().map((_, i) => i));
+    expect(actual.indexOf(size)).toBe(-1);
+    expect(actual.indexOf(-options.newRowCount - 1)).toBe(-1);
+  }
+});
+
+it("locates sparse inserts on a virtual result without allocating a full source order", () => {
+  const source = 2 ** 32;
+  const model = createGridRowModel({
+    source,
+    filter: "all",
+    statusAt: () => "clean",
+    newRowCount: 4,
+    newRowMeta: [
+      { token: 2, placement: { anchorId: 7, position: "below" } },
+      { token: 3, placement: { anchorId: source - 1, position: "above" } },
+      { token: 4, placement: { anchorId: -3, position: "above" } },
+      { token: 5, placement: { anchorId: source, position: "below" } },
+    ],
+  });
+  expect(model.slice(7, 10).map((item) => item.id)).toEqual([7, -1, 8]);
+  expect(model.slice(source - 1).map((item) => item.id)).toEqual([source - 2, -3, -2, source - 1, -4]);
+  expect(model.indexOf(source - 1)).toBe(source + 2);
+  expect(model.indexOf(-2)).toBe(source + 1);
+});

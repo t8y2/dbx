@@ -4,7 +4,8 @@ set -euo pipefail
 umask 022
 export LC_ALL=C COPYFILE_DISABLE=1
 app=${1:?usage: package-deb.sh APP VERSION ARCH OUT}
-version=${2:?missing version}
+app_version=${2:?missing version}
+version=$app_version
 case "${3:-}" in
   aarch64|arm64) arch=arm64 ;;
   amd64|x86_64) arch=amd64 ;;
@@ -43,6 +44,8 @@ fi
 find "$root$prefix" -type d -exec chmod 755 {} +
 find "$root$prefix" -type f -exec chmod 644 {} +
 chmod 755 "$root$prefix/bin/dbx-desktop" "$root$prefix/libexec/dbx-web-bin"
+install -m 755 "$(dirname "$0")/postinst" "$root/DEBIAN/postinst"
+install -m 755 "$(dirname "$0")/desktop-shortcut" "$root$prefix/libexec/desktop-shortcut"
 ln -s ../lib/dbx-kylin/bin/dbx-desktop "$root/usr/bin/dbx-kylin"
 cp "$app/share/icons/dbx.png" "$root/usr/share/icons/hicolor/128x128/apps/dbx-kylin.png"
 cp "$(dirname "$0")/../../LICENSE" "$root/usr/share/doc/dbx-kylin/copyright"
@@ -77,6 +80,8 @@ Description: DBX database client for Kylin and compatible Linux desktops
  GTK 3 desktop client with a local DBX backend and bundled frontend.
 CONTROL
 # gzip works even on the older dpkg shipped with Kylin V10.
-filename="dbx-kylin_${version}_${arch}.deb"
+# Public assets use the app version. Only the control field needs Debian's
+# tilde so that the final release upgrades a beta of the same version.
+filename="dbx-kylin_${app_version}_${arch}.deb"
 dpkg-deb --root-owner-group -Zgzip -z6 --build "$root" "$out/$filename" >&2
 printf '%s\n' "$filename"

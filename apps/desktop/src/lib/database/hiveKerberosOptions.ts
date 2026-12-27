@@ -124,8 +124,8 @@ function serializeHiveUrlParams(params: HiveUrlParam[]): string {
   return params.map((param) => (param.value ? `${param.key}=${param.value}` : param.key)).join(";");
 }
 
-function hiveParamKey(param: HiveUrlParam): string {
-  return decodeHiveParam(param.key)
+export function normalizeHiveParameterKey(key: string): string {
+  return decodeHiveParam(key)
     .trim()
     .replace(/^[?#]+/, "")
     .toLowerCase();
@@ -134,13 +134,13 @@ function hiveParamKey(param: HiveUrlParam): string {
 function getHiveUrlParam(params: HiveUrlParam[], key: string): string {
   // 驱动按键名忽略大小写，后出现的值覆盖前面的值，包括空值
   for (let i = params.length - 1; i >= 0; i--) {
-    if (hiveParamKey(params[i]) === key) return params[i].value;
+    if (normalizeHiveParameterKey(params[i].key) === key) return params[i].value;
   }
   return "";
 }
 
 function shouldKeepHiveUrlParam(param: HiveUrlParam, kerberosEnabled: boolean): boolean {
-  const key = hiveParamKey(param);
+  const key = normalizeHiveParameterKey(param.key);
   if (key === "principal") return false;
   if (key !== "auth") return true;
 

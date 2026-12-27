@@ -49,8 +49,9 @@ it("shows the saved Kerberos principal in the ArgoDB authentication form", async
   }
 });
 
-it("keeps the Hive sections and protects sensitive raw values after applying a session edit", async () => {
-  const suffix = "?hive.exec.dynamic.partition=true#SourceTable=events;token=private";
+const sensitiveSuffixes = ["?hive.exec.dynamic.partition=true#SourceTable=events;token=private", "?%74oken=private#SourceTable=events", "?hive.exec.dynamic.partition=true#SourceTable=events;hive.%74oken=private"];
+
+it.each(sensitiveSuffixes)("keeps the Hive sections and protects sensitive raw values after a session edit for %s", async (suffix) => {
   const app = mountDialog("hive", "transportMode=http;httpPath=gateway" + suffix);
   try {
     await nextTick();

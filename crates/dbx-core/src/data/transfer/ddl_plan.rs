@@ -149,6 +149,7 @@ pub(super) async fn prepare_table_ddl(
 
     let mut reused_source_ddl = false;
     let mut source_definition = None;
+    let mut oceanbase_source = db::oceanbase_mysql::is_profile(source_db_type, source_driver_profile.as_deref());
     let ddl = if can_reuse {
         let (source_ddl, source_ddl_was_read) = if let Some(catalog) =
             resolve_external_transfer_catalog(request.source_catalog.as_deref(), source_db_type)
@@ -266,6 +267,8 @@ pub(super) async fn prepare_table_ddl(
         if contains_oceanbase_mysql_table_options(&source_ddl)
             && !db::oceanbase_mysql::is_profile(target_db_type, target_driver_profile.as_deref())
         {
+            // OceanBase may also be reached through the generic MySQL profile.
+            oceanbase_source = source_ddl_was_read && *source_db_type == DatabaseType::Mysql;
             generate_create_table_ddl_with_column_quoting(
                 columns,
                 target_table,
@@ -339,6 +342,18 @@ pub(super) async fn prepare_table_ddl(
     } else {
         ddl
     };
+
+    if oceanbase_source
+        && !reused_source_ddl
+        && oceanbase_indexes::supports_target(target_db_type, target_driver_profile.as_deref())
+    {
+        let sql = oceanbase_indexes::show_indexes_sql(&request.source_database, table);
+        let result = execute_read_on_pool(state, source_pool_key, &sql)
+            .await
+            .map_err(|e| format!("Failed to inspect OceanBase indexes for table '{table}': {e}"))?;
+        oceanbase_indexes::append_to_ddl(&mut ddl, &result, columns, request.target_column_name_case)
+            .map_err(|e| format!("Cannot transfer OceanBase indexes for table '{table}': {e}"))?;
+    }
 
     // MySQL-family targets: defer the foreign keys to ALTER statements so the table
     // creation order never has to satisfy foreign key dependencies (a foreign key cycle

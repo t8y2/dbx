@@ -37,6 +37,7 @@ mod mysql_local_copy;
 mod mysql_remote_read;
 mod mysql_table_transaction;
 pub(crate) mod mysql_xugu;
+mod oceanbase_indexes;
 pub(crate) mod opengauss;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;

@@ -19564,7 +19564,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     <ErrorBanner v-if="saveError" variant="card" :title="t('grid.saveErrorTitle')" :message="saveError" copy-mode="label" dismissible @dismiss="saveError = ''" />
 
     <!-- Bottom status bar -->
-    <div v-if="!isErrorResult" class="grid grid-cols-[max-content_minmax(0,1fr)_minmax(0,max-content)] items-center gap-2 px-3 py-1 border-t text-xs text-muted-foreground bg-muted/30 shrink-0" :class="{ 'relative max-sm:pt-7': selectedColumnInfo }">
+    <div v-if="!isErrorResult" data-grid-status-bar class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t bg-muted/30 px-3 py-1 text-xs text-muted-foreground" :class="{ 'relative max-sm:pt-7': selectedColumnInfo }">
       <div class="flex min-w-max shrink-0 items-center gap-2">
         <span v-if="hasData" class="shrink-0">
           {{
@@ -19604,35 +19604,36 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </template>
       </div>
 
-      <div v-if="selectedColumnInfo" data-grid-column-info class="min-w-0 max-w-full truncate select-text max-sm:absolute max-sm:left-3 max-sm:right-3 max-sm:top-1" :title="selectedColumnInfo">
-        {{ selectedColumnInfo }}
+      <div class="min-w-0 flex-1">
+        <div v-if="selectedColumnInfo" data-grid-column-info class="min-w-0 max-w-full truncate select-text max-sm:absolute max-sm:left-3 max-sm:right-3 max-sm:top-1" :title="selectedColumnInfo">
+          {{ selectedColumnInfo }}
+        </div>
+        <div v-else-if="settingsStore.editorSettings.showDataGridStatusSql && sqlOneLiner" class="flex min-w-0 max-w-full items-center gap-1 overflow-hidden">
+          <CustomContextMenu :items="statusSqlContextMenuItems" v-slot="{ onContextMenu }">
+            <Tooltip :open="statusSqlTooltipOpen" @update:open="updateStatusSqlTooltipOpen">
+              <TooltipTrigger as-child>
+                <button type="button" class="block min-w-0 max-w-full truncate text-left cursor-pointer hover:text-foreground" data-result-sql :aria-label="t(context === 'table-data' ? 'grid.viewQuerySql' : 'grid.copyQuerySql')" @click="viewStatusSql" @contextmenu="onContextMenu">
+                  <span v-if="result.sqlPage">{{ t("grid.currentPageSql") }}: </span>
+                  {{ sqlOneLiner }}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top" class="max-w-md">
+                <div v-if="result.sqlPage" class="mb-1 font-medium">{{ t("grid.currentPageSql") }}</div>
+                <pre class="text-xs font-mono whitespace-pre-wrap">{{ userFacingSql }}</pre>
+                <p v-if="result.sqlPage?.probe" class="mt-2 text-xs">{{ t("grid.pageProbeDescription", { count: result.sqlPage.executedLimit }) }}</p>
+                <template v-if="actualExecutionSql && actualExecutionSql.trim() !== userFacingSql.trim()">
+                  <div class="mt-3 mb-1 font-medium">{{ t("grid.actualExecutionSql") }}</div>
+                  <pre class="max-h-48 overflow-auto text-xs font-mono whitespace-pre-wrap">{{ actualExecutionSql }}</pre>
+                </template>
+              </TooltipContent>
+            </Tooltip>
+          </CustomContextMenu>
+          <Button v-if="context === 'table-data'" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :aria-label="t('grid.copyQuerySql')" :title="t('grid.copyQuerySql')" @click="copyUserFacingSql"><Copy class="h-3 w-3" /></Button>
+        </div>
       </div>
-      <div v-else-if="settingsStore.editorSettings.showDataGridStatusSql && sqlOneLiner" class="flex min-w-0 max-w-full items-center gap-1 overflow-hidden">
-        <CustomContextMenu :items="statusSqlContextMenuItems" v-slot="{ onContextMenu }">
-          <Tooltip :open="statusSqlTooltipOpen" @update:open="updateStatusSqlTooltipOpen">
-            <TooltipTrigger as-child>
-              <button type="button" class="block min-w-0 max-w-full truncate text-left cursor-pointer hover:text-foreground" data-result-sql :aria-label="t(context === 'table-data' ? 'grid.viewQuerySql' : 'grid.copyQuerySql')" @click="viewStatusSql" @contextmenu="onContextMenu">
-                <span v-if="result.sqlPage">{{ t("grid.currentPageSql") }}: </span>
-                {{ sqlOneLiner }}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top" class="max-w-md">
-              <div v-if="result.sqlPage" class="mb-1 font-medium">{{ t("grid.currentPageSql") }}</div>
-              <pre class="text-xs font-mono whitespace-pre-wrap">{{ userFacingSql }}</pre>
-              <p v-if="result.sqlPage?.probe" class="mt-2 text-xs">{{ t("grid.pageProbeDescription", { count: result.sqlPage.executedLimit }) }}</p>
-              <template v-if="actualExecutionSql && actualExecutionSql.trim() !== userFacingSql.trim()">
-                <div class="mt-3 mb-1 font-medium">{{ t("grid.actualExecutionSql") }}</div>
-                <pre class="max-h-48 overflow-auto text-xs font-mono whitespace-pre-wrap">{{ actualExecutionSql }}</pre>
-              </template>
-            </TooltipContent>
-          </Tooltip>
-        </CustomContextMenu>
-        <Button v-if="context === 'table-data'" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :aria-label="t('grid.copyQuerySql')" :title="t('grid.copyQuerySql')" @click="copyUserFacingSql"><Copy class="h-3 w-3" /></Button>
-      </div>
-      <span v-else class="min-w-0" />
-
       <DataGridPagination
         v-model:custom-page-size-input="customPageSizeInput"
+        class="ml-auto max-w-full shrink-0 flex-wrap"
         :pagination-enabled="paginationEnabled && !paginationBlocked"
         :selection-summary="selectionSummary"
         :selection-summary-sum-text="selectionSummarySumText"

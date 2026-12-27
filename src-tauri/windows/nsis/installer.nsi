@@ -225,6 +225,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
 ;    only if a previous installation was detected
 Var ReinstallPageCheck
+Var DbxPreviousAssociationDir
 Page custom PageReinstall PageLeaveReinstall
 Function PageReinstall
   ; Uninstall previous WiX installation if exists.
@@ -356,7 +357,23 @@ Function PageReinstallUpdateSelection
     StrCpy $ReinstallPageCheck 2
   ${EndIf}
 FunctionEnd
+
+; Settings owns this command only while DBX is registered for this user.
+; Check it before uninstall and again before a directory change.
+!define DBX_FILE_COMMAND "Software\Classes\com.dbx.app.File\shell\open\command"
+Function DbxReadAssociationCommand
+  ReadRegStr $R7 HKCU "Software\RegisteredApplications" "com.dbx.app"
+  ${If} $R7 == "Software\com.dbx.app\Capabilities"
+    ReadRegStr $R7 HKCU "${DBX_FILE_COMMAND}" ""
+    ${IfNot} ${Errors}
+      Return
+    ${EndIf}
+  ${EndIf}
+  StrCpy $R7 ""
+FunctionEnd
+
 Function PageLeaveReinstall
+  StrCpy $DbxPreviousAssociationDir ""
   ${NSD_GetState} $R2 $R1
 
   ; If migrating from Wix, always uninstall
@@ -396,6 +413,7 @@ Function PageLeaveReinstall
   reinst_uninstall:
     HideWindow
     ClearErrors
+    StrCpy $5 ""
 
     ${If} $WixMode = 1
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
@@ -403,6 +421,31 @@ Function PageLeaveReinstall
     ${Else}
       ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+      ; Only a manual upgrade that removes the registered copy may move its
+      ; handler. Keep the evidence in this process, never in handoff arguments.
+      ${If} $R0 = 1
+      ${AndIf} $PassiveMode <> 1
+      ${AndIf} $DbxElevated <> 1
+      ${AndIfNot} ${Silent}
+      ${AndIf} $4 != ""
+      ${AndIf} $R1 S== "$\"$4\uninstall.exe$\""
+      ${AndIf} ${FileExists} "$4\${MAINBINARYNAME}.exe"
+        ; Both the executable and _?= include this path. Reject a possibly
+        ; truncated handoff before treating it as evidence of removal.
+        StrLen $R7 "$R1 /UPDATE _?=$4"
+        IntOp $R7 $R7 + 1
+        ${If} $R7 < ${NSIS_MAX_STRLEN}
+          ReadRegStr $R8 HKCU "${UNINSTKEY}" "InstallLocation"
+          ReadRegStr $R9 HKCU "${UNINSTKEY}" "MainBinaryName"
+          Call DbxReadAssociationCommand
+          ${If} $R8 S== "$\"$4$\""
+          ${AndIf} $R9 S== "${MAINBINARYNAME}.exe"
+          ${AndIf} $R7 S== "$\"$4\${MAINBINARYNAME}.exe$\" $\"%1$\""
+            StrCpy $5 "$4"
+          ${EndIf}
+          ClearErrors
+        ${EndIf}
+      ${EndIf}
       ${If} $UpdateMode = 1
       ${OrIf} $R0 = 1
         StrCpy $R1 "$R1 /UPDATE"
@@ -433,6 +476,7 @@ Function PageLeaveReinstall
       MessageBox MB_ICONEXCLAMATION "$(unableToUninstall)"
       Abort
     ${EndIf}
+    StrCpy $DbxPreviousAssociationDir "$5"
   reinst_done:
 FunctionEnd
 
@@ -979,6 +1023,46 @@ Section WebView2
   !endif
 SectionEnd
 
+; Retarget only the existing ProgID. Neither extension choices nor defaults
+; move. Access errors are not proof that the old executable was removed.
+Function DbxRetargetAssociation
+  ${If} $DbxPreviousAssociationDir == ""
+  ${OrIf} $DbxPreviousAssociationDir == $INSTDIR
+  ${OrIfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    Return
+  ${EndIf}
+  StrCpy $7 "$DbxPreviousAssociationDir\${MAINBINARYNAME}.exe"
+  System::Call 'kernel32::GetFileAttributesW(w r7) i .r7 ?e'
+  Pop $8
+  ${If} $7 != -1
+    Return
+  ${EndIf}
+  ${If} $8 != 2 ; ERROR_FILE_NOT_FOUND
+  ${AndIf} $8 != 3 ; ERROR_PATH_NOT_FOUND
+    Return
+  ${EndIf}
+
+  StrCpy $R8 "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  StrLen $R7 $R8
+  IntOp $R7 $R7 + 1
+  ${If} $R7 >= ${NSIS_MAX_STRLEN} ; possibly truncated
+    Return
+  ${EndIf}
+  ClearErrors
+  ; A second installer may have taken over while the directory page was open.
+  ReadRegStr $R7 HKCU "${MANUPRODUCTKEY}" ""
+  ${If} $R7 S!= $DbxPreviousAssociationDir
+    Return
+  ${EndIf}
+  Call DbxReadAssociationCommand
+  ${If} $R7 S== "$\"$DbxPreviousAssociationDir\${MAINBINARYNAME}.exe$\" $\"%1$\""
+    WriteRegStr HKCU "${DBX_FILE_COMMAND}" "" "$R8"
+    ${IfNot} ${Errors}
+      StrCpy $R9 1
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
 ; Old DBX bundles used Tauri's APP_ASSOCIATE macro, which wrote a generic
 ; class name into the extension's default. Restore its backup only when both
 ; the default and the handler still belong to this installation.
@@ -1049,6 +1133,7 @@ Section Install
 
   ; Windows associations are opt-in from Settings.
   StrCpy $R9 0
+  Call DbxRetargetAssociation
   !insertmacro DbxRetireAssociation "sql" "SQL Script"
   !insertmacro DbxRetireAssociation "db" "Database File"
   !insertmacro DbxRetireAssociation "sqlite" "Database File"

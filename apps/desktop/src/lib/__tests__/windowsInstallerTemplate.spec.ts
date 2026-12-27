@@ -236,6 +236,49 @@ it("removes only matching DBX values and keeps unrelated registry entries", () =
   expect(cleanup).toContain('"ApplicationDescription" "DBX SQL Editor"');
 });
 
+it("remembers a handler only after a successful manual NSIS upgrade uninstall", () => {
+  const leave = template.split("Function PageLeaveReinstall")[1].split("FunctionEnd")[0];
+  expect(leave).toMatch(/StrCpy \$DbxPreviousAssociationDir ""[\s\S]*?\$UpdateMode = 1\s+Goto reinst_done/);
+  const uninstall = leave.split('ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""')[1];
+  const before = uninstall.split("ExecWait '$R1' $0")[0];
+  expect(before).toContain("${If} $R0 = 1");
+  expect(before).toContain("${AndIf} $PassiveMode <> 1");
+  expect(before).toContain("${AndIf} $DbxElevated <> 1");
+  expect(before).toContain("${AndIfNot} ${Silent}");
+  expect(before).toContain('$R1 S== "$\\"$4\\uninstall.exe$\\""');
+  expect(before).toContain('${FileExists} "$4\\${MAINBINARYNAME}.exe"');
+  expect(before).toContain('ReadRegStr $R8 HKCU "${UNINSTKEY}" "InstallLocation"');
+  expect(before).toContain('ReadRegStr $R9 HKCU "${UNINSTKEY}" "MainBinaryName"');
+  expect(before).toContain("Call DbxReadAssociationCommand");
+  expect(before).toContain('$R7 S== "$\\"$4\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
+  expect(before).toContain('StrCpy $5 "$4"');
+  expect(uninstall).toMatch(/ExecWait '\$R1' \$0[\s\S]*?\$0 <> 0[\s\S]*?Abort\s+\$\{EndIf\}\s+StrCpy \$DbxPreviousAssociationDir "\$5"\s+reinst_done:/);
+});
+
+it("rechecks ownership after extraction and retargets only the shared DBX command", () => {
+  const owner = template.split("Function DbxReadAssociationCommand")[1].split("FunctionEnd")[0];
+  expect(owner).toContain('HKCU "Software\\RegisteredApplications" "com.dbx.app"');
+  expect(owner).toContain('$R7 == "Software\\com.dbx.app\\Capabilities"');
+  expect(owner).toContain('ReadRegStr $R7 HKCU "${DBX_FILE_COMMAND}" ""');
+  const move = template.split("Function DbxRetargetAssociation")[1].split("FunctionEnd")[0];
+  expect(move).toContain('$DbxPreviousAssociationDir == ""');
+  expect(move).toContain("$DbxPreviousAssociationDir == $INSTDIR");
+  expect(move).toContain('${OrIfNot} ${FileExists} "$INSTDIR\\${MAINBINARYNAME}.exe"');
+  expect(move).toContain('StrCpy $7 "$DbxPreviousAssociationDir\\${MAINBINARYNAME}.exe"');
+  expect(move).toContain("GetFileAttributesW(w r7) i .r7 ?e");
+  expect(move).toMatch(/\$7 != -1\s+Return/);
+  expect(move).toMatch(/\$8 != 2[^\n]*\n\s+\$\{AndIf\} \$8 != 3[^\n]*\n\s+Return/);
+  expect(move).toContain('StrCpy $R8 "$\\"$INSTDIR\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
+  expect(move).toContain('ReadRegStr $R7 HKCU "${MANUPRODUCTKEY}" ""');
+  expect(move).toMatch(/\$R7 S!= \$DbxPreviousAssociationDir\s+Return/);
+  expect(move).toContain("Call DbxReadAssociationCommand");
+  expect(move).toContain('$R7 S== "$\\"$DbxPreviousAssociationDir\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
+  expect(move.match(/(?:Write|Delete)Reg.*/g)).toEqual(['WriteRegStr HKCU "${DBX_FILE_COMMAND}" "" "$R8"']);
+  expect(move).toMatch(/\$\{IfNot\} \$\{Errors\}\s+StrCpy \$R9 1/);
+  const install = template.split("Section Install\n")[1].split("SectionEnd")[0];
+  expect(install).toMatch(/DbxExtractFile "" "\$\{MAINBINARYSRCPATH\}"[\s\S]*?Call DbxRetargetAssociation[\s\S]*?!insertmacro UPDATEFILEASSOC/);
+});
+
 it("checks both the installed command and the legacy default before restoring a backup", () => {
   const retire = template.slice(template.indexOf("!macro DbxRetireAssociation"), template.indexOf("!macro DbxDeleteMatchingValue"));
   expect(retire).toContain('${If} $R7 == "$INSTDIR\\${MAINBINARYNAME}.exe $\\"%1$\\""');

@@ -128,6 +128,7 @@ describe("query execution ownership", () => {
   it("enriches both parallel runs after worker disposal, selection changes and cache restore", async () => {
     const snapshots = new Map<string, ReturnType<typeof buildTabResultSnapshot>>();
     vi.spyOn(cache, "writeTabResultSnapshot").mockImplementation(async (key, snapshot) => {
+      if (!snapshot) return false;
       snapshots.set(key, { ...snapshot, resultRuns: snapshot.resultRuns?.map((run) => ({ ...run })) });
       return true;
     });

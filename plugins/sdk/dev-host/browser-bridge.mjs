@@ -175,6 +175,18 @@ function installBridge(channel) {
     encodeBase64: encode,
     decodeBase64: decode,
   });
+  // DBX loads plugin UIs in a sandboxed iframe without allow-modals, so the
+  // native dialogs are silent no-ops there (alert → undefined, confirm →
+  // false, prompt → null). This sandbox behaves the same way; reporting every
+  // call turns a button that silently does nothing into a visible diagnostic.
+  for (const name of ["alert", "confirm", "prompt"]) {
+    const native = window[name];
+    window[name] = function (...args) {
+      const result = native.apply(this, args);
+      request("dev.blockedModal", { name, message: typeof args[0] === "string" ? args[0].slice(0, 200) : "" }).catch(() => undefined);
+      return result;
+    };
+  }
   addEventListener("message", (event) => {
     const m = event.data;
     if (event.source !== parent || m?.source !== "dbx-host" || m.channel !== channel || m.version !== 1) return;
@@ -229,7 +241,10 @@ function installBridge(channel) {
 }
 
 export function sandboxDocument(html, channel, assets = new Map()) {
-  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none';">`;
+  // `allow-forms` on the host frame restores `submit` dispatch, so the document
+  // has to bound where a submission may go: the development runtime declares no
+  // network origins, which makes every submission target off-limits.
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; form-action 'none';">`;
   const bootstrap = `<script>(${installBridge.toString()})(${JSON.stringify(channel)});</script>`;
   const inlineAsset = (url) => {
     const asset = assets.get(url);

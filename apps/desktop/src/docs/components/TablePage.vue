@@ -18,6 +18,8 @@ const props = defineProps<{
   /** The editable group records, which `group` above cannot be written back to. */
   annotationGroups: GroupAnnotation[];
   readonly: boolean;
+  /** Snapshot engine; drives display-only type spelling (PostgreSQL udt names). */
+  databaseType?: string;
   translate: Translate;
 }>();
 
@@ -65,7 +67,7 @@ const shadowedTitle = computed(() => (props.table.shadowedNote ? `Database comme
 
     <section>
       <h3 class="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ translate("docs.columns") }}</h3>
-      <ColumnTable :columns="table.columns" :column-notes="table.columnNotes" :table-key="qualified" :readonly="readonly" :translate="translate" @edit="emit('edit', $event)" />
+      <ColumnTable :columns="table.columns" :column-notes="table.columnNotes" :table-key="qualified" :database-type="databaseType" :readonly="readonly" :translate="translate" @edit="emit('edit', $event)" />
     </section>
 
     <section v-if="table.indexes.length > 0">

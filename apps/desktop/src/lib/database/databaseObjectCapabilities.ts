@@ -92,6 +92,7 @@ const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
   ["dameng", DAMENG_OBJECTS],
   ["oceanbase-oracle", OCEANBASE_ORACLE_OBJECTS],
   ["xugu", XUGU_OBJECTS],
+  ["sundb", [...ROUTINE_OBJECTS, "SEQUENCE"]],
   ["firebird", FIREBIRD_OBJECTS],
   ["mysql", MYSQL_OBJECTS],
   // Explicit entry so schema-diff routine gating can opt in without relying on the
@@ -136,6 +137,7 @@ const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
   ["ignite", TABLE_VIEW_OBJECTS],
   ["ignite3", TABLE_VIEW_OBJECTS],
   ["tdengine", TABLE_VIEW_OBJECTS],
+  ["cnosdb", TABLE_VIEW_OBJECTS],
   ["iotdb", TABLE_VIEW_OBJECTS],
   ["neo4j", TABLE_VIEW_OBJECTS],
   ["nebula", TABLE_VIEW_OBJECTS],

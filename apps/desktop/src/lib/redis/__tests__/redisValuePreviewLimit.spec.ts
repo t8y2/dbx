@@ -3,14 +3,14 @@ import { normalizeRedisValuePreviewLimitKiB, redisValuePreviewLimitBytes } from 
 import { DEFAULT_EDITOR_SETTINGS, normalizeEditorSettings } from "@/stores/settingsStore";
 
 describe("Redis value preview setting", () => {
-  it("preserves the 64 KiB default for existing settings", () => {
-    expect(DEFAULT_EDITOR_SETTINGS.redisValuePreviewLimitKiB).toBe(64);
-    expect(normalizeEditorSettings({}).redisValuePreviewLimitKiB).toBe(64);
-    expect(redisValuePreviewLimitBytes(undefined)).toBe(65536);
+  it("preserves the 1 MiB default for existing settings", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.redisValuePreviewLimitKiB).toBe(1024);
+    expect(normalizeEditorSettings({}).redisValuePreviewLimitKiB).toBe(1024);
+    expect(redisValuePreviewLimitBytes(undefined)).toBe(1024 * 1024);
   });
 
   it.each([undefined, "256", NaN, Infinity, -Infinity])("uses the default for invalid saved values %s", (value) => {
-    expect(normalizeRedisValuePreviewLimitKiB(value)).toBe(64);
+    expect(normalizeRedisValuePreviewLimitKiB(value)).toBe(1024);
   });
 
   it.each([

@@ -575,3 +575,18 @@ fn saphana_declares_table_import_support() {
     assert!(hana.capabilities.table_data_edit);
     assert!(hana.capabilities.sql_file_execution);
 }
+
+#[test]
+fn oscar_declares_table_import_support() {
+    let manifest = driver_manifest();
+    let oscar =
+        manifest.drivers.iter().find(|driver| driver.db_type == DatabaseType::Oscar).expect("Oscar manifest entry");
+
+    assert_eq!(oscar.support_level, "operate");
+    assert!(oscar.capabilities.table_import);
+    // Database-level table import requires table creation (tableStructureEdit) alongside
+    // table data editing and SQL file execution.
+    assert!(oscar.capabilities.table_data_edit);
+    assert!(oscar.capabilities.table_structure_edit);
+    assert!(oscar.capabilities.sql_file_execution);
+}

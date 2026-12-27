@@ -71,6 +71,47 @@ function Expect-Failure([string]$Pattern) {
 }
 
 try {
+    New-Fixture 'win32-x64' 'github'
+    $binDir = Split-Path $binary
+    [IO.Directory]::CreateDirectory($binDir) | Out-Null
+    $lockPath = Join-Path $binDir '.dbx-mcp-install.lock'
+    $holder = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        Expect-Failure 'Cannot lock the MCP installation'
+        Assert-True ($script:requests.Count -eq 0) 'Contending installer started downloading'
+        Assert-True (Test-Path -LiteralPath $lockPath) 'Contender removed the active lock'
+        Assert-True (!(Test-Path -LiteralPath $binary) -and !(Test-Path -LiteralPath $marker)) 'Contender published files'
+    } finally { $holder.Dispose() }
+    Install-DbxMcp | Out-Null
+    Assert-True ((Get-Content -LiteralPath $marker -Raw).Trim() -eq '0.4.96') 'Retry after lock release failed'
+    Assert-True (!(Test-Path -LiteralPath $lockPath)) 'Installer leaked the lock'
+    $script:count++
+    Write-Output 'PASS shared Windows installer lock and retry'
+
+    # Model an existing CMD installation whose legacy executable lacks --version.
+    New-Fixture 'win32-x64' 'npm'
+    $binDir = Split-Path $binary
+    [IO.Directory]::CreateDirectory($binDir) | Out-Null
+    $sibling = Join-Path $binDir 'keep.txt'
+    [IO.File]::WriteAllText($sibling, 'user-owned')
+    [IO.File]::WriteAllText($binary, 'legacy binary')
+    foreach ($version in '0.4.96', '0.4.97') {
+        $expected = if ($version -eq '0.4.96') { 'already up to date' } else { 'keeping current installation' }
+        [IO.File]::WriteAllText($marker, "$version`r`n")
+        $before = (Get-FileHash -LiteralPath $marker).Hash
+        $output = Install-DbxMcp | Out-String
+        Assert-True ($output.Contains($expected)) "CMD marker $version was not recognized"
+        Assert-True ([IO.File]::ReadAllText($binary) -eq 'legacy binary') "Replaced CMD binary $version"
+        Assert-True ((Get-FileHash -LiteralPath $marker).Hash -eq $before) "Changed CMD marker $version"
+    }
+    [IO.File]::WriteAllText($marker, "0.4.95`r`n")
+    Install-DbxMcp | Out-Null
+    Assert-True ([IO.File]::ReadAllText($binary) -eq 'fixture binary') 'CMD installation did not upgrade'
+    Assert-True ([IO.File]::ReadAllText($marker).Trim() -eq '0.4.96') 'Upgraded marker differs'
+    Assert-True ([IO.File]::ReadAllText($sibling) -eq 'user-owned') 'Upgrade changed an unrelated file'
+    $script:count++
+    Write-Output 'PASS CMD marker compatibility and upgrade'
+
     foreach ($platformName in @('win32-arm64', 'win32-x64')) {
         foreach ($sourceMode in @('npm', 'mirror', 'github')) {
             New-Fixture $platformName $sourceMode
@@ -97,6 +138,23 @@ try {
             Write-Output "PASS $platformName $sourceMode install/rerun/update/configs"
         }
     }
+    # Model Windows PowerShell 5.1 returning the JSON array as one pipeline item,
+    # so the same regression is exercised when this suite runs under pwsh 7.
+    $script:originalReadJson = ${function:Read-Json}
+    function Read-Json([string]$Path) {
+        $value = & $script:originalReadJson $Path
+        if ($script:mode -eq 'github' -and $script:requests[-1] -like '*/matching-refs/*') {
+            return ,@($value)
+        }
+        return $value
+    }
+    New-Fixture 'win32-x64' 'github'
+    $nestedTagsOutput = Install-DbxMcp | Out-String
+    Assert-True ($nestedTagsOutput.Contains('Installed dbx-mcp 0.4.96')) 'Nested tags did not select the latest stable version'
+    Assert-True ((Get-Content -LiteralPath $marker -Raw).Trim() -eq '0.4.96') 'Nested tags wrote the wrong version marker'
+    ${function:Read-Json} = $script:originalReadJson
+    $script:count++
+    Write-Output 'PASS GitHub fallback handles nested tag array'
     foreach ($sourceMode in @('npm', 'github', 'offline')) {
         New-Fixture 'win32-x64' 'npm'
         Install-DbxMcp | Out-Null
@@ -185,6 +243,21 @@ try {
         $script:count++
         Write-Output 'PASS cleanup skips locked files and retries after release'
     }
+    # The installer edits the raw registry text: writing the expanded value back
+    # froze %VAR% references such as %JAVA_HOME%\bin.
+    $listed = Join-Path $testRoot 'PATH scenario'
+    $updated = Get-UpdatedUserPath '%JAVA_HOME%\bin;C:\Windows' $listed
+    Assert-True ($updated -eq "$listed;%JAVA_HOME%\bin;C:\Windows") 'Updated PATH expanded %VAR% references or changed other entries'
+    Assert-True ($null -eq (Get-UpdatedUserPath $updated $listed)) 'Updated PATH lists the directory twice'
+    $previousInstallerDir = [Environment]::GetEnvironmentVariable('DBX_TEST_INSTALLER_DIR', 'Process')
+    try {
+        $env:DBX_TEST_INSTALLER_DIR = "$listed\"
+        Assert-True ($null -eq (Get-UpdatedUserPath '%DBX_TEST_INSTALLER_DIR%;C:\Windows' $listed)) 'Updated PATH duplicated a variable-form directory'
+    } finally {
+        [Environment]::SetEnvironmentVariable('DBX_TEST_INSTALLER_DIR', $previousInstallerDir, 'Process')
+    }
+    $script:count++
+    Write-Output 'PASS user PATH keeps %VAR% references and lists the directory once'
     Write-Output "PowerShell installer scenarios passed: $script:count"
 } finally {
     Set-Variable HOME -Scope Global -Force -Value $originalHome

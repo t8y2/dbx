@@ -340,6 +340,26 @@ test("host AI methods enforce permission and keep recommendation state per frame
   assert.equal((await call("host.ai.clearRecommendations", {})).value, null);
   assert.equal((await call("host.ai.setRecommendations", { context: {}, items: Array.from({ length: 6 }, (_, index) => ({ id: `item-${index}`, label: "Item", prompt: "Prompt" })) })).status, 400);
 });
+test("blocked native dialogs surface as diagnostics instead of failing silently", async (t) => {
+  const { host, request } = await fixture(t, true);
+  const frame = (await request("workbenches/open", { contributionId: "example.main" })).value.frame;
+  const document = (await request("frame-document", { frameId: frame.id })).value;
+  const call = (params) => request("bridge", { frameId: frame.id, channel: document.channel, method: "dev.blockedModal", params });
+
+  assert.equal((await call({ name: "confirm", message: "Delete?" })).value, null);
+  assert.equal((await call({ name: "alert" })).value, null);
+  assert.equal((await call({ name: "print" })).status, 400);
+  assert.equal((await call({ name: "prompt", message: "x".repeat(201) })).status, 400);
+
+  const entries = host.diagnostics.snapshot().filter((e) => e.message === "原生弹窗在 DBX 里不会显示，请改用页内对话框");
+  assert.deepEqual(
+    entries.map((e) => [e.level, e.category, e.details.method, e.details.params]),
+    [
+      ["error", "ui", "confirm", { message: "Delete?" }],
+      ["error", "ui", "alert", {}],
+    ],
+  );
+});
 test("srcdoc workbench documents inline local Vite scripts and styles", async (t) => {
   const { root, request } = await fixture(t, true);
   await mkdir(join(root, "ui/assets"));

@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyCellNavigable, foreignKeyMetadataRequestCurrent, foreignKeyNavigationTarget, foreignKeySourceColumnName, foreignKeyTableIdentity } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
+import {
+  buildColumnForeignKeyMap,
+  combineForeignKeyConditions,
+  foreignKeyAssociationCells,
+  foreignKeyCellNavigable,
+  foreignKeyMetadataRequestCurrent,
+  foreignKeyNavigationSourceColumns,
+  foreignKeyNavigationTarget,
+  foreignKeySourceColumnName,
+  foreignKeyTableIdentity,
+} from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import type { ForeignKeyInfo } from "@/types/database";
 
 function fk(overrides: Partial<ForeignKeyInfo> = {}): ForeignKeyInfo {
@@ -90,6 +100,50 @@ describe("foreignKeyAssociationCells", () => {
         row: [42, null],
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("foreignKeyNavigationSourceColumns", () => {
+  it("recovers physical bindings from display-only single-table query metadata", () => {
+    expect(
+      foreignKeyNavigationSourceColumns({
+        resultColumnCount: 3,
+        tableMeta: { tableName: "_ArticleUC", schema: "dbo" },
+        displaySourceColumns: [
+          { tableName: "_ArticleUC", schema: "dbo", sourceColumn: "IDArticleUC" },
+          { tableName: "_ArticleUC", schema: "dbo", sourceColumn: "CodeArticleUC" },
+          { tableName: "_ArticleUC", schema: "dbo", sourceColumn: "IDArticleBC" },
+        ],
+      }),
+    ).toEqual(["IDArticleUC", "CodeArticleUC", "IDArticleBC"]);
+  });
+
+  it("keeps explicit source bindings first", () => {
+    expect(
+      foreignKeyNavigationSourceColumns({
+        resultColumnCount: 1,
+        sourceColumns: ["customer_id"],
+        displaySourceColumns: [{ tableName: "orders", sourceColumn: "wrong" }],
+        tableMeta: { tableName: "orders" },
+      }),
+    ).toEqual(["customer_id"]);
+  });
+
+  it("does not attribute columns from another source table or schema", () => {
+    expect(
+      foreignKeyNavigationSourceColumns({
+        resultColumnCount: 2,
+        tableMeta: { tableName: "orders", schema: "public" },
+        displaySourceColumns: [
+          { tableName: "customers", schema: "public", sourceColumn: "customer_id" },
+          { tableName: "orders", schema: "archive", sourceColumn: "customer_id" },
+        ],
+      }),
+    ).toBeUndefined();
+  });
+
+  it("does not guess result column names when there is no display mapping", () => {
+    expect(foreignKeyNavigationSourceColumns({ resultColumnCount: 1, tableMeta: { tableName: "orders" } })).toBeUndefined();
   });
 });
 

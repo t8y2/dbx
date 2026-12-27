@@ -41,10 +41,17 @@ export function useSidebarRemoteSearch(options: {
     timer = setTimeout(() => {
       timer = undefined;
       isLoading.value = true;
-      void options
-        .load(query, request.signal, (loaded) => {
-          if (!request.signal.aborted) mergeProgress(loaded);
-        })
+      let pending: Promise<SidebarRemoteSearchResult[]>;
+      try {
+        pending = Promise.resolve(
+          options.load(query, request.signal, (loaded) => {
+            if (!request.signal.aborted) mergeProgress(loaded);
+          }),
+        );
+      } catch (error) {
+        pending = Promise.reject(error);
+      }
+      void pending
         .then((loaded) => {
           // A scope that failed to refresh is absent from `loaded`; retain its
           // previous snapshot. Successful empty scopes are still published as
@@ -57,7 +64,7 @@ export function useSidebarRemoteSearch(options: {
         .finally(() => {
           if (controller !== request) return;
           controller = undefined;
-          if (!request.signal.aborted) isLoading.value = false;
+          isLoading.value = false;
         });
     }, 300);
   };

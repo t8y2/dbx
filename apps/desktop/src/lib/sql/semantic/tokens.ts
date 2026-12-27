@@ -1,4 +1,5 @@
 import type { SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
+import { hasExplicitBracedParameterSyntax, readSqlBracedParameterAt, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
 import { isFullwidthParenthesis, isSqlIdentifierPart, isSqlIdentifierStart } from "@/lib/sql/sqlIdentifierCharacters";
 
 function characterAt(input: string, index: number): string {
@@ -104,7 +105,7 @@ export function matchDollarQuoteTag(input: string, index: number): string | unde
 export function tokenizeSqlSemantic(
   input: string,
   dialectId = "mysql",
-  options?: { mysqlDashCommentRequiresWhitespace?: boolean; mysqlBackslashEscape?: boolean; mysqlDoubleQuoteIsString?: boolean; squareBracketsAsDelimiters?: boolean; fullwidthParenthesesAsDelimiters?: boolean },
+  options?: { mysqlDashCommentRequiresWhitespace?: boolean; mysqlBackslashEscape?: boolean; mysqlDoubleQuoteIsString?: boolean; squareBracketsAsDelimiters?: boolean; fullwidthParenthesesAsDelimiters?: boolean; parameterOptions?: SqlBracedParameterOptions },
 ): SqlSemanticToken[] {
   const tokens: SqlSemanticToken[] = [];
   const mysqlDashCommentRequiresWhitespace = !!options?.mysqlDashCommentRequiresWhitespace;
@@ -134,6 +135,15 @@ export function tokenizeSqlSemantic(
       continue;
     }
 
+    if ((ch === "#" || ch === "$") && next === "{" && hasExplicitBracedParameterSyntax(options?.parameterOptions)) {
+      const parameter = readSqlBracedParameterAt(input, start, options?.parameterOptions);
+      if (parameter) {
+        index = parameter.end;
+        tokens.push(token("parameter", parameter.token, start, index, depth));
+        continue;
+      }
+    }
+
     if (ch === "#" && (dialectId === "mysql" || dialectId === "doris")) {
       index += 1;
       while (index < input.length && input[index] !== "\n" && input[index] !== "\r") index += 1;
@@ -149,8 +159,25 @@ export function tokenizeSqlSemantic(
 
     if (ch === "/" && next === "*") {
       index += 2;
-      while (index < input.length && !(input[index] === "*" && input[index + 1] === "/")) index += 1;
-      index = Math.min(input.length, index + (index < input.length ? 2 : 0));
+      // PostgreSQL and SQL Server allow block comments to nest; a plain scan
+      // would stop at the inner `*/` and tokenize the rest as SQL.
+      if (dialectId === "postgres" || dialectId === "sqlserver") {
+        let commentDepth = 1;
+        while (index < input.length && commentDepth > 0) {
+          if (input[index] === "/" && input[index + 1] === "*") {
+            commentDepth += 1;
+            index += 2;
+          } else if (input[index] === "*" && input[index + 1] === "/") {
+            commentDepth -= 1;
+            index += 2;
+          } else {
+            index += 1;
+          }
+        }
+      } else {
+        while (index < input.length && !(input[index] === "*" && input[index + 1] === "/")) index += 1;
+        index = Math.min(input.length, index + (index < input.length ? 2 : 0));
+      }
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
       continue;
     }
@@ -162,6 +189,15 @@ export function tokenizeSqlSemantic(
       const end = input.indexOf(closer + "'", oracleQuoteStart + 2 + opener.length);
       index = end < 0 ? input.length : end + closer.length + 1;
       tokens.push(token("string", input.slice(start, index), start, index, depth, oracleQuoteStart === start ? "q'" : "nq'", end >= 0));
+      continue;
+    }
+
+    // PostgreSQL escape string literal: `E'...'` treats backslash as an escape
+    // even when standard_conforming_strings is on.
+    if (dialectId === "postgres" && (ch === "e" || ch === "E") && next === "'") {
+      const quoted = readQuotedString(input, start + 1, "'", true);
+      index = quoted.end;
+      tokens.push(token("string", input.slice(start, index), start, index, depth, "e'", quoted.closed));
       continue;
     }
 

@@ -24,6 +24,8 @@ import {
   Pencil,
   ArrowDownAZ,
   ArrowUpAZ,
+  Clock,
+  Calendar,
   GripVertical,
   Check,
   Database,
@@ -48,10 +50,12 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import { useSqlFileContentSearch } from "@/composables/useSqlFileContentSearch";
 import type { SavedSqlLineMatch } from "@/lib/savedSql/savedSqlSearch";
+import type { DatabaseType } from "@/types/database";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import {
+  externalSqlFileConnectionIds,
   forgetExternalSqlFileTarget,
   forgetExternalSqlFolderTargets,
   MAX_EXTERNAL_SQL_FILE_TARGETS,
@@ -70,7 +74,7 @@ import * as api from "@/lib/backend/api";
 import type { SqlFileEntry } from "@/lib/backend/api";
 import { getSqlFileFilter, getSqlFileFolderPaths, saveSqlFileFilter, saveSqlFileFolderPaths, notifySqlFileFoldersChanged } from "@/lib/sqlFile/sqlFileFolders";
 import { getSqlFileDisplayMode, getSqlFileExpandedConnectionIds, getSqlFileFoldersUiState, saveSqlFileDisplayMode, saveSqlFileExpandedConnectionIds, saveSqlFileFoldersUiState, type SqlFileDisplayMode, type SqlFileFolderUiState } from "@/lib/sqlFile/sqlFileUiState";
-import { filterAndSortSqlFileEntries, getSqlFileSortOrder, saveSqlFileSortOrder, type SqlFileSortOrder } from "@/lib/sql/sqlFileTreeFilter";
+import { compareSqlFileModifiedTime, filterAndSortSqlFileEntries, getSqlFileSortOrder, saveSqlFileSortOrder, type SqlFileSortOrder } from "@/lib/sql/sqlFileTreeFilter";
 import { orderedListSelectionIntent, type OrderedListSelectionItem } from "@/lib/selection/orderedListSelection";
 import { saveSqlFileOpenMode, useSqlFileOpenMode, type SqlFileOpenMode } from "@/lib/sqlFile/sqlFileInteraction";
 import { getSqlFileOrder, saveSqlFileOrder, reorderSqlFiles, remapSqlFileOrder, sqlFileParentPath, type SqlFileOrder } from "@/lib/sqlFile/sqlFileOrder";
@@ -139,7 +143,8 @@ const fileFilterRegexExample = "(?i)[.](sql|ddl|sh|py)$";
 const searchInput = ref<InstanceType<typeof SqlPanelSearch> | null>(null);
 const searchInputPending = ref(false);
 const searchMode = useSqlPanelSearchMode("file");
-const searchQuery = ref("");
+const typedSearchQuery = ref("");
+const searchQuery = computed(() => (searchMode.value === "todo" ? "todo" : typedSearchQuery.value));
 const {
   searching: scanning,
   error: searchError,
@@ -150,9 +155,18 @@ const {
   skippedFiles,
   truncated: searchTruncated,
 } = useSqlFileContentSearch(
-  () => (searchMode.value === "content" ? searchQuery.value : ""),
+  () => (searchMode.value !== "name" ? searchQuery.value : ""),
   () => folders.value,
   () => searchInputPending.value,
+  () => searchMode.value === "todo",
+  () => {
+    const databaseTypes = new Map<string, DatabaseType>();
+    for (const [path, connectionId] of externalSqlFileConnectionIds()) {
+      const databaseType = connectionStore.getConfig(connectionId)?.db_type;
+      if (databaseType) databaseTypes.set(path, databaseType);
+    }
+    return databaseTypes;
+  },
 );
 const searching = computed(() => searchInputPending.value || scanning.value);
 const searchIncompleteHelp = computed(() => {
@@ -178,7 +192,10 @@ const sortOptions = computed(() => [
   { order: "manual" as const, label: t("sqlFileTree.sortManual"), icon: GripVertical },
   { order: "asc" as const, label: t("sqlLibrary.sortNameAsc"), icon: ArrowDownAZ },
   { order: "desc" as const, label: t("sqlLibrary.sortNameDesc"), icon: ArrowUpAZ },
+  { order: "modified-desc" as const, label: t("sqlLibrary.sortDateDesc"), icon: Clock },
+  { order: "modified-asc" as const, label: t("sqlLibrary.sortDateAsc"), icon: Calendar },
 ]);
+const sortMenuItems = computed<ContextMenuItem[]>(() => sortOptions.value.map(({ order, label, icon }) => ({ label, action: () => setSortOrder(order), icon })));
 const currentSortOption = computed(() => sortOptions.value.find((option) => option.order === sortOrder.value)!);
 const userCollapsedDuringSearch = ref<Set<string>>(new Set());
 
@@ -263,12 +280,13 @@ async function locateFileTarget(path: string) {
   if (disposed) return;
   const target = findFileTarget(path);
   if (!target) return;
-  if (searchInput.value?.text) {
+  if (searchMode.value === "todo" || searchInput.value?.text) {
     const isVisibleNow =
       displayMode.value === "connection"
         ? expandedConnectionRows.value.some((item) => item.folder === target.folder && normalizeExternalSqlPath(item.entry.path) === target.path)
         : visibleItems.value.some((item) => item.folder === target.folder && item.type === "file" && normalizeExternalSqlPath(item.path) === target.path);
     if (searchInputPending.value || !isVisibleNow) {
+      if (searchMode.value === "todo") searchMode.value = "name";
       searchInput.value?.clear();
       await nextTick();
     }
@@ -927,6 +945,8 @@ function compareConnectionFileRows(left: ConnectionFileRow, right: ConnectionFil
     if (rankComparison !== 0) return rankComparison;
   }
 
+  const byModifiedTime = compareSqlFileModifiedTime(left.entry, right.entry, sortOrder.value);
+  if (byModifiedTime !== 0) return byModifiedTime;
   const nameComparison = left.entry.name.localeCompare(right.entry.name, undefined, { numeric: true, sensitivity: "base" });
   if (nameComparison !== 0) return sortOrder.value === "desc" ? -nameComparison : nameComparison;
   return left.entry.path.localeCompare(right.entry.path);
@@ -1502,11 +1522,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       items.push({
         label: t("sqlLibrary.sortFiles"),
         icon: ArrowDownAZ,
-        children: [
-          { label: t("sqlFileTree.sortManual"), action: () => setSortOrder("manual"), icon: GripVertical },
-          { label: t("sqlLibrary.sortNameAsc"), action: () => setSortOrder("asc"), icon: ArrowDownAZ },
-          { label: t("sqlLibrary.sortNameDesc"), action: () => setSortOrder("desc"), icon: ArrowUpAZ },
-        ],
+        children: sortMenuItems.value,
       });
       items.push({ label: "", separator: true });
       items.push({ label: t("sqlFileTree.refreshAll"), action: refreshAll, icon: RefreshCw });
@@ -1530,11 +1546,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       {
         label: t("sqlLibrary.sortFiles"),
         icon: ArrowDownAZ,
-        children: [
-          { label: t("sqlFileTree.sortManual"), action: () => setSortOrder("manual"), icon: GripVertical },
-          { label: t("sqlLibrary.sortNameAsc"), action: () => setSortOrder("asc"), icon: ArrowDownAZ },
-          { label: t("sqlLibrary.sortNameDesc"), action: () => setSortOrder("desc"), icon: ArrowUpAZ },
-        ],
+        children: sortMenuItems.value,
       },
       { label: "", separator: true },
       { label: t("sqlFileTree.refreshFolder"), action: () => refreshFolder(target.folderPath), icon: RefreshCw },
@@ -1557,11 +1569,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       {
         label: t("sqlLibrary.sortFiles"),
         icon: ArrowDownAZ,
-        children: [
-          { label: t("sqlFileTree.sortManual"), action: () => setSortOrder("manual"), icon: GripVertical },
-          { label: t("sqlLibrary.sortNameAsc"), action: () => setSortOrder("asc"), icon: ArrowDownAZ },
-          { label: t("sqlLibrary.sortNameDesc"), action: () => setSortOrder("desc"), icon: ArrowUpAZ },
-        ],
+        children: sortMenuItems.value,
       },
       { label: "", separator: true },
       { label: t("sqlFileTree.renameFolder"), action: () => openRenameFolderDialog(target), icon: Pencil },
@@ -1661,7 +1669,7 @@ function clearContextTarget() {
             </Button>
           </DropdownMenuTrigger>
         </LightTooltip>
-        <DropdownMenuContent align="end" @close-auto-focus="restoreTreeFocus">
+        <DropdownMenuContent align="end" class="w-max max-w-[calc(100vw-16px)]" @close-auto-focus="restoreTreeFocus">
           <DropdownMenuItem v-for="option in sortOptions" :key="option.order" class="gap-2" @select="setSortOrder(option.order)">
             <component :is="option.icon" class="h-3.5 w-3.5" />
             {{ option.label }}
@@ -1687,7 +1695,7 @@ function clearContextTarget() {
     </div>
 
     <div v-if="folders.length > 0" class="border-b shrink-0 px-2 py-1">
-      <SqlPanelSearch ref="searchInput" v-model:mode="searchMode" panel="file" @query="searchQuery = $event" @pending="searchInputPending = $event" />
+      <SqlPanelSearch ref="searchInput" v-model:mode="searchMode" panel="file" @query="typedSearchQuery = $event" @pending="searchInputPending = $event" />
       <p v-if="searching" class="mt-1 text-xs text-muted-foreground" role="status" aria-live="polite">{{ t("sqlFileTree.searching") }}</p>
       <p v-else-if="searchError" class="mt-1 text-xs text-destructive" role="status">{{ t("sqlFileTree.searchFailed", { message: translateBackendError(t, searchError) }) }}</p>
       <p v-else-if="searchIncomplete" class="mt-1 text-xs text-muted-foreground" role="status">
@@ -1780,7 +1788,7 @@ function clearContextTarget() {
                     </LightTooltip>
                   </div>
                   <SqlSearchMatchSnippet
-                    v-if="searchMode === 'content' && matchesByPath.has(normalizeExternalSqlPath(row.entry.path))"
+                    v-if="searchMode !== 'name' && matchesByPath.has(normalizeExternalSqlPath(row.entry.path))"
                     :data-sql-file-content-snippet="row.entry.path"
                     :matches="matchesByPath.get(normalizeExternalSqlPath(row.entry.path))!.matches"
                     :total-matches="matchesByPath.get(normalizeExternalSqlPath(row.entry.path))!.totalMatches"
@@ -1951,7 +1959,7 @@ function clearContextTarget() {
                       </template>
                     </div>
                     <SqlSearchMatchSnippet
-                      v-if="searchMode === 'content' && !entry.is_dir && matchesByPath.has(normalizeExternalSqlPath(entry.path))"
+                      v-if="searchMode !== 'name' && !entry.is_dir && matchesByPath.has(normalizeExternalSqlPath(entry.path))"
                       :data-sql-file-content-snippet="entry.path"
                       :matches="matchesByPath.get(normalizeExternalSqlPath(entry.path))!.matches"
                       :total-matches="matchesByPath.get(normalizeExternalSqlPath(entry.path))!.totalMatches"

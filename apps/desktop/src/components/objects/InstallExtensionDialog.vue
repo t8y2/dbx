@@ -12,6 +12,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { useToast } from "@/composables/useToast";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import type { ExtensionInfo, TreeNode } from "@/types/database";
 
 const { t } = useI18n();
@@ -77,7 +78,7 @@ async function loadData() {
       throw firstError;
     }
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: appendConnectionErrorHints(connectionStore.getConfig(props.node.connectionId!), translateBackendError(t, e), t) }), 5000);
   } finally {
     loading.value = false;
   }
@@ -100,7 +101,7 @@ async function installExtension(name: string) {
     await loadData();
     emit("changed");
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: appendConnectionErrorHints(connectionStore.getConfig(props.node.connectionId!), translateBackendError(t, e), t) }), 5000);
   } finally {
     installing.value = null;
   }
@@ -122,7 +123,7 @@ async function dropExtension(name: string) {
     await loadData();
     emit("changed");
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: appendConnectionErrorHints(connectionStore.getConfig(props.node.connectionId!), translateBackendError(t, e), t) }), 5000);
   } finally {
     dropping.value = null;
   }

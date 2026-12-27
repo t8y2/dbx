@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::error::AppError;
 use crate::state::WebState;
-use dbx_core::db::redis_driver::{RedisKeyMetadata, RedisKeysExpiryResult};
+use dbx_core::db::redis_driver::{RedisKeyMetadata, RedisKeysExpiryResult, RedisTransfer, RedisTransferResult};
 
 /// Check if a connection is read-only and return an error if so.
 async fn ensure_writable(
@@ -418,6 +418,34 @@ pub async fn scan_values(
     .await
     .map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisValueScanJobRequest {
+    pub scan_id: String,
+}
+
+pub async fn start_value_scan(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<dbx_core::redis_ops::RedisValueScanRequest>,
+) -> Json<String> {
+    Json(dbx_core::redis_ops::redis_start_value_scan_core(state.app.clone(), req).await)
+}
+
+pub async fn next_value_scan(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<RedisValueScanJobRequest>,
+) -> Result<Json<dbx_core::redis_ops::RedisValueScanUpdate>, AppError> {
+    dbx_core::redis_ops::redis_next_value_scan_core(&state.app, &req.scan_id).await.map(Json).map_err(AppError::from)
+}
+
+pub async fn cancel_value_scan(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<RedisValueScanJobRequest>,
+) -> Json<()> {
+    dbx_core::redis_ops::redis_cancel_value_scan_core(&state.app, &req.scan_id).await;
+    Json(())
 }
 
 pub async fn get_value(
@@ -1030,4 +1058,26 @@ pub async fn cluster_master_nodes(
         .await
         .map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisTransferRequest {
+    connection_id: String,
+    db: u32,
+    key_raws: Vec<String>,
+    action: RedisTransfer,
+}
+
+pub async fn transfer_keys(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<RedisTransferRequest>,
+) -> Result<Json<Vec<RedisTransferResult>>, AppError> {
+    if let Some(command) = req.action.write_command() {
+        ensure_writable(&state.app, &req.connection_id, command).await?;
+    }
+    dbx_core::redis_ops::redis_transfer_keys_core(&state.app, &req.connection_id, req.db, &req.key_raws, &req.action)
+        .await
+        .map(Json)
+        .map_err(AppError::from)
 }

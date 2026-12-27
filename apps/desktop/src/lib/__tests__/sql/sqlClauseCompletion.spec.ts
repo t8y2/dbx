@@ -1,0 +1,132 @@
+import { snippet } from "@codemirror/autocomplete";
+import { EditorState, type Transaction } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { describe, expect, it } from "vitest";
+import { buildSqlCompletionItemsFromContext, prepareSqlCompletionReplacement, sqlWhitespaceCompletionContext, type SqlCompletionProviderInput } from "@/lib/sql/sqlCompletion";
+import { SqlCompletionAnalysisEngine } from "@/lib/sql/sqlCompletionAnalysis";
+
+const join = "SELECT * FROM student s\nleft join major ";
+const select = join + "m on s.major_id = m.id;\n\nselect * from student s where s.GRADE=2024;\n\n";
+const options = { databaseType: "oracle", syntaxDialect: "oracle", semanticCompletionEnabled: true } as const;
+const schema = "SCHOOL";
+function columns(table: string, ...names: string[]) {
+  return names.map((name) => ({ table, schema, name, dataType: "NUMBER(19)" }));
+}
+function complete(sql: string, overrides: Partial<SqlCompletionProviderInput> = {}, cursor = sql.length) {
+  const { completionContext: context, positionalEligible } = new SqlCompletionAnalysisEngine().analyze({ sql, cursor, ...options });
+  const items = buildSqlCompletionItemsFromContext(context, {
+    databaseType: "oracle",
+    currentSchema: schema,
+    autoAliasTables: true,
+    tables: ["STUDENT", "MAJOR"].map((name) => ({ name, schema, type: "table" })),
+    columnsByTable: new Map([
+      ["SCHOOL.STUDENT", columns("STUDENT", "ID", "SECOND_TEACHER_ID", "PERSON_ID", "EDUCATION_ID", "MAJOR_ID", "GRADE")],
+      ["SCHOOL.MAJOR", columns("MAJOR", "ID")],
+    ]),
+    ...overrides,
+  });
+  const replacement = prepareSqlCompletionReplacement(sql, cursor, context, items);
+  const accept = () => {
+    const view = {
+      state: EditorState.create({ doc: sql, selection: { anchor: cursor } }),
+      dispatch(tr: Transaction) {
+        this.state = tr.state;
+      },
+    };
+    const first = replacement.items[0]!;
+    expect(first.type).toBe("snippet");
+    snippet(first.apply!)(view as unknown as EditorView, first, replacement.from, cursor);
+    return view.state;
+  };
+  return { context, items, accept, auto: positionalEligible && (!/\s$/.test(sql.slice(0, cursor)) || !!sqlWhitespaceCompletionContext(sql, cursor, options)) };
+}
+
+describe("JOIN clause completion", () => {
+  it.each(["", "m ", "m on", "m ON "])("completes the whole condition at %j without dropping or duplicating ON", (suffix) => {
+    const result = complete(join + suffix);
+    expect(result.auto).toBe(true);
+    const state = result.accept();
+    expect(state.doc.toString()).toBe(join + "m ON s.MAJOR_ID = m.ID");
+    expect(state.selection.main.head).toBe(state.doc.length);
+    expect(result.items.some((item) => item.label.includes("PERSON_ID ="))).toBe(false);
+    if (suffix === "m on") expect(result.items.map((i) => i.type)).toEqual(["snippet", "keyword"]);
+    if (suffix === "m ON ") expect(result.items.some((i) => i.type === "column")).toBe(true);
+  });
+  it("respects auto-alias preferences, keyword case and existing aliases", () => {
+    expect(complete(join, { autoAliasTables: false }).accept().doc.toString()).toBe(join + "ON s.MAJOR_ID = major.ID");
+    expect(complete(join, { preferredTableAlias: "s", keywordCase: "lower" }).accept().doc.toString()).toBe(join + "s2 on s.MAJOR_ID = s2.ID");
+    expect(
+      complete(join + "dept ")
+        .accept()
+        .doc.toString(),
+    ).toBe(join + "dept ON s.MAJOR_ID = dept.ID");
+  });
+  it("prefers actual foreign keys over naming conventions", () => {
+    const foreignKeysByTable = new Map([["SCHOOL.STUDENT", [{ name: "FK", column: "DEPARTMENT", ref_table: "MAJOR", ref_column: "CODE" }]]]);
+    expect(
+      complete(join + "m on", { foreignKeysByTable })
+        .accept()
+        .doc.toString(),
+    ).toBe(join + "m ON s.DEPARTMENT = m.CODE");
+  });
+  it("suggests a shared key without inventing a second constraint on the same column", () => {
+    const columnsByTable = new Map([
+      ["SCHOOL.STUDENT", columns("STUDENT", "MAJOR_ID")],
+      ["SCHOOL.MAJOR", columns("MAJOR", "MAJOR_ID", "ID")],
+    ]);
+    const { items } = complete(join, { columnsByTable });
+    expect(items.some((i) => i.apply === "m ON s.MAJOR_ID = m.MAJOR_ID")).toBe(true);
+    expect(items.some((i) => i.apply?.includes(" AND "))).toBe(false);
+  });
+  it.each(["cross join major ", "natural left outer join major ", "join major using ", "join major m on s.id = m.id ", "join major m on s.", "join major m -- on "])("leaves %j alone", (tail) => {
+    expect(complete("select * from student s " + tail).context.joinContinuation).toBeUndefined();
+  });
+  it("does not trigger inside a whitespace gap before an existing condition", () => {
+    const sql = join + "m  on s.major_id=m.id";
+    const result = complete(sql, {}, join.length + 2);
+    expect(result.auto).toBe(false);
+    expect(result.context.joinContinuation).toBeUndefined();
+  });
+});
+
+describe("UPDATE with the previous SELECT filter", () => {
+  it.each(["", "SET "])("offers an editable assignment after the target and %j", (suffix) => {
+    const result = complete(select + "update student s " + suffix);
+    expect(result.auto).toBe(true);
+    const state = result.accept();
+    expect(state.doc.toString()).toBe(select + "update student s SET GRADE =  WHERE s.GRADE = 2024");
+    expect(state.update(state.replaceSelection("2023")).state.doc.toString()).toBe(select + "update student s SET GRADE = 2023 WHERE s.GRADE = 2024");
+    if (suffix) expect(result.items.some((i) => i.type === "column")).toBe(true);
+  });
+  it("remaps only field qualifiers and preserves literals and all conjuncts", () => {
+    const query = "select * from a.student s where s.grade=2024 and s.name='s.Bob''s';\nupdate a.student t set ";
+    expect(complete(query).accept().doc.toString()).toBe(query + "grade =  WHERE t.grade = 2024 AND t.name = 's.Bob''s'");
+    expect(complete(select + "update student ").items[0]?.label).toBe("SET GRADE = … WHERE GRADE = 2024");
+  });
+  it.each([
+    "major s where s.grade=2024",
+    "a.student s where s.grade=2024",
+    "student s join major m on s.major_id=m.id where s.grade=2024",
+    "student s where x.grade=2024",
+    "student s where s.grade=2024 or s.id=1",
+    "student s where s.grade=2024 and",
+    "student s where s.grade=2024 order by id",
+    "student s where s.grade=2024 fetch first 1 rows only",
+    "student s where s.grade in (select grade from major)",
+    "student s where s.name='${1}'",
+    "student s where s.grade=2024; delete from student",
+    "student s",
+  ])("does not copy an unsafe or unrelated predicate from %j", (tail) => {
+    const sql = "select * from " + tail + ";\nupdate student s ";
+    expect(complete(sql).context.updateContinuation).toBeUndefined();
+    expect(sqlWhitespaceCompletionContext(sql, sql.length, options)).toBeNull();
+  });
+  it("respects keyword case without rewriting SQL literals", () => {
+    const sql = "select * from student where grade = 2024 and name = 'Bob AND Alice'; update student s ";
+    expect(complete(sql, { keywordCase: "lower" }).items[0]?.label).toBe("set grade = … where s.grade = 2024 and s.name = 'Bob AND Alice'");
+  });
+  it("never overwrites an existing WHERE", () => {
+    const sql = select + "UPDATE student s SET  WHERE s.id=5";
+    expect(complete(sql, {}, sql.indexOf("  WHERE") + 1).context.updateContinuation).toBeUndefined();
+  });
+});

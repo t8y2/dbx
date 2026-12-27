@@ -9,6 +9,7 @@ export interface DataGridTableMeta {
   database?: string;
   schema?: string;
   tableName: string;
+  tableType?: string;
   primaryKeys: string[];
   columns?: DataGridColumnInfo[];
 }
@@ -77,6 +78,8 @@ export type DataGridContextFilterMode =
   | "is-not-blank"
   | "like"
   | "not-like"
+  | "like-pattern"
+  | "not-like-pattern"
   | "ilike"
   | "not-ilike"
   | "begins-with"

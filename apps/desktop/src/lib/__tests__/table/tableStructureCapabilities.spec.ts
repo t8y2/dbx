@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { getTableStructureCapabilities, hasLocalTableColumnOrderChange, isPhysicalTableColumnOrderChange, sanitizeStructureIndexesForCapabilities, supportsLocalTableColumnReorder } from "@/lib/table/tableStructureCapabilities";
+import { supportsTableStructureEditing } from "@/lib/database/databaseFeatureSupport";
+import { canEditTableStructure, getTableStructureCapabilities, hasLocalTableColumnOrderChange, hasTableStructureDatabaseContext, isPhysicalTableColumnOrderChange, sanitizeStructureIndexesForCapabilities, supportsLocalTableColumnReorder } from "@/lib/table/tableStructureCapabilities";
 
 describe("tableStructureCapabilities", () => {
   it("uses table rebuilds only for native SQLite connections", () => {
@@ -178,5 +179,33 @@ describe("tableStructureCapabilities", () => {
     const third = { original: {}, originalPosition: 2 };
 
     expect(hasLocalTableColumnOrderChange([first, dropped, third])).toBe(false);
+  });
+
+  it("enables create-table for CnosDB without alter/index editing", () => {
+    expect(getTableStructureCapabilities("cnosdb")).toMatchObject({
+      createTable: true,
+      addColumn: false,
+      createIndex: false,
+      foreignKey: false,
+    });
+    expect(canEditTableStructure("cnosdb")).toBe(true);
+    expect(supportsTableStructureEditing("cnosdb")).toBe(true);
+  });
+
+  it("allows empty database context for single-database engines while keeping multi-database guards", () => {
+    for (const databaseType of ["dameng", "oracle", "oceanbase-oracle"] as const) {
+      expect(hasTableStructureDatabaseContext(databaseType, "", "SYSDBA")).toBe(true);
+      expect(hasTableStructureDatabaseContext(databaseType, "")).toBe(true);
+      expect(hasTableStructureDatabaseContext(databaseType, undefined)).toBe(false);
+    }
+
+    expect(hasTableStructureDatabaseContext("sundb", "", "PUBLIC")).toBe(true);
+    expect(hasTableStructureDatabaseContext("sundb", "")).toBe(false);
+
+    for (const databaseType of ["mysql", "postgres", "sqlserver"] as const) {
+      expect(hasTableStructureDatabaseContext(databaseType, "")).toBe(false);
+      expect(hasTableStructureDatabaseContext(databaseType, "", "public")).toBe(false);
+      expect(hasTableStructureDatabaseContext(databaseType, "demo")).toBe(true);
+    }
   });
 });

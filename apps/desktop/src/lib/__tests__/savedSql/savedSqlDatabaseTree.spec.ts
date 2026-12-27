@@ -109,6 +109,17 @@ describe("database saved SQL tree", () => {
     expect(next[1]).toBe(existing.children[1]);
   });
 
+  it("keeps a pinned Queries node in place when its saved files change", () => {
+    const table: TreeNode = { id: "orders", label: "orders", type: "table" };
+    const root = { ...buildDatabaseSavedSqlRootNode(database, [])!, pinned: true, isExpanded: true };
+    const existing = { ...database, children: [root, table] };
+
+    const children = withDatabaseSavedSqlRoot(existing, existing.children, files);
+
+    expect(children.map((node) => node.id)).toEqual([root.id, table.id]);
+    expect(children[0]).toMatchObject({ pinned: true, isExpanded: true, children: [{ savedSqlId: "orders-2" }, { savedSqlId: "orders-10" }] });
+  });
+
   it("removes runtime saved SQL nodes before metadata is cached", () => {
     const decorated = decorateDatabaseSavedSqlTreeNodes([database], files);
     expect(stripDatabaseSavedSqlTreeNodes(decorated)).toEqual([{ ...database, children: [] }]);

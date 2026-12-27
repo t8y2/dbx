@@ -1,3 +1,4 @@
+use super::external_sql::content_hash;
 use dbx_core::sql::decode_sql_file_bytes;
 use regex::Regex;
 use serde::Serialize;
@@ -84,6 +85,8 @@ pub struct SqlFileSearchFile {
     path: String,
     matches: Vec<SqlFileSearchMatch>,
     total_matches: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content_hash: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -496,7 +499,7 @@ fn search_snippet(
 }
 
 fn search_sql_text(path: String, text: &str, query: &str, remaining_matches: &mut usize) -> SqlFileSearchFile {
-    let mut result = SqlFileSearchFile { path, matches: Vec::new(), total_matches: 0 };
+    let mut result = SqlFileSearchFile { path, matches: Vec::new(), total_matches: 0, content_hash: None };
     let mut previous_line = None;
     let mut lines = text.split('\n').enumerate().peekable();
     while let Some((index, raw_line)) = lines.next() {
@@ -523,7 +526,7 @@ fn search_sql_text(path: String, text: &str, query: &str, remaining_matches: &mu
     result
 }
 
-fn read_sql_search_file(path: &Path) -> Result<String, &'static str> {
+fn read_sql_search_file(path: &Path, include_content_hash: bool) -> Result<(String, Option<Vec<u8>>), &'static str> {
     let metadata = std::fs::metadata(path).map_err(|_| "unreadable")?;
     if !metadata.file_type().is_file() {
         return Err("notRegularFile");
@@ -541,7 +544,8 @@ fn read_sql_search_file(path: &Path) -> Result<String, &'static str> {
     if bytes.len() as u64 > MAX_SEARCH_FILE_BYTES {
         return Err("tooLarge");
     }
-    decode_sql_file_bytes(&bytes).map_err(|_| "invalidEncoding")
+    let text = decode_sql_file_bytes(&bytes).map_err(|_| "invalidEncoding")?;
+    Ok((text, include_content_hash.then_some(bytes)))
 }
 
 fn search_sql_entries(
@@ -550,10 +554,11 @@ fn search_sql_entries(
     visited_files: &mut HashSet<String>,
     remaining_matches: &mut usize,
     result: &mut SqlFileSearchResult,
+    include_content_hash: bool,
 ) {
     for entry in entries {
         if entry.is_dir {
-            search_sql_entries(entry.children, query, visited_files, remaining_matches, result);
+            search_sql_entries(entry.children, query, visited_files, remaining_matches, result, include_content_hash);
             continue;
         }
         // Preserve the same display-path identities as the tree, including on
@@ -563,10 +568,11 @@ fn search_sql_entries(
         }
         // Candidates come only from the bounded tree scan. Follow links just
         // as opening a tree entry does, retaining its display path in results.
-        match read_sql_search_file(Path::new(&entry.path)) {
-            Ok(text) => {
-                let file = search_sql_text(entry.path, &text, query, remaining_matches);
+        match read_sql_search_file(Path::new(&entry.path), include_content_hash) {
+            Ok((text, bytes)) => {
+                let mut file = search_sql_text(entry.path, &text, query, remaining_matches);
                 if file.total_matches > 0 {
+                    file.content_hash = bytes.as_deref().map(content_hash);
                     result.truncated |= file.matches.len() < file.total_matches;
                     result.files.push(file);
                 }
@@ -583,6 +589,7 @@ pub async fn search_sql_file_contents(
     roots: Vec<String>,
     file_filter: Option<String>,
     query: String,
+    include_content_hash: Option<bool>,
 ) -> Result<SqlFileSearchResult, String> {
     let query = query.trim().to_lowercase();
     if query.is_empty() || roots.is_empty() {
@@ -608,7 +615,14 @@ pub async fn search_sql_file_contents(
             );
             // Even after the preview budget is exhausted, scan every candidate
             // so content-only files remain visible and line counts stay exact.
-            search_sql_entries(entries, &query, &mut visited_files, &mut remaining_matches, &mut result);
+            search_sql_entries(
+                entries,
+                &query,
+                &mut visited_files,
+                &mut remaining_matches,
+                &mut result,
+                include_content_hash.unwrap_or_default(),
+            );
         }
         result
     })
@@ -1185,22 +1199,27 @@ mod tests {
         for unit in "请求方式".encode_utf16() {
             utf16.extend_from_slice(&unit.to_le_bytes());
         }
-        std::fs::write(root.join("utf16.sql"), utf16).unwrap();
+        std::fs::write(root.join("utf16.sql"), &utf16).unwrap();
         std::fs::write(root.join("gbk.sql"), [0xc7, 0xeb, 0xc7, 0xf3, 0xb7, 0xbd, 0xca, 0xbd]).unwrap();
         std::fs::File::create(root.join("large.sql")).unwrap().set_len(MAX_SEARCH_FILE_BYTES + 1).unwrap();
         let root_string = root.to_string_lossy().into_owned();
         let result = search_sql_file_contents(
-            vec![root_string.clone(), root_string],
+            vec![root_string.clone(), root_string.clone()],
             Some(r"(?i)(\.sql$|^README$)".into()),
             "请求方式".into(),
+            None,
         )
         .await
         .unwrap();
         assert_eq!(result.files.len(), 4);
-        assert!(result.files.iter().all(|file| file.total_matches == 1));
+        assert!(result.files.iter().all(|file| file.total_matches == 1 && file.content_hash.is_none()));
         assert_eq!(result.skipped_files.len(), 1);
         assert_eq!(result.skipped_files[0].reason, "tooLarge");
         assert!(!result.truncated);
+
+        let versioned = search_sql_file_contents(vec![root_string], None, "请求方式".into(), Some(true)).await.unwrap();
+        let utf16_hit = versioned.files.iter().find(|file| file.path.ends_with("utf16.sql")).unwrap();
+        assert_eq!(utf16_hit.content_hash.as_ref(), Some(&content_hash(&utf16)));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1382,8 +1401,9 @@ mod tests {
         symlink("inside", root.join("internal-folder")).unwrap();
         symlink("normal.sql", root.join("internal-file.sql")).unwrap();
 
-        let result =
-            search_sql_file_contents(vec![root.to_string_lossy().into_owned()], None, "needle".into()).await.unwrap();
+        let result = search_sql_file_contents(vec![root.to_string_lossy().into_owned()], None, "needle".into(), None)
+            .await
+            .unwrap();
         let mut paths = result
             .files
             .iter()

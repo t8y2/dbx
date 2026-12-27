@@ -8,9 +8,9 @@ use crate::commands::connection::AppState;
 use dbx_core::connection::PoolKind;
 use dbx_core::mqtt::service;
 use dbx_core::mqtt::types::*;
+use dbx_core::persistence::storage::MQTT_MESSAGE_HISTORY_MAX_MESSAGES;
 
 const MQTT_LIVE_MESSAGE_LIMIT: usize = 200;
-const MQTT_VISIBLE_MESSAGE_LIMIT: usize = MQTT_LIVE_MESSAGE_LIMIT * 2;
 
 type MqttMessageIdentity = (String, String, Option<String>, u8, bool, bool, u64);
 
@@ -47,8 +47,22 @@ fn mqtt_topic_matches_filter(topic: &str, filter: &str) -> bool {
     topic_index == topic_segments.len()
 }
 
-fn mqtt_message_matches_filter(message: &MqttMessage, filter: Option<&str>) -> bool {
-    filter.is_none_or(|filter| message.topic == filter || mqtt_topic_matches_filter(&message.topic, filter))
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum MqttMessageTopicFilter {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+fn mqtt_message_matches_filter(message: &MqttMessage, filter: Option<&MqttMessageTopicFilter>) -> bool {
+    let matches = |filter: &str| message.topic == filter || mqtt_topic_matches_filter(&message.topic, filter);
+    match filter {
+        None => true,
+        Some(MqttMessageTopicFilter::Single(filter)) => matches(filter),
+        Some(MqttMessageTopicFilter::Multiple(filters)) => {
+            filters.is_empty() || filters.iter().any(|filter| matches(filter))
+        }
+    }
 }
 
 /// 从 connections map 中获取 MQTT 客户端
@@ -196,7 +210,7 @@ pub async fn mqtt_get_topic_tree(
 pub async fn mqtt_get_messages(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
-    topic_filter: Option<String>,
+    topic_filter: Option<MqttMessageTopicFilter>,
     limit: Option<usize>,
 ) -> Result<Vec<MqttMessage>, String> {
     mqtt_get_messages_inner(&state, connection_id, topic_filter, limit).await
@@ -205,7 +219,7 @@ pub async fn mqtt_get_messages(
 async fn mqtt_get_messages_inner(
     state: &AppState,
     connection_id: String,
-    topic_filter: Option<String>,
+    topic_filter: Option<MqttMessageTopicFilter>,
     limit: Option<usize>,
 ) -> Result<Vec<MqttMessage>, String> {
     mqtt_get_messages_inner_with_hook(state, connection_id, topic_filter, limit, || async {}).await
@@ -214,7 +228,7 @@ async fn mqtt_get_messages_inner(
 async fn mqtt_get_messages_inner_with_hook<F, Fut>(
     state: &AppState,
     connection_id: String,
-    topic_filter: Option<String>,
+    topic_filter: Option<MqttMessageTopicFilter>,
     limit: Option<usize>,
     after_snapshot: F,
 ) -> Result<Vec<MqttMessage>, String>
@@ -224,6 +238,10 @@ where
 {
     let client = get_mqtt_client(state, &connection_id).await?;
     let _history_guard = client.lock_message_history().await;
+    match state.storage.mqtt_message_history_cutoff_ms(&connection_id).await {
+        Ok(cutoff_ms) => client.prune_messages_before(cutoff_ms).await,
+        Err(error) => log::warn!("读取 MQTT 消息保留时间失败: {error}"),
+    }
     let live_messages = service::get_messages(&client, None, MQTT_LIVE_MESSAGE_LIMIT).await?;
     after_snapshot().await;
     if let Err(error) = state.storage.reconcile_mqtt_message_history(&connection_id, &live_messages).await {
@@ -252,13 +270,31 @@ where
         messages.push(message);
     }
     messages.sort_by_key(|message| message.received_at_ms);
-    let limit = limit.unwrap_or(50).min(MQTT_VISIBLE_MESSAGE_LIMIT);
+    let limit = limit.unwrap_or(50).min(MQTT_MESSAGE_HISTORY_MAX_MESSAGES);
     Ok(messages
         .into_iter()
-        .filter(|message| mqtt_message_matches_filter(message, topic_filter.as_deref()))
+        .filter(|message| mqtt_message_matches_filter(message, topic_filter.as_ref()))
         .rev()
         .take(limit)
         .collect())
+}
+
+/// Read or set the local history window for this MQTT connection (0 means no age limit).
+#[tauri::command]
+pub async fn mqtt_message_retention_minutes(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    minutes: Option<u32>,
+) -> Result<u32, String> {
+    let client = get_mqtt_client(&state, &connection_id).await?;
+    if let Some(minutes) = minutes {
+        let _history_guard = client.lock_message_history().await;
+        let cutoff_ms = state.storage.set_mqtt_message_retention_minutes(&connection_id, minutes).await?;
+        client.prune_messages_before(cutoff_ms).await;
+        Ok(minutes)
+    } else {
+        state.storage.mqtt_message_retention_minutes(&connection_id).await
+    }
 }
 
 /// 清空消息历史记录

@@ -126,6 +126,7 @@ type BuiltinSqlSnippetBodyBuilder = (databaseType?: DatabaseType) => string;
 interface BuiltinSqlSnippetRule {
   /** Default body with whitespace collapsed, so layout-only edits still count as the default. */
   defaultShape: string;
+  defaultBody: string;
   buildBody: BuiltinSqlSnippetBodyBuilder;
 }
 
@@ -158,6 +159,7 @@ const BUILTIN_SQL_SNIPPET_RULES = new Map<string, BuiltinSqlSnippetRule>(
     snippet.id,
     {
       defaultShape: collapseSqlWhitespace(snippet.body),
+      defaultBody: snippet.body,
       buildBody: () => snippet.body,
     },
   ]),
@@ -166,7 +168,7 @@ const BUILTIN_SQL_SNIPPET_RULES = new Map<string, BuiltinSqlSnippetRule>(
 function registerBuiltinSqlSnippetRule(id: string, buildBody: BuiltinSqlSnippetBodyBuilder): void {
   const rule = BUILTIN_SQL_SNIPPET_RULES.get(id);
   if (!rule) throw new Error(`Unknown built-in SQL snippet: ${id}`);
-  BUILTIN_SQL_SNIPPET_RULES.set(id, { defaultShape: rule.defaultShape, buildBody });
+  BUILTIN_SQL_SNIPPET_RULES.set(id, { ...rule, buildBody });
 }
 
 registerBuiltinSqlSnippetRule("builtin-sel", buildSelectSnippetBody);
@@ -180,9 +182,14 @@ registerBuiltinSqlSnippetRule("builtin-at", buildAlterTableAddColumnSnippetBody)
  * verbatim. Layout-only edits are still converted; the user's text is kept
  * when the dialect body matches it, and single-line bodies stay single-line.
  */
-export function resolveSqlSnippetBodyForDatabase(snippet: SqlSnippet, databaseType?: DatabaseType): string {
+export function resolveSqlSnippetBodyForDatabase(snippet: SqlSnippet, databaseType?: DatabaseType, singleLine = false): string {
   const rule = BUILTIN_SQL_SNIPPET_RULES.get(snippet.id);
   if (!rule) return snippet.body;
+  // An edited snippet retains its built-in id. Never join user SQL, where
+  // newlines can be part of literals or terminate line comments.
+  if (singleLine && snippet.body === rule.defaultBody) {
+    return collapseSqlWhitespace(rule.buildBody(databaseType)).replaceAll("( ", "(").replaceAll(" )", ")");
+  }
   const bodyShape = collapseSqlWhitespace(snippet.body);
   if (bodyShape !== rule.defaultShape) return snippet.body;
   const dialectBody = rule.buildBody(databaseType);

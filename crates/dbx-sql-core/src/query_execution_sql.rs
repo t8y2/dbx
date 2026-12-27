@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sqlparser::dialect::{GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect};
+use sqlparser::dialect::{Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::models::connection::DatabaseType;
@@ -127,11 +127,16 @@ pub struct DroppedFilePreviewSqlOptions {
     pub limit: Option<usize>,
 }
 
+/// The SQL editor also accepts MySQL and PostgreSQL DML for estimated plans.
+/// Plugins and agents keep the narrower policy of `build_explain_sql`.
+pub fn build_editor_explain_sql(options: ExplainSqlOptions) -> ExplainSqlBuildResult {
+    let strategy = estimated_plan_strategy(options.database_type);
+    build_explain_sql_with_strategy(options, strategy, true)
+}
+
 pub fn build_explain_sql(options: ExplainSqlOptions) -> ExplainSqlBuildResult {
-    let Some(strategy) = estimated_plan_strategy(options.database_type) else {
-        return explain_err("unsupported");
-    };
-    build_explain_sql_with_strategy(options, strategy)
+    let strategy = estimated_plan_strategy(options.database_type);
+    build_explain_sql_with_strategy(options, strategy, false)
 }
 
 /// Builds the only validated GaussDB(DWS) Estimated Plan form. This does not
@@ -144,20 +149,30 @@ pub fn build_gaussdb_dws_explain_sql(options: ExplainSqlOptions) -> ExplainSqlBu
     if options.analyze == Some(true) {
         return explain_err("unsafe");
     }
-    build_explain_sql_with_strategy(options, gaussdb_dws_estimated_plan_strategy())
+    build_explain_sql_with_strategy(options, Some(gaussdb_dws_estimated_plan_strategy()), false)
 }
 
 fn build_explain_sql_with_strategy(
     options: ExplainSqlOptions,
-    strategy: EstimatedPlanStrategy,
+    strategy: Option<EstimatedPlanStrategy>,
+    editor: bool,
 ) -> ExplainSqlBuildResult {
+    let Some(strategy) = strategy else {
+        return explain_err("unsupported");
+    };
     let source = strip_trailing_semicolons(options.sql.trim());
     if source.is_empty() {
         return explain_err("empty");
     }
     let safety_source =
         if options.database_type == Some(DatabaseType::Db2) { options.sql.as_str() } else { source.as_str() };
-    if !is_safe_explain_sql_for_database(safety_source, options.database_type) {
+    let allowed = match options.database_type {
+        Some(db @ (DatabaseType::Mysql | DatabaseType::Postgres)) if editor => {
+            is_safe_editor_explain_sql(&source, db, options.analyze == Some(true))
+        }
+        _ => is_safe_explain_sql_for_database(safety_source, options.database_type),
+    };
+    if !allowed {
         return explain_err("unsafe");
     }
     if options.database_type == Some(DatabaseType::Xugu) {
@@ -320,19 +335,21 @@ pub fn is_safe_explain_sql_for_database(sql: &str, database_type: Option<Databas
     is_safe_explain_source(&source) && !contains_dangerous_sql_keyword(&source)
 }
 
-/// Use the existing lexer so nested DB2 comments are removed before every
-/// safety check; preserve literal escaping while normalizing only for validation.
-fn is_safe_db2_explain_sql(sql: &str) -> bool {
-    let Ok(tokens) = Tokenizer::new(&GenericDialect {}, sql).with_unescape(false).tokenize() else {
-        return false;
-    };
-    let mut tokens: Vec<_> = tokens.into_iter().filter(|token| !matches!(token, Token::Whitespace(_))).collect();
+/// Ignore comments and a single trailing delimiter for validation. Always
+/// generate the plan from the original SQL, including hints and literals.
+fn single_explain_statement_tokens(sql: &str, dialect: &dyn Dialect) -> Option<Vec<Token>> {
+    let mut tokens = Tokenizer::new(dialect, sql).with_unescape(false).tokenize().ok()?;
+    tokens.retain(|token| !matches!(token, Token::Whitespace(_)));
     if tokens.last() == Some(&Token::SemiColon) {
         tokens.pop();
     }
-    if tokens.iter().any(|token| matches!(token, Token::SemiColon)) {
+    (!tokens.contains(&Token::SemiColon)).then_some(tokens)
+}
+
+fn is_safe_db2_explain_sql(sql: &str) -> bool {
+    let Some(tokens) = single_explain_statement_tokens(sql, &GenericDialect {}) else {
         return false;
-    }
+    };
     let Some(Token::Word(word)) = tokens.first() else {
         return false;
     };
@@ -400,6 +417,58 @@ fn starts_with_explain_keyword_boundary(source: &str, keyword: &str) -> bool {
         // leading keyword, but fails closed for non-ASCII continuation chars.
         Some(character) if character.is_ascii() => true,
         Some(_) => false,
+    }
+}
+
+fn is_safe_editor_explain_sql(sql: &str, db: DatabaseType, analyze: bool) -> bool {
+    use crate::sql_risk::{classify_sql_risk_for_database, SqlRisk};
+    use sqlparser::ast::{SetExpr, Statement};
+    use sqlparser::keywords::Keyword;
+    use sqlparser::parser::Parser;
+
+    // MySQL executes `/*! ... */` bodies. The checks below skip them as comments, so such a
+    // statement could hide a write or a second statement: fail closed for reads as well.
+    if db == DatabaseType::Mysql && has_dialect_specific_write_statement(sql, db) {
+        return false;
+    }
+    // Check boundaries before the generic read gate. MySQL "--" comments need
+    // whitespace and PostgreSQL treats "#" as an operator, even inside a CTE.
+    if sql.contains(';') && crate::sql::split_sql_statements_for_database(sql, db).len() != 1 {
+        return false;
+    }
+    if is_safe_explain_sql_for_database(sql, Some(db)) {
+        // PostgreSQL ANALYZE runs the statement, including writes inside WITH.
+        return !analyze
+            || db != DatabaseType::Postgres
+            || matches!(classify_sql_risk_for_database(sql, db), Ok(SqlRisk::ReadOnly));
+    }
+    if analyze {
+        return false;
+    }
+    let dialect: &dyn Dialect = if db == DatabaseType::Mysql { &MySqlDialect {} } else { &PostgreSqlDialect {} };
+    let Some(tokens) = single_explain_statement_tokens(sql, dialect) else {
+        return false;
+    };
+    let Some(Token::Word(first)) = tokens.first() else {
+        return false;
+    };
+    // Let the server parse dialect-specific DML (e.g. MySQL multi-table
+    // UPDATE). Only WITH needs a parse to identify its main statement.
+    match first.keyword {
+        Keyword::UPDATE | Keyword::DELETE | Keyword::INSERT => true,
+        Keyword::REPLACE => db == DatabaseType::Mysql,
+        Keyword::MERGE => db == DatabaseType::Postgres,
+        Keyword::WITH => {
+            let Ok(Statement::Query(query)) = Parser::new(dialect).with_tokens(tokens).parse_statement() else {
+                return false;
+            };
+            match query.body.as_ref() {
+                SetExpr::Update(_) | SetExpr::Delete(_) => true,
+                SetExpr::Insert(_) | SetExpr::Merge(_) => db == DatabaseType::Postgres,
+                _ => false,
+            }
+        }
+        _ => false,
     }
 }
 
@@ -1260,7 +1329,7 @@ pub fn check_read_only(sql: &str, connection_name: &str, database_type: Database
 ///
 /// This is the public Oracle entry point; the rule set lives in
 /// [`crate::sql_risk::prove_read_only_for_database`] (see
-/// `prove_oracle_read_only_statement` there) and combines the Oracle lexical
+/// `prove_oracle_like_read_only_statement` there) and combines the Oracle lexical
 /// guard rails — no `WITH`, no row locking, no transaction control, no DDL/DCL,
 /// no `CALL`/`EXEC`, no PL/SQL block, no `EXECUTE IMMEDIATE`, no database link
 /// (`@`), no sequence pseudocolumn (`NEXTVAL`/`CURRVAL`), no `SELECT ... INTO` —
@@ -2534,6 +2603,150 @@ mod tests {
         assert!(!is_safe_dameng_autotrace_sql("UPDATE t SET name = 'x'"));
         assert!(!is_safe_dameng_autotrace_sql("SELECT * FROM t; /* hidden */ DROP TABLE t"));
         assert!(!is_safe_dameng_autotrace_sql(""));
+    }
+
+    #[test]
+    fn editor_estimates_mysql_dml_in_both_plan_formats() {
+        for sql in [
+            "/* batch */ UPDATE users u JOIN ids i ON i.id = u.id SET u.active = 0",
+            "DELETE u FROM users u JOIN ids i ON i.id = u.id",
+            "INSERT INTO users (id) VALUES (1) ON DUPLICATE KEY UPDATE active = 1",
+            "REPLACE INTO users SELECT * FROM backup",
+            "WITH ids AS (SELECT 1 AS id) DELETE u FROM users u JOIN ids ON u.id = ids.id",
+            "UPDATE users SET active = 0 ORDER BY id LIMIT 1",
+            "INSERT INTO users SET id = 1, active = 0",
+            "UPDATE users u, ids i SET u.active = 0 WHERE u.id = i.id",
+        ] {
+            for (format, prefix) in
+                [(ExplainFormat::Json, "EXPLAIN FORMAT=JSON"), (ExplainFormat::Standard, "EXPLAIN FORMAT=TRADITIONAL")]
+            {
+                let result = build_editor_explain_sql(ExplainSqlOptions {
+                    database_type: Some(DatabaseType::Mysql),
+                    format: Some(format),
+                    analyze: None,
+                    sql: format!("{sql};"),
+                });
+                assert_eq!(result.sql, Some(format!("{prefix} {sql}")));
+            }
+        }
+    }
+
+    #[test]
+    fn editor_estimates_postgres_dml_without_running_it() {
+        for sql in [
+            "update users set name = 'a;b' where id = 1 returning id",
+            "DELETE FROM users USING ids WHERE ids.id = users.id",
+            "INSERT INTO users (id) SELECT id FROM ids ON CONFLICT (id) DO NOTHING",
+            "MERGE INTO users u USING ids i ON u.id = i.id WHEN MATCHED THEN UPDATE SET active = true",
+            "WITH ids AS (SELECT 1 AS id) UPDATE users SET active = true FROM ids WHERE users.id = ids.id",
+            "WITH ids AS (SELECT 1 # 2 AS id) DELETE FROM users USING ids WHERE users.id = ids.id",
+        ] {
+            let options = ExplainSqlOptions {
+                database_type: Some(DatabaseType::Postgres),
+                format: None,
+                analyze: Some(false),
+                sql: sql.to_string(),
+            };
+            assert_eq!(build_editor_explain_sql(options.clone()).sql, Some(format!("EXPLAIN (FORMAT JSON) {sql}")));
+            let actual = build_editor_explain_sql(ExplainSqlOptions { analyze: Some(true), ..options });
+            assert_eq!(actual.reason.as_deref(), Some("unsafe"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn editor_preserves_query_plans_and_postgres_analyze() {
+        for (db, analyze, sql, prefix) in [
+            (DatabaseType::Mysql, false, "SELECT REPLACE(name, 'a', 'b') FROM users", "EXPLAIN FORMAT=JSON"),
+            (
+                DatabaseType::Postgres,
+                true,
+                "WITH ids AS (SELECT 1 # 2 AS id) SELECT * FROM ids",
+                "EXPLAIN (ANALYZE, FORMAT JSON)",
+            ),
+        ] {
+            let result = build_editor_explain_sql(ExplainSqlOptions {
+                database_type: Some(db),
+                format: None,
+                analyze: Some(analyze),
+                sql: sql.into(),
+            });
+            assert_eq!(result.sql, Some(format!("{prefix} {sql}")));
+        }
+    }
+
+    #[test]
+    fn editor_keeps_mysql_executable_comments_out_of_estimated_plans() {
+        for sql in [
+            "SELECT /*!40001 SQL_NO_CACHE */ * FROM users",
+            "SELECT 1 /*!50000 ; DELETE FROM users */",
+            "INSERT /*!40000 IGNORE */ INTO users (id) VALUES (1)",
+        ] {
+            let result = build_editor_explain_sql(ExplainSqlOptions {
+                database_type: Some(DatabaseType::Mysql),
+                format: None,
+                analyze: None,
+                sql: sql.to_string(),
+            });
+            assert_eq!(result.reason.as_deref(), Some("unsafe"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn editor_postgres_analyze_rejects_reads_with_side_effects() {
+        for sql in ["SELECT nextval('order_seq')", "SELECT pg_advisory_lock(42)"] {
+            let options = ExplainSqlOptions {
+                database_type: Some(DatabaseType::Postgres),
+                format: None,
+                analyze: Some(false),
+                sql: sql.to_string(),
+            };
+            assert_eq!(build_editor_explain_sql(options.clone()).sql, Some(format!("EXPLAIN (FORMAT JSON) {sql}")));
+            let actual = build_editor_explain_sql(ExplainSqlOptions { analyze: Some(true), ..options });
+            assert_eq!(actual.reason.as_deref(), Some("unsafe"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn editor_keeps_dml_limited_to_one_estimated_statement_in_its_dialect() {
+        for db in [DatabaseType::Mysql, DatabaseType::Postgres] {
+            let options = ExplainSqlOptions {
+                database_type: Some(db),
+                format: None,
+                analyze: None,
+                sql: "DELETE FROM users".to_string(),
+            };
+            assert!(!build_explain_sql(options.clone()).ok, "plugin and agent gate: {db:?}");
+            assert!(!build_editor_explain_sql(ExplainSqlOptions { analyze: Some(true), ..options.clone() }).ok);
+            for sql in [
+                "DELETE FROM users; /* next */ DROP TABLE users",
+                "; DELETE FROM users",
+                "DELETE2 FROM users",
+                "EXPLAIN ANALYZE DELETE FROM users",
+                "DROP TABLE users",
+                "WITH gone AS (DELETE FROM users RETURNING id) SELECT * FROM gone",
+            ] {
+                let result = build_editor_explain_sql(ExplainSqlOptions { sql: sql.into(), ..options.clone() });
+                assert_eq!(result.reason.as_deref(), Some("unsafe"), "{db:?}: {sql}");
+            }
+        }
+        for (db, sql) in [
+            (DatabaseType::Mysql, "MERGE INTO t USING s ON s.id = t.id WHEN MATCHED THEN DELETE"),
+            (DatabaseType::Mysql, "/*! DELETE FROM users */ UPDATE users SET active = 1"),
+            (DatabaseType::Mysql, "UPDATE users SET active = 1--1; DELETE FROM users"),
+            (DatabaseType::Postgres, "REPLACE INTO t VALUES (1)"),
+            (DatabaseType::Postgres, "UPDATE t SET n = n # 1; DELETE FROM t"),
+            (DatabaseType::Postgres, "WITH ids AS (SELECT 1 # 2 AS id) DELETE FROM t; DELETE FROM ids"),
+            (DatabaseType::OpenGauss, "UPDATE users SET active = 0"),
+            (DatabaseType::Doris, "DELETE FROM users"),
+        ] {
+            let result = build_editor_explain_sql(ExplainSqlOptions {
+                database_type: Some(db),
+                format: None,
+                analyze: None,
+                sql: sql.into(),
+            });
+            assert_eq!(result.reason.as_deref(), Some("unsafe"), "{db:?}: {sql}");
+        }
     }
 
     #[test]

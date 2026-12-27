@@ -11,7 +11,7 @@ make db-verify DB=postgresql@17.4
 make db-down DB=postgresql@17.4
 ```
 
-每个产品都有专属的 `101xx` 至 `115xx` 默认宿主端口段，因此所有已提交配方可同时启动，且不会占用常见服务端口或在版本间冲突。默认密码统一为 `123456`，默认数据库名为 `dbx`；Redis 使用 DB 0 和 `dbx:` 键前缀。容器名统一为 `dbx-<product>-<version>`。`DB_PORT` 和 `DB_PASSWORD` 可覆盖主连接端口和密码；辅助端口使用各服务原有的专属环境变量覆盖。端口默认仅绑定 `127.0.0.1`；如需远程访问，必须显式设置 `DB_BIND_ADDRESS=0.0.0.0`，同时使用强密码和防火墙限制访问。`make db-reset` 会删除命名卷及其数据，因此必须显式传入 `CONFIRM=1`：
+每个产品都有专属的 `101xx` 至 `116xx` 默认宿主端口段，因此所有已提交配方可同时启动，且不会占用常见服务端口或在版本间冲突。默认密码统一为 `123456`（SQL Server 因密码策略使用 `Dbx@123456`），默认数据库名为 `dbx`；Redis 使用 DB 0 和 `dbx:` 键前缀。容器名统一为 `dbx-<product>-<version>`。`DB_PORT` 和 `DB_PASSWORD` 可覆盖主连接端口和密码；辅助端口使用各服务原有的专属环境变量覆盖。端口默认仅绑定 `127.0.0.1`；如需远程访问，必须显式设置 `DB_BIND_ADDRESS=0.0.0.0`，同时使用强密码和防火墙限制访问。`make db-reset` 会删除命名卷及其数据，因此必须显式传入 `CONFIRM=1`：
 
 ```bash
 make db-reset DB=redis@7.4 CONFIRM=1
@@ -28,4 +28,4 @@ make db-reset DB=redis@7.4 CONFIRM=1
 └── init/         # 环境初始化数据
 ```
 
-Redis 不支持镜像初始化目录约定；其 `init/README.md` 说明了 `verify` 会创建并读取的冒烟键。添加或修改配方后运行 `make db-check`。它会检查配方结构、标准容器名，并要求 Docker Compose 校验每个 Compose 文件。
+Redis 不支持镜像初始化目录约定；其 `init/README.md` 说明了 `verify` 会创建并读取的冒烟键。SQL Server 也不会执行镜像初始化脚本，因此 `make db` 和 `make db-verify` 会在健康检查通过后用 `sqlcmd` 执行 `init/001-demo.sql`，创建 `dbx` 数据库、冒烟表、演示表以及初始化标记。添加或修改配方后运行 `make db-check`。它会检查配方结构、标准容器名，并要求 Docker Compose 校验每个 Compose 文件。

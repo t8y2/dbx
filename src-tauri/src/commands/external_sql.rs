@@ -113,12 +113,21 @@ pub async fn save_external_sql_file(
     content: String,
     filter_extension: Option<String>,
     encoding: Option<String>,
+    default_directory: Option<String>,
 ) -> Result<Option<ExternalSqlFileSaveResult>, String> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     // Non-SQL external tabs (custom-filtered text files) keep their own
     // extension when saving a copy; without a usable extension leave the
     // dialog unfiltered instead of forcing the SQL filter.
     let dialog = window.dialog().file().set_file_name(default_file_name);
+    let dialog = match default_directory
+        .as_deref()
+        .map(Path::new)
+        .filter(|directory| directory.is_absolute() && directory.is_dir())
+    {
+        Some(directory) => dialog.set_directory(directory),
+        None => dialog,
+    };
     let dialog = match filter_extension.as_deref().map(str::trim).filter(|extension| !extension.is_empty()) {
         Some("sql") => dialog.add_filter("SQL", &["sql"]),
         Some(extension) => dialog.add_filter(extension.to_uppercase(), &[extension]),
@@ -208,7 +217,7 @@ fn modified_ns(metadata: &std::fs::Metadata) -> String {
         .to_string()
 }
 
-fn content_hash(bytes: &[u8]) -> String {
+pub(super) fn content_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -325,6 +334,18 @@ async fn write_external_sql_file_checked_async(
     force: bool,
     encoding: &str,
 ) -> Result<ExternalSqlFileWriteResult, String> {
+    // "auto" means "keep whatever the file already is". Writing UTF-8 for it silently
+    // re-encoded existing GBK/UTF-16 files when the editor only had the automatic mode
+    // (#17041). Resolve it against the bytes on disk first; a new file has nothing to
+    // follow, so it starts as UTF-8 like the save dialog has always produced.
+    let encoding = if encoding == "auto" {
+        match tokio::fs::read(&path).await {
+            Ok(existing) => detected_encoding(&existing),
+            Err(_) => "utf8",
+        }
+    } else {
+        encoding
+    };
     if !force {
         match external_sql_file_version_async(&path).await? {
             Some(current_version) => {
@@ -458,6 +479,61 @@ mod tests {
         };
         assert_eq!(content, "select '中文';");
         assert_eq!(version.content_hash, content_hash(b"select '\xD6\xD0\xCE\xC4';"));
+    }
+
+    #[tokio::test]
+    async fn auto_encoding_keeps_an_existing_gbk_file_in_gbk() {
+        // #17041: an editor tab in automatic mode must not rewrite a GBK file as UTF-8.
+        let path = std::env::temp_dir().join(format!("dbx-test-{}.sql", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"select '\xD6\xD0\xCE\xC4';").unwrap();
+
+        let result = write_external_sql_file_checked_async(
+            path.clone(),
+            "select '中文';".to_string(),
+            None,
+            false,
+            true,
+            "auto",
+        )
+        .await;
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(matches!(result.unwrap(), ExternalSqlFileWriteResult::Written { .. }));
+        assert!(
+            bytes == b"select '\xD6\xD0\xCE\xC4';",
+            "auto encoding re-encoded the GBK file: wrote {} bytes",
+            bytes.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_encoding_starts_a_new_file_as_utf8() {
+        let path = std::env::temp_dir().join(format!("dbx-test-{}.sql", uuid::Uuid::new_v4()));
+
+        let result =
+            write_external_sql_file_checked_async(path.clone(), "select '中文';".to_string(), None, true, true, "auto")
+                .await;
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(matches!(result.unwrap(), ExternalSqlFileWriteResult::Written { .. }));
+        assert_eq!(bytes, "select '中文';".as_bytes());
+    }
+
+    #[tokio::test]
+    async fn explicit_encodings_still_override_the_file() {
+        let path = std::env::temp_dir().join(format!("dbx-test-{}.sql", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "select 1;").unwrap();
+
+        let result =
+            write_external_sql_file_checked_async(path.clone(), "select '中文';".to_string(), None, false, true, "gbk")
+                .await;
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert!(matches!(result.unwrap(), ExternalSqlFileWriteResult::Written { .. }));
+        assert_eq!(bytes, b"select '\xD6\xD0\xCE\xC4';");
     }
 
     #[test]

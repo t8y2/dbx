@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveContextMenuExportSql } from "../contextMenuExportSql";
+import { planMaxComputeQueryExports, resolveContextMenuExportSql, splitContextMenuExportStatements } from "../contextMenuExportSql";
 
 const DOCUMENT = ["CREATE TABLE t (id Int64);", "WITH 1 AS min_id SELECT * FROM t WHERE id >= min_id;", "SELECT 2;"].join("\n");
 const WITH_STATEMENT = "WITH 1 AS min_id SELECT * FROM t WHERE id >= min_id;";
@@ -62,4 +62,38 @@ describe("resolveContextMenuExportSql", () => {
 
     await expect(resolveContextMenuExportSql(options)).resolves.toBe(DOCUMENT);
   });
+});
+
+describe("splitContextMenuExportStatements", () => {
+  it.each([
+    ["two statements", "SELECT 1;\nSELECT 2;", ["SELECT 1", "SELECT 2"]],
+    ["a last statement without a terminator", "SELECT 1; SELECT 2", ["SELECT 1", "SELECT 2"]],
+    ["a semicolon inside a string literal", "SELECT ';' AS a; SELECT 2;", ["SELECT ';' AS a", "SELECT 2"]],
+    ["empty statements between terminators", "SELECT 1;;\n;SELECT 2;", ["SELECT 1", "SELECT 2"]],
+  ])("splits %s into one export per statement", (_name, selection, expected) => {
+    expect(splitContextMenuExportStatements(selection, "postgres")).toEqual(expected);
+  });
+
+  it.each([
+    ["no selection", ""],
+    ["a whitespace-only selection", " \n "],
+    ["a single statement", "SELECT 1;"],
+    ["a single statement containing a quoted semicolon", "SELECT ';' AS a"],
+  ])("keeps the single-query export path for %s", (_name, selection) => {
+    expect(splitContextMenuExportStatements(selection, "postgres")).toEqual([]);
+  });
+});
+
+it("exports MaxCompute queries with the settings that precede each query", () => {
+  const first = "SET odps.sql.allow.fullscan = true";
+  const second = "set odps.sql.timezone = 'Asia/Shanghai'";
+  const script = `${first}; SELECT * FROM orders; ${second}; SELECT * FROM sales;`;
+  expect(planMaxComputeQueryExports(splitContextMenuExportStatements(script, "jdbc"))).toEqual([
+    { sql: "SELECT * FROM orders", setupSql: [first] },
+    { sql: "SELECT * FROM sales", setupSql: [first, second] },
+  ]);
+});
+
+it("routes unsupported MaxCompute settings to backend validation with the following query", () => {
+  expect(planMaxComputeQueryExports(["/* setup */ SET biz_id = report", "SELECT 1"])).toEqual([{ sql: "SELECT 1", setupSql: ["/* setup */ SET biz_id = report"] }]);
 });

@@ -9,6 +9,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_RECIPES_ROOT = join(REPO_ROOT, "deploy", "database");
 const DEFAULT_MAKEFILE_PATH = join(REPO_ROOT, "Makefile");
 const DEFAULT_PASSWORD = "123456";
+const DEFAULT_PASSWORDS = { sqlserver: "Dbx@123456" };
 const DEFAULT_DATABASE = "dbx";
 const DEFAULT_HOST_PORT_RANGES = {
   mysql: [10100, 10199],
@@ -26,6 +27,7 @@ const DEFAULT_HOST_PORT_RANGES = {
   kafka: [11300, 11399],
   pulsar: [11400, 11499],
   elasticsearch: [11500, 11599],
+  sqlserver: [11600, 11699],
 };
 const DBX_DEEP_LINK_TYPES = {
   clickhouse: "clickhouse",
@@ -39,8 +41,13 @@ const DBX_DEEP_LINK_TYPES = {
   qdrant: "qdrant",
   redis: "redis",
   rnacos: "r-nacos",
+  sqlserver: "sqlserver",
   zookeeper: "zookeeper",
 };
+
+function defaultPasswordFor(database) {
+  return DEFAULT_PASSWORDS[database] ?? DEFAULT_PASSWORD;
+}
 
 export function discoverRecipes(root = DEFAULT_RECIPES_ROOT) {
   if (!existsSync(root)) return [];
@@ -121,7 +128,7 @@ function printQuickStart(recipes) {
   console.log("Optional parameters:");
   console.log("  DB_BIND_ADDRESS=<ip>   Override the default bind address (127.0.0.1).");
   console.log("  DB_PORT=<port>          Override the default host port.");
-  console.log("  DB_PASSWORD=<password>  Override the default password (123456).");
+  console.log("  DB_PASSWORD=<password>  Override the default password (123456; SQL Server: Dbx@123456).");
   console.log("");
   console.log("Next steps: make db-verify DB=<product>@<version>, make db-down DB=<product>@<version>");
   console.log("Tab completion: make db-completion");
@@ -245,7 +252,7 @@ export function validateRecipe(recipe) {
   errors.push(...validateHostPorts(recipe));
   if (recipe.connection?.authentication === "none") {
     if (recipe.connection.password !== undefined) errors.push("unauthenticated recipes must not declare connection.password");
-  } else if (recipe.connection?.password !== DEFAULT_PASSWORD) errors.push(`connection.password must be ${DEFAULT_PASSWORD}`);
+  } else if (recipe.connection?.password !== defaultPasswordFor(recipe.database)) errors.push(`connection.password must be ${defaultPasswordFor(recipe.database)}`);
   if (recipe.database === "redis" ? recipe.connection?.database !== 0 : recipe.connection?.database !== DEFAULT_DATABASE) {
     errors.push(`connection.database must be ${recipe.database === "redis" ? "0 for Redis" : DEFAULT_DATABASE}`);
   }

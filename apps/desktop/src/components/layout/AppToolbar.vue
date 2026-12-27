@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import type { ToolbarConnectionActionState } from "@/composables/useToolbarConnectionActions";
 import { TOOLBAR_ITEM_GROUPS, isToolbarMenuItem, toolbarGroupOrder, orderToolbarItems } from "@/lib/settings/toolbarCustomization";
 import { computed, defineAsyncComponent, ref, shallowRef, onMounted, onBeforeUnmount, h, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronsRight,
   DatabaseZap,
@@ -34,10 +36,12 @@ import {
   RefreshCw,
   AppWindow,
   PanelsTopLeft,
+  Pencil,
   ChevronsLeft,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import LightDropdown, { type LightDropdownItem } from "@/components/ui/LightDropdown.vue";
 import WindowControls from "@/components/layout/WindowControls.vue";
 import ExportProgressPopover from "@/components/export/ExportProgressPopover.vue";
@@ -50,6 +54,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { isSystemAppThemeMode, type AppThemeMode } from "@/lib/app/appTheme";
 import { formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { isWindows } from "@/lib/backend/platform";
 
 const RecentClosedTabsDialog = defineAsyncComponent(() => import("@/components/tabs/RecentClosedTabsDialog.vue"));
 const showRecentClosedTabs = ref(false);
@@ -69,6 +74,7 @@ const props = defineProps<{
   themeMode: AppThemeMode;
   workspaceWindowLabel?: string;
   workspaceWindowTargets?: Array<{ label: string; title: string }>;
+  workspaceWindowNames?: Readonly<Record<string, string>>;
   showSidebarExpand?: boolean;
   showAiPanel: boolean;
   activeAiRunCount: number;
@@ -92,7 +98,8 @@ const props = defineProps<{
   agentDriverUpdateCount: number;
   hasMcpUpdateAvailable: boolean;
   hasConnections: boolean;
-  connectionActions?: { name: string; connected: boolean; busy: boolean };
+  connectionActions?: ToolbarConnectionActionState;
+  connectionStateFor?: (connectionId?: string) => ToolbarConnectionActionState | undefined;
   hasClosedTabs?: boolean;
   canNewQuery: boolean;
   hasSqlFileConnections: boolean;
@@ -103,8 +110,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   "expand-sidebar": [];
   "new-connection": [];
-  "connect-or-reconnect": [];
-  "disconnect-connection": [];
+  "connect-or-reconnect": [connectionId: string];
+  "disconnect-connection": [connectionId: string];
   "new-query": [];
   "open-sql-editor-file": [];
   "set-theme-mode": [mode: AppThemeMode];
@@ -127,6 +134,7 @@ const emit = defineEmits<{
   "focus-workspace-window": [label: string];
   "refresh-workspace-windows": [];
   "consolidate-workspace-windows": [];
+  "rename-workspace-window": [label: string, name: string];
   "immediate-sync": [];
   logout: [];
 }>();
@@ -147,15 +155,17 @@ watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
 const showToolbarUpdateEntry = computed(() => toolbarItems.value.checkUpdates);
 const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
-const workspaceWindowCaption = computed(() => {
-  if (!isDesktop) return "";
-  if (props.workspaceWindowLabel === "main") return t("contextMenu.mainWindow");
-  if (props.workspaceWindowLabel?.startsWith("dbx-tab-") && !props.workspaceWindowLabel.startsWith("dbx-tab-drag-preview")) {
-    const labels = [props.workspaceWindowLabel, ...(props.workspaceWindowTargets ?? []).map((window) => window.label)].filter((label, index, all) => label !== "main" && all.indexOf(label) === index).sort();
-    return t("contextMenu.detachedWindow", { number: labels.indexOf(props.workspaceWindowLabel) + 1 });
-  }
-  return "";
-});
+const useWindowsToolbarDrag = isDesktop && isWindows();
+const nativeToolbarDragRegion = useWindowsToolbarDrag ? undefined : "";
+const workspaceWindowLabels = computed(() => [...new Set([props.workspaceWindowLabel, ...(props.workspaceWindowTargets ?? []).map((window) => window.label)])].filter((label): label is string => !!label));
+const detachedWindowLabels = computed(() => workspaceWindowLabels.value.filter((label) => label !== "main").sort());
+function defaultWorkspaceWindowName(label: string) {
+  return label === "main" ? t("contextMenu.mainWindow") : t("contextMenu.detachedWindow", { number: detachedWindowLabels.value.indexOf(label) + 1 });
+}
+function workspaceWindowName(label: string) {
+  return props.workspaceWindowNames?.[label] || defaultWorkspaceWindowName(label);
+}
+const workspaceWindowCaption = computed(() => (isDesktop && props.workspaceWindowLabel ? workspaceWindowName(props.workspaceWindowLabel) : ""));
 const workspaceWindowMenuVisible = computed(() => {
   if (!isDesktop || !props.workspaceWindowLabel) return false;
   if (props.workspaceWindowLabel === "main" && !settingsStore.editorSettings.crossWindowTabDragPreviewEnabled) return false;
@@ -163,22 +173,18 @@ const workspaceWindowMenuVisible = computed(() => {
 });
 const workspaceWindowItems = computed<LightDropdownItem[]>(() => {
   if (!props.workspaceWindowLabel) return [];
-  const windows = [{ label: props.workspaceWindowLabel, title: "" }, ...(props.workspaceWindowTargets ?? [])].filter((window, index, all) => all.findIndex((candidate) => candidate.label === window.label) === index);
-  const detachedLabels = windows
-    .filter((window) => window.label !== "main")
-    .map((window) => window.label)
-    .sort();
-  const items: LightDropdownItem[] = windows.map((window) => {
-    const label = window.label === "main" ? t("contextMenu.mainWindow") : t("contextMenu.detachedWindow", { number: detachedLabels.indexOf(window.label) + 1 });
+  const items: LightDropdownItem[] = workspaceWindowLabels.value.map((value) => {
+    const label = workspaceWindowName(value);
     return {
       label,
-      value: window.label,
+      value,
       title: label,
-      icon: window.label === "main" ? AppWindow : PanelsTopLeft,
-      disabled: window.label === props.workspaceWindowLabel,
+      icon: value === "main" ? AppWindow : PanelsTopLeft,
+      disabled: value === props.workspaceWindowLabel,
+      trailingAction: { label: t("contextMenu.renameWorkspaceWindow", { name: label }), icon: Pencil },
     };
   });
-  if (props.workspaceWindowLabel === "main" && detachedLabels.length > 0) {
+  if (props.workspaceWindowLabel === "main" && detachedWindowLabels.value.length > 0) {
     items.push({
       label: t("contextMenu.consolidateWorkspaceWindows"),
       value: CONSOLIDATE_WORKSPACE_WINDOWS,
@@ -192,6 +198,22 @@ const workspaceWindowItems = computed<LightDropdownItem[]>(() => {
 function handleWorkspaceWindowSelection(value: string) {
   if (value === CONSOLIDATE_WORKSPACE_WINDOWS) emit("consolidate-workspace-windows");
   else emit("focus-workspace-window", value);
+}
+const workspaceWindowRenameTarget = ref<string>();
+const workspaceWindowRenameDraft = ref("");
+
+function openWorkspaceWindowRename(label: string) {
+  workspaceWindowRenameDraft.value = workspaceWindowName(label);
+  workspaceWindowRenameTarget.value = label;
+}
+
+function saveWorkspaceWindowRename() {
+  const label = workspaceWindowRenameTarget.value;
+  if (label && workspaceWindowLabels.value.includes(label)) {
+    const name = workspaceWindowRenameDraft.value.trim();
+    emit("rename-workspace-window", label, name === defaultWorkspaceWindowName(label) ? "" : name);
+  }
+  workspaceWindowRenameTarget.value = undefined;
 }
 // The always-on-top control is opt-in (外观 → 工具栏): the right side of the
 // toolbar is the most crowded strip in the app. It stays visible while the
@@ -268,8 +290,49 @@ function cycleThemeMode() {
   toast(`${t("toolbar.theme")}: ${themeModeLabel(next)}`, 1600);
 }
 
+const toolbarDragThreshold = 4;
+let toolbarDragStart: { pointerId: number; x: number; y: number } | undefined;
+
+function toolbarDragTarget(e: MouseEvent): HTMLElement | undefined {
+  const { target, currentTarget } = e;
+  if (target instanceof HTMLElement && (target === currentTarget || target.hasAttribute("data-toolbar-workspace-spacer"))) {
+    return target;
+  }
+}
+
+function onToolbarPointerDown(e: PointerEvent) {
+  if (!useWindowsToolbarDrag || !e.isPrimary || e.button !== 0) return;
+  const target = toolbarDragTarget(e);
+  if (!target) return;
+  toolbarDragStart = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+  target.setPointerCapture?.(e.pointerId);
+}
+
+function clearToolbarDrag(e: PointerEvent) {
+  if (toolbarDragStart?.pointerId === e.pointerId) toolbarDragStart = undefined;
+}
+
+function onToolbarPointerMove(e: PointerEvent) {
+  const start = toolbarDragStart;
+  if (start?.pointerId !== e.pointerId) return;
+  if ((e.buttons & 1) === 0) {
+    clearToolbarDrag(e);
+    return;
+  }
+  if (Math.max(Math.abs(e.clientX - start.x), Math.abs(e.clientY - start.y)) < toolbarDragThreshold) return;
+
+  // On Windows a quick activation click can end before Tauri enters its native move loop.
+  clearToolbarDrag(e);
+  void getCurrentWindow()
+    .startDragging()
+    .catch(() => {});
+}
+
 function onToolbarDblClick(e: MouseEvent) {
-  if (isDesktop) return;
+  if (isDesktop) {
+    if (useWindowsToolbarDrag && toolbarDragTarget(e)) void toggleMaximize();
+    return;
+  }
   const target = e.target as HTMLElement;
   if (target.closest("button, [role='button'], a")) return;
   toggleMaximize();
@@ -745,7 +808,7 @@ function toolbarMenuItemKey(item: ToolbarMenuItem): string {
   return toolbarMenuItemKeys[item.value] ?? item.value;
 }
 
-function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenuItem[] {
+function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean, connection?: ToolbarConnectionActionState): ToolbarMenuItem[] {
   const items: ToolbarMenuItem[] = [];
   items.push({ value: "bookmarks", label: t("editor.bookmarks.workspaceTitle"), icon: BookMarked, action: () => emit("open-bookmarks"), disabled: false });
 
@@ -836,7 +899,6 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
     });
   }
 
-  const connection = props.connectionActions;
   if (props.hasConnections && toolbarItems.value.connectOrReconnect) {
     const label = t("toolbar.connectOrReconnect");
     items.push({
@@ -845,7 +907,9 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
       title: connection ? `${label} · ${connection.name}` : undefined,
       icon: Plug,
       disabled: !connection || connection.busy,
-      action: () => emit("connect-or-reconnect"),
+      action: () => {
+        if (connection) emit("connect-or-reconnect", connection.id);
+      },
     });
   }
   if (props.hasConnections && toolbarItems.value.disconnectConnection) {
@@ -856,7 +920,9 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
       title: connection ? `${label} · ${connection.name}` : undefined,
       icon: Unplug,
       disabled: !connection?.connected || connection.busy,
-      action: () => emit("disconnect-connection"),
+      action: () => {
+        if (connection) emit("disconnect-connection", connection.id);
+      },
     });
   }
 
@@ -880,7 +946,12 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
   return orderToolbarItems(orderedPrimary, orderedToolbarKeys.value.controls, toolbarMenuItemKey);
 }
 
-const visibleMenuActions = computed(() => buildToolbarMenuItems(false));
+const openConnectionMenuTarget = ref<{ id?: string }>();
+function setConnectionMenuOpen(open: boolean) {
+  openConnectionMenuTarget.value = open ? { id: props.connectionActions?.id } : undefined;
+}
+const menuConnection = computed(() => (openConnectionMenuTarget.value ? props.connectionStateFor?.(openConnectionMenuTarget.value.id) : props.connectionActions));
+const visibleMenuActions = computed(() => buildToolbarMenuItems(false, props.connectionActions));
 const pinnedMenuActions = computed(() => {
   const actions = new Map<string, ToolbarMenuItem>();
   for (const item of visibleMenuActions.value) {
@@ -890,11 +961,11 @@ const pinnedMenuActions = computed(() => {
   return actions;
 });
 const primaryToolbarEntries = computed(() => orderedToolbarKeys.value.primary.map((key) => ({ key, menuAction: pinnedMenuActions.value.get(key) })));
-const moreItems = computed(() => visibleMenuActions.value.filter((item) => !pinnedMenuActions.value.has(toolbarMenuItemKey(item))));
+const moreItems = computed(() => buildToolbarMenuItems(false, menuConnection.value).filter((item) => !pinnedMenuActions.value.has(toolbarMenuItemKey(item))));
 
 const showMoreDropdown = computed(() => moreItems.value.length > 0);
 
-const collapsedItems = computed(() => buildToolbarMenuItems(true));
+const collapsedItems = computed(() => buildToolbarMenuItems(true, menuConnection.value));
 
 function runMoreItem(value: string) {
   const item = moreItems.value.find((i) => i.value === value);
@@ -912,7 +983,7 @@ function isRightItemVisible(key: string) {
 }
 
 const toolbarTextButtonClass = "h-8 px-2 text-xs gap-1 leading-none";
-const toolbarTextLabelClass = "inline-flex translate-y-px items-center leading-none";
+const toolbarTextLabelClass = ["inline-flex translate-y-px items-center leading-none", !isDesktop && "max-[760px]:sr-only"];
 const toolbarDropdownTriggerClass = `app-toolbar-more inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-xs font-medium leading-none hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 transition-colors [&>span:first-child]:translate-y-px [&>svg]:shrink-0`;
 const toolbarStyle = computed(() => {
   if (!shouldReserveTrafficLightInset.value) return undefined;
@@ -939,7 +1010,19 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 </script>
 
 <template>
-  <div ref="toolbarEl" class="app-toolbar h-10 flex items-center gap-1 px-2 border-b bg-muted/30 shrink-0 overflow-hidden" :style="toolbarStyle" :data-right-toolbar-labels="effectiveRightToolbarLabels" data-tauri-drag-region @dblclick="onToolbarDblClick">
+  <div
+    ref="toolbarEl"
+    class="app-toolbar h-10 flex items-center gap-1 px-2 border-b bg-muted/30 shrink-0 overflow-hidden"
+    :style="toolbarStyle"
+    :data-right-toolbar-labels="effectiveRightToolbarLabels"
+    :data-tauri-drag-region="nativeToolbarDragRegion"
+    @pointerdown="onToolbarPointerDown"
+    @pointermove="onToolbarPointerMove"
+    @pointerup="clearToolbarDrag"
+    @pointercancel="clearToolbarDrag"
+    @lostpointercapture="clearToolbarDrag"
+    @dblclick="onToolbarDblClick"
+  >
     <a
       v-if="!isDesktop && webLogoPosition === 'left'"
       href="https://dbxio.com"
@@ -950,7 +1033,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       data-testid="web-brand-logo"
     >
       <AppLogo class="h-5 w-5 rounded shrink-0 pointer-events-none" />
-      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px">DBX</span>
+      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px max-[760px]:sr-only">DBX</span>
     </a>
     <Tooltip v-if="showSidebarExpand">
       <TooltipTrigger as-child>
@@ -1009,10 +1092,11 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       :show-chevron="true"
       check-position="none"
       align="start"
+      @update:open="setConnectionMenuOpen"
       @update:model-value="toolbarCollapsed ? runCollapsedItem($event) : runMoreItem($event)"
     />
 
-    <div class="flex flex-1 items-center justify-center px-1" :class="workspaceWindowMenuVisible ? 'min-w-max' : 'min-w-0'" data-toolbar-workspace-spacer data-tauri-drag-region>
+    <div class="flex flex-1 items-center justify-center px-1" :class="workspaceWindowMenuVisible ? 'min-w-max' : 'min-w-0'" data-toolbar-workspace-spacer :data-tauri-drag-region="nativeToolbarDragRegion">
       <span v-if="workspaceWindowMenuVisible" class="shrink-0 whitespace-nowrap" data-workspace-window-identity data-workspace-window-menu @click="emit('refresh-workspace-windows')">
         <LightDropdown
           :model-value="workspaceWindowLabel ?? ''"
@@ -1021,15 +1105,43 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
           :trigger-title="workspaceWindowCaption"
           :trigger-label="workspaceWindowCaption"
           trigger-class="flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+          content-class="max-w-[min(18rem,calc(100vw-16px))]"
           :trigger-icon="PanelsTopLeft"
           :show-trigger-label="true"
           :show-chevron="true"
           check-position="none"
           :match-trigger-width="false"
           @update:model-value="handleWorkspaceWindowSelection"
-        />
+          @item-action="openWorkspaceWindowRename"
+        >
+          <template #trigger-label>
+            <span class="max-w-36 truncate">{{ workspaceWindowCaption }}</span>
+          </template>
+        </LightDropdown>
       </span>
     </div>
+
+    <Dialog :open="!!workspaceWindowRenameTarget" @update:open="!$event && (workspaceWindowRenameTarget = undefined)">
+      <DialogContent>
+        <DialogHeader class="pr-8">
+          <DialogTitle class="wrap-anywhere">{{ t("contextMenu.renameWorkspaceWindow", { name: workspaceWindowRenameTarget ? workspaceWindowName(workspaceWindowRenameTarget) : "" }) }}</DialogTitle>
+        </DialogHeader>
+        <form class="grid gap-4" @submit.prevent="saveWorkspaceWindowRename">
+          <input
+            v-model="workspaceWindowRenameDraft"
+            :aria-label="t('contextMenu.workspaceWindowName')"
+            :placeholder="workspaceWindowRenameTarget ? defaultWorkspaceWindowName(workspaceWindowRenameTarget) : undefined"
+            maxlength="48"
+            class="h-8 w-full rounded-md border border-input bg-transparent px-2.5 text-sm outline-none focus-visible:border-ring"
+            @focus="($event.target as HTMLInputElement).select()"
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="workspaceWindowRenameTarget = undefined">{{ t("common.cancel") }}</Button>
+            <Button type="submit">{{ t("common.save") }}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
 
     <!-- Right-side items wrapped in overflow-aware container -->
     <div ref="rightWrapper" data-toolbar-right-actions class="flex min-w-0 items-center gap-0.5 overflow-hidden">
@@ -1251,7 +1363,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       data-testid="web-brand-logo"
     >
       <AppLogo class="h-5 w-5 rounded shrink-0 pointer-events-none" />
-      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px">DBX</span>
+      <span class="font-bold text-xs tracking-tight text-foreground/90 translate-y-px max-[760px]:sr-only">DBX</span>
     </a>
 
     <template v-for="toolbarKey in orderedToolbarKeys.controls" :key="toolbarKey"

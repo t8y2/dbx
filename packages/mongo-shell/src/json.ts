@@ -7,6 +7,16 @@
 export function normalizeJsonArgument(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return "{}";
+  // Generated filters and batches commonly arrive as strict JSON. Preserve their original
+  // text so large integer literals reach the backend without a JavaScript number round-trip.
+  if (/^(?:\[\s*)?\{\s*"/.test(trimmed)) {
+    try {
+      JSON.parse(trimmed);
+      return trimmed;
+    } catch {
+      // A quoted first key can still be followed by shell syntax such as ObjectId(...).
+    }
+  }
   const withRegexLiterals = replaceMongoRegexLiterals(trimmed);
   if (!withRegexLiterals) return null;
   const withoutComments = stripMongoJsonComments(withRegexLiterals).trim();

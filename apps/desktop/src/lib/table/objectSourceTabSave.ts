@@ -4,12 +4,13 @@ import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { assertSourceIdentity, beginSourceSave } from "@/lib/table/objectSourceIdentity";
-import { buildExecutableObjectSourceStatements, objectSourceSaveSuccessMessage, prepareObjectSourceSave } from "@/lib/table/objectSourceEditor";
+import { buildExecutableObjectSourceStatements, buildNewObjectSourceStatements, type NewObjectSourceStatements, objectSourceSaveSuccessMessage, prepareObjectSourceSave } from "@/lib/table/objectSourceEditor";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
+import { OracleRoutineWriteError } from "@/lib/table/oracleRoutineWrite";
 
 interface ObjectSourceTabSaveContext {
   connection?: ConnectionConfig;
-  queryStore: Pick<ReturnType<typeof useQueryStore>, "tabs" | "getObjectSourceIdentitySnapshot" | "markTabClean" | "runOracleTriggerSourceAction">;
+  queryStore: Pick<ReturnType<typeof useQueryStore>, "tabs" | "getObjectSourceIdentitySnapshot" | "markTabClean" | "runOracleTriggerSourceAction" | "setObjectSource" | "setObjectSourceSaveStage" | "setObjectSourceCompileErrors">;
   t: (key: string, values?: Record<string, unknown>) => string;
   toast: (message: string, duration?: number) => void;
   /** Quote character reported by the connected server, for types whose quote is not fixed by the
@@ -17,10 +18,26 @@ interface ObjectSourceTabSaveContext {
   identifierQuote?: string;
 }
 
+/**
+ * A saved draft becomes an ordinary object tab bound to what it just created: the next save
+ * replaces that object, and only that one, and a reload reads it back.
+ *
+ * The tab stays a draft when the object cannot be placed in the tab's own schema (the source
+ * qualified another one) or when its header could not be read. Binding it to a guessed name
+ * would aim the next save's DROP at an object the user never created.
+ */
+function bindSavedDraft(queryStore: ObjectSourceTabSaveContext["queryStore"], tab: QueryTab, source: NonNullable<QueryTab["objectSource"]>, target: NewObjectSourceStatements["target"], schema: string) {
+  if (!target || (target.schema ?? schema) !== schema) return;
+  queryStore.setObjectSource(tab.id, { schema, name: target.name, objectType: source.objectType });
+}
+
 /** App's source-tab Save/Save-and-close handler, including confirmation and clean timing. */
 export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStore, t, toast, identifierQuote }: ObjectSourceTabSaveContext): Promise<boolean> {
   const source = tab.objectSource;
   if (!connection || !source) return false;
+  const { connectionId, database, sql } = tab;
+  const schema = source.schema || tab.schema || database;
+  const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;
 
   try {
@@ -28,8 +45,7 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     if (isOracleFamilyTypeSource(databaseType, source.objectType)) {
       if (!tab.typeSourceEditing && (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete")) return false;
       if (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete") assertSourceIdentity(queryStore.getObjectSourceIdentitySnapshot(tab)!);
-      const { connectionId, database, sql } = tab;
-      const owner = source.schema || tab.schema || database;
+      const owner = schema;
       const result = await requestOracleTypeManagement({
         target: { connectionId, database, owner, name: source.name, databaseType: databaseType as "oracle" | "oceanbase-oracle" | "dameng" },
         operation: source.objectType === "TYPE_BODY" ? "save-body" : "save-spec",
@@ -43,19 +59,31 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     }
     const identity = queryStore.getObjectSourceIdentitySnapshot(tab)!;
     assertSourceIdentity(identity);
-    const { connectionId, database } = tab;
-    const schema = source.schema || tab.schema || database;
-    const sql = tab.sql;
     if (source.objectType === "TRIGGER" && ["oracle", "oceanbase-oracle", "dameng"].includes(databaseType)) return await queryStore.runOracleTriggerSourceAction(tab.id);
-    const statements = await buildExecutableObjectSourceStatements({ databaseType, objectType: source.objectType, schema, name: source.name, source: sql, identifierQuote });
+    // Each of these is a backend round trip; together they can run for seconds, so the
+    // tab advertises the current phase instead of leaving the editor looking idle.
+    queryStore.setObjectSourceSaveStage(tab.id, "validating");
+    // A new attempt supersedes whatever the previous one reported.
+    queryStore.setObjectSourceCompileErrors(tab.id, undefined);
+    const statementInput = { databaseType, objectType: source.objectType, schema, name: source.name, source: sql, identifierQuote };
+    // A draft has no object in the database yet: it only creates. The backend reports which
+    // object that will be, so the tab can bind itself to it once the DDL is committed.
+    const draft = source.draft ? await buildNewObjectSourceStatements(statementInput) : undefined;
+    const statements = draft ? draft.statements : await buildExecutableObjectSourceStatements(statementInput);
+    queryStore.setObjectSourceSaveStage(tab.id, "preparing");
     save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
     const preparedSave = save;
-    const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
     const execute = async () => {
       if (!targetIsCurrent()) return;
       const release = beginSourceSave(identity);
+      // The production guard may hold the draft at a confirmation dialog, so the
+      // executing phase starts here rather than before it.
+      queryStore.setObjectSourceSaveStage(tab.id, "executing");
       try {
-        return { operation: await preparedSave() };
+        const operation = await preparedSave();
+        // The DDL is committed by now; what remains is reading the object back.
+        queryStore.setObjectSourceSaveStage(tab.id, "verifying");
+        return { operation };
       } finally {
         release();
       }
@@ -66,13 +94,23 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     else result = await execute();
     if (!result || !targetIsCurrent()) return false;
     if (tab.sql === sql) queryStore.markTabClean(tab);
+    if (draft) bindSavedDraft(queryStore, tab, source, draft.target, schema);
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
     return true;
   } catch (error: unknown) {
+    // Oracle accepts the DDL and then reports compilation errors with line/column
+    // numbers. They used to survive only as one line of toast text; keeping them on
+    // the tab lets the editor list them, jump to the offending line and hand them to AI.
+    if (error instanceof OracleRoutineWriteError && error.operation && targetIsCurrent() && tab.sql === sql) {
+      const readback = error.operation.readback;
+      const messages = [...(readback?.compilerMessages ?? []), ...(readback?.packageCompanion?.compilerMessages ?? [])];
+      queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
+    }
     const message = error && typeof error === "object" && "message" in error ? error.message : undefined;
     toast(t("objects.sourceSaveFailed", { message: message || String(error) }), 5000);
     return false;
   } finally {
+    queryStore.setObjectSourceSaveStage(tab.id, undefined);
     await save?.dispose?.();
   }
 }

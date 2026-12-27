@@ -1,16 +1,17 @@
 use super::{
     estimated_value_bytes, normalized_name_eq, write_bytes, DataGridExtractError, DataGridExtractErrorCode,
     DataGridExtractWarning, DataGridExtractWarningCode, DataGridTemporalFormat, ExtractContext, WriteMetadata,
-    DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES,
+    DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES,
 };
 use crate::data_grid_sql::{
     build_column_predicate, build_data_grid_copy_insert_statement_with_formatters,
     build_data_grid_copy_insert_statements_with_formatters, build_data_grid_copy_update_statements, column_info_for,
     data_grid_delete_sql, data_grid_generated_table_name, data_grid_statement,
     format_grid_copy_insert_sql_literal_with_spatial, format_grid_sql_literal_with_spatial, is_auto_generated_column,
-    is_grid_insert_omitted_column, is_non_identity_generated_column, is_primary_key_column,
-    supports_relational_copy_predicates, DataGridColumnInfo, DataGridCopyInsertMode,
-    DataGridCopyInsertStatementOptions, DataGridCopyUpdateStatementOptions, DataGridPrimaryKeyMode, DataGridTableMeta,
+    is_generated_always_identity_column, is_grid_insert_omitted_column, is_non_identity_generated_column,
+    is_primary_key_column, supports_overriding_system_value, supports_relational_copy_predicates, DataGridColumnInfo,
+    DataGridCopyInsertMode, DataGridCopyInsertStatementOptions, DataGridCopyUpdateStatementOptions,
+    DataGridPrimaryKeyMode, DataGridTableMeta,
 };
 use crate::models::connection::DatabaseType;
 use crate::sql_dialect::uses_single_row_insert_statements;
@@ -508,6 +509,9 @@ fn reject_selected_opaque_aggregate_states(context: &ExtractContext<'_>) -> Resu
 }
 
 fn ensure_sql_builder_budget(context: &ExtractContext<'_>) -> Result<(), DataGridExtractError> {
+    if context.request.destination == super::DataGridExtractDestination::File {
+        return Ok(());
+    }
     let value_bytes = context
         .request
         .rows
@@ -533,11 +537,14 @@ fn ensure_sql_builder_budget(context: &ExtractContext<'_>) -> Result<(), DataGri
         }));
     // WHERE-clause output (and SELECT built from a cell selection, which reuses
     // the same predicate builder) repeats every selected column's identifier
-    // once per row via OR'd row groups, just like SqlUpdates/row-by-row insert.
+    // once per row via OR'd row groups, just like SqlUpdates/row-by-row insert
+    // and single-row INSERT dialects (Oracle, OceanBase Oracle, SAP HANA).
     let repeats_identifiers_per_row = context.request.extractor == super::DataGridExtractorId::SqlDeletes
         || context.request.extractor == super::DataGridExtractorId::SqlUpdates
         || context.request.extractor == super::DataGridExtractorId::SqlDeletesInserts
         || context.request.options.sql.insert_mode == crate::data_grid_sql::DataGridCopyInsertMode::RowByRow
+        || (context.request.extractor == super::DataGridExtractorId::SqlInserts
+            && context.request.database_type.is_some_and(uses_single_row_insert_statements))
         || context.request.extractor == super::DataGridExtractorId::WhereClause
         || (context.request.extractor == super::DataGridExtractorId::SqlSelect
             && context.request.selection_kind == super::DataGridSelectionKind::Cells);
@@ -546,7 +553,7 @@ fn ensure_sql_builder_budget(context: &ExtractContext<'_>) -> Result<(), DataGri
         .saturating_add(256)
         .saturating_mul(if repeats_identifiers_per_row { context.request.rows.len() } else { 1 });
     let estimated_bytes = value_bytes.saturating_mul(6).saturating_add(statement_overhead);
-    if estimated_bytes > DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES {
+    if estimated_bytes > DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES {
         return Err(DataGridExtractError::new(
             DataGridExtractErrorCode::OutputTooLarge,
             "Estimated SQL clipboard output exceeds 32 MiB; export the data to a file instead.",
@@ -666,6 +673,17 @@ fn sql_selected_data(context: &ExtractContext<'_>, for_update: bool) -> Result<S
         return Err(DataGridExtractError::new(
             DataGridExtractErrorCode::NoWritableColumns,
             "No writable columns remain after applying extractor column rules.",
+        ));
+    }
+    if !for_update
+        && included_indexes
+            .iter()
+            .any(|index| is_generated_always_identity_column(context.selected_column_info[*index]))
+        && !supports_overriding_system_value(context.request.database_type)
+    {
+        return Err(DataGridExtractError::new(
+            DataGridExtractErrorCode::UnsupportedDatabase,
+            "GENERATED ALWAYS AS IDENTITY columns require OVERRIDING SYSTEM VALUE, which this database does not support.",
         ));
     }
     let columns = included.iter().map(|column| column.display_name.clone()).collect();

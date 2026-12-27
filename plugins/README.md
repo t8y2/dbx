@@ -287,6 +287,14 @@ Lifecycle methods receive:
 
 `runtime.host` and `runtime.port` are the final endpoint after DBX transport layers. A protocol plugin must connect to this endpoint instead of rebuilding DBX tunnels itself.
 
+##### Static tunnel for endpoint-based providers
+
+Providers that declare no `host`/`port` binding and keep their server in an HTTP(S) endpoint field (S3 Browser's `endpoint` + `endpoint_protocol`, an `endpoint` URL) can also be used with a static tunnel. DBX reads the endpoint from the first non-empty `config`-bound field among `endpoint`, `endpoint_url`, `endpointUrl`, `server_url`, `serverUrl`, `base_url`, `baseUrl`, and `url` in `connection.external_config` (the field's manifest default when the value was never set), applies `endpoint_protocol` / `endpointProtocol` (`http` or `https`), and tunnels to that host and port — 80 for `http` and 443 for `https` when the endpoint carries no port.
+
+While such a tunnel is active, the lifecycle payload rewrites `connection.external_config.<field>` to the local tunnel endpoint (`runtime.host`:`runtime.port`; a URL keeps its scheme and path). Only the ephemeral payload changes; the saved connection is never modified.
+
+Limitation: an `https` endpoint does not work through a static tunnel. The rewritten URL points at the tunnel's local address, so TLS validates the certificate against that address instead of the real host and fails. Use an `http` endpoint (the traffic still travels inside the encrypted tunnel), or declare `proxy_route`.
+
 ##### Transport proxy route for multi-endpoint targets
 
 A static tunnel forwards exactly one remote endpoint. Protocols whose server advertises additional endpoints a client must dial (Kafka `advertised.listeners`, cluster discovery, etc.) cannot be served that way: the bootstrap endpoint connects, but every advertised broker is unreachable. Such providers declare `proxy_route` on the connection-provider contribution:
@@ -316,7 +324,7 @@ When transport layers are configured, DBX then delivers a SOCKS5 route instead o
 
 - With SSH as the final transport layer the route is the hop's dynamic SOCKS5 endpoint (`ssh -D`); with a SOCKS5 proxy layer the route is that proxy, tunneled through any preceding layers. `username`/`password` are omitted when empty.
 - `runtime.host`/`runtime.port` stay at the connection's logical endpoint, which the plugin should keep using as its seed/metadata source while dialing every endpoint through the SOCKS5 route. Credentials ride the same encrypted lifecycle channel as connection secrets and must never be logged by the plugin.
-- Without the flag, transport layers keep the static-tunnel behavior, which requires the connection to resolve a single remote endpoint (providers should declare `host`/`port` bindings, as the SSH and LDAP plugins do); DBX rejects plugin connections that would tunnel to an empty endpoint instead of timing out silently.
+- Without the flag, transport layers keep the static-tunnel behavior, which requires the connection to resolve a single remote endpoint (`host`/`port` bindings, as the SSH and LDAP plugins declare, or an endpoint field as described above); DBX rejects plugin connections that would tunnel to an empty or invalid endpoint instead of timing out silently.
 
 #### Connection dialog actions
 
@@ -358,7 +366,7 @@ Connection providers may add ordered custom actions before DBX-owned lifecycle b
 
 ### `workbench`
 
-A workbench opens in a normal persistent DBX tab. The iframe is loaded with `sandbox="allow-scripts"`, a restrictive CSP, no Tauri object, no parent DOM access, and no direct network access. The host injects `window.dbxPlugin`:
+A workbench opens in a normal persistent DBX tab. The iframe is loaded with `sandbox="allow-scripts allow-forms"`, a restrictive CSP, no Tauri object, no parent DOM access, and no undeclared network access; `allow-forms` only restores `<form>` submit dispatch and is paired with CSP `form-action 'none'`, so navigating form submissions stay blocked — handle `submit` and call `preventDefault()` if the plugin UI must stay loaded. The host injects `window.dbxPlugin`:
 
 Opening a saved plugin connection normally reuses its existing workbench. The
 native **New Query** action instead creates a new tab with a fresh
@@ -388,9 +396,10 @@ independent. Restoring a tab must not automatically execute a query.
 - `ai.openConversation({ title, prompt, context, send?, mode? })` — opens a plugin conversation in the built-in DBX AI panel; requires `host.ai`; `mode` defaults to `ask` for snapshot compatibility, while `mode: "agent"` uses live tools on the context's open plugin connection when available. `title` caps at 200 characters, `prompt` at 32000, and `context` at 2 MiB, and `send` defaults to `false` so pass `true` to start the analysis immediately. The host copies the snapshot into the conversation as history data and never hands model output or model configuration back to the plugin through this conversation API
 - `ai.listProviders()` / `ai.discoverModels(configId)` — require `host.ai` and `capabilities.aiModelDiscovery`. List API providers including those without configured models, and fetch models using credentials retained by the host. Manual model IDs are accepted by text generation without changing global defaults.
 - `ai.listModels()` — requires `host.ai` and `capabilities.aiCompletion`. Returns only `{ configId, name, model, isDefault }` for configured API models. No endpoints, keys, headers, or CLI environment are exposed. CLI agents are excluded from text completion.
-- `ai.generateText({ configId, model, prompt })` — requires `host.ai` and `capabilities.aiCompletion`; prompts are nonempty and limited to 100000 characters. The desktop host asks for confirmation naming the plugin and selected model before each send, resolves credentials itself, and returns plain text (up to 16000 characters). No tools or file writes are enabled. One generation per workbench may run at a time. Provider failures return a generic error to avoid leaking secrets. Old hosts may omit these methods/capability.
+- `ai.generateText({ configId, model, prompt, task?, reasoningEffort? })` — requires `host.ai` and `capabilities.aiCompletion`; prompts are nonempty and limited to 100000 characters. The desktop host asks for confirmation naming the plugin and selected model before each send, resolves credentials itself, and returns plain text (up to 16000 characters). No tools or file writes are enabled. One generation per workbench may run at a time. Provider failures return a generic error to avoid leaking secrets. Old hosts may omit these methods/capability. `ai.generateTextStream(...)` takes the same options plus `requestId`, with the same `reasoningEffort` semantics.
+- `ai.getEffortCapability({ configId, model })` — requires `host.ai` and `capabilities.aiReasoningEffort`. Returns the selected API model's effort capability — `{ kind: "enum", options, default, source }`, `{ kind: "integer", min, max, step, default, specialValues?, source }`, `{ kind: "boolean", default, source }`, `{ kind: "freeText", placeholder?, source }`, or `{ kind: "unsupported" }` — the same metadata the built-in AI panel uses, with no endpoints, keys, or headers. Like model discovery, resolving the capability may query the provider for model metadata with host-retained credentials, without the plugin's prompt. `reasoningEffort` accepts one of that capability's selections (`{ kind: "providerDefault" }`, `{ kind: "disabled" }`, `{ kind: "enum", value }`, `{ kind: "integer", value }`, `{ kind: "boolean", value }`, or `{ kind: "text", value }`). Omit it (or pass `null`) to leave DBX's existing provider configuration unchanged. `providerDefault` is an explicit runtime selection — it asks for the provider's default reasoning behavior and, matching the built-in assistant, can suppress DBX's legacy thinking toggle on OpenAI-compatible chat providers; `disabled` turns reasoning off where the model offers it. For explicit selections the host resolves the model's capability before generating and rejects a selection the model does not offer instead of silently downgrading it.
 - `ai.setRecommendations({ context, items })` / `ai.clearRecommendations()` — updates the context-aware quick-question chips shown by the global DBX AI panel; requires `host.ai`. Each item is `{ id, label, prompt, order? }`, supports `{{path.to.value}}` placeholders resolved against the supplied context, and is capped at five visible items. Recommendations belong to the current workbench instance and are not persisted into conversation history. Use `ai.openConversation()` when a user clicks a recommendation; DBX sends the selected prompt through the same snapshot safety boundary.
-- `capabilities` — `{ downloadFile, planApi, schemaMetadataApi, dataApi, connectionsApi, storage, ai, aiModelDiscovery, aiCompletion, aiRecommendations, observations }` advertised in the init message; a missing or `false` entry means that Host API group is unavailable on this host, so gate the matching call on it instead of probing with a request
+- `capabilities` — `{ downloadFile, planApi, schemaMetadataApi, dataApi, connectionsApi, storage, ai, aiModelDiscovery, aiCompletion, aiReasoningEffort, aiRecommendations, observations }` advertised in the init message; a missing or `false` entry means that Host API group is unavailable on this host, so gate the matching call on it instead of probing with a request
 - `onEvent(listener)` — events are forwarded only with `host.events`
 - `onBinary(listener)` — binary frames are forwarded only with `host.binary`; listeners receive `{ channel, data: Uint8Array }`
 - `onHostEvent(listener)` — structured host activity (`query.*`, `connection.*`, `ai.*`, `transfer.*`, `plugin.*`) for observability plugins; each event kind is registered to one `host.observe:*` permission (see the table in `plugins/examples/activity-monitor/README.md`), and the plugin also needs the `observations` capability. Only registered kinds are delivered — an unknown kind fails closed rather than inheriting its prefix's permission. Events carry `{ id, tsMs, kind, connectionId?, database?, payload }`; SQL/args/results/deltas/error messages are capped at 16 KiB with a `<field>Truncated` marker, and the host applies the same bound to any other oversized string. `transfer.progress` is content-free (allow-listed ids, state, counters, timings, object names). Sidecars receive the same events as id-less `host/observation` notifications only while already running — observing never activates a plugin. Native batches publish `query.started` and the terminal `query.finished` with `scope: "batch"` (`batchComplete: true` on the terminal one) and one `query.finished` per reported statement with `scope: "statement"`.
@@ -451,7 +460,7 @@ The `context.result` snapshot is bounded — `{ columns, rows (<= 500), truncate
 
 ### `context-menu`
 
-A context-menu entry is rendered **natively** by DBX (no sandbox iframe, native theme and keyboard behavior) in the declared menu surface. v1 supports the saved-connection and table menus in the Sidebar Tree. Object Browser integration is not part of the first table contribution surface.
+A context-menu entry is rendered **natively** by DBX (no sandbox iframe, native theme and keyboard behavior) in the declared menu surface. Supported Sidebar Tree surfaces are `connection` (saved connections), `table` (concrete tables), and `routine` (stored procedures and functions). Object Browser integration is not part of this contribution surface yet.
 
 ```json
 {
@@ -490,7 +499,7 @@ A context-menu item can instead declare a host-handled Workbench action:
 
 The `workbench` reference must identify a `workbench` contribution in the same plugin manifest. This declarative action is resolved by the host and does not invoke the plugin backend.
 
-To provide state-dependent items and one level of native submenus, set `"dynamic": true` on a `context-menu` contribution. This requires a backend entrypoint. On each right-click, DBX calls `contextMenu/resolve/<id>` with the same non-secret `{ connection }` or `{ table }` envelope used by legacy actions, plus the current `locale`; connection menus also include `ownerPluginId` when the connection belongs to a plugin. A plugin can return an empty menu for connections it does not own. Return `{ "items": [...] }`; returning an empty array hides the contribution. For example:
+To provide state-dependent items and one level of native submenus, set `"dynamic": true` on a `context-menu` contribution. This requires a backend entrypoint. On each right-click, DBX calls `contextMenu/resolve/<id>` with the same non-secret `{ connection }`, `{ table }`, or `{ routine }` envelope used by legacy actions, plus the current `locale`; connection menus also include `ownerPluginId` when the connection belongs to a plugin. A plugin can return an empty menu for connections or dialects it does not own (for example by checking `routine.dbType`). Return `{ "items": [...] }`; returning an empty array hides the contribution. For example:
 
 ```json
 {
@@ -523,7 +532,25 @@ For legacy entries without `action`, clicking a connection item dispatches `cont
 
 `database` and `schema` are optional and are omitted when the selected database does not expose those scopes. The table context contains object identity only; it never contains credentials, connection strings, or raw connection configuration.
 
-For a declarative `open-workbench` action, DBX passes the current connection summary as Workbench context for `menu: "connection"`, and the stable `TableContext` object above directly as Workbench context for `menu: "table"` (without the backend `table` envelope). Connection context includes only `id`, `dbType`, `name`, and `database`; the host may also provide the standard `connectionId` for tab association. Neither path includes `host`, `port`, `username`, `password`, a connection string, or raw connection configuration. Reopening the same Workbench refreshes it with the latest invocation context.
+Clicking a routine item (`menu: "routine"`, shown on `procedure` and `function` nodes) dispatches:
+
+```json
+{
+  "routine": {
+    "connectionId": "connection-id",
+    "database": "example",
+    "schema": "public",
+    "routine": "calc_total",
+    "routineType": "PROCEDURE",
+    "packageName": "billing_pkg",
+    "dbType": "mysql"
+  }
+}
+```
+
+`database`, `schema`, `packageName` (present for package members), and `dbType` are optional and omitted when unavailable. `routine` is always the canonical object name rather than the display label.
+
+For a declarative `open-workbench` action, DBX passes the current connection summary as Workbench context for `menu: "connection"`, the stable `TableContext` object directly for `menu: "table"`, and the stable `RoutineContext` object directly for `menu: "routine"` (without the backend envelope). Connection context includes only `id`, `dbType`, `name`, and `database`; the host may also provide the standard `connectionId` for tab association. Neither path includes `host`, `port`, `username`, `password`, a connection string, or raw connection configuration. Reopening the same Workbench refreshes it with the latest invocation context.
 
 #### Declarative launch options (`options_action`)
 

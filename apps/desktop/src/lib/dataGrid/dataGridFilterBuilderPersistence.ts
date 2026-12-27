@@ -19,6 +19,7 @@ export type DataGridStructuredFilterCacheState = {
   };
   appliedRules?: DataGridStructuredFilterRule[];
   appliedWhereInput: string;
+  rulesRepresentManualWhere?: boolean;
   serverColumnFilters: Record<number, DataGridCachedServerColumnFilter>;
 };
 
@@ -34,6 +35,8 @@ const FILTER_MODE_LIST = [
   "is-not-blank",
   "like",
   "not-like",
+  "like-pattern",
+  "not-like-pattern",
   "ilike",
   "not-ilike",
   "begins-with",
@@ -135,6 +138,7 @@ function sanitizeState(value: unknown): DataGridStructuredFilterCacheState | und
     ...(groups ? { groups } : {}),
     ...(Array.isArray(state.appliedRules) ? { appliedRules: sanitizeRules(state.appliedRules) } : {}),
     appliedWhereInput: state.appliedWhereInput,
+    ...(state.rulesRepresentManualWhere === true ? { rulesRepresentManualWhere: true } : {}),
     serverColumnFilters,
   };
 }

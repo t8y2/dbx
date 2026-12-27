@@ -34,6 +34,15 @@ describe("MQ Kafka connection", () => {
     ).toEqual({ bootstrapServers: "broker-1:9092", securityProtocol: "SSL" });
   });
 
+  it("persists the broker address override only when opted in on the Bootstrap source", () => {
+    const input = { bootstrapServers: "mapped:19092", zookeeperServers: "zk-1:2181", useBootstrapForBrokers: true };
+    expect(buildMqKafkaConnectionExtra({ ...input, connectionSource: "bootstrap" })).toEqual({
+      bootstrapServers: "mapped:19092",
+      useBootstrapForBrokers: true,
+    });
+    expect(buildMqKafkaConnectionExtra({ ...input, connectionSource: "zookeeper" })).not.toHaveProperty("useBootstrapForBrokers");
+  });
+
   it("builds ZooKeeper discovery fields without a fake Bootstrap address", () => {
     expect(
       buildMqKafkaConnectionExtra({

@@ -6,7 +6,7 @@ const runtimeHost = readFileSync("apps/desktop/src/components/sidebar/SidebarTre
 const connectionMutationRuntime = readFileSync("apps/desktop/src/composables/useSidebarConnectionMutationRuntime.ts", "utf8");
 const databaseSpecificMutationRuntime = readFileSync("apps/desktop/src/composables/useSidebarDatabaseSpecificMutationRuntime.ts", "utf8");
 const tableMutationRuntime = readFileSync("apps/desktop/src/composables/useSidebarTableMutationRuntime.ts", "utf8");
-const localeSources = Object.fromEntries(["az", "en", "es", "id", "it", "ja", "ko", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"].map((locale) => [locale, readFileSync(`apps/desktop/src/i18n/locales/${locale}.ts`, "utf8")]));
+const localeSources = Object.fromEntries(["az", "en", "es", "fr", "id", "it", "ja", "ko", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"].map((locale) => [locale, readFileSync(`apps/desktop/src/i18n/locales/${locale}.ts`, "utf8")]));
 
 function functionBody(name: string): string {
   const source = [runtimeHost, connectionMutationRuntime, databaseSpecificMutationRuntime, tableMutationRuntime].find((candidate) => candidate.includes(`function ${name}(`));
@@ -31,7 +31,7 @@ test("mutation families retain accepted targets, failures, and refresh work", ()
   for (const name of ["confirmEmptyTable", "confirmTruncateTable"]) {
     const body = functionBody(name);
     assert.match(body, /sidebarDangerTarget\.value \?\? activeNode\.value/);
-    assert.match(body, /refreshMutatedTableDataTabsForNode\(node\)/);
+    assert.match(body, /refreshMutatedTableDataTabsForNode\(node,\s*\{\s*skipPendingChanges:\s*true\s*\}\)/);
     // Failure reporting (including the tableOperationFailed toast) lives in
     // the shared runDangerOperation helper, not inlined in each confirm*
     // function.

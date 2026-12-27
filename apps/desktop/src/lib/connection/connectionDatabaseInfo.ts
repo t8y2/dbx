@@ -108,6 +108,10 @@ export function connectionConfigFingerprint(config: ConnectionConfig, sourceName
     jdbc_dialect: _jdbcDialect,
     ...submittedConfig
   } = config;
+  if (submittedConfig.db_type === "mqtt" && isRecord(submittedConfig.external_config)) {
+    const { savedTopics: _savedTopics, saved_topics: _savedTopicsSnake, ...mqttExternalConfig } = submittedConfig.external_config;
+    submittedConfig.external_config = mqttExternalConfig;
+  }
   const serialized = JSON.stringify(stableValue({ config: submittedConfig, sourceName }));
   const first = fnv1a(serialized, 0x811c9dc5).toString(16).padStart(8, "0");
   const second = fnv1a(serialized, 0x9e3779b9).toString(16).padStart(8, "0");

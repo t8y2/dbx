@@ -5,7 +5,7 @@ use crate::commands::connection::{ensure_connection_writable, AppState};
 use dbx_core::db::redis_driver::{
     classify_command, parse_command_argv, RedisBlob, RedisCollectionPage, RedisCommandResult, RedisCommandSafety,
     RedisDatabaseInfo, RedisKeyMetadata, RedisKeysExpiryResult, RedisScanResult, RedisStreamConsumer, RedisStreamGroup,
-    RedisStreamPage, RedisStreamPendingPage, RedisValue,
+    RedisStreamPage, RedisStreamPendingPage, RedisTransfer, RedisTransferResult, RedisValue,
 };
 
 #[tauri::command]
@@ -87,6 +87,28 @@ pub async fn redis_scan_values(
         count,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn redis_start_value_scan(
+    state: State<'_, Arc<AppState>>,
+    request: dbx_core::redis_ops::RedisValueScanRequest,
+) -> Result<String, String> {
+    Ok(dbx_core::redis_ops::redis_start_value_scan_core(state.inner().clone(), request).await)
+}
+
+#[tauri::command]
+pub async fn redis_next_value_scan(
+    state: State<'_, Arc<AppState>>,
+    scan_id: String,
+) -> Result<dbx_core::redis_ops::RedisValueScanUpdate, String> {
+    dbx_core::redis_ops::redis_next_value_scan_core(&state, &scan_id).await
+}
+
+#[tauri::command]
+pub async fn redis_cancel_value_scan(state: State<'_, Arc<AppState>>, scan_id: String) -> Result<(), String> {
+    dbx_core::redis_ops::redis_cancel_value_scan_core(&state, &scan_id).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -622,4 +644,18 @@ pub async fn redis_cluster_master_nodes(
     connection_id: String,
 ) -> Result<Vec<dbx_core::db::redis_driver::RedisNodeEndpoint>, String> {
     dbx_core::redis_ops::redis_cluster_master_nodes_core(&state, &connection_id).await
+}
+
+#[tauri::command]
+pub async fn redis_transfer_keys(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    db: u32,
+    key_raws: Vec<String>,
+    action: RedisTransfer,
+) -> Result<Vec<RedisTransferResult>, String> {
+    if let Some(command) = action.write_command() {
+        ensure_connection_writable(&state, &connection_id, command).await?;
+    }
+    dbx_core::redis_ops::redis_transfer_keys_core(&state, &connection_id, db, &key_raws, &action).await
 }

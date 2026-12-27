@@ -144,6 +144,10 @@ public abstract class ConfiguredJdbcAgent extends AbstractJdbcAgent {
             foreignKeys = Collections.emptyList();
         }
 
+        return renderTableDdl(schema, table, indexes, foreignKeys);
+    }
+
+    protected String renderTableDdl(String schema, String table, List<IndexInfo> indexes, List<ForeignKeyInfo> foreignKeys) {
         String tableComment = null;
         try {
             tableComment = getTableComment(schema, table);

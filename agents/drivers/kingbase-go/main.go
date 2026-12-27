@@ -152,6 +152,7 @@ type server struct {
 	infoColumnTypeUnsupported       bool
 	infoUdtNameUnsupported          bool
 	indexOrdinalityUnsupported      bool
+	indexOrdinalityCastUnsupported  bool
 	indexKeyCountUnsupported        bool
 	triggerPrettyUnsupported        bool
 	triggerInternalUnsupported      bool
@@ -529,6 +530,7 @@ func (s *server) connect(cp connectParams) error {
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.indexOrdinalityUnsupported = false
+	s.indexOrdinalityCastUnsupported = false
 	s.indexKeyCountUnsupported = false
 	s.triggerPrettyUnsupported = false
 	s.triggerInternalUnsupported = false
@@ -734,6 +736,7 @@ func (s *server) disconnect() error {
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.indexOrdinalityUnsupported = false
+	s.indexOrdinalityCastUnsupported = false
 	s.indexKeyCountUnsupported = false
 	s.triggerPrettyUnsupported = false
 	s.triggerInternalUnsupported = false
@@ -808,30 +811,17 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	start := time.Now()
 	sqlText := trimStatementSQL(opts.SQL)
 	if isQuerySQL(sqlText) {
-		rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
-		if err != nil {
-			return queryResult{}, err
+		result, resultErr = s.executeReadQuery(opts, sqlText, start)
+		if resultErr != nil && s.manualConn == nil && isGokbProtocolDesync(resultErr) {
+			// gokb flags the physical connection as bad when Kingbase sends a
+			// response sequence it does not expect (`unexpected message 'C' in
+			// simple query execution`). database/sql will not hand that
+			// connection out again, and replaying an ordinary read on the
+			// replacement session is safe. This turns a one-off protocol
+			// desync into a harmless retry instead of a failed statement.
+			return s.executeReadQuery(opts, sqlText, start)
 		}
-		defer func() {
-			// gokb surfaces errors raised after the first result set (e.g. a
-			// stored procedure that selects, then fails) only while draining
-			// the remaining protocol messages during Close, so the close error
-			// must replace an otherwise successful read.
-			if closeErr := rows.Close(); resultErr == nil && closeErr != nil {
-				resultErr = closeErr
-			}
-			result.Messages = messages.drain()
-			restore()
-			s.releaseConn(conn)
-			s.endOperation(cancel)
-		}()
-		maxRows := opts.MaxRows
-		if maxRows <= 0 {
-			maxRows = defaultMaxRows
-		}
-		result, err = readRows(rows, maxRows)
-		result.ExecutionTimeMS = time.Since(start).Milliseconds()
-		return result, err
+		return result, resultErr
 	}
 	conn, ctx, cancel, err := s.operationConn(opts.Schema, opts.TimeoutSecs)
 	if err != nil {
@@ -855,6 +845,49 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	}
 	affected, _ := execResult.RowsAffected()
 	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
+}
+
+// executeReadQuery runs one read-only statement and fully drains its result.
+func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.Time) (result queryResult, resultErr error) {
+	rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
+	if err != nil {
+		return queryResult{}, err
+	}
+	defer func() {
+		// gokb surfaces errors raised after the first result set (e.g. a
+		// stored procedure that selects, then fails) only while draining
+		// the remaining protocol messages during Close, so the close error
+		// must replace an otherwise successful read.
+		if closeErr := rows.Close(); resultErr == nil && closeErr != nil {
+			resultErr = closeErr
+		}
+		result.Messages = messages.drain()
+		restore()
+		s.releaseConn(conn)
+		s.endOperation(cancel)
+	}()
+	maxRows := opts.MaxRows
+	if maxRows <= 0 {
+		maxRows = defaultMaxRows
+	}
+	result, err = readRows(rows, maxRows)
+	result.ExecutionTimeMS = time.Since(start).Milliseconds()
+	return result, err
+}
+
+// isGokbProtocolDesync reports whether gokb aborted the connection because
+// Kingbase sent a response sequence it does not expect. The driver marks the
+// physical connection bad, so a read-only statement can be replayed safely on
+// a replacement session.
+func isGokbProtocolDesync(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, driver.ErrBadConn) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "unexpected message") && strings.Contains(message, "simple query execution")
 }
 
 func (s *server) queryRows(sqlText string, schema string, timeoutSecs int) (*sql.Rows, *sql.Conn, context.CancelFunc, error) {
@@ -1118,9 +1151,65 @@ func columnTypeNames(rows *sql.Rows) []string {
 	}
 	result := make([]string, len(types))
 	for i, columnType := range types {
-		result[i] = columnType.DatabaseTypeName()
+		result[i] = kingbaseResultTypeName(columnType.DatabaseTypeName())
 	}
 	return result
+}
+
+// kingbaseResultTypeNames maps the type names the driver reports, which are
+// PostgreSQL internal names such as int8, to the SQL names the DDL view prints
+// (e.g. bigint), so a query result and its table DDL agree on the same column
+// (issue #16626). Only names the two sides spell differently appear here, and
+// every target is one of kingbaseDataTypes, the type vocabulary the DDL and the
+// table editor share, so the three cannot drift apart again.
+//
+// date, time and timestamp are deliberately absent: normalizeValue decides how
+// a time.Time is formatted by comparing the type name against exactly those
+// words (isKingbaseTimezoneLessDateTime / isKingbaseTimeOnlyType), so the driver
+// spelling has to stay intact.
+//
+// Arrays are handled in kingbaseResultTypeName, which maps the element type and
+// keeps the array marker. User-defined, enum and composite types are left as
+// the driver reports them: the DDL prints them schema-qualified (public.myenum),
+// which needs the catalog rather than a name table, so that stays out of scope
+// here.
+var kingbaseResultTypeNames = map[string]string{
+	"bool":        "boolean",
+	"bpchar":      "character",
+	"float4":      "real",
+	"float8":      "double precision",
+	"int2":        "smallint",
+	"int4":        "integer",
+	"int8":        "bigint",
+	"timetz":      "time with time zone",
+	"timestamptz": "timestamp with time zone",
+	"varbit":      "bit varying",
+	"varchar":     "character varying",
+}
+
+func kingbaseResultTypeName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	lower := strings.ToLower(trimmed)
+	// The driver reports an array as its element type with a leading underscore
+	// (_int4); catalog queries and the DDL print the element type followed by
+	// []. Map the element type and keep the array marker so both views agree.
+	bracketArray := strings.HasSuffix(lower, "[]")
+	array := bracketArray
+	base := strings.TrimSuffix(lower, "[]")
+	if strings.HasPrefix(base, "_") && !bracketArray {
+		base = base[1:]
+		array = true
+	}
+	if mapped, ok := kingbaseResultTypeNames[base]; ok {
+		if array {
+			return mapped + "[]"
+		}
+		return mapped
+	}
+	if array && !bracketArray {
+		return base + "[]"
+	}
+	return trimmed
 }
 
 func (s *server) executeTransaction(params map[string]json.RawMessage) (result queryResult, resultErr error) {
@@ -1945,12 +2034,36 @@ func normalizeValue(value any, columnTypeName string) any {
 }
 
 func isKingbaseTimezoneLessDateTime(columnTypeName string) bool {
-	switch normalizedKingbaseColumnType(columnTypeName) {
-	case "DATE", "TIMESTAMP":
+	switch normalizedKingbaseTemporalType(columnTypeName) {
+	case "DATE", "TIMESTAMP", "TIMESTAMPWITHOUTTIMEZONE", "DATETIME", "DATETIMEWITHOUTTIMEZONE":
 		return true
 	default:
 		return false
 	}
+}
+
+// normalizedKingbaseTemporalType removes schema qualification, spaces and precision
+// modifiers such as `(6)` while keeping the `without time zone` wording. gokb can
+// return `datetime` from MySQL-compatible Kingbase and `timestamp(3) without time
+// zone` from PostgreSQL-compatible mode; both are wall-clock columns.
+func normalizedKingbaseTemporalType(columnTypeName string) string {
+	normalized := normalizedKingbaseColumnType(columnTypeName)
+	if index := strings.LastIndexByte(normalized, '.'); index >= 0 {
+		normalized = normalized[index+1:]
+	}
+	for {
+		open := strings.IndexByte(normalized, '(')
+		if open < 0 {
+			break
+		}
+		closeOffset := strings.IndexByte(normalized[open:], ')')
+		if closeOffset < 0 {
+			normalized = normalized[:open]
+			break
+		}
+		normalized = normalized[:open] + normalized[open+closeOffset+1:]
+	}
+	return normalized
 }
 
 // isKingbaseTimeOnlyType matches the type names a "time" column can carry: the
@@ -2142,7 +2255,31 @@ func metadataListConstraintsFromParams(params map[string]json.RawMessage) metada
 }
 
 func errorResponse(id json.RawMessage, err error) response {
-	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: err.Error()}}
+	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: rpcErrorMessage(err)}}
+}
+
+// rpcErrorMessage keeps the server-reported cursor position from Kingbase's
+// PostgreSQL-compatible error packet. gokb exposes the Position field on its
+// typed error, but its Error() string intentionally contains only the primary
+// message. The position is part of the user-facing diagnostic because DBX can
+// map it back to the SQL editor.
+func rpcErrorMessage(err error) string {
+	if err == nil {
+		return "unknown error"
+	}
+	message := err.Error()
+	var driverErr *gokb.Error
+	if !errors.As(err, &driverErr) {
+		return message
+	}
+	position := strings.TrimSpace(driverErr.Position)
+	if position == "" || strings.Contains(strings.ToLower(message), "position:") {
+		return message
+	}
+	if _, parseErr := strconv.ParseUint(position, 10, 32); parseErr != nil {
+		return message
+	}
+	return message + "\n  Position: " + position
 }
 
 func trimStatementSQL(sqlText string) string {

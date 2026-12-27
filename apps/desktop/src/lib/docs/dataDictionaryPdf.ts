@@ -76,13 +76,17 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+// Helvetica AFM advance widths (/1000 em), ASCII 0x20–0x7E. Widths below the
+// real glyph advance make the following CJK run overlap the ASCII tail (#17053).
+const HELVETICA_WIDTHS = [
+  278, 278, 355, 556, 556, 889, 667, 222, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611,
+  278, 278, 278, 469, 556, 222, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+] as const;
+
 function charWidth(char: string, size: number): number {
   const code = char.codePointAt(0) ?? 0;
   if (code >= 128) return size;
-  if ("ilj.,:;!'|".includes(char)) return size * 0.28;
-  if (char === " ") return size * 0.28;
-  if ("mwMW@%".includes(char)) return size * 0.78;
-  return size * 0.52;
+  return (HELVETICA_WIDTHS[code - 0x20] ?? 556) * size * 0.001;
 }
 
 function textWidth(text: string, size: number): number {
@@ -209,12 +213,16 @@ function renderToc(entries: TocEntry[], labels: DataDictionaryLabels, page: { wi
   return pages;
 }
 
-function orangeHeading(commands: string[], x: number, y: number, width: number, text: string, size: number): number {
+function orangeHeading(commands: string[], x: number, y: number, width: number, text: string, size: number, rule = true): number {
   commands.push(textOp(x, y, size, text, ORANGE));
-  const textW = Math.min(textWidth(text, size), width - 24);
-  const lineY = y + size * 0.35;
-  commands.push(`${ORANGE} RG 1.4 w ${num(x + textW + 8)} ${num(lineY)} m ${num(x + width - 6)} ${num(lineY)} l S`);
-  commands.push(`${ORANGE} rg ${num(x + width - 3.5)} ${num(lineY)} 3.2 0 360 arc f`);
+  // Table titles read as section labels; the full-width rule behind them only
+  // added visual noise (#15861). Contents/introduction headings keep it.
+  if (rule) {
+    const textW = Math.min(textWidth(text, size), width - 24);
+    const lineY = y + size * 0.35;
+    commands.push(`${ORANGE} RG 1.4 w ${num(x + textW + 8)} ${num(lineY)} m ${num(x + width - 6)} ${num(lineY)} l S`);
+    commands.push(`${ORANGE} rg ${num(x + width - 3.5)} ${num(lineY)} 3.2 0 360 arc f`);
+  }
   return y - size - 8;
 }
 
@@ -268,7 +276,7 @@ function flowObjects(tables: DictionaryTable[], labels: DataDictionaryLabels, la
     ensure(layout.headingSize + 20);
     if (!cursor.bookmark) cursor.bookmark = qualifiedObjectName(table);
     placed.push({ table, page: pages.length });
-    cursor.y = orangeHeading(cursor.commands, margin, cursor.y, page.width - margin * 2, title, layout.headingSize);
+    cursor.y = orangeHeading(cursor.commands, margin, cursor.y, page.width - margin * 2, title, layout.headingSize, false);
     cursor.y -= 6;
     if (table.note) {
       for (const line of wrap(table.note, layout.bodySize, page.width - margin * 2)) {
@@ -330,6 +338,20 @@ function yesNo(value: boolean, labels: DataDictionaryLabels): string {
   return value ? labels.yes : labels.no;
 }
 
+/**
+ * Baseline of the first line of a cell's wrapped text.
+ *
+ * The wrapped text is modelled as one ~1em ink block per line stacked at
+ * `linePitch`. The 0.78em ascent / 0.22em descent approximates the two embedded
+ * faces (STSong-Light 0.88/0.12, Helvetica 0.72/0.21). Placing the baseline by
+ * descent from the bottom of a block that is itself centered in the row keeps
+ * single- and multi-line cells visually centered (#15861).
+ */
+export function rowTextFirstBaseline(boxBottom: number, rowHeight: number, lineCount: number, linePitch: number, size: number): number {
+  const block = lineCount * linePitch - 3;
+  return boxBottom + (rowHeight - block) / 2 + size * 0.22 + (lineCount - 1) * linePitch;
+}
+
 function drawTable(cursor: { commands: string[]; y: number }, rows: string[][], x: number, width: number, size: number, bottom: number, nextPage: () => void, ensure: (height: number) => void, weights?: number[]): number {
   if (rows.length === 0 || !rows[0]) return cursor.y;
   const header = rows[0];
@@ -350,8 +372,6 @@ function drawTable(cursor: { commands: string[]; y: number }, rows: string[][], 
     cursor.commands.push(`${GRID} RG 0.7 w ${num(x)} ${num(boxY)} ${num(width)} ${num(painted.height)} re S`);
     let columnX = x;
     const linePitch = size + 3;
-    const block = painted.wrapped.reduce((max, cell) => Math.max(max, cell.length), 1) * linePitch - 3;
-    const firstBaseline = boxY + (painted.height - block) / 2 + size * 0.78;
     painted.wrapped.forEach((cell, index) => {
       if (index > 0) cursor.commands.push(`${GRID} RG 0.5 w ${num(columnX)} ${num(boxY)} m ${num(columnX)} ${num(boxY + painted.height)} l S`);
       if (cell.length === 1 && cell[0] === CHECK) {
@@ -359,6 +379,10 @@ function drawTable(cursor: { commands: string[]; y: number }, rows: string[][], 
         const markY = boxY + painted.height / 2;
         cursor.commands.push(`${INK} RG 1.15 w ${num(markX - 3.4)} ${num(markY - 0.4)} m ${num(markX - 0.8)} ${num(markY - 3.2)} l ${num(markX + 4.2)} ${num(markY + 3.2)} l S`);
       } else {
+        // Each cell centers its own wrapped block. Sharing one row-level
+        // baseline (max line count) left short cells glued to the first line of
+        // their tall neighbours instead of centered (#15861).
+        const firstBaseline = rowTextFirstBaseline(boxY, painted.height, cell.length, linePitch, size);
         cell.forEach((line, lineIndex) => {
           const lineWidth = textWidth(line, size);
           const textX = columnX + Math.max(3, (widths[index]! - lineWidth) / 2);

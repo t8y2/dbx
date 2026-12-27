@@ -51,13 +51,19 @@ export function pluginHostUrlUpdate(input: string, host: PluginFormField, fields
   }
 
   // A change of protocol can reveal a different port or path field.
-  const port = fields.find((field) => field.binding === "port" && field.type === "number" && visible(field));
+  // The last visible binding is the one saved by buildPluginConnectionConfig.
+  const reversed = fields.slice().reverse();
+  const endpoint = (binding: "host" | "port") => reversed.find((field) => field.binding === binding && visible(field));
+  const port = endpoint("port");
+  if (port && port.type !== "number") return;
   if (port) next[port.key] = url.port;
   const path = configField(pathKeys);
   if (path && (path.type === "text" || path.type === "textarea" || path.options?.some(({ value }) => value === url.path))) next[path.key] = url.path;
 
   // A provider with just a host field may parse the URL itself.
   if (!port && !protocol && !path) return;
+  // A path or port can change field visibility again. Leave ambiguous URLs intact.
+  if (endpoint("host")?.key !== host.key || endpoint("port") !== port) return;
   const missingProtocol = !!protocol && String(next[protocol.key]).toLowerCase() !== url.protocol;
   const missingPath = path ? next[path.key] !== url.path : !!url.path;
   return { values: next, incomplete: (!port && url.explicitPort) || missingProtocol || missingPath };

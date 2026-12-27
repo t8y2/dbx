@@ -4817,9 +4817,18 @@ const connectionLabelSmallClass = `${connectionLabelClass} text-xs`;
 const connectionLabelTopClass = `${connectionLabelClass} mt-2`;
 const connectionLabelSmallPaddedClass = `${connectionLabelClass} pt-2 text-xs`;
 
+// The dialog owns the name input. Keep provider conditions, URL edits and save
+// in sync even when the manifest binds the name under a different key.
+const pluginDialogValues = computed(() => {
+  const values = { ...pluginFormValues.value };
+  for (const field of selectedPluginProvider.value?.contribution.fields ?? []) {
+    if (field.binding === "name") values[field.key] = form.value.name;
+  }
+  return values;
+});
+
 function pluginFieldValue(field: PluginFormField): PluginFormFieldValue {
-  if (field.binding === "name") return form.value.name;
-  return pluginFormValues.value[field.key] ?? field.default ?? undefined;
+  return pluginDialogValues.value[field.key] ?? field.default ?? undefined;
 }
 
 function pluginFieldHasValue(field: PluginFormField): boolean {
@@ -5399,12 +5408,8 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
       const missingField = entry.contribution.fields.find((field) => pluginFieldVisible(field) && pluginFieldRequired(field) && !pluginFieldHasValue(field));
       if (missingField) throw new Error(t("connection.pluginRequiredField", { field: missingField.label }));
     }
-    const values = { ...pluginFormValues.value };
-    for (const field of entry.contribution.fields) {
-      if (field.binding === "name") values[field.key] = form.value.name;
-    }
     const existing = props.editConfig?.db_type === "plugin" && props.editConfig.plugin_id === entry.plugin.manifest.id && props.editConfig.plugin_connection_provider === entry.contribution.id ? props.editConfig : undefined;
-    config = buildPluginConnectionConfig(entry.plugin.manifest.id, entry.contribution, values, existing) as LegacyConnectionConfig;
+    config = buildPluginConnectionConfig(entry.plugin.manifest.id, entry.contribution, pluginDialogValues.value, existing) as LegacyConnectionConfig;
     // buildPluginConnectionConfig already mirrored the provider's resolved
     // connect_timeout_secs (declared default or advanced-form value) into the
     // typed field; capture it before the generic form overwrite below.
@@ -8387,7 +8392,7 @@ function openExternalUrl(url: string) {
                 <template v-if="isPluginConnection">
                   <PluginConnectionFields
                     v-if="selectedPluginProvider"
-                    :model-value="pluginFormValues"
+                    :model-value="pluginDialogValues"
                     :contribution="selectedPluginProvider.contribution"
                     :hidden-bindings="['name']"
                     layout="connection-dialog"

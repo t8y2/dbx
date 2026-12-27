@@ -21,6 +21,7 @@ import type {
 import { DEFAULT_MANUAL_TRANSACTION_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
 import { uuid } from "@/lib/common/utils";
 import { clonePluginData } from "./pluginData";
+import { pluginFieldIsVisible } from "./pluginFieldConditions";
 
 const PLUGIN_CONNECTION_PROVIDER_OPTION_PREFIX = "plugin-provider:";
 
@@ -300,6 +301,9 @@ export function buildPluginConnectionConfig(pluginId: string, contribution: Plug
     is_production: existing?.is_production || false,
     production_databases: existing?.production_databases || [],
   };
+  const resolve = (key: string) => contribution.fields.find((field) => field.key === key);
+  const read = (key: string) => values[key] ?? resolve(key)?.default ?? undefined;
+  const visibleEndpoints = new Set<string>();
   for (const field of contribution.fields) {
     // A `null` coming from the form (or from a host that hydrated absent
     // defaults as `null`) means "unset": fall back to the declared default and
@@ -307,6 +311,13 @@ export function buildPluginConnectionConfig(pluginId: string, contribution: Plug
     const raw = values[field.key];
     const value = raw === null ? undefined : (raw ?? field.default ?? undefined);
     const binding = effectiveFieldBinding(field);
+    // Mutually exclusive fields can share a host or port. A hidden default
+    // must not replace a visible value. If all are hidden, keep the existing
+    // last-field behavior so editing unrelated settings preserves the endpoint.
+    if (binding === "host" || binding === "port") {
+      if (pluginFieldIsVisible(field, read, resolve)) visibleEndpoints.add(binding);
+      else if (visibleEndpoints.has(binding)) continue;
+    }
     if (binding === "config") {
       if (value === undefined) delete externalConfig[field.key];
       else externalConfig[field.key] = value;

@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import { createApp, h, ref, type App } from "vue";
+import { createApp, h, nextTick, ref, type App } from "vue";
 import { createI18n } from "vue-i18n";
 import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import en from "@/i18n/locales/en";
-import type { ConnectionConfig } from "@/types/database";
+import { buildPluginConnectionConfig } from "@/lib/plugins/frontendPlugin";
+import type { ConnectionConfig, InstalledPlugin, PluginConnectionProviderContribution } from "@/types/database";
 import ConnectionDialog from "./ConnectionDialog.vue";
 
 const mocks = vi.hoisted(() => {
@@ -41,7 +42,7 @@ const mocks = vi.hoisted(() => {
     api: {
       connectionParameters: vi.fn(async () => ({ available: true, parameters: [] })),
       listenAgentInstallProgress: vi.fn(async () => () => {}),
-      listPlugins: vi.fn(async () => []),
+      listPlugins: vi.fn(async (): Promise<InstalledPlugin[]> => []),
       listJdbcDrivers: vi.fn(async () => []),
       listJdbcMavenBundles: vi.fn(async () => []),
       listJdbcLocalBundles: vi.fn(async () => []),
@@ -62,7 +63,6 @@ vi.mock("./ConnectionWatermarkSettings.vue", () => ({ default: { render: () => n
 vi.mock("@/components/common/VisibleNameChecklist.vue", () => ({ default: { render: () => null } }));
 vi.mock("./SavePasswordCheckbox.vue", () => ({ default: { render: () => null } }));
 vi.mock("@/components/icons/DatabaseIcon.vue", () => ({ default: { render: () => null } }));
-vi.mock("@/components/plugins/PluginConnectionFields.vue", () => ({ default: { render: () => null } }));
 vi.mock("@/components/plugins/PluginIcon.vue", () => ({ default: { render: () => null } }));
 vi.mock("@/components/editor/DangerConfirmDialog.vue", () => ({ default: { render: () => null } }));
 vi.mock("@/components/sidebar/VisibleSchemasDialog.vue", () => ({ default: { render: () => null } }));
@@ -88,6 +88,7 @@ afterEach(() => {
   app?.unmount();
   app = undefined;
   document.body.replaceChildren();
+  mocks.api.listPlugins.mockReset();
   vi.clearAllMocks();
 });
 
@@ -109,4 +110,45 @@ it("opens the parameter editor on the charset row when requested for an existing
   await vi.waitFor(() => expect(document.querySelector("[role='region'][aria-label='Selected parameter']")).toBeNull());
   expect(document.querySelector("[role='dialog']")?.textContent).toContain("Edit Connection");
   expect(open.value).toBe(true);
+});
+
+it.each([
+  ["Basic", "Advanced", "/admin"],
+  ["Advanced", "Basic", "/previous"],
+])("uses the edited name for plugin URL path visibility when switching from %s to %s", async (initial, edited, expectedPath) => {
+  const provider: PluginConnectionProviderContribution = {
+    type: "connection-provider",
+    id: "test",
+    database_type: "test",
+    label: "Test",
+    fields: [
+      { key: "profile", label: "Name", type: "text", binding: "name" },
+      { key: "address", label: "Host", type: "text", binding: "host" },
+      { key: "listener", label: "Port", type: "number", binding: "port" },
+      { key: "context_path", label: "Path", type: "text", binding: "config", visible_when: { field: "profile", one_of: ["Advanced"] } },
+    ],
+  };
+  mocks.api.listPlugins.mockResolvedValue([{ compatibility: { compatible: true }, manifest: { id: "example.plugin", name: "Example", version: "1.0.0", drivers: [], contributions: [provider] } }]);
+  const editConfig = buildPluginConnectionConfig("example.plugin", provider, { profile: initial, address: "old.example", context_path: "/previous" });
+  mocks.connection.getConfig.mockReturnValue(editConfig);
+  app = createApp({ render: () => h(TooltipProvider, null, () => h(ConnectionDialog, { open: true, editConfig })) });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  app.mount(document.body.appendChild(document.createElement("div")));
+
+  await vi.waitFor(() => expect(document.querySelector("#test-address")).not.toBeNull());
+  const name = document.querySelector<HTMLInputElement>(`input[placeholder="${en.connection.namePlaceholder}"]`)!;
+  const rename = async (value: string) => {
+    name.value = value;
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+  };
+  await rename(edited);
+  const address = document.querySelector<HTMLInputElement>("#test-address")!;
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { getData: () => "https://service.example:9443/admin" } });
+  address.dispatchEvent(paste);
+  await nextTick();
+  expect(address.value).toBe("service.example");
+  if (edited === "Basic") await rename("Advanced");
+  expect(document.querySelector<HTMLInputElement>("#test-context_path")?.value).toBe(expectedPath);
 });

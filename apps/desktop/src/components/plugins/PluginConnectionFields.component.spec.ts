@@ -117,6 +117,55 @@ it("selects a protocol before checking the visibility of path fields and resets 
   expect(toast).not.toHaveBeenCalled();
 });
 
+it("saves the visible endpoint when protocol-specific ports and hidden hosts share bindings", async () => {
+  const fields = [
+    host,
+    scheme,
+    { ...host, key: "other_host", default: "unused.test", visible_when: { field: "scheme", one_of: ["other"] } },
+    { ...port, key: "https_port", visible_when: { field: "scheme", one_of: ["HTTPS"] } },
+    { ...port, key: "http_port", default: 80, visible_when: { field: "scheme", one_of: ["HTTP"] } },
+  ];
+  const { paste, config, values } = mount(fields, { scheme: "HTTP", http_port: 8080 });
+  expect(paste("https://first.test:9443")).toBe(true);
+  await nextTick();
+  expect(values.value).toMatchObject({ scheme: "HTTPS", https_port: 9443, http_port: 8080 });
+  expect(config()).toMatchObject({ host: "first.test", port: 9443 });
+  expect(paste("http://second.test:8181")).toBe(true);
+  await nextTick();
+  expect(values.value).toMatchObject({ scheme: "HTTP", https_port: 9443, http_port: 8181 });
+  expect(config()).toMatchObject({ host: "second.test", port: 8181 });
+  expect(toast).not.toHaveBeenCalled();
+});
+
+it("uses the same final visible port for autofill and submission", () => {
+  const { paste, config, values } = mount([host, port, { ...port, key: "override" }], { listener: 80 });
+  expect(paste("https://service.test:9443")).toBe(true);
+  expect(values.value).toMatchObject({ listener: 80, override: 9443 });
+  expect(config().port).toBe(9443);
+});
+
+it("preserves the existing port when all port bindings are hidden and warns about the omitted port", () => {
+  const hidden = { field: "scheme", one_of: ["HTTP"] };
+  const { paste, config, values } = mount([host, scheme, { ...port, visible_when: hidden }, { ...port, key: "override", visible_when: hidden }], { scheme: "HTTP", listener: 80, override: 8181 });
+  expect(paste("https://service.test:9443")).toBe(true);
+  expect(values.value).toMatchObject({ listener: 80, override: 8181 });
+  expect(config()).toMatchObject({ host: "service.test", port: 8181 });
+  expect(toast).toHaveBeenCalledOnce();
+});
+
+it("leaves a pasted URL intact when filling the path would switch the active port", () => {
+  const adminPort = { ...port, key: "admin_port", visible_when: { field: "context_path", one_of: ["/admin"] } };
+  const { paste, update } = mount([host, scheme, port, path, adminPort], { listener: 80, admin_port: 8080 });
+  expect(paste("https://service.test:9443/admin")).toBe(false);
+  expect(update).not.toHaveBeenCalled();
+});
+
+it("leaves a pasted URL intact if the protocol would switch to a different host", () => {
+  const { paste, update } = mount([{ ...host, visible_when: { field: "scheme", one_of: ["HTTP"] } }, scheme, { ...host, key: "https_host", visible_when: { field: "scheme", one_of: ["HTTPS"] } }, port], { scheme: "HTTP" });
+  expect(paste("https://service.test:9443")).toBe(false);
+  expect(update).not.toHaveBeenCalled();
+});
+
 it.each(["https://example.org", "http://[::1]/app:8080"])("allows a provider without a port binding to derive its default from %s", (url) => {
   const { paste, values } = mount([host, scheme, path]);
   expect(paste(url)).toBe(true);

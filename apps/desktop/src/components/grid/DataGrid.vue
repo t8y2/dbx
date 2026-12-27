@@ -425,6 +425,7 @@ import {
   type DataGridCopyPreference,
   type DataGridPrimaryKeyMode,
   type DataGridSmartSingleColumnFormat,
+  type DataGridSmartMultiColumnFormat,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 import { columnNamesForCopy, formatColumnNamesForCopy, type ColumnNameCopyQuoteStyle, type ColumnNameCopySeparator } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { DATA_GRID_ROW_NUM_WIDTH, dataGridRowNumberColumnWidth, resolveDataGridMaxRowNumber, useDataGridColumnResize } from "@/composables/useDataGridColumnResize";
@@ -10972,6 +10973,7 @@ const {
   visibleColumnIndexes,
   extractorOptions: computed(() => settingsStore.editorSettings.dataGridExtractorOptions),
   smartSingleColumnFormat: computed(() => settingsStore.editorSettings.dataGridSmartSingleColumnFormat),
+  smartMultiColumnFormat: computed(() => settingsStore.editorSettings.dataGridSmartMultiColumnFormat),
   sql: computed(() => props.sql),
   exportSql: computed(() => props.exportSql),
   pageSql: computed(() => props.pageSql),
@@ -11240,10 +11242,17 @@ function sqlInsertExtractorOptions(primaryKeyMode: DataGridPrimaryKeyMode) {
   };
 }
 
-function saveExtractorConfiguration(value: { preference: DataGridCopyPreference; singleColumnFormat: DataGridSmartSingleColumnFormat; options: typeof settingsStore.editorSettings.dataGridExtractorOptions; visibleCopyExtractors: typeof settingsStore.editorSettings.dataGridVisibleCopyExtractors }) {
+function saveExtractorConfiguration(value: {
+  preference: DataGridCopyPreference;
+  singleColumnFormat: DataGridSmartSingleColumnFormat;
+  multiColumnFormat: DataGridSmartMultiColumnFormat;
+  options: typeof settingsStore.editorSettings.dataGridExtractorOptions;
+  visibleCopyExtractors: typeof settingsStore.editorSettings.dataGridVisibleCopyExtractors;
+}) {
   settingsStore.updateEditorSettings({
     dataGridCopyExtractor: value.preference,
     dataGridSmartSingleColumnFormat: value.singleColumnFormat,
+    dataGridSmartMultiColumnFormat: value.multiColumnFormat,
     dataGridExtractorOptions: value.options,
     dataGridVisibleCopyExtractors: value.visibleCopyExtractors,
   });
@@ -19926,6 +19935,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       mode="configure"
       :preference="selectedCopyPreference"
       :single-column-format="settingsStore.editorSettings.dataGridSmartSingleColumnFormat"
+      :multi-column-format="settingsStore.editorSettings.dataGridSmartMultiColumnFormat"
       :source-table-name="props.tableMeta?.tableName"
       :database-type="props.databaseType"
       :visible-copy-extractors="settingsStore.editorSettings.dataGridVisibleCopyExtractors"

@@ -4141,6 +4141,7 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Соответствует шаблону LIKE",
     filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
     appendNextPage: "Добавить следующую страницу",
+    copyExtractorMultiColumnFormat: "Многоколоночный формат умного копирования",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

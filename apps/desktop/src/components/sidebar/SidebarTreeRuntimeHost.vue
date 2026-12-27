@@ -16,6 +16,9 @@ import { useSidebarConnectionMutationRuntime } from "@/composables/useSidebarCon
 import { useSidebarDatabaseSpecificMutationRuntime } from "@/composables/useSidebarDatabaseSpecificMutationRuntime";
 import { useSidebarTableMutationRuntime } from "@/composables/useSidebarTableMutationRuntime";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
+import { useRoutineBackup, type RoutineBackupSource, type RoutineBackupTarget } from "@/composables/useRoutineBackup";
+import { supportsRoutineBackup, type RoutineBackupObjectType } from "@/lib/routine/routineBackup";
+import RoutineBackupDialog from "@/components/objects/RoutineBackupDialog.vue";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { connectionColorOptions } from "@/lib/connection/connectionColors";
 import { useSidebarTreeToolRuntime } from "@/composables/useSidebarTreeToolRuntime";
@@ -511,6 +514,7 @@ const settingsStore = useSettingsStore();
 const savedSqlStore = useSavedSqlStore();
 
 const { toast, dismissToast } = useToast();
+const routineBackup = useRoutineBackup();
 const installedPlugins = ref<InstalledPlugin[]>([]);
 const sidebarPluginRegistry = computed(() => createFrontendPluginRegistry(installedPlugins.value, appLocale.value));
 const pluginDialog = shallowRef<{ plugin: InstalledPlugin; contribution: PluginWorkbenchContribution; context: PluginWorkbenchContext; title: string } | null>(null);
@@ -1755,6 +1759,74 @@ function viewClipboardMenuItem(node: TreeNode): ContextMenuItem | null {
   return viewTransferPrefill() ? { sidebarActionId: "contextMenu.pasteView", label: t("contextMenu.pasteView"), icon: Clipboard, action: requestPasteTreeClipboard } : null;
 }
 
+function routineBackupSourceForNode(node: TreeNode): RoutineBackupSource | null {
+  if (node.type !== "procedure" && node.type !== "function") return null;
+  if (!node.connectionId || !node.database || node.parentType === "package") return null;
+  const config = connectionStore.getConfig(node.connectionId);
+  if (!supportsRoutineBackup(effectiveDatabaseTypeForConnection(config) ?? config?.db_type)) return null;
+  return {
+    connectionId: node.connectionId,
+    database: node.database,
+    schema: node.schema || node.database,
+    name: node.objectName || node.label,
+    objectType: node.type === "procedure" ? "PROCEDURE" : "FUNCTION",
+    signature: node.signature,
+  };
+}
+
+function routineCopyMenuItem(node: TreeNode): ContextMenuItem | null {
+  const source = routineBackupSourceForNode(node);
+  if (!source) return null;
+  return {
+    sidebarActionId: "contextMenu.copyRoutine",
+    label: t("contextMenu.copyRoutine", { type: t(source.objectType === "PROCEDURE" ? "objects.procedure" : "objects.function") }),
+    icon: Copy,
+    action: () => {
+      connectionStore.treeClipboard = {
+        kind: "routine-copy",
+        connectionId: source.connectionId,
+        database: source.database,
+        schema: source.schema,
+        objectName: source.name,
+        objectType: source.objectType,
+        signature: source.signature,
+      };
+      toast(t("connection.copied"), 2000);
+    },
+  };
+}
+
+function routineBackupTargetForNode(node: TreeNode): RoutineBackupTarget | null {
+  if (!node.connectionId || !node.database) return null;
+  return {
+    connectionId: node.connectionId,
+    database: node.database,
+    schema: normalizeTreeClipboardSchema(node.connectionId, node.database, node.schema),
+  };
+}
+
+function routineNameExistsInTree(target: RoutineBackupTarget, objectType: RoutineBackupObjectType, name: string): boolean {
+  const wantedType = objectType === "PROCEDURE" ? "procedure" : "function";
+  const scan = (nodes: TreeNode[]): boolean =>
+    nodes.some((node) => {
+      if (node.connectionId === target.connectionId && node.database === target.database && node.type === wantedType && (node.objectName || node.label) === name && (!target.schema || !node.schema || node.schema === target.schema)) return true;
+      return node.children ? scan(node.children) : false;
+    });
+  return scan(connectionStore.treeNodes);
+}
+
+function refreshRoutineBackupList(target: RoutineBackupTarget) {
+  void connectionStore.refreshObjectListTreeNode(target.connectionId, target.database, target.schema);
+}
+
+function routinePasteMenuItem(node: TreeNode): ContextMenuItem | null {
+  const clipboard = connectionStore.treeClipboard;
+  if (clipboard?.kind !== "routine-copy") return null;
+  if (!supportsRoutineBackup(databaseTypeForNode(node))) return null;
+  if (node.type !== "database" && node.type !== "schema" && node.type !== "group-procedures" && node.type !== "group-functions") return null;
+  return { sidebarActionId: "contextMenu.pasteRoutine", label: t("contextMenu.pasteRoutine"), icon: Clipboard, action: requestPasteTreeClipboard };
+}
+
 function canPasteTreeClipboardToCurrentNode(): boolean {
   return currentDatabaseType() !== "victoriametrics" && tableClipboardMatchesTarget(normalizedTreeClipboardTableEntries(), pasteTableTargetContext());
 }
@@ -1820,6 +1892,20 @@ function requestPasteTreeClipboard(): boolean {
     const prefill = viewTransferPrefill();
     if (!prefill) return false;
     connectionStore.transferSource = prefill;
+    return true;
+  }
+  if (clipboard?.kind === "routine-copy") {
+    const source: RoutineBackupSource = {
+      connectionId: clipboard.connectionId,
+      database: clipboard.database,
+      schema: clipboard.schema,
+      name: clipboard.objectName,
+      objectType: clipboard.objectType,
+      signature: clipboard.signature,
+    };
+    const target = routineBackupTargetForNode(activeNode.value);
+    if (!target) return false;
+    routineBackup.openBackup(source, target, { nameExists: (name) => routineNameExistsInTree(target, clipboard.objectType, name), onSaved: () => refreshRoutineBackupList(target) });
     return true;
   }
   if (clipboard?.kind !== "table-copy") return false;
@@ -5427,6 +5513,12 @@ async function confirmDropTableChildObject() {
     await executeTreeNodeSqlWithProductionGuard(node, sql, { database: node.database, schema: node.schema });
     toast(t("contextMenu.dropTableChildObjectSuccess", { name: options.name }), 3000);
     connectionStore.removeTreeNode(node.id);
+    try {
+      await refreshTableList(node);
+    } catch (error: any) {
+      // DROP already succeeded; the row stays removed when metadata refresh fails.
+      toast(t("contextMenu.objectDropRefreshFailed", { message: error?.message || String(error) }), { persistent: true });
+    }
     releaseActiveNodeReference([node.id]);
   } catch (e: any) {
     toast(t("contextMenu.tableOperationFailed", { message: e?.message || String(e) }), { persistent: true });
@@ -5559,14 +5651,21 @@ async function confirmBatchDrop() {
         target: targets.map((t) => t.label).join(", "),
       }).catch((err) => console.warn("[DBX] failed to record batch drop history", err));
 
+      const refreshScopes = new Map<string, TreeNode>();
       for (const target of result.succeeded) {
         closeDroppedTableObjectTabsForNode(target);
         connectionStore.removeTreeNode(target.id);
         releaseActiveNodeReference([target.id]);
+        if (target.connectionId && target.database) refreshScopes.set(`${target.connectionId}:${target.database}:${target.schema ?? ""}`, target);
       }
       if (result.failed) throw result.failed;
       toast(t("contextMenu.batchDropSuccess", { count: result.succeeded.length }), 3000);
       showBatchDropConfirm.value = false;
+      const refreshResults = await Promise.allSettled([...refreshScopes.values()].map((target) => refreshTableList(target)));
+      const refreshFailure = refreshResults.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (refreshFailure) {
+        toast(t("contextMenu.objectDropRefreshFailed", { message: refreshFailure.reason?.message || String(refreshFailure.reason) }), { persistent: true });
+      }
       return;
     }
     const refreshScopes = new Map<string, TreeNode>();
@@ -9486,6 +9585,19 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     }
     items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
+    const routineSource = routineBackupSourceForNode(node);
+    if (routineSource) {
+      items.push({
+        sidebarActionId: "contextMenu.createRoutineBackup",
+        label: t("contextMenu.createRoutineBackup"),
+        icon: CopyPlus,
+        action: () => {
+          const target = routineBackupTargetForNode(node);
+          if (!target) return;
+          routineBackup.openBackup(routineSource, target, { nameExists: (name) => routineNameExistsInTree(target, routineSource.objectType, name), onSaved: () => refreshRoutineBackupList(target) });
+        },
+      });
+    }
     if (!isPackageMember) {
       items.push({ label: t("diff.title"), action: openSchemaDiffForRoutine, icon: ArrowRightLeft });
     }
@@ -9853,7 +9965,9 @@ const sidebarMenuFactories: readonly SidebarMenuFactory[] = [buildConnectionSide
 function treeItemMenuItems(): ContextMenuItem[] {
   const node = activeNode.value;
   const viewClipboardItem = viewClipboardMenuItem(node);
-  const items: ContextMenuItem[] = viewClipboardItem ? [viewClipboardItem] : [];
+  const routineCopyItem = routineCopyMenuItem(node);
+  const routinePasteItem = routinePasteMenuItem(node);
+  const items: ContextMenuItem[] = [viewClipboardItem, routineCopyItem, routinePasteItem].filter((item): item is ContextMenuItem => !!item);
   const batchDropCount = selectedBatchDropTargets().length;
   const batchEmptyCount = selectedBatchEmptyTargets().length;
   const batchTruncateCount = selectedBatchTruncateTargets().length;
@@ -10273,6 +10387,16 @@ defineExpose({
 </script>
 
 <template>
+  <RoutineBackupDialog
+    :open="routineBackup.state.open"
+    :initial-name="routineBackup.state.initialName"
+    :source-label="routineBackup.state.sourceLabel"
+    :object-type="routineBackup.state.objectType"
+    :busy="routineBackup.state.busy"
+    :error="routineBackup.state.error"
+    @update:open="routineBackup.state.open = $event"
+    @confirm="(name: string) => void routineBackup.confirm(name)"
+  />
   <DangerConfirmDialog
     v-model:open="cloneDialogOpen"
     :title="t(cloneDialogState?.failure ? 'oceanbaseCloneDialog.failed' : 'oceanbaseCloneDialog.title')"

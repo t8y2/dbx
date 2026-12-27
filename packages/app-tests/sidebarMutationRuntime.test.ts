@@ -91,6 +91,11 @@ test("object drops distinguish completed deletes from sidebar refresh failures",
   assert.doesNotMatch(refreshBranch, /for \(const target of refreshScopes\.values\(\)\) \{\s*await refreshTableList/);
 });
 
+test("table-child object drops refresh the sidebar object list after removal", () => {
+  const dropChild = functionBody("confirmDropTableChildObject");
+  assert.match(dropChild, /removeTreeNode\(node\.id\)[\s\S]*?try \{[\s\S]*?await refreshTableList\(node\)[\s\S]*?catch \(error: any\) \{[\s\S]*?objectDropRefreshFailed[\s\S]*?releaseActiveNodeReference\(\[node\.id\]\)/);
+});
+
 test("all locales define the object drop refresh warning with its message placeholder", () => {
   for (const [locale, source] of Object.entries(localeSources)) {
     const keys = source.match(/\bobjectDropRefreshFailed\s*:/g) ?? [];

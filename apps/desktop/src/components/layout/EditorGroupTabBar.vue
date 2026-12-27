@@ -91,6 +91,8 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { QUERY_TAB_GROUP_SELECT_EVENT, QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
+import { filterTabsByOverflowScope, type TabOverflowScope } from "@/lib/tabs/tabListScope";
+import { databaseTabGroupKey as resolveDatabaseTabGroupKey, isConnectionlessPluginTab, tabGroupKeyFor } from "@/lib/tabs/tabGroupKey";
 import { useTabScroll } from "@/composables/useTabScroll";
 import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
 import { useTabTitleTruncation } from "@/composables/useTabTitleTruncation";
@@ -331,12 +333,15 @@ const tabScrollbarThumbStyle = computed<CSSProperties>(() => ({
 }));
 
 // Overflow search lists the tabs behind the strip it belongs to. In two-row
-// mode the detail strip represents the rail's selected group, so the list must
-// mirror that group instead of reaching into the pane's other groups (#15821).
-// Other layouts have no selected group and keep the whole pane's tabs.
+// mode the detail strip represents the rail's selected group, so the default
+// "group" scope mirrors that group instead of reaching into the pane's other
+// groups (#15821); "group-and-sql" adds other groups' SQL tabs (without their
+// Edit Object database-object SQL), "group-and-query" adds every query tab, and
+// "all" restores the whole pane. Other layouts have no selected group and keep
+// the pane's tabs.
 const overflowScopeTabs = computed(() => {
-  if (!isTwoRowLayout.value || twoRowSelectedKey.value === null) return props.tabs;
-  return props.tabs.filter((tab) => tabGroupKey(tab) === twoRowSelectedKey.value);
+  if (!isTwoRowLayout.value) return props.tabs;
+  return filterTabsByOverflowScope(props.tabs, settingsStore.editorSettings.tabOverflowScope, twoRowSelectedKey.value, tabGroupKey);
 });
 const tabOverflowOpen = ref(false);
 const tabLayoutRevision = ref(0);
@@ -523,7 +528,7 @@ const tabGroupRowsItems = computed(() => [
   { value: "two-row", label: t("settings.tabGroupRowsTwoRow") },
 ]);
 
-type TabPreferencePatch = Partial<Pick<EditorSettings, "tabPlacement" | "tabGroupMode" | "tabSortMode" | "tabGroupCustomizations" | "tabGroupOrders" | "tabMaxWidth" | "tabGroupRows">>;
+type TabPreferencePatch = Partial<Pick<EditorSettings, "tabPlacement" | "tabGroupMode" | "tabSortMode" | "tabGroupCustomizations" | "tabGroupOrders" | "tabMaxWidth" | "tabGroupRows" | "tabOverflowScope">>;
 
 async function persistTabPreferences(partial: TabPreferencePatch) {
   try {
@@ -562,23 +567,16 @@ function updateTabGroupRows(value: string) {
   void persistTabPreferences({ tabGroupRows: value });
 }
 
+function updateTabOverflowScope(value: TabOverflowScope) {
+  void persistTabPreferences({ tabOverflowScope: value });
+}
+
 function databaseTabGroupKey(tab: QueryTab) {
-  const database = tab.database || "";
-  if (connectionStore.getConfig(tab.connectionId)?.db_type === "redis") {
-    return JSON.stringify([tab.connectionId, tab.catalog || "", "redis"]);
-  }
-  // A connection-level tab has no database scope, so its catalog cannot split the group.
-  return JSON.stringify([tab.connectionId, database ? tab.catalog || "" : "", database]);
+  return resolveDatabaseTabGroupKey(tab, connectionStore.getConfig(tab.connectionId));
 }
 
 function tabGroupKey(tab: QueryTab) {
-  // Standalone plugin pages must not share the unbound SQL tabs' empty key.
-  if (isConnectionlessPluginTab(tab)) return "connectionless:plugin";
-  const connection = connectionStore.getConfig(tab.connectionId);
-  if (settingsStore.editorSettings.tabGroupMode === "sidebar") return tab.connectionId;
-  if (settingsStore.editorSettings.tabGroupMode === "connection") return tab.connectionId;
-  if (settingsStore.editorSettings.tabGroupMode === "database") return databaseTabGroupKey(tab);
-  return connection?.driver_profile || connection?.db_type || tab.connectionId || "unknown";
+  return tabGroupKeyFor(tab, connectionStore.getConfig(tab.connectionId), settingsStore.editorSettings.tabGroupMode);
 }
 
 const usesManualTabGroupOrder = computed(() => settingsStore.editorSettings.tabSortMode === "manual" && settingsStore.editorSettings.tabGroupMode !== "none");
@@ -1945,10 +1943,6 @@ function closeTabTooltip(tabId: string) {
   }
 }
 
-function isConnectionlessPluginTab(tab: QueryTab): boolean {
-  return (tab.mode === "plugin-workbench" || tab.mode === "plugin-filesystem") && !tab.connectionId;
-}
-
 function isPluginTabGroup(tab: QueryTab): boolean {
   const connection = connectionStore.getConfig(tab.connectionId);
   // A plugin page can also belong to a regular database connection.
@@ -3230,6 +3224,24 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
             <div class="relative border-b px-1 pb-1">
               <Search class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input v-model="tabOverflowSearchQuery" data-group-tab-search-input type="search" :placeholder="t('tabs.searchOpenTabs')" class="h-8 pl-7 text-sm" />
+            </div>
+            <div v-if="isTwoRowLayout" data-tab-overflow-scope-group role="radiogroup" :aria-label="t('settings.tabOverflowScope')" class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-2 py-1.5 text-xs">
+              <label class="inline-flex cursor-pointer items-center gap-1.5">
+                <input type="radio" class="h-3.5 w-3.5 accent-primary" :name="`tab-overflow-scope-${groupId}`" value="group" :checked="settingsStore.editorSettings.tabOverflowScope === 'group'" @change="updateTabOverflowScope('group')" />
+                <span>{{ t("settings.tabOverflowScopeGroup") }}</span>
+              </label>
+              <label class="inline-flex cursor-pointer items-center gap-1.5">
+                <input type="radio" class="h-3.5 w-3.5 accent-primary" :name="`tab-overflow-scope-${groupId}`" value="group-and-sql" :checked="settingsStore.editorSettings.tabOverflowScope === 'group-and-sql'" @change="updateTabOverflowScope('group-and-sql')" />
+                <span>{{ t("settings.tabOverflowScopeGroupAndSql") }}</span>
+              </label>
+              <label class="inline-flex cursor-pointer items-center gap-1.5">
+                <input type="radio" class="h-3.5 w-3.5 accent-primary" :name="`tab-overflow-scope-${groupId}`" value="group-and-query" :checked="settingsStore.editorSettings.tabOverflowScope === 'group-and-query'" @change="updateTabOverflowScope('group-and-query')" />
+                <span>{{ t("settings.tabOverflowScopeGroupAndQuery") }}</span>
+              </label>
+              <label class="inline-flex cursor-pointer items-center gap-1.5">
+                <input type="radio" class="h-3.5 w-3.5 accent-primary" :name="`tab-overflow-scope-${groupId}`" value="all" :checked="settingsStore.editorSettings.tabOverflowScope === 'all'" @change="updateTabOverflowScope('all')" />
+                <span>{{ t("settings.tabOverflowScopeAll") }}</span>
+              </label>
             </div>
             <div class="max-h-[min(70vh,28rem)] overflow-y-auto pt-1">
               <CustomContextMenu v-for="tab in filteredGroupTabs" :key="tab.id" :items="getTabMenuItems(tab)" v-slot="{ onContextMenu }">

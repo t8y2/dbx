@@ -372,6 +372,32 @@ Function DbxReadAssociationCommand
   StrCpy $R7 ""
 FunctionEnd
 
+; A directory-page UAC restart loses the in-memory uninstall result. A
+; same-user elevated child can recover the old path from HKCU only after
+; /UPDATE removed the uninstall key and left the registered handler intact.
+; Always recheck the command and old executable after extraction.
+Function DbxResumeAssociationUpgrade
+  ${If} $DbxElevationCode <> 2
+  ${OrIf} $UpdateMode = 1
+  ${OrIf} $PassiveMode = 1
+  ${OrIf} ${Silent}
+    Return
+  ${EndIf}
+  System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${UNINSTKEY}", i 0, i 0x20019, *p .r6) i .r7'
+  ${If} $7 = 0
+    System::Call 'advapi32::RegCloseKey(p r6)'
+  ${ElseIf} $7 = 2 ; ERROR_FILE_NOT_FOUND, not access denied
+    ClearErrors
+    ReadRegStr $R8 HKCU "${MANUPRODUCTKEY}" ""
+    Call DbxReadAssociationCommand
+    ${If} $R8 != ""
+    ${AndIf} $R7 S== "$\"$R8\${MAINBINARYNAME}.exe$\" $\"%1$\""
+      StrCpy $DbxPreviousAssociationDir "$R8"
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+FunctionEnd
+
 ; Older uninstallers restore *_backup and delete the generic class. After
 ; two old installs the backup can itself be the class being deleted. Remember
 ; ownership per extension only inside this installer's verified upgrade path.
@@ -525,7 +551,7 @@ Function PageLeaveReinstall
       ; handler. Keep the evidence in this process, never in handoff arguments.
       ${If} $R0 = 1
       ${AndIf} $PassiveMode <> 1
-      ${AndIf} $DbxElevated <> 1
+      ${AndIf} $DbxElevationCode <> 3 ; allow confirmed same-user elevation before uninstall
       ${AndIfNot} ${Silent}
       ${AndIf} $4 != ""
       ${AndIf} $R1 S== "$\"$4\uninstall.exe$\""
@@ -1015,6 +1041,7 @@ Function .onInit
   !endif
   ; Updaters skip the directory page. Check before any uninstall or extraction.
   Call DbxEnsureInstallAccess
+  Call DbxResumeAssociationUpgrade
 FunctionEnd
 
 

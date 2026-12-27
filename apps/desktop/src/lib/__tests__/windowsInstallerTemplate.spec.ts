@@ -243,7 +243,7 @@ it("remembers a handler only after a successful manual NSIS upgrade uninstall", 
   const before = uninstall.split("ExecWait '$R1' $0")[0];
   expect(before).toContain("${If} $R0 = 1");
   expect(before).toContain("${AndIf} $PassiveMode <> 1");
-  expect(before).toContain("${AndIf} $DbxElevated <> 1");
+  expect(before).toContain("${AndIf} $DbxElevationCode <> 3");
   expect(before).toContain("${AndIfNot} ${Silent}");
   expect(before).toContain('$R1 S== "$\\"$4\\uninstall.exe$\\""');
   expect(before).toContain('${FileExists} "$4\\${MAINBINARYNAME}.exe"');
@@ -253,6 +253,22 @@ it("remembers a handler only after a successful manual NSIS upgrade uninstall", 
   expect(before).toContain('$R7 S== "$\\"$4\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
   expect(before).toContain('StrCpy $5 "$4"');
   expect(uninstall).toMatch(/ExecWait '\$R1' \$0[\s\S]*?\$0 <> 0[\s\S]*?Abort\s+\$\{EndIf\}\s+StrCpy \$R9 0[\s\S]*?DbxRepairLegacy[\s\S]*?StrCpy \$DbxPreviousAssociationDir "\$5"\s+reinst_done:/);
+});
+
+it("recovers the original handler after directory-page elevation without accepting a path from the command line", () => {
+  const init = template.split("Function .onInit")[1].split("FunctionEnd")[0];
+  expect(init).toMatch(/\$0 != \$PROFILE[\s\S]*?Quit[\s\S]*?Call DbxEnsureInstallAccess\s+Call DbxResumeAssociationUpgrade/);
+  const resume = template.split("Function DbxResumeAssociationUpgrade")[1].split("FunctionEnd")[0];
+  expect(resume).not.toContain("$CMDLINE");
+  expect(resume).not.toMatch(/(?:Write|Delete)Reg/);
+  expect(resume).toContain("$DbxElevationCode <> 2");
+  expect(resume).toContain("$UpdateMode = 1");
+  expect(resume).toContain("$PassiveMode = 1");
+  expect(resume).toContain("${Silent}");
+  expect(resume).toContain('RegOpenKeyExW(p 0x80000001, w "${UNINSTKEY}"');
+  expect(resume).toMatch(/RegCloseKey[\s\S]*?\$7 = 2[\s\S]*?ReadRegStr \$R8 HKCU "\$\{MANUPRODUCTKEY\}" ""\s+Call DbxReadAssociationCommand/);
+  expect(resume).toContain('$R7 S== "$\\"$R8\\${MAINBINARYNAME}.exe$\\" $\\"%1$\\""');
+  expect(resume).toContain('StrCpy $DbxPreviousAssociationDir "$R8"');
 });
 
 it("rechecks ownership after extraction and retargets only the shared DBX command", () => {

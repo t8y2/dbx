@@ -3715,14 +3715,14 @@ impl DbxMcpServer {
         }
         // Resolve the target and session before accessing any file. Read exactly
         // once, so approval, scope checks, execution and history see the same SQL.
+        let from_file = request.sql_file.is_some();
         let script = match (request.sql, request.sql_file) {
             (Some(sql), None) => sql,
             (None, Some(name)) => {
                 let Some(dir) = self.sql_file_dir.as_ref().filter(|_| self.transport == McpTransport::Stdio) else {
                     return tool_error("SQL_FILE_DISABLED", "SQL files require stdio and an absolute DBX_MCP_SQL_DIR.");
                 };
-                let dialect = dbx_core::query::statement_split_database_type(connection);
-                match crate::sql_file::read(dir.clone(), name, dialect).await {
+                match crate::sql_file::read(dir.clone(), name).await {
                     Ok(sql) => sql,
                     Err(message) => return tool_error("SQL_FILE_INVALID", message),
                 }
@@ -3744,6 +3744,26 @@ impl DbxMcpServer {
         if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, sql) {
             return error;
         }
+        // Only probe a pool after file, session and database-scope validation.
+        // Ordinary SQL and inline batches need no additional connection lookup.
+        let script = if from_file && dbx_core::data::sql_file_import::has_sql_file_directive_candidate(&script) {
+            let dialect = dbx_core::sql::sql_file_parsing_dialect(
+                connection,
+                dbx_core::query::statement_split_database_type(connection),
+            );
+            let mode = if matches!(connection.db_type, DatabaseType::Kingbase | DatabaseType::OpenGauss) {
+                self.backend.sql_file_compatibility_mode(connection, &database).await
+            } else {
+                None
+            };
+            match crate::sql_file::validate(script, dialect, mode).await {
+                Ok(sql) => sql,
+                Err(message) => return tool_error("SQL_FILE_INVALID", message),
+            }
+        } else {
+            script
+        };
+        let sql = script.trim();
         // Split with the same dialect-aware splitter the core uses, early, so the
         // option-validity checks below only fire for scripts that actually enter
         // transaction mode (more than one statement). A single-statement script
@@ -15309,6 +15329,35 @@ mod tests {
         assert_eq!(arguments["timeout_secs"], 17);
         assert_eq!(arguments["continue_on_error"], true);
         assert_eq!(backend.history.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sql_file_batch_uses_the_selected_kingbase_compatibility_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = connection("kb", "kb", "kingbase", "app");
+        config.database_info = Some(dbx_core::models::connection::DatabaseConnectionInfo {
+            current_database: Some("app".into()),
+            compatibility_mode: Some("mysql".into()),
+            ..Default::default()
+        });
+        let backend = Arc::new(FakeBackend { connections: vec![config], ..Default::default() });
+        let mut server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        server.sql_file_dir = Some(dir.path().canonicalize().unwrap());
+        let args =
+            || Parameters(serde_json::from_value(json!({"connection_id":"kb", "sql_file":"input.sql"})).unwrap());
+        let path = dir.path().join("input.sql");
+        // Only in MySQL mode does the apostrophe belong to a hash comment.
+        std::fs::write(&path, "# don't\r\n-- @include x.sql\r\nSELECT 1;").unwrap();
+        let result = server.execute_batch(args()).await;
+        assert!(result_text(&result).contains("SQL_FILE_INVALID"), "{}", result_text(&result));
+        assert!(!backend.recorded_arguments.lock().unwrap().iter().any(|(name, _)| name == "execute_batch"));
+
+        let literal = "SELECT 'first\n-- @include x.sql\nlast';";
+        std::fs::write(&path, literal).unwrap();
+        let result = server.execute_batch(args()).await;
+        assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+        let calls = backend.recorded_arguments.lock().unwrap();
+        assert_eq!(calls.iter().find(|(name, _)| name == "execute_batch").unwrap().1["sql"], literal);
     }
 
     #[tokio::test]

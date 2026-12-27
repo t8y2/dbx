@@ -43,7 +43,7 @@ fn regular_file(metadata: &fs::Metadata) -> bool {
     true
 }
 
-fn read_script(dir: &Path, name: &str, dialect: DatabaseType) -> Result<String, &'static str> {
+fn decode_script(dir: &Path, name: &str) -> Result<String, &'static str> {
     if name.contains(['/', '\\', ':'])
         || name.chars().any(char::is_control)
         || !Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
@@ -96,21 +96,45 @@ fn read_script(dir: &Path, name: &str, dialect: DatabaseType) -> Result<String, 
     if sql.contains('\0') {
         return Err("SQL file contains a NUL character.");
     }
+    Ok(sql)
+}
+
+pub(crate) async fn read(dir: PathBuf, name: String) -> Result<String, &'static str> {
+    tokio::task::spawn_blocking(move || decode_script(&dir, &name)).await.map_err(|_| UNAVAILABLE)?
+}
+
+fn validate_script(sql: String, dialect: DatabaseType, mode: Option<&str>) -> Result<String, &'static str> {
     // This batch reads one file on one connection. Reject desktop directives
     // before dispatch so no part of the script runs with missing inputs.
-    if dbx_core::data::sql_file_import::contains_sql_file_directive(&sql, dialect) {
+    // A failed mode probe or a different database's metadata leaves more
+    // than one possible grammar. Only accept a directive-shaped line as
+    // quoted data when every applicable lexer agrees.
+    let mode = mode.filter(|value| !value.trim().is_empty());
+    let alternatives: &[&str] = match (dialect, mode) {
+        (DatabaseType::Kingbase, None) => &["mysql", "pg", "sqlserver"],
+        (DatabaseType::OpenGauss, None) => &["pg"],
+        _ => &[],
+    };
+    let contains_directive = |mode| dbx_core::data::sql_file_import::contains_sql_file_directive(&sql, dialect, mode);
+    if contains_directive(mode) || alternatives.iter().any(|&other| contains_directive(Some(other))) {
         return Err("Desktop -- @dbx and -- @include directives are not supported in an MCP SQL file.");
     }
     Ok(sql)
 }
 
-pub(crate) async fn read(dir: PathBuf, name: String, dialect: DatabaseType) -> Result<String, &'static str> {
-    tokio::task::spawn_blocking(move || read_script(&dir, &name, dialect)).await.map_err(|_| UNAVAILABLE)?
+pub(crate) async fn validate(sql: String, dialect: DatabaseType, mode: Option<String>) -> Result<String, &'static str> {
+    tokio::task::spawn_blocking(move || validate_script(sql, dialect, mode.as_deref()))
+        .await
+        .map_err(|_| UNAVAILABLE)?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_script(dir: &Path, name: &str, dialect: DatabaseType) -> Result<String, &'static str> {
+        validate_script(decode_script(dir, name)?, dialect, None)
+    }
 
     #[test]
     fn reads_only_named_scripts_in_the_configured_directory() {
@@ -156,11 +180,15 @@ mod tests {
 
     #[test]
     fn distinguishes_desktop_directives_from_sql_data() {
-        for (dialect, identifier) in
-            [(DatabaseType::Postgres, "a🍋$tag$"), (DatabaseType::Mysql, "$temp$"), (DatabaseType::Sqlite, "$param$")]
-        {
+        for (dialect, identifier) in [
+            (DatabaseType::Postgres, "a🍋$tag$"),
+            (DatabaseType::Mysql, "$temp$"),
+            (DatabaseType::Mysql, "a$$"),
+            (DatabaseType::Sqlite, "$param$"),
+            (DatabaseType::Sqlite, "a$$"),
+        ] {
             let sql = format!("SELECT {identifier};\n-- @dbx connection=other\nSELECT {identifier};");
-            assert!(dbx_core::data::sql_file_import::contains_sql_file_directive(&sql, dialect));
+            assert!(dbx_core::data::sql_file_import::contains_sql_file_directive(&sql, dialect, None));
         }
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -181,6 +209,33 @@ mod tests {
                 assert!(read_script(&root, "test.sql", dialect).is_err(), "{sql}: {directive}");
             }
         }
+    }
+
+    #[test]
+    fn checks_compatibility_only_for_possible_directives() {
+        use dbx_core::data::sql_file_import::has_sql_file_directive_candidate;
+        assert!(!has_sql_file_directive_candidate("SELECT '@include';\n-- @dbx-app docs\n-- @include-example"));
+        assert!(has_sql_file_directive_candidate("SELECT 1;\r  -- @INCLUDE x.sql"));
+        let sql = "SELECT q'[it's data\n-- @include x.sql\n]' FROM dual;".to_owned();
+        assert!(validate_script(sql.clone(), DatabaseType::OpenGauss, Some("A")).is_ok());
+        assert!(validate_script(sql, DatabaseType::OpenGauss, Some("PG")).is_err());
+    }
+
+    #[test]
+    fn unresolved_compatibility_rejects_ambiguous_directives_but_keeps_quoted_data() {
+        for mode in [None, Some(" ")] {
+            let hash = "# don't\n-- @include x.sql\nSELECT 1;";
+            assert!(validate_script(hash.into(), DatabaseType::Kingbase, mode).is_err());
+            let q_quote = "SELECT q'[it's data\n-- @dbx connection=x\n]' FROM dual;";
+            assert!(validate_script(q_quote.into(), DatabaseType::OpenGauss, mode).is_err());
+            for dialect in [DatabaseType::Kingbase, DatabaseType::OpenGauss] {
+                let data = "SELECT 'first\n-- @include x.sql\nlast';";
+                assert_eq!(validate_script(data.into(), dialect, mode).unwrap(), data);
+            }
+        }
+        let literal = "SELECT $text$\n-- @include x.sql\n$text$;";
+        assert!(validate_script(literal.into(), DatabaseType::Kingbase, Some("pg")).is_ok());
+        assert!(validate_script(literal.into(), DatabaseType::Kingbase, Some("mysql")).is_err());
     }
 
     #[test]

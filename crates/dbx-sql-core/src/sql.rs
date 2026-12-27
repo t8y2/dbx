@@ -179,7 +179,6 @@ pub struct SqlFileImportStatement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DollarQuotes {
     Disabled,
-    Anonymous,
     Ascii,
     Postgres,
 }
@@ -283,8 +282,6 @@ impl SqlDialectProfile {
     fn for_database_type(db_type: DatabaseType) -> Self {
         if matches!(db_type, DatabaseType::Mysql) {
             return Self {
-                // MySQL accepts '$' in identifiers. DELIMITER is handled separately.
-                dollar_quotes: DollarQuotes::Anonymous,
                 preserves_tdsql_leading_directives: crate::tdsql_mysql::preserves_leading_directives_for_database_type(
                     db_type,
                 ),
@@ -339,8 +336,18 @@ impl SqlDialectProfile {
             return Self::firebird();
         }
 
+        // These dialects share dollar-tag syntax with the editor's tagged
+        // regions, independently of their backslash and comment rules.
+        if matches!(db_type, DatabaseType::Redshift | DatabaseType::Questdb) {
+            return Self { dollar_quotes: DollarQuotes::Postgres, ..Self::default() };
+        }
+        if matches!(db_type, DatabaseType::Gbase) {
+            return Self { dollar_quotes: DollarQuotes::Disabled, ..Self::default() };
+        }
+
         if matches!(db_type, DatabaseType::DuckDb) {
             return Self {
+                dollar_quotes: DollarQuotes::Postgres,
                 supports_backslash_escaped_quotes: false,
                 supports_postgres_escape_strings: true,
                 ..Self::default()
@@ -369,7 +376,7 @@ impl SqlDialectProfile {
             return Self {
                 supports_backslash_escaped_quotes: false,
                 // $param$ is a named SQLite parameter, not a string opener.
-                dollar_quotes: DollarQuotes::Anonymous,
+                dollar_quotes: DollarQuotes::Disabled,
                 supports_sqlite_trigger_blocks: true,
                 ..Self::default()
             };
@@ -408,7 +415,7 @@ impl SqlDialectProfile {
     }
 
     fn dollar_tag_char(&self, ch: char, first: bool) -> bool {
-        if matches!(self.dollar_quotes, DollarQuotes::Disabled | DollarQuotes::Anonymous) {
+        if self.dollar_quotes == DollarQuotes::Disabled {
             return false;
         }
         ch == '_'
@@ -419,6 +426,8 @@ impl SqlDialectProfile {
 
     fn mysql_compatible() -> Self {
         Self {
+            // MySQL accepts '$' in identifiers. DELIMITER is handled separately.
+            dollar_quotes: DollarQuotes::Disabled,
             supports_hash_line_comments: true,
             supports_backslash_escaped_quotes: true,
             supports_mysql_routine_blocks: true,
@@ -429,6 +438,7 @@ impl SqlDialectProfile {
 
     fn clickhouse() -> Self {
         Self {
+            dollar_quotes: DollarQuotes::Postgres,
             // ClickHouse documents nested C-style blocks plus //, # and #! line comments.
             supports_nested_block_comments: true,
             supports_slash_line_comments: true,
@@ -538,6 +548,70 @@ impl SqlDialectProfile {
                 | DatabaseType::Transwarp
         )
     }
+}
+
+/// Resolve SQL file grammar only. Never change the connection used for execution.
+/// A generic JDBC connection can identify its SQL dialect by profile even
+/// when the external driver resolver has no URL/class mapping.
+pub fn sql_file_parsing_dialect(
+    config: &crate::models::connection::ConnectionConfig,
+    resolved: DatabaseType,
+) -> DatabaseType {
+    use crate::models::connection::{jdbc_dialect_hint, JdbcDialectHint};
+    if config.db_type != DatabaseType::Jdbc {
+        return resolved;
+    }
+    match jdbc_dialect_hint(config) {
+        Some(JdbcDialectHint::OceanbaseOracle) => return DatabaseType::OceanbaseOracle,
+        Some(JdbcDialectHint::Redshift) => return DatabaseType::Redshift,
+        Some(JdbcDialectHint::Oracle) => return DatabaseType::Oracle,
+        None => {}
+    }
+    if resolved != DatabaseType::Jdbc {
+        return resolved;
+    }
+    let url = config.connection_string.as_deref().unwrap_or_default().trim();
+    let vendor = url.split(':').nth(1).filter(|_| url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("jdbc:")));
+    let profile = config.driver_profile.as_deref().unwrap_or_default().trim();
+    let driver = config.jdbc_driver_class.as_deref().unwrap_or_default().trim();
+    let dialect = |name: &str| match name.to_ascii_lowercase().as_str() {
+        "postgres"
+        | "postgresql"
+        | "jdbc-postgresql"
+        | "jdbc-postgres"
+        | "postgresql-jdbc"
+        | "org.postgresql.driver" => Some(DatabaseType::Postgres),
+        "mysql"
+        | "mariadb"
+        | "jdbc-mysql"
+        | "jdbc-mariadb"
+        | "mysql-jdbc"
+        | "kyuubi"
+        | "com.mysql.cj.jdbc.driver"
+        | "com.mysql.jdbc.driver"
+        | "org.mariadb.jdbc.driver" => Some(DatabaseType::Mysql),
+        "gaussdb" | "gaussdb-m" | "com.huawei.gaussdb.jdbc.driver" => Some(DatabaseType::Gaussdb),
+        "opengauss" | "org.opengauss.driver" => Some(DatabaseType::OpenGauss),
+        "doris" | "selectdb" => Some(DatabaseType::Doris),
+        "starrocks" => Some(DatabaseType::StarRocks),
+        "goldendb" => Some(DatabaseType::Goldendb),
+        "gbase-jdbc" | "cn.gbase.jdbc.driver" => Some(DatabaseType::Gbase),
+        "clickhouse" | "com.clickhouse.jdbc.clickhousedriver" => Some(DatabaseType::ClickHouse),
+        "sqlite" | "org.sqlite.jdbc" => Some(DatabaseType::Sqlite),
+        "com.amazon.redshift.jdbc.driver" | "com.amazon.redshift.jdbc42.driver" => Some(DatabaseType::Redshift),
+        _ => None,
+    };
+    if let Some(vendor) = vendor {
+        if vendor.eq_ignore_ascii_case("gbase") {
+            return DatabaseType::Gbase;
+        }
+        let Some(db) = dialect(vendor) else { return resolved };
+        if dialect(driver).is_some_and(|driver_db| driver_db != db) {
+            return resolved;
+        }
+        return db;
+    }
+    dialect(driver).or_else(|| dialect(profile)).unwrap_or(resolved)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -6645,10 +6719,19 @@ END PKG1;"#;
 
     #[test]
     fn oceanbase_oracle_quote_rules_do_not_change_other_dialects() {
+        for database in [DatabaseType::Oracle, DatabaseType::Dameng, DatabaseType::Gaussdb] {
+            let sql = "UPDATE t SET x=$$;DELETE FROM t;$$";
+            assert_eq!(split_sql_statements_for_database(sql, database), vec![sql]);
+        }
+        for database in [DatabaseType::Mysql, DatabaseType::Sqlite] {
+            assert_eq!(
+                split_sql_statements_for_database("UPDATE t SET x=$$;DELETE FROM t;$$", database),
+                vec!["UPDATE t SET x=$$", "DELETE FROM t", "$$"]
+            );
+        }
         for database in [DatabaseType::Oracle, DatabaseType::Dameng, DatabaseType::Gaussdb, DatabaseType::Mysql] {
-            for sql in ["UPDATE t SET x=$$;DELETE FROM t;$$", "UPDATE t SET x=`a;DELETE FROM t;`"] {
-                assert_eq!(split_sql_statements_for_database(sql, database), vec![sql]);
-            }
+            let sql = "UPDATE t SET x=`a;DELETE FROM t;`";
+            assert_eq!(split_sql_statements_for_database(sql, database), vec![sql]);
         }
         let statement = "SELECT E'a\\'\n\n\nDELETE FROM t' FROM t";
         let sql = format!("{statement}; SELECT 2;");
@@ -6784,6 +6867,79 @@ END PKG1;"#;
             assert_eq!(splitter.push_chunk(&second).len(), 1);
             assert_eq!(statement_ranges_for_database(&(first + &second), db).len(), 2);
         }
+    }
+
+    #[test]
+    fn jdbc_file_dialect_preserves_resolved_drivers_and_unknown_profiles() {
+        use DatabaseType::*;
+        let mut config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id":"c", "name":"test", "db_type":"jdbc", "host":"localhost", "port":0, "username":"", "password":""
+        }))
+        .unwrap();
+        for (profile, expected) in [
+            (" POSTGRESQL ", Postgres),
+            ("jdbc-postgresql", Postgres),
+            ("jdbc-mysql", Mysql),
+            ("mariadb", Mysql),
+            ("doris", Doris),
+            ("opengauss", OpenGauss),
+            ("gaussdb-m", Gaussdb),
+            ("unknown", Jdbc),
+            ("gbase8s", Jdbc),
+        ] {
+            config.driver_profile = Some(profile.into());
+            assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected);
+        }
+        config.driver_profile = Some("postgres".into());
+        assert_eq!(super::sql_file_parsing_dialect(&config, SqlServer), SqlServer);
+        for (url, expected) in [
+            ("jdbc:redshift://localhost/db", Redshift),
+            ("jdbc:gbase://localhost/db", Gbase),
+            ("jdbc:oceanbase:oracle://localhost/db", OceanbaseOracle),
+            ("jdbc:h2:mem:test", Jdbc),
+        ] {
+            config.connection_string = Some(url.into());
+            assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected);
+        }
+        config.connection_string = Some("jdbc:postgresql://localhost/db".into());
+        config.jdbc_driver_class = Some("org.mariadb.jdbc.Driver".into());
+        assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Jdbc);
+    }
+
+    #[test]
+    fn file_dollar_tags_follow_the_selected_dialect_including_compatibility_modes() {
+        use DatabaseType::*;
+        let mysql = SqlParsingOptions::for_database_type_and_compatibility(Kingbase, Some("mysql"));
+        let jdbc = |mode| SqlParsingOptions::for_database_type_and_syntax_dialect(Jdbc, Some(mode));
+        for options in [Mysql, Doris, StarRocks, ManticoreSearch, Goldendb, Gbase, Sqlite, Turso, Rqlite, CloudflareD1]
+            .map(SqlParsingOptions::for_database_type)
+            .into_iter()
+            .chain([mysql, jdbc("mysql")])
+        {
+            let mut splitter = SqlStatementSplitter::with_options(options);
+            assert_eq!(splitter.push_chunk("SELECT $temp$ FROM t;\n").len(), 1, "{options:?}");
+            assert!(splitter.can_start_file_directive());
+            assert_eq!(splitter.push_chunk("SELECT a$$ FROM t;\n").len(), 1, "{options:?}");
+            assert!(splitter.can_start_file_directive());
+        }
+        for options in [
+            Postgres, DuckDb, ClickHouse, Redshift, Questdb, Kingbase, Highgo, Uxdb, Vastbase, Gaussdb, Kwdb,
+            OpenGauss, Gbase8c,
+        ]
+        .map(SqlParsingOptions::for_database_type)
+        .into_iter()
+        .chain([jdbc("postgres"), jdbc("clickhouse")])
+        {
+            let mut splitter = SqlStatementSplitter::with_options(options);
+            assert_eq!(splitter.push_chunk("SELECT t$tag$ FROM t;\n").len(), 1, "{options:?}");
+            assert!(splitter.can_start_file_directive());
+            assert!(splitter.push_chunk("SELECT $变量$text;\n").is_empty());
+            assert!(!splitter.can_start_file_directive());
+        }
+        // An unidentified JDBC driver keeps the generic ASCII tag grammar.
+        let mut generic = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(Jdbc));
+        assert!(generic.push_chunk("SELECT $body$text;\n").is_empty());
+        assert!(!generic.can_start_file_directive());
     }
 
     #[test]

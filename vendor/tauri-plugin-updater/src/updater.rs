@@ -921,79 +921,74 @@ impl Update {
         match installer_for_bundle_type(bundle_type()) {
             Some(Installer::Deb) => self.install_deb(bytes),
             Some(Installer::Rpm) => self.install_rpm(bytes),
-            _ => self.install_appimage(bytes),
+            _ => Self::install_appimage(&self.extract_path, bytes),
         }
     }
 
-    fn install_appimage(&self, bytes: &[u8]) -> Result<()> {
+    fn install_appimage(extract_path: &Path, bytes: &[u8]) -> Result<()> {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let extract_path_metadata = self.extract_path.metadata()?;
+        let app_path = extract_path.canonicalize()?;
+        let app_parent = app_path.parent().ok_or(Error::FailedToDetermineExtractPath)?;
+        let app_metadata = app_path.metadata()?;
 
         let tmp_dir_locations = vec![
-            Box::new(|| Some(std::env::temp_dir())) as Box<dyn FnOnce() -> Option<PathBuf>>,
+            Box::new(|| Some(app_parent.to_path_buf())) as Box<dyn FnOnce() -> Option<PathBuf>>,
+            Box::new(|| Some(std::env::temp_dir())),
             Box::new(dirs::cache_dir),
-            Box::new(|| Some(self.extract_path.parent().unwrap().to_path_buf())),
         ];
+        let mut first_temp_error = None;
 
-        for tmp_dir_location in tmp_dir_locations {
-            if let Some(tmp_dir_location) = tmp_dir_location() {
-                let tmp_dir = tempfile::Builder::new().prefix("tauri_current_app").tempdir_in(tmp_dir_location)?;
-                let tmp_dir_metadata = tmp_dir.path().metadata()?;
-
-                if extract_path_metadata.dev() == tmp_dir_metadata.dev() {
-                    let mut perms = tmp_dir_metadata.permissions();
-                    perms.set_mode(0o700);
-                    std::fs::set_permissions(tmp_dir.path(), perms)?;
-
-                    let tmp_app_image = &tmp_dir.path().join("current_app.AppImage");
-
-                    let permissions = std::fs::metadata(&self.extract_path)?.permissions();
-
-                    // create a backup of our current app image
-                    std::fs::rename(&self.extract_path, tmp_app_image)?;
-
-                    #[cfg(feature = "zip")]
-                    if infer::archive::is_gz(bytes) {
-                        log::debug!("extracting AppImage");
-                        // extract the buffer to the tmp_dir
-                        // we extract our signed archive into our final directory without any temp file
-                        let archive = Cursor::new(bytes);
-                        let decoder = flate2::read::GzDecoder::new(archive);
-                        let mut archive = tar::Archive::new(decoder);
-                        for mut entry in archive.entries()?.flatten() {
-                            if let Ok(path) = entry.path() {
-                                if path.extension() == Some(OsStr::new("AppImage")) {
-                                    // if something went wrong during the extraction, we should restore previous app
-                                    if let Err(err) = entry.unpack(&self.extract_path) {
-                                        std::fs::rename(tmp_app_image, &self.extract_path)?;
-                                        return Err(err.into());
-                                    }
-                                    // early finish we have everything we need here
-                                    return Ok(());
-                                }
-                            }
-                        }
-                        // if we have not returned early we should restore the backup
-                        std::fs::rename(tmp_app_image, &self.extract_path)?;
-                        return Err(Error::BinaryNotFoundInArchive);
-                    }
-
-                    log::debug!("rewriting AppImage");
-                    return match std::fs::write(&self.extract_path, bytes)
-                        .and_then(|_| std::fs::set_permissions(&self.extract_path, permissions))
-                    {
-                        Err(err) => {
-                            // if something went wrong during the extraction, we should restore previous app
-                            std::fs::rename(tmp_app_image, &self.extract_path)?;
-                            Err(err.into())
-                        }
-                        Ok(_) => Ok(()),
-                    };
+        for location in tmp_dir_locations.into_iter().filter_map(|location| location()) {
+            let tmp_dir = match tempfile::Builder::new().prefix("tauri_updated_app").tempdir_in(location) {
+                Ok(dir) => dir,
+                Err(error) => {
+                    first_temp_error.get_or_insert(error);
+                    continue;
                 }
+            };
+            let tmp_dir_metadata = tmp_dir.path().metadata()?;
+            if app_metadata.dev() != tmp_dir_metadata.dev() {
+                continue;
+            }
+            let mut permissions = tmp_dir_metadata.permissions();
+            permissions.set_mode(0o700);
+            std::fs::set_permissions(tmp_dir.path(), permissions)?;
+
+            let staged_app = tmp_dir.path().join("updated.AppImage");
+            Self::stage_appimage(bytes, &staged_app)?;
+            std::fs::set_permissions(&staged_app, app_metadata.permissions())?;
+
+            // Prepare the entire image before the atomic swap. Device numbers
+            // can match across distinct bind mounts, where rename returns EXDEV.
+            match std::fs::rename(&staged_app, &app_path) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.raw_os_error() == Some(18) => {
+                    log::debug!("AppImage replacement crossed a mount boundary; trying the next directory");
+                }
+                Err(error) => return Err(error.into()),
             }
         }
 
-        Err(Error::TempDirNotOnSameMountPoint)
+        Err(first_temp_error.map_or(Error::TempDirNotOnSameMountPoint, Error::Io))
+    }
+
+    fn stage_appimage(bytes: &[u8], staged_path: &Path) -> Result<()> {
+        #[cfg(feature = "zip")]
+        if infer::archive::is_gz(bytes) {
+            let decoder = flate2::read::GzDecoder::new(Cursor::new(bytes));
+            let mut archive = tar::Archive::new(decoder);
+            for entry in archive.entries()? {
+                let mut entry = entry?;
+                if entry.header().entry_type().is_file() && entry.path()?.extension() == Some(OsStr::new("AppImage")) {
+                    entry.unpack(staged_path)?;
+                    return Ok(());
+                }
+            }
+            return Err(Error::BinaryNotFoundInArchive);
+        }
+
+        std::fs::write(staged_path, bytes)?;
+        Ok(())
     }
 
     fn install_deb(&self, bytes: &[u8]) -> Result<()> {
@@ -1505,6 +1500,44 @@ mod tests {
         let mut older = manifest;
         older["version"] = serde_json::json!("0.9.0");
         assert!(updater.restore_update(older).unwrap().is_none());
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "zip"))]
+    fn appimage_replacement_keeps_the_installed_image_until_staging_succeeds() {
+        use super::*;
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let installed = dir.path().join("DBX.AppImage");
+        fs::write(&installed, "previous version").unwrap();
+        fs::set_permissions(&installed, fs::Permissions::from_mode(0o751)).unwrap();
+        let launcher = dir.path().join("dbx");
+        symlink(&installed, &launcher).unwrap();
+
+        let archive = |entry_type, content: &[u8]| {
+            let writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            let mut archive = tar::Builder::new(writer);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(entry_type);
+            header.set_mode(0o755);
+            header.set_size(content.len() as u64);
+            header.set_cksum();
+            archive.append_data(&mut header, "DBX.AppImage", content).unwrap();
+            archive.into_inner().unwrap().finish().unwrap()
+        };
+
+        let invalid = archive(tar::EntryType::Directory, b"");
+        let error = Update::install_appimage(&launcher, &invalid).unwrap_err();
+        assert!(matches!(error, Error::BinaryNotFoundInArchive));
+        assert_eq!(fs::read(&installed).unwrap(), b"previous version");
+
+        let valid = archive(tar::EntryType::Regular, b"updated version");
+        Update::install_appimage(&launcher, &valid).unwrap();
+        assert!(fs::symlink_metadata(&launcher).unwrap().is_symlink());
+        assert_eq!(fs::read(&installed).unwrap(), b"updated version");
+        assert_eq!(fs::metadata(&installed).unwrap().permissions().mode() & 0o777, 0o751);
     }
 
     #[test]

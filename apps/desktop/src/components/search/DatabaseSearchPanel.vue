@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
-import { AlertCircle, Loader2, Search, Square, Table2 } from "@lucide/vue";
+import { AlertCircle, ChevronDown, Loader2, Search, Square, Table2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import TableMultiSelect from "@/components/diff/TableMultiSelect.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
@@ -56,6 +55,7 @@ const keyword = ref(props.initialState?.keyword ?? "");
 const searchScope = ref<DatabaseSearchScope>(props.initialState?.searchScope ?? "data");
 const selectedObjects = ref<string[]>(props.initialState?.selectedObjects ?? []);
 const scopePickerOpen = ref(false);
+const scopePickerId = useId();
 const scopeObjects = ref<DatabaseSearchTableTask[]>([]);
 const loadingScopeObjects = ref(false);
 const scopeLoadError = ref("");
@@ -688,21 +688,22 @@ defineExpose({
         </div>
       </div>
 
-      <div class="flex items-center gap-2">
-        <Popover v-model:open="scopePickerOpen">
-          <PopoverTrigger as-child>
-            <Button variant="outline" size="sm" :disabled="running || !props.connectionId || !props.database">
-              <Table2 class="h-4 w-4" />
-              {{ selectedObjects.length ? t("databaseSearch.selectedObjects", { count: selectedObjects.length }) : t("databaseSearch.chooseObjects") }}
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="start" class="w-[min(24rem,calc(100vw-2rem))] p-2">
-            <p v-if="loadingScopeObjects" class="p-2 text-xs text-muted-foreground">{{ t("databaseSearch.loadingTables") }}</p>
+      <div class="shrink-0 space-y-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" :aria-expanded="scopePickerOpen" :aria-controls="scopePickerId" :disabled="running || !props.connectionId || !props.database" @click="scopePickerOpen = !scopePickerOpen">
+            <Table2 class="h-4 w-4" />
+            {{ selectedObjects.length ? t("databaseSearch.selectedObjects", { count: selectedObjects.length }) : t("databaseSearch.chooseObjects") }}
+            <ChevronDown class="h-3.5 w-3.5 text-muted-foreground" :class="{ 'rotate-180': scopePickerOpen }" />
+          </Button>
+          <Button v-if="selectedObjects.length" variant="ghost" size="sm" :disabled="running" @click="selectedObjects = []">{{ t("databaseSearch.resetObjectScope") }}</Button>
+        </div>
+        <div v-show="scopePickerOpen" :id="scopePickerId" data-database-search-objects>
+          <template v-if="scopePickerOpen">
+            <p v-if="loadingScopeObjects" role="status" class="p-2 text-xs text-muted-foreground">{{ t("databaseSearch.loadingTables") }}</p>
             <p v-else-if="scopeLoadError" role="alert" class="p-2 text-xs text-destructive">{{ scopeLoadError }}</p>
-            <TableMultiSelect v-else v-model="selectedObjects" :tables="scopeObjectKeys" :kind-for-item="(key) => scopeObjectKinds.get(key) ?? 'TABLE'" :labels="scopeObjectLabels" :title="t('databaseSearch.chooseObjects')" :disabled="running" />
-          </PopoverContent>
-        </Popover>
-        <Button v-if="selectedObjects.length" variant="ghost" size="sm" :disabled="running" @click="selectedObjects = []">{{ t("databaseSearch.resetObjectScope") }}</Button>
+            <TableMultiSelect v-else v-model="selectedObjects" :tables="scopeObjectKeys" :kind-for-item="(key) => scopeObjectKinds.get(key) ?? 'TABLE'" :labels="scopeObjectLabels" :title="t('databaseSearch.chooseObjects')" expanded :disabled="running" />
+          </template>
+        </div>
       </div>
 
       <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground shrink-0">
@@ -727,7 +728,7 @@ defineExpose({
         <span>{{ generalError }}</span>
       </div>
 
-      <div :class="['space-y-2 flex flex-col', inDialog ? '' : 'flex-1 min-h-0']">
+      <div :class="['space-y-2 flex flex-col', inDialog ? '' : 'flex-1 min-h-28']">
         <div class="flex items-center justify-between shrink-0">
           <div class="text-sm font-medium">{{ t("databaseSearch.results") }}</div>
           <Badge variant="outline">{{ results.length }}</Badge>

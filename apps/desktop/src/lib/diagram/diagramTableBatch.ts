@@ -1,8 +1,14 @@
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
+import type { ConnectionConfig } from "@/types/database";
 import type { TableMetadataBatchEntry, TableMetadataBatchRequest } from "@/lib/backend/tauri";
 import { diagramIdentityKey, diagramIndexes, type DiagramTableIdentity } from "./diagramMetadataLoader";
 import type { DiagramTable } from "./erDiagram";
 
 const POSTGRES_BATCH_SIZE = 64;
+
+export function supportsDiagramMetadataBatch(config: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined, catalog?: string): boolean {
+  return !catalog && isNativePostgresProfile(config?.db_type, config?.driver_profile);
+}
 
 type Candidate = DiagramTableIdentity & { comment?: string | null };
 type Facets = Omit<TableMetadataBatchEntry, "table">;

@@ -1,7 +1,19 @@
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
 import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, type EditorSettingsDraftKey, type EditorSettingsImportPatch } from "./editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, type ToolbarItemKey } from "./toolbarCustomization";
-import { DEFAULT_CUSTOM_THEME_COLORS, DEFAULT_CUSTOM_THEME_DDL_COLORS, DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, DEFAULT_TOOLBAR_ITEMS, normalizeDesktopSettings, normalizeEditorSettings, isSidebarConnectionIconStyle, type DesktopSettings, type EditorSettings } from "@/stores/settingsStore";
+import {
+  DEFAULT_CUSTOM_THEME_COLORS,
+  DEFAULT_CUSTOM_THEME_DDL_COLORS,
+  DEFAULT_DESKTOP_SETTINGS,
+  DEFAULT_EDITOR_SETTINGS,
+  DEFAULT_TOOLBAR_ITEMS,
+  normalizeDesktopSettings,
+  normalizeEditorSettings,
+  isDataGridRowPadding,
+  isSidebarConnectionIconStyle,
+  type DesktopSettings,
+  type EditorSettings,
+} from "@/stores/settingsStore";
 import type { AppThemeMode } from "@/lib/app/appTheme";
 import { EDITOR_MAX_FONT_SIZE, EDITOR_MIN_FONT_SIZE } from "@/lib/editor/editorZoom";
 import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT } from "@/lib/editor/sqlEditorLineHeight";
@@ -164,6 +176,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "showExecutionTargetPicker",
     "showStatementRunButtons",
     "locateCursorOnGutterExecute",
+    "notifySlowQueryCompletion",
     "showLineNumbers",
     "showCurrentStatementFrame",
     "showInsertValueHints",
@@ -218,6 +231,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabLayout",
     "tabWrapMaxRows",
     "tabPlacement",
+    "queryResultsOnRight",
     "crossWindowTabDragPreviewEnabled",
     "tabGroupMode",
     "colorizeConnectionTabs",
@@ -226,6 +240,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabMaxWidth",
     "tabDoubleClickAction",
     "tabGroupRows",
+    "tabGroupFollowsSidebar",
     "sidebarActivation",
     "sidebarColumnDoubleClickAction",
     "sidebarObjectDisplay",
@@ -237,6 +252,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarPinDefaultDatabase",
     "sidebarBrowseObjectsOnDatabaseActivation",
     "sidebarAutoExpandOnDatabaseActivation",
+    "sidebarPreloadSqlServerLinkedServers",
     "sidebarTableDoubleClickAction",
     "openTabsRestoreMode",
     "autoReloadRestoredDataTabsOnOpen",
@@ -295,9 +311,11 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "dataGridAutoTransposeSingleRow",
     "dataGridCellDetailButtonVisible",
     "dataGridCellDetailDialogDefault",
+    "dataGridSqlPreviewDialogDefault",
     "dataGridCrosshairHighlight",
     "dataGridCrosshairRowBg",
     "dataGridCrosshairColBg",
+    "dataGridRowPadding",
     "dataGridStripedRows",
     "dataGridZebraRowBg",
     "dataGridResultBackground",
@@ -443,6 +461,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "showColumnTypesInHeader",
   "showColumnHeaderTooltips",
   "showResultSourceDatabase",
+  "sidebarPreloadSqlServerLinkedServers",
   "resultTabPreferComments",
   "colorizeDataGridCellTypes",
   "showIndexIndicatorsInHeader",
@@ -835,6 +854,10 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
   const invalidKeys: string[] = [];
   for (const key of presentKeys) {
     const raw = editorObject[key];
+    if (key === "dataGridRowPadding") {
+      if (!isDataGridRowPadding(raw)) invalidKeys.push(key);
+      continue;
+    }
     if (key === "hiddenCommonColumnNames" ? raw !== null && !isStringArray(raw) : jsonKindOf(raw) !== EXPECTED_JSON_KINDS.get(key)) {
       invalidKeys.push(key);
       continue;

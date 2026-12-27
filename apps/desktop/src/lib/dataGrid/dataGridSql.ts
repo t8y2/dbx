@@ -9,6 +9,7 @@ export interface DataGridTableMeta {
   database?: string;
   schema?: string;
   tableName: string;
+  tableType?: string;
   primaryKeys: string[];
   columns?: DataGridColumnInfo[];
 }

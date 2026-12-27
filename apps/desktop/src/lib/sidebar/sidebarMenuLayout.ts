@@ -117,6 +117,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
   ],
   copy: ["contextMenu.copyName", "contextMenu.copyConnectionInfo", "contextMenu.copyStructureAs", "contextMenu.copyFinalProxyPort", "contextMenu.copyTable", "contextMenu.pasteTable", "contextMenu.copyView", "contextMenu.pasteView"],
   organize: [
+    "contextMenu.setSidebarAlias",
     "contextMenu.setDefaultDatabase",
     "contextMenu.clearDefaultDatabase",
     "contextMenu.setDefaultSchema",

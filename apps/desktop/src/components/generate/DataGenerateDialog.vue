@@ -10,6 +10,7 @@ import { defaultGeneratorParams, displayGeneratedValue, findGeneratorKey, format
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { constrainMysqlGenerateColumns, mysqlGeneratePartitionQuery, MysqlGeneratePartitionError, type MysqlGeneratePartition } from "@/lib/dataGrid/mysqlGeneratePartitions";
 import { uniqueConstraintColumns } from "@/lib/table/uniqueConstraintColumns";
+import { DATA_GRID_COL_AUTO_FIT_MAX_WIDTH, DATA_GRID_COL_MIN_WIDTH } from "@/lib/dataGrid/dataGridColumnWidth";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { truncateTableStatement } from "@/lib/database/dbAdminSql";
@@ -314,22 +315,37 @@ async function showColumn(schema: string, table: string, column: string) {
 
 const previewTableIndex = ref(0);
 const previewColWidths = reactive<Record<number, number>>({});
+const activePreviewResize = ref<{ column: number; x: number; width: number } | null>(null);
+const regenerating = ref(false);
 
-function onPreviewColResizeStart(ci: number, event: MouseEvent) {
+function onPreviewColResizeStart(column: number, event: PointerEvent) {
+  if (event.button !== 0) return;
   event.preventDefault();
-  const startX = event.clientX;
-  const startW = previewColWidths[ci] ?? 120;
-  const onMove = (e: MouseEvent) => {
-    previewColWidths[ci] = Math.max(60, startW + e.clientX - startX);
-  };
-  const onUp = () => {
-    document.removeEventListener("pointermove", onMove);
-    document.removeEventListener("pointerup", onUp);
-    document.body.classList.remove("select-none", "cursor-col-resize");
-  };
-  document.addEventListener("pointermove", onMove);
-  document.addEventListener("pointerup", onUp);
-  document.body.classList.add("select-none", "cursor-col-resize");
+  const handle = event.currentTarget as HTMLElement;
+  activePreviewResize.value = { column, x: event.clientX, width: handle.parentElement!.getBoundingClientRect().width };
+  handle.setPointerCapture(event.pointerId);
+}
+
+function onPreviewColResizeMove(event: PointerEvent) {
+  const resize = activePreviewResize.value;
+  if (resize) previewColWidths[resize.column] = Math.max(DATA_GRID_COL_MIN_WIDTH, resize.width + event.clientX - resize.x);
+}
+
+function autoFitPreviewColumn(column: number, event: MouseEvent) {
+  const table = (event.currentTarget as HTMLElement).closest("table");
+  if (!table) return;
+  const range = document.createRange();
+  let width = DATA_GRID_COL_MIN_WIDTH;
+  for (const row of table.rows) {
+    const cell = row.cells[column + 1];
+    if (!cell) continue;
+    range.selectNodeContents(cell.firstElementChild ?? cell);
+    const style = getComputedStyle(cell);
+    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const border = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+    width = Math.max(width, Math.ceil(range.getBoundingClientRect().width + padding + border + 1));
+  }
+  previewColWidths[column] = Math.min(width, DATA_GRID_COL_AUTO_FIT_MAX_WIDTH);
 }
 const currentPreview = computed<GeneratedTableResult>(
   () =>
@@ -346,6 +362,19 @@ const currentPreview = computed<GeneratedTableResult>(
       resolvedColumns: [],
     },
 );
+const currentPreviewConfig = computed(() => Object.values(configs).find((config) => config.schema === currentPreview.value.schema && config.tableName === currentPreview.value.tableName));
+const previewWidths = computed(() => currentPreview.value.columns.map((_, index) => previewColWidths[index] ?? 120));
+const previewTableWidth = computed(() => previewWidths.value.reduce((total, width) => total + width, 40));
+
+function changePreviewRowCount(event: Event) {
+  const input = event.currentTarget as HTMLInputElement;
+  const config = currentPreviewConfig.value;
+  if (!config || regenerating.value || executing.value) return;
+  const rowCount = normalizeRowCount(input.valueAsNumber);
+  input.value = String(rowCount);
+  config.rowCount = rowCount;
+  if (currentPreview.value.targetRowCount !== rowCount || generationError.value) void regenerate();
+}
 
 function displayPreviewCell(cell: unknown): string {
   return displayGeneratedValue(cell);
@@ -430,28 +459,30 @@ async function doGenerate() {
 }
 
 async function regenerate() {
-  if (generatedResults.value.length === 0) return;
-  const preview = generatedResults.value[previewTableIndex.value];
-  const key = Object.keys(configs).find((k) => configs[k].tableName === preview?.tableName && configs[k].schema === preview?.schema);
-  if (!key) return;
-  const cfg = configs[key];
-  let columns = cfg.columns.filter((col) => checkedColumns[colKey(cfg.schema, cfg.tableName, col.columnName)] !== false);
-  const aiStarts = await fetchMaxValues(cfg);
-  if (Object.keys(aiStarts).length > 0) {
-    columns = columns.map((col) => {
-      const start = aiStarts[col.columnName];
-      if (start !== undefined) {
-        return { ...col, generatorKey: "sequence", generatorParams: { startValue: start, increment: 1 } };
-      }
-      return col;
-    });
-  }
+  const index = previewTableIndex.value;
+  const preview = generatedResults.value[index];
+  const configured = currentPreviewConfig.value;
+  if (!preview || !configured || regenerating.value || executing.value) return;
+  const cfg = { ...configured, rowCount: normalizeRowCount(configured.rowCount) };
+  const current = () => generatedResults.value[index] === preview && open.value;
+  regenerating.value = true;
   generationError.value = "";
   try {
+    let columns = cfg.columns.filter((col) => checkedColumns[colKey(cfg.schema, cfg.tableName, col.columnName)] !== false);
+    const aiStarts = await fetchMaxValues(cfg);
+    if (Object.keys(aiStarts).length > 0) {
+      columns = columns.map((col) => {
+        const start = aiStarts[col.columnName];
+        if (start !== undefined) return { ...col, generatorKey: "sequence", generatorParams: { startValue: start, increment: 1 } };
+        return col;
+      });
+    }
     columns = await constrainPartitionColumns(cfg, columns);
-    generatedResults.value[previewTableIndex.value] = buildSampleResult(cfg, columns, normalizeRowCount(cfg.rowCount));
+    if (current()) generatedResults.value[index] = buildSampleResult(cfg, columns, cfg.rowCount);
   } catch (error) {
-    generationError.value = generationErrorMessage(error);
+    if (current()) generationError.value = generationErrorMessage(error);
+  } finally {
+    regenerating.value = false;
   }
 }
 
@@ -545,7 +576,7 @@ function allSqlStatements(): string[] {
 }
 
 async function startInsert() {
-  if (executing.value || generationError.value) return;
+  if (executing.value || regenerating.value || generationError.value) return;
   const cid = props.prefillConnectionId;
   const db = props.prefillDatabase;
   if (!cid || !db) return;
@@ -979,9 +1010,23 @@ async function onFileSelected(event: Event) {
                   </SelectContent>
                 </Select>
                 <span v-else class="text-sm font-medium">{{ generatedResults[0].tableName }}</span>
-                <span class="text-xs text-muted-foreground">{{ t("dataGenerate.previewRowCount", { count: currentPreview.targetRowCount }) }}</span>
+                <label v-if="currentPreviewConfig" class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span>{{ t("dataGenerate.rowCount") }}</span>
+                  <Input
+                    :model-value="currentPreviewConfig.rowCount"
+                    type="number"
+                    min="0"
+                    :max="MAX_ROW_COUNT"
+                    class="h-7 w-24 text-xs text-foreground"
+                    :disabled="executing || regenerating"
+                    data-generate-preview-row-count
+                    @change="changePreviewRowCount"
+                    @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+                  />
+                </label>
+                <span v-else class="text-xs text-muted-foreground">{{ t("dataGenerate.previewRowCount", { count: currentPreview.targetRowCount }) }}</span>
               </div>
-              <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="executing" @click="regenerate">{{ t("dataGenerate.regenerate") }}</Button>
+              <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="executing || regenerating || !currentPreviewConfig" @click="regenerate">{{ t("dataGenerate.regenerate") }}</Button>
             </div>
             <div v-if="executing && insertProgress" class="space-y-1.5 border-b bg-muted/10 px-3 py-2">
               <div class="flex items-center justify-between gap-2 text-xs">
@@ -1000,27 +1045,33 @@ async function onFileSelected(event: Event) {
             </div>
             <div class="flex h-[380px] min-h-0 flex-col">
               <div class="flex-1 overflow-auto overscroll-none bg-background">
-                <table class="w-full text-xs border-collapse" style="table-layout: auto">
+                <table class="table-fixed border-collapse text-xs" :style="{ width: previewTableWidth + 'px' }">
+                  <colgroup>
+                    <col class="w-10" />
+                    <col v-for="(width, index) in previewWidths" :key="index" :style="{ width: width + 'px' }" />
+                  </colgroup>
                   <thead>
                     <tr class="sticky top-0 z-10 bg-[rgb(239_239_239)] dark:bg-muted/60 border-y border-border">
                       <th class="px-2 py-1.5 border-r border-border text-center text-muted-foreground select-none w-10 shrink-0">#</th>
-                      <th v-for="(col, ci) in currentPreview.columns" :key="col" class="relative px-2 py-1.5 border-r border-border whitespace-nowrap text-left font-medium select-none" :style="{ minWidth: '60px', width: previewColWidths[ci] + 'px' }">
-                        {{ col }}
-                        <div class="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="onPreviewColResizeStart(ci, $event)" @dblclick.stop="delete previewColWidths[ci]" />
+                      <th v-for="(col, ci) in currentPreview.columns" :key="col" class="relative border-r border-border px-2 py-1.5 text-left font-medium select-none">
+                        <span class="block truncate">{{ col }}</span>
+                        <div
+                          data-generate-preview-resize
+                          class="absolute inset-y-0 right-0 w-1.5 touch-none cursor-col-resize hover:bg-primary/30"
+                          :class="{ 'bg-primary/60': activePreviewResize?.column === ci }"
+                          @pointerdown.stop="onPreviewColResizeStart(ci, $event)"
+                          @pointermove="onPreviewColResizeMove"
+                          @lostpointercapture="activePreviewResize = null"
+                          @dblclick.stop="autoFitPreviewColumn(ci, $event)"
+                        />
                       </th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr v-for="(row, ri) in currentPreview.rows.slice(0, 50)" :key="ri" class="border-b border-border" :class="{ 'bg-muted/30': ri % 2 === 1 }">
                       <td class="data-grid-row-number px-2 py-1 border-r border-border text-center text-muted-foreground select-none text-xs">{{ ri + 1 }}</td>
-                      <td
-                        v-for="(cell, ci) in row"
-                        :key="ci"
-                        class="px-3 py-1 border-r border-border whitespace-nowrap overflow-hidden text-ellipsis select-none font-mono"
-                        :style="{ maxWidth: (previewColWidths[ci] ?? 120) + 'px' }"
-                        :class="{ 'text-muted-foreground italic': cell === null || cell === undefined }"
-                      >
-                        {{ displayPreviewCell(cell) }}
+                      <td v-for="(cell, ci) in row" :key="ci" class="px-3 py-1 border-r border-border whitespace-nowrap overflow-hidden text-ellipsis select-none font-mono" :class="{ 'text-muted-foreground italic': cell === null || cell === undefined }">
+                        <span class="block truncate">{{ displayPreviewCell(cell) }}</span>
                       </td>
                     </tr>
                   </tbody>
@@ -1092,8 +1143,8 @@ async function onFileSelected(event: Event) {
           </template>
           <template v-else-if="currentStep === 'preview'">
             <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="!executing" @click="cancelInsert">{{ t("dataGenerate.cancelInsert") }}</Button>
-            <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="executing" @click="currentStep = 'config'">{{ t("dataGenerate.prevStep") }}</Button>
-            <Button variant="default" size="sm" class="h-7 text-xs" :disabled="executing || !!generationError" @click="startInsert">
+            <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="executing || regenerating" @click="currentStep = 'config'">{{ t("dataGenerate.prevStep") }}</Button>
+            <Button variant="default" size="sm" class="h-7 text-xs" :disabled="executing || regenerating || !!generationError" @click="startInsert">
               <Loader2 v-if="executing" class="mr-1 h-3 w-3 animate-spin" />
               {{ t("dataGenerate.startInsert") }}
             </Button>

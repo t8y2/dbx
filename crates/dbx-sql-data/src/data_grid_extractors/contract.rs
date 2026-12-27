@@ -323,12 +323,23 @@ pub struct DataGridTransposedMarkdownLabels {
     pub data: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum DataGridExtractDestination {
+    #[default]
+    Clipboard,
+    File,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DataGridExtractRequest {
     pub version: u16,
     pub extractor: DataGridExtractorId,
+    #[serde(default)]
+    pub destination: DataGridExtractDestination,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_type: Option<DatabaseType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

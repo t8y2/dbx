@@ -243,6 +243,13 @@ pub async fn preview_uploaded_import(
     serde_json::to_value(preview).map(Json).map_err(|error| AppError::from(error.to_string()))
 }
 
+pub async fn preview_create_table_sql(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<table_import::TableImportCreateTablePreviewRequest>,
+) -> Result<Json<String>, AppError> {
+    table_import::preview_table_import_create_sql(&state.app, request).await.map(Json).map_err(AppError::from)
+}
+
 pub async fn release_import_source(
     State(state): State<Arc<WebState>>,
     Json(request): Json<ReleaseImportSourceRequest>,

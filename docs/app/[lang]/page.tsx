@@ -454,8 +454,9 @@ export default async function LandingPage({ params }: { params: Promise<{ lang: 
   const sponsorItems = [
     { name: "APINebula", href: "https://apinebula.ai/ref/8b5a4897ead99fda", logo: "/sponsors/apinebula-tight.png" },
     { name: "Modelflare", href: "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx", logo: "/sponsors/modelflare-tight.png" },
-    { name: "RainYun", href: "https://www.rainyun.com/MTE5Mjc4Ng==_", logo: "/sponsors/rainyun-tight.png" },
     { name: "HuaLongAI", href: "https://dbx.hualong.online/", logo: "/sponsors/hualong-tight.png" },
+    { name: "ModelGo", href: "https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=website&utm_adgroup=homepage", logo: "/sponsors/modelgo.svg" },
+    { name: "RainYun", href: "https://www.rainyun.com/MTE5Mjc4Ng==_", logo: "/sponsors/rainyun-tight.png" },
     { name: "AstraFlow", href: "https://www.ucloud.cn/site/active/kuaijiesale.html?ytag=geo_waituo_github_dbx", logo: "/sponsors/astraflow-tight.png" },
     { name: "x6.ai", href: "https://console.x6.ai/register?code=EKNZzDPn", logo: "/sponsors/x6ai-tight.png" },
     { name: "PackyCode", href: "https://www.packyapi.ai/register?aff=wyDA", logo: "/sponsors/packyapi-tight.png" },

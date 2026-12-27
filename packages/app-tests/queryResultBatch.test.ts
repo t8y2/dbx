@@ -448,6 +448,45 @@ describe("Batch result sources and execution targets", () => {
       ]);
     });
 
+    it("手动选中无分号批次时只用选区内的注释命名", async () => {
+      const { useQueryStore } = await import("@/stores/queryStore");
+      const store = useQueryStore();
+      const prefix = "-- name: Not selected\n";
+      const sql = "SELECT id FROM products\n-- name: Archived\nSELECT id FROM archive";
+      const tabId = store.createTab("sql-1", "app", "Query", "query", undefined, prefix + sql);
+      mocks.executeMulti.mockResolvedValueOnce(Array.from({ length: 2 }, () => ({ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 })));
+
+      await store.executeTabSql(tabId, sql, { sourceOffset: prefix.length, manualSelection: true });
+
+      expect(store.tabs.find((tab) => tab.id === tabId)?.results?.map((result) => [result.sourceLabel, result.sourceFrom])).toEqual([
+        ["app.products", prefix.length],
+        ["Archived", prefix.length + sql.indexOf("SELECT id FROM archive")],
+      ]);
+    });
+
+    it("批量导出时每组结果从自己的执行库重新读取", async () => {
+      const { useQueryStore } = await import("@/stores/queryStore");
+      const store = useQueryStore();
+      const sql = "SELECT id FROM products\nUSE archive\nSELECT id FROM products";
+      const tabId = store.createTab("sql-1", "app", "Query", "query", undefined, sql);
+      const page = (id: number): QueryResult => ({ ...okResult, columns: ["id"], rows: [[id]], truncated: true });
+      mocks.executeMulti.mockResolvedValueOnce([page(1), page(2)]);
+      await store.executeTabSql(tabId, sql);
+      const tab = store.tabs.find((entry) => entry.id === tabId)!;
+      store.setActiveResultIndex(tabId, 1);
+
+      mocks.preparePaginationPlan.mockImplementation(async (options: { sql: string }) => ({ sqlToExecute: options.sql, pageLimit: 2, pageOffset: 0, useAgentResultSession: false }));
+      const databases: string[] = [];
+      mocks.executeMulti.mockImplementation(async (_id, database) => {
+        databases.push(database);
+        return [{ ...okResult, columns: ["id"], rows: [[1]] }];
+      });
+      for (const result of tab.results!) await store.captureTabResultForExport(tabId, result)!();
+
+      expect(databases).toEqual(["app", "archive"]);
+      expect(tab.activeResultIndex).toBe(1);
+    });
+
     it("SQL Server 批次返回的结果无法逐个对应时不猜测来源", async () => {
       const { useQueryStore } = await import("@/stores/queryStore");
       const store = useQueryStore();

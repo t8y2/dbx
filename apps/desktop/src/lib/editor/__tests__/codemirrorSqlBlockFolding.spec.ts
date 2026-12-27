@@ -2,8 +2,9 @@ import * as langSql from "@codemirror/lang-sql";
 import { ensureSyntaxTree, foldable, foldService } from "@codemirror/language";
 import { Compartment, EditorState } from "@codemirror/state";
 import { describe, expect, it, vi } from "vitest";
+import { analyzeSqlStatements } from "@/lib/sql/sqlStatementAnalysis";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
-import { collectUnionBranchFoldRanges, createSqlBlockFoldService, sqlBlockFoldService } from "@/lib/editor/codemirrorSqlBlockFolding";
+import { collectUnionBranchFoldRanges, computeBlockFoldRanges, createSqlBlockFoldService, sqlBlockFoldService } from "@/lib/editor/codemirrorSqlBlockFolding";
 
 function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" = "mysql", folding = sqlBlockFoldService): EditorState {
   const state = EditorState.create({
@@ -21,6 +22,32 @@ function foldedTextAtLine(state: EditorState, lineNumber: number): string | null
 }
 
 describe("sqlBlockFoldService", () => {
+  it.each(["$$", "$body$"])("folds a complete PostgreSQL DO %s block separately from its following query", (tag) => {
+    const block = ["DO /* anonymous block */ " + tag, "DECLARE n integer;", "BEGIN", "  FOR n IN 1..2 LOOP", "    PERFORM n;", "  END LOOP;", "END;", tag + " LANGUAGE plpgsql"].join("\n");
+    const sql = `SELECT 1;\n${block};\nSELECT 2;`;
+    const state = stateFor(sql, "postgres", createSqlBlockFoldService("postgres"));
+
+    expect(foldedTextAtLine(state, 2)).toBe("\nDECLARE n integer;\nBEGIN\n  FOR n IN 1..2 LOOP\n    PERFORM n;\n  END LOOP;\nEND;\n");
+    expect(foldedTextAtLine(state, 4)).toContain("END LOOP;");
+    expect(foldedTextAtLine(state, 10)).toBeNull();
+
+    const analysis = analyzeSqlStatements({ sql, databaseType: "postgres", syntaxDialect: "postgres", includeFolds: true });
+    expect(analysis.ranges.map((range) => range.sql)).toEqual(["SELECT 1", block, "SELECT 2"]);
+    expect(analysis.folds?.get(2)).toEqual(computeBlockFoldRanges(state, "postgres").get(2));
+  });
+
+  it("only adds a DO fold for a closed PostgreSQL body", () => {
+    const dialect = createSqlBlockFoldService("postgres");
+    const prefix = "DO LANGUAGE plpgsql $tag$\nBEGIN\n  NULL;\nEND;\n";
+    const unfinished = stateFor(prefix + "$other$", "postgres", dialect);
+    const closed = stateFor(prefix + "$tag$;", "postgres", dialect);
+    const literal = stateFor("SELECT $$\nDO $$;", "postgres", dialect);
+
+    expect(computeBlockFoldRanges(unfinished, "postgres").has(1)).toBe(false);
+    expect(foldedTextAtLine(closed, 1)).toBe("\nBEGIN\n  NULL;\nEND;\n");
+    expect(computeBlockFoldRanges(literal, "postgres").has(2)).toBe(false);
+  });
+
   it("does not flatten SQL documents for REST request detection", () => {
     const state = stateFor("BEGIN\n SELECT 1;\nEND", "mysql", createSqlBlockFoldService("mysql"));
     const flatten = vi.spyOn(state.doc, "toString");

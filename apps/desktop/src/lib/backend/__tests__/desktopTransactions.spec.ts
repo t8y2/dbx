@@ -33,4 +33,17 @@ describe("embedded desktop manual transaction transport", () => {
       ["/api/query/manual/rollback", { txnSessionId: "txn-b" }],
     ]);
   });
+
+  it("forwards the partial-results opt-in only when the caller asks", async () => {
+    vi.stubGlobal("__DBX_SHELL__", { isShell: true });
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify([]));
+    });
+    await executeInManualTransaction("txn", "select 1", "db");
+    await executeInManualTransaction("txn", "select 1", "db", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
+    expect("preservePartialResults" in bodies[0]!).toBe(false);
+    expect(bodies[1]?.preservePartialResults).toBe(true);
+  });
 });

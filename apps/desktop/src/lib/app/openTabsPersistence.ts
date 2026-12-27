@@ -243,6 +243,7 @@ function persistedTabSql(tab: QueryTab): Pick<SavedOpenTab, "sql" | "sqlTruncate
 export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
   return tabs.filter(shouldPersistOpenTab).map((tab) => {
     const persistedSql = persistedTabSql(tab);
+    const activeResultRunId = tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId;
     return {
       id: tab.id,
       ...(typeof tab.createdAt === "number" ? { createdAt: tab.createdAt } : {}),
@@ -329,7 +330,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
             })),
           }
         : {}),
-      ...(tab.mode === "query" && tab.activeResultRunId !== undefined ? { activeResultRunId: tab.activeResultRunId } : {}),
+      ...(tab.mode === "query" && activeResultRunId !== undefined ? { activeResultRunId } : {}),
       ...(tab.mode === "query" && typeof tab.resultAutoSave === "boolean" ? { resultAutoSave: tab.resultAutoSave } : {}),
       ...(tab.pluginWorkbench ? { pluginWorkbench: tab.pluginWorkbench } : {}),
       ...(tab.pluginFilesystem ? { pluginFilesystem: tab.pluginFilesystem } : {}),
@@ -401,6 +402,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         typeManagementDraft: mode === "query" ? restoreOracleTypeManagementDraft(tab.typeManagementDraft) : undefined,
         typeSourceEditing: false,
         executingResultRunId: undefined,
+        pendingResultRun: undefined,
         editorViewport: restoredEditorViewport(tab),
         editorSelection: restoredEditorSelection(tab, sql.length),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),

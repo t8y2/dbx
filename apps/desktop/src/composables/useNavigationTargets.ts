@@ -266,7 +266,8 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     const eagerColumns = firstPage?.columns ?? eagerMetadata?.metadata.columns ?? [];
     const eagerPrimaryKeys = firstPage?.primaryKeys ?? eagerMetadata?.metadata.primaryKeys ?? [];
     const locatorTableKey = rowIdLocatorTableKey(target.connectionId, target.database, tableSchema, target.catalog, target.tableName);
-    const eagerIncludeRowId = Boolean(eagerMetadata) && shouldIncludeSyntheticRowId(effectiveDbType, eagerPrimaryKeys, targetTableType, eagerMetadata?.metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config);
+    const eagerTableType = effectiveDbType === "postgres" ? (eagerMetadata?.metadata.tableType ?? targetTableType) : targetTableType;
+    const eagerIncludeRowId = Boolean(eagerMetadata) && shouldIncludeSyntheticRowId(effectiveDbType, eagerPrimaryKeys, eagerTableType, eagerMetadata?.metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config);
     const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, physicalTablePrimaryKeys(eagerColumns, eagerMetadata?.metadata.indexes, effectiveDbType), identifierQuote);
     const tableSelectSqlOptions = {
       databaseType: effectiveDbType,
@@ -278,7 +279,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       database: target.database,
       tableName: target.tableName,
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
-      tableType: targetTableType,
+      tableType: eagerTableType,
       columns: eagerColumns.map((column) => column.name),
       primaryKeys: eagerPrimaryKeys,
       includeRowId: eagerIncludeRowId,
@@ -381,13 +382,14 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       // 异步窗口内 tab 可能已被复用为其他目标：旧请求的元数据不得落地、
       // 不得解除新目标的 pending
       if (!isCurrentTarget() || !isCurrentGeneration()) return;
-      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, targetTableType, metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
+      const resolvedTableType = effectiveDbType === "postgres" ? (metadata.tableType ?? targetTableType) : targetTableType;
+      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, resolvedTableType, metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
       queryStore.setTableMeta(tabId, {
         schema: tableSchema,
         catalog: target.catalog,
         database: target.database,
         tableName: target.tableName,
-        tableType: targetTableType,
+        tableType: resolvedTableType,
         columns,
         primaryKeys,
         ...(metadata.accessMethod ? { accessMethod: metadata.accessMethod } : {}),
@@ -404,7 +406,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
           tableName: target.tableName,
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           guardUnboundedScan: true,
-          tableType: targetTableType,
+          tableType: resolvedTableType,
           whereInput,
           primaryKeys,
           columns: columns.map((column) => column.name),

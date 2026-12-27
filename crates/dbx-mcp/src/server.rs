@@ -3175,6 +3175,15 @@ impl DbxMcpServer {
         self.execute_query_impl(request, false).await
     }
 
+    /// Notify a running desktop UI after SQL that may change object metadata
+    /// so it drops its in-memory DDL/metadata caches and refreshes the tree.
+    /// Runs even on execution errors because partial DDL may have committed.
+    async fn notify_desktop_metadata_changed(&self, connection: &ConnectionConfig, database: &str, sql: &str) {
+        if dbx_core::object_cache::sql_may_change_object_metadata(sql, Some(connection.db_type)) {
+            self.backend.notify_metadata_changed(&connection.id, database, sql).await;
+        }
+    }
+
     async fn execute_query_impl(&self, request: ExecuteQueryRequest, read_only: bool) -> CallToolResult {
         // The allowlist and history are keyed by tool name, so a read-only call
         // must be authorized as `dbx_query` and cannot inherit a grant that
@@ -3538,7 +3547,9 @@ impl DbxMcpServer {
                 .or(refreshed.policy.query_timeout_secs)
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs);
-            return match lease.query_with_timeout(request.sql, Some(max_rows as usize), transaction_timeout).await {
+            let execution = lease.query_with_timeout(request.sql, Some(max_rows as usize), transaction_timeout).await;
+            self.notify_desktop_metadata_changed(&refreshed.connection, &session.database, &history_sql).await;
+            return match execution {
                 Ok(execution) => {
                     let rendered = explicit_cell_window
                         .and_then(|window| {
@@ -3597,6 +3608,7 @@ impl DbxMcpServer {
         let started_at = Instant::now();
         let (result, query_result) =
             self.backend.execute_query_agent_tool(connection, &database, arguments, permissions).await;
+        self.notify_desktop_metadata_changed(connection, &database, &history_sql).await;
         let success = !result.is_error;
         let error = result.is_error.then(|| result.content.trim_start_matches("Error: ").to_string());
         self.save_mcp_sql_history(tool_name, connection, &database, &history_sql, started_at, success, error, None)
@@ -3880,6 +3892,7 @@ impl DbxMcpServer {
                     transaction_timeout,
                 )
                 .await;
+            self.notify_desktop_metadata_changed(&refreshed.connection, &session.database, sql).await;
             let mut results = Vec::with_capacity(executions.len());
             let mut failures = Vec::new();
             for (index, execution) in executions.into_iter().enumerate() {
@@ -3957,6 +3970,7 @@ impl DbxMcpServer {
         let schema = self.scope.schema.as_deref();
         let started_at = Instant::now();
         let execution = self.backend.execute_batch(connection, &database, schema, sql, options).await;
+        self.notify_desktop_metadata_changed(connection, &database, sql).await;
         if let Some(client_session_id) = ephemeral_client_session_id.as_deref() {
             if let Err(error) = self.backend.close_client_session(&connection.id, &database, client_session_id).await {
                 log::warn!("failed to close ephemeral MCP batch session for {}: {error}", connection.id);

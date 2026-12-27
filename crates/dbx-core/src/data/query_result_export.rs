@@ -1710,7 +1710,7 @@ async fn export_query_result_core_inner(
                 execution_mode: if rest_search {
                     QueryExecutionMode::ElasticsearchRestExport { offset }
                 } else {
-                    QueryExecutionMode::Standard
+                    QueryExecutionMode::AgentCursorExport
                 },
                 page_size: Some(plan_limit),
                 fetch_size: Some(if request.database_type == DatabaseType::OceanbaseOracle {

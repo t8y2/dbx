@@ -101,6 +101,8 @@ func (c *connector) Driver() driver.Driver {
 	return &Driver{}
 }
 
+var _ driver.QueryerContext = (*sqlConnection)(nil)
+
 // sqlConnection implements driver.Conn
 type sqlConnection struct {
 	conn *connection
@@ -161,12 +163,19 @@ func (c *sqlConnection) ExecContext(ctx context.Context, query string, args []dr
 // Query executes a query that may return rows.
 // Implements driver.Queryer
 func (c *sqlConnection) Query(query string, args []driver.Value) (driver.Rows, error) {
-	return c.QueryContext(context.Background(), query, args)
+	return c.query(context.Background(), query, len(args))
 }
 
-// QueryContext executes a query that may return rows.
-func (c *sqlConnection) QueryContext(ctx context.Context, query string, args []driver.Value) (driver.Rows, error) {
-	if len(args) > 0 {
+// QueryContext keeps the statement fetch size and cancellation through database/sql.
+func (c *sqlConnection) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	return c.query(ctx, query, len(args))
+}
+
+func (c *sqlConnection) query(ctx context.Context, query string, argCount int) (driver.Rows, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if argCount > 0 {
 		return nil, fmt.Errorf("query parameters are not supported by Hive")
 	}
 
@@ -248,6 +257,11 @@ func (r *rows) Next(dest []driver.Value) error {
 	}
 
 	if !r.cursor.hasMore(r.ctx) {
+		// An empty successful fetch normally signals EOF. If HS2 explicitly
+		// promises more rows, EOF would publish a truncated export as complete.
+		if r.cursor.response != nil && r.cursor.response.GetHasMoreRows() {
+			return fmt.Errorf("HiveServer2 returned an empty batch with more rows pending")
+		}
 		return io.EOF
 	}
 

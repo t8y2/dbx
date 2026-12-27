@@ -1325,6 +1325,9 @@ pub enum QueryExecutionMode {
     Standard,
     Simple,
     PostgresReadOnlyTransaction,
+    /// Only the export loop, never an editor page or a manual transaction.
+    #[serde(skip)]
+    AgentCursorExport,
     /// Internal to streaming export. Ordinary REST queries remain single requests.
     #[serde(skip)]
     ElasticsearchRestExport {
@@ -1721,6 +1724,16 @@ pub fn agent_execute_query_params(
         params["skipServerOutput"] = serde_json::json!(true);
     }
     params
+}
+
+/// Hive keeps the initial statement context for the entire cursor. The export
+/// caller already bounds each execute/fetch RPC and cancels stalled sessions;
+/// a second, cumulative deadline would also charge earlier pages and file I/O.
+pub(crate) fn agent_export_statement_timeout_secs(db_type: Option<DatabaseType>, secs: u64) -> u64 {
+    match db_type {
+        Some(DatabaseType::Hive | DatabaseType::Kyuubi) => 0,
+        _ => secs,
+    }
 }
 
 pub fn agent_execute_query_page_params(
@@ -2810,8 +2823,15 @@ async fn do_execute_typed(
             let schema = schema_for_execution_context(pool_db_type, schema).map(|s| s.to_string());
             let max_rows = options.max_rows;
             let rpc_timeout = query_timeout;
+            let timeout_secs = rpc_timeout.map_or(0, |timeout| timeout.as_secs());
+            let export_cursor =
+                options.execution_mode == QueryExecutionMode::AgentCursorExport && options.page_size.is_some();
             let options = QueryExecutionOptions {
-                timeout_secs: Some(query_timeout.map_or(0, |timeout| timeout.as_secs())),
+                timeout_secs: Some(if export_cursor {
+                    agent_export_statement_timeout_secs(pool_db_type, timeout_secs)
+                } else {
+                    timeout_secs
+                }),
                 ..options
             };
             if is_canceled(&cancel_token) {
@@ -11239,6 +11259,113 @@ for line in sys.stdin:
             .await;
 
         (state, dir, runtime)
+    }
+
+    #[tokio::test]
+    async fn hive_export_cursors_do_not_inherit_a_whole_statement_deadline() {
+        use crate::query_result_export::export_query_result_core;
+        use crate::table_export::{export_table_data_core, table_export_client_session_id};
+
+        for db_type in [DatabaseType::Hive, DatabaseType::Kyuubi, DatabaseType::Argo] {
+            let (state, dir, runtime) = query_agent_test_state(
+                db_type,
+                r#"import json, sys
+print(json.dumps({'ready': True}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'handshake':
+        result = {'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': ['multi_session']}
+    elif req['method'] in ('execute_query_page', 'start_table_read'):
+        with open(sys.argv[1], 'a') as calls:
+            calls.write(json.dumps(req) + '\n')
+        result = {'columns': ['id'], 'rows': [[1]], 'affected_rows': 0, 'execution_time_ms': 1}
+    else:
+        result = True
+    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"#,
+            )
+            .await;
+            state.configs.write().await.get_mut("conn-1").unwrap().query_timeout_secs = 7;
+            let sql = "SELECT id FROM events";
+            let options = QueryExecutionOptions { page_size: Some(100), timeout_secs: Some(7), ..Default::default() };
+            execute_sql_statement_with_options(&state, "conn-1", "", sql, None, None, options).await.unwrap();
+            let query = serde_json::from_value(serde_json::json!({
+                "exportId": "query", "connectionId": "conn-1", "database": "", "databaseType": db_type,
+                "sql": sql, "queryBaseSql": sql, "useAgentCursor": true, "timeoutSecs": 7,
+                "filePath": dir.join("query.xlsx"), "format": "xlsx", "pageSize": 100,
+            }))
+            .unwrap();
+            export_query_result_core(&state, &query, None, |_| {}).await.unwrap();
+
+            let key =
+                state.session_pool_key_for_test("conn-1", Some(""), &table_export_client_session_id("table")).await;
+            let pool = state.pool_handle("conn-1").await.unwrap();
+            state.update_connection_pools(|pools| drop(pools.insert(key, pool))).await;
+            let table = serde_json::from_value(serde_json::json!({
+                "exportId": "table", "connectionId": "conn-1", "database": "", "tableName": "events",
+                "filePath": dir.join("table.xlsx"), "format": "xlsx", "batchSize": 100, "skipCount": true,
+                "columns": ["id"], "columnTypes": ["BIGINT"], "primaryKeys": [],
+            }))
+            .unwrap();
+            export_table_data_core(&state, &table, |_| {}).await.unwrap();
+            let requests = std::fs::read_to_string(dir.join("calls.jsonl")).unwrap();
+            runtime.kill();
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+
+            let calls: Vec<serde_json::Value> =
+                requests.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(calls.len(), 3);
+            assert_eq!(calls[0]["params"]["timeoutSecs"], 7, "ordinary paging must keep its statement deadline");
+            assert_eq!(calls[1]["method"], "execute_query_page");
+            assert_eq!(calls[2]["method"], "start_table_read");
+            for call in &calls[1..] {
+                assert_eq!(call["params"]["timeoutSecs"], if db_type == DatabaseType::Argo { 7 } else { 0 });
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn hive_export_stalled_execute_and_fetch_still_cancel_the_agent_session() {
+        for session in [None, Some("cursor")] {
+            let (state, dir, runtime) = query_agent_test_state(
+                DatabaseType::Kyuubi,
+                r#"import json, sys
+print(json.dumps({'ready': True}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'handshake':
+        result = {'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': ['multi_session']}
+    else:
+        with open(sys.argv[1], 'a') as calls:
+            calls.write(req['method'] + '\n')
+        if req['method'] in ('execute_query_page', 'fetch_query_page'):
+            continue  # No progress, but still able to acknowledge cancel_session.
+        result = True
+    print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': result}), flush=True)
+"#,
+            )
+            .await;
+            let options = QueryExecutionOptions {
+                execution_mode: QueryExecutionMode::AgentCursorExport,
+                page_size: Some(100),
+                result_session_id: session.map(str::to_string),
+                timeout_secs: Some(1),
+                ..Default::default()
+            };
+            let call =
+                execute_sql_statement_with_options(&state, "conn-1", "", "SELECT id FROM events", None, None, options);
+            let result = tokio::time::timeout(Duration::from_secs(5), call).await;
+            let calls = std::fs::read_to_string(dir.join("calls.jsonl")).unwrap();
+            runtime.kill();
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+
+            let error = result.expect("export RPC must be bounded").unwrap_err();
+            assert!(error.contains("timed out"), "{error}");
+            let method = if session.is_some() { "fetch_query_page" } else { "execute_query_page" };
+            assert!(calls.starts_with(&format!("{method}\ncancel_session\n")), "{calls}");
+        }
     }
 
     #[tokio::test]

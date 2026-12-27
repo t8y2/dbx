@@ -30,7 +30,8 @@ use crate::database_export::{
 use crate::db::agent_driver::AgentTableReadStartParams;
 use crate::models::connection::DatabaseType;
 use crate::query::{
-    close_query_session, execute_sql_statement_with_options, query_timeout_duration, QueryExecutionOptions,
+    agent_export_statement_timeout_secs, close_query_session, execute_sql_statement_with_options,
+    query_timeout_duration, QueryExecutionOptions,
 };
 use crate::transfer::{
     count_sql_with_where_and_identifier_quote, execute_read_on_pool, execute_read_on_pool_with_max_rows,
@@ -842,7 +843,8 @@ async fn fetch_table_export_batch(
                     page_size: active_batch_size,
                     max_rows,
                     fetch_size: Some(active_batch_size),
-                    timeout_secs: (query_timeout > 0).then_some(query_timeout),
+                    timeout_secs: rpc_timeout
+                        .map(|timeout| agent_export_statement_timeout_secs(Some(*db_type), timeout.as_secs())),
                 };
                 let pool_handle = state.pool_handle(pool_key).await;
                 let Some(PoolKind::Agent(client)) = pool_handle.as_ref() else {

@@ -965,6 +965,14 @@ export default withEnglishFallback({
     pluginIncompatible: "Plugin เข้ากันไม่ได้",
     loadingTitle: "กำลังโหลด {title}",
     compatibilityErrors: "การตรวจสอบความเข้ากันได้ล้มเหลว",
+    folderGrants: {
+      title: "โฟลเดอร์โปรเจกต์",
+      description: "โฟลเดอร์ที่ปลั๊กอินนี้ได้รับอนุญาตให้อ่านและเขียน หลังจากเพิกถอนแล้ว ปลั๊กอินจะต้องขออนุญาตอีกครั้ง",
+      none: "ยังไม่ได้บันทึกโฟลเดอร์ใดๆ",
+      revoke: "เพิกถอนการเข้าถึงโฟลเดอร์",
+      revokeFailed: "เพิกถอนการเข้าถึงโฟลเดอร์ไม่สำเร็จ: {message}",
+      needsConfirmation: "ต้องยืนยันอีกครั้ง",
+    },
   },
   auth: {
     rateLimited: "โปรดลองอีกครั้งใน {seconds} วินาที",

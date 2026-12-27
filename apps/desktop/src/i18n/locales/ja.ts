@@ -1071,6 +1071,14 @@ export default withEnglishFallback({
     updateBlockedByOperations: "このプラグインのアクティブな操作が完了するまで待ってから、更新またはロールバックしてください。",
     updateInProgress: "このプラグインは現在更新中です。更新完了後に再試行してください。",
     filePreviewResize: "ドラッグまたは矢印キーでファイルプレビューの幅を調整します。ダブルクリックでリセットします",
+    folderGrants: {
+      title: "プロジェクトディレクトリ",
+      description: "このプラグインが読み書きを許可されているディレクトリです。取り消すと、プラグインは再申請が必要になります。",
+      none: "保存されているディレクトリはありません",
+      revoke: "ディレクトリアクセスの取り消し",
+      revokeFailed: "ディレクトリアクセスの取り消しに失敗しました：{message}",
+      needsConfirmation: "再確認が必要",
+    },
   },
   auth: {
     rateLimited: "{seconds} 秒後に再試行してください",

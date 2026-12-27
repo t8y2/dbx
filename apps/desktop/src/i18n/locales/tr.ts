@@ -160,6 +160,14 @@ export default withEnglishFallback({
     uninstallDependentsBody: "{name} hâlâ bu kayıtlı bağlantılar tarafından kullanılıyor. Bir bağlantıyı silmek, kayıtlı ayarlarını da kaldırır:",
     uninstallDependentsConfirm: "Bağlantıları sil ve kaldır",
     batchUninstallDependentsSkipped: "Bu eklentilerin hâlâ kayıtlı bağlantıları var ve kaldırılmadılar: {names}. Kullandıkları bağlantıları inceleyip kaldırmak için eklentileri tek tek kaldırın.",
+    folderGrants: {
+      title: "Proje dizini",
+      description: "Bu eklentinin okuma ve yazma izni verilmiş dizinleri. İzni kaldırdıktan sonra eklentinin yeniden başvurması gerekir.",
+      none: "Henüz kaydedilmiş dizin yok",
+      revoke: "Dizin erişimini kaldır",
+      revokeFailed: "Dizin erişimi kaldırılamadı: {message}",
+      needsConfirmation: "Yeniden onay gerekli",
+    },
   },
   cellTransform: {
     title: "Dönüştürme önizlemesi",

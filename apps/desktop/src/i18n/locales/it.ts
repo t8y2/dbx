@@ -891,6 +891,14 @@ export default withEnglishFallback({
     pluginIncompatible: "Il plugin non è compatibile",
     loadingTitle: "Caricamento di {title}",
     compatibilityErrors: "Controllo di compatibilità non riuscito",
+    folderGrants: {
+      title: "Directory del progetto",
+      description: "Le directory a cui il plugin è autorizzato ad accedere in lettura e scrittura. Dopo la revoca, il plugin dovrà richiedere nuovamente l'autorizzazione.",
+      none: "Nessuna directory ancora salvata",
+      revoke: "Revoca accesso alle directory",
+      revokeFailed: "Revoca dell'accesso alle directory non riuscita: {message}",
+      needsConfirmation: "È necessaria una nuova conferma",
+    },
   },
   auth: {
     rateLimited: "Riprova tra {seconds} s",

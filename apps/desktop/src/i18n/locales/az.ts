@@ -160,6 +160,14 @@ export default withEnglishFallback({
     uninstallDependentsBody: "{name} hələ bu saxlanmış bağlantılar tərəfindən istifadə olunur. Bağlantını silmək onun saxlanmış tənzimləmələrini də silir:",
     uninstallDependentsConfirm: "Bağlantıları sil və qaldır",
     batchUninstallDependentsSkipped: "Bu praqinlərin hələ saxlanmış bağlantıları var və silinmədi: {names}. İstifadə etdikləri bağlantıları nəzərdən keçirib silmək üçün praqinləri tək-tək silin.",
+    folderGrants: {
+      title: "Layihə qovluğu",
+      description: "Bu plaginin oxumaq və yazmaq üçün icazə aldığı qovluqlar. İcazə ləğv edildikdən sonra plagin yenidən müraciət etməlidir.",
+      none: "Hələ heç bir qovluq saxlanmayıb",
+      revoke: "Qovluq girişini ləğv et",
+      revokeFailed: "Qovluq girişini ləğv etmək alınmadı: {message}",
+      needsConfirmation: "Yenidən təsdiq tələb olunur",
+    },
   },
   cellTransform: {
     title: "Çevirmə önizləməsi",

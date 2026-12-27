@@ -881,6 +881,14 @@ export default withEnglishFallback({
     pluginIncompatible: "外掛不相容",
     loadingTitle: "正在載入 {title}",
     compatibilityErrors: "相容性檢查失敗",
+    folderGrants: {
+      title: "專案目錄",
+      description: "此外掛已獲授權讀寫的目錄。撤銷後外掛需要重新申請。",
+      none: "尚未儲存任何目錄",
+      revoke: "撤銷目錄存取",
+      revokeFailed: "撤銷目錄存取失敗：{message}",
+      needsConfirmation: "需要重新確認",
+    },
   },
   auth: {
     rateLimited: "請 {seconds} 秒後再試",

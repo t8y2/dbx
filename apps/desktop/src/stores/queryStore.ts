@@ -40,6 +40,7 @@ import type {
   QueryResult,
   QueryResultSourceColumnRef,
   QueryTab,
+  ResultPayload,
   TableInfoTab,
   TableStructureEditorTarget,
 } from "@/types/database";
@@ -1935,6 +1936,10 @@ export const useQueryStore = defineStore("query", () => {
     return sqlServerQualifiesSqlWithTabSchema(connection) && tab.schemaQualifiesSql !== true ? undefined : tab.schema;
   }
 
+  // A worker opens a fresh client session. Even a plain SELECT must stay
+  // on the editor connection once earlier SQL changed session-local state.
+  const statefulSessions = new WeakMap<QueryTab, object>();
+
   const damengSessionSchemas = new WeakMap<QueryTab, { sessionId: string; connectionId: string; database: string; schema: string }>();
   const damengResultSchemas = new WeakMap<QueryResult, { schema: string | undefined }>();
 
@@ -2082,10 +2087,14 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   async function closeClientSessionId(connectionId: string, database: string, clientSessionId: string, catalog: string | undefined, logContext: Record<string, unknown> = {}, throwOnError = false, reportCompletion = false) {
+    const owner = findExecutionTab(clientSessionId);
+    const state = owner && statefulSessions.get(toRaw(owner));
     try {
       if (reportCompletion && isTauriRuntime()) await api.closeClientConnectionSession(connectionId, database, clientSessionId, catalog, true);
       else if (catalog) await api.closeClientConnectionSession(connectionId, database, clientSessionId, catalog);
       else await api.closeClientConnectionSession(connectionId, database, clientSessionId);
+      // A late close must not clear a newer session change on a reused editor.
+      if (owner && state && statefulSessions.get(toRaw(owner)) === state) statefulSessions.delete(toRaw(owner));
     } catch (error) {
       console.warn("[DBX][client-session:close:error]", { ...logContext, clientSessionId, error });
       if (throwOnError) throw error;
@@ -6661,10 +6670,21 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   type EditorSqlOptions = { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; manualSelection?: true; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number };
-  type EditorRead = { parallel?: boolean; output?: QueryTab };
+  type EditorRead = { parallel?: boolean; output?: QueryTab; analyze?: (tabId: string, runId: string) => Promise<void> };
+
+  function trackSessionState(tab: QueryTab, sql: string, dialect: DatabaseType | undefined) {
+    if (dialect !== "mysql" && dialect !== "oracle" && dialect !== "hive") return;
+    // Skip a second lexer pass for ordinary reads and large inserts.
+    if (!/\b(?:set|session|temporary|lock|prepare)\b|@/i.test(sql)) return;
+    const text = sqlSafetyText(sql, dialect);
+    const changesSession = /(?:^|;)\s*(?:set\b|alter\s+session\b|create\s+(?:(?:global|private|local)\s+)?temporary\s+(?:table|function)\b|lock\s+tables\b|prepare\b)/i;
+    if (changesSession.test(text) || /\binto\s*@|@\w+\s*:=/i.test(text)) statefulSessions.set(toRaw(tab), {});
+  }
+
   const runningEditorReads = new WeakMap<QueryTab, { id: string; sql: string; promote: () => boolean }>();
 
   function independentRead(tab: QueryTab, sql: string) {
+    if (statefulSessions.has(toRaw(tab))) return false;
     if (tab.mode !== "query" || tab.objectSource || tab.typeManagementDraft || tab.autoCommit === false || tab.txnSessionId || tab.txnStatus || tab.autoCommitOpenTransaction || tab.isCancelling || tab.isExplaining) return false;
     const dialect = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
     // Limit this to the editor dialects covered here. A leading SELECT is
@@ -6758,9 +6778,10 @@ export const useQueryStore = defineStore("query", () => {
     );
     let transferred = false;
     try {
-      const produced = await executeTabSql(id, sql, { ...options, resultBaseSql: sql, openInNewResultTab: false, editorRead: { parallel: true } });
+      const editorRead: EditorRead = { parallel: true };
+      const produced = await executeTabSql(id, sql, { ...options, resultBaseSql: sql, openInNewResultTab: false, editorRead });
       if (!produced || !worker.result || !current() || worker.cancelRequestCount) return false;
-      captureParallelResult(tab, worker, pending);
+      captureParallelResult(tab, worker, pending, editorRead.analyze);
       transferred = true;
       return worker;
     } finally {
@@ -7019,13 +7040,13 @@ export const useQueryStore = defineStore("query", () => {
     return databaseType !== "oracle" || !isViewTableType(loaded.tableMeta.tableType);
   }
 
-  function applyQueryDisplayMetadata(tab: QueryTab, display: QueryDisplayMetadataReady) {
+  function applyQueryDisplayMetadata(tab: ResultPayload, display: QueryDisplayMetadataReady) {
     if (display.resultColumnComments !== undefined) tab.resultColumnComments = display.resultColumnComments;
     if (display.resultColumnTypeLabels !== undefined) tab.resultColumnTypeLabels = display.resultColumnTypeLabels;
     if (display.queryDisplaySourceColumns !== undefined) tab.queryDisplaySourceColumns = display.queryDisplaySourceColumns;
   }
 
-  function applyQueryMetadataPatch(tab: QueryTab, patch: QueryMetadataPatch, databaseType?: DatabaseType, database?: string) {
+  function applyQueryMetadataPatch(tab: ResultPayload & { database?: string }, patch: QueryMetadataPatch, databaseType?: DatabaseType, database?: string) {
     tab.queryAnalysis = patch.queryAnalysis;
     tab.querySourceColumns = patch.querySourceColumns;
     tab.queryWriteTargets = patch.queryWriteTargets;
@@ -7860,51 +7881,74 @@ export const useQueryStore = defineStore("query", () => {
     await pendingQueryDisplayMetadata.get(result);
   }
 
-  function analyzeQueryMetadataInBackground(tabId: string, sql: string, result: QueryResult, executionDatabase: string, traceId: string, elapsed: () => string, databaseType: DatabaseType | undefined, hiddenPrimaryKeys: HiddenPrimaryKeyProjection[] = [], connection?: ConnectionConfig) {
-    void (async () => {
-      const tab = tabs.value.find((t) => t.id === tabId);
-      if (!tab || tab.result !== result) return;
-      queryExecutionLog("info", "metadata:start", { traceId, elapsed: elapsed() });
-      let finishDisplay!: () => void;
-      const pendingDisplay = new Promise<void>((resolve) => {
-        finishDisplay = resolve;
-      });
-      pendingQueryDisplayMetadata.set(result, pendingDisplay);
-      const applyDisplayReady = (display: QueryDisplayMetadataReady) => {
-        const current = tabs.value.find((t) => t.id === tabId);
-        if (current?.result === result) {
-          applyQueryDisplayMetadata(current, display);
-          if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
-          queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
-        }
-        finishDisplay();
-      };
-      // Metadata requests outlive the displayed result when another query starts
-      // or a retained run is selected. Analyze this result, not the live tab.
-      const schema = queryResultSchema(tab, result);
-      const pending = buildQueryMetadataPatch({ ...tab, ...(databaseType === "dameng" && { schema }), result }, sql, executionDatabase, traceId, elapsed, hiddenPrimaryKeys, connection, applyDisplayReady);
-      pendingQueryMetadata.set(result, pending);
-      try {
-        const patch = await pending;
-        if (patch?.queryAnalysis && hasHiddenPhysicalRowKey(databaseType, hiddenPrimaryKeys)) {
-          patch.queryAnalysis = { ...patch.queryAnalysis, allowInsert: false };
-        }
-        const current = tabs.value.find((t) => t.id === tabId);
-        if (patch && current?.result === result) {
-          applyQueryMetadataPatch(current, patch, databaseType, executionDatabase);
-          if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
-          queryExecutionLog("info", "metadata:done", { traceId, elapsed: elapsed() });
-        } else {
-          queryExecutionLog("warn", "metadata:stale", { traceId, elapsed: elapsed() });
-        }
-      } catch (error) {
-        queryExecutionLog("warn", "metadata:failed", { traceId, elapsed: elapsed(), error });
-      } finally {
-        if (pendingQueryMetadata.get(result) === pending) pendingQueryMetadata.delete(result);
-        finishDisplay();
-        if (pendingQueryDisplayMetadata.get(result) === pendingDisplay) pendingQueryDisplayMetadata.delete(result);
+  async function analyzeQueryMetadataInBackground(
+    tabId: string,
+    sql: string,
+    result: QueryResult,
+    executionDatabase: string,
+    traceId: string,
+    elapsed: () => string,
+    databaseType: DatabaseType | undefined,
+    hiddenPrimaryKeys: HiddenPrimaryKeyProjection[] = [],
+    connection?: ConnectionConfig,
+    runId?: string,
+  ) {
+    const tab = tabs.value.find((t) => t.id === tabId);
+    if (!tab) return;
+    const epoch = manualTransactionTargetEpoch(tab);
+    const findRun = () => (runId ? tab.resultRuns?.find((run) => run.id === runId) : undefined);
+    const captured = findRun();
+    if ((runId ? captured?.result : tab.result) !== result) return;
+
+    // Both stages can finish after a switch, rerun or close. Resolve the
+    // retained owner again: projecting a run may replace its state object.
+    const publish = (apply: (owner: ResultPayload) => void) => {
+      if (findExecutionTab(tabId) !== tab || (runId && manualTransactionTargetEpoch(tab) !== epoch)) return false;
+      const run = findRun();
+      if (runId && run?.result !== result) return false;
+      if (tab.result === result && (!runId || tab.activeResultRunId === runId)) {
+        apply(tab);
+        if (activeResultRunOwnsDisplayedResult(tab)) syncActiveResultRunFromDisplayed(tab);
+        return true;
       }
-    })();
+      if (!run) return false;
+      apply(run);
+      return true;
+    };
+    queryExecutionLog("info", "metadata:start", { traceId, elapsed: elapsed() });
+    let finishDisplay!: () => void;
+    const pendingDisplay = new Promise<void>((resolve) => {
+      finishDisplay = resolve;
+    });
+    pendingQueryDisplayMetadata.set(result, pendingDisplay);
+    const applyDisplayReady = (display: QueryDisplayMetadataReady) => {
+      if (publish((owner) => applyQueryDisplayMetadata(owner, display))) {
+        queryExecutionLog("info", "metadata:display-ready", { traceId, elapsed: elapsed() });
+      }
+      finishDisplay();
+    };
+    // Metadata requests outlive the displayed result when another query starts
+    // or a retained run is selected. Analyze this result, not the live tab.
+    const schema = queryResultSchema(tab, result);
+    const pending = buildQueryMetadataPatch({ ...tab, ...captured, id: tabId, ...(databaseType === "dameng" && { schema }), result }, sql, executionDatabase, traceId, elapsed, hiddenPrimaryKeys, connection, applyDisplayReady);
+    pendingQueryMetadata.set(result, pending);
+    try {
+      const patch = await pending;
+      if (patch?.queryAnalysis && hasHiddenPhysicalRowKey(databaseType, hiddenPrimaryKeys)) {
+        patch.queryAnalysis = { ...patch.queryAnalysis, allowInsert: false };
+      }
+      if (patch && publish((owner) => applyQueryMetadataPatch(owner, patch, databaseType, executionDatabase))) {
+        queryExecutionLog("info", "metadata:done", { traceId, elapsed: elapsed() });
+      } else {
+        queryExecutionLog("warn", "metadata:stale", { traceId, elapsed: elapsed() });
+      }
+    } catch (error) {
+      queryExecutionLog("warn", "metadata:failed", { traceId, elapsed: elapsed(), error });
+    } finally {
+      if (pendingQueryMetadata.get(result) === pending) pendingQueryMetadata.delete(result);
+      finishDisplay();
+      if (pendingQueryDisplayMetadata.get(result) === pendingDisplay) pendingQueryDisplayMetadata.delete(result);
+    }
   }
 
   const { countTabResultRows, countQueryTotalRowsInBackground, transferResultCount } = createResultCounts({
@@ -9355,6 +9399,8 @@ export const useQueryStore = defineStore("query", () => {
           clientSession: Boolean(executionClientSessionId),
         });
         executionDispatched = true;
+        // A cancelled or partially failed batch can already have changed the session.
+        if (tab.mode === "query" && executionClientSessionId === tab.id) trackSessionState(tab, sqlToExecute, effectiveDbType);
         if (tab.mode === "query") clientRequestStartedAt = performance.now();
         if (needsOffsetReplay && typeof pageOffset === "number" && typeof pageLimit === "number") {
           return executeCursorOffsetPage({
@@ -10057,7 +10103,13 @@ export const useQueryStore = defineStore("query", () => {
           elapsed: elapsed(),
         });
         if (current.mode === "query" && current.result) {
-          analyzeQueryMetadataInBackground(id, displayedQueryMetadataSql(current, queryMetadataSql), current.result, executionDatabase, traceId, elapsed, effectiveDbType, hiddenPrimaryKeys, conn);
+          const metadataSql = displayedQueryMetadataSql(current, queryMetadataSql);
+          const result = current.result;
+          const analyze = (tabId: string, runId?: string) => analyzeQueryMetadataInBackground(tabId, metadataSql, result, executionDatabase, traceId, elapsed, effectiveDbType, hiddenPrimaryKeys, conn, runId);
+          // Temporary outputs are never visible tabs. Start once capture has
+          // attached their result to the editor and its permanent run id.
+          if (editorRead?.parallel) editorRead.analyze = analyze;
+          else void analyze(id);
         }
       } else {
         if (paginationResult) releaseDiscardedResponse(results);
@@ -10208,7 +10260,7 @@ export const useQueryStore = defineStore("query", () => {
         if (liveBatch?.executionId === executionId) current.batchSqlExecution = liveBatch;
         finishBatchSqlExecution(current, executionId, current.isCancelling === true);
         if (editorRead?.parallel && owner?.pendingResultRun) {
-          if (producedResult && editorRead.output?.result) captureParallelResult(owner, editorRead.output, owner.pendingResultRun);
+          if (producedResult && editorRead.output?.result) captureParallelResult(owner, editorRead.output, owner.pendingResultRun, editorRead.analyze);
           else if (!owner.activeResultRunId) restorePendingResultRun(owner, executionId);
           multiDbExecutionWorkers.delete(executionId);
           owner.liveQueryMessages = undefined;
@@ -10469,7 +10521,7 @@ export const useQueryStore = defineStore("query", () => {
       const metadataStartedAt = performance.now();
       const connection = useConnectionStore().getConfig(tab.connectionId);
       const executionDatabase = tab.database;
-      analyzeQueryMetadataInBackground(id, sourceStatement, tab.result, executionDatabase, uuid().slice(0, 8), () => `${Math.round(performance.now() - metadataStartedAt)}ms`, effectiveDatabaseTypeForConnection(connection), [], connection);
+      void analyzeQueryMetadataInBackground(id, sourceStatement, tab.result, executionDatabase, uuid().slice(0, 8), () => `${Math.round(performance.now() - metadataStartedAt)}ms`, effectiveDatabaseTypeForConnection(connection), [], connection);
     }
   }
 

@@ -340,11 +340,16 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   // Queue owners, not snapshots. Build at most one inactive snapshot per
   // tab at a time and recheck ownership after each asynchronous boundary.
   const pendingEvictions = new WeakMap<QueryTab, Set<QueryResultRun>>();
+  const pendingParallelMetadata = new WeakSet<QueryResult>();
+
+  function awaitingMetadata(run: QueryResultRun) {
+    return !!run.result && pendingParallelMetadata.has(toRaw(run.result));
+  }
 
   // Cancelling a pending run restores its predecessor synchronously, even
   // when the user inspected a different result while waiting.
   function canEvictRun(tab: QueryTab, run: QueryResultRun) {
-    return run.id !== tab.activeResultRunId && run.id !== tab.pendingResultRun?.previousRunId;
+    return run.id !== tab.activeResultRunId && run.id !== tab.pendingResultRun?.previousRunId && !awaitingMetadata(run);
   }
 
   function evictInactiveResultRunPayloads(tab: QueryTab) {
@@ -419,7 +424,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
 
   // A completion fills only its reserved slot. The user may already be
   // inspecting another result, including another request still in flight.
-  function captureParallelResult(source: QueryTab, worker: QueryTab, pending: QueryResultRun) {
+  function captureParallelResult(source: QueryTab, worker: QueryTab, pending: QueryResultRun, analyze?: (tabId: string, runId: string) => Promise<void>) {
     const primary = worker.results?.[0] ?? worker.result;
     const run: QueryResultRun = {
       id: pending.id,
@@ -449,6 +454,21 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     // The original read has now published. Its cancellation fallback must
     // be eligible for eviction even if the user switched back to this run.
     if (source.pendingResultRun?.id === run.id) source.pendingResultRun = undefined;
+    // Keep the payload resident until both the display and editability
+    // metadata can be included in the snapshot used for later restoration.
+    if (analyze && run.result) {
+      const result = toRaw(run.result);
+      pendingParallelMetadata.add(result);
+      void analyze(source.id, run.id).finally(() => {
+        pendingParallelMetadata.delete(result);
+        if (findExecutionTab(source.id) !== source) return;
+        const retained = source.resultRuns?.find((item) => item.id === run.id && toRaw(item.result) === result);
+        if (!retained) return;
+        if (source.pendingResultRun?.previousRunId === run.id && source.activeResultRunId !== run.id) void persistResultRun(source, retained);
+        evictInactiveResultRunPayloads(source);
+        scheduleResultCacheTrim();
+      });
+    }
     evictInactiveResultRunPayloads(source);
   }
 
@@ -580,7 +600,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   }
 
   function mayEvictResult(tab: QueryTab) {
-    return !isVisible(tab.id) && !tab.isExecuting && !tab.isCancelling && !tab.isExplaining && !tab.hasPendingDataEditorDraft && !tab.pendingDataChangeCount && !!(tab.result || tab.results);
+    return !isVisible(tab.id) && !tab.resultRuns?.some(awaitingMetadata) && !tab.isExecuting && !tab.isCancelling && !tab.isExplaining && !tab.hasPendingDataEditorDraft && !tab.pendingDataChangeCount && !!(tab.result || tab.results);
   }
 
   function resultEvictionCandidate(tab: QueryTab) {

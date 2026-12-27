@@ -1,3 +1,4 @@
+import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import { buildExplainSql } from "@/lib/diagram/explainPlan";
 import type { BackendError } from "@/lib/backend/errorUtils";
@@ -77,6 +78,7 @@ describe("query execution ownership", () => {
     vi.restoreAllMocks();
   });
   async function parallelReads(explicit = false, dialect: "mysql" | "oracle" | "hive" = "mysql") {
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
     vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
     const { store, id, tab } = setupSql(dialect);
     useConnectionStore().connections[0]!.query_timeout_secs = 30;
@@ -96,6 +98,129 @@ describe("query execution ownership", () => {
     expect(vi.mocked(api.executeMulti).mock.calls.map((call) => call[5]?.clientSessionId)).toEqual([id, two!.id]);
     return { store, id, tab, a, b, first, second, result, one: one!, two: two! };
   }
+
+  async function startParallelMetadata() {
+    clearTableMetadataCache();
+    const { store, id, tab } = setupSql();
+    const indexes = deferred<Awaited<ReturnType<typeof api.listIndexes>>>();
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    vi.mocked(api.getColumns).mockImplementation(async (_connection, _database, _schema, table) => [
+      { name: "id", data_type: "INT", is_nullable: false, is_primary_key: true, column_default: null, extra: null },
+      { name: "name", data_type: "VARCHAR", character_maximum_length: 32, is_nullable: false, is_primary_key: false, comment: table, column_default: null, extra: null },
+    ]);
+    vi.mocked(api.listIndexes).mockReturnValue(indexes.promise);
+    const rows = (id: number) => ({ ...emptyResult(), columns: ["id", "name"], rows: [[id, "test"]] });
+    const a = deferred<ReturnType<typeof rows>[]>();
+    vi.mocked(api.executeMulti)
+      .mockReturnValueOnce(a.promise)
+      .mockResolvedValueOnce([rows(2)]);
+    const first = store.executeCurrentSql("SELECT * FROM customers", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    await store.executeCurrentSql("SELECT * FROM orders", { tabId: id, openInNewResultTab: true });
+    const [one, two] = resultRunItems(tab);
+    expect(store.getExecutionTab(two!.id)).toBeUndefined();
+    a.resolve([rows(1)]);
+    await first;
+    await vi.advanceTimersByTimeAsync(0);
+    return { store, id, tab, one: one!.id, two: two!.id, indexes };
+  }
+
+  it("enriches both parallel runs after worker disposal, selection changes and cache restore", async () => {
+    const snapshots = new Map<string, ReturnType<typeof buildTabResultSnapshot>>();
+    vi.spyOn(cache, "writeTabResultSnapshot").mockImplementation(async (key, snapshot) => {
+      snapshots.set(key, { ...snapshot, resultRuns: snapshot.resultRuns?.map((run) => ({ ...run })) });
+      return true;
+    });
+    vi.spyOn(cache, "readTabResultSnapshot").mockImplementation(async (key) => snapshots.get(key));
+    const { store, id, tab, one, two, indexes } = await startParallelMetadata();
+    expect(tab.activeResultRunId).toBe(two);
+    expect(tab.resultColumnComments?.[1]).toBe("orders");
+    expect(tab.resultColumnTypeLabels?.[1]).toMatch(/varchar\(32\)/i);
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(await store.setActiveResultRun(id, one)).toBe(true);
+    expect(tab.resultColumnComments?.[1]).toBe("customers");
+    indexes.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.queryAnalysis?.tableName).toBe("customers");
+    expect(tab.tableMeta?.primaryKeys).toEqual(["id"]);
+    expect(tab.queryAnalysis?.selectStar).toBe(true);
+    expect(tab.resultRuns?.[1]?.resultEvicted).toBe(true);
+    expect(await store.setActiveResultRun(id, two)).toBe(true);
+    expect(tab.queryAnalysis?.tableName).toBe("orders");
+    expect(tab.tableMeta?.columns[1]?.comment).toBe("orders");
+    expect(tab.queryDisplaySourceColumns?.[1]?.tableName).toBe("orders");
+    expect(tab.queryAnalysis?.selectStar).toBe(true);
+    expect(tab.result?.rows).toEqual([[2, "test"]]);
+  });
+
+  it("does not attach delayed editability to a replacement in the same slot or revive a closed run", async () => {
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    vi.spyOn(cache, "deleteTabResultSnapshot").mockResolvedValue(undefined);
+    const { store, id, tab, one, two, indexes } = await startParallelMetadata();
+    expect(await store.removeResultRun(id, one)).toBe(true);
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), columns: ["n"], rows: [[3]] }]);
+    await store.executeCurrentSql("SELECT 3 AS n", { tabId: id });
+    expect(tab.activeResultRunId).toBe(two);
+    indexes.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultRuns?.map((run) => run.id)).toEqual([two]);
+    expect(tab.resultRuns?.[0]?.tableMeta).toBeUndefined();
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(tab.resultColumnComments).toBeUndefined();
+    expect(tab.result?.rows).toEqual([[3]]);
+  });
+
+  it("keeps the inactive original's metadata through selection while the worker remains active", async () => {
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { store, id, tab, one, two, indexes } = await startParallelMetadata();
+    indexes.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.activeResultRunId).toBe(two);
+    expect(tab.queryAnalysis?.tableName).toBe("orders");
+    expect(tab.resultRuns?.[0]?.queryAnalysis?.tableName).toBe("customers");
+    expect(await store.setActiveResultRun(id, one)).toBe(true);
+    expect(tab.tableMeta?.columns[1]?.comment).toBe("customers");
+    expect(tab.queryDisplaySourceColumns?.[1]?.sourceColumn).toBe("name");
+  });
+
+  it("discards late parallel metadata after a target switch", async () => {
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { store, id, tab, indexes } = await startParallelMetadata();
+    expect(api.listIndexes).toHaveBeenCalledTimes(2);
+    store.updateDatabase(id, "other");
+    indexes.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta).toBeUndefined();
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(tab.resultRuns?.every((run) => !run.queryAnalysis && !run.tableMeta)).toBe(true);
+  });
+
+  it.each([
+    ["mysql", "CREATE TEMPORARY TABLE session_data (id INT)", false, false],
+    ["mysql", "SELECT 1; SET SESSION sql_mode = 'ANSI'", false, false],
+    ["oracle", "ALTER SESSION SET CURRENT_SCHEMA = finance", false, false],
+    ["hive", "SET hive.execution.engine=tez", false, false],
+    // MySQL preserves the editor session on database switch, Oracle closes it.
+    ["mysql", "CREATE TEMPORARY TABLE cache (id INT)", true, false],
+    ["oracle", "ALTER SESSION SET CURRENT_SCHEMA = finance", true, true],
+    ["mysql", "SELECT 'SET @x=3' /* CREATE TEMPORARY TABLE t */", false, true],
+    ["mysql", "UPDATE customers SET score=1 WHERE id=2", false, true],
+  ] as const)("respects %s session state after %s (switch database %s)", async (dialect, statement, switchDatabase, canRun) => {
+    const { store, id, tab } = setupSql(dialect);
+    vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
+    vi.spyOn(api, "executeMultiWithProgress").mockResolvedValue([emptyResult(), emptyResult()]);
+    await store.executeCurrentSql(statement, { tabId: id });
+    if (switchDatabase) store.updateDatabase(id, "other");
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const first = store.executeCurrentSql("SELECT 1", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.isExecuting).toBe(true);
+    expect(store.canStartParallelRead(tab, "SELECT 2")).toBe(canRun);
+    pending.resolve([emptyResult()]);
+    await first;
+  });
 
   it.each([false, true])("keeps parallel SELECTs in launch order when the second finishes first (explicit %s)", async (explicit) => {
     const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(explicit);
@@ -129,6 +254,20 @@ describe("query execution ownership", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(tab.result?.rows).toEqual([[1]]);
     expect(tab.resultRuns?.[1]).toMatchObject({ id: two.id, resultEvicted: true, result: undefined });
+  });
+
+  it("still evicts an inactive parallel result when metadata analysis fails", async () => {
+    const { tab, a, b, first, second, result, two } = await parallelReads();
+    vi.mocked(cache.writeTabResultSnapshot).mockResolvedValue(true);
+    vi.mocked(api.analyzeEditableQueryEditability).mockRejectedValueOnce(new Error("metadata unavailable"));
+    a.resolve([result(1)]);
+    await first;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultRuns?.[0]?.resultEvicted).toBe(true);
+    b.resolve([result(2)]);
+    await second;
+    expect(tab.activeResultRunId).toBe(two.id);
+    expect(tab.result?.rows).toEqual([[2]]);
   });
 
   it("keeps a pending sibling selectable after the first query fails", async () => {

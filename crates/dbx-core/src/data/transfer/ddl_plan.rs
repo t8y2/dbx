@@ -71,6 +71,34 @@ pub(super) async fn prepare_table_ddl(
     let target_columns = request.target_columns(columns);
     let columns = target_columns.as_slice();
 
+    let (source_driver_profile, target_driver_profile) = {
+        let configs = state.configs.read().await;
+        (
+            configs.get(&request.source_connection_id).and_then(|config| config.driver_profile.clone()),
+            configs.get(&request.target_connection_id).and_then(|config| config.driver_profile.clone()),
+        )
+    };
+    // Doris uses a table model and distribution clause instead of MySQL inline
+    // keys. Use the same converted column names for preview, creation and writes.
+    if mysql_doris::is_pair(
+        source_db_type,
+        target_db_type,
+        source_driver_profile.as_deref(),
+        target_driver_profile.as_deref(),
+    ) {
+        if resolve_external_transfer_catalog(request.target_catalog.as_deref(), target_db_type).is_some() {
+            return Err("MySQL to Doris table creation requires the internal catalog".into());
+        }
+        let ddl = mysql_doris::create_table(columns, &request.target_schema, target_table, table_comment)?;
+        return Ok(PreparedTableDdl {
+            ddl,
+            reused_source_ddl: false,
+            deferred_fk_alters: vec![],
+            deferred_fk_names: vec![],
+            source_evidence: None,
+        });
+    }
+
     let foreign_keys = if let Some(foreign_keys) = known_foreign_keys.get(table) {
         foreign_keys.clone()
     } else if rebuild {
@@ -108,13 +136,6 @@ pub(super) async fn prepare_table_ddl(
         Vec::new()
     };
 
-    let (source_driver_profile, target_driver_profile) = {
-        let configs = state.configs.read().await;
-        (
-            configs.get(&request.source_connection_id).and_then(|config| config.driver_profile.clone()),
-            configs.get(&request.target_connection_id).and_then(|config| config.driver_profile.clone()),
-        )
-    };
     let can_reuse = can_reuse_source_table_ddl(
         source_db_type,
         target_db_type,
@@ -407,6 +428,34 @@ mod tests {
             },
             db::ColumnInfo { name: "parent_id".into(), data_type: "INTEGER".into(), ..Default::default() },
         ]
+    }
+
+    #[tokio::test]
+    async fn mysql_to_doris_plans_native_keys_for_renamed_tables_without_source_ddl() {
+        let (state, _directory) = state_fixture().await;
+        let mut request = request(true);
+        request.target_column_name_case = TransferColumnNameCase::Upper;
+        let prepared = prepare_table_ddl(
+            &state,
+            &request,
+            "child",
+            "renamed",
+            &DatabaseType::Mysql,
+            &DatabaseType::Doris,
+            "unused-source-pool",
+            &columns(),
+            Some("notes"),
+            &HashMap::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!prepared.reused_source_ddl);
+        assert!(prepared.deferred_fk_alters.is_empty());
+        assert!(prepared.ddl.contains("`main`.`renamed` ("));
+        assert!(prepared.ddl.contains("`PARENT_ID` INT NOT NULL"));
+        assert!(prepared.ddl.contains("ENGINE=OLAP\nUNIQUE KEY (`ID`)\nCOMMENT 'notes'"));
+        assert!(prepared.ddl.ends_with("DISTRIBUTED BY HASH (`ID`) BUCKETS AUTO"));
     }
 
     #[tokio::test]

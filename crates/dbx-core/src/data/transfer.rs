@@ -31,6 +31,7 @@ mod db2;
 mod ddl_plan;
 mod mysql_batch;
 mod mysql_binary;
+mod mysql_doris;
 use mysql_remote_read::CompressedSession;
 mod mysql_load;
 mod mysql_local_copy;
@@ -8109,6 +8110,10 @@ fn can_reuse_source_table_ddl(
     target_driver_profile: Option<&str>,
     preserves_target_table_name: bool,
 ) -> bool {
+    // Doris accepts MySQL connections but needs a different table model.
+    if mysql_doris::is_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile) {
+        return false;
+    }
     let same_dialect_pair =
         is_same_ddl_dialect_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile);
     // MySQL-family reuse rewrites the CREATE TABLE header to the target name, so a
@@ -24516,7 +24521,10 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         // target name still reuses the source DDL (keeps partitions/indexes/options);
         // dialects without a name rewrite keep requiring a preserved name.
         assert!(can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Mysql, None, None, false,));
-        assert!(can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Doris, None, None, false,));
+        // MySQL wire compatibility does not extend to Doris table models.
+        assert!(!can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Doris, None, None, false,));
+        assert!(!can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Mysql, None, Some("doris"), true));
+        assert!(can_reuse_source_table_ddl(&DatabaseType::Doris, &DatabaseType::Doris, None, None, true));
         assert!(!can_reuse_source_table_ddl(&DatabaseType::Dameng, &DatabaseType::Dameng, None, None, false,));
         assert!(!can_reuse_source_table_ddl(
             &DatabaseType::Mysql,

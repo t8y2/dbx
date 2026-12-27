@@ -4940,11 +4940,10 @@ pub fn is_grid_insert_omitted_column(
     include_computed_columns: bool,
 ) -> bool {
     is_synthetic_row_id(database_type, name)
-        || is_postgres_tsvector_column(database_type, column_info)
         || is_sqlserver_rowversion_column(database_type, column_info)
-        || (!include_computed_columns
-            && (is_non_identity_generated_column(column_info)
-                || is_sqlserver_computed_column(database_type, column_info)))
+        || ((!include_computed_columns || database_type == Some(DatabaseType::Postgres))
+            && is_non_identity_generated_column(column_info))
+        || (!include_computed_columns && is_sqlserver_computed_column(database_type, column_info))
 }
 
 fn is_grid_update_omitted_column(
@@ -4982,22 +4981,12 @@ fn is_clickhouse_partition_key_column(
         })
 }
 
-fn is_postgres_tsvector_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
-    database_type == Some(DatabaseType::Postgres)
-        && column_info.map(|column| is_postgres_tsvector_type(&column.data_type)).unwrap_or(false)
-}
-
-fn is_postgres_tsvector_type(data_type: &str) -> bool {
-    let normalized = data_type.trim().trim_matches('"').to_ascii_lowercase();
-    normalized == "tsvector" || normalized.ends_with(".tsvector")
-}
-
 /// SQL Server `timestamp`/`rowversion` columns are server-generated counters:
-/// like PostgreSQL `tsvector` they can never take an explicit INSERT value
-/// ("Cannot insert an explicit value into a timestamp column"), so they are
-/// omitted unconditionally. The grid copy path carries table metadata
-/// (sys.columns) types here, where the column surfaces as `timestamp`;
-/// result-set types (`varbinary` on TDS) would not identify it.
+/// they can never take an explicit INSERT value ("Cannot insert an explicit
+/// value into a timestamp column"), so they are omitted unconditionally. The
+/// grid copy path carries table metadata (sys.columns) types here, where the
+/// column surfaces as `timestamp`; result-set types (`varbinary` on TDS) would
+/// not identify it.
 fn is_sqlserver_rowversion_column(
     database_type: Option<DatabaseType>,
     column_info: Option<&DataGridColumnInfo>,
@@ -5026,6 +5015,15 @@ fn is_sqlserver_computed_column(database_type: Option<DatabaseType>, column_info
 
 pub fn is_non_identity_generated_column(column_info: Option<&DataGridColumnInfo>) -> bool {
     let extra = column_info.and_then(|column| column.extra.as_deref()).unwrap_or("").to_ascii_lowercase();
+    let mut parts = extra.split_whitespace();
+    let is_generated_expression = parts.next() == Some("generated")
+        && parts.next() == Some("always")
+        && parts.next().is_some_and(|part| {
+            part.starts_with("as(") || (part == "as" && parts.next().is_some_and(|next| next.starts_with('(')))
+        });
+    if is_generated_expression {
+        return true;
+    }
     (extra.contains("generated always as") || extra.contains("virtual generated") || extra.contains("stored generated"))
         && !extra.contains("identity")
 }
@@ -8606,8 +8604,8 @@ mod tests {
     }
 
     #[test]
-    fn builds_copy_insert_statement_omits_postgres_tsvector_columns() {
-        let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+    fn builds_copy_insert_statement_omits_generated_postgres_tsvector_but_keeps_regular() {
+        let generated_statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
@@ -8619,13 +8617,53 @@ mod tests {
                 columns: Some(vec![
                     column("id", "integer", false, None),
                     column("title", "text", false, None),
-                    column("search_vector", "tsvector", true, None),
+                    column(
+                        "search_vector",
+                        "tsvector",
+                        true,
+                        Some("generated always as (to_tsvector('simple', title)) stored"),
+                    ),
                 ]),
             }),
             columns: vec!["id".to_string(), "title".to_string(), "search_vector".to_string()],
             column_types: None,
             source_columns: None,
             rows: vec![vec![json!(1), json!("Hello"), json!("'hello':1A")]],
+            primary_key_mode: DataGridPrimaryKeyMode::Include,
+            include_computed_columns: true,
+            include_database_name: true,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+
+        assert_eq!(
+            generated_statement.as_deref(),
+            Some("INSERT INTO \"public\".\"articles\" (\"id\", \"title\") VALUES (1, 'Hello');")
+        );
+
+        let regular_statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            table_meta: Some(DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("public".to_string()),
+                table_name: "articles".to_string(),
+                primary_keys: vec!["id".to_string()],
+                columns: Some(vec![
+                    column("id", "integer", false, None),
+                    column("title", "text", false, None),
+                    column("search_vector", "tsvector", false, None),
+                ]),
+            }),
+            columns: vec!["id".to_string(), "title".to_string(), "search_vector".to_string()],
+            column_types: None,
+            source_columns: None,
+            rows: vec![
+                vec![json!(1), json!("Hello"), json!("'hello':1A")],
+                vec![json!(2), json!("Escaped"), json!("'back\\\\slash':3B 'o''clock':1,2A")],
+            ],
             primary_key_mode: DataGridPrimaryKeyMode::Include,
             include_computed_columns: false,
             include_database_name: true,
@@ -8635,8 +8673,12 @@ mod tests {
         });
 
         assert_eq!(
-            statement.as_deref(),
-            Some("INSERT INTO \"public\".\"articles\" (\"id\", \"title\") VALUES (1, 'Hello');")
+            regular_statement.as_deref(),
+            Some(
+                "INSERT INTO \"public\".\"articles\" (\"id\", \"title\", \"search_vector\") VALUES\n\
+                 (1, 'Hello', '''hello'':1A'),\n\
+                 (2, 'Escaped', E'''back\\\\\\\\slash'':3B ''o''''clock'':1,2A');"
+            )
         );
     }
 

@@ -98,7 +98,7 @@ function onKeydown(event: KeyboardEvent) {
     data-native-clipboard
     data-readonly-cell-selection="true"
     spellcheck="false"
-    class="cell-readonly-input absolute inset-0 z-10 px-2.5 py-0 leading-[22px] outline-none"
+    class="cell-readonly-input absolute inset-0 z-10 h-full px-2.5 py-0 leading-[calc(var(--dbx-table-row-height)-4px)] outline-none"
     @blur="emit('close')"
     @mousedown.stop
     @click.stop

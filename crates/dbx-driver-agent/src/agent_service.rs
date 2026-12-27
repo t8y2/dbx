@@ -4921,13 +4921,13 @@ mod agent_registry_install_tests {
         std::fs::write(&java_path, b"java").unwrap();
 
         let mut state = crate::agent_manager::AgentState::default();
-        state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.12+kerberos.1".to_string());
+        state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.12+kerberos.ec.2".to_string());
         manager.save_state(&state).unwrap();
 
-        let registry = registry_with_jre_version("21.0.12+kerberos.ec.2");
+        let registry = registry_with_jre_version("21.0.12+kerberos.ec.3");
         assert!(jre_needs_install(&manager, &registry, DEFAULT_JRE_KEY));
 
-        state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.12+kerberos.ec.2".to_string());
+        state.jre_versions.insert(DEFAULT_JRE_KEY.to_string(), "21.0.12+kerberos.ec.3".to_string());
         manager.save_state(&state).unwrap();
         assert!(!jre_needs_install(&manager, &registry, DEFAULT_JRE_KEY));
     }

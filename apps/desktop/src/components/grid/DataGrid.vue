@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import QueryTimingDetails from "./QueryTimingDetails.vue";
-import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
@@ -126,7 +126,7 @@ import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetails
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 import GridSnapshotDialog from "@/components/grid/GridSnapshotDialog.vue";
 import type { QueryResult, ColumnInfo, ConstraintInfo, DatabaseType, DorisTableLayout, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TriggerInfo, TableInfoTab, QueryResultSourceColumnRef, QueryPageJumpProgress } from "@/types/database";
-import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
+import { isQueryExecutionErrorResult, queryResultFailure, resultPaginationFailures } from "@/lib/query/queryResultError";
 import { shouldNavigateFromTableInfoColumnClick } from "@/lib/table/tableInfoColumnNavigation";
 import { tableInfoTabForDrawerToggle } from "@/lib/table/tableInfoTabPreference";
 import { findTableStatistics } from "@/lib/dataGrid/tableInfoOverview";
@@ -175,6 +175,7 @@ import {
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
 import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { clickHouseResultFilterSource } from "@/lib/dataGrid/clickHouseResultFilterSql";
 import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridColumnInfo, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
 import {
@@ -319,7 +320,7 @@ import {
 } from "@/lib/dataGrid/dataGridInfiniteScroll";
 import { resolveDataGridWheelScroll } from "@/lib/dataGrid/dataGridWheel";
 import {
-  CANVAS_DATA_GRID_ROW_HEIGHT,
+  dataGridRowHeight,
   clearFitCanvasTextCache,
   canvasDataGridActionOverlayWidth,
   canvasDataGridActionReservedWidth,
@@ -336,7 +337,7 @@ import {
 import { resolveDataGridRowNumberLabel } from "@/lib/dataGrid/dataGridRowNumber";
 import { buildVisibleColumnSearchCandidates, computeColumnSearchScrollLeft, type DataGridSearchTarget } from "@/lib/dataGrid/dataGridColumnSearch";
 import { resolveCrosshairTarget, type CrosshairTarget } from "@/lib/dataGrid/crosshairHighlight";
-import { DATA_GRID_DARK_NEW_ROW_BG, DATA_GRID_DARK_STRIPED_ROW_BG, DATA_GRID_LIGHT_NEW_ROW_BG, DATA_GRID_LIGHT_STRIPED_ROW_BG, dataGridActiveRowBackground } from "@/lib/dataGrid/dataGridPaintTheme";
+import { DATA_GRID_DARK_NEW_ROW_BG, DATA_GRID_DARK_STRIPED_ROW_BG, DATA_GRID_LIGHT_NEW_ROW_BG, DATA_GRID_LIGHT_STRIPED_ROW_BG, dataGridActiveRowBackground, dataGridConnectionColors } from "@/lib/dataGrid/dataGridPaintTheme";
 import { createRowLowerTextCache } from "@/lib/dataGrid/dataGridRowLowerText";
 import { dataGridPreviewLabelKey, dataGridSaveActionMode, dataGridSaveToolbarState } from "@/lib/dataGrid/dataGridSaveUi";
 import { buildDataGridSavedRowRefreshPlan, dataGridSavedRowRefreshPatches, executeDataGridSavedRowRefreshQuery } from "@/lib/dataGrid/dataGridSavedRowRefresh";
@@ -520,7 +521,7 @@ import { filterObjectBrowserTableColumns } from "@/lib/table/objectBrowserTableI
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { reserveDataGridHeaderLine } from "@/lib/dataGrid/dataGridHeaderLayout";
 import { buildColumnIndexMap, columnIndexCacheAction, columnIndexColorClass, columnIndexNameKey, type ColumnIndexKind } from "@/lib/dataGrid/dataGridColumnIndexIcon";
-import { isSchemaAware, supportsTableStructureEditing } from "@/lib/database/databaseCapabilities";
+import { getDatabaseCapability, isSchemaAware, supportsTableStructureEditing } from "@/lib/database/databaseCapabilities";
 import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, saveTableDataQueryDefaults, type TableDataQueryDefaultsScope } from "@/lib/table/tableDataQueryDefaults";
 import { rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import { buildDataGridLocalFilterOptions, restoreDataGridLocalColumnFilters, type DataGridLocalFilterOption } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
@@ -598,8 +599,7 @@ const cellDetailButtonEnabled = computed(() => settingsStore.editorSettings.data
 const cellDetailDialogDefault = computed(() => settingsStore.editorSettings.dataGridCellDetailDialogDefault);
 const dataGridCrosshairHighlight = computed(() => settingsStore.editorSettings.dataGridCrosshairHighlight);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
-// The DOM rows use a 1.2 line height, eight pixels of padding and a border.
-const gridRowHeight = computed(() => Math.max(CANVAS_DATA_GRID_ROW_HEIGHT, Math.ceil(tableFontSize.value * 1.2) + 9));
+const gridRowHeight = computed(() => dataGridRowHeight(tableFontSize.value, settingsStore.editorSettings.dataGridRowPadding));
 const rowNumberWidth = ref(DATA_GRID_ROW_NUM_WIDTH);
 const largeValueResolutionVersion = ref(0);
 // Direct table browsing uses a byte-budgeted preview. Keep that fast path, but
@@ -673,6 +673,7 @@ interface DataGridProps {
   schema?: string;
   columnLayoutScopeKey?: string;
   context?: "results" | "table-data";
+  colorizeConnection?: boolean;
   pageSizePreference?: DataGridPageSizePreference;
   /** Per-query row-cap override confirmed by the user ("For now"). */
   queryResultMaxRowsOverride?: number;
@@ -772,6 +773,7 @@ interface DataGridProps {
   exportSql?: string;
   pageSql?: string;
   onExecuteSql?: (sql: string) => Promise<void>;
+  onExecuteResultFilter?: (sql: string) => void;
   fullExportResult?: (onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void) => Promise<QueryResult | undefined>;
   captureFullExportResult?: UseDataGridExportOptions["captureFullExportResult"];
   captureQueryResultExportRequest?: UseDataGridExportOptions["captureQueryResultExportRequest"];
@@ -994,6 +996,7 @@ const columnTypeMap = computed(() => {
           characterMaximumLength: col.character_maximum_length,
           numericPrecision: col.numeric_precision,
           numericScale: col.numeric_scale,
+          databaseType: resolvedDatabaseType.value,
         }),
       );
     }
@@ -1014,15 +1017,18 @@ const tableDependencyTarget = computed(() => {
 function viewRelationSql(context: ObjectDependencyTarget, sql: string) {
   queryStore.createTab(context.connectionId, context.database, t("objectDependencies.viewSql"), "query", context.schema, sql, context.catalog, { forceNew: true });
 }
-const watermark = computed(() => {
-  const connection = resolvedConnectionConfig.value;
-  return resolveConnectionWatermark(connection, productionContextForDatabase(connection, props.database).active);
-});
+const productionProtected = computed(() => productionContextForDatabase(resolvedConnectionConfig.value, props.database).active);
+const watermark = computed(() => resolveConnectionWatermark(resolvedConnectionConfig.value, productionProtected.value));
+const connectionColors = computed(() => (props.colorizeConnection ? dataGridConnectionColors(resolvedConnectionConfig.value?.color, productionProtected.value, isDark.value) : undefined));
 // The collection grid and Mongo query-result grids share the document-grid value
 // encoding (BSON null sentinel + JSON-prefixed containers), so every display,
 // editor and clipboard path must decode it whenever MongoDB values are on screen.
 const usesMongoDocumentGridValues = computed(() => props.mongoCollectionGrid === true || resolvedDatabaseType.value === "mongodb");
 const isResultsContext = computed(() => props.context === "results");
+const clickHouseFilterSource = computed(() => {
+  if (!isResultsContext.value || resolvedDatabaseType.value !== "clickhouse" || !props.onExecuteResultFilter || !props.exportSql || !props.result.sourceStatement || props.result.sourceStatementAmbiguous || isQueryExecutionErrorResult(props.result)) return undefined;
+  return clickHouseResultFilterSource(props.exportSql);
+});
 const canShowWhereSearch = computed(() => !!props.onExecuteSql && !isResultsContext.value && resolvedDatabaseType.value !== "victoriametrics" && resolvedDatabaseType.value !== "nebula");
 const canUseWhereSearch = computed(() => !!props.tableMeta && canShowWhereSearch.value);
 const canUseServerColumnFilter = computed(() => canUseWhereSearch.value && !!props.connectionId && !!props.tableMeta);
@@ -1100,6 +1106,15 @@ watch(
 );
 const configuredQueryResultMaxRows = computed(() => effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
 const queryResultMaxRows = computed(() => resolveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows, localQueryResultMaxRowsOverride.value));
+const paginationFailure = computed(() => resultPaginationFailures.get(props.result));
+const paginationBlocked = computed(() => paginationFailure.value?.kind === "session-lost");
+const paginationErrorMessage = computed(() => {
+  const failure = paginationFailure.value;
+  if (!failure) return "";
+  if (failure.kind === "session-lost") return t("grid.paginationSessionLost");
+  if (failure.kind === "disconnected") return t("grid.paginationDisconnected");
+  return t("grid.paginationFailed", { message: String(failure.errorResult.rows[0]?.[0] ?? "") });
+});
 const paginationMaxRows = computed(() =>
   resolveDiscreteQueryPaginationMaxRows({
     isResultsContext: isResultsContext.value,
@@ -3541,6 +3556,9 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
 triggerGrowColumnWidths = growColumnWidthsToFitSamples;
 const resultGridBackground = computed(() => (props.context === "results" ? settingsStore.editorSettings.dataGridResultBackground : ""));
 const gridStyle = computed(() => ({
+  "--data-grid-connection-header-bg": connectionColors.value?.header,
+  "--data-grid-connection-header-hover-bg": connectionColors.value?.headerHover,
+  "--data-grid-row-number-default-bg": connectionColors.value?.rowNumber,
   ...(resultGridBackground.value ? { "--data-grid-background": resultGridBackground.value } : {}),
   ...columnVars.value,
   "--header-total-w": dataGridHeaderContentWidth("var(--total-w)", gridScrollbarGutter.value),
@@ -3839,7 +3857,10 @@ function onHeaderClickCapture(event: MouseEvent) {
 }
 
 function onHeaderClick(visibleColIdx: number, event: MouseEvent) {
-  if (!suppressHeaderClickIfNeeded(event)) selectColumn(visibleColIdx, event);
+  if (suppressHeaderClickIfNeeded(event)) return;
+  // A bulk edit writes to the current selection, so it has to end before the selection moves.
+  commitInlineBulkEdit(currentIoTDBTimestampEditValue());
+  selectColumn(visibleColIdx, event);
 }
 
 function updateGridHorizontalViewport(element: HTMLElement) {
@@ -4476,8 +4497,10 @@ watch(
 // Complete an append only after both the loading state and appended result have
 // propagated. Large results can update those props in separate render cycles.
 watch(
-  () => [props.loading, props.result.rows.length, props.result.appended_from_row_count] as const,
-  ([loading]) => {
+  () => [props.loading, props.result.rows.length, props.result.appended_from_row_count, paginationFailure.value, props.result] as const,
+  ([loading, , , failure, result], [wasLoading, , , previousFailure, previousResult]) => {
+    // Cancelling a cursorless reload keeps the displayed page without publishing a failure.
+    const reloadStoppedOnSamePage = wasLoading && !loading && loadAllRowsReloadPending && result === previousResult;
     if (!loading && infiniteScrollLoading.value) {
       const shouldSelectLastRow = infiniteScrollLoadAllPending;
       infiniteScrollLoadAllPending = false;
@@ -4505,6 +4528,14 @@ watch(
         infiniteScrollAllLoaded = true;
       }
       if (shouldSelectLastRow) selectAndRevealLastLoadedRow();
+    } else if (reloadStoppedOnSamePage || (!loading && failure && failure !== previousFailure)) {
+      loadAllRowsActive.value = false;
+      loadAllRowsReloadPending = false;
+      loadAllRowsReloadLimit = undefined;
+      const displayedPageSize = normalizeResultPageSize(props.pageLimit ?? pageSize.value);
+      pageSize.value = displayedPageSize;
+      const stepSize = effectiveDataGridPageSize(displayedPageSize, resultsActiveQueryResultMaxRows.value);
+      currentPage.value = Math.floor((props.pageOffset ?? 0) / stepSize) + 1;
     }
   },
   { flush: "post" },
@@ -4748,7 +4779,7 @@ const canDeleteExistingRows = computed(() => !!props.customSaveHandler || canDel
 watch(
   () => [props.databaseType, props.connectionId, props.database, props.tableMeta?.schema, props.tableMeta?.tableName],
   async () => {
-    if ((props.databaseType !== "hive" && props.databaseType !== "transwarp") || !props.connectionId || !props.database || !props.tableMeta) {
+    if (!getDatabaseCapability(props.databaseType).tableData.requiresTransactionalTableForExistingRows || !props.connectionId || !props.database || !props.tableMeta) {
       hiveTableTransactional.value = undefined;
       return;
     }
@@ -4825,6 +4856,7 @@ function emitPaginate(offset: number, limit: number, maxRowsOverride = localQuer
 }
 
 function executeServerPageJump(targetPage: number, updateCurrentPage = false) {
+  if (paginationBlocked.value) return;
   const offset = (targetPage - 1) * effectivePageSize.value;
   if (!Number.isSafeInteger(offset)) {
     return;
@@ -4890,7 +4922,7 @@ watch(
 );
 
 function firstPage() {
-  if (currentPage.value <= 1) return;
+  if (paginationBlocked.value || currentPage.value <= 1) return;
   currentPage.value = 1;
   lastInfiniteScrollPage = 0;
   resetGridVerticalScroll(true);
@@ -4903,7 +4935,7 @@ function prevPage() {
   requestServerPageJump(currentPage.value - 1, true);
 }
 function nextPage() {
-  if (!canGoNextPage.value) return;
+  if (paginationBlocked.value || !canGoNextPage.value) return;
   currentPage.value++;
   resetGridVerticalScroll(true);
   emitPaginate((currentPage.value - 1) * effectivePageSize.value, pageSize.value);
@@ -4921,7 +4953,7 @@ function jumpPage(page: number) {
 }
 
 function infiniteScrollNextPage() {
-  if (infiniteScrollLoading.value || props.loading) return;
+  if (paginationBlocked.value || infiniteScrollLoading.value || props.loading) return;
   if (!canFetchNextInfiniteScrollSegment.value) {
     infiniteScrollAllLoaded = true;
     return;
@@ -5019,7 +5051,7 @@ function nextLoadAllSegment() {
 }
 
 function loadAllRowsAndGoToLast() {
-  if (!props.loadAllRowsEnabled || gridSurfaceBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value) return;
+  if (paginationBlocked.value || !props.loadAllRowsEnabled || gridSurfaceBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value) return;
   // search_after cursor paging fetches page by page; a single giant append
   // against those cursors is untested, so ES/Easysearch grids keep the
   // reveal-only shortcut instead of loading everything.
@@ -5138,7 +5170,7 @@ function confirmLoadAllRows() {
   if (segment) startLoadAllRows(segment);
 }
 function checkInfiniteScroll(scroller: HTMLElement) {
-  if (!infiniteScrollEnabled.value || infiniteScrollLoading.value || props.loading) return;
+  if (paginationBlocked.value || !infiniteScrollEnabled.value || infiniteScrollLoading.value || props.loading) return;
   if (infiniteScrollAllLoaded) return;
   if (infiniteScrollCheckScheduled) return;
   infiniteScrollCheckScheduled = true;
@@ -5232,7 +5264,7 @@ function finishManualTotalRowCount() {
 }
 
 async function lastPage() {
-  if (infiniteScrollEnabled.value || allRowsLoaded.value) return;
+  if (paginationBlocked.value || infiniteScrollEnabled.value || allRowsLoaded.value) return;
   // Navicat-style: always re-COUNT when jumping to the last page.
   if (props.countTotalRows) {
     const generation = await beginManualTotalRowCount(true);
@@ -5268,14 +5300,17 @@ async function lastPage() {
       if (!sql || generation !== manualTotalRowCountGeneration) return;
       const result = await api.executeQuery(props.connectionId, props.executionDatabase ?? props.database ?? "", sql, countTarget.schema, undefined, dataGridCountQueryOptions(connectionStore.getConfig(props.connectionId), settingsStore.editorSettings.globalQueryTimeoutSecs));
       if (generation !== manualTotalRowCountGeneration) return;
+      if (isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
       // InfluxQL aggregates return one count per field column with a leading time cell.
       const total = sumGridCountValues(result.rows?.[0]) ?? 0;
       if (!Number.isFinite(total) || total < 0) return;
       manualTotalRowCount.value = total;
       jumpToCountedLastPage(total);
       await nextTick();
-    } catch {
-      // COUNT query failed — ignore silently
+    } catch (error) {
+      if (generation === manualTotalRowCountGeneration) {
+        toast(t("grid.calculateTotalRowsFailed", { message: translateBackendError(t, error) }), 5000);
+      }
     } finally {
       finishManualTotalRowCount();
     }
@@ -5287,7 +5322,7 @@ async function lastPage() {
 }
 
 function handleGridPaginationShortcut(event: KeyboardEvent): boolean {
-  if (!props.paginationEnabled || gridPaginationBusy.value || infiniteScrollEnabled.value) return false;
+  if (paginationBlocked.value || !props.paginationEnabled || gridPaginationBusy.value || infiniteScrollEnabled.value) return false;
   const shortcuts = settingsStore.editorSettings.shortcuts;
   let navigate: (() => void) | undefined;
   if (currentPage.value > 1 && isGoToFirstPageShortcut(event, shortcuts)) navigate = firstPage;
@@ -5341,6 +5376,7 @@ async function calculateTotalRowCount() {
     if (!countTarget?.sql || generation !== manualTotalRowCountGeneration) return;
     const result = await api.executeQuery(props.connectionId, props.executionDatabase ?? props.database ?? "", countTarget.sql, countTarget.schema, undefined, dataGridCountQueryOptions(connectionStore.getConfig(props.connectionId), settingsStore.editorSettings.globalQueryTimeoutSecs));
     if (generation !== manualTotalRowCountGeneration) return;
+    if (isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
     // InfluxQL returns zero rows when nothing matches instead of a count of 0.
     const total = sumGridCountValues(result.rows?.[0]) ?? 0;
     if (Number.isFinite(total) && total >= 0) {
@@ -7094,8 +7130,9 @@ const columnColorFills = computed(() =>
   }),
 );
 
-function columnColorFor(actualColIdx: number): string | undefined {
-  return columnColorFills.value.get(actualColIdx);
+function headerColumnColorFor(actualColIdx: number): string | undefined {
+  // Solid primary-key / NOT NULL fills would hide the connection tint. Keep them on data cells.
+  return connectionColors.value ? undefined : columnColorFills.value.get(actualColIdx);
 }
 
 /** DOM render mode: CSS variable for the column color layer, or nothing when a cell state owns the background. */
@@ -9132,6 +9169,32 @@ async function applyContextFilter(mode: FilterMode) {
   }
 }
 
+async function filterClickHouseResultOnServer() {
+  const target = contextFilterTarget.value;
+  const source = clickHouseFilterSource.value;
+  const executeSql = props.onExecuteResultFilter;
+  if (!target || !source || !executeSql || props.loading) return;
+
+  activeContextFilterActions.add(target.id);
+  try {
+    const mode = target.sourceValue === null && !target.requiresHydration ? "is-null" : "equals";
+    const condition = await contextFilterCondition(target, mode);
+    if (!condition || !gridRef.value?.isConnected || props.result !== target.sourceResult || clickHouseFilterSource.value !== source || props.loading) return;
+
+    console.debug("[DBX][grid:server-result-filter:execute]", { columnIndex: target.col });
+    executeSql(`SELECT * FROM (
+${source}
+) AS dbx_filtered_result
+WHERE ${condition}`);
+  } catch (error) {
+    console.warn("[DBX][grid:server-result-filter:error]", error instanceof Error ? error.name : typeof error);
+    toast(translateBackendError(t, error), 5000);
+  } finally {
+    activeContextFilterActions.delete(target.id);
+    if (contextFilterTarget.value?.id === target.id) contextFilterTarget.value = null;
+  }
+}
+
 async function openContextCustomFilter() {
   if (!canUseWhereSearch.value) return;
   const target = contextFilterTarget.value;
@@ -9562,9 +9625,7 @@ function dataGridRowStyle(item: RowItem): CSSProperties {
               : "rgb(255, 244, 244)"
             : isRowActive(item.displayIndex) && !item.isDeleted
               ? activeRowBg
-              : dark
-                ? "rgb(35, 37, 42)"
-                : "rgb(255, 255, 255)";
+              : "var(--data-grid-row-number-default-bg)";
   return {
     "--data-grid-cell-bg": rowBg,
     "--data-grid-row-number-bg": rowNumberBg,
@@ -9642,7 +9703,7 @@ const dataGridTypeColorKey = computed(() => {
 });
 const canvasRenderStyleKey = computed(
   () =>
-    `${settingsStore.editorSettings.theme}:${settingsStore.editorSettings.uiScale}:${canvasBackingPixelRatio.value}:${isDark.value}:${themePalette.value}:${tableFontFamily.value}:${tableFontSize.value}:${dataGridFontReadyTick.value}:${!!saveError.value}:${dataGridTypeColorKey.value}:${dataGridStripedRows.value}:${settingsStore.editorSettings.dataGridZebraRowBg}:${resultGridBackground.value}:${settingsStore.editorSettings.dataGridCrosshairRowBg}:${settingsStore.editorSettings.dataGridCrosshairColBg}`,
+    `${settingsStore.editorSettings.theme}:${settingsStore.editorSettings.uiScale}:${canvasBackingPixelRatio.value}:${isDark.value}:${themePalette.value}:${tableFontFamily.value}:${tableFontSize.value}:${dataGridFontReadyTick.value}:${!!saveError.value}:${dataGridTypeColorKey.value}:${dataGridStripedRows.value}:${settingsStore.editorSettings.dataGridZebraRowBg}:${resultGridBackground.value}:${connectionColors.value?.rowNumber}:${settingsStore.editorSettings.dataGridCrosshairRowBg}:${settingsStore.editorSettings.dataGridCrosshairColBg}`,
 );
 const CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER = 1.5;
 const CANVAS_TRACKPAD_DELTA_THRESHOLD = 40;
@@ -11334,7 +11395,7 @@ const exportWarning = computed(() => {
 const exportAllResultsHint = computed(() => (props.context === "results" && !hasCompleteLocalResult.value && (Boolean(props.queryResultExportRequest) || Boolean(props.fullExportResult)) ? t("grid.exportAllResultsRequeryHint") : ""));
 const loadAllToolbarState = computed(() => ({
   visible: props.paginationEnabled && props.loadAllRowsEnabled,
-  disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value,
+  disabled: paginationBlocked.value || gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value,
 }));
 
 function selectExportMenuItem(value: string) {
@@ -12956,8 +13017,6 @@ function moveSelectedCell(rowDelta: number, colDelta: number, extend = false): b
 }
 
 // Rows moved by a single PageUp/PageDown, i.e. one viewport worth of rows.
-// Canvas mode computes this from its fixed row height; the DOM virtual scroller reuses the same
-// approximate row height (26px) that scrollGridRowIntoView relies on.
 function gridPageRowCount(): number {
   const canvasMode = useCanvasGridRows.value;
   const scroller = canvasMode ? canvasScrollerElement() : gridScrollerElement();
@@ -15008,7 +15067,7 @@ const ddlPreferences = ref<DdlTextPreferences>(tableInfoState.initialState.ddlPr
 if (props.context === "table-data") {
   tableInfoState.track(() => ({ open: showTableInfo.value, tab: showTableInfo.value ? activeTableInfoTab.value : undefined, ddlPreferences: ddlPreferences.value }));
 }
-const ddlContent = computed(() => applyDdlTextPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value));
+const ddlContent = computed(() => applyTableDdlPreviewPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value));
 const tableInfoColumns = ref<ColumnInfo[]>(props.tableMeta?.columns ?? []);
 const tableInfoColumnsLoading = ref(false);
 const tableInfoColumnsRequestGeneration = ref(0);
@@ -16494,7 +16553,7 @@ function rowActionLabels() {
 }
 
 function filterSubmenu(): ContextMenuItem {
-  return createDataGridFilterSubmenu({
+  const submenu = createDataGridFilterSubmenu({
     label: t("grid.filter"),
     icon: Filter,
     labels: {
@@ -16514,6 +16573,11 @@ function filterSubmenu(): ContextMenuItem {
     clear: clearContextFilter,
     hideCustom: canClientFilterResult.value,
   });
+  const column = contextCell.value ? props.result.columns[contextCell.value.col] : undefined;
+  if (clickHouseFilterSource.value && !props.loading && column && props.result.columns.filter((name) => name === column).length === 1) {
+    submenu.children?.push({ label: "", separator: true }, { label: t("grid.filterValueOnServer"), icon: Database, action: filterClickHouseResultOnServer });
+  }
+  return submenu;
 }
 
 function targetHighlightColumnIndexes(): number[] {
@@ -18026,7 +18090,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             autocapitalize="off"
                             autocorrect="off"
                             spellcheck="false"
-                            class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-1.5 py-0 leading-[26px] outline-none z-10"
+                            class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-1.5 py-0 leading-(--dbx-table-row-height) outline-none z-10"
                             @blur="commitEditFromCellBlur"
                             @click.stop
                             @input="onCellEditTextareaInput"
@@ -18144,7 +18208,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :formatter-label="columnHeaderLabels.formatterActive"
                     :highlight-active="columnHasHighlight(col.actualColIdx)"
                     :highlight-label="columnHeaderLabels.highlightActive"
-                    :column-color="columnColorFor(col.actualColIdx)"
+                    :column-color="headerColumnColorFor(col.actualColIdx)"
                     :filter-active="columnHasStructuredFilter(col.name)"
                     :filter-label="columnHeaderLabels.filterActive"
                     @pointerdown="startColumnHeaderDrag(col.visibleColIdx, $event)"
@@ -18771,7 +18835,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           autocapitalize="off"
                           autocorrect="off"
                           spellcheck="false"
-                          class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[22px] outline-none z-10"
+                          class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[calc(var(--dbx-table-row-height)-4px)] outline-none z-10"
                           @blur="commitEditFromCellBlur"
                           @click.stop
                           @input="onCellEditTextareaInput"
@@ -18781,7 +18845,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           @paste.stop="onCellEditTextareaPaste"
                         />
                       </div>
-                      <div v-if="canvasDetailButtonCell" class="absolute pointer-events-auto z-20 flex -translate-y-1/2 items-center gap-1" :style="canvasDetailButtonStyle" @mouseenter="keepCanvasDetailHover" @mouseleave="clearCanvasDetailHover">
+                      <div v-if="canvasDetailButtonCell" class="canvas-grid-actions absolute pointer-events-auto z-20 flex -translate-y-1/2 items-center gap-1" :style="canvasDetailButtonStyle" @mouseenter="keepCanvasDetailHover" @mouseleave="clearCanvasDetailHover">
                         <LightDropdownMenu
                           v-if="canvasDetailButtonCell.canQuickDownload"
                           :items="binaryCellDownloadMenuItems"
@@ -18846,6 +18910,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     ref="scrollerRef"
                     class="data-grid-scroller dbx-data-grid-font-family h-full overflow-x-auto overscroll-none"
                     :class="{
+                      'data-grid-scroller--custom-row-padding': settingsStore.editorSettings.dataGridRowPadding !== 'auto',
                       'is-scrolling': isScrolling,
                       'has-horizontal-scrollbar': hasGridHorizontalOverflow,
                     }"
@@ -19001,7 +19066,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               autocapitalize="off"
                               autocorrect="off"
                               spellcheck="false"
-                              class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[22px] outline-none z-10"
+                              class="cell-edit-input absolute inset-0 bg-background border-2 border-primary px-2.5 py-0 leading-[calc(var(--dbx-table-row-height)-4px)] outline-none z-10"
                               @blur="commitEditFromCellBlur"
                               @click.stop
                               @input="onCellEditTextareaInput"
@@ -19492,6 +19557,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     </div>
 
     <!-- Error bar -->
+    <div role="status" aria-atomic="true" class="shrink-0">
+      <ErrorBanner v-if="paginationErrorMessage" :message="paginationErrorMessage" />
+    </div>
     <ErrorBanner v-if="queryControlError" variant="card" :title="t('grid.queryError')" :message="queryControlError" copy-mode="label" dismissible @dismiss="queryControlError = ''" />
     <ErrorBanner v-if="saveError" variant="card" :title="t('grid.saveErrorTitle')" :message="saveError" copy-mode="label" dismissible @dismiss="saveError = ''" />
 
@@ -19565,7 +19633,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
       <DataGridPagination
         v-model:custom-page-size-input="customPageSizeInput"
-        :pagination-enabled="paginationEnabled"
+        :pagination-enabled="paginationEnabled && !paginationBlocked"
         :selection-summary="selectionSummary"
         :selection-summary-sum-text="selectionSummarySumText"
         :selection-summary-average-text="selectionSummaryAverageText"
@@ -20099,12 +20167,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 }
 
 .data-grid-header-cell {
-  background-color: rgb(239, 239, 239);
+  background-color: var(--data-grid-connection-header-bg, rgb(239, 239, 239));
 }
 
 [data-grid-root].data-grid--dark .data-grid-header-cell,
 :global(.dark) [data-grid-root] .data-grid-header-cell {
-  background-color: rgb(32, 32, 34) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(32, 32, 34)) !important;
 }
 
 [data-grid-root].data-grid--dark .data-grid-header-row,
@@ -20114,7 +20182,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 [data-grid-root].data-grid--dark .data-grid-header-cell:hover,
 :global(.dark) [data-grid-root] .data-grid-header-cell:hover {
-  background-color: rgb(46, 47, 51) !important;
+  background-color: var(--data-grid-connection-header-hover-bg, rgb(46, 47, 51)) !important;
 }
 
 .data-grid-header-cell--selected {
@@ -20142,6 +20210,11 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 .data-grid-row {
   line-height: 1.2;
   background-color: var(--data-grid-cell-bg);
+}
+
+.data-grid-scroller--custom-row-padding :is(.data-grid-cell, .data-grid-row-number) {
+  padding-block: 0;
+  align-content: center;
 }
 
 /* 行列十字高亮：覆盖基础单元格变量而非只涂父行，避免不透明 data-grid-cell /
@@ -20373,7 +20446,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .data-grid-horizontal-scrollbar {
   position: absolute;
-  inset-inline: calc(var(--row-num-w) + 8px) 4px;
+  inset-inline: 0;
   bottom: 0;
   z-index: 30;
   height: var(--dbx-workspace-scrollbar-size);
@@ -20445,7 +20518,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 }
 
 .data-grid-scroll-body.has-vertical-scrollbar .data-grid-horizontal-scrollbar {
-  inset-inline-end: calc(4px + var(--data-grid-vertical-scrollbar-width));
+  inset-inline-end: var(--data-grid-vertical-scrollbar-width);
 }
 
 .data-grid-vertical-scrollbar {
@@ -20545,6 +20618,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 
 .canvas-grid-overlay {
   pointer-events: none;
+}
+
+.canvas-grid-actions button {
+  max-height: calc(var(--dbx-table-row-height) - 2px);
 }
 
 .transpose-grid-scroller {

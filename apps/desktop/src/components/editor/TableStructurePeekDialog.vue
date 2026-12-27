@@ -4,6 +4,8 @@ import { GripVertical, KeyRound, Loader2, Maximize2, Minus, X } from "@lucide/vu
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
+import { canFullHighlightTextContent } from "@/lib/common/textContentSearch";
 import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
 import { STRUCTURE_PEEK_MAX_Z_INDEX, STRUCTURE_PEEK_MIN_HEIGHT, STRUCTURE_PEEK_MIN_WIDTH, centeredStructurePeekRect, clampStructurePeekRect, defaultStructurePeekSize, resizeStructurePeekRect, type StructurePeekResizeEdge } from "@/lib/editor/structurePeekPanel";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
@@ -42,6 +44,17 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const { highlight } = useSqlHighlighter();
+const highlightedDdl = computed(() => {
+  const ddl = props.ddl;
+  if (!ddl || !canFullHighlightTextContent(ddl.length)) return null;
+  // Shiki emits <br> for both LF and CRLF. Preserve the original breaks in
+  // selectable text and encode CR so the HTML parser won't normalize it.
+  const newlines = ddl.matchAll(/\r?\n/g);
+  return highlight(ddl)
+    .replaceAll("\r", "&#13;")
+    .replaceAll("<br>", () => (newlines.next().value?.[0] === "\r\n" ? "&#13;\n" : "\n"));
+});
 const minimized = defineModel<boolean>("minimized", { default: false });
 const collapsed = computed(() => Boolean(props.ddl && minimized.value));
 const searchQuery = ref("");
@@ -359,7 +372,7 @@ watch(
       </div>
 
       <div v-show="!collapsed" data-no-drag class="dbx-structure-peek-body min-h-0 flex-1 overflow-auto" @pointerdown.stop="onPanelActivate">
-        <pre v-if="props.ddl" class="m-0 cursor-text select-text px-4 py-3 font-mono text-xs leading-relaxed">{{ props.ddl }}</pre>
+        <pre v-if="props.ddl" class="m-0 cursor-text select-text px-4 py-3 font-mono text-xs leading-relaxed"><span v-if="highlightedDdl" v-html="highlightedDdl" /><template v-else>{{ props.ddl }}</template></pre>
         <div v-else-if="props.loading" class="flex h-40 items-center justify-center">
           <Loader2 class="h-4 w-4 animate-spin text-muted-foreground" />
         </div>

@@ -1,7 +1,19 @@
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
 import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, type EditorSettingsDraftKey, type EditorSettingsImportPatch } from "./editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, type ToolbarItemKey } from "./toolbarCustomization";
-import { DEFAULT_CUSTOM_THEME_COLORS, DEFAULT_CUSTOM_THEME_DDL_COLORS, DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, DEFAULT_TOOLBAR_ITEMS, normalizeDesktopSettings, normalizeEditorSettings, isSidebarConnectionIconStyle, type DesktopSettings, type EditorSettings } from "@/stores/settingsStore";
+import {
+  DEFAULT_CUSTOM_THEME_COLORS,
+  DEFAULT_CUSTOM_THEME_DDL_COLORS,
+  DEFAULT_DESKTOP_SETTINGS,
+  DEFAULT_EDITOR_SETTINGS,
+  DEFAULT_TOOLBAR_ITEMS,
+  normalizeDesktopSettings,
+  normalizeEditorSettings,
+  isDataGridRowPadding,
+  isSidebarConnectionIconStyle,
+  type DesktopSettings,
+  type EditorSettings,
+} from "@/stores/settingsStore";
 import type { AppThemeMode } from "@/lib/app/appTheme";
 import { EDITOR_MAX_FONT_SIZE, EDITOR_MIN_FONT_SIZE } from "@/lib/editor/editorZoom";
 import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT } from "@/lib/editor/sqlEditorLineHeight";
@@ -154,7 +166,24 @@ export function serializeSettingsTransfer(settings: EditorSettings, meta: Settin
 const SETTINGS_TRANSFER_CATEGORY_ORDER: readonly SettingsTransferCategoryId[] = ["appearance", "editor", "formatter", "navigation", "data", "shortcuts", "snippets", "other"];
 
 const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readonly EditorSettingsDraftKey[]> = {
-  appearance: ["fontFamily", "fontSize", "tableFontFamily", "uiFontFamily", "uiScale", "fontSmoothing", "theme", "customThemes", "activeCustomThemeId", "backgroundImage", "toolbarItems", "toolbarItemOrder", "welcomePageMode", "webLogoPosition", "sidebarConnectionIconStyle"],
+  appearance: [
+    "fontFamily",
+    "fontSize",
+    "tableFontFamily",
+    "uiFontFamily",
+    "uiScale",
+    "fontSmoothing",
+    "theme",
+    "customThemes",
+    "activeCustomThemeId",
+    "backgroundImage",
+    "toolbarItems",
+    "toolbarItemOrder",
+    "welcomePageMode",
+    "webLogoPosition",
+    "sidebarConnectionIconStyle",
+    "disconnectConnectionsOnExit",
+  ],
   editor: [
     "sqlLineHeight",
     "executeMode",
@@ -303,6 +332,8 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "dataGridCrosshairHighlight",
     "dataGridCrosshairRowBg",
     "dataGridCrosshairColBg",
+    "dataGridRowPadding",
+    "dataGridConnectionColors",
     "dataGridStripedRows",
     "dataGridZebraRowBg",
     "dataGridResultBackground",
@@ -454,6 +485,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "showIndexIndicatorsInHeader",
   "compactColumnHeaderActions",
   "dataGridQuickEntry",
+  "dataGridConnectionColors",
   "dataGridStripedRows",
   "dataGridPrimaryKeyColumnColorEnabled",
   "dataGridNotNullColumnColorEnabled",
@@ -461,6 +493,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "dataGridShowWhitespace",
   "infiniteScroll",
   "autoCalculateTotalRows",
+  "disconnectConnectionsOnExit",
   "autoSelectActiveSidebarNode",
   "sidebarPinDefaultDatabase",
   "sidebarAllowHorizontalScroll",
@@ -841,6 +874,10 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
   const invalidKeys: string[] = [];
   for (const key of presentKeys) {
     const raw = editorObject[key];
+    if (key === "dataGridRowPadding") {
+      if (!isDataGridRowPadding(raw)) invalidKeys.push(key);
+      continue;
+    }
     if (key === "hiddenCommonColumnNames" ? raw !== null && !isStringArray(raw) : jsonKindOf(raw) !== EXPECTED_JSON_KINDS.get(key)) {
       invalidKeys.push(key);
       continue;

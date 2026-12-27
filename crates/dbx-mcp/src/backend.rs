@@ -911,6 +911,22 @@ fn plugin_lacks_mcp_surface(err: &str) -> bool {
 /// cannot stall `tools/list` beyond a few seconds.
 const PLUGIN_TOOLS_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
+// Generated desktop configurations carry only the profile policy. Explicit
+// DBX_SECRET_KEY_FILE / DBX_SECRET_KEY still take precedence in SecretCodec.
+fn local_key_policy(
+    data_dir: &Path,
+    hint: Option<&std::ffi::OsStr>,
+) -> Result<dbx_core::persistence::secret_codec::SecretKeyPolicy, String> {
+    use dbx_core::persistence::secret_codec::{managed_key_path, SecretKeyPolicy};
+    match hint {
+        Some(value) if value == "platform" => Ok(SecretKeyPolicy::PlatformDefault),
+        Some(value) if value == "managed" => Ok(SecretKeyPolicy::ManagedDataDir),
+        Some(_) => Err("Invalid DBX_LOCAL_KEY_POLICY: expected platform or managed".into()),
+        None if managed_key_path(data_dir).is_file() => Ok(SecretKeyPolicy::ManagedDataDir),
+        None => Ok(SecretKeyPolicy::PlatformDefault),
+    }
+}
+
 impl LocalBackend {
     async fn notify_connections_changed(&self) {
         // Persistence has already succeeded. A closed or unresponsive desktop
@@ -986,28 +1002,25 @@ impl LocalBackend {
         // Keychain/credential-store key. Preflight only reads that provider;
         // it never provisions a key or migrates legacy credentials.
         let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let mut storage = Storage::open_unmigrated(path).await?.with_secret_key_creation(false);
-        if dbx_core::persistence::secret_codec::managed_key_path(data_dir).is_file() {
-            storage =
-                storage.with_secret_key_policy(dbx_core::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
-        }
+        let policy = local_key_policy(data_dir, std::env::var_os("DBX_LOCAL_KEY_POLICY").as_deref())?;
+        let storage =
+            Storage::open_unmigrated(path).await?.with_secret_key_policy(policy).with_secret_key_creation(false);
         let migration = storage.inspect_data_migration().await?;
         if !migration.is_ready() {
-            // The migration wizard may have already completed on Desktop with
-            // the key provisioned in the OS keychain, which a keyring-less
-            // CLI/MCP build cannot read. Pointing those users back at the
-            // wizard loops forever, so separate the two failure shapes.
-            let migration_data_remaining = migration.database_plaintext_count > 0
-                || migration.sync_credential_count > 0
-                || migration.legacy_json_files.iter().any(|file| file.exists);
-            if !migration_data_remaining && !migration.key_provider_available {
+            // Use the same decision as Desktop, including interrupted attempts
+            // and profiles which never needed a legacy migration.
+            if migration.key_recovery_required {
+                let code = migration.error_code.as_deref().unwrap_or("KEY_PROVIDER_UNAVAILABLE");
+                let advice = match code {
+                    "SECRET_RECORD_UNREADABLE" | "SECRET_STORE_READ_FAILED" => {
+                        "Check the credential database in DBX Desktop. Keep the original database and key."
+                    }
+                    "KEYRING_ACCESS_FAILED" => "Check access to the credential store in this process's login session.",
+                    _ => "Check the active DBX data directory, original key and account in DBX Desktop.",
+                };
                 return Err(format!(
-                    "SECRET_KEY_UNAVAILABLE: this process cannot read the DBX data encryption key ({}). \
-                     If the data security upgrade was completed in DBX Desktop, its key may live in the OS \
-                     keychain: use an MCP/CLI build with OS keychain support, or expose the key to headless \
-                     tools via the DBX_SECRET_KEY_FILE / DBX_SECRET_KEY environment variables. Otherwise open \
-                     DBX Desktop or Web to complete the data security upgrade first.",
-                    migration.error_code.as_deref().unwrap_or("KEY_PROVIDER_UNAVAILABLE")
+                    "SECRET_KEY_UNAVAILABLE: this process cannot read the DBX data encryption key ({code}). Key source: {}. {advice}",
+                    migration.key_source
                 ));
             }
             return Err("DATA_MIGRATION_REQUIRED: open DBX Desktop or Web to complete the data security upgrade".into());
@@ -5956,6 +5969,41 @@ mod tests {
         let storage = Storage::open_unmigrated(&database_path).await.unwrap();
         assert!(storage.inspect_data_migration().await.unwrap().needs_migration);
         assert!(storage.load_connections().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_backend_reports_credential_failure_without_migrating_or_disclosing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dbx.db");
+        let storage = Storage::open_unmigrated(&path)
+            .await
+            .unwrap()
+            .with_secret_key_policy(dbx_core::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
+        storage.set_secret("portable", "password", "private-test-value").await.unwrap();
+        let key = dbx_core::persistence::secret_codec::managed_key_path(dir.path());
+        let original = std::fs::read(&key).unwrap();
+        std::fs::write(&key, "ab".repeat(32)).unwrap();
+        let error = LocalBackend::open(&path).await.err().unwrap();
+        assert!(error.starts_with("SECRET_KEY_UNAVAILABLE") && error.contains("SECRET_KEY_MISMATCH"));
+        assert!(error.contains("managed_data_dir"));
+        assert!(!error.contains("private-test-value") && !error.contains(&*dir.path().to_string_lossy()));
+        std::fs::write(key, original).unwrap();
+        assert!(LocalBackend::open(&path).await.is_ok());
+    }
+
+    #[test]
+    fn local_backend_honors_desktop_policy_and_preserves_legacy_detection() {
+        use dbx_core::persistence::secret_codec::{managed_key_path, SecretKeyPolicy};
+        let dir = tempfile::tempdir().unwrap();
+        let resolve = |hint: Option<&str>| super::local_key_policy(dir.path(), hint.map(std::ffi::OsStr::new));
+        assert_eq!(resolve(None).unwrap(), SecretKeyPolicy::PlatformDefault);
+        assert_eq!(resolve(Some("managed")).unwrap(), SecretKeyPolicy::ManagedDataDir);
+        let path = managed_key_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "ab".repeat(32)).unwrap();
+        assert_eq!(resolve(None).unwrap(), SecretKeyPolicy::ManagedDataDir);
+        assert_eq!(resolve(Some("platform")).unwrap(), SecretKeyPolicy::PlatformDefault);
+        assert!(resolve(Some("unknown")).is_err());
     }
 
     #[tokio::test]

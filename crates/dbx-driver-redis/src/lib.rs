@@ -1,3 +1,6 @@
+mod transfer;
+pub use transfer::{transfer_keys, RedisTransfer, RedisTransferResult};
+
 use base64::Engine;
 use dbx_driver_support::db::{connection_timeout, json_value_for_js, safe_i64_to_json, CONNECTION_TIMEOUT_SECS};
 use dbx_types::models::connection::{ConnectionConfig, DatabaseConnectionInfo};
@@ -6143,6 +6146,22 @@ fn take_vec_page<T>(items: &mut Vec<T>, count: usize) -> Vec<T> {
     std::mem::replace(items, overflow)
 }
 
+// Older Redis versions echo arguments verbatim in unknown-command errors.
+// Discover support with ASCII arguments first: invalid UTF-8 or CRLF in
+// the echoed data would prevent redis-rs from parsing the error response.
+fn unsafe_error_arg(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_err() || bytes.windows(2).any(|pair| pair == b"\r\n")
+}
+
+async fn command_available<C>(con: &mut C, name: &str) -> redis::RedisResult<bool>
+where
+    C: ConnectionLike + Send + Sync + Unpin,
+{
+    let info: RedisRawValue = redis::cmd("COMMAND").arg("INFO").arg(name).query_async(con).await?;
+    Ok(!matches!(info, RedisRawValue::Nil)
+        && !matches!(&info, RedisRawValue::Array(commands) if commands.is_empty() || matches!(commands.first(), Some(RedisRawValue::Nil))))
+}
+
 async fn attach_hash_field_ttls<C>(con: &mut C, key: &[u8], items: &mut [RedisHashItem]) -> Result<(), String>
 where
     C: ConnectionLike + Send + Sync + Unpin,
@@ -6160,22 +6179,12 @@ where
         })
         .collect::<Result<Vec<_>, _>>()?;
 
-    // Redis < 7.4 echoes command arguments verbatim in unknown-command errors.
-    // Binary arguments can make that RESP error invalid UTF-8 (or inject CRLF),
-    // so redis-rs fails to parse it before the optional-error fallback can run.
-    // Discover support using ASCII-only arguments before sending unsafe bytes.
-    let unsafe_error_arg =
-        |bytes: &[u8]| std::str::from_utf8(bytes).is_err() || bytes.windows(2).any(|pair| pair == b"\r\n");
     if unsafe_error_arg(key) || fields.iter().any(|field| unsafe_error_arg(field)) {
-        let info: RedisRawValue = match redis::cmd("COMMAND").arg("INFO").arg("HTTL").query_async(con).await {
-            Ok(info) => info,
+        match command_available(con, "HTTL").await {
+            Ok(false) => return Ok(()),
+            Ok(true) => {}
             Err(error) if is_optional_hash_field_expiry_error(&error) => return Ok(()),
             Err(error) => return Err(error.to_string()),
-        };
-        if matches!(info, RedisRawValue::Nil)
-            || matches!(&info, RedisRawValue::Array(commands) if commands.is_empty() || matches!(commands.first(), Some(RedisRawValue::Nil)))
-        {
-            return Ok(());
         }
     }
 

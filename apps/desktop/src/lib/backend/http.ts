@@ -293,6 +293,8 @@ import type { PluginToolPreview } from "@/types/pluginAiTools";
 import type { CsvExportMode } from "@/lib/export/csvQuoteMode";
 import type { MigrationPreflight, MigrationReport, CredentialResetPreparation, CredentialResetReport } from "./migration";
 export type { MigrationPreflight, MigrationReport } from "./migration";
+export const windowsFileAssociations = (_change: { extension: string; enabled: boolean } | null = null): Promise<string[]> => Promise.reject(new Error("Windows file associations require DBX Desktop"));
+export const openWindowsDefaultApps = (): Promise<void> => Promise.reject(new Error("Windows default apps require DBX Desktop"));
 export const openTemporaryWorkspace = (): Promise<void> => Promise.reject(new Error("Temporary workspaces require DBX Desktop"));
 export const migrationStatus = (retry = false): Promise<MigrationPreflight> => get(`/api/migration/status${retry ? "?retry=true" : ""}`);
 export const migrationStart = (): Promise<MigrationReport> => post("/api/migration/start", {});

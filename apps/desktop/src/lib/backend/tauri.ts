@@ -102,6 +102,8 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 
 import type { MigrationPreflight, MigrationReport, CredentialResetPreparation, CredentialResetReport } from "./migration";
 export type { MigrationPreflight, MigrationReport } from "./migration";
+export const windowsFileAssociations = (change: { extension: string; enabled: boolean } | null = null): Promise<string[]> => invoke("windows_file_associations", { change });
+export const openWindowsDefaultApps = (): Promise<void> => invoke("open_windows_default_apps");
 export const openTemporaryWorkspace = (): Promise<void> => invoke("open_temporary_workspace");
 export const migrationStatus = (retry = false): Promise<MigrationPreflight> => invoke("migration_status", { retry });
 export const migrationStart = (): Promise<MigrationReport> => invoke("migration_start");

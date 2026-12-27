@@ -979,6 +979,44 @@ Section WebView2
   !endif
 SectionEnd
 
+; Old DBX bundles used Tauri's APP_ASSOCIATE macro, which wrote a generic
+; class name into the extension's default. Restore its backup only when both
+; the default and the handler still belong to this installation.
+!macro DbxRetireAssociation EXT CLASS
+  ReadRegStr $R7 HKCU "Software\Classes\${CLASS}\shell\open\command" ""
+  ${If} $R7 == "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
+    ReadRegStr $R7 HKCU "Software\Classes\.${EXT}" ""
+    ${If} $R7 == "${CLASS}"
+      ReadRegStr $R8 HKCU "Software\Classes\.${EXT}" "${CLASS}_backup"
+      ClearErrors
+      ${If} $R8 == ""
+      ${OrIf} $R8 == "${CLASS}"
+        DeleteRegValue HKCU "Software\Classes\.${EXT}" ""
+      ${Else}
+        WriteRegStr HKCU "Software\Classes\.${EXT}" "" "$R8"
+      ${EndIf}
+      ${IfNot} ${Errors}
+        StrCpy $R9 1
+        DeleteRegValue HKCU "Software\Classes\.${EXT}" "${CLASS}_backup"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro DbxDeleteMatchingValue KEY NAME EXPECTED
+  ClearErrors
+  ReadRegStr $R7 HKCU "${KEY}" "${NAME}"
+  ${IfNot} ${Errors}
+  ${AndIf} $R7 == "${EXPECTED}"
+    DeleteRegValue HKCU "${KEY}" "${NAME}"
+  ${EndIf}
+!macroend
+
+!macro DbxForgetAssociation EXT
+  !insertmacro DbxDeleteMatchingValue "Software\Classes\.${EXT}\OpenWithProgids" "com.dbx.app.File" ""
+  !insertmacro DbxDeleteMatchingValue "Software\com.dbx.app\Capabilities\FileAssociations" ".${EXT}" "com.dbx.app.File"
+!macroend
+
 Section Install
   SetOutPath $INSTDIR
 
@@ -1009,12 +1047,16 @@ Section Install
     !insertmacro DbxExtractFile '/a "/oname={{this}}"' "{{no-escape @key}}" "$INSTDIR\{{this}}"
   {{/each}}
 
-  ; Create file associations
-  {{#each file_associations as |association| ~}}
-    {{#each association.ext as |ext| ~}}
-       !insertmacro APP_ASSOCIATE "{{ext}}" "{{or association.name ext}}" "{{association-description association.description ext}}" "$INSTDIR\${MAINBINARYNAME}.exe,0" "Open with ${PRODUCTNAME}" "$INSTDIR\${MAINBINARYNAME}.exe $\"%1$\""
-    {{/each}}
-  {{/each}}
+  ; Windows associations are opt-in from Settings.
+  StrCpy $R9 0
+  !insertmacro DbxRetireAssociation "sql" "SQL Script"
+  !insertmacro DbxRetireAssociation "db" "Database File"
+  !insertmacro DbxRetireAssociation "sqlite" "Database File"
+  !insertmacro DbxRetireAssociation "sqlite3" "Database File"
+  !insertmacro DbxRetireAssociation "duckdb" "Database File"
+  ${If} $R9 == 1
+    !insertmacro UPDATEFILEASSOC
+  ${EndIf}
 
   ; Register deep links
   {{#each deep_link_protocols as |protocol| ~}}
@@ -1146,12 +1188,29 @@ Section Uninstall
     Delete "$INSTDIR\\{{this}}"
   {{/each}}
 
-  ; Delete app associations
-  {{#each file_associations as |association| ~}}
-    {{#each association.ext as |ext| ~}}
-      !insertmacro APP_UNASSOCIATE "{{ext}}" "{{or association.name ext}}"
-    {{/each}}
-  {{/each}}
+  ; Keep user selections across updates. A second installation must not
+  ; unregister the handler maintained by the active copy.
+  ${If} $UpdateMode <> 1
+    ReadRegStr $R7 HKCU "Software\Classes\com.dbx.app.File\shell\open\command" ""
+    ${If} $R7 == "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+      !insertmacro DbxForgetAssociation "sql"
+      !insertmacro DbxForgetAssociation "db"
+      !insertmacro DbxForgetAssociation "sqlite"
+      !insertmacro DbxForgetAssociation "sqlite3"
+      !insertmacro DbxForgetAssociation "duckdb"
+      !insertmacro DbxDeleteMatchingValue "Software\RegisteredApplications" "com.dbx.app" "Software\com.dbx.app\Capabilities"
+      !insertmacro DbxDeleteMatchingValue "Software\com.dbx.app\Capabilities" "ApplicationName" "DBX"
+      !insertmacro DbxDeleteMatchingValue "Software\com.dbx.app\Capabilities" "ApplicationDescription" "DBX SQL Editor"
+      DeleteRegKey /ifempty HKCU "Software\com.dbx.app\Capabilities\FileAssociations"
+      DeleteRegKey /ifempty HKCU "Software\com.dbx.app\Capabilities"
+      DeleteRegValue HKCU "Software\Classes\com.dbx.app.File\shell\open\command" ""
+      DeleteRegKey /ifempty HKCU "Software\Classes\com.dbx.app.File\shell\open\command"
+      DeleteRegKey /ifempty HKCU "Software\Classes\com.dbx.app.File\shell\open"
+      DeleteRegKey /ifempty HKCU "Software\Classes\com.dbx.app.File\shell"
+      DeleteRegKey /ifempty HKCU "Software\Classes\com.dbx.app.File"
+      !insertmacro UPDATEFILEASSOC
+    ${EndIf}
+  ${EndIf}
 
   ; Delete deep links
   {{#each deep_link_protocols as |protocol| ~}}

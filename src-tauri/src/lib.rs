@@ -39,6 +39,8 @@ mod windows_appcompat;
 mod windows_appcompat;
 #[cfg(any(target_os = "windows", test))]
 mod windows_appcompat_state;
+#[cfg(any(windows, test))]
+mod windows_file_associations;
 #[cfg(any(target_os = "windows", test))]
 mod windows_maximize_bounds;
 #[cfg(any(windows, test))]
@@ -2846,6 +2848,8 @@ pub fn run() {
             commands::prompt_template::set_ai_global_custom_instructions,
             commands::user_skills::list_user_skills,
             commands::user_skills::read_user_skills,
+            commands::app_settings::windows_file_associations,
+            commands::app_settings::open_windows_default_apps,
             commands::app_settings::load_desktop_settings,
             commands::app_settings::save_desktop_settings,
             commands::app_settings::load_max_agent_turns,

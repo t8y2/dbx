@@ -213,3 +213,38 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
     expect(releaseWorkflow).toContain("target-feature=+crt-static");
   });
 });
+
+it("leaves Windows file associations opt-in and preserves other platform associations", () => {
+  const bundle = JSON.parse(readFileSync(resolve(process.cwd(), "src-tauri/tauri.conf.json"), "utf8")).bundle;
+  const windows = JSON.parse(readFileSync(resolve(process.cwd(), "src-tauri/tauri.windows.conf.json"), "utf8")).bundle;
+  const extensions = bundle.fileAssociations.flatMap((entry: { ext: string[] }) => entry.ext);
+  expect(extensions).toEqual(expect.arrayContaining(["sql", "db", "sqlite", "sqlite3", "duckdb"]));
+  expect({ ...bundle, ...windows }.fileAssociations).toEqual([]);
+  expect(template).not.toContain("!insertmacro APP_ASSOCIATE ");
+  expect(template).not.toContain("!insertmacro APP_UNASSOCIATE ");
+  const uninstall = template.slice(template.indexOf("Section Uninstall"));
+  expect(uninstall.indexOf("!insertmacro DbxForgetAssociation")).toBeGreaterThan(uninstall.indexOf("$UpdateMode <> 1"));
+  for (const ext of extensions) expect(uninstall).toContain('!insertmacro DbxForgetAssociation "' + ext + '"');
+});
+
+it("removes only matching DBX values and keeps unrelated registry entries", () => {
+  const cleanup = template.slice(template.indexOf("  ; Keep user selections across updates"), template.indexOf("  ; Delete deep links"));
+  expect(cleanup).not.toContain("DeleteRegKey HKCU");
+  expect(cleanup).toContain('DeleteRegKey /ifempty HKCU "Software\\com.dbx.app\\Capabilities\\FileAssociations"');
+  expect(cleanup).toContain('DeleteRegKey /ifempty HKCU "Software\\Classes\\com.dbx.app.File"');
+  expect(cleanup).toContain('"ApplicationName" "DBX"');
+  expect(cleanup).toContain('"ApplicationDescription" "DBX SQL Editor"');
+});
+
+it("checks both the installed command and the legacy default before restoring a backup", () => {
+  const retire = template.slice(template.indexOf("!macro DbxRetireAssociation"), template.indexOf("!macro DbxDeleteMatchingValue"));
+  expect(retire).toContain('${If} $R7 == "$INSTDIR\\${MAINBINARYNAME}.exe $\\"%1$\\""');
+  expect(retire).toContain('${If} $R7 == "${CLASS}"');
+  expect(retire).toContain('${OrIf} $R8 == "${CLASS}"');
+  expect(retire).toContain("${IfNot} ${Errors}");
+  expect(retire).not.toContain("DeleteRegKey");
+  const install = template.slice(template.indexOf("  ; Windows associations are opt-in"), template.indexOf("  ; Register deep links"));
+  expect(install).toContain('!insertmacro DbxRetireAssociation "sql" "SQL Script"');
+  for (const ext of ["db", "sqlite", "sqlite3", "duckdb"]) expect(install).toContain('!insertmacro DbxRetireAssociation "' + ext + '" "Database File"');
+  expect(install).toContain("!insertmacro UPDATEFILEASSOC");
+});

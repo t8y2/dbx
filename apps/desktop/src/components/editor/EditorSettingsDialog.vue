@@ -171,6 +171,7 @@ import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, cloneDataGridTypeColorSchemes, typ
 import TunnelProfileManager from "@/components/connection/TunnelProfileManager.vue";
 import CloudSyncSelectionDialog from "@/components/editor/CloudSyncSelectionDialog.vue";
 import DangerConfirmDialog from "./DangerConfirmDialog.vue";
+import WindowsFileAssociations from "@/components/settings/WindowsFileAssociations.vue";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useTheme } from "@/composables/useTheme";
 import { copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
@@ -12501,6 +12502,7 @@ onUnmounted(() => {
                   </div>
                   <p class="text-xs text-muted-foreground">{{ t("settings.preferredExportPathDescription") }}</p>
                 </div>
+                <WindowsFileAssociations v-if="!isWeb && isWindows()" data-settings-search-id="data-windows-file-associations" :class="settingsSearchTargetClass('data-windows-file-associations')" />
                 <div v-if="!isWeb" data-settings-search-id="data-dameng-client-bin-dir" :class="['space-y-2', settingsSearchTargetClass('data-dameng-client-bin-dir')]">
                   <Label for="dameng-client-bin-dir">{{ t("settings.damengClientBinDir") }}</Label>
                   <div class="flex items-center gap-2">

@@ -731,8 +731,19 @@ Function DbxEnsureInstallAccess
     StrCpy $3 $PROFILE
     ; /D must be last and unquoted (NSIS consumes the rest of the command).
     ; Internal flags precede /ARGS so application arguments stay intact.
-    ClearErrors
-    ExecShell "runas" "$EXEPATH" '/DBX_ELEVATED /DBX_PROFILE="$3" /DBX_LANG=$LANGUAGE $2 /D=$INSTDIR'
+    ; The extra handoff flags can push an otherwise valid update over the
+    ; NSIS string limit. Refuse a truncated destination, including the space,
+    ; quotes around the executable path and terminating NUL in the budget.
+    StrLen $0 '/DBX_ELEVATED /DBX_PROFILE="$3" /DBX_LANG=$LANGUAGE $2 /D=$INSTDIR'
+    StrLen $1 "$EXEPATH"
+    IntOp $0 $0 + $1
+    IntOp $0 $0 + 4
+    ${If} $0 > ${NSIS_MAX_STRLEN}
+      SetErrors
+    ${Else}
+      ClearErrors
+      ExecShell "runas" "$EXEPATH" '/DBX_ELEVATED /DBX_PROFILE="$3" /DBX_LANG=$LANGUAGE $2 /D=$INSTDIR'
+    ${EndIf}
     ${If} ${Errors}
       StrCpy $DbxElevationCode 4
       MessageBox MB_OK|MB_ICONSTOP "$(dbxElevationFailed)$\r$\n$\r$\n$(dbxInstallDiagnostics)" /SD IDOK

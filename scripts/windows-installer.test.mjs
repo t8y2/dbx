@@ -140,6 +140,12 @@ SectionEnd
     assert.doesNotMatch(update.output, /registers=/);
     assert.equal(readFileSync(binary, "utf8"), "original executable contents");
 
+    // Leave room for the incoming /D, but not the extra elevation flags.
+    const padding = "a".repeat(1000 - `"${exe}" /UPDATE /ARGS  /D=${destination}`.length);
+    const tooLong = run(["/UPDATE", "/ARGS", padding]);
+    assert.equal(tooLong.status, 740);
+    assert.doesNotMatch(tooLong.output, /handoff/);
+
     const resumed = run([update.output.match(/args=(.*)/)[1]], null);
     assert.equal(resumed.status, 0);
     assert.doesNotMatch(resumed.output, /handoff/);

@@ -90,11 +90,22 @@ impl SqlCompatibilityMode {
 #[derive(Debug, Clone)]
 struct SqlFileImportTarget {
     db_type: DatabaseType,
-    // Only the lexical parser uses JDBC fallback hints. Keep the import
-    // executor, table restore and transaction decisions on the original type.
+    // The desktop may recognize a different grammar from driver metadata.
     parsing_dialect: DatabaseType,
     driver_profile: Option<String>,
     compatibility_mode: SqlCompatibilityMode,
+}
+
+impl SqlFileImportTarget {
+    // Never let a stale profile split a known driver's batch (e.g. SQL Server GO).
+    // Only a generic JDBC driver needs the editor's dialect for execution.
+    fn execution_dialect(&self) -> DatabaseType {
+        if self.db_type == DatabaseType::Jdbc {
+            self.parsing_dialect
+        } else {
+            self.db_type
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -876,14 +887,14 @@ async fn execute_sql_file_content_inner(
 ) -> Result<(), String> {
     let import_target = sql_file_import_target(state, &request.connection_id, &request.database).await;
     validate_table_restore_target(request, import_target.as_ref(), 1)?;
-    let mut check = StreamingSqlFileSplitter::for_import(import_target.as_ref(), false);
-    if let Err(error) = check.check_directive_chunk(file_content, true) {
+    let mut check = SqlFileDirectiveCheck::new(import_target.as_ref(), false);
+    if let Err(error) = check.push(file_content).and_then(|()| check.finish()) {
         emit(sql_file_error_progress(&request.execution_id, started_at, error.clone()));
         return Err(error);
     }
     let mut statements = split_sql_file_import_statements_with_control(
         file_content,
-        import_target.as_ref().map(|target| target.parsing_dialect),
+        import_target.as_ref().map(SqlFileImportTarget::execution_dialect),
         import_target.as_ref().and_then(|target| target.compatibility_mode.as_mode_str()),
     );
 
@@ -1030,7 +1041,7 @@ async fn execute_sql_file_paths_with_options(
                 .as_ref()
                 .map(|target| {
                     SqlParsingOptions::for_database_type_and_compatibility(
-                        target.parsing_dialect,
+                        target.execution_dialect(),
                         target.compatibility_mode.as_mode_str(),
                     )
                 })
@@ -1041,7 +1052,7 @@ async fn execute_sql_file_paths_with_options(
             includes::prepare_sql_file_includes(
                 file_paths,
                 request.encoding,
-                target.as_ref().map(|target| target.parsing_dialect),
+                target.as_ref().map(SqlFileImportTarget::execution_dialect),
                 options,
                 normalize_mysql_binary_literals,
                 &token,
@@ -2247,7 +2258,7 @@ async fn preflight_connection_directives(
     zip_package: bool,
     token: &CancellationToken,
 ) -> Result<(), String> {
-    let mut splitter = StreamingSqlFileSplitter::for_import(target, zip_package);
+    let mut check = SqlFileDirectiveCheck::new(target, zip_package);
     for (index, path) in paths.iter().enumerate() {
         if token.is_cancelled() {
             return Err("SQL file preparation cancelled".into());
@@ -2259,17 +2270,51 @@ async fn preflight_connection_directives(
             if token.is_cancelled() {
                 return Err("SQL file preparation cancelled".into());
             }
-            splitter.check_directive_chunk(&chunk, false)?;
+            check.push(&chunk)?;
         }
         if !zip_package || index + 1 == paths.len() {
-            splitter.finish_directive_check()?;
-            splitter = StreamingSqlFileSplitter::for_import(target, zip_package);
+            check.finish()?;
+            check = SqlFileDirectiveCheck::new(target, zip_package);
         }
     }
     Ok(())
 }
 
 pub(crate) struct StreamingSqlFileSplitter(StreamingSqlFileSplitterKind);
+
+// A stale profile may hide a directive from one lexer. Only the actual
+// execution dialect can decide whether the final statement is complete.
+struct SqlFileDirectiveCheck {
+    execution: StreamingSqlFileSplitter,
+    editor: Option<StreamingSqlFileSplitter>,
+}
+
+impl SqlFileDirectiveCheck {
+    fn new(target: Option<&SqlFileImportTarget>, zip_package: bool) -> Self {
+        let execution = StreamingSqlFileSplitter::for_import(target, zip_package);
+        let editor = target.filter(|t| t.execution_dialect() != t.parsing_dialect).map(|target| {
+            let dialect = target.parsing_dialect;
+            StreamingSqlFileSplitter::new(Some(dialect), SqlParsingOptions::for_database_type(dialect), zip_package)
+        });
+        Self { execution, editor }
+    }
+
+    fn push(&mut self, chunk: &str) -> Result<(), String> {
+        self.execution.check_directive_chunk(chunk, false)?;
+        if let Some(editor) = &mut self.editor {
+            editor.check_directive_chunk(chunk, false)?;
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        self.execution.finish_directive_check()?;
+        if let Some(editor) = &self.editor {
+            editor.reject_connection_directives(true)?;
+        }
+        Ok(())
+    }
+}
 
 enum StreamingSqlFileSplitterKind {
     Statements(Box<SqlStatementSplitter>),
@@ -2281,12 +2326,12 @@ impl StreamingSqlFileSplitter {
         let options = target
             .map(|target| {
                 SqlParsingOptions::for_database_type_and_compatibility(
-                    target.parsing_dialect,
+                    target.execution_dialect(),
                     target.compatibility_mode.as_mode_str(),
                 )
             })
             .unwrap_or_default();
-        Self::new(target.map(|target| target.parsing_dialect), options, zip_package)
+        Self::new(target.map(SqlFileImportTarget::execution_dialect), options, zip_package)
     }
 
     // The editor ends a line comment on either CR or LF. Normalize only the
@@ -4402,6 +4447,29 @@ mod tests {
         batches.extend(splitter.finish());
 
         assert_eq!(batches, vec!["CREATE PROCEDURE dbo.demo AS\nBEGIN\nSELECT 1;\nEND", "SELECT 2;"]);
+    }
+
+    #[test]
+    fn jdbc_editor_hints_cannot_split_a_resolved_sqlserver_batch() {
+        let target = SqlFileImportTarget {
+            db_type: DatabaseType::SqlServer,
+            parsing_dialect: DatabaseType::Postgres,
+            driver_profile: Some("postgres".into()),
+            compatibility_mode: SqlCompatibilityMode::NotApplicable,
+        };
+        let mut splitter = StreamingSqlFileSplitter::for_import(Some(&target), false);
+        let batch = "DECLARE @x INT;\nSET @x = 1;\nSELECT @x;";
+        let statements = splitter.push_chunk(&format!("{batch}\nGO\n"));
+        assert_eq!(statements.len(), 1);
+        assert_eq!(statements[0].sql, batch);
+        let mut check = SqlFileDirectiveCheck::new(Some(&target), false);
+        check.push("SELECT 1 AS [O'").unwrap();
+        check.push("Brien];\nGO\n").unwrap();
+        check.finish().unwrap();
+        for sql in ["SELECT $$\n-- @dbx connection=B\n$$;", "SELECT [first\n-- @dbx connection=B\nlast];"] {
+            let mut check = SqlFileDirectiveCheck::new(Some(&target), false);
+            assert!(check.push(sql).and_then(|()| check.finish()).is_err(), "{sql}");
+        }
     }
 
     #[test]

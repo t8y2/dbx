@@ -1,5 +1,6 @@
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { expect, it, vi } from "vitest";
-import { parseConnectionSections, planConnectionScript } from "@/lib/sql/sqlConnectionDirectives";
+import { hasConnectionScript, parseConnectionSections, planConnectionScript } from "@/lib/sql/sqlConnectionDirectives";
 import { useMultiDbExecution } from "@/composables/useMultiDbExecution";
 import type { ConnectionConfig } from "@/types/database";
 
@@ -327,4 +328,13 @@ it("distinguishes ASE metadata from a generic JDBC profile when planning and rev
   const first = planConnectionScript(sql, "sqlserver", configs([ase, ase]), "jdbc", source)!;
   const second = planConnectionScript(sql, "mysql", configs(["Unknown", "Unknown"]), "jdbc", source)!;
   expect(first.steps[0]!.identity).not.toBe(second.steps[0]!.identity);
+});
+
+it("keeps the PostgreSQL string boundary when the JDBC URL uses H2", () => {
+  const configs = connections.map((c) => ({ ...c, db_type: "jdbc" as const, driver_profile: "postgres", connection_string: "jdbc:h2:mem:test" }));
+  const text = "-- @dbx connection=A\nUPDATE t SET p='C:\\dir\\';\n-- @dbx connection=B 两个字\nSELECT 2;";
+  const profile = effectiveDatabaseTypeForConnection(configs[0]);
+  expect(profile).toBe("postgres");
+  expect(hasConnectionScript(text, configs[0])).toBe(true);
+  expect(planConnectionScript(text, "postgres", configs, profile, source)?.steps.map((s) => s.target.connectionId)).toEqual(["c1", "c2"]);
 });

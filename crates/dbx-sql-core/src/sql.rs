@@ -561,179 +561,112 @@ impl SqlDialectProfile {
     }
 }
 
-// Mirror inferJdbcDialect / isJdbcAseProfile for the SQL-file lexer. A
-// server may expose a product or driver label without a usable JDBC URL.
-// Do not search the URL's host, database name, or parameters for product names.
-fn jdbc_metadata_grammar(config: &crate::models::connection::ConnectionConfig) -> Option<DatabaseType> {
-    use regex::Regex;
-    use std::sync::LazyLock;
-    use DatabaseType::*;
-
-    let info = config.database_info.as_ref();
-    let product = info.and_then(|i| i.product_name.as_deref()).unwrap_or_default().trim();
-    let class = config.jdbc_driver_class.as_deref().unwrap_or_default().trim();
-    static REDSHIFT_CLASS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)^com\.amazon\.redshift(?:\.jdbc(?:4[012])?)?\.driver$").unwrap());
-    static REDSHIFT_JAR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)(?:^|[\\/])redshift-?jdbc(?:4[012])?(?:-[\w.-]+)?\.jar$").unwrap());
-    if config
-        .connection_string
-        .as_deref()
-        .map(str::trim)
-        .is_none_or(|s| s.is_empty() || s.starts_with("__DBX_SAVED_CREDENTIAL__:"))
-        && (product.eq_ignore_ascii_case("Amazon Redshift")
-            || product.eq_ignore_ascii_case("redshift")
-            || REDSHIFT_CLASS.is_match(class)
-            || (class.is_empty() && config.jdbc_driver_paths.iter().any(|p| REDSHIFT_JAR.is_match(p))))
-    {
-        return Some(Redshift);
-    }
-
-    let identity = [config.driver_profile.as_deref(), config.driver_label.as_deref(), Some(product)];
-    let fields = identity
-        .into_iter()
-        .chain([
-            Some(class),
-            info.and_then(|i| i.server_comment.as_deref()),
-            info.and_then(|i| i.driver_name.as_deref()),
-        ])
-        .flatten()
-        .chain(config.jdbc_driver_paths.iter().map(String::as_str));
-    // Specific products precede the drivers they can share, e.g. Doris
-    // over MySQL. Keep non-SQL-Server Sybase drivers generic.
-    static RULES: LazyLock<Vec<(Regex, DatabaseType)>> = LazyLock::new(|| {
-        [
-            (r"clickhouse", ClickHouse),
-            (r"databend-jdbc|com\.databend\.jdbc", Jdbc),
-            (r"starrocks", StarRocks),
-            (r"phoenix", Jdbc),
-            (r"doris", Doris),
-            (r"goldendb", Goldendb),
-            (r"cn\.gbase\.|gbase[\s._-]*(?:8a[\s._-]*)?jdbc", Gbase),
-            (r"kyuubi", Mysql),
-            (r"inceptor|apache\s+hive|org\.apache\.hive\.jdbc|hive-jdbc", Hive),
-            (r"mysql|mariadb|hive2", Mysql),
-            (r"gaussdb", Gaussdb),
-            (r"dm\d*\.jdbc\.driver|dameng", Dameng),
-            (r"opengauss", OpenGauss),
-            (r"postgres", Postgres),
-            (r"sqlserver|mssql", SqlServer),
-            (r"oracle|ojdbc", Oracle),
-            (r"sqlite", Sqlite),
-            (r"\bdb2\b", Db2),
-            (r"firebird", Firebird),
-        ]
-        .into_iter()
-        .map(|(pattern, db)| (Regex::new(&format!("(?i){pattern}")).unwrap(), db))
-        .collect()
-    });
-    for (rule, db) in RULES.iter() {
-        if fields.clone().any(|s| rule.is_match(s)) {
-            return Some(*db);
-        }
-    }
-
-    // ASE is a syntax choice only, and only explicit identity fields
-    // count. A driver directory called "ase" is not evidence of T-SQL.
-    static ASE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:^|[\s_-])ase(?:$|[\s_-])|\bsap[\s_-]+ase\b|\badaptive server enterprise\b").unwrap()
-    });
-    identity.into_iter().flatten().any(|s| ASE.is_match(s)).then_some(SqlServer)
-}
-
-/// Resolve SQL file grammar only. Never change the connection used for execution.
-/// A generic JDBC connection can identify its SQL dialect by profile even
-/// when the external driver resolver has no URL/class mapping.
+/// Use the same ordered JDBC evidence as the editor for SQL file parsing.
+/// This never changes the connection or driver used to execute a statement.
 pub fn sql_file_parsing_dialect(
     config: &crate::models::connection::ConnectionConfig,
     resolved: DatabaseType,
 ) -> DatabaseType {
     use crate::models::connection::{jdbc_dialect_hint, JdbcDialectHint};
-    if config.db_type != DatabaseType::Jdbc {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    use DatabaseType::*;
+
+    if config.db_type != Jdbc {
         return resolved;
+    }
+    let profile = config.driver_profile.as_deref().unwrap_or_default().trim();
+    // Old GBase 8s connections can carry a GBase 8a URL.
+    if profile.eq_ignore_ascii_case("gbase8s") {
+        return Jdbc;
     }
     match jdbc_dialect_hint(config) {
-        Some(JdbcDialectHint::OceanbaseOracle) => return DatabaseType::OceanbaseOracle,
-        Some(JdbcDialectHint::Redshift) => return DatabaseType::Redshift,
-        Some(JdbcDialectHint::Oracle) => return DatabaseType::Oracle,
+        Some(JdbcDialectHint::OceanbaseOracle) => return OceanbaseOracle,
+        Some(JdbcDialectHint::Redshift) => return Redshift,
+        Some(JdbcDialectHint::Oracle) => return Oracle,
         None => {}
     }
-    if resolved != DatabaseType::Jdbc {
-        return resolved;
-    }
+
+    let info = config.database_info.as_ref();
+    let product = info.and_then(|i| i.product_name.as_deref()).unwrap_or_default().trim();
+    let class = config.jdbc_driver_class.as_deref().unwrap_or_default().trim();
     let url = config.connection_string.as_deref().unwrap_or_default().trim();
-    let vendor = url.split(':').nth(1).filter(|_| url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("jdbc:")));
-    let profile = config.driver_profile.as_deref().unwrap_or_default().trim();
-    let driver = config.jdbc_driver_class.as_deref().unwrap_or_default().trim();
-    // Older GBase 8s URLs can look exactly like GBase 8a connections.
-    if profile.eq_ignore_ascii_case("gbase8s") {
-        return resolved;
+    let hidden_url = url.is_empty() || url.starts_with("__DBX_SAVED_CREDENTIAL__:");
+    static REDSHIFT_CLASS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^com\.amazon\.redshift(?:\.jdbc(?:4[012])?)?\.driver$").unwrap());
+    static REDSHIFT_JAR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:^|[\\/])redshift-?jdbc(?:4[012])?(?:-[a-zA-Z0-9_.-]+)?\.jar$").unwrap());
+    static REDSHIFT_PRODUCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:amazon\s+)?redshift$").unwrap());
+    if hidden_url
+        && (REDSHIFT_PRODUCT.is_match(product)
+            || REDSHIFT_CLASS.is_match(class)
+            || (class.is_empty() && config.jdbc_driver_paths.iter().any(|p| REDSHIFT_JAR.is_match(p))))
+    {
+        return Redshift;
     }
-    let dialect = |name: &str| match name.to_ascii_lowercase().as_str() {
-        "oracle" | "jdbc-oracle" | "oracle.jdbc.oracledriver" | "oracle.jdbc.driver.oracledriver" => {
-            Some(DatabaseType::Oracle)
-        }
-        "sqlserver" | "mssql" | "jdbc-sqlserver" | "jdbc-mssql" | "com.microsoft.sqlserver.jdbc.sqlserverdriver" => {
-            Some(DatabaseType::SqlServer)
-        }
-        "db2" | "jdbc-db2" | "com.ibm.db2.jcc.db2driver" => Some(DatabaseType::Db2),
-        "postgres"
-        | "postgresql"
-        | "jdbc-postgresql"
-        | "jdbc-postgres"
-        | "postgresql-jdbc"
-        | "org.postgresql.driver" => Some(DatabaseType::Postgres),
-        "mysql"
-        | "mariadb"
-        | "jdbc-mysql"
-        | "jdbc-mariadb"
-        | "mysql-jdbc"
-        | "kyuubi"
-        | "com.mysql.cj.jdbc.driver"
-        | "com.mysql.jdbc.driver"
-        | "org.mariadb.jdbc.driver" => Some(DatabaseType::Mysql),
-        "gaussdb" | "gaussdb-m" | "com.huawei.gaussdb.jdbc.driver" => Some(DatabaseType::Gaussdb),
-        "opengauss" | "org.opengauss.driver" => Some(DatabaseType::OpenGauss),
-        "doris" | "selectdb" => Some(DatabaseType::Doris),
-        "starrocks" => Some(DatabaseType::StarRocks),
-        "goldendb" => Some(DatabaseType::Goldendb),
-        "gbase-jdbc" | "cn.gbase.jdbc.driver" => Some(DatabaseType::Gbase),
-        "clickhouse" | "com.clickhouse.jdbc.clickhousedriver" => Some(DatabaseType::ClickHouse),
-        "firebird" | "firebirdsql" | "jdbc-firebird" | "org.firebirdsql.jdbc.fbdriver" => Some(DatabaseType::Firebird),
-        "dameng" | "jdbc-dameng" | "dm6-custom" => Some(DatabaseType::Dameng),
-        // JDBC uses dm or a versioned dm prefix for both URLs and driver classes.
-        name if name
-            .strip_suffix(".jdbc.driver.dmdriver")
-            .unwrap_or(name)
-            .strip_prefix("dm")
-            .is_some_and(|version| version.bytes().all(|b| b.is_ascii_digit())) =>
-        {
-            Some(DatabaseType::Dameng)
-        }
-        "sqlite" | "org.sqlite.jdbc" => Some(DatabaseType::Sqlite),
-        "com.amazon.redshift.jdbc.driver" | "com.amazon.redshift.jdbc42.driver" => Some(DatabaseType::Redshift),
-        _ => None,
-    };
-    if let Some(vendor) = vendor {
-        if vendor.eq_ignore_ascii_case("gbase") {
-            return DatabaseType::Gbase;
-        }
-        // Kyuubi and generic hive2 use MySQL syntax in the editor;
-        // an explicit Apache Hive or Inceptor identity is more specific.
-        if vendor.eq_ignore_ascii_case("hive2") {
-            return jdbc_metadata_grammar(config).unwrap_or(DatabaseType::Mysql);
-        }
-        // Known generic vendors should not inherit a stale driver profile.
-        if matches!(vendor.to_ascii_lowercase().as_str(), "h2" | "gbasedbt-sqli" | "informix-sqli" | "phoenix") {
-            return resolved;
-        }
-        let Some(db) = dialect(vendor) else { return jdbc_metadata_grammar(config).unwrap_or(resolved) };
-        if dialect(driver).is_some_and(|driver_db| driver_db != db) {
-            return resolved;
-        }
+
+    // Test each rule against all fields before trying the next rule. For
+    // example, a PostgreSQL profile wins over H2, but not over Phoenix.
+    #[derive(serde::Deserialize)]
+    struct Rule {
+        #[serde(rename = "type")]
+        dialect: DatabaseType,
+        pattern: String,
+    }
+    static RULES: LazyLock<Vec<(Regex, DatabaseType)>> = LazyLock::new(|| {
+        serde_json::from_str::<Vec<Rule>>(include_str!("../assets/jdbc-dialect-rules.json"))
+            .expect("valid JDBC dialect rules")
+            .into_iter()
+            .map(|rule| {
+                // JS word boundaries and decimal digits use ASCII, even for Chinese labels.
+                let source = rule.pattern.replace(r"\b", r"(?-u:\b)").replace(r"\d", "[0-9]");
+                let pattern = Regex::new(&format!("(?i){source}")).expect("valid JDBC pattern");
+                (pattern, rule.dialect)
+            })
+            .collect()
+    });
+    let identity = [config.driver_profile.as_deref(), config.driver_label.as_deref(), Some(product)];
+    let fields = [config.driver_profile.as_deref(), config.driver_label.as_deref(), Some(url), Some(class)]
+        .into_iter()
+        .flatten()
+        .chain(config.jdbc_driver_paths.iter().map(String::as_str))
+        .chain(
+            [
+                Some(product),
+                info.and_then(|i| i.server_comment.as_deref()),
+                info.and_then(|i| i.driver_name.as_deref()),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dialect = RULES.iter().find(|(pattern, _)| pattern.is_match(&fields)).map(|(_, db)| *db);
+    if let Some(db) = dialect.filter(|db| *db != Jdbc) {
         return db;
     }
-    dialect(driver).or_else(|| jdbc_metadata_grammar(config)).or_else(|| dialect(profile)).unwrap_or(resolved)
+
+    // ASE is a syntax choice only, and only explicit identity fields
+    // count. A driver directory called "ase" is not evidence of T-SQL.
+    static ASE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)(?:^|[\s_-])ase(?:$|[\s_-])|(?-u:\b)sap[\s_-]+ase(?-u:\b)|(?-u:\b)adaptive server enterprise(?-u:\b)",
+        )
+        .unwrap()
+    });
+    let explicit_identity = identity.into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+    if ASE.is_match(&explicit_identity) {
+        return SqlServer;
+    }
+    // The file planner also recognizes a Dameng profile without a visible URL.
+    static DM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:dm[0-9]*|dm6-custom)$").unwrap());
+    if hidden_url && DM.is_match(profile) {
+        return Dameng;
+    }
+    // Only fall back to the backend driver resolver when the editor had
+    // no match. A recognized generic profile (Phoenix) must remain generic.
+    dialect.unwrap_or(resolved)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -7033,7 +6966,7 @@ END PKG1;"#;
     }
 
     #[test]
-    fn jdbc_file_dialect_preserves_resolved_drivers_and_unknown_profiles() {
+    fn jdbc_file_dialect_uses_driver_fallback_only_without_an_editor_match() {
         use DatabaseType::*;
         let mut config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
             "id":"c", "name":"test", "db_type":"jdbc", "host":"localhost", "port":0, "username":"", "password":""
@@ -7063,11 +6996,19 @@ END PKG1;"#;
             assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Dameng);
         }
         config.jdbc_driver_class = None;
-        config.driver_profile = Some("postgres".into());
+        config.jdbc_driver_class = Some("net.sourceforge.jtds.jdbc.Driver".into());
         assert_eq!(super::sql_file_parsing_dialect(&config, SqlServer), SqlServer);
-        // Known generic URLs win over stale profile metadata.
+        config.jdbc_driver_class = None;
+        config.driver_profile = Some("postgres".into());
+        config.connection_string = Some("jdbc:sqlserver://db".into());
+        assert_eq!(super::sql_file_parsing_dialect(&config, SqlServer), Postgres);
+        // The desktop combines URL and profile in matcher priority order.
         config.connection_string = Some("jdbc:h2:mem:test".into());
-        assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Jdbc);
+        let pg = super::sql_file_parsing_dialect(&config, Jdbc);
+        assert_eq!(pg, Postgres);
+        let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(pg));
+        splitter.push_chunk("UPDATE t SET p='C:\\dir\\';\n");
+        assert!(splitter.is_at_file_directive_boundary());
         config.driver_profile = None;
         for (url, expected) in [
             ("jdbc:redshift://localhost/db", Redshift),
@@ -7077,15 +7018,30 @@ END PKG1;"#;
             ("jdbc:dml://localhost/db", Jdbc),
             ("jdbc:gbase://localhost/db", Gbase),
             ("jdbc:oceanbase:oracle://localhost/db", OceanbaseOracle),
-            ("jdbc:h2:mem:test", Jdbc),
+            ("jdbc:h2:mem:test", H2),
             ("jdbc:sqlserver://localhost", SqlServer),
         ] {
             config.connection_string = Some(url.into());
             assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected);
         }
+        // The MySQL-family matcher precedes PostgreSQL, even for a mixed driver/URL.
         config.connection_string = Some("jdbc:postgresql://localhost/db".into());
         config.jdbc_driver_class = Some("org.mariadb.jdbc.Driver".into());
-        assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Jdbc);
+        assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Mysql);
+    }
+
+    #[test]
+    fn jdbc_file_grammar_matches_the_desktop_for_mixed_profiles_and_urls() {
+        let cases: Vec<(&str, &str, DatabaseType)> =
+            serde_json::from_str(include_str!("../tests/jdbc-dialect-cases.json")).unwrap();
+        for (url, profile, expected) in cases {
+            let config = serde_json::from_value(serde_json::json!({
+                "id": "c", "name": "test", "db_type": "jdbc", "host": "localhost", "port": 0,
+                "username": "", "password": "", "driver_profile": profile, "connection_string": url,
+            }))
+            .unwrap();
+            assert_eq!(super::sql_file_parsing_dialect(&config, DatabaseType::Jdbc), expected, "{url} / {profile}");
+        }
     }
 
     #[test]
@@ -7117,6 +7073,9 @@ END PKG1;"#;
             ("product", "Amazon Redshift", Redshift),
             ("class", "com.amazon.redshift.jdbc41.Driver", Redshift),
             ("label", "DB2", Db2),
+            ("label", "国产DB2驱动", Db2),
+            ("label", "中文SAP-ASE数据库", SqlServer),
+            ("path", "/lib/redshift-jdbc42-测试.jar", Jdbc),
             ("product", "Doris", Doris),
             ("label", "GBase 8a JDBC", Gbase),
             ("path", "/lib/gbase8a-jdbc.jar", Gbase),
@@ -7142,7 +7101,6 @@ END PKG1;"#;
             }
             let got = dialect(&config);
             assert_eq!(got, expected, "{key}: {evidence}");
-            assert_eq!(super::sql_file_parsing_dialect(&config, Postgres), Postgres);
             if matches!(expected, Oracle | SqlServer | Firebird) {
                 let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(got));
                 splitter.push_chunk("UPDATE t SET p='C:\\dir\\';\n");

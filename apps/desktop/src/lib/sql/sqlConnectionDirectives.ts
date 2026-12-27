@@ -1,6 +1,7 @@
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { splitSqlStatementRanges } from "./sqlStatementRanges";
-import { tokenizeSqlSemantic } from "./semantic/tokens";
+import { isMysqlRoutineBlockDatabase, isSqliteTriggerBlockDatabase, splitSqlStatementRanges } from "./sqlStatementRanges";
+import { matchDollarQuoteTag, tokenizeSqlSemantic } from "./semantic/tokens";
+import { SQL_REGION_DOLLAR_QUOTES } from "@/lib/editor/sqlRegionDialectPolicy";
 import type { SqlStatementSyntaxDialect } from "./sqlParameters";
 import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
@@ -24,6 +25,15 @@ export function hasConnectionScript(sql: string | undefined, connection?: Connec
   return !!sql && parseConnectionSections(sql, codeMirrorSqlDialectForConnection(connection), effectiveDatabaseTypeForConnection(connection)) !== undefined;
 }
 
+// Match the file splitter. PostgreSQL permits high-bit bytes in both tags
+// and unquoted identifiers, including characters outside Unicode ID_Continue.
+const POSTGRES_TAG = /\$(?:[A-Za-z_\x80-\uFFFF][\w\x80-\uFFFF]*)?\$/y;
+function postgresTagAt(sql: string, index: number) {
+  if (index > 0 && /[\w$\x80-\uFFFF]/.test(sql[index - 1])) return;
+  POSTGRES_TAG.lastIndex = index;
+  return POSTGRES_TAG.exec(sql)?.[0];
+}
+
 // A directive is a standalone line comment, never a line inside a quoted
 // literal, dollar body or block comment. Ordinary SQL avoids tokenization.
 export function parseConnectionSections(sql: string, dialect: SqlStatementSyntaxDialect = "mysql", databaseType?: DatabaseType): SqlSection[] | "invalid" | undefined {
@@ -31,12 +41,28 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
   // The editor highlighter falls back to MySQL for Oracle. Routing needs the
   // actual SQL grammar for q-quoted strings, PL/SQL blocks and slash lines.
   if (databaseType === "oracle" || databaseType === "oceanbase-oracle") dialect = "oracle";
-  const mysql = dialect === "mysql";
-  const tokens = tokenizeSqlSemantic(sql, dialect, { mysqlBackslashEscape: mysql });
+  // SQLite uses the MySQL highlighter but its backslashes are literal.
+  // Kingbase uses the selected compatibility dialect for lexical rules.
+  const profile = databaseType && databaseType !== "kingbase" ? databaseType : dialect === "soql" ? undefined : dialect;
+  const sqlite = isSqliteTriggerBlockDatabase(profile);
+  const parser = sqlite ? profile : dialect;
+  const postgresTags = dialect === "postgres" || (profile && SQL_REGION_DOLLAR_QUOTES[profile] === "tagged");
+  const anonymousOnly = sqlite || isMysqlRoutineBlockDatabase(profile);
+  const tags = new Map<number, string>();
   // A semicolon inside a stored routine is not a safe routing boundary.
   // Use the same dialect-aware statement ranges as the editor (including
   // MySQL DELIMITER and BEGIN/END bodies) and reject embedded directives.
-  const statements = splitSqlStatementRanges(sql, dialect === "soql" ? undefined : dialect);
+  // Reuse only the opener offsets seen by that scan, so DELIMITER $$ and
+  // custom terminators can never hide comments from the semantic tokenizer.
+  const statements = splitSqlStatementRanges(sql, parser === "soql" ? undefined : parser, {
+    dollarQuoteTagAt(input, index) {
+      const tag = postgresTags ? postgresTagAt(input, index) : matchDollarQuoteTag(input, index);
+      if (!tag || (anonymousOnly && tag !== "$$")) return;
+      tags.set(index, tag);
+      return tag;
+    },
+  });
+  const tokens = tokenizeSqlSemantic(sql, parser, { mysqlBackslashEscape: parser === "mysql", dollarQuoteTagAt: (_, index) => tags.get(index) });
   let statementIndex = 0;
   const sections: SqlSection[] = [];
   let marker: { name: string; end: number } | undefined;

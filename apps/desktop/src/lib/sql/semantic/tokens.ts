@@ -105,7 +105,15 @@ export function matchDollarQuoteTag(input: string, index: number): string | unde
 export function tokenizeSqlSemantic(
   input: string,
   dialectId = "mysql",
-  options?: { mysqlDashCommentRequiresWhitespace?: boolean; mysqlBackslashEscape?: boolean; mysqlDoubleQuoteIsString?: boolean; squareBracketsAsDelimiters?: boolean; fullwidthParenthesesAsDelimiters?: boolean; parameterOptions?: SqlBracedParameterOptions },
+  options?: {
+    mysqlDashCommentRequiresWhitespace?: boolean;
+    mysqlBackslashEscape?: boolean;
+    mysqlDoubleQuoteIsString?: boolean;
+    squareBracketsAsDelimiters?: boolean;
+    fullwidthParenthesesAsDelimiters?: boolean;
+    parameterOptions?: SqlBracedParameterOptions;
+    dollarQuoteTagAt?: typeof matchDollarQuoteTag;
+  },
 ): SqlSemanticToken[] {
   const tokens: SqlSemanticToken[] = [];
   const mysqlDashCommentRequiresWhitespace = !!options?.mysqlDashCommentRequiresWhitespace;
@@ -209,7 +217,7 @@ export function tokenizeSqlSemantic(
     }
 
     if (ch === "$") {
-      const marker = matchDollarQuoteTag(input, start);
+      const marker = (options?.dollarQuoteTagAt ?? matchDollarQuoteTag)(input, start);
       if (marker) {
         const closing = input.indexOf(marker, start + marker.length);
         index = closing < 0 ? input.length : closing + marker.length;

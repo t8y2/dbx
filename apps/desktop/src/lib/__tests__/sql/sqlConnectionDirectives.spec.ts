@@ -147,3 +147,58 @@ it("uses native Oracle routing even when the editor supplies its MySQL highlight
   const configs = connections.map((config) => ({ ...config, db_type: "oracle" as const }));
   expect(planConnectionScript(text, "mysql", configs, "oracle", source)!.steps.map((s) => s.name)).toEqual(["A", "B 两个字"]);
 });
+
+it.each([
+  ["mysql", "mysql", "SELECT $temp$ FROM t;"],
+  ["mysql", "mysql", "SELECT a$temp$, ${template} FROM t;"],
+  ["mysql", "starrocks", "SELECT $temp$ FROM t;"],
+  ["mysql", "kingbase", "SELECT $temp$ FROM t;"],
+  ["mysql", "sqlite", "SELECT $param$;"],
+  ["mysql", "turso", "SELECT $param$, '\\';"],
+  ["postgres", "postgres", "SELECT t$tag$, 汉$tag$, a🍋$tag$, $1 FROM t;"],
+] as const)("keeps a directive after %s identifiers or parameters in %s (%s)", (dialect, databaseType, body) => {
+  const text = body + "\n-- @dbx connection=B\n" + body;
+  expect(parseConnectionSections(text, dialect, databaseType)).toBe("invalid");
+  const script = "-- @dbx connection=A\n" + text;
+  expect(parseConnectionSections(script, dialect, databaseType)).toEqual([
+    { name: "A", sql: body, offset: script.indexOf(body) },
+    { name: "B", sql: body, offset: script.lastIndexOf(body) },
+  ]);
+});
+
+it.each([
+  ["postgres", "$变量$"],
+  ["postgres", "$é_1$"],
+  ["postgres", "$🍋$"],
+  ["mysql", "$$"],
+] as const)("keeps directive-shaped data inside %s %s literals", (dialect, tag) => {
+  const body = `SELECT ${tag}text;\n-- @dbx connection=fake\n${tag};`;
+  expect(parseConnectionSections(body, dialect)).toBeUndefined();
+  const script = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
+  expect(parseConnectionSections(script, dialect)).toEqual([
+    { name: "A", sql: body, offset: script.indexOf(body) },
+    { name: "B", sql: "SELECT 2;", offset: script.indexOf("SELECT 2;") },
+  ]);
+});
+
+it("keeps a MySQL dollar delimiter and checks directives inside the routine", () => {
+  const body = "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT $temp$ FROM t; END$$\nDELIMITER ;";
+  const script = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
+  expect(parseConnectionSections(script, "mysql")).toHaveLength(2);
+  expect(
+    parseConnectionSections(
+      script.replace(" END$$", () => "\n-- @dbx connection=B\n END$$"),
+      "mysql",
+    ),
+  ).toBe("invalid");
+});
+
+it("keeps the generic scanner's named dollar quotes for a JDBC fallback", () => {
+  const sql = "SELECT $body$text;\n-- @dbx connection=fake\n$body$;";
+  expect(parseConnectionSections(sql, "mysql", "jdbc")).toBeUndefined();
+});
+
+it("rejects a directive inside a SQLite trigger even after an internal semicolon", () => {
+  const sql = "-- @dbx connection=A\nCREATE TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1;\n-- @dbx connection=B\nSELECT 2; END;";
+  expect(parseConnectionSections(sql, "mysql", "sqlite")).toBe("invalid");
+});

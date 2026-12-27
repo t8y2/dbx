@@ -2,7 +2,7 @@ import { sqlBlockCommentEnd, sqlSupportsNestedBlockComments, sqlStartsSlashLineC
 import type { SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
 import { cursorBelongsToTrailingStatementDelimiter } from "@/lib/sql/statementDelimiter";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
-import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import { matchDollarQuoteTag, tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
 import { readSqlBracedParameterAt, type SqlParameterOptions } from "@/lib/sql/sqlParameters";
@@ -435,7 +435,7 @@ function isAsciiAlphanumeric(ch: string): boolean {
  * only the statement text (the trailing semicolon and inter-statement
  * whitespace are excluded so editor highlights stay tight).
  */
-export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): RawStatement[] {
+export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag }, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): RawStatement[] {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (isHttpJsonRestDatabaseType(databaseType)) {
     const requests = splitElasticsearchRestRequestRanges(sql);
@@ -769,14 +769,14 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     }
     // Postgres dollar quoting: $tag$ ... $tag$ (tag may be empty, i.e. $$)
     if (!customDelimiter && ch === "$") {
-      const tagMatch = /^\$[A-Za-z_0-9]*\$/.exec(sql.slice(i));
+      const tagMatch = (parameterOptions?.dollarQuoteTagAt ?? matchDollarQuoteTag)(sql, i);
       if (tagMatch) {
         markContent(i);
         if ((databaseType === "gaussdb" || isOpenGaussOracleCompatibility(databaseType, parameterOptions)) && statementStart !== -1 && startsWithPostgresDollarQuotedRoutinePrefix(sql.slice(statementStart, i), databaseType)) {
           postgresDollarQuotedRoutine = true;
         }
-        dollarTag = tagMatch[0].slice(1, -1);
-        i += tagMatch[0].length;
+        dollarTag = tagMatch.slice(1, -1);
+        i += tagMatch.length;
         state = "dollar";
         continue;
       }
@@ -2401,7 +2401,7 @@ function isFirebirdRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
   return databaseType === "firebird";
 }
 
-function isSqliteTriggerBlockDatabase(databaseType?: DatabaseType): boolean {
+export function isSqliteTriggerBlockDatabase(databaseType?: DatabaseType): boolean {
   return databaseType === "sqlite" || databaseType === "rqlite" || databaseType === "turso" || databaseType === "cloudflare-d1";
 }
 
@@ -2409,7 +2409,7 @@ function isFirebirdRoutineBlockStatement(sql: string, databaseType?: DatabaseTyp
   return isFirebirdRoutineBlockDatabase(databaseType) && startsWithFirebirdRoutineBlock(sql);
 }
 
-function isMysqlRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
+export function isMysqlRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
   return !!databaseType && MYSQL_ROUTINE_BLOCK_DATABASES.has(databaseType);
 }
 

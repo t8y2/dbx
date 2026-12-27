@@ -4,16 +4,17 @@ import { EditorState } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
 import { createLargeDocumentSqlLanguage } from "@/lib/editor/codemirrorLargeDocumentSqlLanguage";
-import { resolveLexicalLeafFromSyntaxTree, resolveStatementWindowFromSyntaxTree } from "@/lib/sql/sqlSyntaxTreeWindow";
+import { isSqlStringOrCommentAt, resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow, resolveStatementWindowFromSyntaxTree } from "@/lib/sql/sqlSyntaxTreeWindow";
+import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { DatabaseType } from "@/types/database";
 
 // Forces CM6's background parse to completion so tests are deterministic instead of racing the
 // idle-time parse scheduler. Production code never does this (see sqlSyntaxTreeWindow.ts's doc
 // comment on why it only ever consults syntaxTree/syntaxTreeAvailable, never ensureSyntaxTree).
-function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" = "postgres", databaseType?: DatabaseType): EditorState {
+function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" = "postgres", databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): EditorState {
   const state = EditorState.create({
     doc,
-    extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType) })],
+    extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType, undefined, parameterOptions) })],
   });
   ensureSyntaxTree(state, doc.length, 5_000);
   return state;
@@ -73,6 +74,58 @@ describe("resolveStatementWindowFromSyntaxTree", () => {
     const state = stateFor(sql);
 
     expect(resolveStatementWindowFromSyntaxTree(state, cursor)).toBeNull();
+  });
+
+  it.each([
+    ["next statement after #{id};", "SELECT * FROM users WHERE id = #{id};\nsel", -1, "sel"],
+    ["next statement after IN (#{id});", "SELECT * FROM users WHERE id IN (#{id});\nsel", -1, "sel"],
+    ["same-line next statement after #{id};", "SELECT * FROM users WHERE id = #{id}; sel", -1, "sel"],
+    ["same-line predicate after #{id}", "SELECT * FROM users WHERE id = #{id} AND sel", -1, "SELECT * FROM users WHERE id = #{id} AND sel"],
+    ["cursor before #{x} on the same line", "SELECT col, #{x} FROM users;", 10, "SELECT col, #{x} FROM users"],
+  ] as const)("falls back when a MySQL SqlParameterLine overlay makes tree boundaries incomplete: %s", (_label, sql, offset, expected) => {
+    const cursor = offset < 0 ? sql.length : offset;
+    const mybatisOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: ["mybatis"] };
+    const state = stateFor(sql, "mysql", "mysql", mybatisOptions);
+
+    expect(resolveStatementWindowFromSyntaxTree(state, cursor)).toBeNull();
+    const resolved = resolveSqlStatementWindow(sql, cursor, state, "mysql", mybatisOptions);
+    expect(sql.slice(resolved.from, resolved.to)).toBe(expected);
+  });
+
+  it("contrasts MyBatis enabled vs disabled/omitted statement windows on the same MySQL script", () => {
+    const sql = "SELECT * FROM users WHERE id = #{id};\nsel";
+    const enabledOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: ["mybatis"] };
+    const disabledOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: [] };
+
+    const enabledState = stateFor(sql, "mysql", "mysql", enabledOptions);
+    const enabledWindow = resolveSqlStatementWindow(sql, sql.length, enabledState, "mysql", enabledOptions);
+    expect(sql.slice(enabledWindow.from, enabledWindow.to)).toBe("sel");
+
+    // Omitting parameterOptions keeps default dialect '#' comment rules even when falling back.
+    const defaultWindow = resolveSqlStatementWindow(sql, sql.length, enabledState, "mysql");
+    expect(sql.slice(defaultWindow.from, defaultWindow.to)).toBe(sql);
+
+    const disabledState = stateFor(sql, "mysql", "mysql", disabledOptions);
+    const disabledTreeWindow = resolveStatementWindowFromSyntaxTree(disabledState, sql.length);
+    expect(disabledTreeWindow && sql.slice(disabledTreeWindow.from, disabledTreeWindow.to)).toBe(sql);
+    const disabledWindow = resolveSqlStatementWindow(sql, sql.length, disabledState, "mysql", disabledOptions);
+    expect(sql.slice(disabledWindow.from, disabledWindow.to)).toBe(sql);
+  });
+
+  it("keeps trusting the syntax tree for string literals, real hash comments, and disabled MyBatis syntax", () => {
+    const mybatisOptions: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: ["mybatis"] };
+    const quotedSql = "SELECT '#{id}' FROM users;\nsel";
+    const quotedWindow = resolveStatementWindowFromSyntaxTree(stateFor(quotedSql, "mysql", "mysql", mybatisOptions), quotedSql.indexOf("FROM"));
+    expect(quotedWindow && quotedSql.slice(quotedWindow.from, quotedWindow.to)).toBe("SELECT '#{id}' FROM users");
+
+    const commentSql = "SELECT * FROM users WHERE id = 1 # comment;\nsel";
+    const commentWindow = resolveStatementWindowFromSyntaxTree(stateFor(commentSql, "mysql", "mysql", mybatisOptions), commentSql.length);
+    expect(commentWindow && commentSql.slice(commentWindow.from, commentWindow.to)).toBe(commentSql);
+
+    const tagCommentSql = "#{tag} SELECT * FROM users;\nsel";
+    const disabledState = stateFor(tagCommentSql, "mysql", "mysql", { databaseType: "mysql", enabledSyntaxes: [] });
+    const tagCommentLeaf = resolveLexicalLeafFromSyntaxTree(disabledState, tagCommentSql.indexOf("SELECT") + 1);
+    expect(tagCommentLeaf).toEqual({ inLineComment: true, inBlockComment: false, inStringLiteral: false });
   });
 });
 
@@ -173,6 +226,17 @@ describe("documents highlighted by the large-document stream tokenizer", () => {
 
     expect(resolveLexicalLeafFromSyntaxTree(state, sql.indexOf("abc") + 1)).toBeNull();
     expect(resolveLexicalLeafFromSyntaxTree(state, sql.indexOf("note") + 1)).toBeNull();
+  });
+
+  it("distinguishes comments and literals from quoted names for navigation hover", () => {
+    const sql = "select 'payload', `column_name` from table_name -- line note\n/* block note */";
+    for (const state of [stateFor(sql, "mysql", "mysql"), streamStateFor(sql)]) {
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("payload") + 1)).toBe(true);
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("line note") + 1)).toBe(true);
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("block note") + 1)).toBe(true);
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("column_name") + 1)).toBe(false);
+      expect(isSqlStringOrCommentAt(state, sql.indexOf("table_name") + 1)).toBe(false);
+    }
   });
 
   it("leaves statement boundaries to the bounded scanner", () => {

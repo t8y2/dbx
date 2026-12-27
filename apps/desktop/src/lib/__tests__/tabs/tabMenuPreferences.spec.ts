@@ -43,8 +43,58 @@ describe("tab menu preferences", () => {
     expect(render(preferences, fileTab)[0]?.tabActionId).toBe("locateFile");
   });
 
-  it("discards obsolete preferences and protects Close and Close All from being moved or hidden", () => {
-    expect(normalizeTabMenuPreferences({ placements: { close: "hidden", closeAll: "top", saveAll: "top", copyName: "hidden", unknown: "top" }, order: ["close", "unknown", "close", "pin", "__proto__"] })).toEqual({ placements: { copyName: "hidden" }, order: ["close", "pin"] });
+  it("discards obsolete preferences, keeps Close fixed, and allows customizing Close All placement", () => {
+    expect(
+      normalizeTabMenuPreferences({
+        placements: { close: "hidden", closeAll: "top", saveAll: "top", copyName: "hidden", unknown: "top" },
+        order: ["close", "unknown", "close", "closeAll", "pin", "__proto__"],
+      }),
+    ).toEqual({ placements: { copyName: "hidden", closeAll: "top" }, order: ["close", "closeAll", "pin"] });
+    expect(normalizeTabMenuPreferences({ placements: { closeAll: "group" } })).toEqual({ placements: {}, order: [] });
+    expect(normalizeTabMenuPreferences({ placements: { closeAll: "hidden" } })).toEqual({ placements: { closeAll: "hidden" }, order: [] });
+  });
+
+  it("allows promoting Close All to top-level right below Close Right and omits an empty Batch Close submenu", () => {
+    const closeAfter = vi.fn();
+    const closeAll = vi.fn();
+    const menuItems: TabMenuItem[] = [
+      ...items.slice(0, 6),
+      {
+        label: "Batch Close",
+        children: [
+          { tabActionId: "closeOthers", label: "Close Others", action: closeOthers },
+          { tabActionId: "closeAfter", label: "Close Right", action: closeAfter },
+          { tabActionId: "closeAll", label: "Close All", action: closeAll },
+        ],
+      },
+    ];
+    const menu = render(
+      {
+        placements: { closeOthers: "top", closeAfter: "top", closeAll: "top" },
+        order: ["rename", "pin", "saveAll", "close", "closeOthers", "closeAfter", "closeAll"],
+      },
+      menuItems,
+    );
+    const ids = menu.map((item) => item.tabActionId).filter(Boolean);
+    expect(ids).toEqual(["rename", "pin", "saveAll", "close", "closeOthers", "closeAfter", "closeAll"]);
+    expect(menu.some((item) => item.label === "Batch Close")).toBe(false);
+    menu.find((item) => item.tabActionId === "closeAll")?.action?.();
+    expect(closeAll).toHaveBeenCalledOnce();
+  });
+
+  it("keeps promoted submenu actions visible even when no original root slot remains at top level", () => {
+    const submenuOnly: TabMenuItem[] = [
+      { label: "Split", children: [{ tabActionId: "splitRight", label: "Split Right" }] },
+      {
+        label: "Batch Close",
+        children: [
+          { tabActionId: "closeAfter", label: "Close Right" },
+          { tabActionId: "closeAll", label: "Close All" },
+        ],
+      },
+    ];
+    const menu = render({ placements: { closeAfter: "top", closeAll: "top" }, order: ["closeAfter", "closeAll"] }, submenuOnly);
+    expect(menu.map((item) => item.label)).toEqual(["Close Right", "Close All", "Split"]);
   });
 
   it("supports promoting closeGroupOthers to top-level while keeping it hidden when unavailable", () => {

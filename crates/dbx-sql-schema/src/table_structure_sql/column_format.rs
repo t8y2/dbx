@@ -2,7 +2,7 @@ use super::dialect::{is_oracle_like, StructureDialect};
 use super::types::{EditableStructureColumn, TableStructureSqlOptions};
 use super::util::{
     clean, format_default_for_sql, mysql_temporal_default_carries_on_update, normalize_default, quote_ident,
-    quote_string,
+    quote_ident_with, quote_string,
 };
 use crate::models::connection::DatabaseType;
 
@@ -45,9 +45,18 @@ pub(super) fn column_definition(
     column: &EditableStructureColumn,
     database_type: Option<DatabaseType>,
 ) -> String {
+    column_definition_with(dialect, column, database_type, None)
+}
+
+pub(super) fn column_definition_with(
+    dialect: StructureDialect,
+    column: &EditableStructureColumn,
+    database_type: Option<DatabaseType>,
+    identifier_quote: Option<&str>,
+) -> String {
     let data_type = column_data_type(dialect, column, database_type);
     let firebird = database_type == Some(DatabaseType::Firebird);
-    let mut parts = vec![quote_ident(dialect, &column.name), data_type];
+    let mut parts = vec![quote_ident_with(dialect, &column.name, identifier_quote), data_type];
     // QuestDB SQL Syntax: ```ALTER TABLE tableName ADD COLUMN [IF NOT EXISTS] columnName typeDef```
     if dialect == StructureDialect::Questdb {
         parts.insert(0, "IF NOT EXISTS".to_string());

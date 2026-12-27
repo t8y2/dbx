@@ -1,7 +1,19 @@
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
 import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, type EditorSettingsDraftKey, type EditorSettingsImportPatch } from "./editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, type ToolbarItemKey } from "./toolbarCustomization";
-import { DEFAULT_CUSTOM_THEME_COLORS, DEFAULT_CUSTOM_THEME_DDL_COLORS, DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, DEFAULT_TOOLBAR_ITEMS, normalizeDesktopSettings, normalizeEditorSettings, isSidebarConnectionIconStyle, type DesktopSettings, type EditorSettings } from "@/stores/settingsStore";
+import {
+  DEFAULT_CUSTOM_THEME_COLORS,
+  DEFAULT_CUSTOM_THEME_DDL_COLORS,
+  DEFAULT_DESKTOP_SETTINGS,
+  DEFAULT_EDITOR_SETTINGS,
+  DEFAULT_TOOLBAR_ITEMS,
+  normalizeDesktopSettings,
+  normalizeEditorSettings,
+  isDataGridRowPadding,
+  isSidebarConnectionIconStyle,
+  type DesktopSettings,
+  type EditorSettings,
+} from "@/stores/settingsStore";
 import type { AppThemeMode } from "@/lib/app/appTheme";
 import { EDITOR_MAX_FONT_SIZE, EDITOR_MIN_FONT_SIZE } from "@/lib/editor/editorZoom";
 import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT } from "@/lib/editor/sqlEditorLineHeight";
@@ -164,6 +176,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "showExecutionTargetPicker",
     "showStatementRunButtons",
     "locateCursorOnGutterExecute",
+    "notifySlowQueryCompletion",
     "showLineNumbers",
     "showCurrentStatementFrame",
     "showInsertValueHints",
@@ -175,6 +188,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "batchColumnSelectionEnabled",
     "tableCompletionSchemaQualification",
     "insertSpaceAfterCompletion",
+    "snippetCompletionSingleLine",
     "sqlServerSpaceConfirmsCompletion",
     "functionCompletionIncludeParams",
     "sequenceCompletionEnabled",
@@ -193,6 +207,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "restoreSqlFromSourcePasteEnabled",
     "sqlSemanticDiagnosticsMode",
     "confirmDangerousSqlExecution",
+    "blockDdlExecution",
     "continueOnErrorOnBatch",
     "confirmUnsavedSqlClose",
     "appCloseUnsavedTabsMode",
@@ -204,6 +219,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "generateSqlQuoteIdentifiers",
     "formatSqlOnSqlFileSave",
     "ddlOpenMode",
+    "ddlDisplayMode",
     "showTableDdlHoverPreview",
     "tableHoverLookupMode",
     "sqlVariableSubstitutionEnabled",
@@ -215,6 +231,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabLayout",
     "tabWrapMaxRows",
     "tabPlacement",
+    "queryResultsOnRight",
     "crossWindowTabDragPreviewEnabled",
     "tabGroupMode",
     "colorizeConnectionTabs",
@@ -223,6 +240,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabMaxWidth",
     "tabDoubleClickAction",
     "tabGroupRows",
+    "tabGroupFollowsSidebar",
     "sidebarActivation",
     "sidebarColumnDoubleClickAction",
     "sidebarObjectDisplay",
@@ -234,6 +252,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarPinDefaultDatabase",
     "sidebarBrowseObjectsOnDatabaseActivation",
     "sidebarAutoExpandOnDatabaseActivation",
+    "sidebarPreloadSqlServerLinkedServers",
     "sidebarTableDoubleClickAction",
     "openTabsRestoreMode",
     "autoReloadRestoredDataTabsOnOpen",
@@ -252,6 +271,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarAllowHorizontalScroll",
     "sidebarShowConnectionEndpoints",
     "sidebarShowGroupConnectionCounts",
+    "sidebarShowPinnedObjects",
     "sidebarHoverEnabled",
     "sidebarHoverDelay",
     "sidebarShowTooltips",
@@ -291,12 +311,18 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "dataGridAutoTransposeSingleRow",
     "dataGridCellDetailButtonVisible",
     "dataGridCellDetailDialogDefault",
+    "dataGridSqlPreviewDialogDefault",
     "dataGridCrosshairHighlight",
     "dataGridCrosshairRowBg",
     "dataGridCrosshairColBg",
+    "dataGridRowPadding",
     "dataGridStripedRows",
     "dataGridZebraRowBg",
     "dataGridResultBackground",
+    "dataGridPrimaryKeyColumnColorEnabled",
+    "dataGridPrimaryKeyColumnColor",
+    "dataGridNotNullColumnColorEnabled",
+    "dataGridNotNullColumnColor",
     "flatteningMultiLineText",
     "dataGridShowWhitespace",
     "pageSize",
@@ -322,6 +348,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "autoOpenExportFolder",
     "applyColumnFormattersOnExport",
     "csvWithoutBom",
+    "csvLongIntegerAsText",
     "csvQuoteMode",
     "csvNullMode",
     "queryResultExportFileNameSource",
@@ -424,6 +451,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "qualifyColumnCompletions",
   "functionCompletionIncludeParams",
   "sequenceCompletionEnabled",
+  "snippetCompletionSingleLine",
   "fontSmoothing",
   "confirmDangerousSqlExecution",
   "confirmUnsavedSqlClose",
@@ -433,12 +461,15 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "showColumnTypesInHeader",
   "showColumnHeaderTooltips",
   "showResultSourceDatabase",
+  "sidebarPreloadSqlServerLinkedServers",
   "resultTabPreferComments",
   "colorizeDataGridCellTypes",
   "showIndexIndicatorsInHeader",
   "compactColumnHeaderActions",
   "dataGridQuickEntry",
   "dataGridStripedRows",
+  "dataGridPrimaryKeyColumnColorEnabled",
+  "dataGridNotNullColumnColorEnabled",
   "flatteningMultiLineText",
   "dataGridShowWhitespace",
   "infiniteScroll",
@@ -446,6 +477,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "autoSelectActiveSidebarNode",
   "sidebarPinDefaultDatabase",
   "sidebarAllowHorizontalScroll",
+  "sidebarShowPinnedObjects",
   "sidebarHoverEnabled",
   "sidebarShowTooltips",
   "updateNotificationsEnabled",
@@ -508,7 +540,7 @@ const CUSTOM_THEME_DDL_COLORS_SHAPE = valueKindShape(DEFAULT_CUSTOM_THEME_DDL_CO
  * cover them and a wrong-typed value (e.g. `background: {}`) would otherwise
  * pass validation and reach the persisted settings.
  */
-const CUSTOM_THEME_OPTIONAL_COLOR_KEYS = ["background", "foreground", "activeLine", "selection", "cursor", "gutterBackground", "lineNumber", "matchingBracket"] as const;
+const CUSTOM_THEME_OPTIONAL_COLOR_KEYS = ["schema", "alias", "background", "foreground", "activeLine", "selection", "cursor", "gutterBackground", "lineNumber", "matchingBracket"] as const;
 
 function hasValidOptionalColorKinds(value: unknown): boolean {
   if (!isPlainObject(value)) return false;
@@ -822,6 +854,10 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
   const invalidKeys: string[] = [];
   for (const key of presentKeys) {
     const raw = editorObject[key];
+    if (key === "dataGridRowPadding") {
+      if (!isDataGridRowPadding(raw)) invalidKeys.push(key);
+      continue;
+    }
     if (key === "hiddenCommonColumnNames" ? raw !== null && !isStringArray(raw) : jsonKindOf(raw) !== EXPECTED_JSON_KINDS.get(key)) {
       invalidKeys.push(key);
       continue;

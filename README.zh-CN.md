@@ -15,7 +15,7 @@
   <p>
 		<a href="https://trendshift.io/repositories/26775?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-26775" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/26775" alt="t8y2%2Fdbx | Trendshift" width="250" height="55"/></a>
     <a href="https://hellogithub.com/repository/t8y2/dbx" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=7f74ffda697241bf996e17e1b0900a21&claim_uid=p0UjnC1TLtyvWSx" alt="Featured｜HelloGitHub" style="width: 250px; height: 54px;" width="250" height="54" /></a>
-	<a href="https://www.producthunt.com/products/dbx/launches/dbx?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-dbx" target="_blank" rel="noopener noreferrer"><img alt="DBX - Lightweight open-source database manager built with Rust | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1136811&amp;theme=light&amp;t=1780979717555"></a>
+	<a href="https://atomgit.com/t8y2/dbx" target="_blank" rel="noopener noreferrer"><img src="https://atomgit.com/t8y2/dbx/star/new_badge.svg" alt="AtomGit G-Star" width="250" height="54" /></a>
 	  </p>
   <p>
     <img src="https://img.shields.io/badge/MySQL-4479A1?logo=mysql&logoColor=white" />
@@ -51,6 +51,7 @@
     <a href="https://1panel.cn/" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/1Panel-Partner-005EEB?logo=1panel&amp;logoColor=white" alt="1Panel Partner" /></a>
     <a href="https://cnb.cool/dbxio.com/dbx"><img src="https://img.shields.io/badge/CNB-dbx-F76945?logo=data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAppJREFUOE9tk01rE1EUhs+5H5lJ0iQT3FRX2Yi4avoLkv4CWxBcNt11oZiuFKGmXQhFN6kuRESSgitXKf6A5g+I6cqFLiKCiptOkraZ5H4cuZOkH9oLw+UO8z7nvGfei3DFohoEQLAKCGWyGJCSbQZsD3ei7r+f45WATV6xmjdISyAlYLaDliveux+ti5ozwLAaFPhIlk6G6f18sxuO7l9bBiWbVoncDGCMWMl++PI/gJ7IohkmD0zkBxT5oRn5LTpN7ULqBByEtFywWvRyHz8Fx3dvN0UwuMPyR0uJFycddH7tKPHZRn7BjnwwkQcUud0HO/K7oOENcTYPRCEAFERmsCpyfZDZfpdnBosOUKGx13BC60QTIdjpmSzrEWDR+UagjsgMciLXAwfhc4MNpKfQtOPE6mVh0gEOaeTXtWXXEdADpJAR/GaZ/rrM9Us82wORPd5zHbRp7JVcyxR5PRP5LTPy6uo0HXIlG9awMgLuEUABkBYI7VLyxs+yyPW3+Nyg4zqoG+UV7TDRlMBbWA/D43u3qlbLGmgRWM2BjFxjQjWQGQBuu4bYYvrm14JMnQSXcjBcny9A5DXIiDJp9/8FWCXAAOaFUEfILTgIcttOvf+2NJnLdI0fBFUyskZKBGTEJEAmBuzr9LCSUDwGQAwwgMzu+m9/VWOAeZSsk+YP48C4li/sRok1nlBd5PogBjgxNw70PfHyqBADyEVXicasZXCVpxYiLfO+HxVZDHCVYwvu2ebPT7fOLNAm65AWLnEAzvsEcOi9/lPU1aACXDfOLdhD9kxNszGdweQGYstqXgItJwDFNxKvwrp57G8h0zVwldHuA0IFt8El83yIs2FSDcpgxDJpUUTwK7gTduN3AK5iG7ehc/E2/gUPD3q3eY4awwAAAABJRU5ErkJggg==" alt="CNB" /></a>
     <a href="https://mcptoplist.com/server/io.github.t8y2%2Fdbx"><img src="https://mcptoplist.com/badge/io.github.t8y2%2Fdbx.svg" alt="MCP Toplist" /></a>
+    <a href="https://hub.docker.com/r/t8y2/dbx"><img src="https://img.shields.io/badge/Docker-t8y2%2Fdbx-2496ED?logo=docker&amp;logoColor=white" alt="Docker Hub: t8y2/dbx" /></a>
   </p>
 	  <p>
     <a href="README.md">English</a> | 简体中文
@@ -68,18 +69,29 @@
 
 ## ❤️ 赞助商
 
+<p align="center">
+  <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">
+    <img src="docs/public/sponsors/apinebula-banner.jpg" alt="APINebula" width="900" />
+  </a>
+</p>
+
+<p align="center">
+  APINebula 是银河录像局旗下的企业级 AI 聚合平台，聚合 Claude、GPT、Gemini 等主流满血模型，一个接口接入全球顶尖 AI 大模型，价格低至 0.6 折起，支持企业级高并发、正式合同、对公打款与开票。使用此链接注册，并在充值时填写 "DBX" 优惠码可享九折优惠。
+  <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">访问 APINebula</a>
+</p>
+
+<p align="center">
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">
+    <img src="docs/public/sponsors/modelflare-banner-zh.jpg" alt="Modelflare" width="900" />
+  </a>
+</p>
+
+<p align="center">
+  Modelflare 是由美国 LLC 主体 Havenbyte LLC 运营的满血模型 API 平台，接入 GPT、Claude、Gemini、Grok 及图像、视频等 80+ 全球 SOTA 模型，稳定不掺水、低成本，支持全球（含中国大陆）正规商务合作、企业咨询与开票。部分 OpenAI 价格的优先、稳定和高级分组提供每日 65%、75%、85% 的缓存命中率保障，未达标由平台补偿差额。单笔充值 US$20 解锁 0.015 倍价格的 GPT 特惠分组，单笔充值 US$50 解锁 0.03 倍价格的 Claude 特惠分组。使用此链接注册领 0.25 美金。
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">访问 Modelflare</a>
+</p>
+
 <table>
-  <tr>
-    <td align="center" valign="middle" width="200">
-      <a href="https://www.jumpserver.org/" target="_blank">
-        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
-      </a>
-    </td>
-    <td>
-      JumpServer 是具备 AI 能力的开源特权访问管理（PAM）平台，为 DevOps 和 IT 团队提供统一的工作空间，安全访问 SSH、RDP、Kubernetes、数据库、网站、RemoteApp、VirtualApp 等资源。
-      <a href="https://www.jumpserver.org/" target="_blank">访问 JumpServer</a>
-    </td>
-  </tr>
   <tr>
     <td align="center" valign="middle" width="200">
       <a href="https://www.rainyun.com/MTE5Mjc4Ng==_" target="_blank">
@@ -100,6 +112,17 @@
     <td>
       HuaLongAI（华龙算力）是面向重度 AI 开发者的模型 API 中转服务商，主营 Codex 与 Claude 系列模型，100% 官方源直供、不掺假；计费透明，Token 级账单可逐笔核验，支持企业合同与发票。
       <a href="https://dbx.hualong.online/" target="_blank">访问 HuaLongAI</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=github&utm_adgroup=readme" target="_blank">
+        <img src="docs/public/sponsors/modelgo.svg" alt="ModelGo" width="175" />
+      </a>
+    </td>
+    <td>
+      ModelGo 是一站式 AI 模型聚合平台，一个 API Key 即可调用 Claude、GPT、Gemini、DeepSeek 等热门模型和最新的图片、语音、视频多模态模型。兼容 OpenAI 和 Anthropic 协议，无缝接入 Claude Code、Codex、Cursor 等工具。服务可用性达 99.99%，提供 7×24 小时技术支持。调用费用逐笔可查，提供可视化看板，支持预算与消费上限管理。<br />🎁 注册即享最新版 DeepSeek V4.1 Flash 1214 五折优惠，首次充值最高还可获得 25 美元奖励。
+      <a href="https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=github&utm_adgroup=readme" target="_blank">访问 ModelGo</a>
     </td>
   </tr>
   <tr>
@@ -140,13 +163,24 @@
   </tr>
   <tr>
     <td align="center" valign="middle" width="200">
-      <a href="https://mate.vip/ee/" target="_blank">
-        <img src="docs/public/sponsors/taiyi-card.png" alt="太一企业版" width="175" />
+      <a href="https://sass.huamiangan.ai/" target="_blank">
+        <img src="docs/public/sponsors/workaider-card.png" alt="WorkAider" width="175" />
       </a>
     </td>
     <td>
-      太一智能体企业版是面向央国企的私有化智能体平台，采用“1+N+N”架构：1 个平台、N 个终端、N 个场景。<strong>可信</strong>：Java 微服务架构，私有化部署，全程留痕可审计。<strong>可控</strong>：关键操作人工审批，资料按密级管理。<strong>可达</strong>：按单位模板直接生成公文、台账和汇报材料。<strong>可复制</strong>：场景方案包化交付，便于推广和二次开发。欢迎预约演示，或在 GitHub 搜索 MateClaw。
-      <a href="https://mate.vip/ee/" target="_blank">访问太一企业版</a>
+      WorkAider AI API 中转站，模型绝不掺水、倍率明明白白，国内直连无需翻墙。一个 API 入口轻松调用 GPT、Claude、Gemini、Grok 四大主流模型系列：GPT 计费倍率低至 0.08×，Claude 缓存命中率高达 99.9%，首次充值额外赠送 5 元额度。
+      <a href="https://sass.huamiangan.ai/" target="_blank">访问 WorkAider</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">
+        <img src="docs/public/sponsors/shengsuanyun-card.png" alt="胜算云" width="175" />
+      </a>
+    </td>
+    <td>
+      胜算云（Shengsuanyun）是 AI 规模化执行平台，企业级网关一站式接入全球 300+ 主流大模型，兼容 OpenAI、Anthropic、Gemini 协议。通过 DBX 专属渠道注册，即享 7 元新人体验额度。
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">访问胜算云</a>
     </td>
   </tr>
   <tr>
@@ -176,6 +210,17 @@
 ## 🤝 合作伙伴
 
 <table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.jumpserver.org/" target="_blank">
+        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
+      </a>
+    </td>
+    <td>
+      JumpServer 是具备 AI 能力的开源特权访问管理（PAM）平台，为 DevOps 和 IT 团队提供统一的工作空间，安全访问 SSH、RDP、Kubernetes、数据库、网站、RemoteApp、VirtualApp 等资源。
+      <a href="https://www.jumpserver.org/" target="_blank">访问 JumpServer</a>
+    </td>
+  </tr>
   <tr>
     <td align="center" valign="middle" width="200">
       <a href="https://1panel.cn/" target="_blank">

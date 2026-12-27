@@ -1,6 +1,6 @@
 import * as api from "@/lib/backend/api";
 import { connectionObjectTreeNodeSchema, effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
-import { invalidateTableMetadataCache, loadTableMetadata } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewOracleTable, createTablePreview, invalidateTableMetadataCache, loadTableMetadata, type TablePreviewMetadata, type TableMetadataLoadResult } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, canReuseActiveMongoTab, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import { isNoSnapshotErrorResult, isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { buildTableSelectSql, requiresEagerTableMetadataForDataOpen } from "@/lib/table/tableSelectSql";
@@ -8,7 +8,7 @@ import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, shouldRetryWi
 import { resolveTableDefaultSort, applyTableDefaultSortResult } from "@/lib/table/tableDefaultSort";
 import { tableDataLargeValuePreviewOptions } from "@/lib/dataGrid/dataGridLargeValues";
 import { editableRowIdentifierColumns, isViewTableType, physicalTablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
-import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { uuid } from "@/lib/common/utils";
 import { beginDataTabNavigation, endDataTabNavigation, isCurrentDataTabNavigation } from "@/lib/tabs/dataTabNavigationGeneration";
@@ -232,19 +232,30 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       if (!savedOrderBy && isCurrentTarget() && targetTab) applyTableDefaultSortResult(targetTab, defaultSort, queryStore.sortTabResultLocally);
       return;
     }
-    let eagerMetadata: Awaited<ReturnType<typeof loadTableMetadata>> | undefined;
-    if (requiresEagerTableMetadataForDataOpen(effectiveDbType) || (settingsStore.editorSettings.tableOpenSortMode ?? "none") !== "none") {
+    const metadataRequest = {
+      connectionId: target.connectionId,
+      database: target.database,
+      schema: querySchema,
+      tableName: target.tableName,
+      tableType: targetTableType,
+      databaseType: effectiveDbType ?? config.db_type,
+      driverProfile: config.driver_profile || config.db_type,
+      catalog: target.catalog,
+    };
+    let eagerMetadata: TableMetadataLoadResult | undefined;
+    let pendingMetadata: Promise<TableMetadataLoadResult> | undefined;
+    let firstPage: TablePreviewMetadata | undefined;
+    const sortMode = settingsStore.editorSettings.tableOpenSortMode ?? "none";
+    if (requiresEagerTableMetadataForDataOpen(effectiveDbType) || sortMode !== "none") {
       try {
-        eagerMetadata = await loadTableMetadata({
-          connectionId: target.connectionId,
-          database: target.database,
-          schema: querySchema,
-          tableName: target.tableName,
-          tableType: targetTableType,
-          databaseType: effectiveDbType ?? config.db_type,
-          driverProfile: config.driver_profile || config.db_type,
-          catalog: target.catalog,
-        });
+        const preview = canPreviewOracleTable(config, effectiveDbType, targetTableType, sortMode, whereInput, savedQuery?.orderBy) ? createTablePreview(effectiveDbType, () => isPreparationCurrent() && isCurrentGeneration()) : undefined;
+        const loading = loadTableMetadata({ ...metadataRequest, onColumnsReady: preview?.onColumnsReady });
+        const ready = preview ? await Promise.race([loading, preview.ready]) : await loading;
+        if ("metadata" in ready) eagerMetadata = ready;
+        else {
+          firstPage = ready;
+          pendingMetadata = loading;
+        }
       } catch (error) {
         // Metadata is needed for optional default sorting, but it must not
         // prevent the data preview from opening. The later metadata refresh
@@ -252,10 +263,11 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
         console.warn("[DBX] unable to preload table metadata for default sort", error);
       }
     }
-    const eagerColumns = eagerMetadata?.metadata.columns ?? [];
-    const eagerPrimaryKeys = eagerMetadata?.metadata.primaryKeys ?? [];
+    const eagerColumns = firstPage?.columns ?? eagerMetadata?.metadata.columns ?? [];
+    const eagerPrimaryKeys = firstPage?.primaryKeys ?? eagerMetadata?.metadata.primaryKeys ?? [];
     const locatorTableKey = rowIdLocatorTableKey(target.connectionId, target.database, tableSchema, target.catalog, target.tableName);
-    const eagerIncludeRowId = Boolean(eagerMetadata) && shouldIncludeSyntheticRowId(effectiveDbType, eagerPrimaryKeys, targetTableType, eagerMetadata?.metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config);
+    const eagerTableType = effectiveDbType === "postgres" ? (eagerMetadata?.metadata.tableType ?? targetTableType) : targetTableType;
+    const eagerIncludeRowId = Boolean(eagerMetadata) && shouldIncludeSyntheticRowId(effectiveDbType, eagerPrimaryKeys, eagerTableType, eagerMetadata?.metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config);
     const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, physicalTablePrimaryKeys(eagerColumns, eagerMetadata?.metadata.indexes, effectiveDbType), identifierQuote);
     const tableSelectSqlOptions = {
       databaseType: effectiveDbType,
@@ -267,7 +279,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       database: target.database,
       tableName: target.tableName,
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
-      tableType: targetTableType,
+      tableType: eagerTableType,
       columns: eagerColumns.map((column) => column.name),
       primaryKeys: eagerPrimaryKeys,
       includeRowId: eagerIncludeRowId,
@@ -279,15 +291,16 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     const sql = await buildTableSelectSql(tableSelectSqlOptions);
     if (!isPreparationCurrent() || !isCurrentGeneration()) return;
     queryStore.updateSql(tabId, sql);
-    queryStore.setTableMeta(tabId, {
-      schema: tableSchema,
-      catalog: target.catalog,
-      database: target.database,
-      tableName: target.tableName,
-      tableType: targetTableType,
-      columns: eagerColumns,
-      primaryKeys: eagerPrimaryKeys,
-    });
+    if (!firstPage)
+      queryStore.setTableMeta(tabId, {
+        schema: tableSchema,
+        catalog: target.catalog,
+        database: target.database,
+        tableName: target.tableName,
+        tableType: targetTableType,
+        columns: eagerColumns,
+        primaryKeys: eagerPrimaryKeys,
+      });
     firstExecuteStarted = true;
     // 取消计数快照：isCancelling 是瞬态的（取消失败/查询先完成会被清掉），
     // 比对计数才能跨越 executeTabSql 生命周期识别"执行期间用户请求过停止"
@@ -296,7 +309,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       if (savedQuery?.whereInput) targetTab.whereInput = savedQuery.whereInput;
       targetTab.orderByInput = savedOrderBy ?? defaultSort.orderBy;
     }
-    await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 } });
+    await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 }, ...(firstPage ? { tablePreviewMetadata: firstPage } : {}) });
     if (!isCurrentTarget()) return;
     // 首次查询被停止/失败（executeTabSql 以 Error 结果表达，不抛出）时，
     // 后续不得自动启动第二次查询（synthetic row-id/TDengine 重查）——用户
@@ -317,7 +330,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       await queryStore.executeTabSql(tabId, fallbackSql, { pagination: { limit: pageLimit, offset: 0 } });
       if (!isCurrentTarget()) return;
       const retryTab = queryStore.tabs.find((tab) => tab.id === tabId);
-      if (shouldKeepRowIdLocatorDisabled(retryTab?.result)) markRowIdLocatorUnsupported(target.connectionId, locatorTableKey);
+      if (shouldKeepRowIdLocatorDisabled(retryTab?.result)) markRowIdLocatorUnsupportedForError(target.connectionId, locatorTableKey, queryResultErrorText(firstResult));
     }
     // 保存的默认筛选/排序随首查执行失败（列被删/改名，schema 漂移）：镜像
     // #12647 的降级契约——清掉过期默认值并不带它们重试一次，表仍能打开；
@@ -363,34 +376,26 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     }
     try {
       // 复用共享表元数据缓存（30s TTL + in-flight 去重）
-      const { metadata } = await loadTableMetadata({
-        connectionId: target.connectionId,
-        database: target.database,
-        schema: querySchema,
-        tableName: target.tableName,
-        tableType: targetTableType,
-        databaseType: effectiveDbType ?? config.db_type,
-        driverProfile: config.driver_profile || config.db_type,
-        catalog: target.catalog,
-      });
+      const { metadata } = await (pendingMetadata ?? loadTableMetadata(metadataRequest));
       const columns = metadata.columns;
       const primaryKeys = metadata.primaryKeys;
       // 异步窗口内 tab 可能已被复用为其他目标：旧请求的元数据不得落地、
       // 不得解除新目标的 pending
       if (!isCurrentTarget() || !isCurrentGeneration()) return;
-      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, targetTableType, metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
+      const resolvedTableType = effectiveDbType === "postgres" ? (metadata.tableType ?? targetTableType) : targetTableType;
+      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, resolvedTableType, metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
       queryStore.setTableMeta(tabId, {
         schema: tableSchema,
         catalog: target.catalog,
         database: target.database,
         tableName: target.tableName,
-        tableType: targetTableType,
+        tableType: resolvedTableType,
         columns,
         primaryKeys,
         ...(metadata.accessMethod ? { accessMethod: metadata.accessMethod } : {}),
       });
       if (!fellBackToLimitZero && !firstQueryFailed && ((useRowId && !eagerIncludeRowId) || config.db_type === "tdengine")) {
-        const newSql = await buildTableSelectSql({
+        const postMetaSqlOptions = {
           databaseType: effectiveDbType,
           driverProfile: config.driver_profile,
           serverVersion: connectionStore.getConfig(target.connectionId)?.database_info?.productVersion,
@@ -401,19 +406,36 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
           tableName: target.tableName,
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           guardUnboundedScan: true,
-          tableType: targetTableType,
+          tableType: resolvedTableType,
           whereInput,
           primaryKeys,
           columns: columns.map((column) => column.name),
           ...tableDataLargeValuePreviewOptions(effectiveDbType, columns, primaryKeys, pageLimit, config.db_type === "jdbc"),
-          includeRowId: true,
+          includeRowId: useRowId,
           orderBy: savedOrderBy ?? defaultSort.orderBy,
           limit: pageLimit,
-        });
-        if (!isCurrentTarget()) return;
+        };
+        const newSql = await buildTableSelectSql(postMetaSqlOptions);
+        if (!isCurrentTarget() || !isCurrentGeneration()) return;
+        const cancelCountBeforeSecondExecute = queryStore.tabs.find((tab) => tab.id === tabId)?.cancelRequestCount ?? 0;
         queryStore.updateSql(tabId, newSql);
         await queryStore.executeTabSql(tabId, newSql, { pagination: { limit: pageLimit, offset: 0 } });
-        if (!savedOrderBy && isCurrentTarget() && targetTab) applyTableDefaultSortResult(targetTab, defaultSort, queryStore.sortTabResultLocally);
+        if (!isCurrentTarget()) return;
+        const tabAfterSecondExecute = queryStore.tabs.find((tab) => tab.id === tabId);
+        const secondResult = tabAfterSecondExecute?.result;
+        const cancelRequestedDuringSecondExecute = (tabAfterSecondExecute?.cancelRequestCount ?? 0) > cancelCountBeforeSecondExecute;
+        if (!cancelRequestedDuringSecondExecute && tabAfterSecondExecute?.isCancelling !== true && shouldRetryWithoutRowIdLocator(newSql, secondResult)) {
+          const fallbackSql = await buildTableSelectSql({ ...postMetaSqlOptions, includeRowId: false });
+          if (!isCurrentTarget() || !isCurrentGeneration()) return;
+          queryStore.updateSql(tabId, fallbackSql);
+          await queryStore.executeTabSql(tabId, fallbackSql, { pagination: { limit: pageLimit, offset: 0 } });
+          if (!isCurrentTarget()) return;
+          const retryTab = queryStore.tabs.find((tab) => tab.id === tabId);
+          if (shouldKeepRowIdLocatorDisabled(retryTab?.result)) markRowIdLocatorUnsupportedForError(target.connectionId, locatorTableKey, queryResultErrorText(secondResult));
+        }
+        const finalTab = queryStore.tabs.find((tab) => tab.id === tabId);
+        const secondQueryFailed = cancelRequestedDuringSecondExecute || finalTab?.isCancelling === true || (finalTab?.result !== undefined && isQueryExecutionErrorResult(finalTab.result));
+        if (!savedOrderBy && !secondQueryFailed && isCurrentTarget() && targetTab) applyTableDefaultSortResult(targetTab, defaultSort, queryStore.sortTabResultLocally);
       }
     } catch (reason) {
       console.error("[DBX] ERROR fetching table metadata:", reason);

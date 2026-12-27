@@ -1,7 +1,8 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { CompletionContext } from "@codemirror/autocomplete";
 import { syntaxParserRunning, syntaxTreeAvailable } from "@codemirror/language";
 import { type QueryCompletionOption } from "./useQueryEditorBatchSelection";
-import { type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { firstStatementStartingAfter, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableStatementRangeCacheForDoc, statementGutterStartIndexHasStartAt } from "@/lib/sql/executableStatementRangeCache";
 import { createDeferredEditorTask } from "@/lib/editor/deferredEditorTask";
 import { currentStatementFrameRangeTo } from "@/lib/sql/currentStatementFrame";
@@ -13,6 +14,7 @@ import { createStatementGutterMarkerDom } from "@/lib/editor/codemirrorStatement
 import { compareSqlCompletions } from "@/lib/editor/sqlCompletionPresentation";
 import { currentStatementFrameLayer } from "@/lib/editor/codemirrorCurrentStatementFrameLayer";
 import { createSqlAliasHighlights } from "@/lib/editor/codemirrorSqlAliasHighlights";
+import { createSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { elasticsearchLanguage } from "@/lib/elasticsearch/elasticsearchLanguage";
 import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec, supportsQueryEditorSqlLanguage } from "@/lib/editor/codemirrorSqlDialect";
 import { createLargeDocumentSqlLanguage } from "@/lib/editor/codemirrorLargeDocumentSqlLanguage";
@@ -20,7 +22,8 @@ import { createSqlWindowTreeParser } from "@/lib/editor/codemirrorSqlWindowTree"
 import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import { graphQueryLanguage, isGraphQueryDatabase } from "@/lib/graph/graphQueryLanguage";
 import { getGraphFunctionSignatureHelp } from "@/lib/graph/graphSignatureHelp";
-import { sqlSemanticTableNameSpansForSyntaxTree } from "@/lib/editor/codemirrorSqlSemanticHighlight";
+import { sqlSemanticHighlightSpansForSyntaxTree } from "@/lib/editor/codemirrorSqlSemanticHighlight";
+import type { SqlSemanticHighlightSpan, SqlSemanticHighlightTokenKind } from "@/lib/sql/semantic/types";
 import { queryEditorCommentTokens, queryEditorLineCommentToken, queryEditorWordLanguageData } from "@/lib/editor/queryEditorLineComment";
 import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 import { createShellLineCommentHighlight } from "@/lib/editor/codemirrorShellLineCommentHighlight";
@@ -328,7 +331,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       const cursor = currentState.selection.main.head;
       // Signature detection only scans backward from the cursor, so window the
       // text instead of materializing the whole document prefix on every
-      // keystroke — doc.toString() was O(document) per key on large scripts.
+      // keystroke. Flattening the text was O(document) per key on large scripts.
       const windowFrom = Math.max(0, cursor - SQL_SIGNATURE_HELP_WINDOW_CHARS);
       const source = currentState.doc.sliceString(windowFrom, cursor);
       return { cursor, source, truncatedPrefix: windowFrom > 0 };
@@ -466,7 +469,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     },
   );
   const completionLoadingTheme = EditorView.baseTheme({
-    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none" },
+    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none", whiteSpace: "nowrap" },
   });
 
   codeMirrorRuntime.buildSqlCompletionExtension = () => {
@@ -493,6 +496,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
   };
 
   const shellLineCommentHighlightPlugin = createShellLineCommentHighlight({ ViewPlugin, Decoration, highlightingFor, syntaxTree });
+  const sqlFunctionHighlightPlugin = createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree });
 
   codeMirrorRuntime.parseSqlWindowTree = createSqlWindowTreeParser(langSql, {
     key: () => `${options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect}|${props.databaseType}|${sqlDriverProfile.value}`,
@@ -535,7 +539,30 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
 
   const SQL_SEMANTIC_HIGHLIGHT_DEBOUNCE_MS = 100;
 
+  const SQL_SEMANTIC_HIGHLIGHT_FRAME_BUDGET_MS = 6;
+
   const refreshSqlSemanticHighlightEffect = StateEffect.define<null>();
+
+  const semanticHighlightMarks: Record<SqlSemanticHighlightTokenKind, ReturnType<typeof Decoration.mark>> = {
+    table: Decoration.mark({
+      class: "cm-sql-table-name",
+      attributes: {
+        "data-sql-token": "table",
+      },
+    }),
+    schema: Decoration.mark({
+      class: "cm-sql-schema-name",
+      attributes: {
+        "data-sql-token": "schema",
+      },
+    }),
+    alias: Decoration.mark({
+      class: "cm-sql-table-alias",
+      attributes: {
+        "data-sql-token": "alias",
+      },
+    }),
+  };
 
   codeMirrorRuntime.buildSqlSemanticHighlightExtension = () => {
     if (!supportsQueryEditorSqlLanguage(props.databaseType) || isGraphQueryDatabase(props.databaseType)) return [];
@@ -544,9 +571,16 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       ViewPlugin.fromClass(
         class {
           decorations: import("@codemirror/view").DecorationSet;
-          private refreshTask = createDeferredEditorTask(() => {
-            if (this.currentView.dom.isConnected) this.currentView.dispatch({ effects: refreshSqlSemanticHighlightEffect.of(null) });
-          }, SQL_SEMANTIC_HIGHLIGHT_DEBOUNCE_MS);
+          private frame: number | null = null;
+          private resume: (() => import("@codemirror/view").DecorationSet) | null = null;
+          private refresh = () => {
+            if (!this.currentView.dom.isConnected) {
+              this.cancelRefresh();
+              return;
+            }
+            this.currentView.dispatch({ effects: refreshSqlSemanticHighlightEffect.of(null) });
+          };
+          private refreshTask = createDeferredEditorTask(this.refresh, SQL_SEMANTIC_HIGHLIGHT_DEBOUNCE_MS);
           private cachedDoc: import("@codemirror/state").Text | null = null;
           private prewarmedDoc: import("@codemirror/state").Text | null = null;
           private cachedSql = "";
@@ -555,7 +589,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           private cachedWindows: Array<{
             from: number;
             to: number;
-            spans: Array<{ start: number; end: number }>;
+            spans: SqlSemanticHighlightSpan[];
           }> = [];
 
           constructor(private currentView: import("@codemirror/view").EditorView) {
@@ -575,8 +609,9 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
               return;
             }
             if (refreshRequested) {
+              const resume = this.resume;
               this.cancelRefresh();
-              this.decorations = this.buildDecorations(update.view);
+              this.decorations = resume && !update.viewportChanged ? resume() : this.buildDecorations(update.view);
             } else if (update.viewportChanged) {
               // Keep existing decorations while scrolling. Parse only after the
               // viewport settles instead of blocking CodeMirror's layout update.
@@ -585,12 +620,16 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           }
 
           scheduleRefresh(currentView: import("@codemirror/view").EditorView) {
+            this.cancelRefresh();
             this.currentView = currentView;
             this.refreshTask.schedule();
           }
 
           cancelRefresh() {
             this.refreshTask.cancel();
+            if (this.frame !== null) this.currentView.dom.ownerDocument.defaultView?.cancelAnimationFrame(this.frame);
+            this.frame = null;
+            this.resume = null;
           }
 
           destroy() {
@@ -602,18 +641,19 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             const doc = currentView.state.doc;
             if (this.cachedDoc !== doc || this.cachedDialectId !== dialectId || this.cachedDatabaseType !== props.databaseType) {
               this.cachedDoc = doc;
-              this.cachedSql = doc.toString();
+              this.cachedSql = sqlDocumentText(doc);
               this.cachedDialectId = dialectId;
               this.cachedDatabaseType = props.databaseType;
               this.cachedWindows = [];
             }
 
             const sql = this.cachedSql;
-            const shouldPrewarmFullDocument = !boundedAnalysisEnabled() && this.cachedWindows.length === 0 && this.prewarmedDoc !== doc && sql.length <= MAX_FULL_DOCUMENT_SQL_SEMANTIC_HIGHLIGHT_LENGTH;
+            const bounded = boundedAnalysisEnabled();
+            const shouldPrewarmFullDocument = !bounded && this.cachedWindows.length === 0 && this.prewarmedDoc !== doc && sql.length <= MAX_FULL_DOCUMENT_SQL_SEMANTIC_HIGHLIGHT_LENGTH;
             const windows: Array<{
               from: number;
               to: number;
-              spans: Array<{ start: number; end: number }>;
+              spans: SqlSemanticHighlightSpan[];
             }> = [];
             const pendingWindows: Array<{ from: number; to: number }> = [];
             const rangesToHighlight = shouldPrewarmFullDocument ? [{ from: 0, to: sql.length }] : currentView.visibleRanges;
@@ -643,85 +683,81 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
               }
             }
 
-            if (pendingWindows.length > 0) {
-              const highlightOptions = {
-                databaseType: props.databaseType,
-                dialect: sqlBehaviorDialect(),
-              };
-              const highlightPendingWithWindowParser = () => {
-                const parseWindowTree = codeMirrorRuntime.parseSqlWindowTree;
-                if (!parseWindowTree) return;
-                for (const window of pendingWindows) {
-                  const windowSql = sql.slice(window.from, window.to);
-                  const windowTree = parseWindowTree(windowSql);
-                  const spans = sqlSemanticTableNameSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
-                    start: span.start + window.from,
-                    end: span.end + window.from,
-                  }));
-                  const entry = { ...window, spans };
-                  this.cachedWindows.push(entry);
-                  windows.push(entry);
-                }
-              };
-
-              if (!syntaxParsingEnabled()) {
-                // Past the grammar budget, StreamLanguage stops at viewport.to and never builds a
-                // full SQL syntax tree. Parse only the bounded visible windows on demand instead of
-                // polling syntaxTreeAvailable in an infinite 100ms dispatch loop.
-                highlightPendingWithWindowParser();
-              } else {
-                const requestedTo = Math.max(...pendingWindows.map((window) => window.to));
-                const tree = boundedAnalysisEnabled() ? (syntaxTreeAvailable(currentView.state, requestedTo) ? syntaxTree(currentView.state) : null) : ensureSyntaxTree(currentView.state, requestedTo, requestedTo === sql.length ? 250 : 25);
-                if (!tree) {
-                  if (boundedAnalysisEnabled() && !syntaxParserRunning(currentView)) {
-                    // The background parser stopped (e.g. exhausted its chunk budget before reaching
-                    // requestedTo); fall back to bounded per-window parsing instead of spinning.
-                    highlightPendingWithWindowParser();
-                  } else {
-                    // The Lezer parse has not reached the pending windows yet (long
-                    // documents). Keep the decorations that are still valid and let
-                    // the deferred refresh rebuild them once parsing catches up —
-                    // returning an empty set here wiped table-name colors after
-                    // scrolling stopped or when a freshly mounted editor (tab
-                    // switch) had no later viewport change to trigger a rebuild.
-                    this.scheduleRefresh(currentView);
-                    return this.decorations;
-                  }
-                } else {
-                  if (shouldPrewarmFullDocument) this.prewarmedDoc = doc;
-                  for (const window of pendingWindows) {
-                    const entry = {
-                      ...window,
-                      spans: sqlSemanticTableNameSpansForSyntaxTree(sql, window, tree, highlightOptions),
-                    };
-                    this.cachedWindows.push(entry);
-                    windows.push(entry);
-                  }
-                }
+            const highlightOptions = { databaseType: props.databaseType, dialect: sqlBehaviorDialect() };
+            let tree: ReturnType<typeof syntaxTree> | null = null;
+            if (pendingWindows.length && syntaxParsingEnabled()) {
+              const requestedTo = Math.max(...pendingWindows.map((window) => window.to));
+              tree = bounded ? (syntaxTreeAvailable(currentView.state, requestedTo) ? syntaxTree(currentView.state) : null) : ensureSyntaxTree(currentView.state, requestedTo, requestedTo === sql.length ? 250 : 25);
+              if (!tree && (!bounded || syntaxParserRunning(currentView))) {
+                // Keep valid colours until Lezer catches up. If it stopped before reaching the
+                // viewport, use the same window parser as documents past the grammar budget.
+                this.scheduleRefresh(currentView);
+                return this.decorations;
               }
-              if (this.cachedWindows.length > MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOWS) {
-                this.cachedWindows.splice(0, this.cachedWindows.length - MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOWS);
-              }
+              if (tree && shouldPrewarmFullDocument) this.prewarmedDoc = doc;
             }
 
-            const allRanges = windows.flatMap((window) => window.spans);
-            const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
-            return Decoration.set(
-              ranges.map((range) =>
-                Decoration.mark({
-                  class: "cm-sql-table-name",
-                  attributes: {
-                    "data-sql-token": "table",
-                  },
-                }).range(range.start, range.end),
-              ),
-              true,
-            );
+            // Reserve room before starting, since a scroll can interrupt any batch. Keep every
+            // visible window even when the viewport exceeds the normal off-screen cache budget.
+            const visibleCount = windows.length + pendingWindows.length;
+            if (this.cachedWindows.length + pendingWindows.length > MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOWS) {
+              const pinned = new Set(windows);
+              const history = this.cachedWindows.filter((entry) => !pinned.has(entry));
+              const keep = Math.max(0, MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOWS - visibleCount);
+              this.cachedWindows = history.slice(Math.max(0, history.length - keep)).concat(windows);
+            }
+
+            const win = currentView.dom.ownerDocument.defaultView;
+            const parseWindowTree = codeMirrorRuntime.parseSqlWindowTree;
+            let cursor = 0;
+            const renderBatch = (): import("@codemirror/view").DecorationSet => {
+              const deadline = performance.now() + SQL_SEMANTIC_HIGHLIGHT_FRAME_BUDGET_MS;
+              let chars = 0;
+              while (cursor < pendingWindows.length) {
+                const window = pendingWindows[cursor];
+                const length = window.to - window.from;
+                // A long-line viewport can contain dozens of disjoint fragments. Always finish at
+                // least one window, then yield before parsing another large fragment. Retain the
+                // cursor so later frames neither expand nor parse the same windows again.
+                if (bounded && win && chars > 0 && (chars + length > MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOW_LENGTH || performance.now() >= deadline)) {
+                  this.resume = renderBatch;
+                  this.frame = win.requestAnimationFrame(this.refresh);
+                  return this.decorations;
+                }
+                let spans: SqlSemanticHighlightSpan[];
+                if (tree) {
+                  spans = sqlSemanticHighlightSpansForSyntaxTree(sql, window, tree, highlightOptions);
+                } else {
+                  if (!parseWindowTree) break;
+                  const windowSql = sql.slice(window.from, window.to);
+                  const windowTree = parseWindowTree(windowSql);
+                  spans = sqlSemanticHighlightSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
+                    start: span.start + window.from,
+                    end: span.end + window.from,
+                    kind: span.kind,
+                  }));
+                }
+                const entry = { ...window, spans };
+                this.cachedWindows.push(entry);
+                windows.push(entry);
+                cursor++;
+                chars += length;
+              }
+
+              const allRanges = windows.flatMap((window) => window.spans);
+              const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.filter((span) => currentView.visibleRanges.some((visible) => span.end > visible.from && span.start < visible.to)).slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
+              return Decoration.set(
+                ranges.map((range) => semanticHighlightMarks[range.kind].range(range.start, range.end)),
+                true,
+              );
+            };
+            return renderBatch();
           }
         },
         { decorations: (value) => value.decorations },
       ),
       sqlSemanticHighlightTheme(EditorView),
+      sqlFunctionHighlightPlugin,
       shellLineCommentTheme(EditorView),
     ];
   };
@@ -740,7 +776,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           // repaints the exact frame once typing pauses.
           return { from: boundaries.frameRange.from, to: currentStatementFrameTo(view, { from: boundaries.frameRange.from, to: boundaries.frameRange.to, sql: "" }) };
         }
-        if (boundedAnalysisEnabled() && !boundaries.fresh) return null;
+        if (!boundaries.fresh) return null;
         let range = currentExecutableStatementRange(view);
         if (!range) {
           const cursorLine = view.state.doc.lineAt(cursorPos);
@@ -750,22 +786,14 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           // ultra-long comments splitting a statement).
           let mergedFrom = cursorLine.from;
           let mergedTo = cursorLine.from;
-          let changed = true;
-          while (changed) {
-            changed = false;
-            for (const cachedRange of cache.value.ranges) {
-              // Only merge ranges that overlap the cursor line or are adjacent
-              // to the current merged region
-              if (cachedRange.from <= mergedTo && cachedRange.to >= mergedFrom) {
-                const newFrom = Math.min(mergedFrom, cachedRange.from);
-                const newTo = Math.max(mergedTo, cachedRange.to);
-                if (newFrom !== mergedFrom || newTo !== mergedTo) {
-                  mergedFrom = newFrom;
-                  mergedTo = newTo;
-                  changed = true;
-                }
-              }
-            }
+          const ranges = cache.value.ranges;
+          const next = firstStatementStartingAfter(ranges, cursorLine.from);
+          for (let i = next - 1; i >= 0 && ranges[i].to >= mergedFrom; i--) {
+            mergedFrom = ranges[i].from;
+            mergedTo = Math.max(mergedTo, ranges[i].to);
+          }
+          for (let i = next; i < ranges.length && ranges[i].from <= mergedTo; i++) {
+            mergedTo = Math.max(mergedTo, ranges[i].to);
           }
           if (mergedTo > mergedFrom) {
             range = { from: mergedFrom, to: mergedTo, sql: view.state.doc.sliceString(mergedFrom, mergedTo) };

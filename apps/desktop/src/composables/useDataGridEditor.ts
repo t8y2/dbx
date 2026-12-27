@@ -1,3 +1,5 @@
+import { createGridEditHistory, restoreDirtyRow, type GridEditEntry, type GridHistorySnapshot } from "@/lib/dataGrid/dataGridEditHistory";
+import { rowWithChanges } from "@/lib/dataGrid/gridRowChanges";
 import { joinedSaveOptions } from "@/lib/dataGrid/joinedRowChanges";
 import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
 import { ref, shallowRef, triggerRef, computed, nextTick, watch, getCurrentInstance, onActivated, onBeforeUnmount, onDeactivated, onMounted, toRaw, type ComputedRef, type Ref } from "vue";
@@ -117,8 +119,15 @@ export interface DataGridSaveConfirmationRequest {
   statements: string[];
 }
 
+export interface SavedRowRefreshRequest {
+  isCurrent: () => boolean;
+  dirtyRows: ReadonlyMap<number, ReadonlyMap<number, CellValue>>;
+  columns: readonly string[];
+  rows: readonly (readonly CellValue[])[];
+}
+
 export interface UseDataGridEditorOptions {
-  result: ComputedRef<{ columns: string[]; rows: CellValue[][]; column_types?: string[] }>;
+  result: ComputedRef<{ columns: string[]; rows: CellValue[][]; column_types?: string[]; appended_from_row_count?: number }>;
   editable: ComputedRef<boolean | undefined>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   connectionId: ComputedRef<string | undefined>;
@@ -174,12 +183,13 @@ export interface UseDataGridEditorOptions {
   /** 保存成功后结果负载被原地修改时通知宿主，使缓存的字节估算失效。 */
   onResultPayloadMutated?: () => void;
   prepareSaveBaseline?: (changes: { dirtyRows: ReadonlyMap<number, ReadonlyMap<number, CellValue>>; deletedRows: ReadonlySet<number> }) => Promise<void>;
-  refreshSavedRows?: (request: { dirtyRows: ReadonlyMap<number, ReadonlyMap<number, CellValue>>; columns: readonly string[]; rows: readonly (readonly CellValue[])[] }) => Promise<boolean>;
+  refreshSavedRows?: (request: SavedRowRefreshRequest) => Promise<boolean>;
   onCellValueChanged?: (rowId: number, columnIndex: number) => void;
   prepareFullReload?: () => void;
   /** The adopted save (started by a previous grid instance that is gone) finished and the host grid refreshed. */
   onAdoptedSaveCompleted?: () => void;
   hasPendingEditorDraft?: () => boolean;
+  onChangesDiscarded?: () => void;
   emit: (event: "reload", sql?: string, searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number) => void;
 }
 
@@ -192,6 +202,7 @@ interface PendingChangesSnapshot {
   deletedRows: Set<number>;
   editingCell?: { rowId: number; col: number } | null;
   editValue?: string;
+  hasPendingEditorDraft?: boolean;
   transactionActive?: boolean;
   scroll?: { top: number; left: number };
   // True only when this snapshot was written because the user navigated away from
@@ -225,27 +236,34 @@ interface QueuedAutoSaveChange {
   value: CellValue;
 }
 
-type PendingChangesHistorySnapshot = Pick<PendingChangesSnapshot, "newRows" | "newRowMeta" | "quickEntryDraftRow" | "dirtyRows" | "deletedRows" | "transactionActive" | "manualSaveRequired"> & { cellCount?: number };
-
 const pendingChangesCache = new Map<string, PendingChangesSnapshot>();
 const closingPendingSnapshotTabs = new Set<string>();
 const livePendingChanges = new Map<object, { cacheKey: () => string | undefined; state: () => "saving" | "pending" | undefined }>();
 
+function isUntouchedGridNewRow(row: readonly CellValue[], meta: GridNewRowMeta | undefined): boolean {
+  return meta?.untouched === true && row.every((value) => value === null);
+}
+
+function hasPendingChangesSnapshot(cached: PendingChangesSnapshot): boolean {
+  return cached.dirtyRows.size > 0 || cached.newRows.some((row, index) => !isUntouchedGridNewRow(row, cached.newRowMeta[index])) || cached.deletedRows.size > 0 || cached.hasPendingEditorDraft === true || !!cached.quickEntryDraftRow?.some((value) => value !== null && String(value).trim() !== "");
+}
+
 /** Check the result being replaced, including drafts cached while its grid is hidden. */
 export function dataGridPendingChangesState(cacheKey: string, tabId: string, revision?: string): "saving" | "pending" | undefined {
-  if (adoptablePendingSave(saveRegistryKey(tabId, revision))) return "saving";
+  if (adoptablePendingSave(saveRegistryKey(tabId, revision)) || adoptablePendingSave(saveRegistryKey(cacheKey, revision))) return "saving";
+  let hasLiveEditor = false;
   let pending = false;
   for (const editor of livePendingChanges.values()) {
     if (editor.cacheKey() !== cacheKey) continue;
+    hasLiveEditor = true;
     const state = editor.state();
     if (state === "saving") return state;
     pending ||= state === "pending";
   }
+  if (hasLiveEditor) return pending ? "pending" : undefined;
   const cached = pendingChangesCache.get(cacheKey);
-  if (pending) return "pending";
-  if (!cached) return undefined;
-  const hasCachedChanges = cached.dirtyRows.size > 0 || cached.newRows.length > 0 || cached.deletedRows.size > 0 || !!cached.editingCell || cached.quickEntryDraftRow?.some((value) => value !== null && String(value).trim() !== "");
-  return hasCachedChanges ? "pending" : undefined;
+  if (!cached || cached.saving) return undefined;
+  return hasPendingChangesSnapshot(cached) ? "pending" : undefined;
 }
 
 /**
@@ -269,6 +287,8 @@ interface PendingSaveRecord {
   id: number;
   key: string;
   running: boolean;
+  /** Number of edits in the dispatched snapshot. A returning grid has no staged edits while it waits. */
+  changeCount: number;
   /** The instance that started the save: only another instance reports it. */
   owner: object;
   /** A grid that was unmounted mid-save asked to reload its result afterwards. */
@@ -342,8 +362,6 @@ function saveRegistryKey(tabId: string, revision?: string) {
 }
 
 const BEFORE_TAB_SWITCH_EVENT = "dbx:before-tab-switch";
-const MAX_PENDING_CHANGES_HISTORY = 100;
-const MAX_PENDING_HISTORY_CELLS = 2_000_000;
 
 function dataGridRowsIdentityChanged(previousRows: CellValue[][] | undefined, nextRows: CellValue[][], appendedFromRowCount?: number): boolean {
   if (!previousRows) return true;
@@ -462,6 +480,9 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   // Kept in lockstep with every structural mutation of newRows.
   const newRowMeta = ref<GridNewRowMeta[]>([]);
   let nextNewRowToken = 1;
+  // Structural edits replace the metadata array. Cell edits keep each token
+  // stable, so undo can reuse the maximum across the entire edit sequence.
+  const restoredNextToken = computed(() => toRaw(newRowMeta.value).reduce((next, item) => Math.max(next, item.token + 1), 1));
   function allocateNewRowMeta(placement: GridNewRowPlacement | null, sourceIndex?: number, editedColumns?: readonly number[]): GridNewRowMeta {
     return { token: nextNewRowToken++, placement, sourceIndex, editedColumns: editedColumns?.length ? [...editedColumns] : undefined };
   }
@@ -506,16 +527,19 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   // composable instance starts the counter at 1 again).
   function restoreNewRowMeta(meta: readonly GridNewRowMeta[]) {
     newRowMeta.value = cloneNewRowMeta(meta);
-    let maxToken = 0;
-    for (const item of newRowMeta.value) {
-      if (item.token > maxToken) maxToken = item.token;
-    }
-    nextNewRowToken = maxToken + 1;
+    nextNewRowToken = restoredNextToken.value;
   }
   const deletedRows = ref<Set<number>>(new Set());
   const quickEntryDraftRow = ref<CellValue[]>([]);
-  const undoStack = ref<PendingChangesHistorySnapshot[]>([]);
-  const redoStack = ref<PendingChangesHistorySnapshot[]>([]);
+  // History must respect the same lock as direct edits: restoring a snapshot
+  // would replace the row references used to retire successful INSERTs.
+  const savingNewRows = new WeakSet<CellValue[]>();
+  const savingStructure = ref(false);
+  const history = createGridEditHistory(inverseEdit, restoreEdit, (entry) => {
+    if (!savingStructure.value || entry.kind === "existing") return true;
+    return entry.kind === "insert" && !savingNewRows.has(newRows.value[entry.index]!);
+  });
+  const { canUndoPendingChange, canRedoPendingChange, undoPendingChange, redoPendingChange, clearPendingChangeHistory } = history;
   const pendingChangesVersion = ref(0);
   const manualSaveRequired = ref(false);
   let restoredEditingCell = false;
@@ -524,7 +548,6 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   let pendingAutoSaveRequested = false;
   const queuedAutoSaveChanges = new Map<string, QueuedAutoSaveChange>();
   let draftPromotionScheduled = false;
-  const savingNewRows = new WeakSet<CellValue[]>();
   let pendingScrollRestore: PendingChangesSnapshot["scroll"] | undefined;
   // Instance-scoped so it survives the second save: a tab switch saves once from
   // onBeforeTabSwitch and again from onBeforeUnmount on this same instance.
@@ -595,8 +618,6 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   const deletedRowCount = computed(() => deletedRows.value.size);
   const pendingChangeCount = computed(() => dirtyRowCount.value + newRowCount.value + deletedRowCount.value);
   const hasPendingChanges = computed(() => pendingChangeCount.value > 0);
-  const canUndoPendingChange = computed(() => undoStack.value.length > 0);
-  const canRedoPendingChange = computed(() => redoStack.value.length > 0);
   const resolvedDatabaseType = computed(() => databaseType.value ?? effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId.value ?? "")));
 
   // --- Transaction state ---
@@ -610,9 +631,15 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   let localSaveBusy = false;
   const setLocalSaveBusy = (busy: boolean) => {
     localSaveBusy = busy;
+    if (!busy) savingStructure.value = false;
     isSaving.value = busy || isAdoptedRunning();
   };
   const adoptedSave = computed(() => isAdoptedRunning());
+  const adoptedSaveChangeCount = computed(() => {
+    if (!isSaving.value) return 0;
+    const record = readingPendingSaves(currentRecord);
+    return record?.running && record.owner !== saveOwner ? record.changeCount : 0;
+  });
   const saveError = ref("");
   const previewValidationMessage = ref("");
   const conditionalUpdateExecution = shallowRef<ConditionalUpdateExecution>();
@@ -687,13 +714,14 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     saveError.value = "";
     previewValidationMessage.value = "";
     pendingChangesVersion.value++;
+    clearCachedPendingChangesIfClean();
   }
 
-  function pendingChangesSnapshot(): PendingChangesHistorySnapshot {
+  function pendingChangesSnapshot(): GridHistorySnapshot {
     return finishDataGridRowPreparation(preparePendingChangesSnapshot());
   }
 
-  function* preparePendingChangesSnapshot(): Generator<DataGridRowPreparationProgress, PendingChangesHistorySnapshot> {
+  function* preparePendingChangesSnapshot(): Generator<DataGridRowPreparationProgress, GridHistorySnapshot> {
     const sourceRows = toRaw(newRows.value);
     const sourceMeta = toRaw(newRowMeta.value);
     const rows: CellValue[][] = [];
@@ -712,6 +740,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     for (const values of changes.values()) cellCount += values.size;
     cellCount += deletedRows.value.size + quickEntryDraftRow.value.length;
     return {
+      kind: "snapshot",
       cellCount,
       manualSaveRequired: manualSaveRequired.value,
       newRows: rows,
@@ -723,69 +752,79 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     };
   }
 
-  function restorePendingChangesSnapshot(snapshot: PendingChangesHistorySnapshot) {
-    const previousDirtyRows = dirtyRows.value;
-    const restoredDirtyRows = new Map([...snapshot.dirtyRows].map(([rowIndex, changes]) => [rowIndex, new Map(changes)]));
-    newRows.value = snapshot.newRows.map((row) => [...row]);
-    restoreNewRowMeta(snapshot.newRowMeta ?? []);
-    quickEntryDraftRow.value = snapshot.quickEntryDraftRow ? [...snapshot.quickEntryDraftRow] : emptyDraftRow();
-    dirtyRows.value = restoredDirtyRows;
-    manualSaveRequired.value = snapshot.manualSaveRequired === true;
-    deletedRows.value = new Set(snapshot.deletedRows);
-    transactionActive.value = snapshot.transactionActive === true && useTransaction.value === true;
+  function pushUndoSnapshot(snapshot = pendingChangesSnapshot()) {
+    history.push(snapshot);
+  }
+
+  function captureRowEdit(kind: "insert" | "existing", index: number, position?: number): GridEditEntry {
+    const state = { transactionActive: transactionActive.value, manualSaveRequired: manualSaveRequired.value };
+    if (kind === "insert") {
+      const row = [...toRaw(newRows.value[index]!)];
+      const meta = cloneNewRowMeta([newRowMeta.value[index]!])[0]!;
+      return { ...state, kind, index, row, meta, cellCount: row.length };
+    }
+    const current = dirtyRows.value.get(index);
+    return { ...state, kind, index, position, changes: current ? new Map(current) : undefined, cellCount: current?.size ?? 0 };
+  }
+
+  function inverseEdit(entry: GridEditEntry): GridEditEntry {
+    if (entry.kind === "snapshot") return pendingChangesSnapshot();
+    return captureRowEdit(entry.kind, entry.index, entry.kind === "existing" ? entry.position : undefined);
+  }
+
+  // Inserts/deletes, draft promotion and mixed pastes can change row indexes.
+  // Keep one full checkpoint for those operations. A normal edit only needs
+  // the affected row, including its insertion metadata or dirty-column order.
+  function recordCellEdit(item: RowItem, removingLastChange = false) {
+    if (isBatching) {
+      if (!batchUndoSnapshotPushed) pushUndoSnapshot();
+      batchUndoSnapshotPushed = true;
+    } else if (draftPromotionScheduled || item.isDraft) {
+      pushUndoSnapshot();
+    } else if (item.isNew && item.newIndex !== undefined && newRowMeta.value[item.newIndex]) {
+      history.push(captureRowEdit("insert", item.newIndex));
+    } else if (item.sourceIndex !== undefined) {
+      const position = removingLastChange ? [...dirtyRows.value.keys()].indexOf(item.sourceIndex) : undefined;
+      history.push(captureRowEdit("existing", item.sourceIndex, position));
+    } else pushUndoSnapshot();
+  }
+
+  function restoreEdit(entry: GridEditEntry) {
+    if (entry.kind !== "snapshot") nextNewRowToken = restoredNextToken.value;
+    const previous = dirtyRows.value;
+    manualSaveRequired.value = entry.manualSaveRequired;
+    transactionActive.value = entry.transactionActive && useTransaction.value === true;
     queuedAutoSaveChanges.clear();
     editingCell.value = null;
-    for (const rowIndex of new Set([...previousDirtyRows.keys(), ...restoredDirtyRows.keys()])) {
-      const previousChanges = previousDirtyRows.get(rowIndex);
-      const restoredChanges = restoredDirtyRows.get(rowIndex);
-      for (const columnIndex of new Set([...(previousChanges?.keys() ?? []), ...(restoredChanges?.keys() ?? [])])) {
-        const previousHasValue = previousChanges?.has(columnIndex) ?? false;
-        const restoredHasValue = restoredChanges?.has(columnIndex) ?? false;
-        if (previousHasValue !== restoredHasValue || previousChanges?.get(columnIndex) !== restoredChanges?.get(columnIndex)) {
-          onCellValueChanged?.(rowIndex, columnIndex);
-        }
+    if (entry.kind === "existing") {
+      const previousRow = previous.get(entry.index);
+      const restored = restoreDirtyRow(previous, entry);
+      if (previous === restored) triggerRef(dirtyRows);
+      else dirtyRows.value = restored;
+      notifyChangedCells(entry.index, previousRow, entry.changes);
+    } else if (entry.kind === "insert") {
+      newRows.value[entry.index] = entry.row;
+      newRowMeta.value[entry.index] = entry.meta;
+    } else {
+      // The popped checkpoint is now owned by the editor. Its inverse was
+      // captured before restoring, so the two stacks never share live data.
+      newRows.value = entry.newRows;
+      restoreNewRowMeta(entry.newRowMeta);
+      quickEntryDraftRow.value = entry.quickEntryDraftRow ?? emptyDraftRow();
+      dirtyRows.value = entry.dirtyRows;
+      deletedRows.value = entry.deletedRows;
+      for (const index of new Set([...previous.keys(), ...entry.dirtyRows.keys()])) {
+        notifyChangedCells(index, previous.get(index), entry.dirtyRows.get(index));
       }
     }
     touchPendingChanges();
   }
 
-  function boundedPendingHistory(history: readonly PendingChangesHistorySnapshot[], snapshot: PendingChangesHistorySnapshot): PendingChangesHistorySnapshot[] {
-    const retained = [snapshot];
-    let cells = snapshot.cellCount ?? 0;
-    for (let index = history.length - 1; index >= 0 && retained.length < MAX_PENDING_CHANGES_HISTORY; index--) {
-      const previous = history[index]!;
-      const previousCells = previous.cellCount ?? 0;
-      if (cells + previousCells > MAX_PENDING_HISTORY_CELLS) break;
-      cells += previousCells;
-      retained.push(previous);
+  function notifyChangedCells(rowIndex: number, before: Map<number, CellValue> | undefined, after: Map<number, CellValue> | undefined) {
+    if (!onCellValueChanged) return;
+    for (const columnIndex of new Set([...(before?.keys() ?? []), ...(after?.keys() ?? [])])) {
+      if ((before?.has(columnIndex) ?? false) !== (after?.has(columnIndex) ?? false) || before?.get(columnIndex) !== after?.get(columnIndex)) onCellValueChanged(rowIndex, columnIndex);
     }
-    return retained.reverse();
-  }
-
-  function pushUndoSnapshot(snapshot = pendingChangesSnapshot()) {
-    undoStack.value = boundedPendingHistory(undoStack.value, snapshot);
-    redoStack.value = [];
-  }
-
-  function clearPendingChangeHistory() {
-    undoStack.value = [];
-    redoStack.value = [];
-  }
-
-  function undoPendingChange() {
-    const snapshot = undoStack.value[undoStack.value.length - 1];
-    if (!snapshot) return;
-    undoStack.value = undoStack.value.slice(0, -1);
-    redoStack.value = boundedPendingHistory(redoStack.value, pendingChangesSnapshot());
-    restorePendingChangesSnapshot(snapshot);
-  }
-
-  function redoPendingChange() {
-    const snapshot = redoStack.value[redoStack.value.length - 1];
-    if (!snapshot) return;
-    redoStack.value = redoStack.value.slice(0, -1);
-    undoStack.value = boundedPendingHistory(undoStack.value, pendingChangesSnapshot());
-    restorePendingChangesSnapshot(snapshot);
   }
 
   // --- Scroll helpers ---
@@ -871,13 +910,21 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     restoreScrollAcrossFrames(restoreScroll);
   }
 
+  function clearScrollSnapshotTimer() {
+    if (!saveScrollSnapshotTimer) return;
+    if (typeof window !== "undefined") window.clearTimeout(saveScrollSnapshotTimer);
+    else clearTimeout(saveScrollSnapshotTimer);
+    saveScrollSnapshotTimer = 0;
+  }
+
   function recordScrollPosition(scroll = readScrollPosition()) {
     pendingScrollRestore = scroll;
     const k = cacheKey?.value;
     if (!k || typeof window === "undefined") return;
-    if (saveScrollSnapshotTimer) window.clearTimeout(saveScrollSnapshotTimer);
+    clearScrollSnapshotTimer();
     saveScrollSnapshotTimer = window.setTimeout(() => {
       saveScrollSnapshotTimer = 0;
+      if (!mounted || isSaving.value) return;
       savePendingSnapshot(true, true);
     }, 120);
   }
@@ -924,18 +971,20 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   function cleanupFrames() {
     if (resetScrollFrame) cancelAnimationFrame(resetScrollFrame);
     if (cancelScrollRestoreFrame) cancelAnimationFrame(cancelScrollRestoreFrame);
-    if (saveScrollSnapshotTimer) window.clearTimeout(saveScrollSnapshotTimer);
+    clearScrollSnapshotTimer();
   }
 
   // --- Cell value coercion ---
   interface ApplyCellValueOptions {
+    binaryFileImport?: boolean;
     preserveEmptyString?: boolean;
     emptyStringAsNull?: boolean;
   }
 
   function coerceCellValue(value: string, oldValue: CellValue | undefined, columnIndex: number, options: ApplyCellValueOptions = {}): CellValue {
     return coerceDataGridCellValue({
-      value: normalizeEditorInput?.(value, columnIndex) ?? value,
+      binaryFileImport: options.binaryFileImport,
+      value: options.binaryFileImport ? value : (normalizeEditorInput?.(value, columnIndex) ?? value),
       oldValue,
       databaseType: resolvedDatabaseType.value,
       columnInfo: tableColumnForGridColumn(columnIndex),
@@ -980,8 +1029,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     isBatching = false;
     batchColumnInfoCache = null;
     if (!batchMutated) return;
-    dirtyRows.value = new Map(dirtyRows.value);
-    newRows.value = [...newRows.value];
+    triggerRef(dirtyRows);
     touchPendingChanges();
   }
 
@@ -1012,9 +1060,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
   // --- Row data helpers ---
   function rowDataWithChanges(row: CellValue[], sourceIndex: number): CellValue[] {
-    const dirty = dirtyRows.value.get(sourceIndex);
-    if (!dirty?.size) return row;
-    return row.map((v, colIdx) => (dirty.has(colIdx) ? dirty.get(colIdx)! : v));
+    return rowWithChanges(row, dirtyRows.value.get(sourceIndex));
   }
 
   function editingSourceRowItem(rowId: number): RowItem | undefined {
@@ -1045,6 +1091,60 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
   function draftRowHasValue(row = quickEntryDraftRow.value): boolean {
     return row.some((value) => value !== null && String(value).trim() !== "");
+  }
+
+  function hasPendingInlineEditDraft(): boolean {
+    const cell = editingCell.value;
+    if (!cell) return false;
+    const item = getRowItem(cell.rowId) ?? editingSourceRowItem(cell.rowId);
+    if (!item || item.isDeleted) return false;
+    const currentValue = item.data[cell.col] ?? null;
+    const originalText =
+      cellEditorText?.(currentValue, cell.col) ??
+      dataGridCellEditorText({
+        value: currentValue,
+        databaseType: resolvedDatabaseType.value,
+        columnInfo: tableColumnForGridColumn(cell.col),
+      });
+    return editValue.value !== originalText;
+  }
+
+  function hasLivePendingEditorDraft(): boolean {
+    return options.hasPendingEditorDraft ? options.hasPendingEditorDraft() : hasPendingInlineEditDraft();
+  }
+
+  function clearCachedPendingChanges(preserveScroll = true) {
+    const k = cacheKey?.value;
+    if (!k) return;
+    const cached = pendingChangesCache.get(k);
+    if (!cached) return;
+    if (!preserveScroll || !cached.scroll) {
+      pendingChangesCache.delete(k);
+      return;
+    }
+    Object.assign(cached, {
+      newRows: [],
+      newRowMeta: [],
+      dirtyRows: new Map<number, Map<number, CellValue>>(),
+      deletedRows: new Set<number>(),
+      quickEntryDraftRow: undefined,
+      editingCell: null,
+      editValue: "",
+      hasPendingEditorDraft: false,
+      transactionActive: false,
+      manualSaveRequired: false,
+      saving: false,
+    });
+  }
+
+  function hasLivePendingGridChanges(): boolean {
+    return dirtyRows.value.size > 0 || deletedRows.value.size > 0 || newRows.value.some((row, index) => !isUntouchedNewRow(row, index));
+  }
+
+  function clearCachedPendingChangesIfClean() {
+    if (!hasLivePendingGridChanges() && !draftRowHasValue() && !hasLivePendingEditorDraft()) {
+      clearCachedPendingChanges(true);
+    }
   }
 
   function isSavingNewRow(item: Pick<RowItem, "isNew" | "data"> | undefined): boolean {
@@ -1154,6 +1254,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       isCommitting = false;
       if (!draftRowHasValue(nextDraftRow)) {
         quickEntryDraftRow.value = emptyDraftRow();
+        clearCachedPendingChangesIfClean();
         return { changed: false, rowKind: "draft" };
       }
       if (options.promoteDraft === false) {
@@ -1175,15 +1276,14 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       const oldVal = newRows.value[item.newIndex]?.[col];
       const newVal = options.explicitValue !== undefined ? options.explicitValue : coerceCellValue(editValue.value, oldVal, col);
       const changed = newVal !== oldVal;
-      if (changed) pushUndoSnapshot();
+      if (changed) recordCellEdit(item);
       if (newRows.value[item.newIndex]) {
         newRows.value[item.newIndex][col] = newVal;
         if (changed) updateNewRowEditedColumns(item.newIndex, col, newVal);
       }
-      newRows.value = [...newRows.value];
-      newRowMeta.value = [...newRowMeta.value];
-      if (changed) touchPendingChanges();
       editingCell.value = null;
+      if (changed) touchPendingChanges();
+      else clearCachedPendingChangesIfClean();
       isCommitting = false;
       return changed ? { changed: true, rowKind: "new" } : { changed: false, rowKind: "new" };
     }
@@ -1206,24 +1306,12 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     if (!changed) {
       editingCell.value = null;
       isCommitting = false;
+      clearCachedPendingChangesIfClean();
       return { changed: false, rowKind: "existing" };
     }
-    if (newVal !== oldVal) {
-      if (changed) pushUndoSnapshot();
-      if (!dirtyRows.value.has(item.sourceIndex)) dirtyRows.value.set(item.sourceIndex, new Map());
-      dirtyRows.value.get(item.sourceIndex)!.set(col, newVal);
-      if (useTransaction.value && !transactionActive.value) {
-        enterTransaction();
-      }
-    } else {
-      const rowChanges = dirtyRows.value.get(item.sourceIndex);
-      if (rowChanges?.has(col)) pushUndoSnapshot();
-      rowChanges?.delete(col);
-      if (rowChanges?.size === 0) dirtyRows.value.delete(item.sourceIndex);
-    }
-    dirtyRows.value = new Map(dirtyRows.value);
-    if (changed) touchPendingChanges();
+    stageExistingCell(item, item.sourceIndex, col, oldVal, newVal);
     editingCell.value = null;
+    if (changed) touchPendingChanges();
     isCommitting = false;
     if (dataGridQuickEntryEnabled.value && isSaving.value && changed) {
       rememberQueuedAutoSaveChange(item.sourceIndex, col, newVal);
@@ -1265,14 +1353,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       const nextDraftRow = [...quickEntryDraftRow.value];
       nextDraftRow[col] = value === null ? null : coerceCellValue(value, oldVal, col, options);
       if (nextDraftRow[col] === oldVal) return;
-      if (isBatching) {
-        if (!batchUndoSnapshotPushed) {
-          pushUndoSnapshot();
-          batchUndoSnapshotPushed = true;
-        }
-      } else {
-        pushUndoSnapshot();
-      }
+      recordCellEdit(item);
       quickEntryDraftRow.value = draftRowHasValue(nextDraftRow) ? nextDraftRow : emptyDraftRow();
       markBatchMutated();
       if (!isBatching) {
@@ -1289,22 +1370,11 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       const oldVal = row[col];
       const newVal = value === null ? null : coerceCellValue(value, oldVal, col, options);
       if (newVal === oldVal) return;
-      if (isBatching) {
-        if (!batchUndoSnapshotPushed) {
-          pushUndoSnapshot();
-          batchUndoSnapshotPushed = true;
-        }
-      } else {
-        pushUndoSnapshot();
-      }
+      recordCellEdit(item);
       row[col] = newVal;
       updateNewRowEditedColumns(item.newIndex, col, newVal);
       markBatchMutated();
-      if (!isBatching) {
-        newRows.value = [...newRows.value];
-        newRowMeta.value = [...newRowMeta.value];
-        touchPendingChanges();
-      }
+      if (!isBatching) touchPendingChanges();
       return;
     }
 
@@ -1317,41 +1387,24 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     const currentVal = hasPendingCellChange ? rowChanges!.get(col) : oldVal;
     const newVal = value === null ? null : coerceCellValue(value, oldVal, col, options);
     if (newVal === currentVal) return;
-    if (newVal !== oldVal) {
-      if (isBatching) {
-        if (!batchUndoSnapshotPushed) {
-          pushUndoSnapshot();
-          batchUndoSnapshotPushed = true;
-        }
-      } else {
-        pushUndoSnapshot();
-      }
-      if (!dirtyRows.value.has(item.sourceIndex)) dirtyRows.value.set(item.sourceIndex, new Map());
-      dirtyRows.value.get(item.sourceIndex)!.set(col, newVal);
-      markBatchMutated();
-      if (useTransaction.value && !transactionActive.value) {
-        enterTransaction();
-      }
-    } else {
-      if (hasPendingCellChange) {
-        if (isBatching) {
-          if (!batchUndoSnapshotPushed) {
-            pushUndoSnapshot();
-            batchUndoSnapshotPushed = true;
-          }
-        } else {
-          pushUndoSnapshot();
-        }
-      }
-      rowChanges?.delete(col);
-      if (rowChanges?.size === 0) dirtyRows.value.delete(item.sourceIndex);
-      if (hasPendingCellChange) markBatchMutated();
-    }
-    if (!isBatching) {
-      dirtyRows.value = new Map(dirtyRows.value);
-      touchPendingChanges();
-    }
+    stageExistingCell(item, item.sourceIndex, col, oldVal, newVal);
+    if (!isBatching) touchPendingChanges();
     onCellValueChanged?.(rowId, col);
+  }
+
+  function stageExistingCell(item: RowItem, index: number, col: number, oldValue: CellValue | undefined, value: CellValue) {
+    const changes = dirtyRows.value.get(index);
+    recordCellEdit(item, value === oldValue && changes?.size === 1);
+    if (value !== oldValue) {
+      if (changes) changes.set(col, value);
+      else dirtyRows.value.set(index, new Map([[col, value]]));
+      if (useTransaction.value && !transactionActive.value) enterTransaction();
+    } else {
+      changes?.delete(col);
+      if (changes?.size === 0) dirtyRows.value.delete(index);
+    }
+    if (isBatching) markBatchMutated();
+    else triggerRef(dirtyRows);
   }
 
   function stageCellReplacements(changes: readonly import("@/lib/dataGrid/dataGridReplace").DataGridCellReplacement[]): number {
@@ -1516,6 +1569,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     isCancelling = true;
     focusScrollerWithoutScrolling();
     editingCell.value = null;
+    clearCachedPendingChangesIfClean();
     restoreScrollAcrossFrames(restoreScroll);
   }
 
@@ -1748,9 +1802,9 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     }
 
     if (!isCurrent()) return { ok: false, reason: "cancelled" };
-    const snapshot = yield* preparePendingChangesSnapshot();
+    const snapshot = options.skipUndoSnapshot ? undefined : yield* preparePendingChangesSnapshot();
     if (!isCurrent()) return { ok: false, reason: "cancelled" };
-    if (!options.skipUndoSnapshot) pushUndoSnapshot(snapshot);
+    if (snapshot) pushUndoSnapshot(snapshot);
     if (targetIsDraft || targetRowId === null) {
       nextRows = sourceRows.concat(mappedRows);
       nextMeta = sourceMeta.concat(mappedMeta);
@@ -1967,7 +2021,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
   // --- Save/Discard ---
   function isUntouchedNewRow(row: readonly CellValue[], newIndex: number): boolean {
-    return newRowMeta.value[newIndex]?.untouched === true && row.every((value) => value === null);
+    return isUntouchedGridNewRow(row, newRowMeta.value[newIndex]);
   }
 
   function snapshotPendingSaveChanges(): PendingSaveSnapshot {
@@ -1993,6 +2047,14 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       const row = result.value.rows[sourceIndex];
       if (row) {
         for (const [colIdx, value] of changes) {
+          // A revert removes a cell from the pending map. Once the write
+          // succeeds the old baseline becomes a new, unsaved edit.
+          const live = dirtyRows.value.get(sourceIndex);
+          const previous = row[colIdx] ?? null;
+          if (!live?.has(colIdx) && !deletedRows.value.has(sourceIndex) && previous !== value) {
+            if (live) live.set(colIdx, previous);
+            else dirtyRows.value.set(sourceIndex, new Map([[colIdx, previous]]));
+          }
           row[colIdx] = value;
         }
       }
@@ -2122,12 +2184,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   // A keyless save can only be trusted once the server confirms that each
   // predicate it sends addresses a single physical row; the loaded page cannot
   // see rows outside it. Returns the error to fail with, or undefined to allow.
-  async function verifyKeylessGuards(guards: DataGridSaveGuard[], executionSchema?: string, txnSessionId = manualTransactionSessionId.value) {
+  async function verifyKeylessGuards(isCurrent: () => boolean, guards: DataGridSaveGuard[], executionSchema?: string, txnSessionId = manualTransactionSessionId.value) {
     if (!guards.length) return undefined;
     // Without a connection to count against there is no way to verify the
     // predicate, and an unverified keyless write is exactly what must not run.
     if (!hasBackendSaveTarget.value) return KEYLESS_GUARD_UNVERIFIED_ERROR;
     for (const guard of guards) {
+      if (!isCurrent()) return;
       let matched: unknown;
       if (txnSessionId) {
         const results = await api.executeInManualTransaction(txnSessionId, guard.sql, database.value ?? "", executionSchema, 1);
@@ -2186,15 +2249,24 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     const keptNewRows = completed ? [] : snapshot ? keptNewRowsAfter(snapshot) : [...cached.newRows];
     const keptDirtyRows = completed || !snapshot ? new Map<number, Map<number, CellValue>>() : new Map([...cached.dirtyRows].filter(([rowIndex]) => snapshot.dirtyRows.has(rowIndex)));
     const keptDeletedRows = completed || !snapshot ? new Set<number>() : new Set([...cached.deletedRows].filter((rowIndex) => snapshot.deletedRows.has(rowIndex)));
+    const nextEditingCell = completed ? (mounted && editingCell.value ? { ...editingCell.value } : null) : cached.editingCell;
+    const nextEditValue = completed ? (nextEditingCell ? editValue.value : "") : cached.editValue;
+    const nextHasPendingEditorDraft = completed ? (mounted ? hasLivePendingEditorDraft() : false) : cached.hasPendingEditorDraft;
+    const nextQuickEntryDraftRow = completed ? (draftRowHasValue() ? [...quickEntryDraftRow.value] : undefined) : cached.quickEntryDraftRow;
     Object.assign(cached, {
       newRows: keptNewRows,
       newRowMeta: cached.newRowMeta.slice(cached.newRowMeta.length - keptNewRows.length),
       dirtyRows: keptDirtyRows,
       deletedRows: keptDeletedRows,
+      editingCell: nextEditingCell,
+      editValue: nextEditValue,
+      hasPendingEditorDraft: nextHasPendingEditorDraft,
+      quickEntryDraftRow: nextQuickEntryDraftRow,
       saving: false,
-      manualSaveRequired: !completed && snapshot ? true : cached.manualSaveRequired,
+      transactionActive: completed ? transactionActive.value : cached.transactionActive,
+      manualSaveRequired: !completed && snapshot ? true : completed ? false : cached.manualSaveRequired,
     });
-    if (!keptNewRows.length && !keptDirtyRows.size && !keptDeletedRows.size && !cached.quickEntryDraftRow && !cached.editingCell && !cached.scroll) pendingChangesCache.delete(k);
+    if (!keptNewRows.length && !keptDirtyRows.size && !keptDeletedRows.size && !nextQuickEntryDraftRow && !nextEditingCell && !nextHasPendingEditorDraft && !cached.scroll) pendingChangesCache.delete(k);
   }
 
   // Called where a successful save would reload the grid. The grid in the DOM
@@ -2253,13 +2325,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     touchPendingSaves();
   }
 
-  function beginPendingSave(): PendingSaveRecord | undefined {
+  function beginPendingSave(changeCount: number): PendingSaveRecord | undefined {
     const key = currentSaveKey();
     if (!key) return undefined;
     pendingSaveKey = key;
     // Split view: another grid of the same result may be saving too. Its record
     // stays, so both saves settle and report independently.
-    const record: PendingSaveRecord = { id: ++saveRecordSeq, key, running: true, owner: saveOwner, refreshAfter: false, reported: false, live: mounted ? saveWatcher : undefined };
+    const record: PendingSaveRecord = { id: ++saveRecordSeq, key, running: true, changeCount, owner: saveOwner, refreshAfter: false, reported: false, live: mounted ? saveWatcher : undefined };
     pendingSaves.set(key, [...(pendingSaves.get(key) ?? []), record]);
     currentRecord = record;
     touchPendingSaves();
@@ -2350,13 +2422,26 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     return operations.length === 1 ? operations[0] : "DATA CHANGE";
   }
 
-  async function recordDataGridHistory(statements: string[], rollbackStatements: string[], elapsed: number, snapshot: PendingSaveSnapshot, historyResult?: { affected_rows?: number; success?: boolean; error?: string }) {
-    if (!connectionId.value || !tableMeta.value) return;
-    const connName = connectionStore.getConfig(connectionId.value)?.name || "";
+  // A completed statement belongs in the original table's history even
+  // when the user has already switched to another result.
+  function captureHistoryTarget() {
+    return {
+      connectionId: connectionId.value,
+      database: database.value,
+      databaseType: databaseType.value,
+      schema: tableMeta.value?.schema,
+      table: tableMeta.value?.tableName,
+      target: tableHistoryTarget(),
+    };
+  }
+
+  async function recordDataGridHistory(owner: ReturnType<typeof captureHistoryTarget>, statements: string[], rollbackStatements: string[], elapsed: number, snapshot: PendingSaveSnapshot, historyResult?: { affected_rows?: number; success?: boolean; error?: string }) {
+    if (!owner.connectionId || !owner.table) return;
+    const connName = connectionStore.getConfig(owner.connectionId)?.name || "";
     const success = historyResult?.success ?? true;
     const details = {
-      schema: tableMeta.value.schema,
-      table: tableMeta.value.tableName,
+      schema: owner.schema,
+      table: owner.table,
       inserted_rows: snapshot.newRows.length,
       updated_rows: snapshot.dirtyRows.size,
       deleted_rows: snapshot.deletedRows.size,
@@ -2365,26 +2450,26 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       error: success ? undefined : historyResult?.error,
     };
     await historyStore.add({
-      connection_id: connectionId.value,
+      connection_id: owner.connectionId,
       connection_name: connName,
-      database: database.value ?? "",
+      database: owner.database ?? "",
       sql: statements.join("\n"),
       execution_time_ms: elapsed,
       success,
       error: success ? undefined : historyResult?.error,
       activity_kind: "data_change",
       operation: dataChangeOperation(snapshot),
-      target: tableHistoryTarget(),
+      target: owner.target,
       affected_rows: success ? (historyResult?.affected_rows ?? statements.length) : undefined,
       rollback_sql: success && rollbackStatements.length ? rollbackStatements.join("\n") : undefined,
       details_json: JSON.stringify(details),
     });
   }
 
-  async function recordFailedDataGridHistory(statements: string[], rollbackStatements: string[], start: number, snapshot: PendingSaveSnapshot, error: unknown) {
-    const message = normalizeDataGridSaveError(databaseType.value, error);
+  async function recordFailedDataGridHistory(owner: ReturnType<typeof captureHistoryTarget>, statements: string[], rollbackStatements: string[], start: number, snapshot: PendingSaveSnapshot, error: unknown) {
+    const message = normalizeDataGridSaveError(owner.databaseType, error);
     try {
-      await recordDataGridHistory(statements, rollbackStatements, Date.now() - start, snapshot, {
+      await recordDataGridHistory(owner, statements, rollbackStatements, Date.now() - start, snapshot, {
         success: false,
         error: message,
       });
@@ -2436,13 +2521,14 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   // new payload replaces the grid) and the current sort, page and filters are
   // the view the user is returning to.
   async function refreshCurrentData() {
+    const isCurrent = captureSaveOwner();
     options.prepareFullReload?.();
     try {
-      await options.refreshSavedRows?.({ dirtyRows: new Map(), columns: result.value.columns, rows: result.value.rows });
+      await options.refreshSavedRows?.({ isCurrent, dirtyRows: new Map(), columns: result.value.columns, rows: result.value.rows });
     } catch (error) {
       console.warn("[DBX] failed to refresh saved data grid rows", error);
     }
-    reloadCurrentData();
+    if (isCurrent()) reloadCurrentData();
   }
 
   function completeConditionalUpdate(execution: ConditionalUpdateExecution) {
@@ -2576,6 +2662,26 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     }
   }
 
+  // A grid can survive a result replacement. Its save key alone cannot
+  // distinguish a new sort/filter/page that reuses the same source indexes.
+  let resultRevision = 0;
+  let deferredReload = false;
+  function captureSaveOwner() {
+    const revision = resultRevision;
+    const key = currentSaveKey();
+    const connection = connectionId.value;
+    const db = database.value;
+    const tableName = tableMeta.value?.tableName;
+    const schema = tableMeta.value?.schema;
+    return () => {
+      if (tableMeta.value?.tableName !== tableName || tableMeta.value?.schema !== schema) return false;
+      if (revision !== resultRevision || key !== currentSaveKey() || connection !== connectionId.value || db !== database.value) return false;
+      // A promise may settle before the rows watcher runs in this tick.
+      const payload = result.value;
+      return payload.rows === previousResultRows || !dataGridRowsIdentityChanged(previousResultRows, payload.rows, payload.appended_from_row_count);
+    };
+  }
+
   async function saveChanges(saveOptions: SaveChangesOptions = {}) {
     if (!editable.value) return;
     if (saveOptions.autoSave && manualSaveRequired.value) return;
@@ -2583,6 +2689,8 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       if (saveOptions.autoSave) pendingAutoSaveRequested = true;
       return;
     }
+    const isCurrent = captureSaveOwner();
+    const version = pendingChangesVersion.value;
     const snapshot = snapshotPendingSaveChanges();
     if (!hasPendingSaveChanges(snapshot)) {
       if (snapshot.newRowRefs.length > 0) {
@@ -2601,6 +2709,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         return;
       }
     }
+    if (!isCurrent() || isSaving.value) return;
     const customHandlerProductionContext = productionContextForDatabase(connection, database.value);
     if (customHandler && customHandlerProductionContext.active) {
       // Custom data sources may not expose SQL, but their row mutations still need the same production interlock.
@@ -2616,16 +2725,39 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       });
       if (!confirmed) return;
     }
-    if (!editable.value) return;
+    if (!editable.value || !isCurrent() || isSaving.value || pendingChangesVersion.value !== version) return;
     if (customHandler && snapshot.newRows.length > 0 && customHandler.supportsInsert !== true && customHandler.canInsert !== true) {
       saveError.value = i18n.global.t("grid.insertRowsNotSupported");
       return;
     }
     saveError.value = "";
     previewValidationMessage.value = "";
+    clearScrollSnapshotTimer();
     setLocalSaveBusy(true);
-    const saveRecord = beginPendingSave();
+    const saveRecord = beginPendingSave(snapshot.newRows.length + snapshot.dirtyRows.size + snapshot.deletedRows.size);
+    // Only release this operation. The replacement owns its own history,
+    // cached pending changes, errors and queued quick-entry edits.
+    function stopIfReplaced() {
+      if (isCurrent()) return false;
+      snapshot.newRowRefs.forEach((row) => savingNewRows.delete(row));
+      if (saveRecord) {
+        saveRecord.running = false;
+        dropPendingSave(saveRecord);
+        if (currentRecord === saveRecord) currentRecord = undefined;
+        saveRecord.live?.settled();
+      }
+      setLocalSaveBusy(false);
+      return true;
+    }
+
+    async function failPreparation(error: unknown) {
+      if (stopIfReplaced()) return;
+      saveError.value = normalizeDataGridSaveError(databaseType.value, error);
+      await finishInterruptedSaveChanges(snapshot, saveRecord);
+    }
+
     snapshot.newRowRefs.forEach((row) => savingNewRows.add(row));
+    savingStructure.value = snapshot.newRowRefs.length > 0 || snapshot.deletedRows.size > 0;
     const shouldReloadAfterSave = snapshot.newRows.length > 0 || snapshot.deletedRows.size > 0;
     // SQL saves may update columns the client can't predict (e.g. an ON UPDATE CURRENT_TIMESTAMP
     // column or a trigger), so reload after a pure row update too. Custom (non-SQL) data sources
@@ -2651,10 +2783,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         try {
           if (!customHandler.preview) throw new Error("This data source cannot safely preview the pending changes.");
           statements = await customHandler.preview(customChanges);
+          if (stopIfReplaced()) return;
           if (statements.length === 0) throw new Error("This data source did not produce a safe mutation preview.");
         } catch (e: any) {
-          saveError.value = normalizeDataGridSaveError(databaseType.value, e);
-          await finishInterruptedSaveChanges(snapshot, saveRecord);
+          await failPreparation(e);
           return;
         }
         const saveConfirmed = await confirmSaveRequest({
@@ -2664,6 +2796,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
           targetLabel: customHandler.targetLabel,
           statements,
         });
+        if (stopIfReplaced()) return;
         if (!saveConfirmed) {
           await finishInterruptedSaveChanges(snapshot, saveRecord);
           return;
@@ -2672,11 +2805,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       try {
         await customHandler.save(customChanges);
       } catch (e: any) {
+        if (stopIfReplaced()) return;
         saveError.value = normalizeDataGridSaveError(databaseType.value, e);
         if (customHandler.reloadOnFailure && shouldReloadAfterSave) reloadCurrentData();
         await finishInterruptedSaveChanges(snapshot, saveRecord);
         return;
       }
+      if (stopIfReplaced()) return;
       snapshot.newRowRefs.forEach((row) => savingNewRows.delete(row));
       customHandler.applySavedChanges?.({ dirtyRows: snapshot.dirtyRows, columns: result.value.columns });
       applyDirtyRowsToResult(snapshot);
@@ -2684,9 +2819,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       clearSavedPendingChanges(snapshot);
       if (!hasPendingChanges.value) exitTransaction();
       clearPendingChangeHistory();
-      if (shouldReloadAfterSave) {
-        reloadCurrentData();
-      }
+      reloadWhenClean(shouldReloadAfterSave, reloadCurrentData);
       // Custom saves must release the registry record before the queued
       // quick-entry save below runs, exactly like the SQL success path (#13226).
       onPendingSaveSettled(snapshot, true, saveRecord);
@@ -2697,10 +2830,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     try {
       if (options.prepareSaveBaseline) await options.prepareSaveBaseline(snapshot);
     } catch (error) {
-      saveError.value = normalizeDataGridSaveError(databaseType.value, error);
-      await finishInterruptedSaveChanges(snapshot, saveRecord);
+      await failPreparation(error);
       return;
     }
+    if (stopIfReplaced()) return;
     // SQL preparation may enrich a copy of the table metadata (Spark partition
     // comments). Track the original table to detect a target change while saving.
     const saveTarget = tableMeta.value;
@@ -2710,11 +2843,11 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       try {
         preparedSave = await prepareSaveStatements(stmtOptions);
       } catch (e: any) {
-        saveError.value = normalizeDataGridSaveError(databaseType.value, e);
-        await finishInterruptedSaveChanges(snapshot, saveRecord);
+        await failPreparation(e);
         return;
       }
     }
+    if (stopIfReplaced()) return;
     if (preparedSave?.validationError) {
       if (saveOptions.autoSave) {
         // Autosave can run while a new row is still being filled. Keep the
@@ -2739,23 +2872,23 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     if (options.ensureManualTransactionSession?.value && hasBackendSaveTarget.value) {
       try {
         txnSessionId = await options.ensureManualTransactionSession.value();
+        if (stopIfReplaced()) return;
         if (!txnSessionId) throw new Error("Manual transaction session was not initialized");
       } catch (error) {
-        saveError.value = normalizeDataGridSaveError(databaseType.value, error);
-        await finishInterruptedSaveChanges(snapshot, saveRecord);
+        await failPreparation(error);
         return;
       }
     }
     try {
-      const guardError = await verifyKeylessGuards(preparedSave?.keylessGuards ?? [], preparedSave?.executionSchema, txnSessionId);
+      const guardError = await verifyKeylessGuards(isCurrent, preparedSave?.keylessGuards ?? [], preparedSave?.executionSchema, txnSessionId);
+      if (stopIfReplaced()) return;
       if (guardError) {
         saveError.value = guardError;
         await finishInterruptedSaveChanges(snapshot, saveRecord);
         return;
       }
     } catch (e: any) {
-      saveError.value = normalizeDataGridSaveError(databaseType.value, e);
-      await finishInterruptedSaveChanges(snapshot, saveRecord);
+      await failPreparation(e);
       return;
     }
     const productionAssessment = assessProductionSql(stmts.join(";\n"), connection, database.value);
@@ -2772,6 +2905,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         productionDatabases: productionAssessment.databases,
         source: i18n.global.t("readOnlyUnlock.sourceDataEditor"),
       });
+      if (stopIfReplaced()) return;
       if (!confirmed) {
         await finishInterruptedSaveChanges(snapshot, saveRecord);
         return;
@@ -2794,6 +2928,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         targetLabel: tableMeta.value?.tableName,
         statements: stmts,
       });
+      if (stopIfReplaced()) return;
       if (!saveConfirmed) {
         await finishInterruptedSaveChanges(snapshot, saveRecord);
         return;
@@ -2804,6 +2939,14 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       return;
     }
     const start = Date.now();
+    const usesRowId = (resolvedDatabaseType.value === "oracle" || resolvedDatabaseType.value === "oceanbase-oracle") && usesSyntheticRowIdKey(resolvedDatabaseType.value, stmtOptions?.tableMeta.primaryKeys ?? []) && !joinedWriteTargets.value?.length;
+    const historyTarget = captureHistoryTarget();
+    async function failExecution(error: unknown) {
+      const message = await recordFailedDataGridHistory(historyTarget, stmts, rollbackStmts, start, snapshot, error);
+      if (stopIfReplaced()) return;
+      saveError.value = message;
+      await finishInterruptedSaveChanges(snapshot, saveRecord);
+    }
     let apiResult: { affected_rows?: number } | undefined;
     let singleStatementAffectedRows: number | undefined;
     console.info("[DBX][dataGrid:save-statements]", {
@@ -2823,8 +2966,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         };
         if (stmts.length === 1 && results.length === 1) singleStatementAffectedRows = results[0]?.affected_rows;
       } catch (e: any) {
-        saveError.value = await recordFailedDataGridHistory(stmts, rollbackStmts, start, snapshot, e);
-        await finishInterruptedSaveChanges(snapshot, saveRecord);
+        await failExecution(e);
         return;
       }
     } else if (useTransaction.value && stmts.length > 1 && hasBackendSaveTarget.value) {
@@ -2833,8 +2975,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
           ? await api.executeInTransaction(connectionId.value!, database.value ?? "", stmts, preparedSave?.executionSchema, undefined, preparedSave.boundStatements)
           : await api.executeInTransaction(connectionId.value!, database.value ?? "", stmts, preparedSave?.executionSchema);
       } catch (e: any) {
-        saveError.value = await recordFailedDataGridHistory(stmts, rollbackStmts, start, snapshot, e);
-        await finishInterruptedSaveChanges(snapshot, saveRecord);
+        await failExecution(e);
         return;
       }
     } else if (hasBackendSaveTarget.value) {
@@ -2844,64 +2985,48 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
           : await api.executeBatch(connectionId.value!, database.value ?? "", stmts, preparedSave?.executionSchema);
         if (stmts.length === 1) singleStatementAffectedRows = apiResult?.affected_rows;
       } catch (e: any) {
-        saveError.value = await recordFailedDataGridHistory(stmts, rollbackStmts, start, snapshot, e);
-        await finishInterruptedSaveChanges(snapshot, saveRecord);
+        await failExecution(e);
         return;
       }
     } else if (onExecuteSql.value) {
+      const execute = onExecuteSql.value;
       try {
         for (const sqlStmt of stmts) {
-          await onExecuteSql.value(sqlStmt);
+          if (stopIfReplaced()) return;
+          await execute(sqlStmt);
         }
       } catch (e: any) {
-        saveError.value = await recordFailedDataGridHistory(stmts, rollbackStmts, start, snapshot, e);
-        await finishInterruptedSaveChanges(snapshot, saveRecord);
+        await failExecution(e);
         return;
       }
     }
-    const missedSingleRowIdUpdate =
-      (resolvedDatabaseType.value === "oracle" || resolvedDatabaseType.value === "oceanbase-oracle") &&
-      usesSyntheticRowIdKey(resolvedDatabaseType.value, stmtOptions?.tableMeta.primaryKeys ?? []) &&
-      !joinedWriteTargets.value?.length &&
-      snapshot.dirtyRows.size === 1 &&
-      snapshot.newRows.length === 0 &&
-      snapshot.deletedRows.size === 0 &&
-      stmts.length === 1 &&
-      /^\s*UPDATE\b/i.test(stmts[0]!) &&
-      singleStatementAffectedRows === 0;
+    const missedSingleRowIdUpdate = usesRowId && snapshot.dirtyRows.size === 1 && snapshot.newRows.length === 0 && snapshot.deletedRows.size === 0 && stmts.length === 1 && /^\s*UPDATE\b/i.test(stmts[0]!) && singleStatementAffectedRows === 0;
     if (missedSingleRowIdUpdate) {
-      manualSaveRequired.value = true;
-      saveError.value = await recordFailedDataGridHistory(stmts, rollbackStmts, start, snapshot, new Error(i18n.global.t("grid.rowIdUpdateConflict")));
-      await finishInterruptedSaveChanges(snapshot, saveRecord);
+      if (isCurrent()) manualSaveRequired.value = true;
+      await failExecution(new Error(i18n.global.t("grid.rowIdUpdateConflict")));
       return;
     }
     // Anonymous PL/SQL reports zero for an unknown JDBC update count; its
     // SQL%ROWCOUNT guard owns concurrency checks. Only compare plain DELETEs.
-    const rowIdDeleteCountKnown =
-      (resolvedDatabaseType.value === "oracle" || resolvedDatabaseType.value === "oceanbase-oracle") &&
-      usesSyntheticRowIdKey(resolvedDatabaseType.value, stmtOptions?.tableMeta.primaryKeys ?? []) &&
-      !joinedWriteTargets.value?.length &&
-      snapshot.dirtyRows.size === 0 &&
-      snapshot.newRows.length === 0 &&
-      snapshot.deletedRows.size > 0 &&
-      stmts.length === snapshot.deletedRows.size &&
-      stmts.every((statement) => /^\s*DELETE\s+FROM\b/i.test(statement));
+    const rowIdDeleteCountKnown = usesRowId && snapshot.dirtyRows.size === 0 && snapshot.newRows.length === 0 && snapshot.deletedRows.size > 0 && stmts.length === snapshot.deletedRows.size && stmts.every((statement) => /^\s*DELETE\s+FROM\b/i.test(statement));
     const actualDeletedRows = apiResult?.affected_rows;
     const deleteConflict =
       rowIdDeleteCountKnown && typeof actualDeletedRows === "number" && Number.isInteger(actualDeletedRows) && actualDeletedRows >= 0 && actualDeletedRows < snapshot.deletedRows.size
         ? i18n.global.t("grid.rowIdDeleteConflict", { actual: actualDeletedRows, expected: snapshot.deletedRows.size })
         : undefined;
     try {
-      await recordDataGridHistory(stmts, rollbackStmts, Date.now() - start, snapshot, deleteConflict ? { ...apiResult, success: false, error: deleteConflict } : apiResult);
+      await recordDataGridHistory(historyTarget, stmts, rollbackStmts, Date.now() - start, snapshot, deleteConflict ? { ...apiResult, success: false, error: deleteConflict } : apiResult);
     } catch (e) {
       console.warn("[DBX] failed to record data grid history", e);
     }
+    if (stopIfReplaced()) return;
     applyDirtyRowsToResult(snapshot);
     options.onResultPayloadMutated?.();
     let savedRowsRefreshed = false;
     if (!joinedWriteTargets.value?.length && !txnSessionId && !shouldReloadAfterSave && snapshot.dirtyRows.size > 0 && options.refreshSavedRows) {
       try {
         savedRowsRefreshed = await options.refreshSavedRows({
+          isCurrent,
           dirtyRows: snapshot.dirtyRows,
           columns: result.value.columns,
           rows: result.value.rows,
@@ -2910,26 +3035,34 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         console.warn("[DBX] failed to refresh saved data grid rows", error);
       }
     }
+    if (stopIfReplaced()) return;
     snapshot.newRowRefs.forEach((row) => savingNewRows.delete(row));
     clearSavedPendingChanges(snapshot);
     if (!hasPendingChanges.value) exitTransaction();
     clearPendingChangeHistory();
     // Notify before reload can replace the rows and clear their error state.
     if (deleteConflict) options.onSaveConflict?.(deleteConflict);
-    if (shouldReloadAfterSqlSave && !savedRowsRefreshed) {
-      reloadAfterSave(saveRecord);
-    }
+    reloadWhenClean(shouldReloadAfterSqlSave && !savedRowsRefreshed, () => reloadAfterSave(saveRecord));
     // Settle first: a queued quick-entry auto-save must start after this save,
     // not be swallowed by the still-running registry record (#13226).
     onPendingSaveSettled(snapshot, true, saveRecord);
     await finishSaveChanges(snapshot);
     // These deletes reached a terminal result. Refresh and report the mismatch
     // instead of leaving a missing ROWID queued for an impossible retry.
-    if (deleteConflict) saveError.value = deleteConflict;
+    if (deleteConflict && isCurrent()) saveError.value = deleteConflict;
+  }
+
+  // Replacing the rows now would discard edits made during the write. Keep
+  // the reload owed even if the next save can refresh just its own rows.
+  function reloadWhenClean(requested: boolean, reload: () => void) {
+    if (!requested && !deferredReload) return;
+    deferredReload = hasPendingChanges.value;
+    if (!deferredReload) reload();
   }
 
   function discardChanges() {
     if (isConditionalUpdateActive.value) return;
+    clearScrollSnapshotTimer();
     manualSaveRequired.value = false;
     dirtyRows.value = new Map();
     newRows.value = [];
@@ -2939,24 +3072,32 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     queuedAutoSaveChanges.clear();
     editingCell.value = null;
     clearPendingChangeHistory();
+    clearCachedPendingChanges(true);
+    options.onChangesDiscarded?.();
     touchPendingChanges();
     exitTransaction();
+    reloadWhenClean(false, reloadCurrentData);
   }
 
   // Pending changes reference rows by sourceIndex. Replacements (different WHERE,
   // sort, normal pagination, refresh) invalidate them; prefix-only appends do not.
   let previousResultRows = result.value.rows;
   watch(
-    () => [result.value.rows, (result.value as { appended_from_row_count?: number }).appended_from_row_count] as const,
+    () => [result.value.rows, result.value.appended_from_row_count] as const,
     ([rows, appendedFromRowCount]) => {
       if (!dataGridRowsIdentityChanged(previousResultRows, rows, appendedFromRowCount)) {
         previousResultRows = rows;
         return;
       }
       previousResultRows = rows;
+      resultRevision++;
+      savingStructure.value = false;
+      deferredReload = false;
+      pendingAutoSaveRequested = false;
       pendingScrollRestore = undefined;
       clearTabSwitchScrollProvenance();
       discardChanges();
+      clearCachedPendingChanges(false);
     },
   );
 
@@ -2970,7 +3111,8 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     const scroll = includeScroll ? (readScrollPosition() ?? pendingScrollRestore) : undefined;
     if (includeScroll) pendingScrollRestore = scroll;
     const quickEntryDraftRowSnapshot = draftRowHasValue() ? [...quickEntryDraftRow.value] : undefined;
-    if (!hasPendingChanges.value && newRows.value.length === 0 && !quickEntryDraftRowSnapshot && !(includeEditing && editingCell.value) && !scroll) {
+    const hasEditorDraft = includeEditing ? hasLivePendingEditorDraft() : false;
+    if (dirtyRows.value.size === 0 && newRows.value.length === 0 && deletedRows.value.size === 0 && !quickEntryDraftRowSnapshot && !(includeEditing && editingCell.value) && !hasEditorDraft && !scroll) {
       pendingChangesCache.delete(k);
       return;
     }
@@ -2983,6 +3125,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       deletedRows: new Set(deletedRows.value),
       editingCell: includeEditing && editingCell.value ? { ...editingCell.value } : null,
       editValue: editValue.value,
+      hasPendingEditorDraft: hasEditorDraft,
       transactionActive: transactionActive.value,
       scroll,
       scrollFromTabSwitch: scroll ? scrollSnapshotFromTabSwitch : false,
@@ -3023,7 +3166,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       cacheKey: () => cacheKey?.value,
       state: () => {
         if (isSaving.value) return "saving";
-        return hasPendingChanges.value || options.hasPendingEditorDraft?.() || draftRowHasValue() ? "pending" : undefined;
+        return hasLivePendingGridChanges() || hasLivePendingEditorDraft() || draftRowHasValue() ? "pending" : undefined;
       },
     });
     onMounted(() => {
@@ -3037,10 +3180,12 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       componentActive = true;
       mounted = true;
       restorePendingSnapshotFocus();
+      clearCachedPendingChangesIfClean();
       claimPendingSave();
       adoptRunningSave();
     });
     onDeactivated(() => {
+      clearScrollSnapshotTimer();
       if (currentRecord) releasePendingSaveRecord(currentRecord);
       if (!isSaving.value) persistGridState();
       componentActive = false;
@@ -3051,6 +3196,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     // restored if a new DataGrid instance is created for the same tab
     // (e.g. after result eviction + reload).
     onBeforeUnmount(() => {
+      clearScrollSnapshotTimer();
       livePendingChanges.delete(pendingChangesOwner);
       if (currentRecord) releasePendingSaveRecord(currentRecord);
       // Persist even mid-save: the snapshot is marked `saving`, so a grid that
@@ -3188,6 +3334,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     restorePendingSnapshotFocus,
     adoptRunningSave,
     adoptedSave,
+    adoptedSaveChangeCount,
     syncHeaderScroll: (headerRef: Ref<HTMLDivElement | undefined>) => (e: Event) => {
       if (headerRef.value) {
         headerRef.value.scrollLeft = (e.target as HTMLElement).scrollLeft;

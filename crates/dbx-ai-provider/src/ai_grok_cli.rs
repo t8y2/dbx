@@ -830,6 +830,7 @@ mod tests {
                 program: "dbx-mcp-server".to_string(),
                 args: vec!["--stdio".to_string()],
             }),
+            plugin_enabled_tools: Vec::new(),
         }
     }
 

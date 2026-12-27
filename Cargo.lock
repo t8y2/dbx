@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "dbx"
-version = "0.6.78"
+version = "0.6.85"
 dependencies = [
  "anyhow",
  "axum",
@@ -2179,7 +2179,9 @@ dependencies = [
  "dbx-tauri-schema",
  "deadpool-postgres",
  "dirs",
+ "flate2",
  "font-kit",
+ "fs2",
  "futures",
  "grep",
  "gtk",
@@ -2193,6 +2195,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "object",
  "percent-encoding",
  "portpicker",
  "redis",
@@ -2201,6 +2204,7 @@ dependencies = [
  "russh",
  "rust_decimal",
  "rustls 0.23.43",
+ "same-file",
  "semver",
  "serde",
  "serde_json",
@@ -2208,6 +2212,7 @@ dependencies = [
  "sha2 0.10.9",
  "sys-locale",
  "sysinfo",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -2226,11 +2231,15 @@ dependencies = [
  "tokio-postgres",
  "tokio-util",
  "uuid",
+ "webkit2gtk",
  "webview2-com",
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-sys 0.61.2",
+ "winreg",
+ "wl-clipboard-rs",
  "wry",
+ "x11rb",
  "zip",
 ]
 
@@ -2254,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.149"
+version = "0.4.156"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2277,6 +2286,7 @@ dependencies = [
  "arc-swap",
  "argon2",
  "async-trait",
+ "aws-lc-rs",
  "base64 0.22.1",
  "bytes",
  "calamine",
@@ -2306,6 +2316,7 @@ dependencies = [
  "minijinja",
  "mongodb",
  "mysql_async",
+ "mysql_common",
  "nix 0.31.3",
  "notify",
  "percent-encoding",
@@ -2319,6 +2330,7 @@ dependencies = [
  "rumqttc",
  "rusqlite",
  "rustls 0.23.43",
+ "rustls-native-certs 0.8.4",
  "rustls-pemfile 2.2.0",
  "secret-service",
  "serde",
@@ -2333,7 +2345,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls 0.26.4",
  "tokio-util",
+ "url",
  "uuid",
  "webpki-roots 0.26.11",
  "windows-sys 0.61.2",
@@ -2477,6 +2491,7 @@ dependencies = [
 name = "dbx-driver-sqlserver"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "dbx-driver-support",
  "dbx-sql-core",
@@ -2484,8 +2499,11 @@ dependencies = [
  "dbx-types",
  "futures",
  "log",
+ "open",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sqlparser",
  "tiberius",
  "tokio",
@@ -2580,6 +2598,7 @@ dependencies = [
  "uuid",
  "webpki-roots 0.26.11",
  "windows-sys 0.61.2",
+ "zeroize",
  "zip",
  "zstd",
 ]
@@ -2601,7 +2620,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.149"
+version = "0.4.156"
 dependencies = [
  "async-trait",
  "axum",
@@ -2640,6 +2659,7 @@ dependencies = [
  "reqwest 0.12.28",
  "semver",
  "serde",
+ "serde_json",
  "tokio",
  "uuid",
  "windows-sys 0.61.2",
@@ -2788,7 +2808,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-web"
-version = "0.6.78"
+version = "0.6.85"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -4699,7 +4719,7 @@ dependencies = [
  "tokio",
  "tokio-rustls 0.26.4",
  "tower-service",
- "webpki-roots 1.0.9",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -5886,7 +5906,7 @@ dependencies = [
  "tokio-util",
  "typed-builder",
  "uuid",
- "webpki-roots 1.0.9",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -5952,7 +5972,7 @@ dependencies = [
 [[package]]
 name = "mysql-common-derive"
 version = "0.32.2"
-source = "git+https://github.com/t8y2/rust_mysql_common.git?rev=47740d85a8277167a5717afac785d37b46a36296#47740d85a8277167a5717afac785d37b46a36296"
+source = "git+https://github.com/zipg/rust_mysql_common.git?rev=1f8d4bd7a0e2bfe4d975ec12c5df34f2e245a990#1f8d4bd7a0e2bfe4d975ec12c5df34f2e245a990"
 dependencies = [
  "darling 0.23.0",
  "heck 0.5.0",
@@ -5969,7 +5989,7 @@ dependencies = [
 [[package]]
 name = "mysql_async"
 version = "0.37.0"
-source = "git+https://github.com/t8y2/mysql_async.git?rev=4cd84d86bb86b060320ce3459561e8093e4422fa#4cd84d86bb86b060320ce3459561e8093e4422fa"
+source = "git+https://github.com/t8y2/mysql_async.git?rev=9841c72453e613c0ea5b3bbda703e7ca9a562440#9841c72453e613c0ea5b3bbda703e7ca9a562440"
 dependencies = [
  "bytes",
  "crossbeam-queue",
@@ -5992,13 +6012,13 @@ dependencies = [
  "tokio-util",
  "twox-hash",
  "url",
- "webpki-roots 1.0.9",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
 name = "mysql_common"
 version = "0.38.0"
-source = "git+https://github.com/t8y2/rust_mysql_common.git?rev=47740d85a8277167a5717afac785d37b46a36296#47740d85a8277167a5717afac785d37b46a36296"
+source = "git+https://github.com/zipg/rust_mysql_common.git?rev=1f8d4bd7a0e2bfe4d975ec12c5df34f2e245a990#1f8d4bd7a0e2bfe4d975ec12c5df34f2e245a990"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.1",
@@ -7224,7 +7244,7 @@ dependencies = [
 [[package]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=5aee0b0e8d211057fca72932e612efdf5aa2c125#5aee0b0e8d211057fca72932e612efdf5aa2c125"
+source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=1355172b499c96a370622ba4f6fbe3f00580a693#1355172b499c96a370622ba4f6fbe3f00580a693"
 dependencies = [
  "base64 0.23.0",
  "byteorder",
@@ -7244,7 +7264,7 @@ dependencies = [
 [[package]]
 name = "postgres-types"
 version = "0.2.14"
-source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=5aee0b0e8d211057fca72932e612efdf5aa2c125#5aee0b0e8d211057fca72932e612efdf5aa2c125"
+source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=1355172b499c96a370622ba4f6fbe3f00580a693#1355172b499c96a370622ba4f6fbe3f00580a693"
 dependencies = [
  "bytes",
  "chrono",
@@ -7911,7 +7931,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams 0.4.2",
  "web-sys",
- "webpki-roots 1.0.9",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -10365,7 +10385,7 @@ dependencies = [
 [[package]]
 name = "tokio-postgres"
 version = "0.7.18"
-source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=5aee0b0e8d211057fca72932e612efdf5aa2c125#5aee0b0e8d211057fca72932e612efdf5aa2c125"
+source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=1355172b499c96a370622ba4f6fbe3f00580a693#1355172b499c96a370622ba4f6fbe3f00580a693"
 dependencies = [
  "async-trait",
  "byteorder",
@@ -11398,9 +11418,9 @@ dependencies = [
 
 [[package]]
 name = "webpki-root-certs"
-version = "1.0.9"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b96554aa2acc8ccdb7e1c9a58a7a68dd5d13bccc69cd124cb09406db612a1c9b"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -11411,14 +11431,14 @@ version = "0.26.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
 dependencies = [
- "webpki-roots 1.0.9",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.9"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -12107,9 +12127,9 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wl-clipboard-rs"
-version = "0.9.3"
+version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9651471a32e87d96ef3a127715382b2d11cc7c8bb9822ded8a7cc94072eb0a3"
+checksum = "959c7ac3b8afde864f7a7448ac16f29b2b83350b7eccbf77fb781c3999aa6848"
 dependencies = [
  "libc",
  "log",

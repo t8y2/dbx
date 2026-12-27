@@ -1,15 +1,16 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { ref, type ShallowRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useToast } from "@/composables/useToast";
 import type { useSettingsStore } from "@/stores/settingsStore";
-import type { createQueryEditorExecutionViewportOwnership } from "@/lib/editor/queryEditorExecutionViewport";
-import { executionCandidateForMode, type SqlExecutionSnapshot, type SqlExecutionOverride, type SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
-import { buildExecutionCandidates, hasMultipleExecutionTargets, supportsExecutionTargetPicker } from "@/lib/sql/sqlStatementRanges";
+import { isAutomaticSearchSelection, type createQueryEditorExecutionViewportOwnership } from "@/lib/editor/queryEditorExecutionViewport";
+import { executionCandidateForMode, resolveSelectionExecutionSql, type SqlExecutionSnapshot, type SqlExecutionOverride, type SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
+import { matchingStatementCache, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
+import { buildExecutionCandidates, fullSqlRange, splitSqlStatementRanges, hasMultipleExecutionTargets, supportsExecutionTargetPicker } from "@/lib/sql/sqlStatementRanges";
 import type { QueryEditorProps } from "./queryEditorTypes";
 
 interface RequestExecuteOptions {
-  ignoreSelection?: boolean;
   bypassPicker?: boolean;
   openInNewResultTab?: boolean;
   forceExecuteAll?: boolean;
@@ -24,13 +25,15 @@ interface QueryEditorExecutionOptions {
   settingsStore: ReturnType<typeof useSettingsStore>;
   executionViewportOwnership: ReturnType<typeof createQueryEditorExecutionViewportOwnership>;
   sqlStatementParameterOptions: () => Parameters<typeof buildExecutionCandidates>[3];
+  statementCache: () => ExecutableStatementRangeCache | null;
+  supportsMultiRangeExecution: () => boolean;
   setPreviewRange: (range: { from: number; to: number } | null) => void;
   emitExecutionRequest: (source: SqlExecutionOverride, openInNewResultTab?: boolean, noClientTimeout?: boolean) => void;
   onExecute: (source: SqlExecutionOverride) => void;
 }
 
 export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
-  const { props, view, editorRef, settingsStore, executionViewportOwnership, sqlStatementParameterOptions, setPreviewRange, emitExecutionRequest, onExecute } = options;
+  const { props, view, editorRef, settingsStore, executionViewportOwnership, sqlStatementParameterOptions, statementCache, supportsMultiRangeExecution, setPreviewRange, emitExecutionRequest, onExecute } = options;
   const { t } = useI18n();
   const { toast } = useToast();
 
@@ -51,7 +54,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
    */
   function captureExecutionSnapshot(): SqlExecutionSnapshot | undefined {
     const currentView = view.value;
-    if (!currentView || currentView.state.selection.main.empty) return undefined;
+    if (!currentView || !hasManualExecutionSelection(currentView)) return undefined;
     return sqlExecutionSnapshotFromView(currentView);
   }
 
@@ -60,8 +63,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     executionViewportOwnership.cancelPendingRequest();
     const currentView = view.value;
     if (!currentView) return false;
-    currentView.focus();
-    return requestExecuteFromView(currentView, currentView.state.selection.main.head, options);
+    return requestExecuteFromView(currentView, options);
   }
 
   function requestExecuteInNewResultTab() {
@@ -71,32 +73,45 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
 
   function requestExecuteAll(options: Omit<RequestExecuteOptions, "forceExecuteAll"> = {}) {
     if (props.isExecuting) return false;
-    return requestExecute({ ...options, ignoreSelection: true, forceExecuteAll: true, bypassPicker: true });
+    return requestExecute({ ...options, forceExecuteAll: true, bypassPicker: true });
   }
 
-  function requestExecuteFromView(currentView: EditorViewType, cursorPos: number, options: RequestExecuteOptions = {}) {
-    const selection = currentView.state.selection.main;
-    if (!options.ignoreSelection && !options.forceExecuteAll && !selection.empty) {
-      // Has manual selection → execute directly, skip picker.
-      emitExecutionRequest(sqlExecutionSnapshotFromView(currentView), options.openInNewResultTab, options.noClientTimeout);
+  function requestExecuteFromView(currentView: EditorViewType, options: RequestExecuteOptions) {
+    // A manual selection wins for every entry, "execute all" included: that
+    // entry means the whole document only when nothing is selected (#17415).
+    if (hasManualExecutionSelection(currentView)) {
+      // Capture every range before focus can resync the native selection.
+      const snapshot = sqlExecutionSnapshotFromView(currentView);
+      currentView.focus();
+      emitExecutionRequest(snapshot, options.openInNewResultTab, options.noClientTimeout);
       return true;
     }
+    currentView.focus();
+    const cursorPos = currentView.state.selection.main.head;
     if (!supportsExecutionTargetPicker(props.databaseType)) {
       const snapshot = options.forceExecuteAll
         ? sqlExecutionSnapshotForRange(currentView, {
-            sql: currentView.state.doc.toString(),
+            sql: sqlDocumentText(currentView.state.doc),
             from: 0,
             to: currentView.state.doc.length,
           })
-        : sqlExecutionSnapshotFromView(currentView);
+        : sqlExecutionSnapshotForRange(currentView, { sql: "", from: cursorPos, to: cursorPos });
       emitExecutionRequest(snapshot, options.openInNewResultTab, options.noClientTimeout);
       return true;
     }
     // No selection → resolve the execution target, optionally via the picker.
-    const doc = currentView.state.doc.toString();
+    const doc = sqlDocumentText(currentView.state.doc);
     const parameterOptions = sqlStatementParameterOptions();
-    const candidates = buildExecutionCandidates(doc, cursorPos, props.databaseType, parameterOptions);
     const executeMode = options.forceExecuteAll ? "all" : settingsStore.editorSettings.executeMode;
+    const usePicker = !options.bypassPicker && !options.forceExecuteAll && settingsStore.editorSettings.showExecutionTargetPicker;
+    if (!usePicker && executeMode === "all") {
+      const full = fullSqlRange(doc);
+      if (full) emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, full), options.openInNewResultTab, options.noClientTimeout);
+      return true;
+    }
+    const cached = matchingStatementCache(statementCache(), currentView.state.doc, props.databaseType, parameterOptions);
+    const parsed = props.databaseType === "redis" ? undefined : (cached?.statements ?? splitSqlStatementRanges(doc, props.databaseType, parameterOptions));
+    const candidates = buildExecutionCandidates(doc, cursorPos, props.databaseType, parameterOptions, parsed, usePicker, cached?.softRanges);
     if (candidates.length === 0) {
       if (executeMode === "current") toast(t("editor.noExecutableStatementAtCursor"), 3000);
       else if (doc.trim()) {
@@ -128,7 +143,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     // enabled: one statement can now mean several executable depths, and the
     // configured "current" target alone no longer describes them all.
     const hasNestedCandidates = candidates.some((item) => item.kind === "nested");
-    if (options.bypassPicker || options.forceExecuteAll || !settingsStore.editorSettings.showExecutionTargetPicker || (!hasMultipleExecutionTargets(doc, props.databaseType, parameterOptions) && !hasNestedCandidates)) {
+    if (!usePicker || (!hasNestedCandidates && !(parsed ? parsed.length > 1 : hasMultipleExecutionTargets(doc, props.databaseType, parameterOptions)))) {
       emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, candidate), options.openInNewResultTab, options.noClientTimeout);
       return true;
     }
@@ -182,21 +197,29 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     view.value?.focus();
   }
 
-  function sqlExecutionSnapshotFromView(currentView: EditorViewType): SqlExecutionSnapshot {
-    const selection = currentView.state.selection.main;
+  function hasManualExecutionSelection(currentView: EditorViewType) {
+    const { selection } = currentView.state;
+    if (isAutomaticSearchSelection(currentView)) return false;
+    const ranges = supportsMultiRangeExecution() ? selection.ranges : [selection.main];
+    // A whitespace-only selection is not a scope: downstream resolution trims
+    // it away anyway, so the entry must keep its own target instead of
+    // submitting SQL that trims to nothing.
+    return ranges.some((range) => currentView.state.sliceDoc(range.from, range.to).trim() !== "");
+  }
+
+  function sqlExecutionSnapshotForSelection(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
+    const { selection } = currentView.state;
+    const ranges = includeSecondarySelections && supportsMultiRangeExecution() ? selection.ranges : [selection.main];
+    const resolved = resolveSelectionExecutionSql(sqlDocumentText(currentView.state.doc), ranges);
     return {
-      fullSql: currentView.state.doc.toString(),
-      selectedSql: currentView.state.sliceDoc(selection.from, selection.to),
-      cursorPos: selection.head,
-      selectionFrom: selection.from,
-      selectionTo: selection.to,
-      ...(props.databaseType === "jdbc" ? { syntaxDialect: sqlStatementParameterOptions()?.syntaxDialect } : {}),
+      ...sqlExecutionSnapshotForRange(currentView, resolved ?? { sql: "", from: selection.main.from, to: selection.main.to }),
+      ...(resolved?.disjointSelection ? { disjointSelection: true as const } : {}),
     };
   }
 
   function sqlExecutionSnapshotForRange(currentView: EditorViewType, range: Pick<SqlExecutionCandidate, "sql" | "from" | "to">): SqlExecutionSnapshot {
     return {
-      fullSql: currentView.state.doc.toString(),
+      fullSql: sqlDocumentText(currentView.state.doc),
       selectedSql: range.sql,
       cursorPos: currentView.state.selection.main.head,
       selectionFrom: range.from,
@@ -205,16 +228,22 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     };
   }
 
+  function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
+    const snapshot = sqlExecutionSnapshotForSelection(currentView, includeSecondarySelections);
+    // An explicit selection owns its comment preamble (#17237).
+    return hasManualExecutionSelection(currentView) && snapshot.selectedSql.trim() ? { ...snapshot, manualSelection: true } : snapshot;
+  }
+
   return {
     pickerVisible,
     pickerCandidates,
     pickerActiveIndex,
     pickerAnchor,
     captureExecutionSnapshot,
+    hasManualExecutionSelection,
     requestExecute,
     requestExecuteAll,
     requestExecuteInNewResultTab,
-    requestExecuteFromView,
     executionPickerAnchor,
     onPickerActiveIndexChange,
     onPickerConfirm,

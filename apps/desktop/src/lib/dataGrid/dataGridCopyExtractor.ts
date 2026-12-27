@@ -175,6 +175,7 @@ export interface DataGridExtractColumn {
 export interface DataGridExtractRequest {
   version: typeof DATA_GRID_EXTRACTOR_CONTRACT_VERSION;
   extractor: DataGridCopyExtractorId;
+  destination?: "clipboard" | "file";
   databaseType?: DatabaseType;
   identifierQuote?: string;
   tableMeta?: DataGridTableMeta;

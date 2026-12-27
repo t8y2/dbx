@@ -215,7 +215,7 @@ func (server *server) fetchQueryPage(sessionID string, requestedPageSize int) (q
 
 func (server *server) readQuerySessionPage(ctx context.Context, state *querySession, pageSize int) ([][]any, bool, bool, error) {
 	state.lastAccessed = time.Now()
-	values := make([][]any, 0, min(pageSize, state.remaining))
+	values := make([][]any, 0, minOf(pageSize, state.remaining))
 	if state.pending != nil && state.remaining > 0 {
 		values = append(values, state.pending)
 		state.pending = nil
@@ -326,7 +326,7 @@ func (server *server) executeStatements(params map[string]json.RawMessage, trans
 					return queryResult{}, execErr
 				}
 				count, _ := result.RowsAffected()
-				affected += max(count, 0)
+				affected += maxOf(count, 0)
 			}
 			if err := tx.Commit(); err != nil {
 				return queryResult{}, err
@@ -350,7 +350,7 @@ func (server *server) executeStatements(params map[string]json.RawMessage, trans
 			return queryResult{}, err
 		}
 		count, _ := result.RowsAffected()
-		affected += max(count, 0)
+		affected += maxOf(count, 0)
 	}
 	return emptyQueryResult(affected, started), nil
 }
@@ -409,7 +409,7 @@ func queryColumnMetadata(rows *sql.Rows) ([]string, []string, error) {
 }
 
 func readSQLRows(rows *sql.Rows, columnTypes []string, limit int) ([][]any, bool, error) {
-	values := make([][]any, 0, min(limit, defaultFetchSize))
+	values := make([][]any, 0, minOf(limit, defaultFetchSize))
 	for len(values) < limit {
 		row, ok, err := nextSQLRow(rows, columnTypes)
 		if err != nil {
@@ -488,7 +488,7 @@ func executeHiveStatement(
 	}
 	var nonQuery *gohive.NonQueryResult
 	if errors.As(err, &nonQuery) {
-		return nil, max(nonQuery.AffectedRows, 0), false, nil
+		return nil, maxOf(nonQuery.AffectedRows, 0), false, nil
 	}
 	return nil, 0, false, err
 }

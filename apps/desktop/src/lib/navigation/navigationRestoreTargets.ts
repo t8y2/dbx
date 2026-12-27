@@ -6,6 +6,9 @@ import type { GlobalNavigationEntry } from "./navigationEntry";
 export type SourceNavigationIdentity = NonNullable<QueryTab["sourceLoad"]>["request"] & { initialEditing: boolean };
 
 export function captureSourceNavigationIdentity(tab: Pick<QueryTab, "sourceLoad" | "objectSource">, previous?: SourceNavigationIdentity): SourceNavigationIdentity | undefined {
+  // A template draft only carries a placeholder name: its object does not exist yet, so the tab
+  // navigates as a plain query tab until the first save binds it to the created object.
+  if (tab.objectSource?.draft) return undefined;
   const identity = tab.objectSource ?? tab.sourceLoad?.request ?? previous;
   if (!identity) return undefined;
   // sourceLoad disappears after loading, including for read-only sequences.

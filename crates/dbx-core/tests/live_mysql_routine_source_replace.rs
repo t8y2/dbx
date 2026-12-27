@@ -10,7 +10,8 @@
 use dbx_core::connection::AppState;
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::object_source_sql::{
-    build_editable_object_source, build_executable_object_source_statements, EditableObjectSourceSqlInput,
+    build_editable_object_source, build_executable_object_source_statements, build_new_object_source_statements,
+    EditableObjectSourceSqlInput,
 };
 use dbx_core::query::execute_sql_statement;
 use dbx_core::types::ObjectSourceKind;
@@ -255,4 +256,79 @@ async fn live_mysql_routine_source_run_creates_a_missing_routine_without_error()
     .await;
     env.cleanup().await;
     outcome.expect("creating a routine that does not exist yet must not fail");
+}
+
+async fn routine_names(env: &LiveRoutineEnv) -> Result<Vec<String>, String> {
+    let listed = env
+        .exec(&format!(
+            "SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '{}' ORDER BY ROUTINE_NAME",
+            env.database
+        ))
+        .await?;
+    Ok(listed.rows.iter().map(|row| row[0].as_str().unwrap_or_default().to_string()).collect())
+}
+
+/// The draft input of a "New procedure" template tab: named after the template's placeholder.
+fn template_draft(env: &LiveRoutineEnv, source: String) -> EditableObjectSourceSqlInput {
+    EditableObjectSourceSqlInput {
+        database_type: DatabaseType::Mysql,
+        object_type: ObjectSourceKind::Procedure,
+        schema: Some(env.database.clone()),
+        name: "new_procedure".to_string(),
+        source,
+        identifier_quote: None,
+    }
+}
+
+/// Issue #16030: a "New procedure" template tab is a draft named after the template's placeholder. It never
+/// selected whatever routine already holds that name, so its first save only creates. The tab is then bound to
+/// the routine it created, and later saves replace that one.
+#[tokio::test]
+#[ignore = "requires a writable MySQL 8 endpoint (DBX_LIVE_MYSQL_ROUTINE_HOST/PORT/USER/PASSWORD)"]
+async fn live_mysql_template_draft_creates_without_touching_the_placeholder_routine() {
+    let env = LiveRoutineEnv::create().await;
+    let outcome = async {
+        let both = vec!["new_customer_report".to_string(), "new_procedure".to_string()];
+        // An unrelated routine that happens to carry the template's placeholder name.
+        env.exec("CREATE PROCEDURE `new_procedure`()\nBEGIN\n  SELECT 'original' AS v;\nEND").await?;
+        let template = format!(
+            "DELIMITER $$\n\nCREATE PROCEDURE `{}`.`new_procedure`()\nBEGIN\n  SELECT 1 AS v;\nEND$$\n\nDELIMITER ;",
+            env.database
+        );
+
+        // First save of the draft, renamed by the user to a real name.
+        let created = build_new_object_source_statements(template_draft(
+            &env,
+            template.replace("new_procedure", "new_customer_report"),
+        ))?;
+        assert_eq!(created.target.as_ref().map(|target| target.name.as_str()), Some("new_customer_report"));
+        env.run_all(&created.statements).await?;
+        assert_eq!(routine_names(&env).await?, both);
+        assert_eq!(env.exec("CALL `new_procedure`()").await?.rows, vec![vec![json!("original")]]);
+        assert_eq!(env.exec("CALL `new_customer_report`()").await?.rows, vec![vec![json!("1")]]);
+
+        // From here the tab is an ordinary source tab of the new routine: its next save replaces
+        // that routine, and only that one.
+        let edited = created.statements[0].replace("SELECT 1 AS v", "SELECT 2 AS v");
+        let replacement = build_executable_object_source_statements(env.input(
+            ObjectSourceKind::Procedure,
+            "new_customer_report",
+            &edited,
+        ))?;
+        env.run_all(&replacement).await?;
+        assert_eq!(env.exec("CALL `new_customer_report`()").await?.rows, vec![vec![json!("2")]]);
+        assert_eq!(env.exec("CALL `new_procedure`()").await?.rows, vec![vec![json!("original")]]);
+        assert_eq!(routine_names(&env).await?, both);
+
+        // A draft that keeps the placeholder name does not replace the routine holding it either.
+        let untouched = build_new_object_source_statements(template_draft(&env, template))?;
+        let error = env.run_all(&untouched.statements).await.expect_err("creating over an existing routine must fail");
+        assert!(error.contains("already exists"), "{error}");
+        assert_eq!(env.exec("CALL `new_procedure`()").await?.rows, vec![vec![json!("original")]]);
+        assert_eq!(routine_names(&env).await?, both);
+        Ok::<_, String>(())
+    }
+    .await;
+    env.cleanup().await;
+    outcome.expect("a template draft must create without touching the routine under its placeholder name");
 }

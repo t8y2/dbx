@@ -158,6 +158,7 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   sidebarShowConnectionNotes: "navigation",
   sidebarShowConnectionEndpoints: "navigation",
   sidebarShowGroupConnectionCounts: "navigation",
+  sidebarShowPinnedObjects: "navigation",
   customColumnFormatters: "data",
   columnFormatters: "data",
   pluginShortcuts: "shortcuts",

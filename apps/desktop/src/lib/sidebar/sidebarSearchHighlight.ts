@@ -128,6 +128,8 @@ export function collectScopedSidebarSearchQueries(options: { nodes: readonly Tre
     for (const child of children) {
       if (localTableSearchChildTypes.has(child.type)) {
         scopedTableQueries.set(child, query);
+        const partitionGroup = child.children?.find((group) => group.type === "group-partitions");
+        if (partitionGroup?.children?.length) markTableChildren(partitionGroup.children, query);
       } else if (child.type === "table-vgroup" && child.children?.length) {
         markTableChildren(child.children, query);
       }
@@ -172,6 +174,8 @@ export interface SidebarSearchHighlightResolverOptions {
   globalQuery: string;
   regexMode: boolean;
   matchMode: SidebarSearchMatchMode;
+  /** Match mode for database-inline table searches; defaults to `matchMode`. */
+  tableMatchMode?: SidebarSearchMatchMode;
   qualifiedGlobalSearch: QualifiedSidebarTableQuery | null;
   searchableNodeTypes?: ReadonlySet<TreeNodeType>;
   scopedTableQueries: WeakMap<TreeNode, string> | null;
@@ -184,6 +188,8 @@ export function createSidebarSearchHighlightResolver(options: SidebarSearchHighl
   if (!hasGlobal && !scopedTableQueries && !scopedIndexQueries) return null;
 
   const exactNameOnly = !regexMode && matchMode === "exact";
+  const tableMatchMode = options.tableMatchMode ?? matchMode;
+  const tableExactNameOnly = tableMatchMode === "exact";
   const globalMatcher = hasGlobal && !qualifiedGlobalSearch ? createSidebarHighlightMatcher(globalQuery, { regexMode, matchMode }) : null;
   const qualifiedLiteralConnectionMatcher = hasGlobal && qualifiedGlobalSearch ? createSidebarHighlightMatcher(globalQuery, { regexMode: false, matchMode }) : null;
   const qualifiedDatabaseMatcher = hasGlobal && qualifiedGlobalSearch?.database ? createSidebarHighlightMatcher(qualifiedGlobalSearch.database, { regexMode: false, matchMode: "exact" }) : null;
@@ -192,11 +198,20 @@ export function createSidebarSearchHighlightResolver(options: SidebarSearchHighl
 
   const tableMatcherCache = new Map<string, SidebarHighlightMatcher>();
   const getTableMatcher = (rawQuery: string): SidebarHighlightMatcher => {
-    const nameQuery = splitQualifiedLocalTableQuery(rawQuery)?.name ?? rawQuery;
-    let matcher = tableMatcherCache.get(nameQuery);
+    let matcher = tableMatcherCache.get(rawQuery);
     if (!matcher) {
-      matcher = createSidebarHighlightMatcher(nameQuery);
-      tableMatcherCache.set(nameQuery, matcher);
+      const qualified = splitQualifiedLocalTableQuery(rawQuery);
+      if (qualified) {
+        const rawMatcher = createSidebarHighlightMatcher(rawQuery, { matchMode: tableMatchMode });
+        const nameMatcher = createSidebarHighlightMatcher(qualified.name, { matchMode: tableMatchMode });
+        matcher = (text) => {
+          const fullRanges = rawMatcher(text);
+          return fullRanges.length > 0 ? fullRanges : nameMatcher(text);
+        };
+      } else {
+        matcher = createSidebarHighlightMatcher(rawQuery, { matchMode: tableMatchMode });
+      }
+      tableMatcherCache.set(rawQuery, matcher);
     }
     return matcher;
   };
@@ -264,7 +279,7 @@ export function createSidebarSearchHighlightResolver(options: SidebarSearchHighl
     if (scopedTableQuery) {
       const matcher = getTableMatcher(scopedTableQuery);
       labelMatchers.push(matcher);
-      commentMatchers.push(matcher);
+      if (!tableExactNameOnly) commentMatchers.push(matcher);
     }
 
     const scopedIndexQuery = scopedIndexQueries?.get(node);

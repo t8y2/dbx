@@ -33,6 +33,8 @@ use crate::sql::{
 use crate::types::QueryResult;
 
 mod includes;
+mod mysql_insert_batch;
+use mysql_insert_batch::MySqlFilePacket;
 mod table_restore;
 pub use table_restore::SqlFileTable;
 use table_restore::TableRestoreFilter;
@@ -265,6 +267,7 @@ struct MySqlSqlFileExecutor {
     constraints_disabled: bool,
     disable_autocommit: bool,
     session_interrupted: bool,
+    insert_packet_limit: Option<usize>,
 }
 
 impl MySqlSqlFileExecutor {
@@ -332,17 +335,18 @@ impl MySqlSqlFileExecutor {
             constraints_disabled: false,
             disable_autocommit: request.mysql_disable_autocommit,
             session_interrupted: false,
+            insert_packet_limit: None,
         }))
     }
 
-    async fn execute_statement(
+    async fn execute_packet(
         &mut self,
         state: &AppState,
         request: &SqlFileRequest,
-        sql: &str,
+        packet: &mut MySqlFilePacket<'_>,
         token: &CancellationToken,
         statement_index: usize,
-    ) -> Result<QueryResult, String> {
+    ) -> Result<(), String> {
         let execution_id = sql_file_statement_execution_id(&request.execution_id, statement_index);
         let registered = state.running_queries.register(execution_id.clone());
         let child_token = registered.token();
@@ -357,20 +361,20 @@ impl MySqlSqlFileExecutor {
         };
 
         let result =
-            self.execute_statement_inner(state, sql, &child_token, &execution_id, request.continue_on_error).await;
+            self.execute_packet_inner(state, packet, &child_token, &execution_id, request.continue_on_error).await;
 
         cancel_task.abort();
         result
     }
 
-    async fn execute_statement_inner(
+    async fn execute_packet_inner(
         &mut self,
         state: &AppState,
-        sql: &str,
+        packet: &mut MySqlFilePacket<'_>,
         child_token: &CancellationToken,
         execution_id: &str,
         continue_on_error: bool,
-    ) -> Result<QueryResult, String> {
+    ) -> Result<(), String> {
         // Mirror `execute_sql_statement_with_options`: on a transient
         // connection error the pool is reconnected and the statement is
         // retried once instead of failing the whole import. The pinned
@@ -399,12 +403,19 @@ impl MySqlSqlFileExecutor {
             let before = (self.disable_autocommit && continue_on_error)
                 .then(|| db::mysql::session_status_from_last_ok(conn))
                 .flatten();
-            let result = wait_for_query_opt(
-                Some(child_token.clone()),
-                self.budget.query_timeout,
-                db::mysql::execute_query_on_conn_with_max_rows(conn, sql, self.bare, None, self.dialect),
-            )
-            .await;
+            let sql = packet.sql;
+            let result = if packet.expected > 1 {
+                // Only enabled on the pinned, non-retrying import transaction.
+                packet.execute_inserts(conn, child_token, self.budget.query_timeout).await
+            } else {
+                wait_for_query_opt(
+                    Some(child_token.clone()),
+                    self.budget.query_timeout,
+                    db::mysql::execute_query_on_conn_with_max_rows(conn, sql, self.bare, None, self.dialect),
+                )
+                .await
+                .map(|result| packet.affected.push(result.affected_rows))
+            };
 
             if result.is_ok() {
                 // Reconnects should reopen the most recent `USE` target rather than
@@ -545,6 +556,20 @@ impl MySqlSqlFileExecutor {
             )
             .await?,
         );
+        if self.disable_autocommit
+            && !self.bare
+            && !pool.is_stateless_http_tunnel()
+            && pool.data_charset().is_none()
+            && pool.multi_statement_batch_support() != db::mysql::MySqlMultiStatementBatchSupport::Unsupported
+        {
+            // Probe before SET autocommit and user SQL, never between statements
+            // that may inspect ROW_COUNT() or other session diagnostics.
+            let conn = self.conn.as_mut().expect("connection just acquired");
+            self.insert_packet_limit = wait_for_result_opt(Some(token.clone()), self.budget.query_timeout, async {
+                Ok(mysql_insert_batch::probe_packet_limit(conn).await)
+            })
+            .await?;
+        }
         Ok(())
     }
 }
@@ -2066,6 +2091,21 @@ async fn detect_sql_file_encoding(
     file_path: &Path,
     detection_limit: Option<usize>,
 ) -> Result<(&'static encoding_rs::Encoding, usize, bool), String> {
+    if crate::navicat_nb3::is_nb3_path(file_path) {
+        // The restore script is synthesized from validated UTF-8. A preview
+        // only needs its requested prefix; execution validates every chunk.
+        if detection_limit.is_none() {
+            let path = file_path.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                crate::navicat_nb3::Nb3SqlReader::open(&path, None)?
+                    .validate()
+                    .map_err(|error| format!("Failed to read Navicat backup: {error}"))
+            })
+            .await
+            .map_err(|error| format!("Failed to validate Navicat backup: {error}"))??;
+        }
+        return Ok((encoding_rs::UTF_8, 0, false));
+    }
     let mut file = SqlFileByteReader::open(file_path).await?;
     let mut prefix = [0u8; 3];
     let prefix_len = file.read(&mut prefix).await.map_err(|error| error.to_string())?;
@@ -2932,11 +2972,31 @@ async fn execute_planned_statements_with_progress(
     progress: &mut SqlFileExecutionProgress,
     emit: &mut impl FnMut(SqlFileProgress),
 ) -> Result<(), String> {
-    for planned_statement in planned_statements {
+    let mut remaining = planned_statements;
+    while let Some((planned_statement, rest)) = remaining.split_first() {
         if token.is_cancelled() {
             return Ok(());
         }
 
+        if let Some(executor) = mysql_executor.as_deref_mut() {
+            if let Some((sql, count)) = executor.insert_packet(remaining) {
+                let consumed = executor
+                    .execute_inserts_with_progress(
+                        state,
+                        request,
+                        token,
+                        started_at,
+                        &remaining[..count],
+                        &sql,
+                        progress,
+                        emit,
+                    )
+                    .await?;
+                remaining = &remaining[consumed..];
+                continue;
+            }
+        }
+        remaining = rest;
         let next_statement_index = progress.statement_index + planned_statement.statement.source_statement_count;
         if execute_statement_with_progress(
             state,
@@ -3052,7 +3112,7 @@ async fn execute_statement_with_progress(
     match result {
         Ok(result) => {
             *success_count += statement.source_statement_count;
-            *affected_rows += result.affected_rows;
+            *affected_rows += result;
             emit(sql_file_progress(
                 &request.execution_id,
                 SqlFileStatus::StatementDone,
@@ -3178,7 +3238,7 @@ async fn execute_merged_statement_fallback_with_progress(
         {
             Ok(result) => {
                 *success_count += 1;
-                *affected_rows += result.affected_rows;
+                *affected_rows += result;
                 emit(sql_file_progress(
                     &request.execution_id,
                     SqlFileStatus::StatementDone,
@@ -3228,11 +3288,15 @@ async fn execute_sql_file_statement_with_executor(
     statement_index: usize,
     mysql_executor: Option<&mut MySqlSqlFileExecutor>,
     pinned_session_id: Option<&str>,
-) -> Result<QueryResult, String> {
+) -> Result<u64, String> {
     if let Some(mysql_executor) = mysql_executor {
-        mysql_executor.execute_statement(state, request, sql, token, statement_index).await
+        let mut packet = MySqlFilePacket::new(sql, 1);
+        mysql_executor.execute_packet(state, request, &mut packet, token, statement_index).await?;
+        Ok(packet.affected[0])
     } else {
-        execute_sql_file_statement(state, request, sql, token, statement_index, pinned_session_id).await
+        execute_sql_file_statement(state, request, sql, token, statement_index, pinned_session_id)
+            .await
+            .map(|result| result.affected_rows)
     }
 }
 
@@ -4866,5 +4930,131 @@ mod tests {
             Some(RelationalConstraintBypassKind::SqlServer)
         );
         assert_eq!(relational_constraint_bypass_kind(&target(DatabaseType::Oracle)), None);
+    }
+
+    #[test]
+    fn oracle_mode_sql_file_with_prompt_and_plsql_splits_and_plans_cleanly() {
+        let plsql = "\
+declare
+  v_rowcount number(5);
+begin
+  select count(1) into v_rowcount from rdata_query_function;
+end;";
+        let script = format!(
+            "prompt 表rdata_query_function数据变更...\n{plsql}\n/\nprompt 插入记录\nINSERT INTO T (ID) VALUES (1);\nPROMPT 第二条记录\nINSERT INTO T (ID) VALUES (2);\nPROMPT 完成\n"
+        );
+
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            let statements = split_sql_file_import_statements_with_control(&script, Some(db_type), None);
+            assert_eq!(statements.len(), 3, "{db_type:?}: {statements:?}");
+            assert_eq!(statements[0].sql, plsql);
+            assert_eq!(statements[1].sql, "INSERT INTO T (ID) VALUES (1)");
+            assert_eq!(statements[2].sql, "INSERT INTO T (ID) VALUES (2)");
+
+            let planned = plan_sql_file_statements(&statements, Some(db_type), None, false, None);
+            assert_eq!(planned.len(), 2, "{db_type:?}");
+            assert_eq!(planned[0].statement.sql, plsql);
+            assert_eq!(
+                planned[1].statement.sql,
+                "INSERT ALL\nINTO T (ID) VALUES (1)\nINTO T (ID) VALUES (2)\nSELECT 1 FROM dual"
+            );
+        }
+
+        let gauss = split_sql_file_import_statements_with_control(&script, Some(DatabaseType::Gaussdb), None);
+        assert_eq!(gauss.len(), 3);
+        assert_eq!(gauss[0].sql, plsql);
+
+        let opengauss_a =
+            split_sql_file_import_statements_with_control(&script, Some(DatabaseType::OpenGauss), Some("A"));
+        assert_eq!(opengauss_a.len(), 3);
+        assert_eq!(opengauss_a[0].sql, plsql);
+
+        let opengauss_b = split_sql_file_import_statements_with_control(
+            "PROMPT hello\nSELECT 1;",
+            Some(DatabaseType::OpenGauss),
+            Some("B"),
+        );
+        assert!(opengauss_b[0].sql.starts_with("PROMPT hello"));
+    }
+
+    #[tokio::test]
+    async fn streaming_oracle_mode_sql_file_ignores_prompt_directives_and_executes_statements() {
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Gaussdb] {
+            let dir = std::env::temp_dir().join(format!("dbx-sql-file-oracle-prompt-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+            let state = crate::connection::AppState::new(storage);
+            let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+                "id": "oracle-prompt-stream",
+                "name": "Oracle prompt stream test",
+                "db_type": db_type,
+                "host": "localhost",
+                "port": 1521,
+                "username": "",
+                "password": "",
+                "database": null
+            }))
+            .unwrap();
+            state.configs.write().await.insert(config.id.clone(), config);
+
+            let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+            let session_pool_key =
+                state.session_pool_key_for_test("oracle-prompt-stream", None, "sql-file-oracle-prompt").await;
+            state
+                .update_connection_pools(|connections| {
+                    connections
+                        .insert("oracle-prompt-stream".to_string(), crate::connection::PoolKind::Sqlite(pool.clone()));
+                    connections.insert(session_pool_key, crate::connection::PoolKind::Sqlite(pool.clone()));
+                })
+                .await;
+
+            let path = temporary_sql_file(
+                "prompt 表side_effects数据变更...\n\
+                 CREATE TABLE side_effects(value INTEGER);\n\
+                 PROMPT Don't fail; /* display text\n\
+                 INSERT INTO side_effects VALUES (1);\n\
+                 prompt 更新数据\n\
+                 UPDATE side_effects SET value = 42 WHERE value = 1;\n\
+                 PROMPT 变更完成 'unclosed_eof"
+                    .as_bytes(),
+            )
+            .await;
+            let request = SqlFileRequest {
+                txn_session_id: None,
+                execution_id: "oracle-prompt".to_string(),
+                connection_id: "oracle-prompt-stream".to_string(),
+                database: String::new(),
+                schema: None,
+                file_path: path.to_string_lossy().to_string(),
+                continue_on_error: false,
+                selected_tables: None,
+                part_cooldown_ms: 0,
+                skip_relational_constraints: false,
+                failure_log_enabled: true,
+                resolve_includes: false,
+                mysql_disable_autocommit: false,
+                encoding: Default::default(),
+            };
+            let mut progress = Vec::new();
+
+            let result =
+                execute_sql_file_path(&state, &request, &path, CancellationToken::new(), Instant::now(), |event| {
+                    progress.push(event)
+                })
+                .await;
+
+            assert!(result.is_ok(), "{db_type:?} failed: {result:?}");
+            let terminal = progress.last().expect("terminal progress");
+            assert_eq!(terminal.status, SqlFileStatus::Done, "{db_type:?}");
+            assert_eq!(terminal.success_count, 3, "{db_type:?}");
+            assert_eq!(terminal.failure_count, 0, "{db_type:?}");
+            let value = crate::db::sqlite::execute_query(&pool, "SELECT value FROM side_effects").await.unwrap().rows
+                [0][0]
+                .as_i64();
+            assert_eq!(value, Some(42), "{db_type:?}");
+
+            let _ = tokio::fs::remove_file(path).await;
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
     }
 }

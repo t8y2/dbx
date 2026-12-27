@@ -91,18 +91,7 @@ pub async fn redis_scan_keys_batch_core(
     let result = match &pool {
         PoolKind::Redis(redis) => match redis.as_ref() {
             RedisConnection::Direct(con) => {
-                let mut con = con.lock().await;
-                redis_driver::select_db(&mut *con, db).await?;
-                redis_driver::scan_keys_batch_with_limit(
-                    &mut *con,
-                    cursor,
-                    pattern,
-                    count,
-                    max_iterations,
-                    include_types,
-                    &mut limit,
-                )
-                .await
+                con.scan_keys_in_db(db, cursor, pattern, count, max_iterations, include_types, &mut limit).await
             }
             RedisConnection::Cluster(cluster) => {
                 redis_driver::ensure_cluster_database(cluster, db).await?;
@@ -1600,5 +1589,41 @@ mod scan_count_limit_tests {
         remember_redis_scan_count_limit(&state, "conn-b", RedisScanCountLimit::new()).await;
         assert_eq!(state.redis_scan_count_limit("conn-b").await, None);
         assert_eq!(state.redis_scan_count_limit_count().await, 1);
+    }
+}
+
+pub async fn redis_transfer_keys_core(
+    state: &AppState,
+    connection_id: &str,
+    db: u32,
+    key_raws: &[String],
+    action: &redis_driver::RedisTransfer,
+) -> Result<Vec<redis_driver::RedisTransferResult>, String> {
+    action.validate(db, key_raws.len())?;
+    let keys = key_raws.iter().map(|key| redis_driver::redis_key_raw_to_bytes(key)).collect::<Result<Vec<_>, _>>()?;
+    ensure_redis_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Connection not found")?;
+    let PoolKind::Redis(redis) = &pool else {
+        return Err("Not a Redis connection".into());
+    };
+    match redis.as_ref() {
+        RedisConnection::Direct(con) => {
+            let mut con = con.lock().await;
+            redis_driver::select_db(&mut *con, db).await?;
+            redis_driver::transfer_keys(&mut *con, db, &keys, action, true).await
+        }
+        RedisConnection::Cluster(cluster) => {
+            use redis_driver::RedisTransfer;
+            if let RedisTransfer::Copy { target, .. } | RedisTransfer::Move { target } = action {
+                redis_driver::ensure_cluster_database(cluster, *target).await?;
+            }
+            let mut results = Vec::with_capacity(keys.len());
+            for key in &keys {
+                let mut con = redis_driver::cluster_key_connection_in_db(cluster, key, db).await?;
+                let single = std::slice::from_ref(key);
+                results.extend(redis_driver::transfer_keys(&mut con, db, single, action, false).await?);
+            }
+            Ok(results)
+        }
     }
 }

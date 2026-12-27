@@ -1,8 +1,8 @@
 use crate::models::connection::DatabaseType;
 
 use super::capabilities::{
-    firebird_rows_clause, table_pagination_strategy, uses_oracle_row_id, uses_postgres_ctid, uses_xugu_row_id,
-    TablePaginationStrategy,
+    firebird_rows_clause, sqlserver_select_top_clause, table_pagination_strategy, uses_oracle_row_id,
+    uses_postgres_ctid, uses_xugu_row_id, TablePaginationStrategy,
 };
 use super::identifiers::{
     normalize_where_input, parse_sqlserver_linked_schema_ref, qualified_table_name, qualified_table_name_with_catalog,
@@ -191,6 +191,17 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             Some(DatabaseType::Mysql) if kind == LargeValuePreviewKind::Binary => {
                 (format!("LEFT({quoted}, {prefix_size}) AS {quoted}"), "B")
             }
+            // MySQL protocol servers other than MySQL itself (MatrixOne, HighGo's
+            // MySQL endpoint, ...) may have no `left(json, integer)` overload: a JSON
+            // column holding a non-string scalar fails the whole preview with
+            // `invalid argument function left, bad value [JSON BIGINT]` (#16799).
+            // MySQL coerces JSON implicitly, and `CAST(json AS CHAR)` renders the
+            // same text there. The cast is verified against MySQL and MatrixOne
+            // only; other MySQL-protocol servers, HighGo's MySQL compatibility
+            // mode included, are unverified.
+            Some(DatabaseType::Mysql) if kind == LargeValuePreviewKind::TextCast => {
+                (format!("LEFT(CAST({quoted} AS CHAR), {prefix_size}) AS {quoted}"), "T")
+            }
             Some(DatabaseType::Mysql) => (format!("LEFT({quoted}, {prefix_size}) AS {quoted}"), "T"),
             Some(DatabaseType::Postgres) if kind == LargeValuePreviewKind::Binary => {
                 (format!("substring({quoted} from 1 for {prefix_size}) AS {quoted}"), "B")
@@ -223,7 +234,15 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             _ => return None,
         };
         let marker = if database_type == Some(DatabaseType::Mysql) {
-            format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({quoted})) AS {marker_alias}")
+            // The marker must measure exactly the text the preview above exposed, so
+            // JSON columns are measured after the same cast and never hand a raw JSON
+            // value to `LENGTH()`.
+            let measured = if kind == LargeValuePreviewKind::TextCast {
+                format!("CAST({quoted} AS CHAR)")
+            } else {
+                quoted.clone()
+            };
+            format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({measured})) AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Postgres) && kind == LargeValuePreviewKind::Binary {
             format!("'{marker_kind}:{preview_size}:' || octet_length({quoted})::text AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Oracle) {
@@ -300,12 +319,11 @@ pub fn build_table_data_select_sql_with_database(
         return format!("{}[1h]", victoriametrics_metric_selector(&options.table_name));
     }
 
-    // TDengine's JDBC connection context setters do not affect WebSocket statements,
-    // so table reads must carry the selected database in the SQL itself.
-    let jdbc_tdengine_database = (database_type == Some(DatabaseType::Jdbc)
-        && options.driver_profile.as_deref().is_some_and(|profile| profile.trim().eq_ignore_ascii_case("tdengine")))
-    .then(|| options.database.as_deref().map(str::trim).filter(|database| !database.is_empty()).or(schema))
-    .flatten();
+    // Generic JDBC needs TDengine quoting only when a namespace is available.
+    // The native/effective dialect uses qualified_table_name_with_catalog below.
+    let jdbc_tdengine_database = super::is_tdengine_jdbc(database_type, options.driver_profile.as_deref())
+        .then(|| super::tdengine_table_database(options.database.as_deref(), schema))
+        .flatten();
     let table = if let Some(database) = jdbc_tdengine_database {
         qualified_table_name(Some(DatabaseType::Tdengine), Some(database), &options.table_name)
     // Doris / StarRocks multi-catalog: prefix the catalog for external-catalog tables.
@@ -382,12 +400,12 @@ pub fn build_table_data_select_sql_with_database(
         && uses_postgres_ctid(database_type)
         && is_postgres_base_table_type(options.table_type.as_deref())
         && options.primary_keys.is_empty()
-        // Greenplum connects as plain PostgreSQL and reports itself through
-        // version(); its segments reject system-column references like
-        // `tableoid`/`ctid`/`xmin` with "cannot retrieve a system column in
-        // this context" (#13227). Cloudberry's version also carries the
-        // Greenplum lineage, so one substring covers both.
-        && !is_greenplum_server(options.server_version.as_deref());
+        // Greenplum/Cloudberry segments and Hologres' query translator reject
+        // system-column references like `tableoid`/`ctid`/`xmin` (#13227, #15066).
+        && !postgres_server_rejects_system_column_locator(
+            options.server_version.as_deref(),
+            options.driver_profile.as_deref(),
+        );
     let offset = options.offset.unwrap_or(0);
     // Oracle previews ride the ROWNUM inline view: the truncated projections
     // and marker columns live in the inner SELECT, and the outer page SELECT
@@ -497,6 +515,17 @@ pub fn build_table_data_select_sql_with_database(
             format!(
                 "SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} FETCH FIRST {limit} ROWS ONLY"
             )
+        }
+        // Trino/PrestoDB clause order: `OFFSET` precedes the row limit, and
+        // `FETCH FIRST` is missing from PrestoDB releases older than 0.280
+        // (#16800).
+        TablePaginationStrategy::OffsetLimit => {
+            let offset = options
+                .offset
+                .filter(|offset| *offset > 0)
+                .map(|offset| format!(" OFFSET {offset}"))
+                .unwrap_or_default();
+            format!("SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} LIMIT {limit}")
         }
         TablePaginationStrategy::Rownum => {
             let rownum_inner_select_columns = if include_oracle_row_id || oracle_preview_items.is_some() {
@@ -771,11 +800,15 @@ pub fn build_table_select_sql(options: TableSelectSqlOptions<'_>) -> String {
             format!("SELECT TOP {limit} {select_columns} FROM {table}{order_by}")
         }
         TablePaginationStrategy::SqlServerTop => {
-            format!("SELECT TOP ({limit}) {select_columns} FROM {table}{order_by}")
+            format!("SELECT {} {select_columns} FROM {table}{order_by}", sqlserver_select_top_clause(limit))
         }
         TablePaginationStrategy::AgentMaxRows => format!("SELECT {select_columns} FROM {table}{order_by};"),
         TablePaginationStrategy::Unbounded => format!("SELECT {select_columns} FROM {table}{order_by}"),
-        TablePaginationStrategy::QuestDbLimit | TablePaginationStrategy::LimitOffset => {
+        // Same first-page rendering: this bounded summary path never offsets,
+        // and a bare `LIMIT` is valid in both engines' grammar.
+        TablePaginationStrategy::QuestDbLimit
+        | TablePaginationStrategy::LimitOffset
+        | TablePaginationStrategy::OffsetLimit => {
             format!("SELECT {select_columns} FROM {table}{order_by} LIMIT {limit};")
         }
     }
@@ -1018,7 +1051,10 @@ pub(super) fn build_sqlserver_table_select_sql(
         return format!("SELECT {columns_sql} FROM {table}{where_clause}{order}");
     }
     if offset == 0 {
-        return format!("SELECT TOP ({limit}) {columns_sql} FROM {table}{where_clause}{order}");
+        return format!(
+            "SELECT {} {columns_sql} FROM {table}{where_clause}{order}",
+            sqlserver_select_top_clause(limit)
+        );
     }
 
     let page_alias = quote_table_identifier(Some(DatabaseType::SqlServer), "dbx_page");
@@ -1064,15 +1100,16 @@ pub(super) fn build_db2_table_select_page_sql(
     )
 }
 
-/// Whether a plain-PostgreSQL connection's reported server version identifies
-/// a Greenplum-lineage engine whose segments cannot retrieve system columns.
-/// Covers both Greenplum and its Cloudberry fork, whose `version()` reports
-/// `PostgreSQL 14.4 (Cloudberry Database ...)` without the "greenplum" word.
-fn is_greenplum_server(server_version: Option<&str>) -> bool {
-    server_version.is_some_and(|version| {
-        let version = version.to_ascii_lowercase();
-        version.contains("greenplum") || version.contains("cloudberry")
-    })
+/// Whether a PostgreSQL-family connection's reported server version or driver
+/// profile identifies an engine whose execution layer rejects system-column
+/// tuple locators (`tableoid`/`ctid`/`xmin`): Greenplum, Apache Cloudberry,
+/// and Alibaba Cloud Hologres (#13227, #15066).
+fn postgres_server_rejects_system_column_locator(server_version: Option<&str>, driver_profile: Option<&str>) -> bool {
+    let matches_engine = |value: &str| {
+        let lower = value.to_ascii_lowercase();
+        lower.contains("greenplum") || lower.contains("cloudberry") || lower.contains("hologres")
+    };
+    server_version.is_some_and(matches_engine) || driver_profile.is_some_and(matches_engine)
 }
 
 /// Neo4j 5.0 replaced `id()` with `elementId()`, and servers before that only know `id()`, so the
@@ -1538,13 +1575,10 @@ mod tests {
             limit: Some(100),
             ..Default::default()
         };
-        assert_eq!(
-            build_table_data_select_sql(options.clone()),
-            "SELECT TOP (100) * FROM [dbo].[AcceptanceProductLog]"
-        );
+        assert_eq!(build_table_data_select_sql(options.clone()), "SELECT TOP 100 * FROM [dbo].[AcceptanceProductLog]");
         assert_eq!(
             build_table_data_select_sql_with_database(options, true),
-            "SELECT TOP (100) * FROM [dbx].[dbo].[AcceptanceProductLog]"
+            "SELECT TOP 100 * FROM [dbx].[dbo].[AcceptanceProductLog]"
         );
     }
 
@@ -1561,7 +1595,20 @@ mod tests {
             ..Default::default()
         };
         let sql = build_table_data_select_sql_with_database(options, true);
-        assert_eq!(sql, "SELECT TOP (100) * FROM [ERP].[Finance].[dbo].[orders]");
+        assert_eq!(sql, "SELECT TOP 100 * FROM [ERP].[Finance].[dbo].[orders]");
+    }
+
+    /// SQL Server 2000 rejects `SELECT TOP (N)` with `Line 1: Incorrect syntax
+    /// near '('` (#17386); literal `SELECT TOP N` works across SQL Server 2000
+    /// and all newer releases even before server version discovery completes.
+    #[test]
+    fn sqlserver_2000_table_open_uses_unparenthesized_top() {
+        let mut options = opts(DatabaseType::SqlServer, None, None, "orders");
+        options.schema = Some("dbo".to_string());
+        options.server_version = Some("8.00.2039".to_string());
+        options.limit = Some(100);
+        options.offset = Some(0);
+        assert_eq!(build_table_data_select_sql(options), "SELECT TOP 100 * FROM [dbo].[orders]");
     }
 
     /// `database_qualified_table_name` is shared by every generated-SQL surface,
@@ -1740,6 +1787,16 @@ mod tests {
             build_table_data_select_sql(options),
             "SELECT Id, Name FROM Account WHERE (Industry = 'Energy' OR AnnualRevenue > 0) ORDER BY Name ASC LIMIT 50 OFFSET 150"
         );
+    }
+
+    #[test]
+    fn redshift_preview_qualifies_the_schema_and_pages_without_postgres_system_columns() {
+        let mut options = opts(DatabaseType::Redshift, None, Some("demo"), "events");
+        options.schema = Some("sales".into());
+        options.table_type = Some("TABLE".into());
+        options.include_row_id = true;
+        options.offset = Some(10);
+        assert_eq!(build_table_data_select_sql(options), "SELECT * FROM \"sales\".\"events\" LIMIT 10 OFFSET 10;");
     }
 
     #[test]

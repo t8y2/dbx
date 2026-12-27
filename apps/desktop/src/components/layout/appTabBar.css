@@ -1554,6 +1554,62 @@ html.dbx-legacy-webview .vertical-tab-layout .app-tab-pill:not(.tab-group-tab)[d
   border-radius: 9999px;
 }
 
+/* Draw the rail accent against the same content box as the outline. */
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header::after {
+  content: none;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header-content {
+  position: relative;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header-content::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.3;
+}
+
+/* Separate detail pills follow their own rounded outline. Center the accent
+ * over the padding box and inherit the border so both paint on the same edge
+ * even when the browser rounds the half-pixel border to a device pixel. */
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .app-tab-pill.tab-group-tab::after {
+  inset: 50% auto auto 50%;
+  box-sizing: content-box;
+  width: 100%;
+  height: 100%;
+  transform: translate(-50%, -50%);
+  border: inherit;
+  border-color: transparent;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header-content::after,
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .app-tab-pill.tab-group-tab::after {
+  border-radius: inherit;
+  background: linear-gradient(var(--tab-group-color), var(--tab-group-color)) var(--tab-underline-edge, bottom) / 100% 2px no-repeat border-box;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups[data-placement="bottom"] {
+  --tab-underline-edge: top;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-rail .tab-group-header--active .tab-group-header-content::after,
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-tab[data-active-tab="true"]::after {
+  background-size: 100% 2.5px;
+  opacity: 1;
+}
+
+.app-tab-bar.separated-tab-layout.tab-two-row-groups :is(.tab-group-rail .tab-group-header[aria-pressed="false"], .app-tab-pill[data-active-tab="false"]):not(:hover, :focus-within) {
+  opacity: 0.78;
+  filter: saturate(0.55);
+}
+
+/* The detail pill already paints its accent when the strip wraps. */
+.app-tab-bar.separated-tab-layout.tab-two-row-groups .tab-group-entry:has(.tab-group-tab)::after {
+  content: none;
+}
+
 /* The selected grouped tab gets a very light same-hue gradient that fades
  * upward, so the group color reads as depth instead of a flat tint. */
 .app-tab-bar:not(.vertical-tab-layout) .tab-group-tab[data-active-tab="true"] {

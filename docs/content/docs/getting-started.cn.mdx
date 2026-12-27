@@ -59,7 +59,22 @@ description: 安装 DBX、创建第一个连接，并了解桌面版、Docker �
     flatpak update com.dbxio.dbx
     ```
 
-    银河麒麟 V10、统信 UOS 等系统推荐通过[星火应用商店](https://spk-resolv.spark-app.store/?spk=spk://store/development/dbx)安装，并选择 **APM 版本**。AmberPM 提供兼容运行环境，可减少发行版依赖差异导致的安装或启动问题，后续也可直接在星火应用商店客户端中获取更新。
+    **银河麒麟 / 统信 UOS 如何选包**
+
+    在终端执行以下命令，查看 glibc 版本和处理器架构。`x86_64` 选 x64（amd64），`aarch64` 选 ARM64。两种 DEB 均需图形桌面和 DEB 包管理器。
+
+    ```bash
+    getconf GNU_LIBC_VERSION
+    uname -m
+    ```
+
+    - **标准 Linux DEB**。部分麒麟 V11 桌面系统可直接安装。标准版主程序至少需要 glibc 2.34，另需 WebKitGTK 4.1、GTK 3、libappindicator3 等依赖。
+    - **信创版 DEB**。适用于提供 WebKitGTK 4.0 的麒麟 V10、统信 UOS 等桌面系统。最低要求为 glibc 2.28、GTK 3.24 和 WebKitGTK 4.0（2.36 及以上）。从[官网下载菜单](/cn)选择「Linux DEB」，按架构下载。安装后，在应用菜单搜索「DBX 信创版」即可启动，也可以在终端运行 `dbx-kylin`。程序安装在 `/usr/lib/dbx-kylin/`。如果桌面没有图标，可在应用菜单中右键点击 DBX，选择「发送到桌面」（如系统支持）。后续可在应用内更新或使用同名包覆盖升级。
+    - **Linux 浏览器版**。部分麒麟服务器版的 glibc 低于 2.28，无法运行信创版。若缺少桌面环境或依赖，也可使用官网的静态浏览器包，或按 Docker 页签部署。请勿为安装 DBX 手动替换系统 glibc。
+
+    下载后可用 `apt -s install ./文件名.deb` 预检依赖，将文件名替换为实际下载的包名。
+
+    也可以通过[星火应用商店](https://spk-resolv.spark-app.store/?spk=spk://store/development/dbx)安装 **APM 版本**。AmberPM 提供兼容运行环境，后续可通过商店更新。
 
     <Callout type="warn">
       APM 版本在兼容环境中运行 DBX。如果为 Agent/JDBC 驱动选择宿主机 Java，需要在路径前添加 `/host`，例如将 `/usr/bin/java` 填写为 `/host/usr/bin/java`。
@@ -104,6 +119,8 @@ description: 安装 DBX、创建第一个连接，并了解桌面版、Docker �
     | `DBX_DISABLE_PASSWORD` | `false` | 设为 `true` 或 `1` 可关闭登录保护 |
     | `DBX_DISABLE_PASSWORD_VIEWER` | `false` | 设为 `true` 或 `1` 后，已保存连接凭据不返回浏览器，关闭密码查看、含密码复制及含凭据同步导出 |
     | `DBX_WEB_CAPTCHA` | 未设置（界面默认 `auto`） | 固定登录验证码策略并置灰「设置 → 安全」中的选项：`always`（每次登录都要）、`auto`（默认，仅在上一次失败后要求）、`off`（可信网络中关闭，失败锁定仍然生效）。不设置则由界面管理 |
+    | `DBX_WEB_LOGIN_NAME` | `DBX` | 登录页和首次设置密码页显示的名称，例如 `开发数据台` |
+    | `DBX_WEB_LOGIN_LOGO` | 内置图标 | Web 静态目录下的图片文件名。例如添加 `-v "$PWD/team.png:/app/static/team.png:ro" -e DBX_WEB_LOGIN_LOGO=team.png`。文件主名限英文字母、数字、连字符和下划线，支持 PNG、JPG、JPEG 和 WebP。图片公开可读，加载失败时显示内置图标 |
     | `DBX_DATA_DIR` | `/app/data` | 持久化数据目录 |
     | `DBX_PORT` | `4224` | 容器内监听端口 |
     | `DBX_PUBLIC_BASE_PATH` | `/` | 子路径部署，例如 `/dbx` |

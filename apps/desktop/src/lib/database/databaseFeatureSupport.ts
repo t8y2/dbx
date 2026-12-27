@@ -350,7 +350,9 @@ const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "o
  * Returns true if the given database type supports explicit transaction control
  * (i.e. toggling between auto-commit and manual transaction mode via BEGIN/COMMIT).
  */
-export function supportsTransaction(dbType?: string): boolean {
+export function supportsTransaction(dbType?: string, connectionType?: DatabaseType): boolean {
+  // Multi-database execution groups targets by dialect but opens transactions through the JDBC plugin.
+  if (dbType === "redshift" && connectionType === "jdbc") return true;
   return !!dbType && TRANSACTION_SUPPORTED_TYPES.includes(dbType);
 }
 

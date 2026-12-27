@@ -597,6 +597,19 @@ jobs:
             fi
           done < <(node .github/scripts/stable-asset-aliases.mjs pairs "$BETA_TAG")
 
+  kylin-stable:
+    # A promotion moves the Release without running release.yml again.
+    # Build from the validated commit, even when this workflow runs on main.
+    needs: [validate-candidate, promote-release]
+    if: ${{ !cancelled() && needs.promote-release.result == 'success' }}
+    uses: ./.github/workflows/kylin-compat.yml
+    with:
+      release_tag: ${{ needs.validate-candidate.outputs.stable_tag }}
+      source_ref: ${{ needs.validate-candidate.outputs.source_sha }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY_BASE64: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_BASE64 }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
   sync-cnb:
     name: Sync CNB mirror
     # Runs in parallel with the other post-promotion jobs so a slow

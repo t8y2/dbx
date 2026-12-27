@@ -24,6 +24,8 @@ import {
   Pencil,
   ArrowDownAZ,
   ArrowUpAZ,
+  Clock,
+  Calendar,
   GripVertical,
   Check,
   Database,
@@ -72,7 +74,7 @@ import * as api from "@/lib/backend/api";
 import type { SqlFileEntry } from "@/lib/backend/api";
 import { getSqlFileFilter, getSqlFileFolderPaths, saveSqlFileFilter, saveSqlFileFolderPaths, notifySqlFileFoldersChanged } from "@/lib/sqlFile/sqlFileFolders";
 import { getSqlFileDisplayMode, getSqlFileExpandedConnectionIds, getSqlFileFoldersUiState, saveSqlFileDisplayMode, saveSqlFileExpandedConnectionIds, saveSqlFileFoldersUiState, type SqlFileDisplayMode, type SqlFileFolderUiState } from "@/lib/sqlFile/sqlFileUiState";
-import { filterAndSortSqlFileEntries, getSqlFileSortOrder, saveSqlFileSortOrder, type SqlFileSortOrder } from "@/lib/sql/sqlFileTreeFilter";
+import { compareSqlFileModifiedTime, filterAndSortSqlFileEntries, getSqlFileSortOrder, saveSqlFileSortOrder, type SqlFileSortOrder } from "@/lib/sql/sqlFileTreeFilter";
 import { orderedListSelectionIntent, type OrderedListSelectionItem } from "@/lib/selection/orderedListSelection";
 import { saveSqlFileOpenMode, useSqlFileOpenMode, type SqlFileOpenMode } from "@/lib/sqlFile/sqlFileInteraction";
 import { getSqlFileOrder, saveSqlFileOrder, reorderSqlFiles, remapSqlFileOrder, sqlFileParentPath, type SqlFileOrder } from "@/lib/sqlFile/sqlFileOrder";
@@ -190,7 +192,10 @@ const sortOptions = computed(() => [
   { order: "manual" as const, label: t("sqlFileTree.sortManual"), icon: GripVertical },
   { order: "asc" as const, label: t("sqlLibrary.sortNameAsc"), icon: ArrowDownAZ },
   { order: "desc" as const, label: t("sqlLibrary.sortNameDesc"), icon: ArrowUpAZ },
+  { order: "modified-desc" as const, label: t("sqlLibrary.sortDateDesc"), icon: Clock },
+  { order: "modified-asc" as const, label: t("sqlLibrary.sortDateAsc"), icon: Calendar },
 ]);
+const sortMenuItems = computed<ContextMenuItem[]>(() => sortOptions.value.map(({ order, label, icon }) => ({ label, action: () => setSortOrder(order), icon })));
 const currentSortOption = computed(() => sortOptions.value.find((option) => option.order === sortOrder.value)!);
 const userCollapsedDuringSearch = ref<Set<string>>(new Set());
 
@@ -940,6 +945,8 @@ function compareConnectionFileRows(left: ConnectionFileRow, right: ConnectionFil
     if (rankComparison !== 0) return rankComparison;
   }
 
+  const byModifiedTime = compareSqlFileModifiedTime(left.entry, right.entry, sortOrder.value);
+  if (byModifiedTime !== 0) return byModifiedTime;
   const nameComparison = left.entry.name.localeCompare(right.entry.name, undefined, { numeric: true, sensitivity: "base" });
   if (nameComparison !== 0) return sortOrder.value === "desc" ? -nameComparison : nameComparison;
   return left.entry.path.localeCompare(right.entry.path);
@@ -1515,11 +1522,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       items.push({
         label: t("sqlLibrary.sortFiles"),
         icon: ArrowDownAZ,
-        children: [
-          { label: t("sqlFileTree.sortManual"), action: () => setSortOrder("manual"), icon: GripVertical },
-          { label: t("sqlLibrary.sortNameAsc"), action: () => setSortOrder("asc"), icon: ArrowDownAZ },
-          { label: t("sqlLibrary.sortNameDesc"), action: () => setSortOrder("desc"), icon: ArrowUpAZ },
-        ],
+        children: sortMenuItems.value,
       });
       items.push({ label: "", separator: true });
       items.push({ label: t("sqlFileTree.refreshAll"), action: refreshAll, icon: RefreshCw });
@@ -1543,11 +1546,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       {
         label: t("sqlLibrary.sortFiles"),
         icon: ArrowDownAZ,
-        children: [
-          { label: t("sqlFileTree.sortManual"), action: () => setSortOrder("manual"), icon: GripVertical },
-          { label: t("sqlLibrary.sortNameAsc"), action: () => setSortOrder("asc"), icon: ArrowDownAZ },
-          { label: t("sqlLibrary.sortNameDesc"), action: () => setSortOrder("desc"), icon: ArrowUpAZ },
-        ],
+        children: sortMenuItems.value,
       },
       { label: "", separator: true },
       { label: t("sqlFileTree.refreshFolder"), action: () => refreshFolder(target.folderPath), icon: RefreshCw },
@@ -1570,11 +1569,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       {
         label: t("sqlLibrary.sortFiles"),
         icon: ArrowDownAZ,
-        children: [
-          { label: t("sqlFileTree.sortManual"), action: () => setSortOrder("manual"), icon: GripVertical },
-          { label: t("sqlLibrary.sortNameAsc"), action: () => setSortOrder("asc"), icon: ArrowDownAZ },
-          { label: t("sqlLibrary.sortNameDesc"), action: () => setSortOrder("desc"), icon: ArrowUpAZ },
-        ],
+        children: sortMenuItems.value,
       },
       { label: "", separator: true },
       { label: t("sqlFileTree.renameFolder"), action: () => openRenameFolderDialog(target), icon: Pencil },
@@ -1674,7 +1669,7 @@ function clearContextTarget() {
             </Button>
           </DropdownMenuTrigger>
         </LightTooltip>
-        <DropdownMenuContent align="end" @close-auto-focus="restoreTreeFocus">
+        <DropdownMenuContent align="end" class="w-max max-w-[calc(100vw-16px)]" @close-auto-focus="restoreTreeFocus">
           <DropdownMenuItem v-for="option in sortOptions" :key="option.order" class="gap-2" @select="setSortOrder(option.order)">
             <component :is="option.icon" class="h-3.5 w-3.5" />
             {{ option.label }}

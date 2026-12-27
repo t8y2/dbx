@@ -3,7 +3,12 @@ import { objectTypesForGroupNode } from "@/lib/table/tableTree";
 
 export type SidebarObjectDisplayMode = "simple" | "grouped";
 
-const TABLE_STRUCTURE_GROUP_TYPES = new Set<TreeNode["type"]>(["group-columns", "group-indexes", "group-fkeys", "group-triggers", "group-partitions"]);
+const TABLE_STRUCTURE_GROUP_TYPES = new Set<TreeNode["type"]>(["group-columns", "group-indexes", "group-fkeys", "group-triggers", "group-constraints", "group-table-partitions", "group-table-subpartitions", "group-partitions"]);
+
+export function isTableDetailGroupNode(node: Pick<TreeNode, "type" | "tableName">): boolean {
+  if (node.type === "group-triggers") return Boolean(node.tableName);
+  return TABLE_STRUCTURE_GROUP_TYPES.has(node.type);
+}
 
 /** Whether a node's in-memory children match a valid "loaded" marker (scheme A). */
 export function treeNodeLoadedChildrenContentPresent(node: TreeNode, sidebarObjectDisplay: SidebarObjectDisplayMode): boolean {

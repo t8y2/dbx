@@ -168,10 +168,22 @@ describe("shortHeaderTypeName", () => {
     expect(formatMetadataColumnTypeLabel({ dataType: "varchar", characterMaximumLength: 50 })).toBe("varchar(50)");
   });
 
+  it("distinguishes floating-point Informix DECIMAL from fixed-point DECIMAL with scale zero", () => {
+    const metadata = { dataType: "DECIMAL", numericPrecision: 16, databaseType: "informix" };
+    expect(formatMetadataColumnTypeLabel({ ...metadata, numericScale: null })).toBe("DECIMAL(16)");
+    expect(formatMetadataColumnTypeLabel({ ...metadata, numericScale: 0 })).toBe("DECIMAL(16,0)");
+    expect(formatMetadataColumnTypeLabel({ ...metadata, numericScale: 2 })).toBe("DECIMAL(16,2)");
+  });
+
   it("uses udt spellings for PostgreSQL metadata type labels", () => {
     expect(formatMetadataColumnTypeLabel({ dataType: "character varying(50)", databaseType: "postgres" })).toBe("varchar(50)");
     expect(formatMetadataColumnTypeLabel({ dataType: "bigint", databaseType: "postgres" })).toBe("int8");
     expect(formatMetadataColumnTypeLabel({ dataType: "varchar", characterMaximumLength: 50, databaseType: "postgres" })).toBe("varchar(50)");
+    expect(formatMetadataColumnTypeLabel({ dataType: "LVARCHAR", characterMaximumLength: 2048, databaseType: "informix" })).toBe("LVARCHAR(2048)");
+    for (const databaseType of ["informix", "gbase8s"]) {
+      expect(formatMetadataColumnTypeLabel({ dataType: "MONEY", numericPrecision: 16, numericScale: 2, databaseType })).toBe("MONEY(16,2)");
+    }
+    expect(formatMetadataColumnTypeLabel({ dataType: "money", numericPrecision: 19, numericScale: 4, databaseType: "sqlserver" })).toBe("money");
     expect(formatMetadataColumnTypeLabel({ dataType: "character varying(50)", databaseType: "mysql" })).toBe("character varying(50)");
   });
 });

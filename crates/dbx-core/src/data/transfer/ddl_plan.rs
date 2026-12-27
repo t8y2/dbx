@@ -34,6 +34,7 @@ pub(super) async fn prepare_table_ddl(
     columns: &[db::ColumnInfo],
     table_comment: Option<&str>,
     known_foreign_keys: &HashMap<String, Vec<db::ForeignKeyInfo>>,
+    source_quote: Option<&str>,
 ) -> Result<PreparedTableDdl, String> {
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         let ddl = crate::schema::get_table_transfer_ddl_core(
@@ -187,8 +188,8 @@ pub(super) async fn prepare_table_ddl(
             }
         } else {
             let partition_ddl = if !rebuild
-                && matches!((source_db_type, target_db_type), (DatabaseType::Postgres, DatabaseType::Postgres))
-                && matches!(target_driver_profile.as_deref(), None | Some("postgres"))
+                && *source_db_type == DatabaseType::Postgres
+                && target_db_type.is_native_postgres_profile(target_driver_profile.as_deref())
             {
                 crate::schema::get_postgres_selected_partition_ddl(
                     state,
@@ -256,6 +257,12 @@ pub(super) async fn prepare_table_ddl(
         if source_columns.is_some() && source_ddl_was_read {
             source_definition = Some(source_ddl.clone());
         }
+        // Keep the existing PostgreSQL planner and statement splitter on PG identifiers.
+        let source_ddl = if source_ddl_was_read && source_quote == Some("`") {
+            opengauss::normalize_opengauss_ddl(&source_ddl)
+        } else {
+            std::borrow::Cow::Borrowed(source_ddl.as_str())
+        };
         if contains_oceanbase_mysql_table_options(&source_ddl)
             && !db::oceanbase_mysql::is_profile(target_db_type, target_driver_profile.as_deref())
         {
@@ -340,7 +347,10 @@ pub(super) async fn prepare_table_ddl(
     let mut deferred_fk_alters = Vec::new();
     let mut deferred_fk_names = Vec::new();
     if supports_deferred_mysql_foreign_keys(target_db_type) && !foreign_keys.is_empty() {
-        ddl = strip_inline_foreign_key_constraint_lines(&ddl);
+        // Reused SHOW CREATE text follows the source's literal syntax, while
+        // a locally generated definition already uses the target's dialect.
+        let ddl_dialect = if reused_source_ddl { source_db_type } else { target_db_type };
+        ddl = strip_inline_foreign_key_constraint_lines(&ddl, ddl_dialect);
         deferred_fk_names = group_foreign_keys_by_constraint_name(&foreign_keys)
             .into_iter()
             .map(|(name, _)| name.to_string())
@@ -416,6 +426,7 @@ mod tests {
             &source_columns,
             Some("source comment"),
             &known,
+            None,
         )
         .await
         .unwrap();
@@ -434,6 +445,7 @@ mod tests {
             &source_columns,
             Some("source comment"),
             &known,
+            None,
         )
         .await
         .unwrap();
@@ -454,6 +466,7 @@ mod tests {
             &source_columns,
             Some("changed comment"),
             &known,
+            None,
         )
         .await
         .unwrap();
@@ -497,6 +510,7 @@ mod tests {
             &columns,
             None,
             &HashMap::new(),
+            None,
         )
         .await
         .unwrap();
@@ -536,6 +550,7 @@ mod tests {
             &columns(),
             None,
             &HashMap::new(),
+            None,
         )
         .await
         .expect_err("a rebuild cannot discard foreign keys when source metadata is unavailable");
@@ -557,6 +572,7 @@ mod tests {
             &columns(),
             None,
             &HashMap::new(),
+            None,
         )
         .await
         .unwrap();
@@ -578,6 +594,7 @@ mod tests {
             &columns(),
             None,
             &HashMap::new(),
+            None,
         )
         .await
         .unwrap_err();
@@ -612,6 +629,7 @@ mod tests {
             &columns(),
             None,
             &known,
+            None,
         )
         .await
         .unwrap();
@@ -640,6 +658,7 @@ mod tests {
                 columns,
                 None,
                 &HashMap::from([("child".into(), Vec::new())]),
+                None,
             )
             .await;
             assert!(result.is_err(), "incomplete source metadata must fail before any target DDL: {result:?}");
@@ -683,6 +702,7 @@ mod tests {
             &source_columns,
             None,
             &known,
+            None,
         )
         .await
         .unwrap();
@@ -702,6 +722,7 @@ mod tests {
             &source_columns,
             None,
             &known,
+            None,
         )
         .await
         .unwrap();
@@ -810,6 +831,7 @@ mod tests {
             &source_columns,
             None,
             &HashMap::new(),
+            None,
         ))
         .await
         .unwrap();

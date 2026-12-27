@@ -145,6 +145,7 @@ mod tests {
         DataGridExtractRequest {
             version: dbx_sql::data_grid_extractors::DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
             extractor,
+            destination: dbx_sql::data_grid_extractors::DataGridExtractDestination::Clipboard,
             database_type: None,
             identifier_quote: None,
             table_meta: None,

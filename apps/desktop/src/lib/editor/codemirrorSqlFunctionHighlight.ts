@@ -229,13 +229,15 @@ function followedByOpenParen(doc: Text, pos: number): boolean {
  * resolve.
  */
 export function sqlFunctionNameRanges(tree: Tree, doc: Text, from = 0, to: number = doc.length): SqlFunctionNameRange[] {
+  // Avoid walking every identifier in a viewport with no calls. A token
+  // straddling the right edge can still be followed by a parenthesis.
+  if (to - from <= 32_768 && !doc.sliceString(from, Math.min(doc.length, to + MAX_PAREN_LOOKAHEAD)).includes("(") && (to === doc.length || tree.resolveInner(to, -1).to <= to)) return [];
   const tokens: SqlNameToken[] = [];
   tree.iterate({
     from,
     to,
     enter(ref) {
-      const node = ref.node;
-      if (node.firstChild || !FUNCTION_TOKEN_NODES.has(ref.name)) return;
+      if (!FUNCTION_TOKEN_NODES.has(ref.name) || ref.node.firstChild) return;
       tokens.push({ text: doc.sliceString(ref.from, ref.to).toLowerCase(), from: ref.from, to: ref.to });
     },
   });

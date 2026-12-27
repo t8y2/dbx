@@ -1203,6 +1203,7 @@ const editSidebarObjectInfoMode = ref<SidebarObjectInfoMode>(settingsStore.edito
 const editSidebarAllowHorizontalScroll = ref(settingsStore.editorSettings.sidebarAllowHorizontalScroll);
 const editSidebarShowConnectionEndpoints = ref(settingsStore.editorSettings.sidebarShowConnectionEndpoints);
 const editSidebarShowGroupConnectionCounts = ref(settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
+const editSidebarEmacsNavigation = ref(settingsStore.editorSettings.sidebarEmacsNavigation);
 const editSidebarShowPinnedObjects = ref(settingsStore.editorSettings.sidebarShowPinnedObjects);
 const editSidebarHoverEnabled = ref(settingsStore.editorSettings.sidebarHoverEnabled);
 const editSidebarHoverDelay = ref(settingsStore.editorSettings.sidebarHoverDelay);
@@ -1654,6 +1655,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll.value,
     sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints.value,
     sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts.value,
+    sidebarEmacsNavigation: editSidebarEmacsNavigation.value,
     sidebarShowPinnedObjects: editSidebarShowPinnedObjects.value,
     sidebarHoverEnabled: editSidebarHoverEnabled.value,
     sidebarHoverDelay: editSidebarHoverDelay.value,
@@ -2551,6 +2553,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarAllowHorizontalScroll.value = settingsStore.editorSettings.sidebarAllowHorizontalScroll;
   editSidebarShowConnectionEndpoints.value = settingsStore.editorSettings.sidebarShowConnectionEndpoints;
   editSidebarShowGroupConnectionCounts.value = settingsStore.editorSettings.sidebarShowGroupConnectionCounts;
+  editSidebarEmacsNavigation.value = settingsStore.editorSettings.sidebarEmacsNavigation;
   editSidebarShowPinnedObjects.value = settingsStore.editorSettings.sidebarShowPinnedObjects;
   editSidebarHoverEnabled.value = settingsStore.editorSettings.sidebarHoverEnabled;
   editSidebarHoverDelay.value = settingsStore.editorSettings.sidebarHoverDelay;
@@ -2767,6 +2770,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll,
   sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints,
   sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts,
+  sidebarEmacsNavigation: editSidebarEmacsNavigation,
   sidebarShowPinnedObjects: editSidebarShowPinnedObjects,
   sidebarHoverEnabled: editSidebarHoverEnabled,
   sidebarHoverDelay: editSidebarHoverDelay,
@@ -3445,6 +3449,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
     editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
     editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
+    editSidebarEmacsNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarEmacsNavigation;
     editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
     editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
     editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
@@ -3732,6 +3737,7 @@ function resetAllDefaults() {
   editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
   editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
   editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
+  editSidebarEmacsNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarEmacsNavigation;
   editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
   editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
   editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
@@ -11356,6 +11362,13 @@ onUnmounted(() => {
                   </HelpTooltip>
                 </div>
                 <Switch id="sidebar-show-group-connection-counts" v-model="editSidebarShowGroupConnectionCounts" />
+              </div>
+              <div data-settings-search-id="sidebar-emacs-navigation" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('sidebar-emacs-navigation')]">
+                <div class="space-y-1">
+                  <Label for="sidebar-emacs-navigation">{{ t("settings.sidebarEmacsNavigation") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.sidebarEmacsNavigationDescription") }}</p>
+                </div>
+                <Switch id="sidebar-emacs-navigation" v-model="editSidebarEmacsNavigation" />
               </div>
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">

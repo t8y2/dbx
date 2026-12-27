@@ -1,5 +1,6 @@
+import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { isMysqlRoutineBlockDatabase, isSqliteTriggerBlockDatabase, splitSqlStatementRanges } from "./sqlStatementRanges";
+import { isMysqlRoutineBlockDatabase, isOracleLikeDatabase, isSqliteTriggerBlockDatabase, splitSqlStatementRanges, statementParsingDatabaseType } from "./sqlStatementRanges";
 import { matchDollarQuoteTag, tokenizeSqlSemantic } from "./semantic/tokens";
 import { SQL_REGION_DOLLAR_QUOTES, SQL_REGION_STRING_POLICIES } from "@/lib/editor/sqlRegionDialectPolicy";
 import type { SqlStatementSyntaxDialect } from "./sqlParameters";
@@ -21,8 +22,32 @@ export interface SqlConnectionStep extends SqlSection {
 
 export type SqlConnectionScript = { steps: SqlConnectionStep[]; error?: undefined } | { steps: []; error: string };
 
-export function hasConnectionScript(sql: string | undefined, connection?: ConnectionConfig): boolean {
-  return !!sql && parseConnectionSections(sql, codeMirrorSqlDialectForConnection(connection), effectiveDatabaseTypeForConnection(connection)) !== undefined;
+type ModeLookup = (connectionId: string, database: string) => string | undefined;
+
+// openGauss mode belongs to a database. Kingbase reports it on the connection.
+// Compare the resulting grammars so aliases such as pg/postgresql agree.
+function compatibilityGrammar(config: ConnectionConfig | undefined, database: string, lookup?: ModeLookup): DatabaseType | undefined {
+  const type = effectiveDatabaseTypeForConnection(config);
+  if (!config) return;
+  if (type === "jdbc") {
+    if (codeMirrorSqlDialectForConnection(config) === "sqlserver") return "sqlserver";
+    const url = config.connection_string?.trim();
+    if ((!url || isSavedCredential(url)) && /^(?:dm\d*|dm6-custom)$/i.test(config.driver_profile?.trim() ?? "")) return "dameng";
+  }
+  if (type !== "opengauss" && type !== "kingbase") return;
+  const info = config.database_info;
+  if (type === "kingbase") {
+    const grammar = statementParsingDatabaseType(type, { compatibilityMode: info?.compatibilityMode });
+    return grammar === "kingbase" ? "gaussdb" : grammar;
+  }
+  const mode = lookup?.(config.id, database) ?? (database === (info?.currentDatabase ?? config.database) ? info?.compatibilityMode : undefined);
+  return isOracleLikeDatabase(type, { compatibilityMode: mode?.trim() || undefined }) ? "gaussdb" : "postgres";
+}
+
+export function hasConnectionScript(sql: string | undefined, connection?: ConnectionConfig, database = connection?.database ?? "", lookup?: ModeLookup): boolean {
+  if (!sql || !/--[ \t]*@dbx\b/i.test(sql)) return false;
+  const profile = compatibilityGrammar(connection, database, lookup) ?? effectiveDatabaseTypeForConnection(connection);
+  return parseConnectionSections(sql, codeMirrorSqlDialectForConnection(connection), profile) !== undefined;
 }
 
 // Match the file splitter. PostgreSQL permits high-bit bytes in both tags
@@ -34,23 +59,37 @@ function postgresTagAt(sql: string, index: number) {
   return POSTGRES_TAG.exec(sql)?.[0];
 }
 
+// Use the real connection type whenever the editor only has a MySQL
+// highlighter. An unidentified JDBC driver keeps its generic dollar tags.
+function directiveProfile(databaseType: DatabaseType | undefined, dialect: SqlStatementSyntaxDialect): DatabaseType | undefined {
+  const syntax = dialect === "soql" ? undefined : dialect;
+  if (databaseType === "kingbase") return syntax === "oracle" ? "gaussdb" : syntax;
+  if (databaseType === "jdbc" && syntax && syntax !== "mysql") return syntax;
+  return databaseType ?? syntax;
+}
+
+function directiveParser(profile: DatabaseType | undefined, dialect: SqlStatementSyntaxDialect): DatabaseType | SqlStatementSyntaxDialect {
+  if (!profile) return dialect;
+  if (isOracleLikeDatabase(profile)) return profile === "gaussdb" || profile === "opengauss" ? "gaussdb" : "oracle";
+  if (SQL_REGION_DOLLAR_QUOTES[profile] === "tagged" && SQL_REGION_STRING_POLICIES[profile] === "escape") return "postgres";
+  if (isSqliteTriggerBlockDatabase(profile) || profile === "firebird" || profile === "saphana" || profile === "db2" || profile === "influxdb3" || profile === "sqlserver" || profile === "clickhouse") return profile;
+  return dialect;
+}
+
 // A directive is a standalone line comment, never a line inside a quoted
 // literal, dollar body or block comment. Ordinary SQL avoids tokenization.
 export function parseConnectionSections(sql: string, dialect: SqlStatementSyntaxDialect = "mysql", databaseType?: DatabaseType): SqlSection[] | "invalid" | undefined {
   if (!/--[ \t]*@dbx\b/i.test(sql)) return;
-  // The editor highlighter falls back to MySQL for Oracle. Routing needs the
-  // actual SQL grammar for q-quoted strings, PL/SQL blocks and slash lines.
-  if (databaseType === "oracle" || databaseType === "oceanbase-oracle") dialect = "oracle";
-  // SQLite uses the MySQL highlighter but its backslashes are literal.
-  // Kingbase uses the selected compatibility dialect for lexical rules.
-  const profile = databaseType && databaseType !== "kingbase" ? databaseType : dialect === "soql" ? undefined : dialect;
-  const sqlite = isSqliteTriggerBlockDatabase(profile);
-  // A MySQL highlighter does not imply MySQL backslash escapes. These
-  // tagged dialects follow the PostgreSQL distinction between '...' and E'...'.
-  const postgresStrings = profile && SQL_REGION_DOLLAR_QUOTES[profile] === "tagged" && SQL_REGION_STRING_POLICIES[profile] === "escape";
-  const parser = sqlite ? profile : postgresStrings ? "postgres" : dialect;
-  const postgresTags = dialect === "postgres" || (databaseType === "kingbase" && dialect === "oracle") || (profile && SQL_REGION_DOLLAR_QUOTES[profile] === "tagged");
-  const disableDollarQuotes = profile === "oceanbase-oracle" || sqlite || profile === "gbase" || isMysqlRoutineBlockDatabase(profile);
+  // Both scans must agree on quoted data and the outer statement boundary.
+  const profile = directiveProfile(databaseType, dialect);
+  const parser = directiveParser(profile, dialect);
+  const postgresTags = profile && SQL_REGION_DOLLAR_QUOTES[profile] === "tagged";
+  const oracle = parser === "oracle" || parser === "gaussdb";
+  const backslashEscapes = parser === "mysql" || parser === "clickhouse" || parser === "saphana" || parser === "db2" || parser === "influxdb3";
+  // A fallback MySQL highlighter must not turn DB2 names or HANA local
+  // temporary tables into comments and hide the statement terminator.
+  const hashLineComments = parser === "clickhouse" || isMysqlRoutineBlockDatabase(profile);
+  const disableDollarQuotes = profile === "firebird" || profile === "oceanbase-oracle" || isSqliteTriggerBlockDatabase(profile) || profile === "gbase" || isMysqlRoutineBlockDatabase(profile);
   const tags = new Map<number, string>();
   // A semicolon inside a stored routine is not a safe routing boundary.
   // Use the same dialect-aware statement ranges as the editor (including
@@ -58,15 +97,25 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
   // Reuse only the opener offsets seen by that scan, so DELIMITER $$ and
   // custom terminators can never hide comments from the semantic tokenizer.
   const statements = splitSqlStatementRanges(sql, parser === "soql" ? undefined : parser, {
+    backslashEscapes,
+    hashLineComments,
     dollarQuoteTagAt(input, index) {
       if (disableDollarQuotes) return;
+      // An ASCII tag inside an identifier such as col$tag$ is ordinary text.
+      if (!postgresTags && /[\p{Alphabetic}\p{N}_$#]$/u.test(input.slice(Math.max(0, index - 2), index))) return;
       const tag = postgresTags ? postgresTagAt(input, index) : matchDollarQuoteTag(input, index);
       if (!tag) return;
       tags.set(index, tag);
       return tag;
     },
   });
-  const tokens = tokenizeSqlSemantic(sql, parser, { mysqlBackslashEscape: parser === "mysql" || parser === "clickhouse", dollarQuoteTagAt: (_, index) => tags.get(index) });
+  const tokens = tokenizeSqlSemantic(sql, parser === "gaussdb" ? "postgres" : parser, {
+    mysqlBackslashEscape: backslashEscapes,
+    hashLineComments,
+    oracleQQuotes: oracle || profile === "firebird",
+    nestedBlockComments: parser === "db2" || parser === "influxdb3",
+    dollarQuoteTagAt: (_, index) => tags.get(index),
+  });
   let statementIndex = 0;
   const sections: SqlSection[] = [];
   let marker: { name: string; end: number } | undefined;
@@ -84,10 +133,10 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
     if (token.kind !== "comment" || /^\/\*[!+]/.test(token.text)) {
       // Only a separator excluded from executable statement ranges can end a
       // section. A GO identifier or division operator belongs to its statement.
-      const separator = (dialect === "sqlserver" && token.normalized === "go") || (dialect === "oracle" && token.text === "/");
+      const separator = (parser === "sqlserver" && token.normalized === "go") || (oracle && token.text === "/");
       if (marker && separator && token.depth === 0 && (statements[statementIndex]?.from ?? sql.length) >= end) {
         // The SQL Server executor supports bare GO, not a repetition count.
-        if (!hasStatement || (dialect === "sqlserver" && /^[ \t]+\d/.test(sql.slice(end)))) return "invalid";
+        if (!hasStatement || (parser === "sqlserver" && /^[ \t]+\d/.test(sql.slice(end)))) return "invalid";
         terminated = true;
         continue;
       }
@@ -113,12 +162,16 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
 
 // The regular connection fingerprint intentionally excludes some editor
 // preferences. Include dialect and default schema because they affect routing.
-export function scriptConnectionIdentity(config: ConnectionConfig): string {
-  return JSON.stringify([connectionConfigFingerprint(config), effectiveDatabaseTypeForConnection(config), config.default_schema, config.jdbc_dialect]);
+export function scriptConnectionIdentity(config: ConnectionConfig, database = config.database ?? "", lookup?: ModeLookup): string {
+  return JSON.stringify([connectionConfigFingerprint(config), effectiveDatabaseTypeForConnection(config), config.default_schema, config.jdbc_dialect, compatibilityGrammar(config, database, lookup)]);
 }
 
-export function planConnectionScript(sql: string, dialect: SqlStatementSyntaxDialect | undefined, connections: readonly ConnectionConfig[], databaseType: DatabaseType | undefined, source?: MultiDbExecutionTarget): SqlConnectionScript | undefined {
-  const sections = parseConnectionSections(sql, dialect, databaseType);
+export function planConnectionScript(sql: string, dialect: SqlStatementSyntaxDialect | undefined, connections: readonly ConnectionConfig[], databaseType: DatabaseType | undefined, source?: MultiDbExecutionTarget, lookup?: ModeLookup): SqlConnectionScript | undefined {
+  const origin = source && connections.find((c) => c.id === source.connectionId);
+  const grammar = compatibilityGrammar(origin, source?.database ?? "", lookup);
+  // JDBC metadata can change after the dialog captured its initial syntax.
+  const syntax = origin && databaseType === "jdbc" ? codeMirrorSqlDialectForConnection(origin) : dialect;
+  const sections = parseConnectionSections(sql, syntax, grammar ?? databaseType);
   if (!sections) return;
   if (sections === "invalid") return { steps: [], error: "multiDbExecute.scriptInvalid" };
   const steps: SqlConnectionStep[] = [];
@@ -128,7 +181,8 @@ export function planConnectionScript(sql: string, dialect: SqlStatementSyntaxDia
     if (matches.length !== 1 || !config) return { steps: [], error: "multiDbExecute.scriptConnection" };
     if (!databaseType || effectiveDatabaseTypeForConnection(config) !== databaseType) return { steps: [], error: "multiDbExecute.targetTypeMismatch" };
     const target = normalizeSqlExecutionTarget(config, source?.connectionId === config.id ? source : { connectionId: config.id, database: targetDefaultDatabase(config), schema: config.default_schema });
-    steps.push({ ...section, target, identity: scriptConnectionIdentity(config) });
+    if (origin && compatibilityGrammar(config, target.database, lookup) !== grammar) return { steps: [], error: "multiDbExecute.targetTypeMismatch" };
+    steps.push({ ...section, target, identity: scriptConnectionIdentity(config, target.database, lookup) });
   }
   return { steps };
 }

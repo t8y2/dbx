@@ -112,6 +112,9 @@ export function tokenizeSqlSemantic(
     squareBracketsAsDelimiters?: boolean;
     fullwidthParenthesesAsDelimiters?: boolean;
     parameterOptions?: SqlBracedParameterOptions;
+    oracleQQuotes?: boolean;
+    nestedBlockComments?: boolean;
+    hashLineComments?: boolean;
     dollarQuoteTagAt?: typeof matchDollarQuoteTag;
   },
 ): SqlSemanticToken[] {
@@ -153,7 +156,7 @@ export function tokenizeSqlSemantic(
     }
 
     const clickHouseComment = dialectId === "clickhouse" && ((ch === "/" && next === "/") || (ch === "#" && (next === " " || next === "!")));
-    if (clickHouseComment || (ch === "#" && (dialectId === "mysql" || dialectId === "doris"))) {
+    if (clickHouseComment || (ch === "#" && options?.hashLineComments !== false && (dialectId === "mysql" || dialectId === "doris"))) {
       index += 1;
       while (index < input.length && input[index] !== "\n" && input[index] !== "\r") index += 1;
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
@@ -170,7 +173,7 @@ export function tokenizeSqlSemantic(
       index += 2;
       // PostgreSQL, ClickHouse and SQL Server allow block comments to nest; a plain scan
       // would stop at the inner `*/` and tokenize the rest as SQL.
-      if (dialectId === "postgres" || dialectId === "clickhouse" || dialectId === "sqlserver") {
+      if (options?.nestedBlockComments || dialectId === "postgres" || dialectId === "clickhouse" || dialectId === "sqlserver") {
         let commentDepth = 1;
         while (index < input.length && commentDepth > 0) {
           if (input[index] === "/" && input[index + 1] === "*") {
@@ -192,7 +195,7 @@ export function tokenizeSqlSemantic(
     }
 
     const oracleQuoteStart = (ch === "n" || ch === "N") && (next === "q" || next === "Q") ? index + 1 : index;
-    if (dialectId === "oracle" && (input[oracleQuoteStart] === "q" || input[oracleQuoteStart] === "Q") && input[oracleQuoteStart + 1] === "'" && input[oracleQuoteStart + 2]) {
+    if ((options?.oracleQQuotes || dialectId === "oracle") && (input[oracleQuoteStart] === "q" || input[oracleQuoteStart] === "Q") && input[oracleQuoteStart + 1] === "'" && input[oracleQuoteStart + 2]) {
       const opener = characterAt(input, oracleQuoteStart + 2);
       const closer = ({ "[": "]", "{": "}", "(": ")", "<": ">" } as Record<string, string>)[opener] ?? opener;
       const end = input.indexOf(closer + "'", oracleQuoteStart + 2 + opener.length);

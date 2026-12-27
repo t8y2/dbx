@@ -410,8 +410,13 @@ impl SqlDialectProfile {
     // PostgreSQL accepts every high-bit byte in an unquoted identifier
     // or tag. A dollar sign inside such an identifier is not a quote.
     fn dollar_tag_can_follow(&self, previous: Option<char>) -> bool {
-        self.dollar_quotes != DollarQuotes::Postgres
-            || !previous.is_some_and(|ch| !ch.is_ascii() || is_identifier_continue_char(ch))
+        // Profiles that accept ASCII tags also allow dollars within names.
+        // For example Oracle's col$tag$ must not swallow a later directive.
+        !previous.is_some_and(|ch| {
+            is_identifier_continue_char(ch)
+                || (self.dollar_quotes == DollarQuotes::Postgres && !ch.is_ascii())
+                || (self.dollar_quotes == DollarQuotes::Ascii && ch == '#')
+        })
     }
 
     fn dollar_tag_char(&self, ch: char, first: bool) -> bool {
@@ -516,7 +521,13 @@ impl SqlDialectProfile {
     }
 
     fn firebird() -> Self {
-        Self { supports_backslash_escaped_quotes: false, supports_firebird_routine_blocks: true, ..Self::default() }
+        Self {
+            supports_backslash_escaped_quotes: false,
+            supports_firebird_routine_blocks: true,
+            supports_oracle_q_quotes: true,
+            dollar_quotes: DollarQuotes::Disabled,
+            ..Self::default()
+        }
     }
 
     fn is_mysql_compatible_database(db_type: DatabaseType) -> bool {
@@ -597,6 +608,17 @@ pub fn sql_file_parsing_dialect(
         "goldendb" => Some(DatabaseType::Goldendb),
         "gbase-jdbc" | "cn.gbase.jdbc.driver" => Some(DatabaseType::Gbase),
         "clickhouse" | "com.clickhouse.jdbc.clickhousedriver" => Some(DatabaseType::ClickHouse),
+        "firebird" | "firebirdsql" | "jdbc-firebird" | "org.firebirdsql.jdbc.fbdriver" => Some(DatabaseType::Firebird),
+        "dameng" | "jdbc-dameng" | "dm6-custom" => Some(DatabaseType::Dameng),
+        // JDBC uses dm or a versioned dm prefix for both URLs and driver classes.
+        name if name
+            .strip_suffix(".jdbc.driver.dmdriver")
+            .unwrap_or(name)
+            .strip_prefix("dm")
+            .is_some_and(|version| version.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            Some(DatabaseType::Dameng)
+        }
         "sqlite" | "org.sqlite.jdbc" => Some(DatabaseType::Sqlite),
         "com.amazon.redshift.jdbc.driver" | "com.amazon.redshift.jdbc42.driver" => Some(DatabaseType::Redshift),
         _ => None,
@@ -6775,6 +6797,17 @@ END PKG1;"#;
     }
 
     #[test]
+    fn firebird_alternative_quotes_keep_directive_text_inside_the_literal() {
+        let mut splitter =
+            SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Firebird));
+        assert_eq!(splitter.push_chunk("SELECT col$tag$ FROM t;\n").len(), 1);
+        assert!(splitter.push_chunk("SELECT q'[it's;\n").is_empty());
+        assert!(!splitter.can_start_file_directive());
+        assert_eq!(splitter.push_chunk("-- @dbx connection=fake\n]' FROM RDB$DATABASE;\n").len(), 1);
+        assert!(splitter.can_start_file_directive());
+    }
+
+    #[test]
     fn mysql_treats_q_quotes_as_plain_strings() {
         let sql = "SELECT q'[a;b]' FROM t; SELECT 1;";
 
@@ -6881,7 +6914,14 @@ END PKG1;"#;
             assert_eq!(statement_ranges_for_database(&format!("SELECT {tag}\n{tail}"), pg).len(), 2);
         }
 
-        for (db, name) in [(pg, "a🍋$tag$"), (DatabaseType::Mysql, "$temp$"), (DatabaseType::Sqlite, "$param$")] {
+        for (db, name) in [
+            (pg, "a🍋$tag$"),
+            (DatabaseType::Oracle, "col$tag$"),
+            (DatabaseType::Dameng, "列$tag$"),
+            (DatabaseType::SqlServer, "col$$"),
+            (DatabaseType::Mysql, "$temp$"),
+            (DatabaseType::Sqlite, "$param$"),
+        ] {
             let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
             let first = format!("SELECT {name};\n");
             assert_eq!(splitter.push_chunk(&first).len(), 1, "{db:?} {name}");
@@ -6903,6 +6943,10 @@ END PKG1;"#;
             (" POSTGRESQL ", Postgres),
             ("jdbc-postgresql", Postgres),
             ("jdbc-mysql", Mysql),
+            ("dameng", Dameng),
+            ("dm", Dameng),
+            ("dm6-custom", Dameng),
+            ("firebird", Firebird),
             ("mariadb", Mysql),
             ("doris", Doris),
             ("opengauss", OpenGauss),
@@ -6913,10 +6957,19 @@ END PKG1;"#;
             config.driver_profile = Some(profile.into());
             assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected);
         }
+        for driver in ["dm.jdbc.driver.DmDriver", "dm6.jdbc.driver.DmDriver", "dm8.jdbc.driver.DmDriver"] {
+            config.jdbc_driver_class = Some(driver.into());
+            assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Dameng);
+        }
+        config.jdbc_driver_class = None;
         config.driver_profile = Some("postgres".into());
         assert_eq!(super::sql_file_parsing_dialect(&config, SqlServer), SqlServer);
         for (url, expected) in [
             ("jdbc:redshift://localhost/db", Redshift),
+            ("jdbc:dm://localhost/db", Dameng),
+            ("jdbc:DM8://localhost/db", Dameng),
+            ("jdbc:firebirdsql://localhost/db", Firebird),
+            ("jdbc:dml://localhost/db", Jdbc),
             ("jdbc:gbase://localhost/db", Gbase),
             ("jdbc:oceanbase:oracle://localhost/db", OceanbaseOracle),
             ("jdbc:h2:mem:test", Jdbc),

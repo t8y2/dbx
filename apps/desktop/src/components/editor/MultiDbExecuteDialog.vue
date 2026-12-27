@@ -53,7 +53,7 @@ const script = shallowRef<SqlConnectionScript>();
 const continueScript = ref(false);
 
 function resolveScript() {
-  return planConnectionScript(props.sql, props.syntaxDialect, connections.connections, props.databaseType, props.initialTargets[0]);
+  return planConnectionScript(props.sql, props.syntaxDialect, connections.connections, props.databaseType, props.initialTargets[0], connections.databaseCompatibilityMode);
 }
 
 // Never silently rebind a preview when a connection is renamed, deleted or

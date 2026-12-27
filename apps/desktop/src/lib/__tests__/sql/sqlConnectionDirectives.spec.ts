@@ -159,6 +159,13 @@ it.each([
   ["mysql", "manticoresearch", "SELECT $temp$ FROM t;"],
   ["mysql", "goldendb", "SELECT $temp$ FROM t;"],
   ["mysql", "gbase", "SELECT $temp$ FROM t;"],
+  ["mysql", "firebird", "SELECT col$tag$ FROM t;"],
+  ["mysql", "db2", "SELECT a#t FROM t;"],
+  ["mysql", "saphana", "SELECT * FROM #temp;"],
+  ["mysql", "jdbc", "SELECT x#$tag$ FROM t;"],
+  ["oracle", "oracle", "SELECT 1 AS col$tag$ FROM dual;"],
+  ["mysql", "dameng", "SELECT 1 AS 列$tag$ FROM dual;"],
+  ["sqlserver", "sqlserver", "SELECT 1 AS col$$;"],
   ["oracle", "oceanbase-oracle", "SELECT t$tag$ FROM t;"],
   ["mysql", "kingbase", "SELECT $temp$ FROM t;"],
   ["mysql", "sqlite", "SELECT $param$;"],
@@ -236,4 +243,88 @@ it("keeps the generic scanner's named dollar quotes for a JDBC fallback", () => 
 it("rejects a directive inside a SQLite trigger even after an internal semicolon", () => {
   const sql = "-- @dbx connection=A\nCREATE TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1;\n-- @dbx connection=B\nSELECT 2; END;";
   expect(parseConnectionSections(sql, "mysql", "sqlite")).toBe("invalid");
+});
+
+it.each(["firebird", "dameng", "yashandb", "oscar", "xugu", "argo", "transwarp", "oracle", "oceanbase-oracle", "sqlite", "sqlserver"] as const)("routes the update following a literal trailing backslash to the next %s connection", (db_type) => {
+  const first = "UPDATE t SET p='C:\\dir\\';";
+  const second = "UPDATE t SET p='other';";
+  const script = "-- @dbx connection=A\r\n" + first + "\r\n-- @dbx connection=B 两个字\r\n" + second;
+  const configs = connections.map((c) => ({ ...c, db_type }));
+  const plan = planConnectionScript(script, db_type === "sqlserver" ? "sqlserver" : "mysql", configs, db_type, source)!;
+  expect(plan.steps.map(({ target, sql, offset }) => [target.connectionId, sql, offset])).toEqual([
+    ["c1", first, script.indexOf(first)],
+    ["c2", second, script.indexOf(second)],
+  ]);
+});
+
+it.each(["dameng", "yashandb", "oscar", "xugu", "argo", "transwarp", "gaussdb", "opengauss"] as const)("keeps quoted data and slash-terminated blocks intact on %s", (db) => {
+  const dialect = db === "gaussdb" || db === "opengauss" ? "postgres" : "mysql";
+  const body = "BEGIN\n SELECT q'[it's;\n-- @dbx connection=fake\n]' FROM dual;\nEND;\n/";
+  const text = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
+  expect(parseConnectionSections(text, dialect, db)).toMatchObject([{ name: "A", sql: body }, { name: "B" }]);
+});
+
+it.each([
+  ["mysql", "firebird", "EXECUTE BLOCK AS BEGIN"],
+  ["mysql", "saphana", "DO BEGIN"],
+  ["postgres", "gaussdb", "BEGIN"],
+  ["postgres", "opengauss", "BEGIN"],
+] as const)("rejects a connection change inside a %s / %s block", (dialect, db, open) => {
+  const text = "-- @dbx connection=A\n" + open + " UPDATE t SET x=1;\n-- @dbx connection=B\nUPDATE t SET x=2; END;";
+  expect(parseConnectionSections(text, dialect, db)).toBe("invalid");
+});
+
+it.each([
+  ["mysql", "mysql", 'SELECT "a\\"b";'],
+  ["clickhouse", "clickhouse", 'SELECT "a\\"b";'],
+  ["mysql", "mysql", "SELECT 'it\\'s';"],
+  ["mysql", "mysql", "SELECT 1; # don't"],
+  ["mysql", "doris", "SELECT 1; # don't"],
+  ["mysql", "db2", "SELECT 1; /* outer /* inner */ don't */"],
+  ["mysql", "influxdb3", "SELECT 1; /* outer /* inner */ don't */"],
+  ["oracle", "kingbase", "SELECT E'it\\'s';"],
+  ["oracle", "kingbase", "SELECT 1; /* outer /* inner */ don't */"],
+] as const)("uses the same string and comment rules in both %s / %s scans for %s", (dialect, db, body) => {
+  const text = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
+  expect(parseConnectionSections(text, dialect, db)).toMatchObject([{ name: "A", sql: body }, { name: "B" }]);
+});
+
+it("prevents a Kingbase script from mixing compatibility modes or reusing a preview after a mode change", () => {
+  const configs = (modes: string[]) => connections.map((c, i) => ({ ...c, db_type: "kingbase" as const, database_info: { compatibilityMode: modes[i] } }));
+  expect(planConnectionScript(sql, "mysql", configs(["mysql", "pg"]), "kingbase", source)?.error).toBe("multiDbExecute.targetTypeMismatch");
+  const first = planConnectionScript(sql, "postgres", configs(["pg", "postgresql"]), "kingbase", source)!;
+  const second = planConnectionScript(sql, "mysql", configs(["mysql", "mysql"]), "kingbase", source)!;
+  expect(first.steps[0]!.identity).not.toBe(second.steps[0]!.identity);
+});
+
+it("uses the database selected for each openGauss connection to check mode compatibility", () => {
+  const configs = connections.map((c) => ({ ...c, db_type: "opengauss" as const }));
+  const script = "-- @dbx connection=A\nSELECT 1;\n-- @dbx connection=B 两个字\nSELECT 2;";
+  const lookup = (id: string, database: string) => (id === "c1" && database === "selected" ? "A" : "PG");
+  expect(planConnectionScript(script, "postgres", configs, "opengauss", source, lookup)?.error).toBe("multiDbExecute.targetTypeMismatch");
+  expect(planConnectionScript(script, "postgres", configs, "opengauss", source, () => "PG")?.steps).toHaveLength(2);
+});
+
+it("leaves directive-like text inside a Firebird alternative quote on the original connection", () => {
+  const body = "SELECT q'[it's;\n-- @dbx connection=fake\n]' FROM RDB$DATABASE;";
+  const text = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
+  expect(parseConnectionSections(text, "mysql", "firebird")).toMatchObject([{ name: "A", sql: body }, { name: "B" }]);
+});
+
+it.each(["dm", "dm6-custom"])("uses the %s driver profile for JDBC files with no visible URL", (driver_profile) => {
+  const configs = connections.map((c) => ({ ...c, db_type: "jdbc" as const, driver_profile }));
+  const text = "-- @dbx connection=A\nSELECT '\\';\n-- @dbx connection=B 两个字\nSELECT 2;";
+  expect(planConnectionScript(text, "mysql", configs, "jdbc", source)?.steps.map((s) => s.target.connectionId)).toEqual(["c1", "c2"]);
+});
+
+it("distinguishes ASE metadata from a generic JDBC profile when planning and revalidating a script", () => {
+  const configs = (products: string[]) => connections.map((c, i) => ({ ...c, db_type: "jdbc" as const, driver_profile: "custom", database_info: { productName: products[i] } }));
+  const ase = "SAP ASE";
+  const go = "-- @dbx connection=A\nSELECT 1;\nGO\n-- @dbx connection=B 两个字\nSELECT 2;";
+  expect(planConnectionScript(go, "sqlserver", configs([ase, ase]), "jdbc", source)?.steps).toHaveLength(2);
+  expect(planConnectionScript(go, "sqlserver", configs(["Unknown", "Unknown"]), "jdbc", source)?.error).toBe("multiDbExecute.scriptInvalid");
+  expect(planConnectionScript(sql, "sqlserver", configs([ase, "Unknown"]), "jdbc", source)?.error).toBe("multiDbExecute.targetTypeMismatch");
+  const first = planConnectionScript(sql, "sqlserver", configs([ase, ase]), "jdbc", source)!;
+  const second = planConnectionScript(sql, "mysql", configs(["Unknown", "Unknown"]), "jdbc", source)!;
+  expect(first.steps[0]!.identity).not.toBe(second.steps[0]!.identity);
 });

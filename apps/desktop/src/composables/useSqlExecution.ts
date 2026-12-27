@@ -429,7 +429,7 @@ export function useSqlExecution(deps: {
   // Detect it on the whole editor snapshot before consulting any write guard.
   function blockSingleConnectionScript(sql: string, tab: QueryTab | undefined, connection: ConnectionConfig | undefined, source?: SqlExecutionOverride) {
     const editor = isSqlExecutionSnapshot(source) ? source.fullSql : tab?.sql;
-    if (!hasConnectionScript(editor, connection) && (editor === sql || !hasConnectionScript(sql, connection))) return false;
+    if (!hasConnectionScript(editor, connection, tab?.database, connectionStore.databaseCompatibilityMode) && (editor === sql || !hasConnectionScript(sql, connection, tab?.database, connectionStore.databaseCompatibilityMode))) return false;
     toast(t("multiDbExecute.scriptRequired"), 5000);
     return true;
   }
@@ -664,10 +664,11 @@ export function useSqlExecution(deps: {
     }
     // Directives always preview the entire script. A selection or the caret
     // alone cannot tell us where its statements should run.
-    const editor = resolveExecutionTab(context.tabId)?.sql;
-    const script = hasConnectionScript(editor, context.connection);
+    const editorTab = resolveExecutionTab(context.tabId);
+    const editor = editorTab?.sql;
+    const script = hasConnectionScript(editor, context.connection, editorTab?.database, connectionStore.databaseCompatibilityMode);
     const { sql, sourceOffset } = await resolvedExecutableSql(script ? editor : undefined, context);
-    if (script && !hasConnectionScript(sql, context.connection)) {
+    if (script && !hasConnectionScript(sql, context.connection, editorTab?.database, connectionStore.databaseCompatibilityMode)) {
       toast(t("multiDbExecute.scriptInvalid"), 5000);
       return false;
     }
@@ -749,7 +750,7 @@ export function useSqlExecution(deps: {
     }
     const executionConnection = tab.connectionId ? (connectionStore.getConfig(tab.connectionId) ?? (tab.connectionId === deps.activeConnection.value?.id ? deps.activeConnection.value : undefined)) : undefined;
     const executionDatabaseType = executionConnection?.db_type;
-    if (hasConnectionScript(sql, executionConnection)) {
+    if (hasConnectionScript(sql, executionConnection, tab.database, connectionStore.databaseCompatibilityMode)) {
       toast(t("multiDbExecute.scriptRequired"), 5000);
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("blocked", executionTabId);
@@ -920,16 +921,16 @@ export function useSqlExecution(deps: {
     const tabCancelRequested = (count: number) => (tab.cancelRequestCount ?? 0) !== count;
     if (cancelRequested()) return finish({ status: "cancelled" });
     if (!sql.trim()) return finish({ status: "failed", errorMessage: t("explain.emptySql") });
-    if (hasConnectionScript(sql, connection)) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptInvalid") });
+    if (hasConnectionScript(sql, connection, executionTab.database, connectionStore.databaseCompatibilityMode)) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptInvalid") });
     // Object editors and non-SQL command surfaces have their own dispatch paths.
     if (input.connectionScript && (tab.objectSource || !supportsSqlFileExecution(effectiveDatabaseTypeForConnection(connection)))) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptInvalid") });
     // A destination can be replaced under the same ID while the operator
     // answers an unlock, production or danger prompt. Do not transfer consent.
-    const approvedIdentity = input.connectionScript ? scriptConnectionIdentity(connection) : undefined;
+    const approvedIdentity = input.connectionScript ? scriptConnectionIdentity(connection, executionTab.database, connectionStore.databaseCompatibilityMode) : undefined;
     const destinationChanged = () => {
       if (!approvedIdentity) return false;
       const matches = connectionStore.connections.filter((candidate) => candidate.name === connection.name);
-      return matches.length !== 1 || matches[0]!.id !== executionTab.connectionId || scriptConnectionIdentity(matches[0]!) !== approvedIdentity;
+      return matches.length !== 1 || matches[0]!.id !== executionTab.connectionId || scriptConnectionIdentity(matches[0]!, executionTab.database, connectionStore.databaseCompatibilityMode) !== approvedIdentity;
     };
     const dangerDecision = assessSqlDangerGuard(sql, connection);
     if (dangerDecision.action === "block-ddl") {

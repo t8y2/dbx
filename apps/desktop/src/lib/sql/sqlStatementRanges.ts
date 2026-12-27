@@ -435,7 +435,7 @@ function isAsciiAlphanumeric(ch: string): boolean {
  * only the statement text (the trailing semicolon and inter-statement
  * whitespace are excluded so editor highlights stay tight).
  */
-export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag }, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): RawStatement[] {
+export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; hashLineComments?: boolean }, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): RawStatement[] {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (isHttpJsonRestDatabaseType(databaseType)) {
     const requests = splitElasticsearchRestRequestRanges(sql);
@@ -445,7 +445,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
   const statements: RawStatement[] = [];
   const len = sql.length;
   const supportsDelimiterCommands = databaseType === "mysql";
-  const backslashEscapes = allowsBackslashStringEscape(databaseType);
+  const backslashEscapes = parameterOptions?.backslashEscapes ?? allowsBackslashStringEscape(databaseType);
 
   let statementStart = -1;
   let statementEnd = -1;
@@ -629,6 +629,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
 
     if (state === "double") {
       markContent(i);
+      if (parameterOptions?.backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        continue;
+      }
       if (ch === '"') {
         if (next === '"') {
           i += 2;
@@ -698,7 +702,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       i = newline === -1 ? len : newline + 1;
       continue;
     }
-    if (startsHashLineComment(sql, i, databaseType, parameterOptions)) {
+    if (parameterOptions?.hashLineComments !== false && startsHashLineComment(sql, i, databaseType, parameterOptions)) {
       pendingMysqlDirectiveStart = -1;
       pendingMysqlDirectiveLineEnd = -1;
       const newline = sql.indexOf("\n", i);
@@ -733,7 +737,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       continue;
     }
 
-    if (isOracleLikeDatabase(databaseType, parameterOptions) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
+    if ((databaseType === "firebird" || isOracleLikeDatabase(databaseType, parameterOptions)) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
       const altEnd = readOracleAlternativeQuoteEnd(sql, i);
       if (altEnd !== undefined) {
         markContent(i);

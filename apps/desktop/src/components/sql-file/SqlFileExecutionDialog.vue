@@ -425,7 +425,7 @@ watch([restoreSelectedTables, canSelectTables, () => previews.value[0]?.filePath
 
 // A preview is only a prefix. The backend also checks every decoded file
 // (including included scripts and ZIP parts) before executing the first SQL.
-const hasConnectionDirectives = computed(() => previews.value.some((item) => hasConnectionScript(item.preview, selectedConnection.value)));
+const hasConnectionDirectives = computed(() => previews.value.some((item) => hasConnectionScript(item.preview, selectedConnection.value, targetNamespace.value.trim(), store.databaseCompatibilityMode)));
 
 const canStart = computed(() => {
   const connection = selectedConnection.value;

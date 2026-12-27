@@ -104,8 +104,10 @@ interface UseDataGridExtractorOptions {
   spatialValues?: ComputedRef<QueryResult["spatial_values"] | undefined>;
   canCopySqlInsert: (request: DataGridExtractRequest) => boolean;
   buildMongoInsert: (extractorOptions: DataGridExtractorOptions, rowLimit?: number) => Promise<string | undefined>;
-  buildMongoUpdate?: (request: DataGridExtractRequest, rowIds: readonly number[], rowLimit?: number) => Promise<string | undefined>;
-  canBuildMongoUpdate?: (request: DataGridExtractRequest, rowIds: readonly number[]) => boolean;
+  /** Snapshot rows synchronously before the context menu clears its right-click target. */
+  captureMongoUpdateRows?: () => unknown;
+  buildMongoUpdate?: (request: DataGridExtractRequest, rowLimit?: number, capturedRows?: unknown) => Promise<string | undefined>;
+  canBuildMongoUpdate?: (request: DataGridExtractRequest) => boolean;
 }
 
 interface TransposedMarkdownExport {
@@ -398,6 +400,8 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
   }
 
   async function resolveRequestSourceValues(request: DataGridExtractRequest, rowLimit?: number): Promise<DataGridExtractRequest> {
+    // The Mongo update uses the captured rows and their original BSON documents.
+    if (request.databaseType === "mongodb" && request.extractor === "sql-updates") return request;
     const source = requestSources.get(request);
     if (!source) {
       if (rowLimit === undefined) return request;
@@ -501,7 +505,7 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
       // Mongo has a dedicated updateOne path that doesn't need SQL primary keys.
       if (options.databaseType.value === "mongodb") {
         const request = buildRequest(extractor, extractorOptions);
-        return request !== null && (options.canBuildMongoUpdate?.(request, requestSources.get(request)?.rowIds ?? []) ?? false);
+        return request !== null && (options.canBuildMongoUpdate?.(request) ?? false);
       }
       return canBuildSqlUpdateRequest();
     }
@@ -549,10 +553,10 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return resolveDataGridCopyPreference(preference, request.rows.length * columnCount);
   }
 
-  async function resolveMongoExtractorResult(extractor: DataGridCopyExtractorId, request: DataGridExtractRequest, rowLimit?: number) {
+  async function resolveMongoExtractorResult(extractor: DataGridCopyExtractorId, request: DataGridExtractRequest, rowLimit?: number, capturedMongoUpdateRows?: unknown) {
     if (options.databaseType.value !== "mongodb") return undefined;
     if (extractor !== "sql-inserts" && extractor !== "sql-updates") return undefined;
-    const text = extractor === "sql-inserts" ? ((await options.buildMongoInsert(request.options, rowLimit)) ?? "") : ((await options.buildMongoUpdate?.(request, requestSources.get(request)?.rowIds ?? [], rowLimit)) ?? "");
+    const text = extractor === "sql-inserts" ? ((await options.buildMongoInsert(request.options, rowLimit)) ?? "") : ((await options.buildMongoUpdate?.(request, rowLimit, capturedMongoUpdateRows)) ?? "");
     return { text, mimeType: "application/javascript", fileExtension: "js", rowCount: rowLimit ?? request.rows.length, columnCount: request.selectedColumnIndexes.length, warnings: undefined, omittedColumns: undefined };
   }
 
@@ -562,17 +566,17 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     maxRows?: number,
     fullResult?: QueryResult,
     transposedMarkdown?: TransposedMarkdownExport,
+    destination: "clipboard" | "file" = "clipboard",
   ): Promise<ResolvedDataGridExtraction | null> {
     if (options.allowExtractor?.(extractor) === false) return null;
     const initialRequest = buildRequest(extractor, extractorOptions, fullResult, transposedMarkdown);
     if (!initialRequest) return null;
+    const capturedMongoUpdateRows = extractor === "sql-updates" && options.databaseType.value === "mongodb" ? options.captureMongoUpdateRows?.() : undefined;
     const rowLimit = maxRows === undefined ? undefined : Math.min(initialRequest.rows.length, maxRows);
-    // MongoDB updates already use the original BSON documents and current edits.
-    // Capture those inputs before yielding to generic cell hydration.
-    const usesOriginalMongoDocuments = initialRequest.databaseType === "mongodb" && extractor === "sql-updates";
-    const request = fullResult || usesOriginalMongoDocuments ? initialRequest : await resolveRequestSourceValues(initialRequest, rowLimit);
-    const mongoResult = await resolveMongoExtractorResult(extractor, request, rowLimit);
-    const result = mongoResult ?? (await api.extractDataGridSelection(request));
+    const request = fullResult ? initialRequest : await resolveRequestSourceValues(initialRequest, rowLimit);
+    const mongoResult = await resolveMongoExtractorResult(extractor, request, rowLimit, capturedMongoUpdateRows);
+    const extractionRequest = destination === "file" ? { ...request, destination: "file" as const } : request;
+    const result = mongoResult ?? (await api.extractDataGridSelection(extractionRequest));
     if (!result.text && !extractorAllowsEmptyOutput(extractor)) return null;
     return { initialRequest, request, result };
   }

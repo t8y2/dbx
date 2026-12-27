@@ -357,6 +357,99 @@ test("copy row JSON expands nested JSON strings", async () => {
   });
 });
 
+function buildMongoUpdateExportHarness(rowCount: number) {
+  const ids = ["507f1f77bcf86cd799439011", "507f1f77bcf86cd799439012"];
+  const columns = ["_id", "payload", "Payload"];
+  const documents = ids.map(($oid, index) => ({ _id: { $oid }, payload: "selected " + index, Payload: "untouched " + index }));
+  const items = documents.map((document, index) => ({
+    id: index + 1,
+    sourceIndex: index,
+    data: [document._id.$oid, document.payload, document.Payload],
+    isNew: false,
+    isDeleted: false,
+    isDirtyCol: [false, false, false],
+    status: "",
+  }));
+  const selected = ref(true);
+  const resolveSourceValues = vi.fn();
+  const matrix = computed(() =>
+    selected.value
+      ? { rowIndexes: items.slice(0, rowCount).map((item) => item.sourceIndex), columnIndexes: [1], columns: ["payload"], rows: items.slice(0, rowCount).map((item) => [item.data[1]]) }
+      : null,
+  );
+  const composable = useDataGridExport({
+    columns: computed(() => columns),
+    displayItems: computed(() => items),
+    sql: computed(() => undefined),
+    tableMeta: computed(() => undefined),
+    databaseType: computed(() => "mongodb"),
+    connectionId: computed(() => "conn-1"),
+    database: computed(() => "db"),
+    context: computed(() => "table-data"),
+    sourceColumns: computed(() => undefined),
+    columnTypes: computed(() => undefined),
+    mongoDocuments: computed(() => documents),
+    mongoUpdateTarget: computed(() => ({ collection: "events", idColumn: "_id" })),
+    whereInput: computed(() => undefined),
+    orderBy: computed(() => undefined),
+    exportBatchSize: computed(() => 1000),
+    hasCellSelection: computed(() => selected.value),
+    selectedCells: computed(() => matrix.value ?? { columns: [], rows: [] }),
+    selectedCellMatrix: matrix,
+    selectedRange: computed(() => null),
+    contextCell: ref(null),
+    contextSelectionIsSynthetic: ref(false),
+    getRowItem: (rowId) => items.find((item) => item.id === rowId),
+    selectedRowIds: ref(new Set<number>()),
+    hasRowSelection: computed(() => false),
+    resolveSourceValues,
+  });
+  return { composable, selected, ids, resolveSourceValues };
+}
+
+test.each([1, 2])("MongoDB updates use the captured selection of %i rows and exact BSON field names", async (count) => {
+  const { composable, selected, ids, resolveSourceValues } = buildMongoUpdateExportHarness(count);
+  clipboardMock.copyToClipboard.mockResolvedValueOnce(true);
+  const copying = composable.copyWithExtractor("sql-updates");
+  selected.value = false;
+
+  assert.equal(await copying, true);
+  const script = clipboardMock.copyToClipboard.mock.calls[0][0];
+  assert.equal(script.match(/\.updateOne\(/g)?.length, count);
+  for (let index = 0; index < count; index++) {
+    assert.ok(script.includes('ObjectId("' + ids[index] + '")'));
+    assert.ok(script.includes('"payload": "selected ' + index + '"'));
+  }
+  assert.doesNotMatch(script, /"Payload"/);
+  assert.equal(resolveSourceValues.mock.calls.length, 0);
+});
+
+test("MongoDB copy all updates include both visible fields and every visible row", async () => {
+  const { composable } = buildMongoUpdateExportHarness(1);
+  clipboardMock.copyToClipboard.mockResolvedValueOnce(true);
+
+  assert.equal(await composable.copyAllWithPreference("sql-updates"), true);
+  const script = clipboardMock.copyToClipboard.mock.calls[0][0];
+  assert.equal(script.match(/\.updateOne\(/g)?.length, 2);
+  assert.match(script, /"payload": "selected 1"/);
+  assert.match(script, /"Payload": "untouched 1"/);
+});
+
+test("MongoDB file extraction uses the selected BSON field and writes JavaScript", async () => {
+  const { composable, ids } = buildMongoUpdateExportHarness(1);
+  const download = installTextDownloadCapture();
+  try {
+    assert.equal(await composable.exportWithExtractor("sql-updates"), true);
+    const script = await download.content();
+    assert.ok(script?.includes('ObjectId("' + ids[0] + '")'));
+    assert.match(script, /"payload": "selected 0"/);
+    assert.doesNotMatch(script, /"Payload"/);
+    assert.equal(clipboardMock.copyToClipboard.mock.calls.length, 0);
+  } finally {
+    download.restore();
+  }
+});
+
 test("copy row JSON keeps nested JSON strings for non-MongoDB rows", async () => {
   const contextCell = ref({ rowId: 1, rowIndex: 0, col: 0 });
   const jsonString = '{"enabled":true}';

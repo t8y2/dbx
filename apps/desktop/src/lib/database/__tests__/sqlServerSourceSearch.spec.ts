@@ -5,6 +5,10 @@ import { buildSqlServerSourceSearchSql, mapSqlServerSourceRows } from "@/lib/dat
 describe("SQL Server source search", () => {
   it("limits the new scope to native SQL Server", () => {
     expect(effectiveDatabaseSearchScope("source", "sqlserver")).toBe("source");
+    expect(effectiveDatabaseSearchScope("source", "sqlserver", "sqlserver")).toBe("source");
+    expect(effectiveDatabaseSearchScope("source", "sqlserver", "sqlserver-legacy")).toBe("data");
+    expect(effectiveDatabaseSearchScope("source", "sqlserver", " SQLSERVER-Legacy ")).toBe("data");
+    expect(effectiveDatabaseSearchScope("structure", "sqlserver", "sqlserver-legacy")).toBe("structure");
     expect(effectiveDatabaseSearchScope("source", "mysql")).toBe("data");
     expect(effectiveDatabaseSearchScope("source", "jdbc", "mysql")).toBe("data");
   });

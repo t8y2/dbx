@@ -16,7 +16,7 @@ import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRunti
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { isSourceKind } from "@/lib/database/sqlServerSourceSearch";
+import { isSourceKind, supportsSqlServerSourceSearch } from "@/lib/database/sqlServerSourceSearch";
 import type { ColumnInfo, DatabaseSearchScope, DatabaseSourceKind, TableInfoTab } from "@/types/database";
 
 export type NavigationTarget = {
@@ -495,7 +495,8 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
   async function openDatabaseSearchTarget(target: NavigationTarget) {
     dialogs.showDatabaseSearchDialog.value = false;
     if (target.searchScope === "source") {
-      if (!target.schema || !target.tableName || !isSourceKind(target.sourceKind) || connectionStore.getConfig(target.connectionId)?.db_type !== "sqlserver") return;
+      const config = connectionStore.getConfig(target.connectionId);
+      if (!target.schema || !target.tableName || !isSourceKind(target.sourceKind) || !supportsSqlServerSourceSearch(config?.db_type, config?.driver_profile)) return;
       queryStore.openObjectSourceTabPending({
         connectionId: target.connectionId,
         database: target.database,

@@ -3,6 +3,7 @@ import type { ColumnInfo } from "@/types/database";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import * as api from "@/lib/backend/api.ts";
 import { supportsDatabaseStructureSearch as supportsDatabaseStructureSearchCapability, usesDocumentStructureSearch, usesSqlCatalogStructureSearch } from "@/lib/database/databaseStructureSearchCapabilities";
+import { supportsSqlServerSourceSearch } from "@/lib/database/sqlServerSourceSearch";
 
 export type { DatabaseSearchScope } from "@/types/database";
 
@@ -242,7 +243,7 @@ export async function runDatabaseStructureSearch(options: DatabaseStructureSearc
 }
 
 export function effectiveDatabaseSearchScope(requested: DatabaseSearchScope, dbType?: DatabaseType, driverProfile?: string | null): DatabaseSearchScope {
-  if (requested === "source" && dbType === "sqlserver") return "source";
+  if (requested === "source" && supportsSqlServerSourceSearch(dbType, driverProfile)) return "source";
   if (requested !== "structure") return "data";
   if (!supportsDatabaseStructureSearchCapability(dbType, driverProfile)) return "data";
   return "structure";

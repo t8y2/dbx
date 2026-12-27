@@ -19,7 +19,7 @@ import { supportsBulkDatabaseSearch } from "@/lib/database/databaseSearchCapabil
 import type { ColumnInfo, DatabaseSearchResultItem, DatabaseSearchScope, DatabaseSearchTableTask, DatabaseSearchTabState, DatabaseSourceFilter, DatabaseType, TableInfo } from "@/types/database";
 import { buildDatabaseStructureSearchSql, effectiveDatabaseSearchScope, runDatabaseStructureSearch, runObjectMetadataStructureSearch, structureHitPreview, supportsDatabaseStructureSearchFromManifest } from "@/lib/database/databaseStructureSearch";
 import { usesDocumentStructureSearch, usesSqlCatalogStructureSearch } from "@/lib/database/databaseStructureSearchCapabilities";
-import { buildSqlServerSourceSearchSql, mapSqlServerSourceRows } from "@/lib/database/sqlServerSourceSearch";
+import { buildSqlServerSourceSearchSql, mapSqlServerSourceRows, supportsSqlServerSourceSearch } from "@/lib/database/sqlServerSourceSearch";
 import { isQueryExecutionErrorResult, queryResultFailure } from "@/lib/query/queryResultError";
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
@@ -83,7 +83,7 @@ let runId = 0;
 
 const connection = computed(() => (props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined));
 const scopeLabel = computed(() => [connection.value?.name, props.database, props.schema].filter(Boolean).join(" / "));
-const sourceSearchAvailable = computed(() => connection.value?.db_type === "sqlserver");
+const sourceSearchAvailable = computed(() => supportsSqlServerSourceSearch(connection.value?.db_type, connection.value?.driver_profile));
 const canSearch = computed(() => Boolean(props.connectionId && props.database && keyword.value.trim() && !running.value && (searchScope.value !== "source" || sourceSearchAvailable.value)));
 const structureSearchAvailable = computed(() => supportsDatabaseStructureSearchFromManifest(connection.value?.db_type, connection.value?.driver_profile));
 const effectiveSearchScope = computed(() => effectiveDatabaseSearchScope(searchScope.value, connection.value?.db_type, connection.value?.driver_profile));
@@ -247,7 +247,10 @@ async function startSearch() {
   if (!canSearch.value || !connection.value) return;
   const currentRun = ++runId;
   const objectKeys = new Set(selectedObjects.value);
-  const shouldAbort = () => currentRun !== runId || cancelled.value;
+  // Keep the original scope across awaits. A profile change must neither start
+  // a table scan nor publish a stale source result or error.
+  const sourceRequest = searchScope.value === "source";
+  const shouldAbort = () => currentRun !== runId || cancelled.value || (sourceRequest && !isSourceMode.value);
   scopePickerOpen.value = false;
   resetSearchState();
   running.value = true;
@@ -259,7 +262,7 @@ async function startSearch() {
   try {
     await connectionStore.ensureConnected(props.connectionId);
     if (shouldAbort()) return;
-    if (isSourceMode.value) {
+    if (sourceRequest) {
       loadingTables.value = false;
       const sql = buildSqlServerSourceSearchSql(activeKeyword.value, sourceFilter.value, activePerTableLimit.value, props.schema);
       const executionId = makeExecutionId();
@@ -315,7 +318,7 @@ async function startSearch() {
       }
     }
   } catch (error: any) {
-    if (currentRun === runId && !cancelled.value) {
+    if (!shouldAbort()) {
       generalError.value = error?.message || String(error);
       emitState();
     }

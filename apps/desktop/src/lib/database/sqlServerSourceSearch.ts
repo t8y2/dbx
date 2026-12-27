@@ -1,4 +1,9 @@
-import type { DatabaseSearchResultItem, DatabaseSourceFilter, DatabaseSourceKind } from "@/types/database";
+import { sqlServerUsesLegacyCompatibility } from "@/lib/connection/sqlServerLegacyCompatibility";
+import type { DatabaseSearchResultItem, DatabaseSourceFilter, DatabaseSourceKind, DatabaseType } from "@/types/database";
+
+export function supportsSqlServerSourceSearch(dbType?: DatabaseType, driverProfile?: string | null): boolean {
+  return dbType === "sqlserver" && !sqlServerUsesLegacyCompatibility({ db_type: dbType, driver_profile: driverProfile?.trim().toLowerCase() });
+}
 
 const moduleTypes = {
   PROCEDURE: ["P"],

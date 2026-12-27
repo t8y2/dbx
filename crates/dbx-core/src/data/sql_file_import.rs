@@ -33,6 +33,8 @@ use crate::sql::{
 use crate::types::QueryResult;
 
 mod includes;
+mod mysql_insert_batch;
+use mysql_insert_batch::MySqlFilePacket;
 mod table_restore;
 pub use table_restore::SqlFileTable;
 use table_restore::TableRestoreFilter;
@@ -265,6 +267,7 @@ struct MySqlSqlFileExecutor {
     constraints_disabled: bool,
     disable_autocommit: bool,
     session_interrupted: bool,
+    insert_packet_limit: Option<usize>,
 }
 
 impl MySqlSqlFileExecutor {
@@ -332,17 +335,18 @@ impl MySqlSqlFileExecutor {
             constraints_disabled: false,
             disable_autocommit: request.mysql_disable_autocommit,
             session_interrupted: false,
+            insert_packet_limit: None,
         }))
     }
 
-    async fn execute_statement(
+    async fn execute_packet(
         &mut self,
         state: &AppState,
         request: &SqlFileRequest,
-        sql: &str,
+        packet: &mut MySqlFilePacket<'_>,
         token: &CancellationToken,
         statement_index: usize,
-    ) -> Result<QueryResult, String> {
+    ) -> Result<(), String> {
         let execution_id = sql_file_statement_execution_id(&request.execution_id, statement_index);
         let registered = state.running_queries.register(execution_id.clone());
         let child_token = registered.token();
@@ -357,20 +361,20 @@ impl MySqlSqlFileExecutor {
         };
 
         let result =
-            self.execute_statement_inner(state, sql, &child_token, &execution_id, request.continue_on_error).await;
+            self.execute_packet_inner(state, packet, &child_token, &execution_id, request.continue_on_error).await;
 
         cancel_task.abort();
         result
     }
 
-    async fn execute_statement_inner(
+    async fn execute_packet_inner(
         &mut self,
         state: &AppState,
-        sql: &str,
+        packet: &mut MySqlFilePacket<'_>,
         child_token: &CancellationToken,
         execution_id: &str,
         continue_on_error: bool,
-    ) -> Result<QueryResult, String> {
+    ) -> Result<(), String> {
         // Mirror `execute_sql_statement_with_options`: on a transient
         // connection error the pool is reconnected and the statement is
         // retried once instead of failing the whole import. The pinned
@@ -399,12 +403,19 @@ impl MySqlSqlFileExecutor {
             let before = (self.disable_autocommit && continue_on_error)
                 .then(|| db::mysql::session_status_from_last_ok(conn))
                 .flatten();
-            let result = wait_for_query_opt(
-                Some(child_token.clone()),
-                self.budget.query_timeout,
-                db::mysql::execute_query_on_conn_with_max_rows(conn, sql, self.bare, None, self.dialect),
-            )
-            .await;
+            let sql = packet.sql;
+            let result = if packet.expected > 1 {
+                // Only enabled on the pinned, non-retrying import transaction.
+                packet.execute_inserts(conn, child_token, self.budget.query_timeout).await
+            } else {
+                wait_for_query_opt(
+                    Some(child_token.clone()),
+                    self.budget.query_timeout,
+                    db::mysql::execute_query_on_conn_with_max_rows(conn, sql, self.bare, None, self.dialect),
+                )
+                .await
+                .map(|result| packet.affected.push(result.affected_rows))
+            };
 
             if result.is_ok() {
                 // Reconnects should reopen the most recent `USE` target rather than
@@ -545,6 +556,20 @@ impl MySqlSqlFileExecutor {
             )
             .await?,
         );
+        if self.disable_autocommit
+            && !self.bare
+            && !pool.is_stateless_http_tunnel()
+            && pool.data_charset().is_none()
+            && pool.multi_statement_batch_support() != db::mysql::MySqlMultiStatementBatchSupport::Unsupported
+        {
+            // Probe before SET autocommit and user SQL, never between statements
+            // that may inspect ROW_COUNT() or other session diagnostics.
+            let conn = self.conn.as_mut().expect("connection just acquired");
+            self.insert_packet_limit = wait_for_result_opt(Some(token.clone()), self.budget.query_timeout, async {
+                Ok(mysql_insert_batch::probe_packet_limit(conn).await)
+            })
+            .await?;
+        }
         Ok(())
     }
 }
@@ -2947,11 +2972,31 @@ async fn execute_planned_statements_with_progress(
     progress: &mut SqlFileExecutionProgress,
     emit: &mut impl FnMut(SqlFileProgress),
 ) -> Result<(), String> {
-    for planned_statement in planned_statements {
+    let mut remaining = planned_statements;
+    while let Some((planned_statement, rest)) = remaining.split_first() {
         if token.is_cancelled() {
             return Ok(());
         }
 
+        if let Some(executor) = mysql_executor.as_deref_mut() {
+            if let Some((sql, count)) = executor.insert_packet(remaining) {
+                let consumed = executor
+                    .execute_inserts_with_progress(
+                        state,
+                        request,
+                        token,
+                        started_at,
+                        &remaining[..count],
+                        &sql,
+                        progress,
+                        emit,
+                    )
+                    .await?;
+                remaining = &remaining[consumed..];
+                continue;
+            }
+        }
+        remaining = rest;
         let next_statement_index = progress.statement_index + planned_statement.statement.source_statement_count;
         if execute_statement_with_progress(
             state,
@@ -3067,7 +3112,7 @@ async fn execute_statement_with_progress(
     match result {
         Ok(result) => {
             *success_count += statement.source_statement_count;
-            *affected_rows += result.affected_rows;
+            *affected_rows += result;
             emit(sql_file_progress(
                 &request.execution_id,
                 SqlFileStatus::StatementDone,
@@ -3193,7 +3238,7 @@ async fn execute_merged_statement_fallback_with_progress(
         {
             Ok(result) => {
                 *success_count += 1;
-                *affected_rows += result.affected_rows;
+                *affected_rows += result;
                 emit(sql_file_progress(
                     &request.execution_id,
                     SqlFileStatus::StatementDone,
@@ -3243,11 +3288,15 @@ async fn execute_sql_file_statement_with_executor(
     statement_index: usize,
     mysql_executor: Option<&mut MySqlSqlFileExecutor>,
     pinned_session_id: Option<&str>,
-) -> Result<QueryResult, String> {
+) -> Result<u64, String> {
     if let Some(mysql_executor) = mysql_executor {
-        mysql_executor.execute_statement(state, request, sql, token, statement_index).await
+        let mut packet = MySqlFilePacket::new(sql, 1);
+        mysql_executor.execute_packet(state, request, &mut packet, token, statement_index).await?;
+        Ok(packet.affected[0])
     } else {
-        execute_sql_file_statement(state, request, sql, token, statement_index, pinned_session_id).await
+        execute_sql_file_statement(state, request, sql, token, statement_index, pinned_session_id)
+            .await
+            .map(|result| result.affected_rows)
     }
 }
 

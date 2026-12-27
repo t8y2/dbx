@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -60,6 +61,7 @@ import {
 } from "@/lib/editor/keyboardShortcuts";
 import { sidebarNodeSupportsDdlView } from "@/lib/sidebar/sidebarTreeDdlShortcut";
 import { DEFAULT_DATABASE_TREE_LABEL, hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
+import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
 import { objectSourceTargetForTreeNode, packageMemberFocusForTreeNode } from "@/lib/sidebar/treeNodeClick";
 import { exactOracleTriggerNodeMetadata } from "@/lib/database/oracleTriggerIdentity";
 import { supportsTypeObjectSource } from "@/lib/database/databaseObjectCapabilities";
@@ -131,6 +133,7 @@ import {
   SidebarElasticsearchIndexMetadataDialog,
   SidebarObjectSourceDialog,
   SidebarPostgresSequenceDialog,
+  SidebarSundbSequenceDialog,
   SidebarProcedureExecutionDialog,
   SidebarVisibleDatabasesDialog,
   SidebarVisibleNacosNamespacesDialog,
@@ -138,6 +141,7 @@ import {
 } from "./sidebarAsyncDialogs";
 import { sortConnectionListForDisplay } from "@/lib/sidebar/connectionListSort";
 import { connectionEndpointUserLabel } from "@/lib/connection/connectionPresentation";
+import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { orderSidebarConnectionUtilitiesForDisplay } from "@/lib/sidebar/sidebarNodeOrdering";
 import { sidebarDisplayTableName } from "@/lib/sidebar/sidebarTableNameDisplay";
 import { refreshSidebarDatabaseAliases } from "@/lib/sidebar/sidebarDatabaseAlias";
@@ -155,6 +159,7 @@ import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 
 const { t, locale } = useI18n();
 const store = useConnectionStore();
+const unlockStore = useReadOnlyUnlockStore();
 const queryStore = useQueryStore();
 const savedSqlStore = useSavedSqlStore();
 const settingsStore = useSettingsStore();
@@ -225,6 +230,7 @@ const sidebarElasticsearchIndexMetadataTarget = ref<{ node: TreeNode; kind: Elas
 const sidebarElasticsearchIndexMetadataOpen = ref(false);
 const sidebarObjectSourceTarget = ref<{ node: TreeNode; initialEditing: boolean; initialSection?: ObjectDetailsSection; createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding> } | null>(null);
 const sidebarObjectSourceOpen = ref(false);
+const sundbSequence = shallowRef<{ node: TreeNode; ddl: boolean }>();
 const sidebarPostgresSequenceTarget = ref<TreeNode | null>(null);
 const sidebarPostgresSequenceOpen = ref(false);
 const sidebarPostgresSequenceFallback = shallowRef<() => void>();
@@ -645,7 +651,9 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
 
 const userAdminVisibility = computed(() => sidebarUserAdminVisibility(store.treeNodes, store.getConfig, store.connections));
 const displayedTreeNodes = computed(() => sortConnectionListForDisplay(orderSidebarConnectionUtilitiesForDisplay(userAdminVisibility.value.nodes), settingsStore.editorSettings.sidebarConnectionSortMode));
-const localTableSearchResults = ref<Record<string, TableInfo[] | null>>({});
+// Refreshes, invalidations and comment updates replace the snapshot. Tracking
+// every field of every indexed table makes a search depend on the entire catalog.
+const localTableSearchResults = shallowRef<Record<string, TableInfo[] | null>>({});
 const localTableSearchScopes = new Map<string, SidebarRegexScopeIdentity>();
 const localTableCommentUpdates = createSidebarTableCommentUpdates();
 const localTableSearchRequestRevisions = new Map<string, number>();
@@ -1181,6 +1189,13 @@ function scheduleSidebarCommentLabelMeasure() {
   sidebarCommentMeasureFrame = window.requestAnimationFrame(measureSidebarCommentLabelWidths);
 }
 
+// The countdown ticks every second, but only a change in membership affects row widths.
+const sidebarUnlockedIds = computed<ReadonlySet<string>>((previous) => {
+  const ids = unlockStore.unlockedConnectionIds;
+  if (previous && previous.size === ids.length && ids.every((id) => previous.has(id))) return previous;
+  return new Set(ids);
+});
+
 // Describe every expanded row, including those outside the virtual viewport.
 // Keep text measurement independent of mounted TreeItems so scrolling cannot
 // change the horizontal range or truncate a newly materialized row.
@@ -1191,7 +1206,6 @@ const sidebarTreeNaturalWidthItems = computed(() => {
     const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
     const comment = mode.startsWith("comment-") ? (sidebarTreeNodeComment(node, settingsStore.editorSettings.sidebarShowConnectionNotes) ?? undefined) : undefined;
     const config = node.connectionId ? store.getConfig(node.connectionId) : undefined;
-    const badges = [...item.badges];
     const leadingExtraWidth = item.leadingExtraWidth + (node.pinned || store.isTreeNodePinned(node) ? sidebarPinnedActionSlotWidthPx : 0);
     let trailingWidth = showSidebarRowProductionBadge(node, config) && !isSidebarProductionContainer(node) ? 24 : 0;
     // Reserve status/control slots regardless of transient connected/loading
@@ -1199,7 +1213,9 @@ const sidebarTreeNaturalWidthItems = computed(() => {
     if (node.type === "database") trailingWidth += 14;
     if (node.type === "connection") {
       trailingWidth += 38;
-      if (config?.read_only) badges.push(t("connection.readOnlyBadge"));
+      const compatibilityReadOnly = mysqlDataCharsetEnabled(config);
+      if (config?.read_only || compatibilityReadOnly) trailingWidth += 24; // Compact lock (16px) and row gap (8px).
+      if (config?.read_only && !compatibilityReadOnly && sidebarUnlockedIds.value.has(config.id)) trailingWidth += 26; // Tabular m:ss and inner gap.
     }
     return {
       ...item,
@@ -1213,7 +1229,6 @@ const sidebarTreeNaturalWidthItems = computed(() => {
       trailingText: (mode === "size" || mode === "comment-and-size") && sidebarStorageDisplayTypes.has(node.type) ? formatSidebarObjectStorage(store.sidebarTableSizeBytes(node)) : undefined,
       trailingWidth,
       leadingExtraWidth,
-      badges,
       alignedWidth: comment && mode === "comment-aligned" && node.type !== "connection" ? (sidebarCommentLabelWidths.value.get(node.id) ?? 0) + (canTreeNodePin(node.type) ? sidebarPinnedActionSlotWidthPx : 0) : 0,
     };
   });
@@ -2081,6 +2096,7 @@ function sidebarDialogOpen(): boolean {
     sidebarDatabaseDdlOpen.value ||
     sidebarElasticsearchIndexMetadataOpen.value ||
     sidebarObjectSourceOpen.value ||
+    !!sundbSequence.value ||
     sidebarPostgresSequenceOpen.value ||
     sidebarProcedureOpen.value ||
     sidebarVisibleDatabasesOpen.value ||
@@ -2740,6 +2756,7 @@ function beginSidebarAction(): number {
   sidebarDatabaseDdlTarget.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
+  sundbSequence.value = undefined;
   sidebarPostgresSequenceTarget.value = null;
   sidebarProcedureTarget.value = null;
   sidebarVisibleDatabasesTarget.value = null;
@@ -2827,6 +2844,30 @@ function openSidebarObjectSource(node: TreeNode, initialEditing: boolean, initia
   // 界面上没有任何反馈；现在连接与取源都在弹窗自身的加载态之内完成。
   sidebarObjectSourceTarget.value = { node: target, initialEditing, initialSection, createTrigger };
   sidebarObjectSourceOpen.value = true;
+}
+
+function openSundbSequence(node: TreeNode, ddl = false) {
+  if (!node.connectionId || store.getConfig(node.connectionId)?.db_type !== "sundb") return;
+  beginSidebarAction();
+  sundbSequence.value = { node, ddl };
+}
+async function refreshSundbSequence() {
+  const node = sundbSequence.value?.node;
+  if (!node?.connectionId || node.database == null) return;
+  const scope = { connectionId: node.connectionId, database: node.database, schema: node.schema, catalog: node.catalog };
+  invalidateObjectBrowserRowsCache(scope);
+  window.dispatchEvent(new CustomEvent("dbx-refresh-object-browser", { detail: scope }));
+  try {
+    await store.refreshObjectListTreeNode(node.connectionId, node.database, node.schema, node.catalog);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 5000);
+  }
+}
+
+function closeSundbSequence() {
+  const id = sundbSequence.value?.node.id;
+  sundbSequence.value = undefined;
+  restoreSidebarTreeFocusAfterDialog(id);
 }
 
 function openSidebarPostgresSequence(node: TreeNode, fallbackToSource?: () => void) {
@@ -3537,6 +3578,7 @@ onUnmounted(() => {
   sidebarDatabaseDdlTarget.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
+  sundbSequence.value = undefined;
   sidebarPostgresSequenceTarget.value = null;
   sidebarProcedureTarget.value = null;
   sidebarVisibleDatabasesTarget.value = null;
@@ -3590,6 +3632,7 @@ defineExpose({
       @peek-structure="openSidebarStructurePeek"
       @open-elasticsearch-index-metadata="openSidebarElasticsearchIndexMetadata"
       @open-object-source="openSidebarObjectSource"
+      @open-sundb-sequence="openSundbSequence"
       @open-postgres-sequence="openSidebarPostgresSequence"
       @open-procedure="openSidebarProcedure"
       @open-settings="openSidebarSettings"
@@ -3909,6 +3952,17 @@ defineExpose({
       @saved="refreshSidebarActionTarget"
     />
 
+    <SidebarSundbSequenceDialog
+      v-if="sundbSequence?.node.connectionId && sundbSequence.node.database != null && sundbSequence.node.schema && sundbSequence.node.objectName"
+      open
+      :connection-id="sundbSequence.node.connectionId"
+      :database="sundbSequence.node.database"
+      :schema="sundbSequence.node.schema"
+      :name="sundbSequence.node.objectName"
+      :initial-ddl="sundbSequence.ddl"
+      @update:open="closeSundbSequence"
+      @saved="refreshSundbSequence"
+    />
     <SidebarPostgresSequenceDialog
       v-if="sidebarPostgresSequenceTarget?.connectionId && sidebarPostgresSequenceTarget.database && sidebarPostgresSequenceTarget.schema"
       v-model:open="sidebarPostgresSequenceOpen"

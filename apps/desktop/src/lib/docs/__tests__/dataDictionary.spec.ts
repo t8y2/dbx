@@ -352,6 +352,28 @@ describe("drawTable cell baselines", () => {
   });
 });
 
+describe("mixed-script cell runs", () => {
+  it("starts the CJK run after the true end of the preceding Helvetica run (#17053)", () => {
+    const layout = applyTemplate("compact", { title: "shop", introduction: "intro", detailedIntroduction: "detail", leftFooter: "shop" });
+    const size = layout.bodySize;
+    const mixed = table({
+      name: "rowmix",
+      columns: [column({ name: "updated_at", data_type: "datetime", extra: "DEFAULT_GENERATED", comment: "创建时间" })],
+    });
+    const pdf = pdfText(buildDataDictionaryPdf([mixed], labels, layout));
+
+    const ascii = /\/F2 [\d.]+ Tf 1 0 0 1 (-?[\d.]+) (-?[\d.]+) Tm \(DEFAULT_GENERATED \) Tj/.exec(pdf);
+    expect(ascii).not.toBeNull();
+    const cjk = new RegExp(`/F1 [\\d.]+ Tf 1 0 0 1 (-?[\\d.]+) (-?[\\d.]+) Tm <${pdfUtf16Hex("创建时间")}>`).exec(pdf);
+    expect(cjk).not.toBeNull();
+
+    // Helvetica AFM advances for "DEFAULT_GENERATED " (uppercase words are far
+    // wider than the old 0.52em guess); the CJK run may not start before that.
+    const width = 11613 * 0.001 * size;
+    expect(Number(cjk![1])).toBeGreaterThanOrEqual(Number(ascii![1]) + width - 0.5);
+  });
+});
+
 describe("PostgreSQL udt type labels", () => {
   it("maps format_type spellings for PostgreSQL without mutating the source tables", () => {
     const orders = table({

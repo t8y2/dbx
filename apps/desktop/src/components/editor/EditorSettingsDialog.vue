@@ -6,7 +6,7 @@ import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHover
 import { cleanupMcpHistoryRetention, loadMcpHistoryRetentionLimit, saveMcpHistoryRetentionLimit } from "@/lib/backend/api";
 import { HISTORY_RETENTION_LIMITS, useHistoryRetentionSetting } from "@/composables/useHistoryRetentionSetting";
 import { appUpdateCheckError, deriveAppUpdateStatus } from "@/composables/useAppUpdater";
-import { ref, watch, shallowRef, computed, onMounted, onUnmounted, nextTick } from "vue";
+import { ref, reactive, watch, shallowRef, computed, onMounted, onUnmounted, nextTick } from "vue";
 import type { Ref } from "vue";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useI18n } from "vue-i18n";
@@ -152,6 +152,7 @@ import {
   SIDEBAR_CONNECTION_ICON_STYLES,
   isSidebarConnectionIconStyle,
   type SidebarConnectionIconStyle,
+  DATA_GRID_ROW_PADDING_MAX,
   MAX_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
   MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
 } from "@/stores/settingsStore";
@@ -345,11 +346,12 @@ import {
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
   mcpWebBackendUrl,
+  mcpProfileEnv,
   type McpHttpClientTab,
   type McpLaunchConfig,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
-import { beginMcpStatusRequest, mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
+import { beginMcpStatusRequest, createMcpStatusRefresh, mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { addMcpAllowedToolName, customMcpAllowedToolNames, isMcpPolicyMutationBlocked, mcpExecutionModeFromPolicy, mcpPolicyFieldsForExecutionMode, MCP_PLUGIN_TOOLS_WILDCARD, toggleMcpAllowedToolName, type McpExecutionMode } from "@/lib/mcp/mcpPolicySelection";
 import { mergeMcpToolsetSelection, setMcpToolsetEnabled, setMcpToolsEnabled, setMcpCategoryEnabled, type McpCapabilityCategoryId } from "@/lib/mcp/mcpToolCatalog";
@@ -389,6 +391,7 @@ import AppLogo from "@/components/icons/AppLogo.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
 import WebLoginCaptchaSetting from "@/components/settings/WebLoginCaptchaSetting.vue";
 import SettingsTransferPanel from "@/components/settings/SettingsTransferPanel.vue";
+import McpInstallPanel from "@/components/settings/McpInstallPanel.vue";
 import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue";
 import McpPluginToolsModeSetting from "@/components/settings/McpPluginToolsModeSetting.vue";
 import { editableDatabaseAccess, mergeDatabaseAccess, type McpDatabaseAccess } from "@/lib/mcp/mcpDatabaseAccess";
@@ -440,6 +443,7 @@ import {
   DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
   DEFAULT_WEB_DAV_REMOTE_PATH,
   MAX_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
+  clearWebDavConfig,
   formatWebDavAutoUploadInterval,
   normalizedWebDavAutoUploadInterval,
   readWebDavLastSuccessfulSync,
@@ -472,7 +476,7 @@ import {
 import { apiUrl, webPath } from "@/lib/common/webPath";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, normalizeCustomFontFamilyInput, readableFontFamily, SYSTEM_UI_FONT_FAMILY } from "@/lib/app/appFonts";
 import { buildFontFamilyOptions, displayFontFamily, isPresetFontFamily, loadSystemFontNames } from "@/lib/app/fontFamilyOptions";
-import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
+import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, formatSupportInfoDesktopEnvironment, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
 import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import { useMeasuredWidth } from "@/composables/useMeasuredWidth";
 import { createDelayedPreview } from "@/lib/common/delayedPreview";
@@ -1009,6 +1013,7 @@ const editDataGridPrimaryKeyColumnColorEnabled = ref(settingsStore.editorSetting
 const editDataGridPrimaryKeyColumnColor = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColor);
 const editDataGridNotNullColumnColorEnabled = ref(settingsStore.editorSettings.dataGridNotNullColumnColorEnabled);
 const editDataGridNotNullColumnColor = ref(settingsStore.editorSettings.dataGridNotNullColumnColor);
+const editDataGridRowPadding = ref(settingsStore.editorSettings.dataGridRowPadding);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
 const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
@@ -1576,6 +1581,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor.value,
     dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled.value,
     dataGridNotNullColumnColor: editDataGridNotNullColumnColor.value,
+    dataGridRowPadding: editDataGridRowPadding.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
     dataGridResultBackground: editDataGridResultBackground.value,
@@ -2138,6 +2144,9 @@ const sqlShortcutFormPreviewSql = computed(() =>
       sqlByDatabaseType: sqlShortcutForm.value.sqlByDatabaseType,
     },
     sqlShortcutForm.value.kind === "select-limit" ? sqlShortcutPreviewDatabaseType.value : sqlShortcutForm.value.editingDatabaseType || undefined,
+    // Generated keywords (not the stored template) follow the formatter case, so
+    // the preview must show exactly what the action will insert (#17301).
+    settingsStore.editorSettings.sqlFormatter.keywordCase,
   ),
 );
 
@@ -2461,6 +2470,7 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridPrimaryKeyColumnColor.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColor;
   editDataGridNotNullColumnColorEnabled.value = settingsStore.editorSettings.dataGridNotNullColumnColorEnabled;
   editDataGridNotNullColumnColor.value = settingsStore.editorSettings.dataGridNotNullColumnColor;
+  editDataGridRowPadding.value = settingsStore.editorSettings.dataGridRowPadding;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
   editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
@@ -2682,6 +2692,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor,
   dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled,
   dataGridNotNullColumnColor: editDataGridNotNullColumnColor,
+  dataGridRowPadding: editDataGridRowPadding,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
   dataGridResultBackground: editDataGridResultBackground,
@@ -3468,6 +3479,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
     editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
     editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
+    editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -3636,6 +3648,7 @@ function resetAllDefaults() {
   editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
   editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
   editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
+  editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
   editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -4395,6 +4408,7 @@ const appSupportInfoLabels = computed<AppSupportInfoLabels>(() => ({
   runtimeWeb: t("settings.supportInfoRuntimeWeb"),
   operatingSystem: t("settings.supportInfoOperatingSystem"),
   architecture: t("settings.supportInfoArchitecture"),
+  desktopEnvironment: t("settings.supportInfoDesktopEnvironment"),
   userAgent: t("settings.supportInfoUserAgent"),
   databaseTypes: t("settings.supportInfoDatabaseTypes"),
   localDriverVersions: t("settings.supportInfoLocalDriverVersions"),
@@ -4413,6 +4427,8 @@ const appSupportInfoRows = computed(() => {
       }
     }
     if (row.key === "operatingSystem") {
+      const desktop = formatSupportInfoDesktopEnvironment(info, appSupportInfoLabels.value);
+      if (desktop) details.push(desktop);
       if (info.userAgent?.trim()) details.push(`${appSupportInfoLabels.value.userAgent}: ${info.userAgent.trim()}`);
       if (info.aiProviders?.length) details.push(`${appSupportInfoLabels.value.aiProviders}: ${info.aiProviders.join(", ")}`);
     }
@@ -4888,7 +4904,7 @@ async function exportDebugLogs() {
 
 // ---------- MCP Server ----------
 type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity";
-type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
+type McpCopyKind = "install-cmd" | "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
 type McpTransportTab = "stdio" | "http";
 type McpManagementTab = "access" | "capabilities" | "permissions";
 
@@ -5854,7 +5870,7 @@ const mcpLaunchConfig = computed<McpLaunchConfig | undefined>(() => {
       },
     };
   }
-  const env = mcpStatus.value?.data_dir ? { DBX_DATA_DIR: mcpStatus.value.data_dir } : undefined;
+  const env = mcpProfileEnv(mcpStatus.value);
   if (mcpStatus.value?.native_bin_path) {
     return preferMcpNativeLaunch({ command: "dbx-mcp-server", env }, mcpStatus.value.native_bin_path);
   }
@@ -5889,9 +5905,10 @@ const mcpPiRecommendedConfig = computed(() => buildMcpPiConfig(mcpLaunchConfig.v
 const mcpWorkBuddyRecommendedConfig = computed(() => buildMcpWorkBuddyConfig(mcpLaunchConfig.value));
 const mcpAntigravityRecommendedConfig = computed(() => buildMcpAntigravityConfig(mcpLaunchConfig.value));
 
+const mcpWindowsVersionUnknown = computed(() => isWindows() && mcpStatus.value?.installation_source === "native" && !mcpStatus.value.current_version);
 const mcpStatusTone = computed<"ok" | "warning" | "muted">(() => {
   if (!mcpStatus.value) return "muted";
-  if (!mcpStatus.value.installed || mcpStatus.value.update_available || mcpStatus.value.error || mcpKeychainNeedsAuthorization.value) return "warning";
+  if (!mcpStatus.value.installed || mcpWindowsVersionUnknown.value || mcpStatus.value.update_available || mcpStatus.value.error || mcpKeychainNeedsAuthorization.value) return "warning";
   return "ok";
 });
 
@@ -5900,28 +5917,15 @@ const mcpStatusLabel = computed(() => {
   if (mcpStatusError.value) return t("settings.mcpStatusError");
   if (!mcpStatus.value) return t("settings.mcpStatusUnknown");
   if (!mcpStatus.value.installed) return t("settings.mcpNotInstalled");
+  if (mcpWindowsVersionUnknown.value) return t("settings.mcpVersionUnknown");
   if (mcpStatus.value.update_available) return t("settings.mcpUpdateAvailable");
   if (mcpKeychainNeedsAuthorization.value) return t("settings.mcpKeychainBadge");
   return t("settings.mcpReady");
 });
 
-const mcpCommand = computed(() => {
-  if (!mcpStatus.value) return isWindows() ? 'powershell -NoProfile -Command "irm https://dbxio.com/install-mcp.ps1 | iex"' : "curl -fsSL https://dbxio.com/install-mcp | sh";
-  return mcpStatus.value.installed ? mcpStatus.value.update_command : mcpStatus.value.install_command;
-});
-
 const mcpUninstallCommand = computed(() => mcpStatus.value?.uninstall_command || "npm uninstall -g @dbx-app/mcp-server");
 const mcpNativeMigrationAvailable = computed(() => mcpStatus.value?.installation_source === "npm");
-const mcpInstallDisabled = computed(() => mcpInstalling.value || mcpUninstalling.value || Boolean(mcpStatus.value?.installed && !mcpStatus.value.update_available && !mcpNativeMigrationAvailable.value));
-const mcpInstallButtonLabel = computed(() => {
-  if (mcpInstalling.value) return t("settings.mcpInstalling");
-  if (mcpNativeMigrationAvailable.value) return t("settings.mcpSwitchToNativeButton");
-  if (!mcpStatus.value?.installed) return t("settings.mcpInstallButton");
-  return mcpStatus.value.update_available ? t("settings.mcpUpdateButton") : t("settings.mcpUpToDate");
-});
-
-async function refreshMcpStatus() {
-  if (mcpStatusLoading.value) return;
+const { refreshMcpStatus, refreshAfterInstall } = createMcpStatusRefresh(async () => {
   mcpStatusLoading.value = true;
   mcpStatusError.value = "";
   const requestId = beginMcpStatusRequest();
@@ -5939,7 +5943,7 @@ async function refreshMcpStatus() {
     mcpStatusLoading.value = false;
   }
   await refreshMcpKeychainAccess();
-}
+});
 
 // macOS only: an MCP client launches dbx-mcp in the background, where Keychain cannot prompt.
 // A missing or stale authorization therefore surfaces only as an opaque tool error in the client.
@@ -5993,22 +5997,26 @@ async function installMcp() {
   mcpInstallMessage.value = "";
   mcpInstallError.value = false;
   try {
-    const result = mcpNativeMigrationAvailable.value || !mcpStatus.value?.installed ? await installNativeMcpServer() : await installMcpServer();
+    const target = windowsMcpTarget(mcpStatus.value);
+    const result = mcpNativeMigrationAvailable.value || !mcpStatus.value?.installed ? await installNativeMcpServer(target) : await installMcpServer(target);
     mcpInstallMessage.value = result;
     mcpInstallError.value = false;
-    // 安装成功后刷新状态
-    await refreshMcpStatus();
+    await refreshAfterInstall();
+    if (target && (mcpStatusError.value || !verifiedNativeTarget(mcpStatus.value, target))) {
+      throw new Error(t("settings.mcpVersionMismatch", { target, actual: mcpStatusError.value ? t("settings.mcpVersionUnknown") : (mcpStatus.value?.current_version ?? t("settings.mcpVersionUnknown")) }));
+    }
     notifyComponentUpdatesChanged();
   } catch (e: any) {
-    mcpInstallMessage.value = e?.message || String(e);
+    const reason = e?.message || String(e);
+    mcpInstallMessage.value = isWindows() ? `${t("settings.mcpInstallFailed")} · ${reason}` : reason;
     mcpInstallError.value = true;
   } finally {
     mcpInstalling.value = false;
-    // 3秒后清除消息
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -6027,10 +6035,11 @@ async function uninstallMcp() {
     mcpInstallError.value = true;
   } finally {
     mcpUninstalling.value = false;
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -6049,10 +6058,11 @@ async function uninstallNpmMcpFallback() {
     mcpInstallError.value = true;
   } finally {
     mcpUninstalling.value = false;
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -6078,7 +6088,14 @@ const webdavAutoUploadIntervalHint = computed(() => {
   const key = formatted.approximate ? "settings.syncAutoUploadScheduleHintApproximate" : "settings.syncAutoUploadScheduleHint";
   return t(key, { interval: formatted.interval });
 });
-const webdavBusy = ref<"" | "test" | "upload" | "download">("");
+const webdavBusy = ref<"" | "test" | "upload" | "download" | "clear">("");
+const webdavPasswordTargets = reactive(new Map<string, WebDavConfig>());
+{
+  const initialWebDavConfig = readWebDavAutoUploadConfig().webDavConfig;
+  if (initialWebDavConfig?.endpoint.trim()) {
+    webdavPasswordTargets.set(webDavSyncTarget(initialWebDavConfig), { ...initialWebDavConfig, password: undefined });
+  }
+}
 const webdavMessage = ref("");
 const webdavError = ref(false);
 const webdavLastSuccessfulSyncAt = ref<string | null>(null);
@@ -6194,6 +6211,20 @@ onMounted(() => window.addEventListener(SNIPPET_LAST_UPLOAD_CHANGED_EVENT, refre
 onUnmounted(() => window.removeEventListener(SNIPPET_LAST_UPLOAD_CHANGED_EVENT, refreshSnippetLastUploadTime));
 
 const webdavReady = computed(() => !!webdavEndpoint.value.trim() && !webdavBusy.value);
+const webdavHasConfig = computed(
+  () =>
+    !!webdavEndpoint.value.trim() ||
+    !!webdavUsername.value.trim() ||
+    !!webdavPassword.value ||
+    !!webdavUserAgent.value.trim() ||
+    (!!webdavRemotePath.value.trim() && webdavRemotePath.value.trim() !== DEFAULT_WEB_DAV_REMOTE_PATH) ||
+    webdavRememberPassword.value ||
+    webdavHasSavedPassword.value ||
+    webdavPasswordTargets.size > 0 ||
+    webdavAutoUploadEnabled.value ||
+    webdavAutoUploadIntervalMinutes.value !== DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES ||
+    !!webdavLastSuccessfulSyncAt.value,
+);
 const localBackupCanIncludeSecrets = computed(() => !!localBackupSecretsPassphrase.value.trim());
 const snippetReady = computed(() => !snippetSyncSettingsLoading.value && !snippetBusy.value && (snippetProvider.value !== "gitlab" || (!snippetInstanceError.value && snippetInstanceUrl.value === activeSnippetInstanceUrl.value)) && (!!snippetToken.value.trim() || snippetHasSavedToken.value));
 const snippetUploadReady = computed(() => snippetReady.value && (!!snippetPassphrase.value.trim() || snippetHasSavedPassphrase.value));
@@ -6571,9 +6602,15 @@ async function refreshWebDavPasswordStatus() {
     return;
   }
   try {
-    const status = await webdavPasswordStatus(currentWebDavAccountConfig());
+    const accountConfig = currentWebDavAccountConfig();
+    const status = await webdavPasswordStatus(accountConfig);
     webdavHasSavedPassword.value = status.hasSavedPassword;
-    if (status.hasSavedPassword) webdavRememberPassword.value = true;
+    if (status.hasSavedPassword) {
+      webdavRememberPassword.value = true;
+      webdavPasswordTargets.set(webDavSyncTarget(accountConfig), accountConfig);
+    } else {
+      webdavPasswordTargets.delete(webDavSyncTarget(accountConfig));
+    }
   } catch {
     webdavHasSavedPassword.value = false;
   }
@@ -6582,13 +6619,17 @@ async function refreshWebDavPasswordStatus() {
 async function applyWebDavPasswordPreference() {
   const password = webdavPassword.value;
   if (webdavRememberPassword.value && password) {
-    await saveWebdavSavedPassword(currentWebDavAccountConfig(), password);
+    const accountConfig = currentWebDavAccountConfig();
+    await saveWebdavSavedPassword(accountConfig, password);
     webdavHasSavedPassword.value = true;
+    webdavPasswordTargets.set(webDavSyncTarget(accountConfig), accountConfig);
     return;
   }
   if (!webdavRememberPassword.value && webdavHasSavedPassword.value) {
-    await forgetWebdavSavedPassword(currentWebDavAccountConfig());
+    const accountConfig = currentWebDavAccountConfig();
+    await forgetWebdavSavedPassword(accountConfig);
     webdavHasSavedPassword.value = false;
+    webdavPasswordTargets.delete(webDavSyncTarget(accountConfig));
   }
 }
 
@@ -6623,6 +6664,66 @@ async function clearWebDavSyncSecretsPassphrase() {
     webdavSecretsPassphrase.value = "";
   } catch (e: any) {
     setWebDavResult(e?.message || String(e), true);
+  }
+}
+
+async function clearWebDavSavedPassword() {
+  const accountConfig = currentWebDavAccountConfig();
+  try {
+    await forgetWebdavSavedPassword(accountConfig);
+    webdavRememberPassword.value = false;
+    webdavHasSavedPassword.value = false;
+    webdavPassword.value = "";
+    webdavPasswordTargets.delete(webDavSyncTarget(accountConfig));
+  } catch (e: any) {
+    setWebDavResult(e?.message || String(e), true);
+  }
+}
+
+async function clearWebDavSettings() {
+  if (webdavBusy.value) return;
+  webdavBusy.value = "clear";
+  webdavMessage.value = "";
+  webdavError.value = false;
+  let passwordError: string | null = null;
+  try {
+    const hadSavedPassword = webdavHasSavedPassword.value || webdavPasswordTargets.size > 0;
+    const candidates = [...webdavPasswordTargets.values(), readWebDavAutoUploadConfig().webDavConfig, webdavEndpoint.value.trim() ? currentWebDavAccountConfig() : null].filter((cfg): cfg is WebDavConfig => !!cfg?.endpoint.trim());
+    const seen = new Set<string>();
+    for (const cfg of candidates) {
+      const key = webDavSyncTarget(cfg);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const accountConfig = { ...cfg, password: undefined };
+      try {
+        await forgetWebdavSavedPassword(accountConfig);
+        webdavPasswordTargets.delete(key);
+      } catch (e: any) {
+        if (hadSavedPassword) {
+          webdavPasswordTargets.set(key, accountConfig);
+          passwordError = e?.message || String(e);
+        }
+      }
+    }
+    if (passwordError) {
+      setWebDavResult(passwordError, true);
+      return;
+    }
+    webdavEndpoint.value = "";
+    webdavUsername.value = "";
+    webdavPassword.value = "";
+    webdavRememberPassword.value = false;
+    webdavHasSavedPassword.value = false;
+    webdavRemotePath.value = DEFAULT_WEB_DAV_REMOTE_PATH;
+    webdavUserAgent.value = "";
+    webdavAutoUploadEnabled.value = false;
+    webdavAutoUploadIntervalMinutes.value = DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES;
+    webdavLastSuccessfulSyncAt.value = null;
+    await nextTick();
+    clearWebDavConfig();
+    setWebDavResult(t("settings.syncWebDavCleared"));
+  } finally {
+    webdavBusy.value = "";
   }
 }
 
@@ -7129,6 +7230,9 @@ watch([webdavEndpoint, webdavUsername], () => {
   void refreshWebDavPasswordStatus();
 });
 watch([webdavEndpoint, webdavUsername, webdavRemotePath], refreshWebDavLastSuccessfulSync);
+watch([webdavEndpoint, webdavUsername, webdavRemotePath, webdavUserAgent], () => {
+  rememberWebDavFields();
+});
 watch(webdavRememberPassword, (val) => {
   localStorage.setItem("dbx-webdav-remember-password", String(val));
 });
@@ -12076,6 +12180,21 @@ onUnmounted(() => {
                     </div>
                   </div>
                 </div>
+                <div data-settings-search-id="data-grid-row-padding" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-row-padding">{{ t("settings.dataGridRowPadding") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.dataGridRowPaddingDescription") }}</p>
+                  </div>
+                  <Select v-model="editDataGridRowPadding">
+                    <SelectTrigger id="data-grid-row-padding" class="h-8 w-32 shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{{ t("common.default") }}</SelectItem>
+                      <SelectItem v-for="index in DATA_GRID_ROW_PADDING_MAX + 1" :key="index" :value="index - 1">{{ index - 1 }} px</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
                 <div data-settings-search-id="data-grid-striped-rows" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="data-grid-striped-rows">
@@ -13091,12 +13210,7 @@ LIMIT 100;</pre>
                           type="button"
                           class="absolute right-1 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-3 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
                           :title="t('settings.syncClearSavedPassword')"
-                          @click="
-                            webdavRememberPassword = false;
-                            forgetWebdavSavedPassword(currentWebDavAccountConfig());
-                            webdavHasSavedPassword = false;
-                            webdavPassword = '';
-                          "
+                          @click="clearWebDavSavedPassword"
                         >
                           <X class="size-3.5" />
                         </button>
@@ -13153,7 +13267,12 @@ LIMIT 100;</pre>
                   <div v-if="webdavMessage" class="text-xs" :class="webdavError ? 'text-destructive' : 'text-green-600 dark:text-green-400'">
                     {{ webdavMessage }}
                   </div>
-                  <div class="flex flex-wrap justify-end gap-2">
+                  <div class="flex flex-wrap items-center justify-end gap-2">
+                    <Button variant="outline" size="sm" class="mr-auto" :disabled="!!webdavBusy || !webdavHasConfig" @click="clearWebDavSettings">
+                      <Loader2 v-if="webdavBusy === 'clear'" class="mr-1 h-3 w-3 animate-spin" />
+                      <Trash2 v-else class="mr-1 h-3 w-3" />
+                      {{ t("settings.syncClearConfig") }}
+                    </Button>
                     <Button variant="outline" size="sm" :disabled="!webdavReady" @click="testWebDav">
                       <Loader2 v-if="webdavBusy === 'test'" class="mr-1 h-3 w-3 animate-spin" />
                       {{ t("settings.syncTest") }}
@@ -14698,7 +14817,7 @@ LIMIT 100;</pre>
                               {{ t("settings.mcpCurrent") }}
                             </div>
                             <div class="mt-2 font-mono text-sm">
-                              {{ mcpStatus?.current_version ? `v${mcpStatus.current_version}` : t("settings.mcpVersionMissing") }}
+                              {{ mcpStatus?.current_version ? `v${mcpStatus.current_version}` : mcpWindowsVersionUnknown ? t("settings.mcpVersionUnknown") : t("settings.mcpVersionMissing") }}
                             </div>
                           </div>
                           <div class="rounded-md border p-3">
@@ -14730,35 +14849,18 @@ LIMIT 100;</pre>
                           </div>
                         </div>
 
-                        <div v-if="!isWeb" class="space-y-2">
-                          <Label>{{ mcpStatus?.installed && !mcpNativeMigrationAvailable ? t("settings.mcpUpdateCommand") : t("settings.mcpInstallCommand") }}</Label>
-                          <p v-if="mcpNativeMigrationAvailable" class="rounded-md border border-blue-500/30 bg-blue-500/5 px-3 py-2 text-xs text-blue-700 dark:text-blue-300">
-                            {{ t("settings.mcpNativeMigrationHint") }}
-                          </p>
-                          <div class="flex min-w-0 items-center gap-2">
-                            <div class="min-w-0 flex-1 overflow-x-auto rounded-md border bg-background px-3 py-2 font-mono text-xs whitespace-nowrap">
-                              {{ mcpCommand }}
-                            </div>
-                            <Button type="button" variant="outline" size="icon" :title="t('common.copy')" @click="copyMcpText('install', mcpCommand)">
-                              <CheckCircle2 v-if="mcpCopied === 'install'" class="h-4 w-4 text-green-500" />
-                              <Copy v-else class="h-4 w-4" />
-                            </Button>
-                            <Button type="button" variant="default" :disabled="mcpInstallDisabled" @click="installMcp">
-                              <Loader2 v-if="mcpInstalling" class="mr-2 h-4 w-4 animate-spin" />
-                              <CheckCircle2 v-if="!mcpInstalling && mcpStatus?.installed && !mcpStatus?.update_available && !mcpNativeMigrationAvailable" class="mr-2 h-4 w-4" />
-                              {{ mcpInstallButtonLabel }}
-                            </Button>
-                          </div>
-                          <div
-                            v-if="mcpInstallMessage"
-                            :class="[
-                              'text-xs px-3 py-2 rounded-md border',
-                              mcpInstallError ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/30 dark:text-red-300 dark:border-red-800' : 'bg-green-50 text-green-700 border-green-200 dark:bg-green-950/30 dark:text-green-300 dark:border-green-800',
-                            ]"
-                          >
-                            {{ mcpInstallMessage }}
-                          </div>
-                        </div>
+                        <McpInstallPanel
+                          v-if="!isWeb"
+                          :mcp-status="mcpStatus"
+                          :busy="mcpUninstalling || mcpStatusLoading"
+                          :mcp-installing="mcpInstalling"
+                          :mcp-install-message="mcpInstallMessage"
+                          :mcp-install-error="mcpInstallError"
+                          :mcp-copied="mcpCopied"
+                          @install="installMcp"
+                          @dismiss="mcpInstallMessage = ''"
+                          @copy="copyMcpText"
+                        />
 
                         <div v-if="!isWeb && mcpStatus?.installed" class="space-y-2">
                           <Label>{{ t("settings.mcpUninstallCommand") }}</Label>
@@ -15751,10 +15853,11 @@ LIMIT 100;</pre>
             </div>
           </template>
 
-          <!-- Built-in count: read-only SQL -->
+          <!-- Built-in count: read-only SQL, rendered through the same preview
+               so its keywords follow the formatter case like the inserted body -->
           <div v-else-if="sqlShortcutFormIsBuiltin" class="flex flex-col gap-1.5">
             <Label>{{ t("settings.sqlShortcutsSql") }}</Label>
-            <pre class="overflow-x-auto whitespace-pre-wrap rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed">{{ sqlShortcutForm.sql }}</pre>
+            <pre class="overflow-x-auto whitespace-pre-wrap rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed">{{ sqlShortcutFormPreviewSql }}</pre>
             <p class="text-xs text-muted-foreground">
               {{ t("settings.sqlShortcutsVariableHint", { token: SQL_SHORTCUT_TABLE_TOKEN }) }}
             </p>

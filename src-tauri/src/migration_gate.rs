@@ -34,6 +34,7 @@ pub fn allowed_command(command: &str) -> bool {
     matches!(
         command,
         "migration_status"
+            | "open_temporary_workspace"
             | "migration_start"
             | "migration_retry"
             | "migration_cleanup_backups"
@@ -84,6 +85,7 @@ mod tests {
             assert!(!allowed_command(command));
         }
         assert!(allowed_command("migration_start"));
+        assert!(allowed_command("open_temporary_workspace"));
         assert!(allowed_command("migration_prepare_credential_reset"));
         assert!(allowed_command("migration_reset_credentials"));
         assert!(allowed_command("reveal_path_in_file_manager"));

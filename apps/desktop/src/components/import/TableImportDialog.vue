@@ -158,7 +158,7 @@ const loadingExistingTables = ref(false);
 const loadingTarget = ref(false);
 const loadingPreview = ref(false);
 const importMode = ref<api.TableImportMode>("append");
-const batchSize = ref(500);
+const batchSizeOverride = ref<number | string>();
 const running = ref(false);
 const cancelling = ref(false);
 const importId = ref("");
@@ -230,6 +230,14 @@ const wizardSteps: Array<{ value: TableImportWizardStep; labelKey: string }> = [
 
 const selectedConnection = computed(() => (props.prefillConnectionId ? store.getConfig(props.prefillConnectionId) : undefined));
 const structureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(selectedConnection.value));
+const defaultImportBatchSize = computed(() => {
+  const connection = selectedConnection.value;
+  if (connection?.db_type === "saphana") return 10_000;
+  if (connection?.db_type === "postgres") return 5_000;
+  const profile = connection?.driver_profile?.trim().toLowerCase() ?? "";
+  return connection?.db_type === "mysql" && ["", "mysql", "mariadb", "oceanbase"].includes(profile) ? 10_000 : 500;
+});
+const importBatchSize = computed(() => Math.max(1, Number(batchSizeOverride.value) || defaultImportBatchSize.value));
 const supportsDuckDbParquetImport = computed(() => structureDatabaseType.value === "duckdb");
 const availableFormatOptions = computed(() => formatOptions.filter((format) => format.value !== "parquet" || supportsDuckDbParquetImport.value));
 // A Navicat `.nb3` archive restores a whole database, so it is only offered from the
@@ -397,6 +405,7 @@ const createTablePreviewRequest = computed<api.TableImportCreateTablePreviewRequ
   if (!open.value || wizardStep.value !== "review" || targetMode.value !== "create" || !props.prefillConnectionId || !targetTableName.value || !preview.value || !mappingValidation.value.valid) return null;
   return {
     connectionId: props.prefillConnectionId,
+    database: props.prefillDatabase || "",
     schema: targetSchema.value,
     table: targetTableName.value,
     sourceColumns: preview.value.columns,
@@ -616,7 +625,7 @@ function resetState() {
   generatedColumns.value = [];
   columnDataTypes.value = {};
   importMode.value = "append";
-  batchSize.value = 500;
+  batchSizeOverride.value = undefined;
   loadingPreview.value = false;
   loadingExistingTables.value = false;
   loadingTarget.value = false;
@@ -749,7 +758,7 @@ function applySuggestedColumnDataTypes(currentPreview = preview.value) {
     columnDataTypes.value = {};
     return;
   }
-  const suggested = suggestImportTargetDataTypes(currentPreview.columns, importInferenceSample(currentPreview), structureDatabaseType.value);
+  const suggested = suggestImportTargetDataTypes(currentPreview.columns, importInferenceSample(currentPreview), structureDatabaseType.value, currentPreview.fileType === "sql");
   const previous = columnDataTypes.value;
   columnDataTypes.value = Object.fromEntries(currentPreview.columns.map((sourceColumn) => [sourceColumn, previous[sourceColumn]?.trim() ? previous[sourceColumn] : suggested[sourceColumn] || "TEXT"]));
 }
@@ -1162,7 +1171,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
           columnMapping: Object.fromEntries(taskPreview.columns.map((column) => [column, column])),
           columnGenerators: {},
           generatedColumns: [],
-          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value),
+          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value, taskPreview.fileType === "sql"),
           status: "pending",
           rowsImported: 0,
           rowsFailed: 0,
@@ -1810,7 +1819,7 @@ async function startImport() {
         mappings: mappedColumns.value,
         mode: targetMode.value === "create" ? "append" : importMode.value,
         createTable: targetMode.value === "create",
-        batchSize: Math.max(1, Number(batchSize.value) || 500),
+        batchSize: importBatchSize.value,
         conflictPolicy: conflictPolicy.value,
         skipDuplicateRows: conflictPolicy.value === "skip",
         continueOnError: continueOnError.value,
@@ -1925,7 +1934,7 @@ async function startBatchImport() {
           mappings,
           mode: "append",
           createTable: true,
-          batchSize: Math.max(1, Number(batchSize.value) || 500),
+          batchSize: importBatchSize.value,
           conflictPolicy: conflictPolicy.value,
           skipDuplicateRows: conflictPolicy.value === "skip",
           continueOnError: continueOnError.value,
@@ -2071,7 +2080,7 @@ async function reloadBatchPreviews(change: "text" | "rows") {
       task.preview = nextPreview;
       task.skippedTargets = undefined;
       task.columnMapping = Object.fromEntries(nextPreview.columns.map((column) => [column, column]));
-      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value);
+      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value, nextPreview.fileType === "sql");
     }
     activateBatchTask(activeTaskIndex.value);
   } catch (e: any) {
@@ -2814,7 +2823,7 @@ watch(rawProgressPercent, (percent) => {
                         }"
                       >
                         <span class="block truncate" :class="{ 'line-through': isSourceColumnSkipped(preview.columns[colIndex]) }" :data-cell-skipped="isSourceColumnSkipped(preview.columns[colIndex]) ? 'true' : undefined">
-                          {{ formatTableImportPreviewCell(cell, columnGenerators[preview.columns[colIndex]], rowIndex) }}
+                          {{ formatTableImportPreviewCell(cell, columnGenerators[preview.columns[colIndex]], rowIndex, preview.fileType === "sql") }}
                         </span>
                       </td>
                       <td v-for="genCol in activeGeneratedColumns" :key="genCol.id" class="max-w-[180px] border-b border-r px-2 py-1.5 font-mono text-primary/80 bg-muted/5 transition-colors">
@@ -2885,7 +2894,7 @@ watch(rawProgressPercent, (percent) => {
             </div>
             <div class="space-y-1.5">
               <Label class="text-xs">{{ t("transfer.batchSize") }}</Label>
-              <Input v-model.number="batchSize" type="number" min="1" class="h-8 text-xs" />
+              <Input :model-value="batchSizeOverride ?? defaultImportBatchSize" @update:model-value="batchSizeOverride = $event" type="number" min="1" class="h-8 text-xs" />
             </div>
           </div>
           <div v-if="targetMode === 'create' && createColumnSummaries.length" class="rounded-md border">

@@ -80,6 +80,15 @@ describe("settingsTransfer", () => {
     expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: true })).ok).toBe(false);
   });
 
+  it("keeps grid connection colors opt-in and transfers the preference with grid settings", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors).toBe(false);
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("dataGridConnectionColors");
+    expect(transferCategoryForKey("dataGridConnectionColors")).toBe("data");
+    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridConnectionColors: true }));
+    expect(result).toMatchObject({ ok: true, value: { editorSettings: { dataGridConnectionColors: true } } });
+    expect(parseSettingsTransferFile(fileWith({ dataGridConnectionColors: "false" })).ok).toBe(false);
+  });
+
   it("round-trips data grid row padding and rejects values outside the supported choices", () => {
     expect(transferCategoryForKey("dataGridRowPadding")).toBe("data");
     for (const dataGridRowPadding of ["auto", 0, 5, 12] as const) {

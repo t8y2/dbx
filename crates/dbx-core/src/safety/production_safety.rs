@@ -935,7 +935,7 @@ struct SqlScanLexerRules {
     hash_line_comments: bool,
     /// A backslash escapes the next character inside an ordinary `'...'` string.
     backslash_escaped_quotes: bool,
-    /// `E'...'` literals escape with a backslash (PostgreSQL family).
+    /// `E'...'` literals escape with a backslash (PostgreSQL family and DuckDB).
     postgres_escape_strings: bool,
     /// `q'...'` / `nq'...'` alternative-quoted literals (Oracle family).
     oracle_alternative_quotes: bool,
@@ -967,12 +967,12 @@ impl SqlScanLexerRules {
         Self {
             hash_line_comments: mysql_family,
             // Only claim the escape where the engine has it: MySQL, and
-            // PostgreSQL inside `E'...'`. Everywhere else a literal backslash can
+            // PostgreSQL and DuckDB inside `E'...'`. Elsewhere a literal backslash can
             // only make this scan see more text, which asks for confirmation
             // sooner instead of hiding a write. (`ClickHouse` and Hive do escape,
             // so they may ask once too often — the safe direction here.)
             backslash_escaped_quotes: mysql_family,
-            postgres_escape_strings: postgres_family,
+            postgres_escape_strings: postgres_family || matches!(db_type, DatabaseType::DuckDb),
             oracle_alternative_quotes: oracle_family,
         }
     }
@@ -1370,12 +1370,14 @@ mod tests {
     }
 
     #[test]
-    fn scans_postgres_strings_by_the_dialect_lexer_rules() {
-        let plain = sql_target_safety_text(r#"SELECT 'dir\'; DELETE FROM users;"#, &DatabaseType::Postgres);
-        assert!(plain.text.contains("DELETE FROM users"), "{}", plain.text);
+    fn scans_postgres_and_duckdb_strings_by_the_dialect_lexer_rules() {
+        for dialect in [DatabaseType::Postgres, DatabaseType::DuckDb] {
+            let plain = sql_target_safety_text(r#"SELECT 'dir\'; DELETE FROM users;"#, &dialect);
+            assert!(plain.text.contains("DELETE FROM users"), "{}", plain.text);
 
-        let escape_string = sql_target_safety_text(r#"SELECT E'it\'s; DELETE FROM users;'"#, &DatabaseType::Postgres);
-        assert!(!escape_string.text.contains("DELETE FROM users"), "{}", escape_string.text);
+            let escape_string = sql_target_safety_text(r#"SELECT E'it\'s; DELETE FROM users;'"#, &dialect);
+            assert!(!escape_string.text.contains("DELETE FROM users"), "{}", escape_string.text);
+        }
     }
 
     #[test]

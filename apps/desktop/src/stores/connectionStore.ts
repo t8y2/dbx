@@ -1507,6 +1507,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   const {
     ensureConnected,
+    reconnectConnection,
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,
@@ -3415,12 +3416,20 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function tableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {
-    const key = tableNameFilterScopeKey(parts);
-    const filter = sidebarTableNameFilters.value[key];
+    const scopedFilter = sidebarTableNameFilters.value[tableNameFilterScopeKey(parts)];
+    const kind = parts.nodeKind ?? "group-tables";
+    if (scopedFilter || (kind !== "group-tables" && kind !== "simple-tables")) return scopedFilter;
     const config = getConfig(parts.connectionId ?? "");
-    if (filter || !key.endsWith(":group-tables") || !usesNativeRelationalDirectory(config)) return filter;
-    const schemas = [parts.schema || "", ...(!isSchemaAware(effectiveDatabaseTypeForConnection(config)) ? [parts.database || ""] : [])];
-    return schemas.map((schema) => sidebarTableNameFilters.value[schemaCacheKey(parts.connectionId || "", parts.catalog || "", parts.database || "", schema, "simple-tables")]).find(Boolean);
+    if (usesNativeRelationalDirectory(config)) {
+      // Older simple-tree filters predate the shared table group key.
+      const schemas = [parts.schema || "", ...(!isSchemaAware(effectiveDatabaseTypeForConnection(config)) ? [parts.database || ""] : [])];
+      for (const schema of schemas) {
+        const previous = sidebarTableNameFilters.value[schemaCacheKey(parts.connectionId || "", parts.catalog || "", parts.database || "", schema, "simple-tables")];
+        if (previous) return previous;
+      }
+    }
+    const databaseScope = tableNameFilterScopeKey({ ...parts, schema: undefined, nodeKind: "database" });
+    return sidebarTableNameFilters.value[databaseScope];
   }
 
   function activeTableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {
@@ -11004,6 +11013,7 @@ export const useConnectionStore = defineStore("connection", () => {
     hasSessionCredential,
     closeDatabaseConnection,
     ensureConnected,
+    reconnectConnection,
     warmConnection,
     loadConnectedConnectionRootForSidebarSearch,
     isTreeNodeChildrenLoaded,

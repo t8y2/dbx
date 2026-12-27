@@ -11,7 +11,7 @@ import * as api from "@/lib/backend/api";
 import { buildTabResultSnapshot, deleteTabResultSnapshot, readTabResultSnapshot, tabResultCacheKey, writeTabResultSnapshot } from "@/lib/tabs/tabResultCache";
 import { estimateResultOrderBytes, estimateQueryResultsBytes, selectInactiveResultEvictions } from "@/lib/tabs/queryResultSize";
 import { encodeQueryResultArchive } from "@/lib/query/queryResultArchive";
-import { clearLegacySortBaseline, sortResultRows } from "./resultOrder";
+import { clearLegacySortBaseline, sortResultRows, startResultSort } from "./resultOrder";
 import { touchResult, clearResultRuns, clearResultRunPayload, mergeCachedRunMetadata, nextResultRunSequence, insertResultRun, resultRunHasPayload, captureRunState, projectResultRun } from "./resultRun";
 import { publishResultGeneration, applyLocalSortView } from "./resultViewState";
 import { captureResultPayload, assignDisplayedResult, releaseTabResultObjectPayloads } from "./resultPayload";
@@ -30,6 +30,7 @@ interface ResultLifecycleContext {
 }
 
 export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multiDbExecutionWorkers, closeResultSession, pendingResultRunRestores, transferResultCount }: ResultLifecycleContext) {
+  const pendingSorts = new WeakMap<QueryTab, () => void>();
   const selection = createResultSelection(findExecutionTab, evictInactiveResultRunPayloads);
   const MAX_CACHED_RESULTS = 5;
   const MAX_CACHED_RESULT_BYTES = 128 * 1024 * 1024;
@@ -49,6 +50,8 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
 
   function clearResultPayload(tab: QueryTab, options: { evicted?: boolean; preserveCacheSnapshot?: boolean } = {}) {
     selection.invalidate(tab);
+    pendingSorts.get(tab)?.();
+    pendingSorts.delete(tab);
     pendingEvictions.get(tab)?.clear();
     if (!tab.isExecuting) tab.liveQueryMessages = undefined;
     Object.assign(tab, captureResultPayload({ tableMeta: tab.mode === "query" ? undefined : tab.tableMeta }));
@@ -485,13 +488,31 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     }
   }
 
-  function sortTabResultLocally(id: string, column: string, columnIndex: number, direction: DataGridSortDirection | null) {
+  async function sortTabResultLocally(id: string, column: string, columnIndex: number, direction: DataGridSortDirection | null) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab?.result) return;
 
+    pendingSorts.get(tab)?.();
+    pendingSorts.delete(tab);
+    const result = tab.result;
+    const job = direction && startResultSort(toRaw(result), tab, column, columnIndex, direction);
+    let sortedIndexes: number[] | undefined;
+    if (job) {
+      const { resultGridRevision, resultViewGeneration, activeResultRunId, executionId, resultSortMode } = tab;
+      const rows = result.rows;
+      pendingSorts.set(tab, job.cancel);
+      sortedIndexes = await job.pending;
+      if (pendingSorts.get(tab) !== job.cancel) return;
+      pendingSorts.delete(tab);
+      if (!tabs.value.includes(tab) || tab.result !== result || tab.activeResultRunId !== activeResultRunId || tab.executionId !== executionId || tab.resultViewGeneration !== resultViewGeneration || tab.resultSortMode !== resultSortMode) return;
+      if (tab.resultGridRevision !== resultGridRevision || result.rows !== rows || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount || tab.hasPendingNestedDraft || !job.unchanged()) {
+        applyLocalSortView(tab);
+        return;
+      }
+    }
     const wasSorted = !!tab.result.local_sort;
     const paginationFailure = resultPaginationFailures.get(tab.result);
-    assignDisplayedResult(tab, sortResultRows(toRaw(tab.result), tab, column, columnIndex, direction));
+    assignDisplayedResult(tab, sortResultRows(toRaw(tab.result), tab, column, columnIndex, direction, sortedIndexes));
     if (paginationFailure) resultPaginationFailures.set(tab.result, paginationFailure);
     clearLegacySortBaseline(tab);
     // Reordering rows invalidates source-index view snapshots.
@@ -641,12 +662,12 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     return snapshot && resultSnapshotHasPayload(snapshot) ? snapshot : undefined;
   }
 
-  async function exportResultArchive(id: string): Promise<Uint8Array | undefined> {
+  async function exportResultArchive(id: string, compact = false): Promise<Uint8Array | undefined> {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab || tab.mode !== "query") return undefined;
     const snapshot = await resultArchiveSnapshotForTab(tab);
     if (!snapshot || findExecutionTab(id) !== tab) return undefined;
-    return encodeQueryResultArchive(tab, snapshot);
+    return encodeQueryResultArchive(tab, snapshot, compact);
   }
 
   return {

@@ -302,6 +302,45 @@ it.each(["oracle", "oceanbase-oracle"] as const)("uses the verified %s owner for
   expect((await provide())?.options.map((option) => option.label)).toContain("o.BUYER = c.CODE");
 });
 
+describe.each(["oracle", "oceanbase-oracle"] as const)("%s table prefix scope", (databaseType) => {
+  describe.each([
+    ["app", "APP", "App"],
+    ['"App"', "App", "APP"],
+    ['"A""B"', 'A"B', 'A""B'],
+  ] as const)("explicit owner %s", (qualifier, owner, other) => {
+    it.each(["local", "remote"])("matches the decoded owner against %s metadata", async (source) => {
+      const { store, provide } = createHarness({ databaseType, dialect: "oracle", schema: "CURRENT", modelValue: `SELECT * FROM ${qualifier}.ORD` });
+      const tables: SqlCompletionTable[] = [
+        { name: "ORDERS", schema: owner, type: "table" },
+        { name: "ORDERS_OTHER", schema: other, type: "table" },
+      ];
+      if (source === "local") store.lookupLocalCompletionTables.mockReturnValue(tables);
+      else store.listCompletionTables.mockResolvedValue(tables);
+      const result = await provide();
+      expect(result?.options.filter((item) => item.type === "table").map((item) => item.label)).toEqual(["ORDERS"]);
+      expect(store.listCompletionTables).toHaveBeenCalledTimes(source === "local" ? 0 : 1);
+    });
+  });
+
+  it("does not retry an empty prefix match across unrelated owners", async () => {
+    const { store, provide } = createHarness({ databaseType, dialect: "oracle", schema: "APP", modelValue: "SELECT * FROM MIS" });
+    store.listCompletionTables.mockResolvedValue([{ name: "MISSING", schema: "OTHER", type: "table" }]);
+    const result = await provide();
+    expect(result?.options.map((option) => option.label) ?? []).not.toContain("MISSING");
+    expect(store.listCompletionTables).toHaveBeenCalledOnce();
+  });
+
+  it("prefers the owner's table when the local page only contains a PUBLIC synonym", async () => {
+    const { store, provide, runtime } = createHarness({ databaseType, dialect: "oracle", schema: "APP", modelValue: "SELECT * FROM ORD" });
+    runtime.codeMirrorCompletionStatus = null;
+    store.lookupLocalCompletionTables.mockReturnValue([{ name: "ORDERS", schema: "PUBLIC", type: "synonym" }]);
+    store.listCompletionTables.mockResolvedValue([{ name: "ORDERS", schema: "APP", type: "table" }]);
+    const result = await provide();
+    expect(result?.options.filter((option) => option.label === "ORDERS")).toEqual([expect.objectContaining({ type: "table" })]);
+    expect(store.listCompletionTables).toHaveBeenCalledOnce();
+  });
+});
+
 describe.each(["oracle", "oceanbase-oracle"] as const)("%s JOIN references", (databaseType) => {
   it("keeps reverse JOIN suggestions when table names are loaded remotely", async () => {
     const sql = "SELECT * FROM ORDERS o JOIN CUSTOMERS c ON ";
@@ -366,7 +405,7 @@ describe.each([false, true])("MySQL-compatible table completion before LIMIT (se
     const cached: SqlCompletionTable = { name: "archived_monthly_policy", type: "table" };
     const target: SqlCompletionTable = { name: "monthly_policy", type: "table" };
     store.lookupLocalCompletionTables.mockReturnValue([cached]);
-    store.refreshCompletionTables.mockImplementationOnce(async () => {
+    store.listCompletionTables.mockImplementationOnce(async () => {
       store.lookupLocalCompletionTables.mockReturnValue([target, cached]);
       return [target, cached];
     });
@@ -374,6 +413,8 @@ describe.each([false, true])("MySQL-compatible table completion before LIMIT (se
     expect((await provide(false))?.options.map((option) => option.label)).toEqual([cached.name]);
     await vi.advanceTimersByTimeAsync(1);
     expect(dispatch).toHaveBeenCalledWith({ userEvent: "input.type.dbxCompletionRefresh" });
+    expect(store.listCompletionTables).toHaveBeenCalledOnce();
+    expect(store.refreshCompletionTables).not.toHaveBeenCalled();
     expect(startCompletion).not.toHaveBeenCalled();
     expect((await provide(false))?.options.map((option) => option.label)).toContain(target.name);
   });

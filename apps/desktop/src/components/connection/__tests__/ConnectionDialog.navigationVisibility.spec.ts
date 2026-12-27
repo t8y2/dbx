@@ -120,11 +120,11 @@ vi.mock("vue-virtual-scroller", () => ({
   RecycleScroller: {
     props: ["items"],
     setup:
-      (props: { items: unknown[] }, { slots }: { slots: { default: (value: { item: unknown }) => VNode[] } }) =>
+      (props: { items: unknown[] }, { slots }: { slots: { default: (value: { item: unknown; active: boolean }) => VNode[] } }) =>
       () =>
         h(
           "div",
-          props.items.flatMap((item) => slots.default({ item })),
+          props.items.flatMap((item) => slots.default({ item, active: true })),
         ),
   },
 }));
@@ -167,6 +167,16 @@ async function inputWithValue(value: string, next: string) {
   input!.value = next;
   input!.dispatchEvent(new Event("input", { bubbles: true }));
   await settle();
+}
+function schemaRow(name: string) {
+  return document.querySelector<HTMLLabelElement>(`[data-visible-transfer-row="${name}"]`);
+}
+async function moveSchema(name: string) {
+  const row = schemaRow(name)!;
+  const side = row.closest("[data-visible-transfer-side]")!.getAttribute("data-visible-transfer-side");
+  row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  await settle();
+  expect(schemaRow(name)?.closest("[data-visible-transfer-side]")?.getAttribute("data-visible-transfer-side")).toBe(side === "selected" ? "available" : "selected");
 }
 function expandSystemGroup() {
   const button = document.querySelector<HTMLButtonElement>('[data-schema-group="system"] button[aria-expanded]');
@@ -261,7 +271,7 @@ describe("connection form navigation visibility persistence", () => {
     await settle();
     complete(["LATE_A"]);
     await settle();
-    expect(document.querySelector('[data-schema-row="LATE_A"]')).toBeNull();
+    expect(schemaRow("LATE_A")).toBeNull();
     button("Save").click();
     await settle();
     expect(fixture.store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ id: "root-b", visible_schemas: { orders: ["B_APP"] } }), expect.anything());
@@ -272,11 +282,11 @@ describe("connection form navigation visibility persistence", () => {
     await mount(config({ db_type: "oracle", driver_profile: "oracle", visible_schemas: undefined, visible_databases: ["SYS"], visible_database_patterns: ["SA%"], default_schema: "APP" }));
     await vi.waitFor(() => expect(button(i18n.global.t("visibleSchemas.selectedCount", { selected: 1, total: 3 })).disabled).toBe(false));
     button(i18n.global.t("visibleSchemas.selectedCount", { selected: 1, total: 3 })).click();
-    await vi.waitFor(() => expect(document.querySelector('[data-schema-row="SYS"]')).toBeTruthy());
-    expect(document.querySelector('[data-schema-row="SYS"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(document.querySelector('[data-schema-row="SALES"]')?.getAttribute("aria-checked")).toBe("true");
+    await vi.waitFor(() => expect(schemaRow("SYS")).toBeTruthy());
+    expect(schemaRow("SYS")?.closest('[data-visible-transfer-side="selected"]')).toBeTruthy();
+    expect(schemaRow("SALES")?.closest('[data-visible-transfer-side="selected"]')).toBeTruthy();
     expect(fixture.store.updateConnection).not.toHaveBeenCalled();
-    button(i18n.global.t("visibleDatabases.clear")).click();
+    button(i18n.global.t("visibleSchemas.clear")).click();
     await settle();
     button(i18n.global.t("visibleSchemas.save"), true).click();
     await settle();
@@ -305,7 +315,7 @@ describe("connection form navigation visibility persistence", () => {
     await settle();
     complete(["late_a_schema"]);
     await settle();
-    expect([...document.querySelectorAll("button")].some((entry) => entry.textContent?.trim() === "late_a_schema")).toBe(false);
+    expect(schemaRow("late_a_schema")).toBeNull();
     button("Save").click();
     await settle();
     expect(fixture.store.updateConnection).toHaveBeenCalledExactlyOnceWith(
@@ -318,13 +328,13 @@ describe("connection form navigation visibility persistence", () => {
     const first = config({ id: "saved-a", visible_databases: undefined, visible_database_patterns: undefined });
     const state = await mount(first);
     button(i18n.global.t("visibleSchemas.selectedCount", { selected: 1, total: 0 })).click();
-    await vi.waitFor(() => expect([...document.querySelectorAll("button")].some((entry) => entry.textContent?.trim() === "sales")).toBe(true));
-    button("sales").click();
+    await vi.waitFor(() => expect(schemaRow("sales")).toBeTruthy());
+    await moveSchema("sales");
     const next = { ...first, id: "saved-c", visible_schemas: { orders: ["c_schema"], archive: ["c_archive"] } };
     fixture.stored = reactive(next);
     state.editConfig = next;
     await settle();
-    expect([...document.querySelectorAll("button")].some((entry) => entry.textContent?.trim() === "sales")).toBe(false);
+    expect(schemaRow("sales")).toBeNull();
     button("Save").click();
     await settle();
     expect(fixture.store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "saved-c", visible_schemas: next.visible_schemas }), expect.objectContaining({ preserveNavigationVisibility: expect.arrayContaining(navigationKeys) }));
@@ -346,15 +356,15 @@ describe("connection form navigation visibility persistence", () => {
     const saved = config({ db_type: "jdbc", driver_profile: "jdbc", driver_label: "JDBC", connection_string: "jdbc:postgresql://initial.test:5432/orders", jdbc_driver_class: "org.postgresql.Driver", visible_schemas: undefined, visible_databases: undefined, visible_database_patterns: undefined });
     await mount(saved);
     button(i18n.global.t("visibleSchemas.title")).click();
-    await vi.waitFor(() => expect([...document.querySelectorAll("button")].some((entry) => entry.textContent?.trim() === "public")).toBe(true));
-    const hasSchema = (name: string) => [...document.querySelectorAll("button")].some((entry) => entry.textContent?.trim() === name);
+    await vi.waitFor(() => expect(schemaRow("public")).toBeTruthy());
+    const hasSchema = (name: string) => !!schemaRow(name);
     expect(hasSchema("pg_catalog")).toBe(false);
     expect(hasSchema("information_schema")).toBe(false);
     expandSystemGroup();
     await settle();
     expect(hasSchema("pg_catalog")).toBe(true);
     expect(hasSchema("information_schema")).toBe(true);
-    button("pg_catalog").click();
+    await moveSchema("pg_catalog");
     button(i18n.global.t("visibleSchemas.save"), true).click();
     await settle();
     expect(fixture.store.updateConnection).not.toHaveBeenCalled();
@@ -382,10 +392,10 @@ describe("connection form navigation visibility persistence", () => {
     fixture.backend.listSchemas.mockResolvedValue(["history", "archive_extra"]);
     await mount(config({ visible_databases: undefined, visible_database_patterns: undefined }), false, "archive");
     button(i18n.global.t("visibleSchemas.selectedCount", { selected: 1, total: 0 })).click();
-    await vi.waitFor(() => expect([...document.querySelectorAll("button")].some((entry) => entry.textContent?.trim() === "archive_extra")).toBe(true));
+    await vi.waitFor(() => expect(schemaRow("archive_extra")).toBeTruthy());
     expect(fixture.backend.listSchemas).toHaveBeenCalledExactlyOnceWith(expect.any(String), "archive", false, true);
     expect(fixture.store.addEphemeralConnection).toHaveBeenCalledWith(expect.objectContaining({ database: "archive" }));
-    button("archive_extra").click();
+    await moveSchema("archive_extra");
     button(i18n.global.t("visibleSchemas.save"), true).click();
     await settle();
     button("Save").click();
@@ -412,8 +422,8 @@ describe("connection form navigation visibility persistence", () => {
     const label = i18n.global.t("visibleSchemas.selectedCount", { selected: 1, total: 0 });
     await vi.waitFor(() => expect(button(label).disabled).toBe(false));
     button(label).click();
-    await vi.waitFor(() => expect(document.querySelector('[data-schema-row="SALES"]')).toBeTruthy());
-    button("SALES").click();
+    await vi.waitFor(() => expect(schemaRow("SALES")).toBeTruthy());
+    await moveSchema("SALES");
     button(i18n.global.t("visibleSchemas.save"), true).click();
     await settle();
     button("Save").click();
@@ -453,7 +463,7 @@ describe("connection form navigation visibility persistence", () => {
     await inputWithValue("initial.test", "new-target.test");
     complete(["late_archive_choice"]);
     await settle();
-    expect([...document.querySelectorAll("button")].some((entry) => entry.textContent?.trim() === "late_archive_choice")).toBe(false);
+    expect(schemaRow("late_archive_choice")).toBeNull();
     expect(fixture.store.updateConnection).not.toHaveBeenCalled();
     expect(fixture.store.removeConnection).toHaveBeenCalledOnce();
   });
@@ -465,7 +475,7 @@ describe("connection form navigation visibility persistence", () => {
     await vi.waitFor(() => expect(document.querySelector('[data-schema-group="system"]')).toBeTruthy());
     expandSystemGroup();
     await settle();
-    button("pg_catalog").click();
+    await moveSchema("pg_catalog");
     button(i18n.global.t("visibleSchemas.save"), true).click();
     await settle();
     expect(fixture.store.updateConnection).not.toHaveBeenCalled();
@@ -485,8 +495,8 @@ describe("connection form navigation visibility persistence", () => {
     const saved = config();
     const state = await mount(saved);
     button(i18n.global.t("visibleSchemas.selectedCount", { selected: 1, total: 0 })).click();
-    await vi.waitFor(() => expect(document.querySelector('[data-schema-row="sales"]')).toBeTruthy());
-    button("sales").click();
+    await vi.waitFor(() => expect(schemaRow("sales")).toBeTruthy());
+    await moveSchema("sales");
     button(i18n.global.t("visibleSchemas.save"), true).click();
     await settle();
     state.open = false;
@@ -501,8 +511,8 @@ describe("connection form navigation visibility persistence", () => {
   it("retains a failed schema selection draft without refreshing or reconnecting", async () => {
     await mount(config());
     button(i18n.global.t("visibleSchemas.selectedCount", { selected: 1, total: 0 })).click();
-    await vi.waitFor(() => expect(document.querySelector('[data-schema-row="sales"]')).toBeTruthy());
-    button("sales").click();
+    await vi.waitFor(() => expect(schemaRow("sales")).toBeTruthy());
+    await moveSchema("sales");
     button(i18n.global.t("visibleSchemas.save"), true).click();
     await settle();
     fixture.store.updateConnection.mockRejectedValueOnce(new Error("fixture save failed"));
@@ -525,7 +535,7 @@ describe("connection form navigation visibility persistence", () => {
   it("opens the schema picker when the connection has no existing schema filter", async () => {
     await mount(config({ visible_schemas: undefined, visible_databases: undefined, visible_database_patterns: undefined }));
     button(i18n.global.t("visibleSchemas.title")).click();
-    await vi.waitFor(() => expect([...document.querySelectorAll("button")].some((entry) => entry.textContent?.trim() === "sales")).toBe(true));
+    await vi.waitFor(() => expect(schemaRow("sales")).toBeTruthy());
     expect(fixture.backend.listSchemas).toHaveBeenCalledOnce();
     expect(fixture.store.updateConnection).not.toHaveBeenCalled();
   });
@@ -547,8 +557,8 @@ describe("connection form navigation visibility persistence", () => {
   it("only replaces the explicitly edited schema database bucket", async () => {
     await mount(config({ visible_databases: undefined, visible_database_patterns: undefined }));
     button(i18n.global.t("visibleSchemas.selectedCount", { selected: 1, total: 0 })).click();
-    await vi.waitFor(() => expect([...document.querySelectorAll("button")].some((entry) => entry.textContent?.trim() === "sales")).toBe(true));
-    button("sales").click();
+    await vi.waitFor(() => expect(schemaRow("sales")).toBeTruthy());
+    await moveSchema("sales");
     button(i18n.global.t("visibleSchemas.save"), true).click();
     await settle();
     button("Save").click();
@@ -584,8 +594,8 @@ describe("connection form navigation visibility persistence", () => {
     await mount(config({ db_type: "oracle", driver_profile: "oracle", driver_label: "Oracle", port: 1521, visible_databases: undefined, visible_database_patterns: undefined }));
     await inputWithValue("initial.test", "edited.test");
     button(i18n.global.t("visibleSchemas.selectedCount", { selected: 0, total: 0 })).click();
-    await vi.waitFor(() => expect(document.querySelector('[data-schema-row="public"]')).toBeTruthy());
-    button(i18n.global.t("visibleDatabases.selectAll")).click();
+    await vi.waitFor(() => expect(schemaRow("public")).toBeTruthy());
+    button(i18n.global.t("visibleSchemas.selectAll")).click();
     await settle();
     button(i18n.global.t("visibleSchemas.save"), true).click();
     await settle();

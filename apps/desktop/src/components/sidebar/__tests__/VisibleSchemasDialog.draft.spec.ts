@@ -10,11 +10,11 @@ vi.mock("vue-virtual-scroller", () => ({
   RecycleScroller: {
     props: ["items"],
     setup:
-      (props: { items: unknown[] }, { slots }: { slots: { default: (value: { item: unknown }) => VNode[] } }) =>
+      (props: { items: unknown[] }, { slots }: { slots: { default: (value: { item: unknown; active: boolean }) => VNode[] } }) =>
       () =>
         h(
           "div",
-          props.items.flatMap((item) => slots.default({ item })),
+          props.items.flatMap((item) => slots.default({ item, active: true })),
         ),
   },
 }));
@@ -26,6 +26,11 @@ afterEach(() => {
 });
 function button(label: string) {
   return [...document.querySelectorAll<HTMLButtonElement>("button")].find((entry) => entry.textContent?.trim() === label)!;
+}
+async function moveSales() {
+  document.querySelector('[data-visible-transfer-side="available"] [data-visible-transfer-row="sales"]')!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  await nextTick();
+  expect(document.querySelector('[data-visible-transfer-side="selected"] [data-visible-transfer-row="sales"]')).toBeTruthy();
 }
 async function mount() {
   const saved = vi.fn();
@@ -45,7 +50,7 @@ async function mount() {
 describe("connection editor schema selection draft", () => {
   it("edits the supplied list and emits its draft without connecting or persisting", async () => {
     const { saved, closed } = await mount();
-    button("sales").click();
+    await moveSales();
     button("visibleSchemas.save").click();
     expect(saved).toHaveBeenCalledExactlyOnceWith(["public", "sales"]);
     expect(closed).toHaveBeenCalledWith(false);
@@ -61,9 +66,17 @@ describe("connection editor schema selection draft", () => {
     expect(closed).toHaveBeenCalledWith(false);
     expect(backend.clearVisibleSchemas).not.toHaveBeenCalled();
   });
+  it("saves an explicitly empty choice rather than resetting the filter", async () => {
+    const { all, saved } = await mount();
+    button("visibleSchemas.clear").click();
+    await nextTick();
+    button("visibleSchemas.save").click();
+    expect(saved).toHaveBeenCalledExactlyOnceWith([]);
+    expect(all).not.toHaveBeenCalled();
+  });
   it("cancels without updating the parent draft", async () => {
     const { saved, all, closed } = await mount();
-    button("sales").click();
+    await moveSales();
     button("dangerDialog.cancel").click();
     expect(saved).not.toHaveBeenCalled();
     expect(all).not.toHaveBeenCalled();

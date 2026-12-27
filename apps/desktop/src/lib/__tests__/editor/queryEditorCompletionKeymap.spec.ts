@@ -86,6 +86,8 @@ function createHarness(options: {
   imeComposing?: (view: MockView) => boolean;
 }): TabHarness {
   const source = [
+    extractDeclaration(/const COMPLETION_REMOTE_LATENCY_BUDGET_MS = \d+;/, "remote completion latency budget"),
+    extractDeclaration(/const COMPLETION_DEBOUNCE_DELAY_MS = \d+;/, "completion debounce delay"),
     extractDeclaration(/const COMPLETION_TAB_RETRY_DELAY_MS = \d+;/, "completion retry delay"),
     extractDeclaration(/const COMPLETION_TAB_MAX_WAIT_MS = [^;]+;/, "completion wait timeout"),
     extractDeclaration(/const COMPLETION_ENTER_MAX_WAIT_MS = [^;]+;/, "completion Enter wait timeout"),

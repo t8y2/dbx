@@ -4210,6 +4210,22 @@ fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
     })
 }
 
+fn prune_history_source(conn: &Connection, source: &str, limit: u32) -> Result<u64, String> {
+    if limit == 0 {
+        return Ok(0);
+    }
+    // Use idx_history_source_time for both the cutoff and the older range. An
+    // absent cutoff yields NULL, so a short history is left untouched.
+    conn.execute(
+        "DELETE FROM history WHERE source = ?1 AND (executed_at, id) < \
+         (SELECT executed_at, id FROM history WHERE source = ?1 \
+          ORDER BY executed_at DESC, id DESC LIMIT 1 OFFSET ?2)",
+        rusqlite::params![source, limit - 1],
+    )
+    .map(|count| count as u64)
+    .map_err(|e| e.to_string())
+}
+
 fn history_retention_limit_from_settings(settings: &serde_json::Map<String, serde_json::Value>) -> u32 {
     settings
         .get(HISTORY_RETENTION_LIMIT_KEY)
@@ -4352,14 +4368,7 @@ impl Storage {
             )
             .map_err(|e| e.to_string())?;
 
-            if limit != 0 {
-                tx.execute(
-                    "DELETE FROM history WHERE source = ?2 AND id NOT IN \
-                     (SELECT id FROM history WHERE source = ?2 ORDER BY executed_at DESC, id DESC LIMIT ?1)",
-                    rusqlite::params![i64::from(limit), source],
-                )
-                .map_err(|e| e.to_string())?;
-            }
+            prune_history_source(&tx, source, limit)?;
             tx.commit().map_err(|e| e.to_string())
         })
         .await
@@ -4535,20 +4544,8 @@ impl Storage {
     }
 
     pub async fn cleanup_mcp_history_retention(&self) -> Result<u64, String> {
-        self.with_conn(|conn| {
-            let limit = load_mcp_history_retention_limit_from_conn(conn)?;
-            if limit == 0 {
-                return Ok(0);
-            }
-            conn.execute(
-                "DELETE FROM history WHERE source = 'mcp' AND id NOT IN \
-                 (SELECT id FROM history WHERE source = 'mcp' ORDER BY executed_at DESC, id DESC LIMIT ?1)",
-                [i64::from(limit)],
-            )
-            .map(|count| count as u64)
-            .map_err(|e| e.to_string())
-        })
-        .await
+        self.with_conn(|conn| prune_history_source(conn, "mcp", load_mcp_history_retention_limit_from_conn(conn)?))
+            .await
     }
 
     pub async fn delete_history_entry(&self, id: &str) -> Result<(), String> {
@@ -14165,6 +14162,26 @@ mod tests {
             history_entry(&format!("new-{source}"), "conn", "Main", "app", "select 2", "2026-07-19T00:00:00Z", true);
         entry.source = source.to_string();
         storage.save_history_entry(&entry).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn history_retention_cutoff_handles_ties_and_late_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        storage.save_history_retention_limit(200).await.unwrap();
+        seed_history_backlog(&storage, 199).await;
+        let entry = history_entry("z", "conn", "Main", "app", "select 2", "2026-07-18T12:00:00Z", true);
+        storage.save_history_entry(&entry).await.unwrap();
+        storage.save_history_entry(&entry).await.unwrap();
+        let older = history_entry("old", "conn", "Main", "app", "select 3", "2026-07-17T12:00:00Z", true);
+        storage.save_history_entry(&older).await.unwrap();
+        let rows = storage.load_history_entries(201, 0, None).await.unwrap();
+        assert_eq!(rows.len(), 200);
+        assert!(!rows.iter().any(|r| r.id == "old"));
+        write_source_history(&storage, "sql").await;
+        let rows = storage.load_history_entries(201, 0, None).await.unwrap();
+        assert_eq!(rows.len(), 200);
+        assert!(!rows.iter().any(|r| r.id == "00000"));
     }
 
     #[tokio::test]

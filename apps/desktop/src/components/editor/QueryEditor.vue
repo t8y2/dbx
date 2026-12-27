@@ -1881,6 +1881,19 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
         preventDefault: false,
       })),
     ),
+    // Some macOS layouts use Shift to type "/". Give explicit keybindings first
+    // chance to handle that chord before using it for the default line comment.
+    shortcuts.toggleLineComment === "Mod+/" && isMacOS() && codeMirrorRuntime.editorViewModule
+      ? (Prec?.lowest(
+          codeMirrorRuntime.editorViewModule.EditorView.domEventHandlers({
+            keydown(event, currentView) {
+              if (event.defaultPrevented || event.isComposing || event.key !== "/" || !event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return false;
+              if (!event.code || event.code === "Slash" || event.code === "NumpadDivide") return false;
+              return codeMirrorRuntime.codeMirrorToggleLineComment?.(currentView) ?? false;
+            },
+          }),
+        ) ?? [])
+      : [],
   ];
 }
 
@@ -2469,7 +2482,8 @@ function flushImeComposition() {
 function defaultKeymapExtension() {
   if (!codeMirrorRuntime.editorViewModule || !codeMirrorRuntime.codeMirrorDefaultKeymap || !codeMirrorRuntime.codeMirrorToggleBlockComment) return [];
   return codeMirrorRuntime.editorViewModule.keymap.of(
-    defaultKeymapForGlobalShortcuts(codeMirrorRuntime.codeMirrorDefaultKeymap, settingsStore.editorSettings.shortcuts).filter((item) => item.run !== codeMirrorRuntime.codeMirrorToggleBlockComment && item.run !== codeMirrorRuntime.codeMirrorToggleLineComment),
+    // CodeMirror binds Mod-/ to its generic toggleComment, separately from toggleLineComment.
+    defaultKeymapForGlobalShortcuts(codeMirrorRuntime.codeMirrorDefaultKeymap, settingsStore.editorSettings.shortcuts).filter((item) => item.key !== "Mod-/" && item.run !== codeMirrorRuntime.codeMirrorToggleBlockComment && item.run !== codeMirrorRuntime.codeMirrorToggleLineComment),
   );
 }
 
@@ -3979,38 +3993,6 @@ defineExpose({
 </style>
 
 <style>
-[data-sql-structure-hover-content="true"] {
-  scrollbar-color: color-mix(in oklab, var(--foreground) 42%, transparent) color-mix(in oklab, var(--muted) 65%, transparent);
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar {
-  width: 8px;
-  height: 0;
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar:horizontal {
-  display: none;
-  height: 0;
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar-track {
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--muted) 65%, transparent);
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar-thumb {
-  min-width: 32px;
-  min-height: 32px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--foreground) 42%, transparent);
-  background-clip: padding-box;
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
 [data-sql-structure-hover-scrollbar="true"] {
   position: relative;
   width: 100%;

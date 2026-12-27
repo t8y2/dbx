@@ -80,6 +80,7 @@ import type { DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import { useTauriEvents } from "@/composables/useTauriEvents";
 import { useCloseActionPrompt, type AppCloseAction, type AppCloseRequestOptions } from "@/composables/useCloseActionPrompt";
 import { disposeAllSqlServerActivityTraces } from "@/lib/sqlserver/sqlServerActivityTraceRuntime";
+import { disconnectConnectionsBeforeQuit } from "@/lib/app/appQuitCleanup";
 import { useVisibilityChange } from "@/composables/useVisibilityChange";
 import { useExternalSqlFileChanges } from "@/composables/useExternalSqlFileChanges";
 import { useWebDavAutoUpload } from "@/composables/useWebDavAutoUpload";
@@ -2796,8 +2797,15 @@ function cancelPendingSaveAndClose() {
   cancelPendingAppClose();
 }
 
-function disposeRuntimeBeforeQuit() {
-  return disposeAllSqlServerActivityTraces().catch(() => undefined);
+async function disposeRuntimeBeforeQuit() {
+  await Promise.allSettled([
+    disposeAllSqlServerActivityTraces(),
+    disconnectConnectionsBeforeQuit({
+      enabled: settingsStore.editorSettings.disconnectConnectionsOnExit,
+      connectionIds: connectionStore.connectedIds,
+      disconnect: (connectionId) => connectionStore.disconnect(connectionId, { skipTabHandling: true, markClosedByUser: true }),
+    }),
+  ]);
 }
 
 function resetPendingAppClose() {

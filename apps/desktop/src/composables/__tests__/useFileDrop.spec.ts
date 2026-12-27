@@ -10,6 +10,7 @@ const webview = vi.hoisted(() => ({ onDragDropEvent: vi.fn() }));
 const runtime = vi.hoisted(() => ({ isTauriRuntime: vi.fn(() => true) }));
 const toast = vi.hoisted(() => vi.fn());
 const pickFiles = vi.hoisted(() => vi.fn());
+const saveFile = vi.hoisted(() => vi.fn());
 const requestConfirmation = vi.hoisted(() => vi.fn());
 const api = vi.hoisted(() => ({
   buildDroppedFilePreviewSql: vi.fn(),
@@ -23,7 +24,7 @@ const api = vi.hoisted(() => ({
   listSchemas: vi.fn(async () => ["sales"]),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => webview }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pickFiles }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pickFiles, save: saveFile }));
 vi.mock("@/lib/backend/api", () => api);
 vi.mock("@/lib/backend/tauriRuntime", () => runtime);
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => store }));
@@ -211,6 +212,27 @@ describe("SQL file drops", () => {
     const execute = () => root.querySelector<HTMLButtonElement>("footer button:last-child")!;
     return { app, open, root, execute };
   }
+
+  it("blocks a second drop while creating a SQLite target and unlocks on cancellation", async () => {
+    const { app, root } = await mountExecutionDialog([path]);
+    let cancel!: (value: null) => void;
+    const picker = new Promise<null>((resolve) => (cancel = resolve));
+    saveFile.mockReturnValueOnce(picker);
+    try {
+      root.querySelector<HTMLButtonElement>("[data-sql-file-new-sqlite]")!.click();
+      await vi.waitFor(() => expect(saveFile).toHaveBeenCalledTimes(1));
+      expect(store.sqlFileExecutionBusy).toBe(true);
+      await drop();
+      expect(store.sqlFileSource).toBeNull();
+      cancel(null);
+      await vi.waitFor(() => expect(store.sqlFileExecutionBusy).toBe(false));
+      await drop();
+      expect(store.sqlFileSource).toMatchObject({ droppedPaths: [path] });
+    } finally {
+      cancel(null);
+      app.unmount();
+    }
+  });
 
   it.each(["same name", "lookup failed"])("requires a fresh database choice after switching connections (%s)", async (reason) => {
     const { app, root, execute } = await mountExecutionDialog([path], "sales");

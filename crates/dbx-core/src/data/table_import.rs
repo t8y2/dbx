@@ -5559,7 +5559,13 @@ async fn parse_import_write_sample(request: &TableImportSqlPreviewRequest) -> Re
                 XlsxStreamMessage::Header(header) => columns = header,
                 XlsxStreamMessage::Rows(rows) => {
                     cancelled.store(true, Ordering::Release);
-                    return Ok(ParsedImportFile::from_rows(columns, rows));
+                    return Ok(ParsedImportFile {
+                        columns,
+                        total_rows: rows.len(),
+                        rows,
+                        sql_hex_literals: false,
+                        effective_encoding: None,
+                    });
                 }
                 XlsxStreamMessage::Progress(_) | XlsxStreamMessage::Done => {}
             }

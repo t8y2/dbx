@@ -10211,6 +10211,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "데이터 셀의 공백을 ·, 탭을 →로 표시합니다. 복사하거나 편집하는 값은 변경되지 않습니다.",
     dataGridRowPadding: "표 행 안쪽 여백",
     dataGridRowPaddingDescription: "텍스트 위아래의 여백을 픽셀 단위로 설정합니다. 기본값을 선택하면 기존 행 높이가 유지됩니다.",
+    dataGridConnectionColors: "연결 색상으로 헤더와 행 번호 구분",
+    dataGridConnectionColorsDescription: "테이블 데이터와 쿼리 결과에서 운영 보호가 적용된 데이터베이스는 연한 빨간색으로 표시합니다. 그 외에는 연결 색상이 설정된 경우에만 해당 색상을 사용합니다.",
     dataGridStripedRows: "줄무늬 행",
     dataGridStripedRowsDescription: "활성화하면 데이터 그리드의 홀수 행과 짝수 행에 교차 배경색이 표시됩니다.",
     flatteningMultiLineText: "멀티라인 텍스트 단순화",

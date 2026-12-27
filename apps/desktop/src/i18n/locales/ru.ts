@@ -11670,6 +11670,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "Показывать пробелы как ·, а табуляции как → в ячейках данных. Копируемые и редактируемые значения не меняются.",
     dataGridRowPadding: "Отступы в строках таблицы",
     dataGridRowPaddingDescription: "Задайте отступ в пикселях над и под текстом. По умолчанию сохраняется исходная высота строк.",
+    dataGridConnectionColors: "Использовать цвет подключения для заголовков и номеров строк",
+    dataGridConnectionColorsDescription: "В таблицах и результатах запросов защищённые рабочие базы данных выделяются красным. Для остальных используется цвет подключения, если он задан.",
     dataGridStripedRows: "Чередование строк (зебра)",
     dataGridStripedRowsDescription: "Если включено, четные и нечетные строки в таблице данных отображаются с чередующимся фоном.",
     flatteningMultiLineText: "Объединение многострочного текста",

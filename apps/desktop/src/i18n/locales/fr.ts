@@ -10669,6 +10669,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "Affiche les espaces sous la forme · et les tabulations sous la forme → dans les cellules de données. Les valeurs copiées et modifiées restent inchangées.",
     dataGridRowPadding: "Marge intérieure des lignes",
     dataGridRowPaddingDescription: "Définissez l’espace en pixels au-dessus et au-dessous du texte. La valeur par défaut conserve la hauteur de ligne d’origine.",
+    dataGridConnectionColors: "Utiliser la couleur de la connexion pour les en-têtes et les numéros de ligne",
+    dataGridConnectionColorsDescription: "Dans les tables et les résultats de requêtes, les bases de production protégées apparaissent en rouge. Les autres utilisent la couleur de la connexion si elle est définie.",
     dataGridStripedRows: "Lignes zébrées",
     dataGridStripedRowsDescription: "Lorsque cette option est activée, les lignes alternées de la grille de données s'affichent avec des couleurs d'arrière-plan différentes.",
     flatteningMultiLineText: "Aplatissement du texte multiligne",

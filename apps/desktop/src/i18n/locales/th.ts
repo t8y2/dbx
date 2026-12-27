@@ -12057,6 +12057,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "แสดงช่องว่างเป็น · และแท็บเป็น → ในเซลล์ข้อมูล ค่าที่คัดลอกและแก้ไขยังคงเดิม",
     dataGridRowPadding: "ระยะห่างภายในแถวตาราง",
     dataGridRowPaddingDescription: "กำหนดระยะห่างเหนือและใต้ข้อความเป็นพิกเซล เลือกค่าเริ่มต้นเพื่อคงความสูงเดิมของแถว",
+    dataGridConnectionColors: "ใช้สีการเชื่อมต่อกับส่วนหัวและหมายเลขแถว",
+    dataGridConnectionColorsDescription: "ในข้อมูลตารางและผลลัพธ์คิวรี ฐานข้อมูลที่เปิดใช้การป้องกันระบบจริงจะแสดงเป็นสีแดงอ่อน ส่วนฐานข้อมูลอื่นจะใช้สีการเชื่อมต่อหากตั้งค่าไว้",
     dataGridStripedRows: "แถบสีสลับ",
     dataGridStripedRowsDescription: "เมื่อเปิดใช้ แถวสลับกันในกริดข้อมูลจะแสดงสีพื้นหลังต่างกัน",
     flatteningMultiLineText: "ทำให้ข้อความหลายบรรทัดเป็นบรรทัดเดียว",

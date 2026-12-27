@@ -166,15 +166,15 @@ const emit = defineEmits<{
 
 <style scoped>
 .data-grid-header-cell {
-  background-color: rgb(239, 239, 239);
+  background-color: var(--data-grid-connection-header-bg, rgb(239, 239, 239));
 }
 
 .data-grid-header-cell--dark {
-  background-color: rgb(32, 32, 34) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(32, 32, 34)) !important;
 }
 
 .data-grid-header-cell--dark:hover {
-  background-color: rgb(46, 47, 51) !important;
+  background-color: var(--data-grid-connection-header-hover-bg, rgb(46, 47, 51)) !important;
 }
 
 .data-grid-header-cell--selected {
@@ -187,7 +187,7 @@ const emit = defineEmits<{
 }
 
 .data-grid-header-cell--frozen {
-  background-color: rgb(220, 225, 232) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(220, 225, 232)) !important;
 }
 
 .data-grid-header-cell--frozen-separator {
@@ -195,7 +195,7 @@ const emit = defineEmits<{
 }
 
 .data-grid-header-cell--dark.data-grid-header-cell--frozen {
-  background-color: rgb(40, 42, 48) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(40, 42, 48)) !important;
 }
 
 .data-grid-header-cell--dark.data-grid-header-cell--frozen-separator {

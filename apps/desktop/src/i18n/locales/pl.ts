@@ -9783,6 +9783,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "Pokazuj spacje jako · oraz tabulatory jako → w komórkach danych. Kopiowane i edytowane wartości pozostają bez zmian.",
     dataGridRowPadding: "Odstępy w wierszach tabeli",
     dataGridRowPaddingDescription: "Ustaw odstęp nad i pod tekstem w pikselach. Ustawienie domyślne zachowuje pierwotną wysokość wiersza.",
+    dataGridConnectionColors: "Używaj koloru połączenia dla nagłówków i numerów wierszy",
+    dataGridConnectionColorsDescription: "W danych tabel i wynikach zapytań chronione bazy produkcyjne są oznaczone na czerwono. Pozostałe używają koloru połączenia, jeśli został ustawiony.",
     dataGridStripedRows: "Pasy zebry",
     dataGridStripedRowsDescription: "Gdy włączone, naprzemienne wiersze w siatce danych mają różne kolory tła.",
     flatteningMultiLineText: "Spłaszczanie tekstu wielowierszowego",

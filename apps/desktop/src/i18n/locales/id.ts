@@ -9358,6 +9358,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "Tampilkan spasi sebagai · dan tab sebagai → pada sel data. Nilai yang disalin dan diedit tetap tidak berubah.",
     dataGridRowPadding: "Jarak dalam baris tabel",
     dataGridRowPaddingDescription: "Atur jarak di atas dan di bawah teks dalam piksel. Pilihan bawaan mempertahankan tinggi baris asli.",
+    dataGridConnectionColors: "Gunakan warna koneksi untuk tajuk dan nomor baris",
+    dataGridConnectionColorsDescription: "Di data tabel dan hasil kueri, basis data produksi yang dilindungi ditandai dengan warna merah. Basis data lainnya menggunakan warna koneksi jika diatur.",
     dataGridStripedRows: "Garis zebra",
     dataGridStripedRowsDescription: "Jika diaktifkan, baris ganjil dan genap pada kisi data akan menampilkan warna latar belakang yang berbeda.",
     dataGridZebraRowBg: "Warna garis zebra",

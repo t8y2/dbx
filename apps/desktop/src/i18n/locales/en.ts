@@ -11558,6 +11558,8 @@ export default {
     dataGridShowWhitespaceDescription: "Show spaces as · and tabs as → in data cells. Copied and edited values remain unchanged.",
     dataGridRowPadding: "Grid row padding",
     dataGridRowPaddingDescription: "Set the space above and below the text in pixels. Choose Default to keep the original row height.",
+    dataGridConnectionColors: "Use connection colors for headers and row numbers",
+    dataGridConnectionColorsDescription: "In table data and query results, protected production databases use red. Other databases use the connection color if set.",
     dataGridStripedRows: "Zebra stripes",
     dataGridStripedRowsDescription: "When enabled, alternating rows in the data grid display different background colors.",
     flatteningMultiLineText: "Flattening Multi-line Text",

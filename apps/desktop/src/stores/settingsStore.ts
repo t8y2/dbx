@@ -1320,6 +1320,7 @@ export interface EditorSettings {
   dataGridNotNullColumnColorEnabled: boolean;
   dataGridNotNullColumnColor: string;
   dataGridRowPadding: number | "auto";
+  dataGridConnectionColors: boolean;
   dataGridStripedRows: boolean;
   dataGridZebraRowBg: string;
   dataGridResultBackground: string;
@@ -1785,6 +1786,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridNotNullColumnColorEnabled: false,
   dataGridNotNullColumnColor: "",
   dataGridRowPadding: "auto",
+  dataGridConnectionColors: false,
   dataGridStripedRows: true,
   dataGridZebraRowBg: "",
   dataGridResultBackground: "",
@@ -2645,6 +2647,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     dataGridNotNullColumnColorEnabled: typeof settings.dataGridNotNullColumnColorEnabled === "boolean" ? settings.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled,
     dataGridNotNullColumnColor: typeof settings.dataGridNotNullColumnColor === "string" ? settings.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor,
     dataGridRowPadding: isDataGridRowPadding(settings.dataGridRowPadding) ? settings.dataGridRowPadding : DEFAULT_EDITOR_SETTINGS.dataGridRowPadding,
+    dataGridConnectionColors: typeof settings.dataGridConnectionColors === "boolean" ? settings.dataGridConnectionColors : DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors,
     dataGridStripedRows: typeof settings.dataGridStripedRows === "boolean" ? settings.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows,
     dataGridZebraRowBg: typeof settings.dataGridZebraRowBg === "string" ? settings.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg,
     dataGridResultBackground: normalizeDataGridResultBackground(settings.dataGridResultBackground),
@@ -3747,6 +3750,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.dataGridNotNullColumnColorEnabled !== undefined) editorSettings.value.dataGridNotNullColumnColorEnabled = typeof partial.dataGridNotNullColumnColorEnabled === "boolean" ? partial.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
     if (partial.dataGridNotNullColumnColor !== undefined) editorSettings.value.dataGridNotNullColumnColor = typeof partial.dataGridNotNullColumnColor === "string" ? partial.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
     if (isDataGridRowPadding(partial.dataGridRowPadding)) editorSettings.value.dataGridRowPadding = partial.dataGridRowPadding;
+    if (partial.dataGridConnectionColors !== undefined) editorSettings.value.dataGridConnectionColors = typeof partial.dataGridConnectionColors === "boolean" ? partial.dataGridConnectionColors : DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors;
     if (partial.dataGridStripedRows !== undefined) editorSettings.value.dataGridStripedRows = typeof partial.dataGridStripedRows === "boolean" ? partial.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     if (partial.dataGridZebraRowBg !== undefined) editorSettings.value.dataGridZebraRowBg = typeof partial.dataGridZebraRowBg === "string" ? partial.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     if (partial.dataGridResultBackground !== undefined) editorSettings.value.dataGridResultBackground = normalizeDataGridResultBackground(partial.dataGridResultBackground);

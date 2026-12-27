@@ -10076,6 +10076,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "Mostra gli spazi come · e le tabulazioni come → nelle celle. I valori copiati e modificati restano invariati.",
     dataGridRowPadding: "Spaziatura verticale delle righe",
     dataGridRowPaddingDescription: "Imposta lo spazio in pixel sopra e sotto il testo. Il valore predefinito mantiene l’altezza originale delle righe.",
+    dataGridConnectionColors: "Usa i colori della connessione per intestazioni e numeri di riga",
+    dataGridConnectionColorsDescription: "Nei dati delle tabelle e nei risultati delle query, i database di produzione protetti usano il rosso. Gli altri usano il colore della connessione, se impostato.",
     dataGridStripedRows: "Righe alternate (zebra)",
     dataGridStripedRowsDescription: "Se attivato, le righe pari e dispari nella griglia dei dati mostrano colori di sfondo diversi.",
     flatteningMultiLineText: "Pianifica automaticamente i testi multi-riga",

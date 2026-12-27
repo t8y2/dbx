@@ -10335,6 +10335,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "Mostrar espacios como · y tabulaciones como → en las celdas. Los valores copiados y editados no cambian.",
     dataGridRowPadding: "Espaciado vertical de las filas",
     dataGridRowPaddingDescription: "Ajusta el espacio en píxeles encima y debajo del texto. El valor predeterminado conserva la altura original de la fila.",
+    dataGridConnectionColors: "Usar los colores de la conexión para las cabeceras y los números de fila",
+    dataGridConnectionColorsDescription: "En los datos de tablas y resultados de consultas, las bases de datos de producción protegidas usan rojo. Las demás usan el color de la conexión si está definido.",
     dataGridStripedRows: "Filas alternas (cebra)",
     dataGridStripedRowsDescription: "Cuando esté activado, las filas pares e impares de la cuadrícula de datos muestran diferentes colores de fondo.",
     flatteningMultiLineText: "Aplastar texto multilínea",

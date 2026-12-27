@@ -11514,6 +11514,8 @@ export default withEnglishFallback({
     dataGridShowWhitespaceDescription: "在数据单元格中将空格显示为 ·，制表符显示为 →。复制和编辑的值保持不变。",
     dataGridRowPadding: "数据表格行内边距",
     dataGridRowPaddingDescription: "设置文字上、下各留多少像素。选择“默认”可保留原有行高。",
+    dataGridConnectionColors: "按连接颜色区分表头和行号列",
+    dataGridConnectionColorsDescription: "在表数据和查询结果中，受生产保护的数据库显示浅红色，其他数据库使用连接颜色。未设置颜色时保留原样。",
     dataGridStripedRows: "数据表格斑马纹",
     dataGridStripedRowsDescription: "开启后，数据表格奇偶行交替显示不同背景色，便于横向对齐浏览。",
     flatteningMultiLineText: "扁平化多行文本",

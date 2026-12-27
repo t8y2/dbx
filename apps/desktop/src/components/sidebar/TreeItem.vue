@@ -2201,6 +2201,12 @@ function onKeydown(event: KeyboardEvent) {
 
 .tree-item-active :is(.tree-object-label, .tree-connection-label) {
   color: var(--sidebar-accent-foreground);
+}
+
+/* Keep the active lead row emphasized, but do not make every row in a
+   multi-selection (Shift/Ctrl/Cmd) switch to the heavier 600 weight: that
+   reads as the font growing when a range is selected (#15576). */
+.tree-item-active:not(.tree-item-active--selection-set) :is(.tree-object-label, .tree-connection-label) {
   font-weight: 600;
   font-variation-settings: "wght" 600;
 }

@@ -3737,7 +3737,8 @@ ORDER BY ac.CONSTRAINT_NAME, acc.POSITION`, []any{schema, table})
 			order = append(order, name)
 		}
 		if column.Valid && column.String != "" {
-			if !position.Valid || position.Int64 != int64(len(item.Columns)+1) {
+			// CHECK 的列由表达式引用，ALL_CONS_COLUMNS.POSITION 可以为空
+			if (!position.Valid && kind != "C") || (position.Valid && position.Int64 != int64(len(item.Columns)+1)) {
 				item.OracleMetadata.MetadataComplete = false
 			}
 			item.Columns = append(item.Columns, column.String)

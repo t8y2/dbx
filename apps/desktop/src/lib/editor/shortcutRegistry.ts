@@ -55,6 +55,8 @@ export type ShortcutActionId =
   | "foldAll"
   | "unfoldAll"
   | "editCell"
+  | "openCellDetails"
+  | "openRowDetails"
   | "editTableStructure"
   | "copyCurrentRow"
   | "deleteCurrentRow"
@@ -518,6 +520,18 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutEditCell",
     scope: "grid",
     defaultShortcut: "F2",
+  },
+  {
+    id: "openCellDetails",
+    labelKey: "grid.openCellDetailsDialog",
+    scope: "grid",
+    defaultShortcut: "",
+  },
+  {
+    id: "openRowDetails",
+    labelKey: "grid.openRowDetailsDialog",
+    scope: "grid",
+    defaultShortcut: "",
   },
   {
     id: "editTableStructure",

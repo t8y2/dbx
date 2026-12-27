@@ -166,7 +166,24 @@ export function serializeSettingsTransfer(settings: EditorSettings, meta: Settin
 const SETTINGS_TRANSFER_CATEGORY_ORDER: readonly SettingsTransferCategoryId[] = ["appearance", "editor", "formatter", "navigation", "data", "shortcuts", "snippets", "other"];
 
 const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readonly EditorSettingsDraftKey[]> = {
-  appearance: ["fontFamily", "fontSize", "tableFontFamily", "uiFontFamily", "uiScale", "fontSmoothing", "theme", "customThemes", "activeCustomThemeId", "backgroundImage", "toolbarItems", "toolbarItemOrder", "welcomePageMode", "webLogoPosition", "sidebarConnectionIconStyle"],
+  appearance: [
+    "fontFamily",
+    "fontSize",
+    "tableFontFamily",
+    "uiFontFamily",
+    "uiScale",
+    "fontSmoothing",
+    "theme",
+    "customThemes",
+    "activeCustomThemeId",
+    "backgroundImage",
+    "toolbarItems",
+    "toolbarItemOrder",
+    "welcomePageMode",
+    "webLogoPosition",
+    "sidebarConnectionIconStyle",
+    "disconnectConnectionsOnExit",
+  ],
   editor: [
     "sqlLineHeight",
     "executeMode",
@@ -474,6 +491,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "dataGridShowWhitespace",
   "infiniteScroll",
   "autoCalculateTotalRows",
+  "disconnectConnectionsOnExit",
   "autoSelectActiveSidebarNode",
   "sidebarPinDefaultDatabase",
   "sidebarAllowHorizontalScroll",

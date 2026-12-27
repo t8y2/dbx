@@ -10034,6 +10034,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "비활성화하면 아이콘이 표시되지 않지만, 창을 닫아도 이전처럼 DBX가 백그라운드에 숨겨집니다.",
     quitOnClose: "창을 닫을 때 종료",
     quitOnCloseDescription: "활성화하면 닫기 버튼을 클릭할 때 DBX가 트레이에 숨기지 않고 완전히 종료됩니다. 모양 설정에서 나중에 변경할 수 있습니다.",
+    disconnectConnectionsOnExit: "종료 시 모든 연결 닫기",
+    disconnectConnectionsOnExitDescription: "DBX를 종료하기 전에 활성화된 모든 데이터베이스 연결을 자동으로 끊습니다.",
     closeActionPromptTitle: "창 닫기",
     closeActionPromptDescription: "닫기 버튼을 클릭할 때 수행할 작업을 선택하세요. 설정 > 모양에서 나중에 변경할 수 있습니다.",
     closeActionQuit: "DBX 종료",

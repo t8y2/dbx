@@ -10151,6 +10151,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "Si está desactivado, no se muestra el icono, pero cerrar la ventana sigue ocultando DBX en segundo plano como antes.",
     quitOnClose: "Salir al cerrar la ventana",
     quitOnCloseDescription: "Si está activado, al pulsar el botón de cerrar DBX se cierra por completo en lugar de ocultarse en la bandeja.",
+    disconnectConnectionsOnExit: "Desconectar todas las conexiones al salir",
+    disconnectConnectionsOnExitDescription: "Desconecta automáticamente todas las conexiones activas de bases de datos antes de cerrar DBX.",
     closeActionPromptTitle: "Cerrar ventana",
     closeActionPromptDescription: "Elige qué ocurre al pulsar el botón de cerrar. Puedes cambiarlo después en Ajustes → Apariencia.",
     closeActionQuit: "Salir de DBX",

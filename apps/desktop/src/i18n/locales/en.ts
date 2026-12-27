@@ -11368,6 +11368,8 @@ export default {
     showTrayIconDescription: "When disabled, no icon is shown, but closing the window still hides DBX in the background as before.",
     quitOnClose: "Quit when closing window",
     quitOnCloseDescription: "When enabled, clicking the close button exits DBX completely instead of hiding it to the tray. You can change this later in Appearance settings.",
+    disconnectConnectionsOnExit: "Disconnect all connections on exit",
+    disconnectConnectionsOnExitDescription: "Automatically disconnect all active database connections before quitting DBX.",
     closeActionPromptTitle: "Close window",
     closeActionPromptDescription: "Choose what happens when you click the close button. You can change this later in Settings > Appearance.",
     closeActionQuit: "Quit DBX",

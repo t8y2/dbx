@@ -8314,6 +8314,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "Kapatıldığında simge gösterilmez, ancak pencereyi kapatmak yine de eskisi gibi DBX'i arka planda gizler.",
     quitOnClose: "Pencere kapatılınca çık",
     quitOnCloseDescription: "Etkinleştirildiğinde kapatma düğmesine tıklamak DBX'i tepsiye gizlemek yerine tümüyle kapatır. Bunu daha sonra Görünüm ayarlarından değiştirebilirsiniz.",
+    disconnectConnectionsOnExit: "Çıkışta tüm bağlantıları kapat",
+    disconnectConnectionsOnExitDescription: "DBX'ten çıkmadan önce tüm etkin veritabanı bağlantılarını otomatik olarak keser.",
     closeActionPromptTitle: "Pencereyi kapat",
     closeActionPromptDescription: "Kapatma düğmesine tıkladığınızda ne olacağını seçin. Bunu daha sonra Ayarlar > Görünüm bölümünden değiştirebilirsiniz.",
     closeActionQuit: "DBX'ten çık",

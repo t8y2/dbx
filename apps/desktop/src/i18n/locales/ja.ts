@@ -10296,6 +10296,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "無効時はアイコンが表示されませんが、ウィンドウを閉じると従来通りDBXはバックグラウンドに隠れます。",
     quitOnClose: "ウィンドウを閉じるときに終了",
     quitOnCloseDescription: "有効にすると、閉じるボタンでトレイに隠すのではなく、DBXを完全に終了します。この設定は後から外観設定で変更できます。",
+    disconnectConnectionsOnExit: "終了時にすべての接続を切断",
+    disconnectConnectionsOnExitDescription: "DBX を終了する前に、アクティブなデータベース接続をすべて自動的に切断します。",
     closeActionPromptTitle: "ウィンドウを閉じる",
     closeActionPromptDescription: "閉じるボタンの動作を選択してください。後から「設定 → 外観」で変更できます。",
     closeActionQuit: "DBXを終了",

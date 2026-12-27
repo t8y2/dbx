@@ -11324,6 +11324,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "关闭后不显示图标，但关闭窗口仍会像之前一样隐藏到后台。",
     quitOnClose: "关闭窗口时退出程序",
     quitOnCloseDescription: "开启后，点击窗口关闭按钮将彻底退出 DBX，而不是隐藏到系统托盘。",
+    disconnectConnectionsOnExit: "退出时关闭所有连接",
+    disconnectConnectionsOnExitDescription: "退出 DBX 前自动断开所有处于活动状态的数据库连接。",
     closeActionPromptTitle: "关闭窗口",
     closeActionPromptDescription: "请选择点击关闭按钮时的行为。之后可在「设置 → 外观」中修改。",
     closeActionQuit: "退出程序",

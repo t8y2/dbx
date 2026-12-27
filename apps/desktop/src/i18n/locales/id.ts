@@ -9185,6 +9185,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "Jika dinonaktifkan, tidak ada ikon yang ditampilkan, tetapi menutup jendela tetap menyembunyikan DBX di latar belakang seperti sebelumnya.",
     quitOnClose: "Keluar saat menutup jendela",
     quitOnCloseDescription: "Jika diaktifkan, mengklik tombol tutup akan keluar sepenuhnya dari DBX alih-alih menyembunyikannya ke tray. Anda dapat mengubah ini nanti di pengaturan Tampilan.",
+    disconnectConnectionsOnExit: "Putuskan semua koneksi saat keluar",
+    disconnectConnectionsOnExitDescription: "Otomatis memutuskan semua koneksi basis data yang aktif sebelum keluar dari DBX.",
     closeActionPromptTitle: "Tutup jendela",
     closeActionPromptDescription: "Pilih apa yang terjadi saat Anda mengklik tombol tutup. Anda dapat mengubah ini nanti di Pengaturan > Tampilan.",
     closeActionQuit: "Keluar dari DBX",

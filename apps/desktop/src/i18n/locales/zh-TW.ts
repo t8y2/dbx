@@ -9005,6 +9005,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "關閉後不顯示圖示，但關閉視窗仍會像之前一樣隱藏到後台。",
     quitOnClose: "關閉視窗時退出程式",
     quitOnCloseDescription: "開啟後，點擊視窗關閉按鈕將徹底退出 DBX，而不是隱藏到系統匣。",
+    disconnectConnectionsOnExit: "結束時關閉所有連線",
+    disconnectConnectionsOnExitDescription: "結束 DBX 前自動中斷所有作用中的資料庫連線。",
     closeActionPromptTitle: "關閉視窗",
     closeActionPromptDescription: "請選擇點擊關閉按鈕時的行為。之後可在「設定 → 外觀」中修改。",
     closeActionQuit: "退出程式",

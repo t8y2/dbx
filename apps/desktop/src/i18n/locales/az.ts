@@ -8429,6 +8429,8 @@ export default withEnglishFallback({
     showTrayIconDescription: "Deaktiv olduqda ikon göstərilmir, lakin pəncərəni bağlamaq DBX-i əvvəlki kimi arxa planda gizlədir.",
     quitOnClose: "Pəncərə bağlandıqda çıx",
     quitOnCloseDescription: "Aktiv olduqda bağlama düyməsinə klikləmək DBX-i sistem treyində gizlətmək əvəzinə tamamilə bağlayır. Bunu daha sonra Görünüş parametrlərində dəyişə bilərsiniz.",
+    disconnectConnectionsOnExit: "Çıxışda bütün bağlantıları bağla",
+    disconnectConnectionsOnExitDescription: "DBX-dən çıxmazdan əvvəl bütün aktiv verilənlər bazası bağlantılarını avtomatik kəsir.",
     closeActionPromptTitle: "Pəncərəni bağla",
     closeActionPromptDescription: "Bağlama düyməsinə kliklədikdə nə baş verəcəyini seçin. Bunu daha sonra Parametrlər > Görünüş bölməsində dəyişə bilərsiniz.",
     closeActionQuit: "DBX-dən çıx",

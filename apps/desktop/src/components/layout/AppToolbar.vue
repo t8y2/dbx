@@ -2,6 +2,7 @@
 import { TOOLBAR_ITEM_GROUPS, isToolbarMenuItem, toolbarGroupOrder, orderToolbarItems } from "@/lib/settings/toolbarCustomization";
 import { computed, defineAsyncComponent, ref, shallowRef, onMounted, onBeforeUnmount, h, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { openJsonModelDialog } from "@/composables/useDialogSources";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
@@ -18,6 +19,7 @@ import {
   FileCode,
   BookMarked,
   GitCompareArrows,
+  Braces,
   TableProperties,
   Settings,
   LogOut,
@@ -873,6 +875,7 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
       disabled: !props.hasConnections,
     });
   }
+  items.push({ value: "json-model", label: t("tableToolbox.jsonModel"), icon: Braces, action: openJsonModelDialog });
   if (toolbarItems.value.databaseBackups !== false) {
     items.push({
       value: "database-backups",

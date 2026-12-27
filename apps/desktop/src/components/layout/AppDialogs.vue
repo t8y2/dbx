@@ -9,6 +9,7 @@ const MultiDbDangerConfirmDialog = defineAsyncComponent(() => import("@/componen
 const SqlParameterDialog = defineAsyncComponent(() => import("@/components/editor/SqlParameterDialog.vue"));
 const DataTransferDialog = defineAsyncComponent(() => import("@/components/transfer/DataTransferDialog.vue"));
 const SchemaDiffDialog = defineAsyncComponent(() => import("@/components/diff/SchemaDiffDialog.vue"));
+const JsonModelDialog = defineAsyncComponent(() => import("@/components/generate/JsonModelDialog.vue"));
 const DataCompareDialog = defineAsyncComponent(() => import("@/components/diff/DataCompareDialog.vue"));
 const SqlFileExecutionDialog = defineAsyncComponent(() => import("@/components/sql-file/SqlFileExecutionDialog.vue"));
 const SchemaDiagramDialog = defineAsyncComponent(() => import("@/components/diagram/SchemaDiagramDialog.vue"));
@@ -295,6 +296,7 @@ watch(
     :prefill-result-tab="dialogs.schemaDiffPrefillResultTab.value || undefined"
     :session-id="dialogs.schemaDiffSessionId.value"
   />
+  <JsonModelDialog v-if="dialogs.showJsonModelDialog.value" v-model:open="dialogs.showJsonModelDialog.value" />
   <DataCompareDialog
     v-if="dialogs.showDataCompareDialog.value"
     v-model:open="dialogs.showDataCompareDialog.value"

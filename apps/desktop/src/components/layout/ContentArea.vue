@@ -19,6 +19,7 @@ import { batchSqlRecoveryState, type BatchSqlRecoveryAction } from "@/lib/query/
 import type { CSSProperties } from "vue";
 import { hexToRgba } from "@/lib/common/color";
 import { useI18n } from "vue-i18n";
+import { openJsonModelDialog } from "@/composables/useDialogSources";
 import { provideTabUiState } from "@/lib/tabs/tabUiState";
 import { shouldPinResultRunOnClick } from "@/lib/tabs/resultRunPin";
 import {
@@ -32,6 +33,7 @@ import {
   Gauge,
   Loader2,
   Search,
+  Braces,
   TableProperties,
   ChevronDown,
   ChevronRight,
@@ -3839,6 +3841,10 @@ defineExpose({
                 <div class="text-xs font-semibold">{{ t("tableToolbox.title") }}</div>
               </div>
               <div class="p-1">
+                <DropdownMenuItem class="gap-2" @click="openJsonModelDialog">
+                  <Braces class="h-4 w-4" />
+                  {{ t("tableToolbox.jsonModel") }}
+                </DropdownMenuItem>
                 <DropdownMenuItem class="gap-2" @click="handleTableDataGenerate">
                   <Database class="h-4 w-4" />
                   {{ t("tableToolbox.generateData") }}

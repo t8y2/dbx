@@ -471,6 +471,14 @@ export default withEnglishFallback({
     workbenchUnavailableFallback: "Obszar roboczy wtyczki jest niedostępny",
     pluginIncompatible: "Wtyczka jest niezgodna",
     loadingTitle: "Wczytywanie: {title}",
+    folderGrants: {
+      title: "Katalog projektu",
+      description: "Katalogi, do których ten plugin ma autoryzowany dostęp do odczytu i zapisu. Po cofnięciu plugin musi ponownie złożyć wniosek.",
+      none: "Nie zapisano jeszcze żadnych katalogów",
+      revoke: "Cofnij dostęp do katalogu",
+      revokeFailed: "Nie udało się cofnąć dostępu do katalogu: {message}",
+      needsConfirmation: "Wymaga ponownego potwierdzenia",
+    },
   },
   auth: {
     rateLimited: "Spróbuj ponownie za {seconds} s",

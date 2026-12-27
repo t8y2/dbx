@@ -901,6 +901,14 @@ export default withEnglishFallback({
     pluginIncompatible: "플러그인이 호환되지 않습니다",
     loadingTitle: "{title} 로드 중",
     compatibilityErrors: "호환성 검사 실패",
+    folderGrants: {
+      title: "프로젝트 디렉터리",
+      description: "이 플러그인에 읽기/쓰기가 승인된 디렉터리입니다. 철회하면 플러그인이 다시 신청해야 합니다.",
+      none: "저장된 디렉터리가 없습니다",
+      revoke: "디렉터리 접근 철회",
+      revokeFailed: "디렉터리 접근 철회 실패: {message}",
+      needsConfirmation: "재확인 필요",
+    },
   },
   auth: {
     rateLimited: "{seconds}초 후에 다시 시도해 주세요",

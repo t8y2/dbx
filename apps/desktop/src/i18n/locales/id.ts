@@ -411,6 +411,14 @@ export default withEnglishFallback({
     workbenchUnavailableFallback: "Workbench plugin tidak tersedia",
     pluginIncompatible: "Plugin tidak kompatibel",
     loadingTitle: "Memuat {title}",
+    folderGrants: {
+      title: "Direktori proyek",
+      description: "Direktori yang telah diizinkan untuk dibaca dan ditulis oleh plugin ini. Setelah dicabut, plugin perlu mengajukan izin kembali.",
+      none: "Belum ada direktori yang disimpan",
+      revoke: "Cabut akses direktori",
+      revokeFailed: "Gagal mencabut akses direktori: {message}",
+      needsConfirmation: "Perlu konfirmasi ulang",
+    },
   },
   auth: {
     rateLimited: "Silakan coba lagi dalam {seconds} detik",

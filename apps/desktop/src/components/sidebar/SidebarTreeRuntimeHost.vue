@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { objectContextMenuIcons } from "@/components/objects/objectContextMenuIcons";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
@@ -44,6 +45,7 @@ import {
   TerminalSquare,
   RefreshCw,
   Copy,
+  ClipboardCopy,
   TableProperties,
   ListTree,
   Pencil,
@@ -53,6 +55,7 @@ import {
   Pin,
   Package,
   PackageOpen,
+  PanelTopOpen,
   PlugZap,
   ArrowRightLeft,
   Download,
@@ -161,7 +164,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
 import { oracleCompileUnsupportedReason } from "@/lib/database/oracleInvalidObjects";
 import type { ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
-import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern } from "@/lib/sidebar/elasticsearchIndexActions";
+import { elasticsearchClearIndexPreview, isElasticsearchClearConfirmed, isElasticsearchIndexPattern, isElasticsearchIndexRequestName } from "@/lib/sidebar/elasticsearchIndexActions";
 import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/lib/sidebar/databaseObjectTemplates";
 import { buildColumnSelectTemplate, buildTableDeleteTemplate, buildTableInsertTemplate, buildTableSelectTemplate, buildTableUpdateTemplate, insertTemplatePrimaryKeyConflicts } from "@/lib/table/tableSqlTemplates";
 import SqlTemplateInsertRowsDialog from "@/components/sidebar/SqlTemplateInsertRowsDialog.vue";
@@ -321,6 +324,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildConnectionUrlCopy, CONNECTION_URL_COPY_WITH_PASSWORD_FORMATS, connectionUrlCopyFormats, type ConnectionUrlCopyFormat } from "@/lib/connection/connectionUrlBuilder";
 import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/savedSqlHistory";
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
+import { copySavedSqlFilesToSystemClipboard, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 import { flattenTree } from "@/composables/useFlatTree";
@@ -627,6 +631,7 @@ const emit = defineEmits<{
   "open-ddl": [node: TreeNode];
   "open-database-ddl": [node: TreeNode];
   "peek-structure": [node: TreeNode];
+  "create-elasticsearch-index": [connectionId: string];
   "open-elasticsearch-index-metadata": [node: TreeNode, kind: ElasticsearchIndexMetadataKind];
   "open-object-source": [node: TreeNode, initialEditing: boolean, initialSection?: ObjectDetailsSection, createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding>];
   "open-sundb-sequence": [node: TreeNode, ddl?: boolean];
@@ -2043,7 +2048,7 @@ function onDoubleClick(event: MouseEvent) {
   const groupObjectFilter = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation ? objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName) : undefined;
   if (groupObjectFilter) {
     const requestId = beginNavigationRequest();
-    void openObjectBrowser(false, false, false, groupObjectFilter);
+    void openObjectBrowser(false, false, true, groupObjectFilter, requestId);
     if (settingsStore.editorSettings.sidebarActivation === "double" && settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation && canExpand.value && !activeNode.value.isExpanded) {
       void toggle(requestId);
     }
@@ -2269,17 +2274,17 @@ async function copySavedSqlFiles() {
   const fileIds = savedSqlClipboardFileIds(nodes);
   if (fileIds.length === 0) return;
   connectionStore.treeClipboard = { kind: "saved-sql-copy", fileIds };
+  let copiedCount = 0;
   try {
-    await copyToClipboard(
-      nodes
-        .filter((node) => node.type === "saved-sql-file" && !!node.savedSqlId)
-        .map(copyNameForTreeNode)
-        .join("\n"),
-    );
-  } catch {
-    /* Internal SQL clipboard remains usable when the system clipboard is unavailable. */
+    const files = (await Promise.all(fileIds.map((id) => savedSqlStore.ensureFileContent(id)))).filter((file): file is NonNullable<typeof file> => Boolean(file));
+    if (files.length === 0) return;
+    copiedCount = files.length;
+    await copySavedSqlFilesToSystemClipboard(files.map((file) => ({ fileName: file.name, sql: file.sql })));
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+    return;
   }
-  toast(t("savedSql.copied", { count: fileIds.length }), 2000);
+  toast(t("savedSql.copied", { count: copiedCount }), 2000);
 }
 
 async function exportSavedSqlFile() {
@@ -2316,11 +2321,12 @@ async function confirmDeleteSavedSqlFile() {
   releaseActiveNodeReference([node.id]);
 }
 
-async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, focusSearch = false, filterOverride?: import("@/types/database").ObjectBrowserFilter) {
+async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean | "create" = false, focusSearch = false, filterOverride?: import("@/types/database").ObjectBrowserFilter, requestId?: number) {
   const node = activeNode.value;
   if (!node.connectionId) return;
   try {
     await connectionStore.ensureConnected(node.connectionId);
+    if (requestId !== undefined && !isCurrentNavigationRequest(requestId)) return;
     connectionStore.activeConnectionId = node.connectionId;
 
     const eventName = openEventEditor === true && node.type === "event" ? node.objectName || node.label : undefined;
@@ -2340,6 +2346,7 @@ async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean
       return;
     }
     const options = await getDatabaseOptions(node.connectionId);
+    if (requestId !== undefined && !isCurrentNavigationRequest(requestId)) return;
     const database = resolveDefaultDatabase(connection, options);
     if (database) {
       const tabId = queryStore.openObjectBrowser(node.connectionId, database, undefined, undefined, eventName, eventReadOnly, objectFilter, eventCreateRequestId);
@@ -2348,6 +2355,7 @@ async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean
       await toggle();
     }
   } catch (e: any) {
+    if (requestId !== undefined && !isCurrentNavigationRequest(requestId)) return;
     toastConnectFailed(node.connectionId, e);
     openDriverStoreForInstallError(e?.message || String(e));
   }
@@ -3438,18 +3446,19 @@ async function copySelectedNames() {
   }
   const savedSqlFileIds = savedSqlClipboardFileIds(nodes);
   if (savedSqlFileIds.length > 0) {
+    markFileClipboardCopyHandled();
     connectionStore.treeClipboard = { kind: "saved-sql-copy", fileIds: savedSqlFileIds };
+    let copiedCount = 0;
     try {
-      await copyToClipboard(
-        nodes
-          .filter((node) => node.type === "saved-sql-file" && !!node.savedSqlId)
-          .map(copyNameForTreeNode)
-          .join("\n"),
-      );
-    } catch {
-      /* Internal SQL clipboard remains usable when the system clipboard is unavailable. */
+      const files = (await Promise.all(savedSqlFileIds.map((id) => savedSqlStore.ensureFileContent(id)))).filter((file): file is NonNullable<typeof file> => Boolean(file));
+      if (files.length === 0) return;
+      copiedCount = files.length;
+      await copySavedSqlFilesToSystemClipboard(files.map((file) => ({ fileName: file.name, sql: file.sql })));
+    } catch (error) {
+      toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+      return;
     }
-    toast(t("savedSql.copied", { count: savedSqlFileIds.length }), 2000);
+    toast(t("savedSql.copied", { count: copiedCount }), 2000);
     return;
   }
   updateTreeClipboardForNodes(nodes);
@@ -8324,6 +8333,10 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
         items.push(addToAiMenuItem(node));
       }
     }
+    const connectionId = node.connectionId;
+    if (connectionId && isConnected.value && currentDatabaseType() === "elasticsearch" && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(connectionId))) {
+      items.push({ sidebarActionId: "contextMenu.elasticsearchCreateIndex", label: t("contextMenu.elasticsearchCreateIndex"), action: () => emit("create-elasticsearch-index", connectionId), icon: Plus });
+    }
     if (canCreateMeilisearchIndex.value) {
       items.push({ sidebarActionId: "meilisearch.createIndex", label: t("meilisearch.createIndex"), action: openCreateMeilisearchIndexDialog, icon: Plus });
     }
@@ -8732,7 +8745,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ sidebarActionId: "sqlFile.title", label: t("sqlFile.title"), action: openSqlFileExecution, icon: FileCode });
     }
     if (canOpenDiagram.value) {
-      items.push({ sidebarActionId: "diagram.open", label: t("diagram.open"), action: openDiagram, icon: Network });
+      items.push({ sidebarActionId: "diagram.open", label: t("diagram.open"), action: openDiagram, icon: objectContextMenuIcons.diagram });
       items.push({ sidebarActionId: "docs.title", label: t("docs.title"), action: openDocs, icon: BookOpen });
     }
     if (canOpenDatabaseSearch.value) {
@@ -8757,7 +8770,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ sidebarActionId: "transfer.dataTransfer", label: t("transfer.dataTransfer"), action: openTransfer, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "diff.title", label: t("diff.title"), action: openSchemaDiff, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "dataCompare.title", label: t("dataCompare.title"), action: openDataCompare, icon: ArrowRightLeft });
-    items.push({ sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: openDatabaseExport, icon: Upload });
+    items.push({ sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: openDatabaseExport, icon: objectContextMenuIcons.exportDatabase });
     // Native dexp/dimp (.dmp) shortcut — Dameng only; the dialog guides the user
     // to the client bin-dir setting when the tools are not installed.
     if (currentDatabaseType() === "dameng") {
@@ -8895,7 +8908,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({
       label: t("contextMenu.openInNewDataTab"),
       action: openDataInNewTabImmediately,
-      icon: CopyPlus,
+      icon: PanelTopOpen,
       shortcut: shortcutOpenDataInNewTab.value,
     });
     items.push({
@@ -9090,6 +9103,15 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ label: t("contextMenu.elasticsearchViewStats"), action: () => openElasticsearchIndexMetadata("stats"), icon: BarChart3 });
       items.push({ label: "", separator: true });
       items.push({ label: t("contextMenu.elasticsearchClearIndex"), action: clearElasticsearchIndex, icon: Eraser, variant: "destructive" as const });
+      const { connectionId, label: index } = node;
+      if (connectionId && currentDatabaseType() === "elasticsearch" && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(connectionId)) && isElasticsearchIndexRequestName(index)) {
+        items.push({
+          label: t("contextMenu.elasticsearchDeleteIndexRequest"),
+          action: () => queryStore.createTab(connectionId, "default", `DELETE /${index}`, "query", undefined, `DELETE /${index}`, undefined, { forceNew: true }),
+          icon: Trash2,
+          variant: "destructive",
+        });
+      }
     }
     if (canDropMilvusCollection.value) {
       items.push({ label: "", separator: true });
@@ -9148,7 +9170,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
       items.push({ label: "", separator: true });
       items.push({ sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: openDataImmediately, icon: TableProperties });
-      items.push({ sidebarActionId: "contextMenu.openInNewDataTab", label: t("contextMenu.openInNewDataTab"), action: openDataInNewTabImmediately, icon: CopyPlus });
+      items.push({ sidebarActionId: "contextMenu.openInNewDataTab", label: t("contextMenu.openInNewDataTab"), action: openDataInNewTabImmediately, icon: PanelTopOpen });
       items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
       if (supportsAiAssistantContext(currentDatabaseType())) {
         items.push(addToAiMenuItem(node));
@@ -9165,7 +9187,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       if (supportsAiAssistantContext(currentDatabaseType())) items.push(addToAiMenuItem(node));
       items.push({ label: "", separator: true });
       items.push({ sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: openDataImmediately, icon: TableProperties });
-      items.push({ sidebarActionId: "contextMenu.openInNewDataTab", label: t("contextMenu.openInNewDataTab"), action: openDataInNewTabImmediately, icon: CopyPlus, shortcut: shortcutOpenDataInNewTab.value });
+      items.push({ sidebarActionId: "contextMenu.openInNewDataTab", label: t("contextMenu.openInNewDataTab"), action: openDataInNewTabImmediately, icon: PanelTopOpen, shortcut: shortcutOpenDataInNewTab.value });
       if (currentDatabaseType() === "nebula") items.push({ sidebarActionId: "contextMenu.viewDdl", label: t("contextMenu.viewDdl"), action: openDdl, icon: FileCode });
       if (currentDatabaseType() === "neo4j") items.push(exportDataSubmenu(false));
       const sqlHistoryMenu = savedSqlHistorySubmenu();
@@ -9187,7 +9209,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       sidebarActionId: "contextMenu.openInNewDataTab",
       label: t("contextMenu.openInNewDataTab"),
       action: openDataInNewTabImmediately,
-      icon: CopyPlus,
+      icon: PanelTopOpen,
       shortcut: shortcutOpenDataInNewTab.value,
     });
     if (node.type === "table") {
@@ -9264,12 +9286,12 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (node.type === "table") items.push({ sidebarActionId: "modelGeneration.title", label: t("modelGeneration.title"), action: openModelGeneration, icon: Code2 });
     items.push(
       { sidebarActionId: "contextMenu.generateSql", label: t("contextMenu.generateSql"), icon: FilePlus, children: generatedSqlMenuItems(isTableNotView.value, "editor") },
-      { sidebarActionId: "contextMenu.copyGeneratedSql", label: t("contextMenu.copyGeneratedSql"), icon: Copy, children: generatedSqlMenuItems(isTableNotView.value, "clipboard") },
+      { sidebarActionId: "contextMenu.copyGeneratedSql", label: t("contextMenu.copyGeneratedSql"), icon: ClipboardCopy, children: generatedSqlMenuItems(isTableNotView.value, "clipboard") },
     );
     const sqlHistoryMenu = savedSqlHistorySubmenu();
     if (sqlHistoryMenu) items.push(sqlHistoryMenu);
     if (canOpenDiagram.value) {
-      items.push({ sidebarActionId: "diagram.open", label: t("diagram.open"), action: openDiagram, icon: Network });
+      items.push({ sidebarActionId: "diagram.open", label: t("diagram.open"), action: openDiagram, icon: objectContextMenuIcons.diagram });
     }
     if (canOpenTableImport.value) {
       items.push({ sidebarActionId: "contextMenu.importData", label: t("contextMenu.importData"), action: openTableImport, icon: Download });
@@ -9279,8 +9301,8 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     items.push({ label: "", separator: true });
     items.push(exportDataSubmenu());
-    items.push({ sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: openDatabaseExport, icon: Upload });
-    items.push({ sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: exportStructure, icon: FileCode });
+    items.push({ sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: openDatabaseExport, icon: objectContextMenuIcons.exportDatabase });
+    items.push({ sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: exportStructure, icon: objectContextMenuIcons.exportStructure });
     if (canOpenDataDictionary.value) {
       items.push({ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: openDataDictionary, icon: FileText });
     }
@@ -9666,7 +9688,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
 
 function treeTableClipboardMenuItems(node: TreeNode): ContextMenuItem[] {
   if (currentDatabaseType() === "victoriametrics") return [];
-  const copyItem: ContextMenuItem = { sidebarActionId: "contextMenu.copyTable", label: t("contextMenu.copyTable"), action: copySelectedNames, icon: Copy };
+  const copyItem: ContextMenuItem = { sidebarActionId: "contextMenu.copyTable", label: t("contextMenu.copyTable"), action: copySelectedNames, icon: objectContextMenuIcons.copyTable };
   if (!node.connectionId || !node.database) return [copyItem];
   const state = tableClipboardMenuState(
     normalizedTreeClipboardTableEntries(),

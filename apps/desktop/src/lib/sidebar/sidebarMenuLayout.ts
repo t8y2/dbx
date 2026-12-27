@@ -147,6 +147,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
   ],
   manage: [
     "contextMenu.createDatabase",
+    "contextMenu.elasticsearchCreateIndex",
     "contextMenu.userAdmin",
     "contextMenu.processList",
     "contextMenu.sqlServerTrace",

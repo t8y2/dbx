@@ -1540,6 +1540,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "คำสั่ง SQL ที่เรียกใช้ทุกครั้งที่เปิดการเชื่อมต่อ ใช้สำหรับการตั้งค่าเซสชัน เช่น SET ARITHABORT ON",
     sqliteExtensionBrowse: "เลือกส่วนขยาย SQLite",
     user: "ผู้ใช้",
+    milvusApiKeyHint: "หากใช้คีย์ API ให้ลบชื่อผู้ใช้และป้อนคีย์ในช่องรหัสผ่าน",
     password: "รหัสผ่าน",
     dynamodbEndpoint: "Endpoint",
     dynamodbRegion: "Region",

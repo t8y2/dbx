@@ -1005,6 +1005,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "Instrukcje SQL wykonywane przy każdym otwarciu połączenia; używaj ich do ustawień sesji, np. SET ARITHABORT ON.",
     sqliteExtensionBrowse: "Wybierz rozszerzenie SQLite",
     user: "Użytkownik",
+    milvusApiKeyHint: "Aby użyć klucza API, wyczyść pole nazwy użytkownika i wpisz klucz w polu hasła.",
     password: "Hasło",
     dynamodbEndpoint: "Punkt końcowy",
     dynamodbRegion: "Region AWS",

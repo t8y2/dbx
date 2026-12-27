@@ -87,7 +87,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { getSqlFileDefaultSaveDirectory, saveSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
 import { isWindows } from "@/lib/backend/platform";
 import { applyCnosdbTenantToExternalConfig, CNOSDB_DEFAULT_TENANT, cnosdbTenantFromExternalConfig } from "@/lib/connection/cnosdbTenant";
-import { applyMeilisearchBasePathToExternalConfig, applyParsedConnectionUrl, externalBasePath, normalizeBasePath, normalizeMongoConnectionString, parseConnectionUrl, resolveMilvusEndpoint } from "@/lib/connection/connectionUrl";
+import { applyMeilisearchBasePathToExternalConfig, applyParsedConnectionUrl, externalBasePath, milvusEndpointDefaults, normalizeBasePath, normalizeMongoConnectionString, parseConnectionUrl, resolveMilvusEndpoint } from "@/lib/connection/connectionUrl";
 import { hasGbase8cConnectionDatabase } from "@/lib/connection/gbase8cDatabase";
 import { type GbaseProfile, gbaseProfileFromConfig, isGbaseProfile } from "@/lib/connection/gbaseProfiles";
 import { loadVisibleDatabasesPickerNames } from "@/lib/connection/visibleDatabasesPickerLoad";
@@ -929,10 +929,24 @@ function markSqlServerPortExplicit() {
   setSqlServerPortExplicit(form.value, resolveSqlServerPortSubmission(form.value.port, selectedProfile().port).portExplicit);
 }
 
+// A typed 19530 is intentional even though it is also the initial Milvus port.
+const milvusPortExplicit = ref(false);
+
+function handlePortInput(event: Event) {
+  if (form.value.db_type === "milvus") milvusPortExplicit.value = (event.target as HTMLInputElement).value !== "";
+  if (form.value.db_type === "sqlserver") markSqlServerPortExplicit();
+}
+
+function applyMilvusEndpoint(config: Pick<ConnectionConfig, "host" | "port" | "ssl">) {
+  const { portExplicit, ...endpoint } = resolveMilvusEndpoint(config.host, milvusPortExplicit.value ? config.port : undefined, config.ssl);
+  Object.assign(config, endpoint);
+  return portExplicit;
+}
+
 function handleHostBlur() {
   if (form.value.db_type === "milvus") {
     try {
-      Object.assign(form.value, resolveMilvusEndpoint(form.value.host, form.value.port, form.value.ssl));
+      milvusPortExplicit.value = applyMilvusEndpoint(form.value);
     } catch {
       // Keep incomplete input editable. Test and save report validation errors.
     }
@@ -3085,6 +3099,7 @@ function applyProfile(val: string, preserveConnectionFields = false) {
   if (!preserveConnectionFields) {
     oracleTnsAdminPath.value = "";
     form.value.port = profile.port;
+    milvusPortExplicit.value = false;
     setSqlServerPortExplicit(form.value, false);
     form.value.username = profile.user;
     form.value.url_params = profile.urlParams || "";
@@ -3418,6 +3433,8 @@ watch(
     editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
     editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
     editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
+    // Saved profiles have no explicit-port flag. Carry only custom ports across host edits.
+    milvusPortExplicit.value = config?.db_type === "milvus" && config.port !== milvusEndpointDefaults(config.host, config.ssl).port;
     if (syncAction === "hydrate" && config) {
       appliedConnectionUpdate = connectionUpdate;
       if (connectionUpdate) applyingConnectionUpdate = true;
@@ -5194,6 +5211,7 @@ function applyConnectionUrlToForm(input: string): boolean {
 
     const parsed = parseConnectionUrl(input, connectionUrlPreferredProfile());
     form.value = applyParsedConnectionUrl(form.value, parsed);
+    milvusPortExplicit.value = parsed.dbType === "milvus" && !!parsed.portExplicit;
     if (form.value.db_type === "victoriametrics") {
       hydrateVictoriaMetricsFields(form.value.external_config);
     }
@@ -5305,6 +5323,7 @@ function formValueForSubmit(): Omit<ConnectionConfig, "id"> {
     return applyParsedConnectionUrl(config, parseConnectionUrl(meilisearchHostInput.value.trim(), "meilisearch"));
   }
 
+  if (config.db_type === "milvus") applyMilvusEndpoint(config);
   return config;
 }
 
@@ -5750,8 +5769,6 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.username = "";
     config.password = config.password.trim();
     config.database = undefined;
-  } else if (config.db_type === "milvus") {
-    Object.assign(config, resolveMilvusEndpoint(config.host, config.port, config.ssl));
   } else if (config.db_type === "sqlserver") {
     if (sqlServerAuthError.value) throw new Error(sqlServerAuthError.value);
     if (sqlServerUsesWindowsAuthentication(config)) {
@@ -6991,6 +7008,7 @@ function applyConnectionDraftToForm(draft: ConnectionDeepLinkDraft): boolean {
   if (draft.pluginProvider) return applyPluginConnectionPrefill(draft);
   applyProfile(draft.driverProfile);
   form.value = applyConnectionDraftToConfig(form.value, draft);
+  milvusPortExplicit.value = draft.dbType === "milvus" && !!draft.portExplicit;
   if (draft.serviceConfig?.kind === "consul") {
     hydrateConsulFields(connectionDeepLinkServiceHydrationValue(draft.serviceConfig));
   } else if (draft.serviceConfig?.kind === "nacos") {
@@ -10271,7 +10289,7 @@ function openExternalUrl(url: string) {
                     <div v-else-if="form.db_type !== 'oracle' || form.oracle_connection_type !== 'tns'" class="connection-host-row grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ form.db_type === "elasticsearch" && elasticsearchConnectionMode === "kibana" ? t("connection.elasticsearchKibanaHost") : t("connection.host") }}</Label>
                       <Input v-model="form.host" class="col-span-2" @blur="handleHostBlur" @paste="handleHostPaste" />
-                      <Input v-model.number="form.port" type="number" class="col-span-1" @input="markSqlServerPortExplicit" />
+                      <Input v-model.number="form.port" type="number" class="col-span-1" @input="handlePortInput" />
                     </div>
 
                     <div v-if="isDamengCustomDriver" class="grid grid-cols-4 items-center gap-4">
@@ -10382,6 +10400,7 @@ function openExternalUrl(url: string) {
                     <div v-if="form.db_type !== 'spanner' && !sqlServerWindowsAuthSelected" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ form.db_type === "meilisearch" || (form.db_type === "elasticsearch" && elasticsearchAuthType === "apiKey") ? t("connection.mqAuthApiKey") : t("connection.password") }}</Label>
                       <PasswordInput v-model="form.password" class="col-span-3" :placeholder="form.db_type === 'elasticsearch' && elasticsearchAuthType === 'apiKey' ? 'Base64(id:api_key)' : undefined" />
+                      <p v-if="form.db_type === 'milvus'" class="col-span-3 col-start-2 text-xs text-muted-foreground">{{ t("connection.milvusApiKeyHint") }}</p>
                     </div>
 
                     <SavePasswordCheckbox v-if="form.db_type !== 'spanner' && !sqlServerWindowsAuthSelected" v-model="form.save_password" />

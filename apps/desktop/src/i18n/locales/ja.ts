@@ -1637,6 +1637,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "接続を開くたびに実行される SQL 文です。SET ARITHABORT ON などのセッション設定に使用できます。",
     sqliteExtensionBrowse: "SQLite拡張を選択",
     user: "ユーザー",
+    milvusApiKeyHint: "API キーを使用する場合は、ユーザー名を空欄にし、パスワード欄にキーを入力してください。",
     password: "パスワード",
     dynamodbEndpoint: "エンドポイント",
     dynamodbRegion: "リージョン",

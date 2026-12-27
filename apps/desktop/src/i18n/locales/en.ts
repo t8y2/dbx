@@ -1722,6 +1722,7 @@ export default {
     initScriptHintSqlServer: "SQL statements run each time the connection is opened; use them for session settings such as SET ARITHABORT ON.",
     sqliteExtensionBrowse: "Select SQLite extension",
     user: "User",
+    milvusApiKeyHint: "To use an API key, clear the username and enter the key in the password field.",
     password: "Password",
     dynamodbEndpoint: "Endpoint",
     dynamodbRegion: "Region",

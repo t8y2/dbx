@@ -32,6 +32,9 @@ const mocks = vi.hoisted(() => {
       newConnectionGroupId: null,
       selectedConnectionGroupId: null,
       getConfig: vi.fn(),
+      addConnection: vi.fn(),
+      connect: vi.fn(async () => {}),
+      updateConnection: vi.fn(),
       connections: [],
       connectedIds: new Set<string>(),
       clearConnectionError: vi.fn(),
@@ -40,6 +43,7 @@ const mocks = vi.hoisted(() => {
     },
     tunnel: { profiles: [], profileById: vi.fn(), init: vi.fn(async () => {}) },
     api: {
+      disconnectDb: vi.fn(async () => {}),
       testConnectionWithInfo: vi.fn(async () => ({ message: "Connected" })),
       connectionParameters: vi.fn(async () => ({ available: true, parameters: [] })),
       listenAgentInstallProgress: vi.fn(async () => () => {}),
@@ -93,7 +97,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function mountEditor(editConfig: ConnectionConfig, initialTab?: ConfigTab) {
+function mountEditor(editConfig?: ConnectionConfig, initialTab?: ConfigTab) {
   mocks.connection.getConfig.mockReturnValue(editConfig);
   const open = ref(true);
   const host = document.createElement("div");
@@ -106,22 +110,120 @@ function mountEditor(editConfig: ConnectionConfig, initialTab?: ConfigTab) {
   return open;
 }
 
-it("passes a numeric HTTPS port to the backend after clearing the Milvus port", async () => {
-  mountEditor({ ...config, db_type: "milvus", driver_profile: "milvus", driver_label: "Milvus", port: 19530, password: "secret" });
-  await vi.waitFor(() => expect(document.querySelector(".connection-host-row input")).toBeTruthy());
-  const [host, port] = document.querySelectorAll<HTMLInputElement>(".connection-host-row input");
-  host.value = "https://demo.serverless.region.cloud.zilliz.com";
-  host.dispatchEvent(new Event("input"));
+function button(label: string) {
+  return Array.from(document.querySelectorAll("button")).find((element) => element.textContent?.trim() === label)!;
+}
+
+async function input(field: HTMLInputElement, value: string) {
+  field.value = value;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
   await nextTick();
+}
+
+async function blurHost(host: HTMLInputElement, value?: string) {
+  if (value !== undefined) await input(host, value);
   host.dispatchEvent(new Event("blur"));
   await nextTick();
-  expect(port.value).toBe("443");
-  port.value = "";
-  port.dispatchEvent(new Event("input"));
+}
+
+const serverless = "demo.serverless.region.cloud.zilliz.com";
+const milvus: ConnectionConfig = { ...config, db_type: "milvus", driver_profile: "milvus", driver_label: "Milvus", port: 19530, password: "secret" };
+
+async function newMilvus() {
+  mountEditor();
   await nextTick();
-  const test = Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Test");
-  test!.click();
-  await vi.waitFor(() => expect(mocks.api.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining({ host: "demo.serverless.region.cloud.zilliz.com", port: 443, ssl: true, username: "root", password: "secret" })));
+  await input(document.querySelector<HTMLInputElement>("[data-connection-db-search]")!, "Milvus");
+  document.querySelector(".connection-db-picker-option")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  await nextTick();
+}
+
+it("uses the Serverless HTTPS port when TLS was enabled before entering a bare host", async () => {
+  await newMilvus();
+  expect(document.body.textContent).toContain(en.connection.milvusApiKeyHint);
+  button("TLS/SSL").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  await vi.waitFor(() => expect(document.body.textContent).toContain(en.connection.sslEnable));
+  const tls = Array.from(document.querySelectorAll("label"))
+    .find((label) => label.textContent?.trim() === en.connection.sslEnable)!
+    .querySelector("input")!;
+  tls.click();
+  expect(tls.checked).toBe(true);
+  button("Connection").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  await vi.waitFor(() => expect(document.querySelector(".connection-host-row input")).toBeTruthy());
+  const [host, port] = document.querySelectorAll<HTMLInputElement>(".connection-host-row input");
+  expect(port.value).toBe("19530");
+  await blurHost(host, serverless);
+  expect(port.value).toBe("443");
+  button("Save & Connect").click();
+  const expected = expect.objectContaining({ host: serverless, port: 443, ssl: true });
+  await vi.waitFor(() => expect(mocks.connection.addConnection).toHaveBeenCalledWith(expected, null));
+  expect(mocks.connection.connect).toHaveBeenCalledWith(expected);
+});
+
+it("keeps a manually entered default port until cleared or overridden by a URL port", async () => {
+  await newMilvus();
+  const [host, port] = document.querySelectorAll<HTMLInputElement>(".connection-host-row input");
+  await input(port, "19530");
+  await blurHost(host, serverless);
+  expect(port.value).toBe("19530");
+  await blurHost(host, `https://${serverless}`);
+  expect(port.value).toBe("19530");
+  await input(port, "");
+  await blurHost(host);
+  expect(port.value).toBe("443");
+  await input(port, "8443");
+  await blurHost(host, `https://${serverless}:443`);
+  expect(port.value).toBe("443");
+  await blurHost(host, `https://${serverless}:19530`);
+  expect(port.value).toBe("19530");
+  button("Test").click();
+  await vi.waitFor(() => expect(mocks.api.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining({ host: serverless, port: 19530, ssl: true })));
+});
+
+it("preserves an existing Milvus port when editing a saved connection", async () => {
+  mountEditor({ ...milvus, host: serverless, ssl: true });
+  await nextTick();
+  button("Save").click();
+  await vi.waitFor(() => expect(mocks.connection.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ host: serverless, port: 19530, ssl: true })));
+});
+
+it.each([
+  [8443, "8443"],
+  [443, "19530"],
+] as const)("only carries a custom saved port (%i) over to a different Milvus host", async (savedPort, expected) => {
+  mountEditor({ ...milvus, host: serverless, port: savedPort, ssl: true });
+  await nextTick();
+  const [host, port] = document.querySelectorAll<HTMLInputElement>(".connection-host-row input");
+  await blurHost(host, "milvus.example.com");
+  expect(port.value).toBe(expected);
+});
+
+it("resets the explicit port flag when importing another Milvus URL without a port", async () => {
+  await newMilvus();
+  const parse = document.querySelector<HTMLButtonElement>(`[aria-label="${en.connection.parseConnectionUrl}"]`)!;
+  const source = parse.closest("div")!.querySelector("input")!;
+  const [host, port] = document.querySelectorAll<HTMLInputElement>(".connection-host-row input");
+  await input(source, `https://${serverless}:19530`);
+  parse.click();
+  await nextTick();
+  await blurHost(host);
+  expect(port.value).toBe("19530");
+  await input(source, "https://milvus.example.com");
+  parse.click();
+  await nextTick();
+  expect(host.value).toBe("milvus.example.com");
+  await blurHost(host, serverless);
+  expect(port.value).toBe("443");
+});
+
+it("passes a numeric HTTPS port to the backend after clearing the Milvus port", async () => {
+  mountEditor(milvus);
+  await vi.waitFor(() => expect(document.querySelector(".connection-host-row input")).toBeTruthy());
+  const [host, port] = document.querySelectorAll<HTMLInputElement>(".connection-host-row input");
+  await blurHost(host, `https://${serverless}`);
+  expect(port.value).toBe("443");
+  await input(port, "");
+  button("Test").click();
+  await vi.waitFor(() => expect(mocks.api.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining({ host: serverless, port: 443, ssl: true, username: "root", password: "secret" })));
 });
 
 it("opens the parameter editor on the charset row when requested for an existing connection and returns to the dialog on cancel", async () => {

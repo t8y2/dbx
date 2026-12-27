@@ -881,26 +881,35 @@ test("uses the selected Rqlite profile for HTTP and HTTPS URLs", () => {
   assert.equal(scheme.ssl, false);
 });
 
-test("Milvus URLs use the HTTP protocol port unless the endpoint specifies another port", () => {
-  for (const endpoint of ["https://demo.serverless.region.cloud.zilliz.com", "https://demo.serverless.region.cloud.zilliz.com:443/"]) {
-    const parsed = parseConnectionUrl(endpoint, "milvus");
-    assert.equal(parsed.port, 443);
-    assert.equal(parsed.ssl, true);
-    assert.deepEqual(resolveMilvusEndpoint(endpoint, 19530, false), { host: parsed.host, port: 443, ssl: true });
+test("Milvus URLs keep self-hosted defaults and explicit HTTP(S) ports", () => {
+  for (const [url, port, explicit] of [
+    ["milvus://localhost", 19530, false],
+    ["http://milvus.example.com", 19530, false],
+    ["https://milvus.example.com", 19530, false],
+    ["https://root:password@milvus.example.com:443/default", 443, true],
+    ["http://[::1]:80", 80, true],
+    ["https://demo.serverless.region.cloud.zilliz.com", 443, false],
+    ["https://demo.serverless.region.cloud.zilliz.com:443/", 443, true],
+    ["https://cluster.region.vectordb.zillizcloud.com", 443, false],
+    ["https://cluster.region.vectordb.zillizcloud.com:19530", 19530, true],
+  ] as const) {
+    const parsed = parseConnectionUrl(url, "milvus");
+    assert.equal(parsed.port, port, url);
+    assert.equal(!!parsed.portExplicit, explicit, url);
+    assert.equal(parsed.ssl, url.startsWith("https:"), url);
   }
-  assert.equal(parseConnectionUrl("http://milvus.example.com", "milvus").port, 80);
-  assert.equal(parseConnectionUrl("milvus://localhost").port, 19530);
-  assert.deepEqual(resolveMilvusEndpoint("https://cluster.region.vectordb.zillizcloud.com:19530", "", false), { host: "cluster.region.vectordb.zillizcloud.com", port: 19530, ssl: true });
 });
 
-test("Milvus submits a numeric port when clearing the field and preserves explicit ports on reconnect", () => {
+test("Milvus defaults depend on the endpoint and explicit port, not the order in which TLS was enabled", () => {
   const host = "demo.serverless.region.cloud.zilliz.com";
-  assert.deepEqual(resolveMilvusEndpoint(host, "", false), { host, port: 443, ssl: true });
-  assert.deepEqual(resolveMilvusEndpoint(host, 19530, false), { host, port: 443, ssl: true });
-  assert.deepEqual(resolveMilvusEndpoint(host, 8443, true), { host, port: 8443, ssl: true });
-  assert.deepEqual(resolveMilvusEndpoint("localhost", "", false), { host: "localhost", port: 19530, ssl: false });
-  assert.deepEqual(resolveMilvusEndpoint("secure.example.com", "", true), { host: "secure.example.com", port: 443, ssl: true });
-  assert.deepEqual(resolveMilvusEndpoint("localhost", 19530, true), { host: "localhost", port: 19530, ssl: true });
+  for (const tls of [false, true]) {
+    assert.deepEqual(resolveMilvusEndpoint(host, undefined, tls), { host, port: 443, ssl: true, portExplicit: false });
+    assert.deepEqual(resolveMilvusEndpoint(host, 19530, tls), { host, port: 19530, ssl: true, portExplicit: true });
+    assert.equal(resolveMilvusEndpoint("localhost", "", tls).port, 19530);
+  }
+  assert.equal(resolveMilvusEndpoint(host, "", true).port, 443);
+  assert.equal(resolveMilvusEndpoint(`https://${host}`, 8443).port, 8443);
+  assert.equal(resolveMilvusEndpoint(`https://${host}:443`, 8443).port, 443);
   assert.throws(() => resolveMilvusEndpoint("https://localhost:0", "", false), /Invalid Milvus port/);
   assert.throws(() => resolveMilvusEndpoint("localhost", 65536, false), /Invalid Milvus port/);
 });

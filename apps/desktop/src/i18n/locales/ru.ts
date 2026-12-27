@@ -1436,6 +1436,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "SQL-инструкции, выполняемые при каждом открытии подключения; используйте их для параметров сеанса, например SET ARITHABORT ON.",
     sqliteExtensionBrowse: "Выбрать расширение SQLite",
     user: "Пользователь",
+    milvusApiKeyHint: "Чтобы использовать ключ API, очистите поле имени пользователя и введите ключ в поле пароля.",
     password: "Пароль",
     dynamodbEndpoint: "Конечная точка",
     dynamodbRegion: "Регион",

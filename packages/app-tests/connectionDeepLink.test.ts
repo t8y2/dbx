@@ -88,6 +88,17 @@ test("marks top-level SQL Server ports explicit for one-time links", () => {
   assert.equal(draft?.oneTime, true);
 });
 
+test("distinguishes an explicit Milvus port from the suggested port in connection links", () => {
+  const link = "dbx://connection/new?type=milvus&host=demo.serverless.region.cloud.zilliz.com";
+  assert.equal(parseConnectionDeepLink(link)?.port, 443);
+  assert.equal(parseConnectionDeepLink(link)?.ssl, true);
+  assert.equal(parseConnectionDeepLink(link)?.portExplicit, undefined);
+  assert.equal(parseConnectionDeepLink(`${link}&port=19530`)?.portExplicit, true);
+  assert.equal(parseConnectionDeepLink(`${link}&port=19530`)?.port, 19530);
+  assert.equal(parseConnectionDeepLink("dbx://connection/new?type=milvus&url=https%3A%2F%2Fexample.com%3A443")?.portExplicit, true);
+  assert.equal(parseConnectionDeepLink("dbx://connection/new?type=milvus&host=https%3A%2F%2Fexample.com%3A443")?.portExplicit, true);
+});
+
 test("uses the nested database URL name as connection name", () => {
   const nested = encodeURIComponent("mysql://root:123456@localhost/?name=%E5%85%AC%E5%8F%B8+-+%E6%9C%AC%E5%9C%B0Docker&charset=utf8mb4");
   const draft = parseConnectionDeepLink(`dbx://connection/new?url=${nested}`);

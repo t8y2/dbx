@@ -1,7 +1,7 @@
 import type { DatabaseType } from "@/types/database";
 import type { MqAdminConfig } from "@/types/mq";
 import type { DeepLinkConnectionConfirmMode } from "@/stores/settingsStore";
-import { connectionProfileForScheme, parseConnectionUrl } from "@/lib/connection/connectionUrl";
+import { connectionProfileForScheme, parseConnectionUrl, resolveMilvusEndpoint } from "@/lib/connection/connectionUrl";
 import { buildMqKafkaConnectionExtra, mqKafkaConnectionTarget } from "@/lib/connection/mqKafkaConnection";
 import { parseKafkaBootstrapServers } from "@/lib/connection/kafkaBootstrapServers";
 
@@ -435,22 +435,24 @@ export function parseConnectionDeepLink(value: string, options: ConnectionDeepLi
   const explicitSsl = optionalBooleanParam(params, "ssl");
   const host = optionalParam(params, "host") ?? draft.host;
   const port = explicitPort ?? draft.port;
+  const portExplicit = draft.portExplicit || (explicitPort !== undefined && (draft.dbType === "sqlserver" || draft.dbType === "milvus"));
   const username = optionalParam(params, "user") ?? draft.username;
   const password = optionalParam(params, "password") ?? draft.password;
   const ssl = explicitSsl ?? draft.ssl;
+  const milvus = draft.dbType === "milvus" && host ? resolveMilvusEndpoint(host, portExplicit ? port : undefined, ssl) : undefined;
   const serviceConfig = serviceConfigForDraft(serviceType, rawConnectionUrl, host, port, ssl, username, password);
 
   return {
     ...draft,
     name: optionalParam(params, "name") ?? draft.name,
-    host,
-    port,
-    ...((explicitPort !== undefined && draft.dbType === "sqlserver") || draft.portExplicit ? { portExplicit: true } : {}),
+    host: milvus?.host ?? host,
+    port: milvus?.port ?? port,
+    ...(portExplicit || milvus?.portExplicit ? { portExplicit: true } : {}),
     username,
     password,
     database: optionalParam(params, "database") ?? draft.database,
     urlParams: optionalParam(params, "url_params") ?? draft.urlParams,
-    ssl,
+    ssl: milvus?.ssl ?? ssl,
     ...(oneTime !== undefined ? { oneTime } : {}),
     ...(serviceConfig ? { serviceConfig } : {}),
   };

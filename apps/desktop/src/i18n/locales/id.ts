@@ -953,6 +953,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "Pernyataan SQL yang dijalankan setiap kali koneksi dibuka; gunakan untuk pengaturan sesi seperti SET ARITHABORT ON.",
     sqliteExtensionBrowse: "Pilih ekstensi SQLite",
     user: "Pengguna",
+    milvusApiKeyHint: "Untuk menggunakan kunci API, kosongkan nama pengguna dan masukkan kunci di kolom kata sandi.",
     password: "Kata Sandi",
     dynamodbEndpoint: "Endpoint",
     dynamodbRegion: "Region",

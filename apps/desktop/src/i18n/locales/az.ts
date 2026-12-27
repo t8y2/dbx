@@ -757,6 +757,7 @@ export default withEnglishFallback({
     initScriptHintSqlServer: "SQL əmrləri hər dəfə əlaqə açıldıqda icra edilir; SET ARITHABORT ON kimi sessiya parametrləri üçün istifadə edin.",
     sqliteExtensionBrowse: "SQLite genişlənməsi seçin",
     user: "İstifadəçi",
+    milvusApiKeyHint: "API açarından istifadə etmək üçün istifadəçi adını silin və açarı şifrə sahəsinə daxil edin.",
     password: "Parol",
     dynamodbEndpoint: "Son nöqtə",
     dynamodbRegion: "Region",

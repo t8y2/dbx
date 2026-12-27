@@ -498,25 +498,28 @@ function isTidbCloudHost(host: string): boolean {
   return host.toLowerCase().endsWith(".tidbcloud.com");
 }
 
-/** The host field also accepts the HTTPS endpoint copied from Zilliz Cloud. */
-export function resolveMilvusEndpoint(host: string, port: number | string, ssl = false) {
+/** Only pass a port explicitly supplied by the user, never the form's suggested value. */
+export function resolveMilvusEndpoint(host: string, explicitPort: number | string | undefined, ssl = false) {
   host = host.trim();
   if (/^https?:\/\//i.test(host)) {
-    ({ host, port, ssl } = parseConnectionUrl(host, "milvus"));
-  } else {
-    const defaultPort = SCHEME_PROFILES.milvus.defaultPort;
-    const serverless = /\.serverless\.[^.]+\.cloud\.zilliz\.com$/i.test(host);
-    // Vue sends an empty string when a number input is cleared. A bare
-    // Serverless host also needs to replace the form's initial plaintext port.
-    if (!String(port).trim() || (serverless && !ssl && Number(port) === defaultPort)) {
-      port = ssl || serverless ? 443 : defaultPort;
-    }
-    if (serverless) ssl = true;
+    const parsed = parseConnectionUrl(host, "milvus");
+    return milvusEndpointFields(parsed.host, parsed.portExplicit ? parsed.port : explicitPort, parsed.ssl);
   }
+  return milvusEndpointFields(host, explicitPort, ssl);
+}
 
-  port = Number(port);
+export function milvusEndpointDefaults(host: string, ssl = false) {
+  const serverless = /\.serverless\.[^.]+\.cloud\.zilliz\.com$/i.test(host);
+  const cloud = /\.(?:cloud\.zilliz\.com|zillizcloud\.com)$/i.test(host);
+  return { port: serverless || (cloud && ssl) ? 443 : SCHEME_PROFILES.milvus.defaultPort, ssl: ssl || serverless };
+}
+
+function milvusEndpointFields(host: string, explicitPort: number | string | undefined, ssl: boolean) {
+  const defaults = milvusEndpointDefaults(host, ssl);
+  const portExplicit = !!String(explicitPort ?? "").trim();
+  const port = portExplicit ? Number(explicitPort) : defaults.port;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid Milvus port");
-  return { host, port, ssl };
+  return { host, port, ssl: defaults.ssl, portExplicit };
 }
 
 /**
@@ -1049,8 +1052,12 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   }
 
   const isMeilisearch = profile.type === "meilisearch";
-  const usesHttpDefaultPort = isMeilisearch || profile.type === "rqlite" || profile.type === "milvus";
+  const usesHttpDefaultPort = isMeilisearch || profile.type === "rqlite";
   const defaultPort = databendOptions?.defaultPort ?? (isJdbcUrl && scheme === "oceanbase" ? 3306 : usesHttpDefaultPort && scheme === "http" ? 80 : usesHttpDefaultPort && scheme === "https" ? 443 : profile.defaultPort);
+  const ssl = databendOptions?.ssl ?? (scheme === "rediss" || scheme === "https" || scheme === "taoswss" || (redisPath?.tls ?? false) || urlParamsRequireTls(profile.type, effectiveUrlParams) || (profile.type === "mysql" && isTidbCloudHost(parsed.hostname)));
+  // URL strips :80/:443 from HTTP(S) addresses. Read the port using the
+  // non-special Milvus scheme so that an explicit protocol port survives.
+  const milvus = profile.type === "milvus" ? milvusEndpointFields(parsed.hostname, new URL(normalizedSource.source.replace(/^https?:/i, "milvus:")).port, ssl) : undefined;
   // A Redis URL path is a numeric db index; redis-cli flags salvaged above.
   const pathDatabase = redisPath ? redisPath.database : databaseFromPath(parsed.pathname);
   // InfluxDB 3 authenticates with a single token that DBX keeps in the
@@ -1064,13 +1071,13 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
     driverProfile: profile.profile,
     driverLabel: profile.label,
     host: openGaussAuthority?.host ?? parsed.hostname,
-    port: openGaussAuthority?.port ?? (parsed.port ? Number(parsed.port) : defaultPort),
-    ...(profile.type === "sqlserver" && parsed.port ? { portExplicit: true } : {}),
+    port: milvus?.port ?? openGaussAuthority?.port ?? (parsed.port ? Number(parsed.port) : defaultPort),
+    ...((profile.type === "sqlserver" && parsed.port) || milvus?.portExplicit ? { portExplicit: true } : {}),
     username: influxCredentials?.username ?? jdbcCredentials?.username ?? decodeUrlPart(parsed.username),
     password: influxCredentials?.password ?? jdbcCredentials?.password ?? decodeUrlPart(parsed.password),
     database: profile.type === "victoriametrics" ? "metrics" : profile.type === "dynamodb" ? dynamodbRegionFromHost(parsed.hostname) : isMeilisearch || profile.type === "solr" || profile.type === "influxdb" || profile.type === "influxdb3" ? undefined : pathDatabase,
     urlParams: effectiveUrlParams,
-    ssl: databendOptions?.ssl ?? (scheme === "rediss" || scheme === "https" || scheme === "taoswss" || (redisPath?.tls ?? false) || urlParamsRequireTls(profile.type, effectiveUrlParams) || (profile.type === "mysql" && isTidbCloudHost(parsed.hostname))),
+    ssl: milvus?.ssl ?? ssl,
     ...(profile.type === "victoriametrics" ? { apiPath: parsed.pathname.replace(/\/+$/, "") } : {}),
     ...(isMeilisearch ? { basePath: parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "") } : {}),
     // InfluxDB is reached over HTTP/JSON, so a pasted URL path is the

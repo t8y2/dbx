@@ -23,9 +23,10 @@ use tauri::{
 mod commands;
 mod config;
 mod error;
+mod updater;
+
 #[cfg(any(target_os = "macos", all(test, target_os = "linux", feature = "zip")))]
 mod macos;
-mod updater;
 
 pub use config::Config;
 pub use error::{Error, Result};

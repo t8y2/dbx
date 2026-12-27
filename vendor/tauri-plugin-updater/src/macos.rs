@@ -92,24 +92,46 @@ fn authorized_move(app: &Path, staged: &Path) -> Result<String> {
         Ok(format!("'{}'", s.replace('\'', "'\\''")))
     }
     // mv can cross filesystems by copying. Finish that copy in a private
-    // directory before moving the old app. Keep the backup if rollback fails.
+    // directory before moving the old app. Pin that directory as the shell's
+    // cwd so cleanup and permission changes operate on the same directory.
     Ok(format!(
         r#"set -e
 app={app}
 work=$(/usr/bin/mktemp -d "${{app%/*}}/.tauri-update-XXXXXXXX")
-if ! /bin/mv {staged} "$work/new" || ! /bin/mv "$app" "$work/previous"; then
-    /bin/rm -rf "$work/new"
-    /bin/rmdir "$work"
+cd -P "$work" || {{ /bin/rmdir "$work"; exit 1; }}
+move_into_place() (
+    # If another directory appears during mv, it can succeed by nesting
+    # the bundle. Verify that the destination is the exact directory moved.
+    [ ! -e "$app" ] && [ ! -L "$app" ] && [ ! -L "$1" ] &&
+        cd -P "./$1" && /bin/mv "../$1" "$app" && [ ! -L "$app" ] && [ . -ef "$app" ]
+)
+rollback() {{
+    trap '' HUP INT TERM
+    set +e
+    if [ -e previous.app ] || [ -L previous.app ]; then
+        move_into_place previous.app
+        if [ -e previous.app ] || [ -L previous.app ]; then
+            # Allow traversal without granting listing or write access.
+            /bin/chmod 0711 .
+            printf 'Could not restore the previous app. Recover it from %s\n' "$work/previous.app" >&2
+        elif [ -d "$app/previous.app" ]; then
+            printf 'Could not restore the previous app. Recover it from %s\n' "$app/previous.app" >&2
+        fi
+    fi
+    /bin/rm -rf new
+    cd -P .. && /bin/rmdir "$work" 2>/dev/null
     exit 1
-fi
-[ ! -e "$app" ] && [ ! -L "$app" ] || exit 1
-if ! /bin/mv "$work/new" "$app"; then
-    [ ! -e "$app" ] && [ ! -L "$app" ] || exit 1
-    /bin/mv "$work/previous" "$app"
-    /bin/rm -rf "$work"
-    exit 1
-fi
-/bin/rm -rf "$work""#,
+}}
+trap rollback 0
+trap 'exit 1' HUP INT TERM
+/bin/mv {staged} new
+/bin/mv "$app" previous.app
+# Once the final rename succeeds, cleanup cannot undo or fail the install.
+trap '' HUP INT TERM
+move_into_place new || exit 1
+trap - 0
+/bin/rm -rf previous.app || :
+cd -P .. && /bin/rmdir "$work" || :"#,
         app = quote(app)?,
         staged = quote(staged)?,
     ))
@@ -184,5 +206,81 @@ mod tests {
         assert!(run());
         assert_eq!(fs::read(app.join("version")).unwrap(), b"new");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    // Interpose only the failing commands. All other moves run on real directories.
+    fn inject_failure(app: &Path, fault: &str) -> std::process::Output {
+        fs::create_dir(app).unwrap();
+        fs::write(app.join("version"), b"old").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let staged = temp.path().join("staged.app");
+        fs::create_dir(&staged).unwrap();
+        fs::write(staged.join("version"), b"new").unwrap();
+        let script = authorized_move(app, &staged).unwrap().replace("/bin/mv ", "move_step ");
+        let script = if fault == "cleanup" { script.replace("/bin/rm ", "false ") } else { script };
+        let wrapper = r#"
+move_step() {
+    case "$fault:${1##*/}" in
+        interrupt:staged.app|signal:DBX.app) /bin/mv "$@"; kill -TERM $$; return ;;
+        replace:new|restore:new|restore:previous*|late_restore:new) return 1 ;;
+        occupied:DBX.app) /bin/mv "$@"; /bin/mkdir "$app"; printf other > "$app/version"; return ;;
+        late_install:new|late_restore:previous.app) /bin/mkdir "$app"; printf other > "$app/version" ;;
+    esac
+    /bin/mv "$@"
+}
+"#;
+        std::process::Command::new("/bin/sh")
+            .env("fault", fault)
+            .args(["-c", &format!("{wrapper}\n{script}")])
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn interruption_or_failed_replacement_restores_the_app_and_cleans_staging() {
+        for fault in ["interrupt", "signal", "replace"] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = dir.path().join("DBX.app");
+            let result = inject_failure(&app, fault);
+            assert!(!result.status.success(), "{fault}");
+            assert_eq!(fs::read(app.join("version")).unwrap(), b"old", "{fault}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "{fault}");
+        }
+    }
+
+    #[test]
+    fn rollback_failure_reports_a_traversable_backup_without_overwriting_another_app() {
+        for fault in ["restore", "occupied", "late_install", "late_restore"] {
+            let dir = tempfile::tempdir().unwrap();
+            let app = dir.path().join("DBX.app");
+            let result = inject_failure(&app, fault);
+            assert!(!result.status.success());
+            if fault != "restore" {
+                assert_eq!(fs::read(app.join("version")).unwrap(), b"other");
+            } else {
+                assert!(!app.exists());
+            }
+            let work = if fault == "late_restore" {
+                app.clone()
+            } else {
+                fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().path()).find(|p| p != &app).unwrap()
+            };
+            let backup = work.join("previous.app");
+            assert!(String::from_utf8_lossy(&result.stderr).contains(backup.to_str().unwrap()));
+            if fault != "late_restore" {
+                assert_eq!(fs::metadata(&work).unwrap().permissions().mode() & 0o777, 0o711);
+                assert_eq!(fs::read_dir(work).unwrap().count(), 1);
+            }
+            assert_eq!(fs::read(backup.join("version")).unwrap(), b"old");
+        }
+    }
+
+    #[test]
+    fn old_bundle_cleanup_failure_does_not_fail_a_completed_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("DBX.app");
+        let result = inject_failure(&app, "cleanup");
+        assert!(result.status.success());
+        assert_eq!(fs::read(app.join("version")).unwrap(), b"new");
     }
 }

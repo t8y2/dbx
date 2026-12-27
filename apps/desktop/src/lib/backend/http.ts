@@ -3587,7 +3587,7 @@ export async function writeExternalSqlFile(_path: string, _content: string, _opt
   throw new Error("Saving external SQL file paths is only available in the desktop app");
 }
 
-export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string, _defaultDirectory?: string): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {
+export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string, _defaultDirectory?: string, _saveInDefaultDirectory?: boolean): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {
   throw new Error("Saving SQL files locally is only available in the desktop app");
 }
 
@@ -3798,6 +3798,10 @@ export async function previewTableImportFile(fileOrPath: string | File | TableIm
   });
   if (!res.ok) throw await backendResponseError(res);
   return res.json();
+}
+
+export function previewTableImportWriteSql(request: import("@/lib/backend/tauri").TableImportSqlPreviewRequest): Promise<import("@/lib/backend/tauri").TableImportSqlPreview> {
+  return post("/api/import/preview-write-sql", request);
 }
 
 export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
@@ -4460,11 +4464,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return post("/api/redis/key-metadata-batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 

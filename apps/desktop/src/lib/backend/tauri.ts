@@ -4,6 +4,7 @@ import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadC
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import type { AppThemeMode } from "@/lib/app/appTheme";
+import { disconnectConnectionsBeforeQuit, type DisconnectConnectionsBeforeQuitOptions } from "@/lib/app/appQuitCleanup";
 import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
@@ -1318,8 +1319,14 @@ export async function saveTransferTaskLibrary(library: unknown): Promise<void> {
   return invoke("save_transfer_task_library", { library });
 }
 
-export async function completeAppClose(action: "quit" | "hide", quitRequestId?: string): Promise<void> {
-  return invoke("complete_app_close", { action, ...(quitRequestId ? { quitRequestId } : {}) });
+export async function completeAppClose(action: "quit" | "hide", quitRequestId?: string, cleanup?: DisconnectConnectionsBeforeQuitOptions): Promise<void> {
+  const disconnectConnectionIds = action === "quit" && cleanup?.enabled ? [...cleanup.connectionIds] : undefined;
+  const plan = await invoke<{ requestId: string; connectionIds: string[] } | null>("complete_app_close", { action, quitRequestId, disconnectConnectionIds });
+  if (!plan) return;
+
+  // Only the last approving window receives the combined connection list.
+  await disconnectConnectionsBeforeQuit({ enabled: true, connectionIds: plan.connectionIds, disconnect: cleanup?.disconnect ?? disconnectDb, timeoutMs: cleanup?.timeoutMs });
+  await invoke("complete_app_close", { action, quitRequestId: plan.requestId });
 }
 
 export async function completeWindowClose(): Promise<void> {
@@ -1600,8 +1607,8 @@ export async function writeExternalSqlFile(path: string, content: string, option
   });
 }
 
-export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string, defaultDirectory?: string): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
-  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8", defaultDirectory });
+export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string, defaultDirectory?: string, saveInDefaultDirectory?: boolean): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
+  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8", defaultDirectory, ...(saveInDefaultDirectory ? { saveInDefaultDirectory } : {}) });
 }
 
 export interface SqlFileEntry {
@@ -4146,6 +4153,7 @@ export interface RedisKeyMetadata {
   key_raw: string;
   key_type?: string;
   ttl: number;
+  string_preview?: RedisBlob;
 }
 
 export interface RedisDatabaseInfo {
@@ -4326,11 +4334,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return invoke("redis_key_metadata_batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 
@@ -6756,6 +6765,23 @@ export interface TableImportPreview {
   sheets?: string[];
 }
 
+export interface TableImportSqlPreviewRequest {
+  connectionId: string;
+  database: string;
+  filePath: string;
+  sourceFormat: TableImportSourceFormat;
+  parseOptions: TableImportParseOptions;
+  schema: string;
+  table: string;
+  mappings: TableImportColumnMapping[];
+  targetColumnTypes: [string, string][];
+  primaryKeyColumns: string[];
+  mode: TableImportMode;
+  conflictPolicy: TableImportConflictPolicy;
+  batchSize: number;
+  dateTimeFormat?: string;
+}
+
 export interface TableImportPreparedSource {
   fingerprint: string;
   columns: string[];
@@ -6828,6 +6854,15 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export interface TableImportSqlPreview {
+  sql: string;
+  sampleRows: number;
+}
+
+export function previewTableImportWriteSql(request: TableImportSqlPreviewRequest): Promise<TableImportSqlPreview> {
+  return invoke("preview_table_import_write_sql", { request });
 }
 
 export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {

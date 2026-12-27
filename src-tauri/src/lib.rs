@@ -2862,6 +2862,8 @@ pub fn run() {
             commands::app_settings::set_promoted_build,
             #[cfg(target_os = "linux")]
             commands::linux_clipboard::get_x11_clipboard_text_limit,
+            #[cfg(target_os = "linux")]
+            commands::linux_clipboard::write_x11_clipboard,
             commands::app_settings::complete_app_close,
             commands::app_settings::cancel_app_quit,
             commands::app_settings::complete_window_close,
@@ -3232,6 +3234,7 @@ pub fn run() {
             commands::deep_link::pending_open_ai_config_links,
             commands::deep_link::pending_open_plugin_install_links,
             commands::table_import::preview_table_import_file,
+            commands::table_import::preview_table_import_write_sql,
             commands::table_import::preview_table_import_create_sql,
             commands::table_import::import_table_file,
             commands::table_import::cancel_table_import,
@@ -3761,6 +3764,11 @@ pub fn run() {
         })
         .run(|app_handle, event| {
             startup_recovery::record_run_event();
+            #[cfg(target_os = "linux")]
+            if matches!(&event, RunEvent::Exit) {
+                commands::linux_clipboard::store_clipboard_on_exit();
+            }
+
             #[cfg(not(target_os = "macos"))]
             let _ = (&app_handle, &event);
 

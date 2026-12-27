@@ -662,6 +662,7 @@ export const sortTablesByFkDependency = forward("sortTablesByFkDependency");
 
 // Table File Import
 export const previewTableImportFile = forward("previewTableImportFile");
+export const previewTableImportWriteSql = forward("previewTableImportWriteSql");
 export const previewTableImportCreateSql = forward("previewTableImportCreateSql");
 export const importTableFile = forward("importTableFile");
 export const cancelTableImport = forward("cancelTableImport");
@@ -1291,6 +1292,7 @@ export type {
   TableImportParseOptions,
   TableImportCreateTablePreviewRequest,
   TableImportPreviewRequest,
+  TableImportSqlPreviewRequest,
   TableImportPreview,
   TableImportPreparedSource,
   TableImportRequest,

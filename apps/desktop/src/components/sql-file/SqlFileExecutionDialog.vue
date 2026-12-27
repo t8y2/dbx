@@ -24,6 +24,7 @@ import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { connectionIsEffectivelyReadOnly, ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { isSchemaAware, supportsDatabaseCreation, supportsSqlFileExecution, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
 import { buildCreateDatabaseSql } from "@/lib/database/createDatabaseSql";
+import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { formatError, isManualTransactionSessionExpired } from "@/lib/backend/errorUtils";
 import { fetchSqlFileTargetOptions, namespaceOptionsAreSchemas } from "@/composables/useDatabaseOptions";
@@ -47,6 +48,7 @@ import {
 } from "@/lib/backend/api";
 import { activeTabExternalSqlFileTarget, rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, unassociatedExternalSqlFileTarget, type ExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import type { SqlFileEncoding } from "@/lib/backend/tauri";
+import type { FileInfo } from "@tauri-apps/plugin-fs";
 import { TABLE_IMPORT_ENCODING_OPTIONS } from "@/lib/table/tableImport";
 import { isSqlFilePath } from "@/lib/sql/sqlFileOpen";
 import { isScrolledToBottom } from "./sqlFileProgressScroll";
@@ -299,7 +301,9 @@ const canDisableMysqlAutocommit = computed(() => {
   const profile = connection?.driver_profile?.trim().toLowerCase();
   return connection?.db_type === "mysql" && (!profile || profile === "mysql");
 });
-const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value);
+const creatingSqliteTarget = ref(false);
+let pendingSqliteTarget: { id: string; path: string; file: FileInfo | undefined } | undefined;
+const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value || creatingSqliteTarget.value);
 
 async function finishTransaction(commit: boolean) {
   const sessionId = txnSessionId.value;
@@ -723,6 +727,48 @@ async function createTargetDatabase() {
     toast(t("sqlFile.newDatabaseFailed", { message: formatError(error) }), { persistent: true });
   } finally {
     creatingDatabase.value = false;
+  }
+}
+
+async function createSqliteTarget() {
+  if (!isDesktopRuntime || executionLocked.value) return;
+  creatingSqliteTarget.value = true;
+  let savingConnectionId: string | undefined;
+  try {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({
+      title: t("connection.createSqliteFile"),
+      defaultPath: pendingSqliteTarget?.path ?? "database.db",
+      filters: [{ name: "SQLite", extensions: SQLITE_DATABASE_FILE_EXTENSIONS }],
+    });
+    if (!path || !open.value) return;
+    const { stat, writeFile } = await import("@tauri-apps/plugin-fs");
+    const retry = pendingSqliteTarget?.path === path ? pendingSqliteTarget : undefined;
+    const original = retry?.file;
+    let file = original ? await stat(path).catch(() => undefined) : undefined;
+    // Retry only the empty file created by this dialog. All other paths still require exclusive creation.
+    const sameEmptyFile =
+      original && file?.isFile && file.size === 0 && (original.ino != null || original.birthtime != null) && file.dev === original.dev && file.ino === original.ino && file.birthtime?.getTime() === original.birthtime?.getTime() && file.mtime?.getTime() === original.mtime?.getTime();
+    if (!sameEmptyFile) {
+      await writeFile(path, new Uint8Array(), { createNew: true });
+      file = await stat(path).catch(() => undefined);
+    }
+    const id = retry?.id ?? uuid();
+    const name = path.split(/[/\\]/).pop() || "database.db";
+    pendingSqliteTarget = { id, path, file };
+    savingConnectionId = id;
+    await store.addConnection({ id, name, db_type: "sqlite", host: path, port: 0, username: "", password: "", database: "main" }, null);
+    pendingSqliteTarget = undefined;
+    savingConnectionId = undefined;
+    if (!open.value) return;
+    applyTarget({ connectionId: id, database: "main" });
+    console.debug("[DBX][sql-file:sqlite-target-created]", { connectionId: id });
+    toast(t("sqlFile.newDatabaseCreated", { name }), 3000);
+  } catch (error) {
+    if (savingConnectionId) console.warn("[DBX][sql-file:sqlite-target-save-failed]", { connectionId: savingConnectionId });
+    toast(t("sqlFile.newDatabaseFailed", { message: formatError(error) }), { persistent: true });
+  } finally {
+    creatingSqliteTarget.value = false;
   }
 }
 
@@ -1153,7 +1199,7 @@ async function cancelExecution() {
 }
 
 async function handleOpenChange(nextOpen: boolean) {
-  if (!nextOpen && (resolvingTransaction.value || (running.value && manualTransaction.value))) return;
+  if (!nextOpen && (creatingSqliteTarget.value || resolvingTransaction.value || (running.value && manualTransaction.value))) return;
   if (!nextOpen && txnSessionId.value) {
     if (!window.confirm(t("sqlFile.rollbackBeforeClose"))) return;
     if (!(await finishTransaction(false))) return;
@@ -1288,7 +1334,12 @@ watch(
 
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div class="space-y-1.5">
-              <Label class="text-xs">{{ t("sqlFile.connection") }}</Label>
+              <div class="flex items-center justify-between gap-2">
+                <Label class="text-xs">{{ t("sqlFile.connection") }}</Label>
+                <Button v-if="isDesktopRuntime" variant="ghost" size="sm" class="h-5 px-1.5 text-[11px]" data-sql-file-new-sqlite :disabled="executionLocked || selectingFile" @click="createSqliteTarget">
+                  {{ t("connection.createSqliteFile") }}
+                </Button>
+              </div>
               <Select v-model="connectionId" :disabled="executionLocked" data-sql-file-connection>
                 <SelectTrigger class="h-8 text-xs">
                   <div v-if="connectionId" class="flex items-center gap-1.5 min-w-0">

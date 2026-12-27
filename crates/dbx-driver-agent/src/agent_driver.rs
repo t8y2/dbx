@@ -678,6 +678,10 @@ async fn wait_for_shared_agent_reaper(child_reaped: Arc<AtomicBool>) {
     }
 }
 
+fn take_agent_result(mut response: Value) -> Option<Value> {
+    response.get_mut("result").map(Value::take)
+}
+
 fn decode_agent_response<T: DeserializeOwned>(
     response: Value,
     strict_structured_errors: bool,
@@ -686,12 +690,12 @@ fn decode_agent_response<T: DeserializeOwned>(
     if let Some(err) = response.get("error") {
         return Err(parse_agent_call_error(err, strict_structured_errors, expected_session_id));
     }
-    let result = response.get("result").ok_or_else(|| AgentCallError::ContractViolation {
+    let result = take_agent_result(response).ok_or_else(|| AgentCallError::ContractViolation {
         rpc_code: None,
         message: "Agent response missing both 'result' and 'error'".to_string(),
         reason: ContractViolationReason::MissingResultOrError,
     })?;
-    serde_json::from_value(result.clone()).map_err(|e| AgentCallError::ContractViolation {
+    serde_json::from_value(result).map_err(|e| AgentCallError::ContractViolation {
         rpc_code: None,
         message: format!("Failed to deserialize agent result: {e}"),
         reason: ContractViolationReason::InvalidResult,
@@ -2692,9 +2696,8 @@ impl AgentDriverClient {
             let response_id = agent_json_rpc_response_id(&resp);
             let result = if let Some(err) = resp.get("error") {
                 Err(format_agent_rpc_error(err))
-            } else if let Some(result_val) = resp.get("result") {
-                serde_json::from_value::<T>(result_val.clone())
-                    .map_err(|e| format!("Failed to deserialize agent result: {e}"))
+            } else if let Some(result_val) = take_agent_result(resp) {
+                serde_json::from_value::<T>(result_val).map_err(|e| format!("Failed to deserialize agent result: {e}"))
             } else {
                 Err(format!("Agent response missing both 'result' and 'error': {line}"))
             };
@@ -5247,6 +5250,19 @@ for line in sys.stdin:
         let suffixed = format!("{}: fallback failed", violation.into_legacy_string());
         assert!(matches!(agent_error_from_legacy(&suffixed, None), AgentCallError::ContractViolation { .. }));
         assert_eq!(crate::backend_error::BackendError::from_legacy_string(&suffixed).code(), "DBX-JDBC-5002");
+    }
+
+    #[test]
+    fn agent_response_moves_nested_results_and_distinguishes_missing_from_null() {
+        use serde_json::{json, Value};
+        let response = json!({"result": [["hello", null]], "id": 1});
+        let ptr = response["result"][0][0].as_str().unwrap().as_ptr();
+        let rows = decode_agent_response::<Vec<Vec<Option<String>>>>(response, false, None).unwrap();
+        assert_eq!(rows[0][0].as_ref().unwrap().as_ptr(), ptr);
+        assert_eq!(rows[0][1], None);
+        assert_eq!(decode_agent_response::<Value>(json!({"result": null}), false, None).unwrap(), Value::Null);
+        assert!(decode_agent_response::<Value>(json!({}), false, None).is_err());
+        assert!(decode_agent_response::<Value>(json!({"error":{"message":"bad"}, "result":1}), false, None).is_err());
     }
 
     #[test]

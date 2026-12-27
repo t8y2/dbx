@@ -1,6 +1,6 @@
 import { cloneBatchSqlExecution, touchResult, clearResultRuns, activeResultRunOwnsDisplayedResult, projectResultRun, nextResultRunSequence } from "@/lib/query/results/resultRun";
 import { clearResultNavigationState, publishResultGeneration, applyLocalSortView, type ResultPublicationOrigin } from "@/lib/query/results/resultViewState";
-import { markQueryResultRowsRaw, markQueryResultsRowsRaw, assignDisplayedResult, releaseTabResultObjectPayloads } from "@/lib/query/results/resultPayload";
+import { markNormalizedRowsRaw, markQueryResultRowsRaw, markQueryResultsRowsRaw, assignDisplayedResult, releaseTabResultObjectPayloads } from "@/lib/query/results/resultPayload";
 import { createResultLifecycle } from "@/lib/query/results/resultLifecycle";
 import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
@@ -464,7 +464,6 @@ function exactTotalFromIncompletePage(result: QueryResult, pageLimit: number | u
 }
 
 export function appendQueryResultSegment(previous: QueryResult, segment: QueryResult, maxRows: number): QueryResult {
-  markQueryResultRowsRaw(segment);
   if (segment.execution_error) {
     throw segment.error ? new BackendErrorException(segment.error) : new BackendErrorException(String(segment.rows[0]?.[0] ?? "Failed to load the next result segment"));
   }
@@ -493,7 +492,7 @@ export function appendQueryResultSegment(previous: QueryResult, segment: QueryRe
     .sort((a, b) => a.column_index - b.column_index);
   // Keep prior row objects intact so source-index based dirty/new/deleted state
   // remains valid, while bounding the in-memory result by the configured cap.
-  return markQueryResultRowsRaw({
+  return markNormalizedRowsRaw({
     ...segment,
     statement_index: previous.statement_index ?? segment.statement_index,
     sqlPage: segment.sqlPage ? { ...segment.sqlPage, limit: previous.sqlPage?.limit ?? segment.sqlPage.limit, offset: previous.sqlPage?.offset ?? segment.sqlPage.offset } : undefined,
@@ -6126,6 +6125,16 @@ export const useQueryStore = defineStore("query", () => {
     rollbackTabsWhere((tab) => tab.connectionId === connectionId, { resetAutoCommit: true });
   }
 
+  function clearReplacedConnectionTransactions(connectionId: string) {
+    for (const tab of tabs.value) {
+      if (tab.connectionId !== connectionId) continue;
+      invalidateManualTransactionTarget(tab);
+      clearManualTransactionSession(tab);
+      clearAutoCommitOpenTransaction(tab);
+      tab.txnNotice = undefined;
+    }
+  }
+
   function rollbackDatabaseTransactions(connectionId: string, database: string) {
     rollbackTabsWhere((tab) => tab.connectionId === connectionId && tab.database === database, { resetAutoCommit: true });
   }
@@ -8145,10 +8154,10 @@ export const useQueryStore = defineStore("query", () => {
       if (sort && result && !isQueryExecutionErrorResult(result)) {
         const columnIndex = result.columns[sort.columnIndex] === sort.column ? sort.columnIndex : result.columns.indexOf(sort.column);
         if (columnIndex >= 0 && !result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
-          const sorted = sortResultRows(toRaw(result), current, sort.column, columnIndex, sort.direction);
+          const sorted = sortResultRows(markQueryResultRowsRaw(toRaw(result)), current, sort.column, columnIndex, sort.direction);
           const damengSchema = damengResultSchemas.get(toRaw(result));
           if (damengSchema) damengResultSchemas.set(sorted, damengSchema);
-          results[resultIndex] = markQueryResultRowsRaw(sorted);
+          results[resultIndex] = markNormalizedRowsRaw(sorted);
         }
       }
       current.results = activeIndex === undefined ? undefined : results;
@@ -9738,7 +9747,7 @@ export const useQueryStore = defineStore("query", () => {
           if (!plan?.pageSql || plan.pageLimit === undefined || plan.pageOffset === undefined || result.execution_error || result.server_message || result.columns.length === 0) return result;
           const probe = effectiveDbType === "mysql" && !!plan.pageProbeSql;
           const pagedResult = stripPaginationRowNumber(probe ? trimQueryPageProbe(result, plan.pageLimit) : result, plan.paginationRowNumberColumn);
-          return markQueryResultRowsRaw({
+          return markNormalizedRowsRaw({
             ...pagedResult,
             statement_index: statementIndex,
             sqlPage: {
@@ -9764,10 +9773,10 @@ export const useQueryStore = defineStore("query", () => {
         }
       }
       if (!batchPagination && pageProbeLimit !== undefined && pageLimit !== undefined && results.length === 1) {
-        results[0] = markQueryResultRowsRaw(trimQueryPageProbe(results[0]!, pageLimit));
+        results[0] = markNormalizedRowsRaw(trimQueryPageProbe(results[0]!, pageLimit));
       }
       if (!batchPagination && paginationRowNumberColumn && results.length === 1) {
-        results[0] = markQueryResultsRowsRaw([stripPaginationRowNumber(results[0]!, paginationRowNumberColumn)])[0]!;
+        results[0] = markNormalizedRowsRaw(stripPaginationRowNumber(results[0]!, paginationRowNumberColumn));
       }
       if (!batchPagination && results.length === 1 && pageSql !== undefined && !useAgentResultSession && pageLimit !== undefined && pageOffset !== undefined && !results[0]!.execution_error) {
         results[0]!.sqlPage = {
@@ -11540,6 +11549,7 @@ export const useQueryStore = defineStore("query", () => {
     isDatabaseOpen,
     openDatabaseKeys,
     rollbackConnectionTransactions,
+    clearReplacedConnectionTransactions,
     rollbackDatabaseTransactions,
     updateSql,
     updateEditorBookmarks,

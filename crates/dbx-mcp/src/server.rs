@@ -14364,7 +14364,7 @@ mod tests {
         };
         let allowed = server.execute_query(query("SELECT 1 AS result")).await;
         assert!(!allowed.is_error.unwrap_or(false), "{}", result_text(&allowed));
-        for sql in ["SELECT 1 SHUTDOWN", "SELECT 1 CHECKPOINT", "SELECT 1 RECONFIGURE"] {
+        for sql in ["SELECT 1 SHUTDOWN", "SELECT 1 CHECKPOINT", "SELECT 1 RECONFIGURE", r#"SELECT 1 FETCH "c""#] {
             let result = server.execute_query(query(sql)).await;
             assert!(result.is_error.unwrap_or(false), "{sql}");
             let batch = server

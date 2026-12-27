@@ -114,8 +114,8 @@ impl TransactionIo for SqlServerTransactionIo {
 pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> Result<(), String> {
     use sqlparser::{
         ast::{
-            AlterTableOperation, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, ObjectName, Select,
-            SelectItem, Statement, TableFactor, Value, Visit, Visitor,
+            AlterTableOperation, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArguments, LimitClause,
+            ObjectName, Query, Select, SelectItem, Statement, TableFactor, Value, Visit, Visitor,
         },
         dialect::MsSqlDialect,
         parser::Parser,
@@ -156,6 +156,18 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
     }
     impl Visitor for Scope {
         type Break = &'static str;
+
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+            // sqlparser accepts a standalone FETCH as part of SELECT. T-SQL
+            // requires ORDER BY and OFFSET in the same query for pagination.
+            if query.fetch.is_some()
+                && (query.order_by.is_none()
+                    || !matches!(query.limit_clause, Some(LimitClause::LimitOffset { offset: Some(_), .. })))
+            {
+                return ControlFlow::Break("SQL Server FETCH requires ORDER BY and OFFSET in the same query.");
+            }
+            ControlFlow::Continue(())
+        }
 
         fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
             for item in &select.projection {
@@ -218,12 +230,19 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
     });
     if sequence
         || sqlserver::manual_transaction_control_conflict(sql)
-        || tokens.iter().any(|token| {
+        || tokens.iter().enumerate().any(|(index, token)| {
             let Token::Word(word) = &token.token else { return false };
             if word.quote_style.is_some() {
                 return false;
             }
             match word.value.to_ascii_uppercase().as_str() {
+                // The generic Fetch AST drops FIRST/NEXT, ROW(S) and ONLY.
+                // Require the complete pagination clause, not a cursor name.
+                "FETCH" => {
+                    let at =
+                        |offset: usize, name: &str| tokens.get(index + offset).is_some_and(|t| keyword(&t.token, name));
+                    !(at(1, "FIRST") || at(1, "NEXT")) || !(at(3, "ROW") || at(3, "ROWS")) || !at(4, "ONLY")
+                }
                 "GO" | "EXEC" | "EXECUTE" | "OPENQUERY" | "OPENROWSET" | "OPENDATASOURCE" | "OUTPUT" | "BULK"
                 | "BEGIN" | "COMMIT" | "ROLLBACK" | "SAVE" | "USE" => true,
                 // A WITH-prefixed write can parse as Statement::Query.
@@ -232,7 +251,10 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
             }
         })
     {
-        return Err("Transaction control, external access, sequences and output clauses are not allowed.".into());
+        return Err(
+            "Transaction control, cursor operations, external access, sequences and output clauses are not allowed."
+                .into(),
+        );
     }
 
     match statement {
@@ -264,6 +286,27 @@ pub(crate) fn validate_statement(sql: &str, state: Option<TransactionState>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sqlserver_fetch_is_only_allowed_as_ordered_pagination() {
+        for sql in [
+            r#"SELECT 1 FETCH "c""#,
+            r#"SELECT 1 AS x FETCH "c""#,
+            r#"SELECT id FROM dbo.t ORDER BY id OFFSET 0 ROWS FETCH NEXT "c""#,
+            "SELECT 1 FETCH NEXT 1 ROWS ONLY",
+            "SELECT * FROM (SELECT 1 AS id FETCH NEXT 1 ROWS ONLY) AS t",
+        ] {
+            for state in [None, Some(TransactionState::Idle), Some(TransactionState::Active)] {
+                assert!(validate_statement(sql, state).is_err(), "{sql} in {state:?}");
+            }
+        }
+        for sql in [
+            "SELECT id FROM dbo.t ORDER BY id OFFSET 0 ROWS FETCH /* page */ FIRST 1 ROW ONLY",
+            "SELECT 'FETCH' AS [fetch] /* FETCH NEXT */",
+        ] {
+            validate_statement(sql, Some(TransactionState::Idle)).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        }
+    }
 
     #[test]
     fn sqlserver_requires_unambiguous_alias_boundaries_before_and_after_queueing() {

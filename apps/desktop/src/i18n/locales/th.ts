@@ -1358,6 +1358,7 @@ export default withEnglishFallback({
     sortConnectionsManual: "ลำดับด้วยตนเอง",
     sortConnectionsAscending: "ชื่อ: A–Z",
     sortConnectionsDescending: "ชื่อ: Z–A",
+    keepInactiveVisible: "แสดงการเชื่อมต่อและฐานข้อมูลที่ไม่ได้ใช้งานขณะค้นหา",
     searchConnectionSkipped: "ข้ามการค้นหาการเชื่อมต่อนี้: {message}",
     searchScopeConnection: "การเชื่อมต่อ",
     searchScopeDatabase: "ฐานข้อมูล",

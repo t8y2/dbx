@@ -1457,6 +1457,7 @@ export default withEnglishFallback({
     sortConnectionsManual: "手動順",
     sortConnectionsAscending: "名前: A–Z",
     sortConnectionsDescending: "名前: Z–A",
+    keepInactiveVisible: "検索時に未接続の接続先と未使用のデータベースも表示",
     searchConnectionSkipped: "検索ではこの接続をスキップしました: {message}",
     searchScopeConnection: "接続",
     searchScopeDatabase: "データベース",

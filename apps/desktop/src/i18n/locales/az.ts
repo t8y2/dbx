@@ -582,6 +582,7 @@ export default withEnglishFallback({
     sortConnectionsManual: "Əl ilə sıralama",
     sortConnectionsAscending: "Ad: A–Z",
     sortConnectionsDescending: "Ad: Z–A",
+    keepInactiveVisible: "Axtarış zamanı qeyri-aktiv bağlantıları və verilənlər bazalarını göstər",
     searchConnectionSkipped: "Axtarış bu əlaqəni atladı: {message}",
     searchScopeConnection: "Əlaqə",
     searchScopeDatabase: "Verilənlər bazası",

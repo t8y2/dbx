@@ -156,8 +156,8 @@ const emit = defineEmits<{
       <span data-column-header-actions class="contents"><slot name="actions" /></span>
     </span>
 
-    <span v-if="showTypeLine" data-grid-header-type-line class="relative block h-3 truncate text-[10px] font-normal leading-3" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType }}</span>
-    <span v-if="showCommentLine" data-grid-header-comment-line class="relative block h-3 truncate text-[10px] font-normal leading-3 text-muted-foreground" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{
+    <span v-if="showTypeLine" data-grid-header-type-line class="data-grid-header-metadata relative block truncate font-normal" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType }}</span>
+    <span v-if="showCommentLine" data-grid-header-comment-line class="data-grid-header-metadata relative block truncate font-normal text-foreground/75" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{
       columnComment
     }}</span>
     <div data-column-resize-handle class="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="emit('resizeStart', $event)" @click.stop.prevent @dblclick.stop="emit('autoFit')" />
@@ -165,16 +165,21 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
+.data-grid-header-metadata {
+  font-size: var(--dbx-grid-header-metadata-font-size, 11px);
+  line-height: 1.2;
+}
+
 .data-grid-header-cell {
-  background-color: rgb(239, 239, 239);
+  background-color: var(--data-grid-connection-header-bg, rgb(239, 239, 239));
 }
 
 .data-grid-header-cell--dark {
-  background-color: rgb(32, 32, 34) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(32, 32, 34)) !important;
 }
 
 .data-grid-header-cell--dark:hover {
-  background-color: rgb(46, 47, 51) !important;
+  background-color: var(--data-grid-connection-header-hover-bg, rgb(46, 47, 51)) !important;
 }
 
 .data-grid-header-cell--selected {
@@ -187,7 +192,7 @@ const emit = defineEmits<{
 }
 
 .data-grid-header-cell--frozen {
-  background-color: rgb(220, 225, 232) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(220, 225, 232)) !important;
 }
 
 .data-grid-header-cell--frozen-separator {
@@ -195,7 +200,7 @@ const emit = defineEmits<{
 }
 
 .data-grid-header-cell--dark.data-grid-header-cell--frozen {
-  background-color: rgb(40, 42, 48) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(40, 42, 48)) !important;
 }
 
 .data-grid-header-cell--dark.data-grid-header-cell--frozen-separator {

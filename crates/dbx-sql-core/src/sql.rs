@@ -561,6 +561,86 @@ impl SqlDialectProfile {
     }
 }
 
+// Mirror inferJdbcDialect / isJdbcAseProfile for the SQL-file lexer. A
+// server may expose a product or driver label without a usable JDBC URL.
+// Do not search the URL's host, database name, or parameters for product names.
+fn jdbc_metadata_grammar(config: &crate::models::connection::ConnectionConfig) -> Option<DatabaseType> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    use DatabaseType::*;
+
+    let info = config.database_info.as_ref();
+    let product = info.and_then(|i| i.product_name.as_deref()).unwrap_or_default().trim();
+    let class = config.jdbc_driver_class.as_deref().unwrap_or_default().trim();
+    static REDSHIFT_CLASS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^com\.amazon\.redshift(?:\.jdbc(?:4[012])?)?\.driver$").unwrap());
+    static REDSHIFT_JAR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:^|[\\/])redshift-?jdbc(?:4[012])?(?:-[\w.-]+)?\.jar$").unwrap());
+    if config
+        .connection_string
+        .as_deref()
+        .map(str::trim)
+        .is_none_or(|s| s.is_empty() || s.starts_with("__DBX_SAVED_CREDENTIAL__:"))
+        && (product.eq_ignore_ascii_case("Amazon Redshift")
+            || product.eq_ignore_ascii_case("redshift")
+            || REDSHIFT_CLASS.is_match(class)
+            || (class.is_empty() && config.jdbc_driver_paths.iter().any(|p| REDSHIFT_JAR.is_match(p))))
+    {
+        return Some(Redshift);
+    }
+
+    let identity = [config.driver_profile.as_deref(), config.driver_label.as_deref(), Some(product)];
+    let fields = identity
+        .into_iter()
+        .chain([
+            Some(class),
+            info.and_then(|i| i.server_comment.as_deref()),
+            info.and_then(|i| i.driver_name.as_deref()),
+        ])
+        .flatten()
+        .chain(config.jdbc_driver_paths.iter().map(String::as_str));
+    // Specific products precede the drivers they can share, e.g. Doris
+    // over MySQL. Keep non-SQL-Server Sybase drivers generic.
+    static RULES: LazyLock<Vec<(Regex, DatabaseType)>> = LazyLock::new(|| {
+        [
+            (r"clickhouse", ClickHouse),
+            (r"databend-jdbc|com\.databend\.jdbc", Jdbc),
+            (r"starrocks", StarRocks),
+            (r"phoenix", Jdbc),
+            (r"doris", Doris),
+            (r"goldendb", Goldendb),
+            (r"cn\.gbase\.|gbase[\s._-]*(?:8a[\s._-]*)?jdbc", Gbase),
+            (r"kyuubi", Mysql),
+            (r"inceptor|apache\s+hive|org\.apache\.hive\.jdbc|hive-jdbc", Hive),
+            (r"mysql|mariadb|hive2", Mysql),
+            (r"gaussdb", Gaussdb),
+            (r"dm\d*\.jdbc\.driver|dameng", Dameng),
+            (r"opengauss", OpenGauss),
+            (r"postgres", Postgres),
+            (r"sqlserver|mssql", SqlServer),
+            (r"oracle|ojdbc", Oracle),
+            (r"sqlite", Sqlite),
+            (r"\bdb2\b", Db2),
+            (r"firebird", Firebird),
+        ]
+        .into_iter()
+        .map(|(pattern, db)| (Regex::new(&format!("(?i){pattern}")).unwrap(), db))
+        .collect()
+    });
+    for (rule, db) in RULES.iter() {
+        if fields.clone().any(|s| rule.is_match(s)) {
+            return Some(*db);
+        }
+    }
+
+    // ASE is a syntax choice only, and only explicit identity fields
+    // count. A driver directory called "ase" is not evidence of T-SQL.
+    static ASE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:^|[\s_-])ase(?:$|[\s_-])|\bsap[\s_-]+ase\b|\badaptive server enterprise\b").unwrap()
+    });
+    identity.into_iter().flatten().any(|s| ASE.is_match(s)).then_some(SqlServer)
+}
+
 /// Resolve SQL file grammar only. Never change the connection used for execution.
 /// A generic JDBC connection can identify its SQL dialect by profile even
 /// when the external driver resolver has no URL/class mapping.
@@ -585,7 +665,18 @@ pub fn sql_file_parsing_dialect(
     let vendor = url.split(':').nth(1).filter(|_| url.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("jdbc:")));
     let profile = config.driver_profile.as_deref().unwrap_or_default().trim();
     let driver = config.jdbc_driver_class.as_deref().unwrap_or_default().trim();
+    // Older GBase 8s URLs can look exactly like GBase 8a connections.
+    if profile.eq_ignore_ascii_case("gbase8s") {
+        return resolved;
+    }
     let dialect = |name: &str| match name.to_ascii_lowercase().as_str() {
+        "oracle" | "jdbc-oracle" | "oracle.jdbc.oracledriver" | "oracle.jdbc.driver.oracledriver" => {
+            Some(DatabaseType::Oracle)
+        }
+        "sqlserver" | "mssql" | "jdbc-sqlserver" | "jdbc-mssql" | "com.microsoft.sqlserver.jdbc.sqlserverdriver" => {
+            Some(DatabaseType::SqlServer)
+        }
+        "db2" | "jdbc-db2" | "com.ibm.db2.jcc.db2driver" => Some(DatabaseType::Db2),
         "postgres"
         | "postgresql"
         | "jdbc-postgresql"
@@ -627,13 +718,22 @@ pub fn sql_file_parsing_dialect(
         if vendor.eq_ignore_ascii_case("gbase") {
             return DatabaseType::Gbase;
         }
-        let Some(db) = dialect(vendor) else { return resolved };
+        // Kyuubi and generic hive2 use MySQL syntax in the editor;
+        // an explicit Apache Hive or Inceptor identity is more specific.
+        if vendor.eq_ignore_ascii_case("hive2") {
+            return jdbc_metadata_grammar(config).unwrap_or(DatabaseType::Mysql);
+        }
+        // Known generic vendors should not inherit a stale driver profile.
+        if matches!(vendor.to_ascii_lowercase().as_str(), "h2" | "gbasedbt-sqli" | "informix-sqli" | "phoenix") {
+            return resolved;
+        }
+        let Some(db) = dialect(vendor) else { return jdbc_metadata_grammar(config).unwrap_or(resolved) };
         if dialect(driver).is_some_and(|driver_db| driver_db != db) {
             return resolved;
         }
         return db;
     }
-    dialect(driver).or_else(|| dialect(profile)).unwrap_or(resolved)
+    dialect(driver).or_else(|| jdbc_metadata_grammar(config)).or_else(|| dialect(profile)).unwrap_or(resolved)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -6957,6 +7057,7 @@ END PKG1;"#;
             config.driver_profile = Some(profile.into());
             assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected);
         }
+        config.driver_profile = None;
         for driver in ["dm.jdbc.driver.DmDriver", "dm6.jdbc.driver.DmDriver", "dm8.jdbc.driver.DmDriver"] {
             config.jdbc_driver_class = Some(driver.into());
             assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Dameng);
@@ -6964,6 +7065,10 @@ END PKG1;"#;
         config.jdbc_driver_class = None;
         config.driver_profile = Some("postgres".into());
         assert_eq!(super::sql_file_parsing_dialect(&config, SqlServer), SqlServer);
+        // Known generic URLs win over stale profile metadata.
+        config.connection_string = Some("jdbc:h2:mem:test".into());
+        assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Jdbc);
+        config.driver_profile = None;
         for (url, expected) in [
             ("jdbc:redshift://localhost/db", Redshift),
             ("jdbc:dm://localhost/db", Dameng),
@@ -6973,6 +7078,7 @@ END PKG1;"#;
             ("jdbc:gbase://localhost/db", Gbase),
             ("jdbc:oceanbase:oracle://localhost/db", OceanbaseOracle),
             ("jdbc:h2:mem:test", Jdbc),
+            ("jdbc:sqlserver://localhost", SqlServer),
         ] {
             config.connection_string = Some(url.into());
             assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected);
@@ -6980,6 +7086,91 @@ END PKG1;"#;
         config.connection_string = Some("jdbc:postgresql://localhost/db".into());
         config.jdbc_driver_class = Some("org.mariadb.jdbc.Driver".into());
         assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Jdbc);
+    }
+
+    #[test]
+    fn jdbc_file_grammar_recognizes_editor_metadata_without_rerouting_connections() {
+        use crate::models::connection::{ConnectionConfig, DatabaseConnectionInfo};
+        use DatabaseType::*;
+        let jdbc: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id":"c", "name":"test", "db_type":"jdbc", "host":"localhost", "port":0, "username":"", "password":""
+        }))
+        .unwrap();
+        let dialect = |c: &ConnectionConfig| super::sql_file_parsing_dialect(c, Jdbc);
+        for (key, evidence, expected) in [
+            ("profile", "oracle", Oracle),
+            ("profile", "jdbc-oracle", Oracle),
+            ("profile", "sqlserver", SqlServer),
+            ("profile", "jdbc-mssql", SqlServer),
+            ("profile", "sap-ase", SqlServer),
+            ("label", "Adaptive Server Enterprise", SqlServer),
+            ("label", "Oracle Thin", Oracle),
+            ("product", "SAP ASE", SqlServer),
+            ("product", "Oracle Database", Oracle),
+            ("driver", "mssql-jdbc", SqlServer),
+            ("comment", "Firebird 4.0", Firebird),
+            ("path", "/lib/ojdbc11.jar", Oracle),
+            ("path", r"C:\jdbc\mssql-jdbc-12.4.jar", SqlServer),
+            ("path", "/lib/postgresql-42.jar", Postgres),
+            ("path", "/lib/sqlite-jdbc.jar", Sqlite),
+            ("path", "/lib/redshift-jdbc42-2.1.jar", Redshift),
+            ("product", "Amazon Redshift", Redshift),
+            ("class", "com.amazon.redshift.jdbc41.Driver", Redshift),
+            ("label", "DB2", Db2),
+            ("product", "Doris", Doris),
+            ("label", "GBase 8a JDBC", Gbase),
+            ("path", "/lib/gbase8a-jdbc.jar", Gbase),
+            ("path", "/lib/gbase8s-jdbc.jar", Jdbc),
+            ("path", "/lib/gbasedbt-jdbc.jar", Jdbc),
+            ("profile", "jdbc-opengauss", OpenGauss),
+            ("path", "/ase/jconn4.jar", Jdbc),
+            ("product", "database", Jdbc),
+            ("path", "/redshift-jdbc42.jar/other.jar", Jdbc),
+            ("label", "Sybase", Jdbc),
+        ] {
+            let mut config = jdbc.clone();
+            let info = config.database_info.get_or_insert_with(DatabaseConnectionInfo::default);
+            match key {
+                "profile" => config.driver_profile = Some(evidence.into()),
+                "label" => config.driver_label = Some(evidence.into()),
+                "class" => config.jdbc_driver_class = Some(evidence.into()),
+                "path" => config.jdbc_driver_paths.push(evidence.into()),
+                "driver" => info.driver_name = Some(evidence.into()),
+                "product" => info.product_name = Some(evidence.into()),
+                "comment" => info.server_comment = Some(evidence.into()),
+                _ => unreachable!(),
+            }
+            let got = dialect(&config);
+            assert_eq!(got, expected, "{key}: {evidence}");
+            assert_eq!(super::sql_file_parsing_dialect(&config, Postgres), Postgres);
+            if matches!(expected, Oracle | SqlServer | Firebird) {
+                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(got));
+                splitter.push_chunk("UPDATE t SET p='C:\\dir\\';\n");
+                assert!(splitter.is_at_file_directive_boundary(), "{key}: {evidence}");
+            }
+        }
+        let mut config = jdbc.clone();
+        config.connection_string = Some("jdbc:hive2://localhost/default".into());
+        assert_eq!(dialect(&config), Mysql);
+        config.driver_label = Some("Apache Hive".into());
+        assert_eq!(dialect(&config), Hive);
+        config.driver_label = None;
+        config.connection_string = Some("jdbc:sybase:Tds:localhost:5000/test".into());
+        assert_eq!(dialect(&config), Jdbc);
+        config.driver_label = Some("SAP ASE".into());
+        assert_eq!(dialect(&config), SqlServer);
+        config.connection_string = Some("jdbc:oracle:thin:@db".into());
+        assert_eq!(dialect(&config), Oracle);
+        config.driver_profile = Some("gbase8s".into());
+        config.connection_string = Some("jdbc:gbase://localhost/db".into());
+        config.jdbc_driver_class = Some("cn.gbase.Driver".into());
+        assert_eq!(dialect(&config), Jdbc);
+        let mut config = jdbc;
+        config.jdbc_driver_paths.push("/lib/redshift-jdbc42.jar".into());
+        config.connection_string = Some("__DBX_SAVED_CREDENTIAL__:opaque".into());
+        assert_eq!(dialect(&config), Redshift);
+        config.jdbc_driver_class = Some("custom.Driver".into());
+        assert_eq!(dialect(&config), Jdbc);
     }
 
     #[test]

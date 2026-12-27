@@ -79,6 +79,44 @@ describe("JSON models", () => {
     expect(code).toContain('field_register2: int = Field(alias="field_register")');
   });
 
+  it("preserves decimal fields even when JavaScript rounds the sample to an integer", () => {
+    const source = '{"price":1000000000000000.01,"rate":1e-400,"items":[1,2.00],"qty":3,"zero":-0,"text":"1.00"}';
+    const java = generateJsonModel(source, "Root", "java").code;
+    expect(java).toContain("public java.math.BigDecimal price;");
+    expect(java).toContain("public java.math.BigDecimal rate;");
+    expect(java).toContain("public java.util.List<java.math.BigDecimal> items;");
+    expect(java).toContain("public Long qty;");
+    expect(java).toContain("public Long zero;");
+    expect(java).toContain("public String text;");
+    const py = generateJsonModel(source, "Root", "pydantic").code;
+    expect(py).toContain("price: float");
+    expect(py).toContain("items: list[float]");
+    expect(py).toContain("qty: int");
+    expect(generateJsonModel(source, "Root", "typescript").code).toContain("price: number;");
+  });
+
+  it("keeps escaped strings, numeric keys and large integers intact alongside decimals", () => {
+    const source = '{"fraction":1e2,"text":"\\u005f_DBX_LOSSLESS_NUMBER_0__","label \\"2.00\\"":true,"large":9007199254740993}';
+    const py = generateJsonModel(source, "Root", "pydantic");
+    expect(py.code).toContain("fraction: float");
+    expect(py.code).toContain("text: str");
+    expect(py.code).toContain('alias="label \\"2.00\\""');
+    expect(py.code).toContain("large: Any");
+    expect(py.approximate).toBe(true);
+    const java = generateJsonModel(source, "Root", "java").code;
+    expect(java).toContain("public String text;");
+    expect(java).toContain("public java.math.BigDecimal large;");
+  });
+
+  it("keeps numeric literals out of object and field-name positions", () => {
+    expect(generateJsonModel("[1.25]", "Root", "java").error).toBe("root");
+    expect(generateJsonModel('{1.25: "price"}', "Root", "java").error).toBe("invalid");
+    expect(generateJsonModel('{"price":01.00}', "Root", "java").error).toBe("invalid");
+    const mixed = generateJsonModel('{"values":[1.25,{"raw":"text"}]}', "Root", "java");
+    expect(mixed.approximate).toBe(true);
+    expect(mixed.code).toContain("java.util.List<Object> values;");
+  });
+
   it("rejects isolated UTF-16 surrogates that cannot be encoded as field aliases", () => {
     for (const source of ['{"\\ud800": 1}', '{"nested":{"x\\udfff":2}}']) expect(generateJsonModel(source, "Root", "pydantic")).toMatchObject({ code: "", error: "invalid" });
     expect(generateJsonModel('{"\\ud83d\\ude00":1}', "Root", "pydantic").code).toContain('alias="😀"');
@@ -105,6 +143,8 @@ describe("JSON models", () => {
   });
 
   it("bounds both output expansion and pasted data", () => {
+    expect(generateJsonModel('{"nested":' + "[".repeat(60) + "2.00" + "]".repeat(60) + "}", "Root", "java").error).toBe("limit");
+    expect(generateJsonModel('{"v":2.00}', "x".repeat(129), "pydantic").error).toBe("limit");
     expect(generateJsonModel(JSON.stringify(Object.fromEntries(Array.from({ length: 3000 }, (_, n) => [n, true]))), "Sample", "java").error).toBe("limit");
     expect(generateJsonModel(" ".repeat(1100000), "Sample", "pydantic").error).toBe("limit");
   });

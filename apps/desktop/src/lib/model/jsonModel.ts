@@ -64,6 +64,22 @@ function renderModel(format: JsonModelFormat, name: string, fields: string[], ne
   return [header + name + " {", ...fields, "}"].join("\n");
 }
 
+function parseModelSample(text: string, format: JsonModelFormat): unknown {
+  // Validate the original JSON before substituting any tokens. TypeScript
+  // uses the same type for integers and decimals.
+  const parsed: unknown = JSON.parse(text);
+  if (format === "typescript" || !/\d[.eE]/.test(text)) return parsed;
+
+  // Inference only needs the numeric category. Use a representable fraction
+  // when a decimal or exponent rounds to an integer, including underflow.
+  // Consume quoted strings whole so keys and string values stay untouched.
+  const sample = text.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) => {
+    if (token.startsWith('"') || !/[.eE]/.test(token)) return token;
+    return Number.isSafeInteger(Number(token)) ? "0.5" : token;
+  });
+  return sample === text ? parsed : JSON.parse(sample);
+}
+
 // Unlike a database table, a JSON model may contain other models or lists.
 // Group samples by key rather than inferring from the first row. Missing and
 // explicit null are distinct for TypeScript and Pydantic.
@@ -71,7 +87,7 @@ export function generateJsonModel(text: string, className: string, format: JsonM
   if (text.length > 512 * 1024 || className.length > 128) return { code: "", error: "limit" };
   let input: unknown;
   try {
-    input = JSON.parse(text);
+    input = parseModelSample(text, format);
   } catch {
     return { code: "", error: "invalid" };
   }

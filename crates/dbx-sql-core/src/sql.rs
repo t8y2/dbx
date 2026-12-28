@@ -460,6 +460,15 @@ impl SqlDialectProfile {
         }
     }
 
+    /// The `;` split inside one SQL Server batch for "run statement at cursor".
+    /// It keeps the generic rules, but T-SQL strings have no backslash escapes.
+    fn sql_server_batch_statements() -> Self {
+        Self {
+            supports_backslash_escaped_quotes: Self::sql_server().supports_backslash_escaped_quotes,
+            ..Self::default()
+        }
+    }
+
     fn sap_hana() -> Self {
         Self { supports_hana_script_blocks: true, ..Self::default() }
     }

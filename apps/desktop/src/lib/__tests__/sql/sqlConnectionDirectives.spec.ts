@@ -348,6 +348,16 @@ it.each([
   expect(splitSqlStatementRanges(body, effectiveDatabaseTypeForConnection(config), options)).toEqual(preview);
 });
 
+it.each([
+  ["dm", "jdbc:h2:mem:dameng", "", 3],
+  ["dameng", "jdbc:proxy:test", "", 1],
+  ["custom", "jdbc:proxy:test", "dm.jdbc.driver.DmDriver", 1],
+  ["custom", "jdbc:DM8://localhost:5236", "", 1],
+] as const)("uses driver evidence for %s / %s / %s when splitting blocks", (driver_profile, connection_string, jdbc_driver_class, count) => {
+  const config = { ...connections[0]!, db_type: "jdbc" as const, driver_profile, connection_string, jdbc_driver_class };
+  expect(splitConnectionScriptStatements("BEGIN x := 1; y := 2; END;", config, "app")).toHaveLength(count);
+});
+
 it.each(["dm", "dm6-custom"])("uses the %s driver profile for JDBC files with no visible URL", (driver_profile) => {
   const configs = connections.map((c) => ({ ...c, db_type: "jdbc" as const, driver_profile }));
   const text = "-- @dbx connection=A\nSELECT '\\';\n-- @dbx connection=B 两个字\nSELECT 2;";

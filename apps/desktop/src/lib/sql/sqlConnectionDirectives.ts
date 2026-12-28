@@ -1,4 +1,3 @@
-import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { isMysqlRoutineBlockDatabase, isOracleLikeDatabase, isSqliteTriggerBlockDatabase, splitSqlStatementRanges, statementParsingDatabaseType } from "./sqlStatementRanges";
 import { sqlSupportsNestedBlockComments } from "./sqlBlockComments";
@@ -7,7 +6,7 @@ import { SQL_REGION_DOLLAR_QUOTES, SQL_REGION_IDENTIFIER_POLICIES, SQL_REGION_ST
 import type { SqlStatementSyntaxDialect } from "./sqlParameters";
 import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
-import { codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection, jdbcStatementRangeDialect } from "@/lib/database/jdbcDialect";
 import { normalizeSqlExecutionTarget, targetDefaultDatabase } from "@/lib/database/sqlExecutionTargetCapabilities";
 
 interface SqlSection {
@@ -32,9 +31,9 @@ function compatibilityGrammar(config: ConnectionConfig | undefined, database: st
   if (!config) return;
   if (type === "jdbc") {
     if (codeMirrorSqlDialectForConnection(config) === "sqlserver") return "sqlserver";
-    const url = config.connection_string?.trim();
-    if ((!url || isSavedCredential(url)) && /^(?:dm\d*|dm6-custom)$/i.test(config.driver_profile?.trim() ?? "")) return "dameng";
   }
+  const jdbcGrammar = jdbcStatementRangeDialect(config);
+  if (jdbcGrammar) return jdbcGrammar;
   if (type !== "opengauss" && type !== "kingbase") return;
   const info = config.database_info;
   if (type === "kingbase") {

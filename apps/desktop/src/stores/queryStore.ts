@@ -136,6 +136,7 @@ import {
   effectiveDatabaseTypeForConnection,
   gaussdbCountQueryDopHint,
   jdbcConnectionUsesDriverRowOffset,
+  jdbcStatementRangeDialect,
   metadataSchemaForConnection,
   quoteFoldingDatabaseTypeForConnection,
   sqlServerQualifiesSqlWithTabSchema,
@@ -8509,6 +8510,7 @@ export const useQueryStore = defineStore("query", () => {
       const sqlStatementParameterOptions = {
         ...sqlStatementParameterOptionsForCompatibility(effectiveDbType, effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(executionConnectionId, targetDatabase || conn?.database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined),
         syntaxDialect: options?.syntaxDialect,
+        rangeDialect: jdbcStatementRangeDialect(conn),
         ...options?.scriptStatementOptions,
       };
       const useAgentCursor = usesAgentCursorForQuery(conn?.db_type, conn?.driver_profile);

@@ -1049,23 +1049,13 @@ pub fn statement_split_database_type(config: &ConnectionConfig) -> DatabaseType 
         DatabaseType::ClickHouse
     } else if let Some(database_type) = crate::schema::jdbc_common_external_driver_database_type(config) {
         database_type
-    } else if config.db_type == DatabaseType::Jdbc && jdbc_uses_dameng_blocks(config) {
+    } else if config.db_type == DatabaseType::Jdbc
+        && crate::sql::sql_file_parsing_dialect(config, DatabaseType::Jdbc) == DatabaseType::Dameng
+    {
         DatabaseType::Dameng
     } else {
         config.db_type
     }
-}
-
-fn jdbc_uses_dameng_blocks(config: &ConnectionConfig) -> bool {
-    const PREFIX: &str = "jdbc:dm";
-    let url = config.connection_string.as_deref().unwrap_or_default().trim();
-    if url.is_empty() || url.starts_with("__DBX_SAVED_CREDENTIAL__:") {
-        // With a hidden URL, use the same profile and driver evidence as the script preview.
-        return crate::sql::sql_file_parsing_dialect(config, DatabaseType::Jdbc) == DatabaseType::Dameng;
-    }
-    // Only inspect the subprotocol. A database name such as jdbc:h2:mem:dameng is not a driver.
-    url.get(..PREFIX.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
-        && url[PREFIX.len()..].split_once(':').is_some_and(|(version, _)| version.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub(crate) async fn connection_sql_compatibility_mode(
@@ -13284,6 +13274,7 @@ for line in sys.stdin:
         for (profile, url) in [
             ("dm", ""),
             ("dm6-custom", "__DBX_SAVED_CREDENTIAL__:jdbc"),
+            ("dameng", "jdbc:proxy:test"),
             ("dm8", "jdbc:dm://localhost:5236"),
             ("", "jdbc:DM8://localhost:5236"),
         ] {
@@ -13301,11 +13292,17 @@ for line in sys.stdin:
             }
         }
 
+        let mut proxied = test_connection_config(DatabaseType::Jdbc);
+        proxied.connection_string = Some("jdbc:proxy:test".into());
+        proxied.jdbc_driver_class = Some("dm.jdbc.driver.DmDriver".into());
+        assert_eq!(statement_split_database_type(&proxied), DatabaseType::Dameng);
+
         let mut other = test_connection_config(DatabaseType::Jdbc);
         other.driver_profile = Some("dm".to_string());
         for url in ["jdbc:h2:mem:test", "jdbc:h2:mem:dameng", "jdbc:dml://localhost/db"] {
             other.connection_string = Some(url.to_string());
             assert_eq!(statement_split_database_type(&other), DatabaseType::Jdbc, "{url}");
+            assert_ne!(crate::sql::sql_file_parsing_dialect(&other, DatabaseType::Jdbc), DatabaseType::Dameng);
         }
     }
 

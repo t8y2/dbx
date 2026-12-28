@@ -306,6 +306,31 @@ test.each([
   );
 });
 
+test.each([
+  ["dm", ""],
+  ["dm6-custom", "__DBX_SAVED_CREDENTIAL__:jdbc"],
+])("keeps a routed %s block intact in JDBC execution and result sources", async (driver_profile, connection_string) => {
+  const block = "BEGIN x := 1; y := 2; END;";
+  const sql = block + "\nSELECT 2;";
+  const config = { ...connection(), db_type: "jdbc" as const, driver_profile, connection_string };
+  const tab = { id: "tab-1", connectionId: config.id, database: "app", mode: "query", sql: "-- @dbx connection=Local\n" + sql, title: "Script" };
+  const connections = useConnectionStore();
+  connections.connections = [config] as any;
+  useQueryStore().tabs.push(tab as any);
+  vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+  vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+  const rows = [0, 1].map((statement_index) => ({ statement_index, columns: [], rows: [], affected_rows: 0, execution_time_ms: 0, sourceStatement: undefined }));
+  apiMock.executeMultiWithProgress.mockResolvedValueOnce(rows);
+  const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => config as any), executableSql: computed(() => tab.sql), activeOutputView: ref("result") });
+  const result = await execution.executeTargetSql({ tab: tab as any, connection: config as any, sql, executionTarget: { connectionId: config.id, database: "app" }, scopeId: "s1", connectionScript: true, syntaxDialect: "mysql" });
+  assert.equal(result.status, "success", result.errorMessage);
+  assert.equal(apiMock.executeMultiWithProgress.mock.calls[0]?.[2], sql);
+  assert.deepEqual(
+    rows.map((row) => row.sourceStatement),
+    [block, "SELECT 2"],
+  );
+});
+
 test.each(["SELECT 1--1", "SELECT a$tag$ FROM t", 'SELECT "a\\"b"'])("a routed manual transaction executes every previewed statement after %s", async (first) => {
   const sql = first + "; SELECT 2;";
   const config = connection();

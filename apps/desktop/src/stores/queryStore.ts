@@ -550,7 +550,7 @@ function isSqlServerImplicitBatch(sql: string | undefined, parameterOptions?: Sq
 function annotateQueryResultSources(
   results: QueryResult[],
   sql: string,
-  database: string | undefined,
+  labelDatabase: string | undefined,
   databaseType?: DatabaseType,
   sourceOffset?: number,
   parameterOptions?: SqlParameterOptions,
@@ -560,21 +560,19 @@ function annotateQueryResultSources(
   executionTarget?: MultiDbExecutionTarget,
 ): { results: QueryResult[]; useDatabase?: string } {
   if (executionTarget && results.length > 1) results[0]!.batchExecutionTarget = executionTarget;
-  let sourceDatabase = database;
+  // A connection-level target has an explicit empty database. The saved
+  // database may supply a display label, but must never change replay context.
+  let sourceDatabase = executionTarget?.database;
   let useDatabase: string | undefined;
   // A failed manual transaction returns a partial list, so grids no longer line
   // up with the script. Only the backend's statement indexes can attribute them.
   const batch = results.some((result) => result.manual_transaction_session_ended === true) ? undefined : sqlServerBatch;
   const implicitBatch = batch?.hasImplicitBoundary === true;
   const sqlServerStatements = batch?.statements;
-  if (implicitBatch && !sqlServerStatements) {
-    const leadingUse = batch.leadingUse;
-    return { results, useDatabase: leadingUse && !results.some((result) => result.execution_error) ? useDatabaseFromStatement(leadingUse, databaseType) : undefined };
-  }
   let sqlServerUseDatabase: string | undefined;
   let sqlServerSources = sqlServerStatements
     ? (() => {
-        let batchDatabase = database;
+        let batchDatabase = sourceDatabase;
         return sqlServerStatements.flatMap((statement) => {
           if (statement.keyword === "SELECT") return [{ ...statement, database: batchDatabase }];
           if (statement.keyword === "USE") {
@@ -589,14 +587,26 @@ function annotateQueryResultSources(
   // Messages do not consume a SELECT. Extra or missing data and errors make
   // positional mapping unsafe. Explicit batches still have their usual mapping.
   if (sqlServerSources && (dataResults.length !== sqlServerSources.length || dataResults.some((result) => result.columns.length === 0 || result.execution_error))) {
-    if (implicitBatch) return { results, useDatabase: results.some((result) => result.execution_error) ? undefined : sqlServerUseDatabase };
     sqlServerSources = undefined;
-    sqlServerUseDatabase = undefined;
     dataResults = results;
   }
-  if (sqlServerSources) {
-    useDatabase = sqlServerUseDatabase;
+  if (implicitBatch && !sqlServerSources) {
+    // Without a unique source, full export and page changes would fall back
+    // to the whole script, potentially repeating its writes.
+    for (const result of results) {
+      if (!result.columns.length || result.server_message || result.execution_error) continue;
+      result.sourceStatementAmbiguous = true;
+      // Without a cursor, loading more would require replay. Keep the
+      // snapshot incomplete so export cannot silently drop the missing rows.
+      if (result.has_more && !result.session_id) {
+        result.truncated = true;
+        result.has_more = false;
+      }
+    }
+    const switchedDatabase = batch.leadingUse ? useDatabaseFromStatement(batch.leadingUse, databaseType) : sqlServerUseDatabase;
+    return { results, useDatabase: results.some((result) => result.execution_error) ? undefined : switchedDatabase };
   }
+  if (sqlServerSources) useDatabase = sqlServerUseDatabase;
   const statements = sqlServerSources ?? splitSqlStatementRanges(sql, databaseType, parameterOptions);
   // The backend positions errors against the SQL it actually received. When the
   // sent SQL was rewritten (pagination wrapper, injected hidden keys…), record
@@ -626,11 +636,10 @@ function annotateQueryResultSources(
     const statement = statements[sourceIndex];
     if (!statement) continue;
     const statementDatabase = sqlServerSources ? sqlServerSources[sourceIndex]?.database : sourceDatabase;
-    const targetDatabase = statementDatabase ?? executionTarget?.database;
-    if (executionTarget && targetDatabase !== undefined && result.columns.length && !result.server_message && !result.execution_error) {
-      result.sourceExecutionTarget = targetDatabase === executionTarget.database ? executionTarget : { ...executionTarget, database: targetDatabase };
+    if (executionTarget && statementDatabase !== undefined && result.columns.length && !result.server_message && !result.execution_error) {
+      result.sourceExecutionTarget = statementDatabase === executionTarget.database ? executionTarget : { ...executionTarget, database: statementDatabase };
     }
-    annotateQueryResultSource(result, statement.sql, statementDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to });
+    annotateQueryResultSource(result, statement.sql, statementDatabase || labelDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to });
     const executedStatement = alignedExecutedStatements?.[sourceIndex]?.sql;
     if (executedStatement && executedStatement !== statement.sql) {
       result.executedStatement = executedStatement;

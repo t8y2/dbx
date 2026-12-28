@@ -2004,7 +2004,7 @@ export interface QueryResult {
   batchExecutionTarget?: MultiDbExecutionTarget;
   /**
    * The result came from a batch that could not be attributed to one source
-   * statement (a multi-statement SQL Server GO batch after a rollback). Without
+   * statement (e.g. a mixed T-SQL batch or a partial result after rollback). Without
    * a safe single-statement replay target, per-result actions must not fall
    * back to the whole submitted script.
    */

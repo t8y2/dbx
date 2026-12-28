@@ -3184,6 +3184,8 @@ describe("SQL Server implicit SELECT batch ranges", () => {
   });
 
   it.each([
+    "INSERT INTO t (a) VALUES (1) SELECT a FROM t",
+    "INSERT INTO t DEFAULT VALUES\nSELECT * FROM t",
     "SELECT id FROM a EXEC p SELECT id FROM b;",
     "SELECT id FROM a\nDECLARE @x INT = 1\nSELECT id FROM b;",
     "SELECT id FROM a DELETE FROM #t SELECT id FROM b;",
@@ -3192,6 +3194,10 @@ describe("SQL Server implicit SELECT batch ranges", () => {
     "SELECT id FROM a ORDER BY id\nUSE other;",
   ])("detects implicit batches without guessing their output sources (%s)", (sql) => {
     expect(sqlServerResultBatchRanges(sql)).toEqual({ hasImplicitBoundary: true });
+  });
+
+  it("keeps an INSERT source query attached even with VALUES in a comment", () => {
+    expect(sqlServerResultBatchRanges("INSERT INTO t (a) /* VALUES */\nSELECT a FROM src")).toBeUndefined();
   });
 
   it.each(["INSERT INTO t (a) EXEC dbo.p", "UPDATE STATISTICS dbo.t\nWITH FULLSCAN", "BACKUP DATABASE x TO DISK = N'f.bak'\nWITH COMPRESSION"])("keeps a statement without a SELECT on the regular path (%s)", (sql) => {

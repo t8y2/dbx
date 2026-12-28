@@ -172,6 +172,24 @@ describe("Batch result sources and execution targets", () => {
     });
   });
 
+  it.each(["mysql", "sqlserver"])("keeps the empty execution target separate from the saved label database (%s)", async (dbType) => {
+    mocks.getConfig.mockReturnValue({ id: "connection", name: "Test", db_type: dbType, database: "db_a" });
+    const row = (name: string | null): QueryResult => ({ ...okResult, columns: ["name"], rows: [[name]] });
+    mocks.executeMulti.mockResolvedValueOnce([row(null), { ...okResult, server_message: dbType === "sqlserver" || undefined }, row("db_b")]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const query = dbType === "mysql" ? "SELECT DATABASE() AS name" : "SELECT DB_NAME() AS name";
+    const sql = [query, "USE db_b", query].join(dbType === "mysql" ? "; " : "\n");
+    const id = store.createTab("connection", "", "Query", "query", undefined, sql);
+    await store.executeTabSql(id, sql);
+    const tab = store.getExecutionTab(id)!;
+    expect(tab.results?.map((result) => result.sourceExecutionTarget?.database)).toEqual(["", undefined, "db_b"]);
+    store.setActiveResultIndex(id, 0);
+    expect(store.activeResultExecutionTarget(id)?.database).toBe("");
+    expect(store.activeBatchExecutionTarget(id)?.database).toBe("");
+    expect(await store.buildQueryResultExportRequest(id, { exportId: "fixture", filePath: "test.csv", format: "csv" })).toMatchObject({ database: "", sql: query });
+  });
+
   it("paginates the isolated SELECT after leading USE statements", async () => {
     mocks.getConfig.mockReturnValue({ id: "connection", name: "Test", db_type: "sqlserver" });
     const query = "SELECT id FROM items ORDER BY id";
@@ -279,7 +297,7 @@ describe("Batch result sources and execution targets", () => {
   it("stops load-more without replaying an implicit SQL Server write batch", async () => {
     mocks.executeMulti.mockResolvedValueOnce([{ ...okResult, columns: ["id"], rows: [[1]], has_more: true }]);
     const { id, tab, actions } = await grid("INSERT INTO logs(id) VALUES(1)\nSELECT id FROM logs");
-    expect(tab.result?.has_more).toBe(true);
+    expect(tab.result).toMatchObject({ sourceStatementAmbiguous: true, truncated: true, has_more: false });
     await actions.onPaginate(id, 1, 200, undefined, undefined, true);
     expect(mocks.executeMulti).not.toHaveBeenCalled();
     expect(tab.result?.rows).toEqual([[1]]);

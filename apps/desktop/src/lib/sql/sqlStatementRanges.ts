@@ -1052,11 +1052,16 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
     }
 
     if (currentBodyKeyword === "INSERT" && INSERT_BODY_KEYWORDS.has(candidate.keyword)) {
-      // Hand over to the source query's own rules so only its continuations
-      // (CTE main statement, set operations) stay attached to the INSERT.
-      currentBodyKeyword = candidate.keyword;
-      if (candidate.keyword === "WITH") consumedWithMainStatement = false;
-      continue;
+      // VALUES already supplied the INSERT source. A following T-SQL SELECT
+      // starts a new statement even without a semicolon.
+      const hasValues = options?.sqlServerImplicitBatch && topLevelWordsInRange(sql, precedingFrom, candidate.from, databaseType, parameterOptions).words.includes("VALUES");
+      if (!hasValues) {
+        // Hand over to the source query's own rules so only its continuations
+        // (CTE main statement, set operations) stay attached to the INSERT.
+        currentBodyKeyword = candidate.keyword;
+        if (candidate.keyword === "WITH") consumedWithMainStatement = false;
+        continue;
+      }
     }
 
     if (currentBodyKeyword === "UPDATE" && candidate.keyword === "SET") {

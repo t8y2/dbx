@@ -642,6 +642,34 @@ describe("query execution ownership", () => {
     expect(failure?.sourceStatement).toBe(batch);
   });
 
+  it.each(["UPDATE dbo.counter SET n = n + 1\nSELECT id FROM dbo.many_rows", "INSERT INTO dbo.audit VALUES (1)\nSELECT id FROM dbo.many_rows", "SELECT id INTO #copy FROM dbo.many_rows\nSELECT id FROM #copy"])("never replays an unattributed auto-commit result for full export (%s)", async (sql) => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = true;
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), columns: ["id"], rows: [[1]], truncated: true, has_more: false }]);
+    await store.executeTabSql(id, sql);
+    expect(tab.result?.sourceStatementAmbiguous).toBe(true);
+    expect(tab.result?.sourceStatement).toBeUndefined();
+    vi.mocked(api.executeMulti).mockClear();
+    expect(store.captureQueryResultExportRequest(id)).toBeUndefined();
+    await expect(store.fetchTabResultForExport(id)).rejects.toThrow(i18n.global.t("grid.resultSourceAmbiguous"));
+    tab.result = buildTabResultSnapshot(tab)!.result!;
+    expect(store.captureQueryResultExportRequest(id)).toBeUndefined();
+    expect(api.executeMulti).not.toHaveBeenCalled();
+  });
+
+  it("exports a complete implicit batch snapshot without repeating the write", async () => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = true;
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), columns: ["id"], rows: [[1]], truncated: false, has_more: false }]);
+    await store.executeTabSql(id, "INSERT INTO dbo.audit VALUES (1)\nSELECT id FROM dbo.audit");
+    expect(tab.result?.sourceStatementAmbiguous).toBe(true);
+    vi.mocked(api.executeMulti).mockClear();
+    vi.mocked(api.executeQuery).mockClear();
+    expect((await store.fetchTabResultForExport(id))?.rows).toEqual([[1]]);
+    expect(api.executeMulti).not.toHaveBeenCalled();
+    expect(api.executeQuery).not.toHaveBeenCalled();
+  });
+
   it("rejects direct full export of an ambiguous truncated SQL Server result", async () => {
     const { store, id, tab } = setupSql("sqlserver");
     tab.autoCommit = false;

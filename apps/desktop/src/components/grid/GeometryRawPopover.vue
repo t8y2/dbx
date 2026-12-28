@@ -4,7 +4,7 @@ import { Check, Code2, Copy } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { buildGeometryRawView, buildYashanRawStruct } from "@/lib/dataGrid/geometryEwkb";
+import { buildGeometryRawView, buildYashanRawStruct, isYashanBlobGeometryType } from "@/lib/dataGrid/geometryEwkb";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import type { DatabaseType } from "@/types/database";
 
@@ -13,16 +13,17 @@ const props = withDefaults(
     value: unknown;
     srid?: number | null;
     databaseType?: DatabaseType;
+    columnType?: string;
     size?: "sm" | "xs";
   }>(),
-  { srid: null, databaseType: undefined, size: "sm" },
+  { srid: null, databaseType: undefined, columnType: undefined, size: "sm" },
 );
 
 const { t } = useI18n();
 const open = ref(false);
 const copied = ref<"struct" | "ewkt" | "hex" | null>(null);
 const view = computed(() => buildGeometryRawView(props.value, props.srid));
-const yashanRaw = computed(() => (props.databaseType === "yashandb" ? buildYashanRawStruct(props.value, props.srid) : null));
+const yashanRaw = computed(() => (props.databaseType === "yashandb" && !isYashanBlobGeometryType(props.columnType) ? buildYashanRawStruct(props.value, props.srid) : null));
 
 const MAX_HEX_PREVIEW = 120_000;
 const displayedHex = computed(() => {

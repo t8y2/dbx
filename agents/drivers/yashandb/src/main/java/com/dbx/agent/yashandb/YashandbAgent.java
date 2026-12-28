@@ -23,11 +23,13 @@ import java.util.Set;
 public final class YashandbAgent extends ConfiguredJdbcAgent {
     private static final int MAX_STRUCT_DEPTH = 8;
     /**
-     * YashanDB stores geometry payloads as a UDT with {@code HEAD(RAW 40)} and
-     * {@code GEOM(BLOB)} attributes. The GEOM blob is EWKB (SRID included), so
-     * it can be decoded into WKT just like PostGIS. Bound the blob read so a
-     * pathological 4 GB geometry cannot exhaust the agent heap; oversized
-     * values keep the pre-existing struct-text fallback.
+     * YashanDB has exposed ST_GEOMETRY in two JDBC forms: older builds return
+     * the {@code MDSYS.ST_GEOMETRY} UDT Struct ({@code HEAD(RAW 40)} plus
+     * {@code GEOM(BLOB)}), while newer builds (23.4+) return the column value
+     * directly as EWKB bytes in a {@code BLOB}/{@code YasBlob}. Both payloads
+     * are EWKB, so they decode to the same WKT plus SRID. Bound the blob read
+     * so a pathological 4 GB geometry cannot exhaust the agent heap; oversized
+     * values keep the previous fallback.
      */
     private static final long MAX_GEOMETRY_BYTES = 64L * 1024 * 1024;
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT);
@@ -53,7 +55,20 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
 
     @Override
     protected JdbcExecutor.ResultValueReader resultValueReader() {
-        return (JdbcExecutor.ColumnAwareResultValueReader) this::readYashandbValue;
+        return new JdbcExecutor.ColumnTypeRefiningResultValueReader() {
+            @Override
+            public Object read(ResultSet resultSet, int index, int sqlType, String columnTypeName) throws SQLException {
+                return readYashandbValue(resultSet, index, sqlType, columnTypeName);
+            }
+
+            @Override
+            public String refineColumnTypeName(String columnTypeName, SpatialValue value) {
+                // Newer YashanDB reports ST_GEOMETRY columns as BLOB; once a cell
+                // decodes as EWKB, surface the semantic type so later rows and
+                // page fetches of the same column keep geometry handling.
+                return isStGeometryType(columnTypeName) ? columnTypeName : "ST_GEOMETRY";
+            }
+        };
     }
 
     private Object readYashandbValue(ResultSet resultSet, int index, int sqlType, String columnTypeName) throws SQLException {
@@ -64,6 +79,12 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
         }
         if (isStGeometryType(columnTypeName)) {
             return readGeometryValue(resultSet, index);
+        }
+        if (isBlobColumn(sqlType, columnTypeName)) {
+            Object geometry = tryReadBlobGeometryValue(resultSet, index);
+            if (geometry != null) {
+                return geometry;
+            }
         }
         if (!isStructuredValue(sqlType, columnTypeName)) {
             return super.resultValue(resultSet, index, sqlType);
@@ -79,12 +100,47 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
         return JdbcExecutor.normalizeResultValue(value);
     }
 
+    private static boolean isBlobColumn(int sqlType, String columnTypeName) {
+        if (sqlType == Types.BLOB) {
+            return true;
+        }
+        if (columnTypeName == null) {
+            return false;
+        }
+        String normalized = columnTypeName.trim().toUpperCase(Locale.ROOT);
+        int parameter = normalized.indexOf('(');
+        if (parameter >= 0) {
+            normalized = normalized.substring(0, parameter).trim();
+        }
+        return "BLOB".equals(normalized);
+    }
+
     /**
-     * Decode a {@code MDSYS.ST_GEOMETRY} cell into WKT plus its SRID, matching
-     * the PostGIS path so the desktop grid can offer the map preview. The
-     * GEOM attribute is EWKB (verified against YashanDB 23.4); if the payload
-     * is missing or malformed we keep the previous struct text so the value
-     * stays visible instead of failing the whole query.
+     * Newer YashanDB returns ST_GEOMETRY columns directly as EWKB in a
+     * BLOB/YasBlob. Try to decode it; return {@code null} when the value is not
+     * a complete EWKB payload so ordinary BLOB columns keep their existing
+     * driver-text fallback.
+     */
+    private static Object tryReadBlobGeometryValue(ResultSet resultSet, int index) throws SQLException {
+        Object value;
+        try {
+            value = resultSet.getObject(index);
+        } catch (SQLException ignored) {
+            return null;
+        }
+        if (value == null || resultSet.wasNull()) {
+            return null;
+        }
+        return decodeBlobEwkb(value);
+    }
+
+    /**
+     * Decode a ST_GEOMETRY cell into WKT plus its SRID, matching the PostGIS
+     * path so the desktop grid can offer the map preview. Older builds expose
+     * the UDT Struct (GEOM attribute is EWKB); newer builds return EWKB bytes
+     * directly in a BLOB. If the payload is missing or malformed we keep the
+     * previous fallback so the value stays visible instead of failing the whole
+     * query.
      */
     private static Object readGeometryValue(ResultSet resultSet, int index) throws SQLException {
         Object value = resultSet.getObject(index);
@@ -92,9 +148,13 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
             return new SpatialValue(null, null);
         }
         if (!(value instanceof Struct)) {
+            if (value instanceof Blob) {
+                SpatialValue decoded = decodeBlobEwkb(value);
+                return decoded != null ? decoded : JdbcExecutor.normalizeResultValue(value);
+            }
             if (value instanceof byte[] || value instanceof String) {
                 SpatialValue decoded = EwkbWktDecoder.decodeSpatial(value);
-                if (decoded.getWkt() != null && !decoded.getWkt().startsWith("0x")) {
+                if (isDecodedGeometry(decoded)) {
                     return decoded;
                 }
             }
@@ -105,7 +165,7 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
         byte[] ewkb = attributes != null && attributes.length >= 2 ? geometryBytes(attributes[1]) : null;
         if (ewkb != null) {
             SpatialValue decoded = EwkbWktDecoder.decodeSpatial(ewkb);
-            if (decoded.getWkt() != null && !decoded.getWkt().startsWith("0x")) {
+            if (isDecodedGeometry(decoded)) {
                 Integer srid = decoded.getSrid();
                 if (srid == null && attributes.length > 0) {
                     srid = sridFromHeader(attributes[0]);
@@ -114,6 +174,22 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
             }
         }
         return normalizeStructuredValue(struct);
+    }
+
+    private static SpatialValue decodeBlobEwkb(Object value) throws SQLException {
+        if (!(value instanceof Blob) && !(value instanceof byte[])) {
+            return null;
+        }
+        byte[] ewkb = geometryBytes(value);
+        if (ewkb == null) {
+            return null;
+        }
+        SpatialValue decoded = EwkbWktDecoder.decodeSpatial(ewkb);
+        return isDecodedGeometry(decoded) ? decoded : null;
+    }
+
+    private static boolean isDecodedGeometry(SpatialValue decoded) {
+        return decoded != null && decoded.getWkt() != null && !decoded.getWkt().startsWith("0x");
     }
 
     private static byte[] geometryBytes(Object attribute) throws SQLException {

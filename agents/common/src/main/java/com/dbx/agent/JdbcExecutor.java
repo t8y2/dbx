@@ -366,7 +366,7 @@ public final class JdbcExecutor {
                     truncated = true;
                     break;
                 }
-                rows.add(rowValues(rs, valueReader, sqlTypeByIndex, typeNameByIndex));
+                rows.add(rowValues(rs, valueReader, sqlTypeByIndex, typeNameByIndex, columnTypes));
             }
 
             QueryTiming.record("fetch", phaseStarted);
@@ -1047,7 +1047,7 @@ public final class JdbcExecutor {
                     appendStatementReaderMessages(page, closeSessionMessages(targetSessions, session.id));
                     return page;
                 }
-                List<Object> row = rowValues(session.resultSet, session.valueReader, session.sqlTypeByIndex, session.typeNameByIndex);
+                List<Object> row = rowValues(session.resultSet, session.valueReader, session.sqlTypeByIndex, session.typeNameByIndex, session.columnTypes);
                 session.rowsRead += 1;
                 if (session.maxPageBytes > 0) {
                     pageBytes = QueryPageBudget.add(pageBytes, QueryPageBudget.rowBytes(row));
@@ -1076,7 +1076,7 @@ public final class JdbcExecutor {
                 return page;
             }
 
-            session.pendingRow = rowValues(session.resultSet, session.valueReader, session.sqlTypeByIndex, session.typeNameByIndex);
+            session.pendingRow = rowValues(session.resultSet, session.valueReader, session.sqlTypeByIndex, session.typeNameByIndex, session.columnTypes);
             session.rowsRead += 1;
             return sessionPageResult(session, rows, executionTimeMs, false, session.id, true);
         });
@@ -1179,7 +1179,8 @@ public final class JdbcExecutor {
         ResultSet rs,
         ResultValueReader valueReader,
         int[] sqlTypeByIndex,
-        String[] typeNameByIndex
+        String[] typeNameByIndex,
+        List<String> columnTypes
     ) throws SQLException {
         int colCount = sqlTypeByIndex.length;
         List<Object> row = new ArrayList<>(colCount);
@@ -1193,6 +1194,18 @@ public final class JdbcExecutor {
                 value = ((ColumnAwareResultValueReader) valueReader).read(rs, i, sqlType, typeName);
             } else {
                 value = valueReader.read(rs, i, sqlType);
+            }
+            if (value instanceof SpatialValue spatialValue && valueReader instanceof ColumnTypeRefiningResultValueReader refiningReader) {
+                String currentType = typeNameByIndex != null && i - 1 < typeNameByIndex.length ? typeNameByIndex[i - 1] : "";
+                String refinedType = refiningReader.refineColumnTypeName(currentType, spatialValue);
+                if (refinedType != null && !refinedType.equals(currentType)) {
+                    if (typeNameByIndex != null && i - 1 < typeNameByIndex.length) {
+                        typeNameByIndex[i - 1] = refinedType;
+                    }
+                    if (columnTypes != null && i - 1 < columnTypes.size()) {
+                        columnTypes.set(i - 1, refinedType);
+                    }
+                }
             }
             row.add(normalizeNonFiniteValue(value));
         }
@@ -1425,6 +1438,19 @@ public final class JdbcExecutor {
         @Override
         default Object read(ResultSet rs, int index, int sqlType) throws SQLException {
             return read(rs, index, sqlType, safeColumnTypeName(rs.getMetaData(), index));
+        }
+    }
+
+    /**
+     * Optional extension of {@link ColumnAwareResultValueReader} for drivers
+     * whose result metadata reports a declared domain type as a generic
+     * container type. Once a cell decodes to {@link SpatialValue}, the reader
+     * can refine the cached column type so later rows, null cells, and paged
+     * fetches of the same column keep the semantic type.
+     */
+    public interface ColumnTypeRefiningResultValueReader extends ColumnAwareResultValueReader {
+        default String refineColumnTypeName(String columnTypeName, SpatialValue value) {
+            return columnTypeName;
         }
     }
 

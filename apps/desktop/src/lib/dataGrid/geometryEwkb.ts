@@ -8,6 +8,19 @@
  * parallel value matrix to the result protocol.
  */
 
+/**
+ * Newer YashanDB builds return ST_GEOMETRY columns directly as EWKB BLOBs and
+ * report the unqualified `ST_GEOMETRY` type, whereas legacy builds expose the
+ * `MDSYS.ST_GEOMETRY` UDT Struct (HEAD + EWKB).
+ */
+export function isYashanBlobGeometryType(columnType: string | undefined): boolean {
+  const base = (columnType ?? "")
+    .trim()
+    .toLowerCase()
+    .split(/[(:\s]/)[0];
+  return base === "st_geometry";
+}
+
 export interface GeometryRawView {
   /** EWKT (`SRID=4326;POINT(...)`) when WKT was decoded, or the raw input for hex fallbacks. */
   ewkt: string;

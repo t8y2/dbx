@@ -226,7 +226,7 @@ defineExpose({ openSearch });
                 ><Button variant="ghost" size="icon" class="h-5 w-5" :title="t('grid.geometryPreview')"><Eye class="h-3 w-3" /></Button></PopoverTrigger
               ><PopoverContent class="w-auto p-1.5" align="end"><canvas v-show="geometryPreviewOpen" ref="geometryCanvas" width="400" height="280" class="block rounded" /></PopoverContent
             ></Popover>
-            <GeometryRawPopover v-if="!editing && canPreviewCellGeometry(detail.value, detail.type)" :value="detail.value" :srid="detail.srid ?? null" :database-type="databaseType" size="xs" />
+            <GeometryRawPopover v-if="!editing && canPreviewCellGeometry(detail.value, detail.type)" :value="detail.value" :srid="detail.srid ?? null" :database-type="databaseType" :column-type="detail.type" size="xs" />
           </div>
         </div>
         <!-- A new value gets a clean canvas even if its geometry cannot be parsed. -->

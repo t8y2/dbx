@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildGeometryRawView, buildYashanRawStruct } from "@/lib/dataGrid/geometryEwkb";
+import { buildGeometryRawView, buildYashanRawStruct, isYashanBlobGeometryType } from "@/lib/dataGrid/geometryEwkb";
 
 // Fixtures captured from YashanDB 23.4 via
 // SELECT ST_ASEWKB(ST_GeomFromText(<wkt>, 4326)) FROM DUAL.
@@ -93,6 +93,19 @@ const YASHAN_HEAD_FIXTURES: Array<[string, number | null, string]> = [
   ["LINESTRING(-1 -2,3 4)", 4326, "0x00021400e6100000000080bf00004040000000c000008040"],
   ["POINT(1 2)", null, "0x00011400000000000000803f0000803f0000004000000040"],
 ];
+
+describe("isYashanBlobGeometryType", () => {
+  it("recognizes the unqualified ST_GEOMETRY type returned for BLOB geometry columns", () => {
+    expect(isYashanBlobGeometryType("ST_GEOMETRY")).toBe(true);
+    expect(isYashanBlobGeometryType("st_geometry")).toBe(true);
+  });
+
+  it("keeps legacy UDT and unrelated types out of the BLOB raw view", () => {
+    expect(isYashanBlobGeometryType("MDSYS.ST_GEOMETRY")).toBe(false);
+    expect(isYashanBlobGeometryType("BLOB")).toBe(false);
+    expect(isYashanBlobGeometryType(undefined)).toBe(false);
+  });
+});
 
 describe("buildYashanRawStruct", () => {
   it.each(YASHAN_HEAD_FIXTURES)("rebuilds the HEAD for %s", (wkt, srid, expectedHead) => {

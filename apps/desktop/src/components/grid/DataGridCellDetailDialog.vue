@@ -249,7 +249,7 @@ watch(
                   <canvas v-show="geometryPreviewOpen" ref="geometryCanvas" width="400" height="280" class="block rounded" />
                 </PopoverContent>
               </Popover>
-              <GeometryRawPopover v-if="canPreviewCellGeometry(detail.value, detail.type)" :value="detail.value" :srid="detail.srid ?? null" :database-type="databaseType" size="sm" />
+              <GeometryRawPopover v-if="canPreviewCellGeometry(detail.value, detail.type)" :value="detail.value" :srid="detail.srid ?? null" :database-type="databaseType" :column-type="detail.type" size="sm" />
             </div>
           </div>
           <a

@@ -101,7 +101,7 @@ Cell details handle values that do not fit well in the grid:
 - Image URLs, image binaries, and recognizable image data
 - Dedicated editing and formatting for dates, times, and timezone-aware values
 - Text, coordinate, and map previews for geometry/spatial values, including recognizable SRIDs (PostGIS `geometry`/`geography`, MySQL spatial types, and YashanDB `ST_GEOMETRY`)
-- On-demand EWKT, EWKB (hex), and YashanDB HEAD + EWKB inspection for decoded geometry values
+- On-demand EWKT, EWKB (hex), and YashanDB raw geometry inspection (UDT `HEAD + EWKB` or `BLOB` EWKB) for decoded geometry values
 - Truncated values, read-only explanations, and column metadata
 
 Formatting and preview actions usually affect display only. Actual edits still become pending changes and generate SQL.

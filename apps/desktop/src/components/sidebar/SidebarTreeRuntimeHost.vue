@@ -322,6 +322,7 @@ import { supportsExportReadBatches } from "@/lib/table/tableDataExport";
 import { passwordViewerEnabled } from "@/lib/security/passwordViewer";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildConnectionUrlCopy, CONNECTION_URL_COPY_WITH_PASSWORD_FORMATS, connectionUrlCopyFormats, type ConnectionUrlCopyFormat } from "@/lib/connection/connectionUrlBuilder";
+import { buildConnectionSummaryCopy, CONNECTION_SUMMARY_COPY_WITH_PASSWORD_FORMATS, connectionSummaryCopyFormats, type ConnectionSummaryCopyFormat, type ConnectionSummaryField } from "@/lib/connection/connectionSummaryCopy";
 import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/savedSqlHistory";
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
 import { copySavedSqlFilesToSystemClipboard, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
@@ -3346,7 +3347,9 @@ function connectionCopyNameMenuItem(): ContextMenuItem {
   };
 }
 
-const CONNECTION_URL_COPY_LABEL_KEYS: Record<ConnectionUrlCopyFormat, string> = {
+type ConnectionInfoCopyFormat = ConnectionUrlCopyFormat | ConnectionSummaryCopyFormat;
+
+const CONNECTION_URL_COPY_LABEL_KEYS: Record<ConnectionInfoCopyFormat, string> = {
   url: "contextMenu.copyConnectionUrl",
   urlWithPassword: "contextMenu.copyConnectionUrlWithPassword",
   jdbcUrl: "contextMenu.copyJdbcUrl",
@@ -3356,21 +3359,53 @@ const CONNECTION_URL_COPY_LABEL_KEYS: Record<ConnectionUrlCopyFormat, string> = 
   dsnWithPassword: "contextMenu.copyDsnWithPassword",
   psqlCommand: "contextMenu.copyPsqlCommand",
   password: "contextMenu.copyPasswordText",
+  details: "contextMenu.copyConnectionDetails",
+  detailsWithPassword: "contextMenu.copyConnectionDetailsWithPassword",
 };
+
+function isConnectionSummaryCopyFormat(format: ConnectionInfoCopyFormat): format is ConnectionSummaryCopyFormat {
+  return format === "details" || format === "detailsWithPassword";
+}
+
+function isConnectionSecretCopyFormat(format: ConnectionInfoCopyFormat): boolean {
+  return isConnectionSummaryCopyFormat(format) ? CONNECTION_SUMMARY_COPY_WITH_PASSWORD_FORMATS.has(format) : CONNECTION_URL_COPY_WITH_PASSWORD_FORMATS.has(format);
+}
+
+function connectionSummaryFieldLabels(): Record<ConnectionSummaryField, string> {
+  return {
+    name: t("contextMenu.connectionSummaryFields.name"),
+    type: t("contextMenu.connectionSummaryFields.type"),
+    host: t("contextMenu.connectionSummaryFields.host"),
+    port: t("contextMenu.connectionSummaryFields.port"),
+    filePath: t("contextMenu.connectionSummaryFields.filePath"),
+    database: t("contextMenu.connectionSummaryFields.database"),
+    schema: t("contextMenu.connectionSummaryFields.schema"),
+    username: t("contextMenu.connectionSummaryFields.username"),
+    password: t("contextMenu.connectionSummaryFields.password"),
+    connectionString: t("contextMenu.connectionSummaryFields.connectionString"),
+    urlParams: t("contextMenu.connectionSummaryFields.urlParams"),
+    ssl: t("contextMenu.connectionSummaryFields.ssl"),
+    sshHost: t("contextMenu.connectionSummaryFields.sshHost"),
+    sshPort: t("contextMenu.connectionSummaryFields.sshPort"),
+    sshUser: t("contextMenu.connectionSummaryFields.sshUser"),
+    sshPassword: t("contextMenu.connectionSummaryFields.sshPassword"),
+  };
+}
 
 /**
  * "Copy Connection Info" submenu for connection/database nodes: standard URL,
- * JDBC URL, host:port, libpq DSN and psql command, trimmed to what the
- * connection's dialect actually supports. The primary entries never embed the
- * stored password; password-inclusive entries say so in their label and are
- * gated behind a confirmation dialog. `databaseOverride` lets a database node
- * copy the URL for that specific database instead of the default one.
+ * JDBC URL, host:port, libpq DSN, psql command, and line-by-line connection
+ * details, trimmed to what the connection's dialect actually supports. The
+ * primary entries never embed the stored password; password-inclusive entries
+ * say so in their label and are gated behind a confirmation dialog.
+ * `databaseOverride` lets a database node copy info for that specific database
+ * instead of the default one.
  */
 function connectionUrlCopyMenuItem(databaseOverride?: string): ContextMenuItem | null {
   const node = activeNode.value;
   const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
   if (!config) return null;
-  const formats = connectionUrlCopyFormats(config).filter((format) => passwordViewerEnabled.value || !CONNECTION_URL_COPY_WITH_PASSWORD_FORMATS.has(format));
+  const formats: ConnectionInfoCopyFormat[] = [...connectionUrlCopyFormats(config), ...connectionSummaryCopyFormats(config)].filter((format) => passwordViewerEnabled.value || !isConnectionSecretCopyFormat(format));
   if (formats.length === 0) return null;
   return {
     sidebarActionId: "contextMenu.copyConnectionInfo",
@@ -3384,10 +3419,10 @@ function connectionUrlCopyMenuItem(databaseOverride?: string): ContextMenuItem |
 }
 
 const showCopyConnectionSecretConfirm = shallowRef(false);
-let pendingConnectionSecretCopy: { config: ConnectionConfig; format: ConnectionUrlCopyFormat; databaseOverride?: string } | null = null;
+let pendingConnectionSecretCopy: { config: ConnectionConfig; format: ConnectionInfoCopyFormat; databaseOverride?: string } | null = null;
 
-function copyConnectionUrlFormat(config: ConnectionConfig, format: ConnectionUrlCopyFormat, databaseOverride?: string) {
-  if (CONNECTION_URL_COPY_WITH_PASSWORD_FORMATS.has(format)) {
+function copyConnectionUrlFormat(config: ConnectionConfig, format: ConnectionInfoCopyFormat, databaseOverride?: string) {
+  if (isConnectionSecretCopyFormat(format)) {
     pendingConnectionSecretCopy = { config, format, databaseOverride };
     showCopyConnectionSecretConfirm.value = true;
     return;
@@ -3395,8 +3430,15 @@ function copyConnectionUrlFormat(config: ConnectionConfig, format: ConnectionUrl
   return performConnectionUrlCopy(config, format, databaseOverride);
 }
 
-async function performConnectionUrlCopy(config: ConnectionConfig, format: ConnectionUrlCopyFormat, databaseOverride?: string) {
-  const text = buildConnectionUrlCopy(config, format, { database: databaseOverride });
+async function performConnectionUrlCopy(config: ConnectionConfig, format: ConnectionInfoCopyFormat, databaseOverride?: string) {
+  const text = isConnectionSummaryCopyFormat(format)
+    ? buildConnectionSummaryCopy(config, {
+        database: databaseOverride,
+        includePassword: format === "detailsWithPassword",
+        labels: connectionSummaryFieldLabels(),
+        sslEnabledLabel: t("common.enabled"),
+      })
+    : buildConnectionUrlCopy(config, format, { database: databaseOverride });
   if (!text) return;
   try {
     await copyToClipboard(text);

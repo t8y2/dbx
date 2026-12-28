@@ -118,7 +118,7 @@ function sidebarContextMenuItems(): ContextMenuItem[] {
       :aria-label="t('pluginPlatform.shortcutsTitle')"
       :data-plugin-shortcut-position="position"
       class="plugin-shortcut-bar flex shrink-0 flex-col"
-      :class="sidebarList ? 'min-w-0' : ['min-h-0 w-10 self-stretch bg-muted/30', left ? 'border-r' : 'border-l']"
+      :class="sidebarList ? 'min-w-0' : ['plugin-shortcut-bar--rail min-h-0 w-10 self-stretch bg-muted/30', left ? 'border-r' : 'border-l']"
       @dragstart.prevent
       @contextmenu="onContextMenu"
     >

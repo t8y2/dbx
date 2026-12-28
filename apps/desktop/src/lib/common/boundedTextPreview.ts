@@ -13,48 +13,46 @@ export interface BoundedTextPreview {
   totalLines: number;
 }
 
+function lineBreakLength(text: string, index: number): number {
+  if (text[index] === "\r") return text[index + 1] === "\n" ? 2 : 1;
+  return text[index] === "\n" && text[index - 1] !== "\r" ? 1 : 0;
+}
+
 function countLines(text: string): number {
   let lines = 1;
   for (let index = 0; index < text.length; index += 1) {
-    if (text.charCodeAt(index) === 10) lines += 1;
+    if (lineBreakLength(text, index)) lines += 1;
   }
   return lines;
 }
 
-function clampCodePointEnd(text: string, end: number): number {
-  if (end <= 0 || end >= text.length) return end;
-  const previous = text.charCodeAt(end - 1);
-  const current = text.charCodeAt(end);
-  return previous >= 0xd800 && previous <= 0xdbff && current >= 0xdc00 && current <= 0xdfff ? end - 1 : end;
-}
-
-function clampCodePointStart(text: string, start: number): number {
-  if (start <= 0 || start >= text.length) return start;
-  const previous = text.charCodeAt(start - 1);
-  const current = text.charCodeAt(start);
-  return previous >= 0xd800 && previous <= 0xdbff && current >= 0xdc00 && current <= 0xdfff ? start + 1 : start;
+function splitsPair(text: string, index: number): boolean {
+  const previous = text.charCodeAt(index - 1);
+  const current = text.charCodeAt(index);
+  return (previous === 13 && current === 10) || (previous >= 0xd800 && previous <= 0xdbff && current >= 0xdc00 && current <= 0xdfff);
 }
 
 function headBoundary(text: string, maxCharacters: number, maxLines: number): number {
   const characterBoundary = Math.min(text.length, maxCharacters);
   let lines = 1;
   for (let index = 0; index < characterBoundary; index += 1) {
-    if (text.charCodeAt(index) !== 10) continue;
+    if (!lineBreakLength(text, index)) continue;
     lines += 1;
     if (lines > maxLines) return index;
   }
-  return clampCodePointEnd(text, characterBoundary);
+  return splitsPair(text, characterBoundary) ? characterBoundary - 1 : characterBoundary;
 }
 
 function tailBoundary(text: string, maxCharacters: number, maxLines: number): number {
   const characterBoundary = Math.max(0, text.length - maxCharacters);
   let lines = 1;
   for (let index = text.length - 1; index >= characterBoundary; index -= 1) {
-    if (text.charCodeAt(index) !== 10) continue;
+    const length = lineBreakLength(text, index);
+    if (!length) continue;
     lines += 1;
-    if (lines > maxLines) return index + 1;
+    if (lines > maxLines) return index + length;
   }
-  return clampCodePointStart(text, characterBoundary);
+  return splitsPair(text, characterBoundary) ? characterBoundary + 1 : characterBoundary;
 }
 
 export function createBoundedTextPreview(text: string, options: BoundedTextPreviewOptions): BoundedTextPreview {

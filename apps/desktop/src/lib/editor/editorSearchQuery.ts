@@ -1,5 +1,6 @@
 import type { EditorState, TransactionSpec } from "@codemirror/state";
 import { SearchQuery } from "@codemirror/search";
+import { createLiteralTextMatcher } from "@/lib/editor/literalTextMatch";
 
 export interface EditorSearchQueryOptions {
   search: string;
@@ -17,6 +18,9 @@ export function createEditorSearchQuery(options: EditorSearchQueryOptions): Sear
     regexp: options.useRegex,
     literal: !options.useRegex,
     wholeWord: options.wholeWord ?? false,
+    // Regex cursors compare raw text already, but literal cursors normalize both
+    // sides with NFKD ("," would also match "，"), so keep only exact raw hits.
+    test: options.useRegex ? undefined : createLiteralTextMatcher(options.search, options.caseSensitive),
   });
 }
 
@@ -31,17 +35,29 @@ export interface EditorSearchMatchCount {
 }
 
 export function countEditorSearchMatches(query: SearchQuery, state: EditorState, from: number, to: number, current?: EditorSearchMatch): EditorSearchMatchCount {
+  return createEditorSearchMatchCounter(query, state, from, to, current)(Infinity)!;
+}
+
+// Resume the same cursor across idle callbacks. Restarting at an arbitrary
+// offset changes regex anchors, lookbehind and non-overlapping match order.
+export function createEditorSearchMatchCounter(query: SearchQuery, state: EditorState, from: number, to: number, current?: EditorSearchMatch) {
   let count = 0;
   let currentIndex = 0;
   const cursor = query.getCursor(state);
-
-  for (let result = cursor.next(); !result.done; result = cursor.next()) {
-    if (result.value.from < from || result.value.to > to) continue;
-    count++;
-    if (current && result.value.from === current.from && result.value.to === current.to) currentIndex = count;
-  }
-
-  return { count, currentIndex };
+  return (budgetMs: number): EditorSearchMatchCount | null => {
+    const deadline = performance.now() + budgetMs;
+    let scanned = 0;
+    do {
+      const result = cursor.next();
+      if (result.done || result.value.from > to) return { count, currentIndex };
+      const match = result.value;
+      if (match.from >= from && match.to <= to) {
+        count++;
+        if (current && match.from === current.from && match.to === current.to) currentIndex = count;
+      }
+    } while (++scanned % 64 !== 0 || performance.now() < deadline);
+    return null;
+  };
 }
 
 export function collectEditorSearchMatches(query: SearchQuery, state: EditorState, from: number, to: number, limit = Number.POSITIVE_INFINITY): EditorSearchMatch[] {

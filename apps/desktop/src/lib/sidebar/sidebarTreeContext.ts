@@ -1,12 +1,15 @@
 import type { InjectionKey } from "vue";
 import type { FlatTreeNode } from "@/composables/useFlatTree";
+import type { SidebarNodeHighlightMatcher } from "@/lib/sidebar/sidebarSearchHighlight";
 import type { TreeNode } from "@/types/database";
 
 export interface SidebarTreeContext {
   getVisibleNodes: () => TreeNode[];
   getVisibleNodeIndex: (id: string) => number;
+  openOracleDatabaseLinks?: (node: TreeNode) => void;
   getProjectedConnectionIds?: () => ReadonlySet<string> | null;
   isSearchProjectionActive?: () => boolean;
+  getSearchHighlight?: (node: TreeNode) => SidebarNodeHighlightMatcher | null;
   retainSearchDetailTable?: (node: TreeNode) => void;
   findSearchDetailNode?: (node: TreeNode) => TreeNode | null;
   removeVerifiedTriggerNode?: (node: TreeNode) => void;

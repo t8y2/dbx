@@ -9,6 +9,7 @@
     "run_worker_first": [
       "/install-mcp",
       "/install-mcp.ps1",
+      "/install-mcp.cmd",
       "/api/*",
       "/cn/plugins/*",
       "/en/plugins/*",

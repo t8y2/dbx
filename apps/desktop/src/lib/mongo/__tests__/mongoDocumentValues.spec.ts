@@ -3,6 +3,7 @@ import type { ColumnFormatterConfig } from "@/lib/dataGrid/columnFormatter";
 import {
   buildMongoCopyDocumentFromOriginal,
   buildMongoInsertDocument,
+  buildMongoUpdateDocument,
   mongoDocumentGridClipboardText,
   mongoDocumentGridColumnTypes,
   mongoDocumentGridDisplayText,
@@ -148,5 +149,42 @@ describe("MongoDB custom _id column support (#11523)", () => {
       _id: "custom-clone-id",
       name: "modified",
     });
+  });
+
+  it("preserves ObjectId and Date BSON types on whole-cell edits and rejects malformed JSON (#13355)", () => {
+    const original = {
+      _id: { $oid: "507f1f77bcf86cd799439011" },
+      refId: { $oid: "507f1f77bcf86cd799439011" },
+      createdAt: { $date: "2026-10-24T00:00:00.000Z" },
+      meta: { kind: "a" },
+    };
+    const columns = ["_id", "refId", "createdAt", "meta"];
+    expect(
+      buildMongoUpdateDocument(
+        new Map([
+          [1, "507f1f77bcf86cd799439022"],
+          [2, "2026-10-24T12:30:00.000Z"],
+          [3, '{"kind":"b"}'],
+        ]),
+        columns,
+        original,
+      ),
+    ).toEqual({
+      $set: {
+        refId: { $oid: "507f1f77bcf86cd799439022" },
+        createdAt: { $date: "2026-10-24T12:30:00.000Z" },
+        meta: { kind: "b" },
+      },
+    });
+
+    // Explicitly quoted JSON string still permits intentional type change.
+    expect(buildMongoUpdateDocument(new Map([[1, '"plain-text"']]), columns, original)).toEqual({
+      $set: {
+        refId: "plain-text",
+      },
+    });
+
+    // Unquoted malformed BSON fragment must not silently downgrade to a string.
+    expect(() => buildMongoUpdateDocument(new Map([[1, '"$oid":"507f1f77bcf86cd799439022"']]), columns, original)).toThrow(/Invalid MongoDB value/);
   });
 });

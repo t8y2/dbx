@@ -24,6 +24,7 @@ pub struct GenerateSchemaSyncSqlRequest {
     /// FOREIGN_KEY_CHECKS toggle. Ignored for targets that are not MySQL.
     pub ignore_foreign_key_checks: Option<bool>,
     pub oracle_ddl: Option<dbx_core::schema_diff::OracleSchemaSyncDdlOptions>,
+    pub include_database_name: Option<bool>,
 }
 
 pub async fn generate_schema_sync_plan(
@@ -67,6 +68,7 @@ pub async fn generate_schema_sync_plan(
         req.ignore_foreign_key_checks.unwrap_or(false),
         oracle_ddl.as_ref(),
         req.compare_charset.unwrap_or(true),
+        req.include_database_name,
     )))
 }
 
@@ -93,6 +95,7 @@ pub async fn generate_schema_sync_sql(Json(req): Json<GenerateSchemaSyncSqlReque
             false,
             None,
             req.compare_charset.unwrap_or(true),
+            req.include_database_name,
         )
         .sync_sql,
     )

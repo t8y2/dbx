@@ -2546,9 +2546,7 @@ public final class DbxJdbcPlugin {
 
             try {
                 try (Statement stmt = conn.createStatement()) {
-                    if (timeoutSecs >= 0) {
-                        try { stmt.setQueryTimeout(timeoutSecs); } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {}
-                    }
+                    applyQueryTimeout(stmt, timeoutSecs);
                     boolean hasResultSet = stmt.execute(trimStatementSql(sql));
                     if (hasResultSet) {
                         try (ResultSet rs = stmt.getResultSet()) {
@@ -2638,14 +2636,14 @@ public final class DbxJdbcPlugin {
             try (PreparedStatement explain = connection.prepareStatement(
                 "EXPLAIN PLAN SET STATEMENT_ID = '" + statementId + "' FOR " + statementSql
             )) {
-                applyExplainTimeout(explain, timeoutSecs);
+                applyQueryTimeout(explain, timeoutSecs);
                 nullBindExplainParameters(explain, statementSql);
                 explain.execute();
             }
             try (PreparedStatement read = connection.prepareStatement(
                 "SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('" + displayTable + "', ?, 'TYPICAL +PREDICATE'))"
             )) {
-                applyExplainTimeout(read, timeoutSecs);
+                applyQueryTimeout(read, timeoutSecs);
                 read.setString(1, statementId);
                 try (ResultSet rows = read.executeQuery()) {
                     while (rows.next()) {
@@ -2659,7 +2657,7 @@ public final class DbxJdbcPlugin {
             try (PreparedStatement cleanup = connection.prepareStatement(
                 "DELETE FROM " + displayTable + " WHERE STATEMENT_ID = ?"
             )) {
-                applyExplainTimeout(cleanup, timeoutSecs);
+                applyQueryTimeout(cleanup, timeoutSecs);
                 cleanup.setString(1, statementId);
                 cleanup.executeUpdate();
             } catch (SQLException ignored) {}
@@ -2890,11 +2888,18 @@ public final class DbxJdbcPlugin {
         return end < 0 ? sql.length() - 1 : end + 1;
     }
 
-    private static void applyExplainTimeout(Statement statement, int timeoutSecs) throws SQLException {
-        if (timeoutSecs >= 0) {
-            try {
-                statement.setQueryTimeout(timeoutSecs);
-            } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {}
+    private static void applyQueryTimeout(Statement statement, int timeoutSecs) throws SQLException {
+        if (timeoutSecs < 0) return;
+        try {
+            statement.setQueryTimeout(timeoutSecs);
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
+        } catch (SQLException error) {
+            // Some drivers report an optional JDBC feature through a plain SQLException.
+            String state = error.getSQLState();
+            if (state != null && state.startsWith("0A")) return;
+            String message = error.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT).contains("unsupported feature - setquerytimeout()")) return;
+            throw error;
         }
     }
 
@@ -2915,12 +2920,7 @@ public final class DbxJdbcPlugin {
             } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
             }
         }
-        if (timeoutSecs >= 0) {
-            try {
-                statement.setQueryTimeout(timeoutSecs);
-            } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
-            }
-        }
+        applyQueryTimeout(statement, timeoutSecs);
     }
 
     private static String trimStatementSql(String sql) {
@@ -3207,6 +3207,9 @@ public final class DbxJdbcPlugin {
         if (result.isEmpty() && quirks.useCatalogFallbackSql()) {
             addDatabasesFromShowDatabases(conn, result);
         }
+        if (result.isEmpty() && isSqliteMetadataUrl(metadata)) {
+            addDatabasesFromSqlitePragma(conn, result);
+        }
         if (catalogFailure != null && result.isEmpty()) {
             // Only tolerate getCatalogs failures when the SHOW DATABASES fallback recovered them.
             throw catalogFailure;
@@ -3240,6 +3243,29 @@ public final class DbxJdbcPlugin {
             try (ResultSet rs = statement.executeQuery("SHOW DATABASES")) {
                 while (rs.next()) {
                     addDatabase(result, rs.getString(1));
+                }
+            }
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+        }
+    }
+
+    private static void addDatabasesFromSqlitePragma(Connection conn, ArrayNode result) {
+        try (Statement statement = conn.createStatement()) {
+            if (statement == null) {
+                // Proxied or broken drivers may return null; let the schemas fallback take over.
+                return;
+            }
+
+            try (ResultSet rs = statement.executeQuery("PRAGMA database_list")) {
+                while (rs.next()) {
+                    // PRAGMA database_list columns:
+                    // 1 = seq
+                    // 2 = name
+                    // 3 = file
+                    String dbName = rs.getString(2);
+                    if (dbName != null && !"temp".equalsIgnoreCase(dbName.trim())) {
+                        addDatabase(result, dbName);
+                    }
                 }
             }
         } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
@@ -5009,10 +5035,39 @@ public final class DbxJdbcPlugin {
         String schema,
         String table
     ) throws SQLException {
-        JdbcMetadataIdentity identity = new JdbcMetadataIdentity(catalog, schema, table);
+        String schemaPattern = escapeJdbcMetadataPattern(meta, schema);
+        String tablePattern = escapeJdbcMetadataPattern(meta, table);
+        JdbcMetadataIdentity target = new JdbcMetadataIdentity(catalog, schema, table);
+        int before = result.size();
+        JdbcMetadataIdentity identity = appendMatchingColumns(result, meta, target, schemaPattern, tablePattern);
+        if (result.size() == before && (!tablePattern.equals(table) || (schema != null && !schema.equals(schemaPattern)))) {
+            return appendMatchingColumns(result, meta, target, schema, table);
+        }
+        return identity;
+    }
+
+    private static JdbcMetadataIdentity appendMatchingColumns(
+        ArrayNode result,
+        DatabaseMetaData meta,
+        JdbcMetadataIdentity target,
+        String schemaPattern,
+        String tablePattern
+    ) throws SQLException {
+        String catalog = target.catalog();
+        String schema = target.schema();
+        String table = target.table();
+        JdbcMetadataIdentity identity = target;
         boolean identityResolved = false;
-        try (ResultSet rs = meta.getColumns(catalog, schema, table, "%")) {
+        try (ResultSet rs = meta.getColumns(catalog, schemaPattern, tablePattern, "%")) {
             while (rs.next()) {
+                // A driver without pattern escaping may return columns of
+                // neighboring tables for names containing '_' or '%'.
+                if ((schema != null && (schema.contains("_") || schema.contains("%"))
+                    && !schema.equals(metadataIdentityValue(rs, "TABLE_SCHEM", schema, false)))
+                    || ((table.contains("_") || table.contains("%"))
+                    && !table.equals(metadataIdentityValue(rs, "TABLE_NAME", table, false)))) {
+                    continue;
+                }
                 if (!identityResolved) {
                     identity = new JdbcMetadataIdentity(
                         metadataIdentityValue(rs, "TABLE_CAT", catalog, true),
@@ -5357,7 +5412,15 @@ public final class DbxJdbcPlugin {
     }
 
     private static boolean isSqliteUrl(String url) {
-        return url.regionMatches(true, 0, "jdbc:sqlite:", 0, 12);
+        return url != null && url.regionMatches(true, 0, "jdbc:sqlite:", 0, 12);
+    }
+
+    private static boolean isSqliteMetadataUrl(DatabaseMetaData metadata) {
+        try {
+            return metadata != null && isSqliteUrl(metadata.getURL());
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            return false;
+        }
     }
 
     private static boolean urlHasQueryParam(String url, String key) {
@@ -6192,6 +6255,7 @@ public final class DbxJdbcPlugin {
         JsonNode indexes = listIndexes(connection, database, schema, table);
 
         JsonNode foreignKeys;
+        String tableComment;
         try (Connection conn = openConnection(connection)) {
             DatabaseMetaData meta = conn.getMetaData();
             JdbcDriverQuirks quirks = driverQuirks(connection);
@@ -6201,6 +6265,7 @@ public final class DbxJdbcPlugin {
             if (foreignKeys.isEmpty() && isSybaseConnection(connection) && schemaPattern != null) {
                 foreignKeys = listGenericForeignKeys(meta, catalog, null, table);
             }
+            tableComment = findGenericTableComment(meta, catalog, schemaPattern, table, isSybaseConnection(connection));
         }
 
         String source = GenericJdbcDdlBuilder.buildTableDdl(
@@ -6208,7 +6273,8 @@ public final class DbxJdbcPlugin {
             table,
             columns,
             indexes,
-            foreignKeys
+            foreignKeys,
+            tableComment
         );
         ObjectNode item = MAPPER.createObjectNode();
         item.put("name", table);
@@ -6216,6 +6282,80 @@ public final class DbxJdbcPlugin {
         putNullable(item, "schema", emptyToNull(schema));
         item.put("source", source);
         return item;
+    }
+
+    // A matching table without a remark is a successful lookup. Retrying it with
+    // a broader catalog or schema can copy another table's comment into the DDL.
+    private record TableCommentMatch(String comment) {}
+
+    static String findGenericTableComment(
+        DatabaseMetaData meta,
+        String catalog,
+        String schema,
+        String table,
+        boolean allowNullSchema
+    ) {
+        if (table == null || table.isBlank()) {
+            return null;
+        }
+        JdbcMetadataIdentity target = new JdbcMetadataIdentity(catalog, schema, table);
+        String escapedSchema = escapeJdbcMetadataPattern(meta, schema);
+        String escapedTable = escapeJdbcMetadataPattern(meta, table);
+        String[] catalogs = catalog == null ? new String[] { null } : new String[] { catalog, null };
+        String[] schemas = allowNullSchema && schema != null
+            ? new String[] { escapedSchema, null } : new String[] { escapedSchema };
+        for (String currentCatalog : catalogs) {
+            for (String pattern : schemas) {
+                TableCommentMatch match = readGenericTableComment(meta, target, currentCatalog, pattern, escapedTable);
+                // Some JDBC wrappers compare the pattern literally. Only retry
+                // a miss, and still validate the original qualified identity.
+                if (match == null && (!escapedTable.equals(table) || (pattern != null && !pattern.equals(schema)))) {
+                    match = readGenericTableComment(meta, target, currentCatalog, pattern == null ? null : schema, table);
+                }
+                if (match != null) {
+                    return match.comment();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static TableCommentMatch readGenericTableComment(
+        DatabaseMetaData meta,
+        JdbcMetadataIdentity target,
+        String catalog,
+        String schemaPattern,
+        String tablePattern
+    ) {
+        try (ResultSet rs = meta.getTables(catalog, schemaPattern, tablePattern, null)) {
+            TableCommentMatch best = null;
+            boolean exact = false;
+            boolean ambiguous = false;
+            while (rs != null && rs.next()) {
+                String name = rs.getString("TABLE_NAME");
+                if (name == null || !name.equalsIgnoreCase(target.table())) {
+                    continue;
+                }
+                String owner = metadataIdentityValue(rs, "TABLE_SCHEM", null, true);
+                String database = metadataIdentityValue(rs, "TABLE_CAT", null, true);
+                if ((target.schema() != null && owner != null && !target.schema().equals(owner))
+                    || (target.catalog() != null && database != null && !target.catalog().equals(database))) {
+                    continue;
+                }
+                boolean candidateExact = name.equals(target.table());
+                if (best == null || (candidateExact && !exact)) {
+                    best = new TableCommentMatch(emptyToNull(rs.getString("REMARKS")));
+                    exact = candidateExact;
+                    ambiguous = false;
+                } else if (candidateExact == exact) {
+                    ambiguous = true;
+                }
+            }
+            return ambiguous ? new TableCommentMatch(null) : best;
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            // Table comments are optional detail; generic DDL must still succeed.
+            return null;
+        }
     }
 
     private static JsonNode listGenericForeignKeys(DatabaseMetaData meta, String catalog, String schemaPattern, String table) {

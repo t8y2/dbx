@@ -39,6 +39,13 @@ profiles:
     port: 6379
     user: ""
     category: document
+  - id: valkey
+    dbType: redis
+    label: Valkey
+    icon: valkey
+    port: 6379
+    user: ""
+    category: document
   - id: sqlite
     dbType: sqlite
     label: SQLite
@@ -244,11 +251,16 @@ profiles:
   - id: polardb
     dbType: mysql
     label: PolarDB
-    pickerLabel: PolarDB (MySQL)
     icon: polardb
     port: 3306
     user: root
     category: domestic
+  - id: polardb-postgres
+    dbType: postgres
+    label: PolarDB (PostgreSQL)
+    icon: polardb
+    port: 5432
+    user: postgres
   - id: greatsql
     dbType: mysql
     label: GreatSQL
@@ -637,6 +649,13 @@ profiles:
     port: 6041
     user: root
     category: timeseries
+  - id: cnosdb
+    dbType: cnosdb
+    label: CnosDB
+    icon: cnosdb
+    port: 8902
+    user: root
+    category: timeseries
   - id: xugu
     dbType: xugu
     label: 虚谷 XuguDB
@@ -650,6 +669,7 @@ profiles:
     icon: iotdb
     port: 6667
     user: root
+    urlParams: sql_dialect=table
     category: timeseries
   - id: etcd
     dbType: etcd

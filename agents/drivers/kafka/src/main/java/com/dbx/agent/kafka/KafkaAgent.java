@@ -8,6 +8,7 @@ import org.apache.kafka.common.*;
 import org.apache.kafka.common.acl.*;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.*;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.resource.PatternType;
 import org.apache.kafka.common.resource.ResourcePattern;
@@ -44,10 +45,16 @@ public final class KafkaAgent {
     private static final PrintStream JSON_RPC_OUT = System.out;
     private static final Gson GSON = new GsonBuilder().serializeNulls().create();
     private static final int DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+    // Kafka 3.9 calls Thread.join(timeout) in AdminClient.close. Zero waits indefinitely.
+    private static final Duration PROBE_CLOSE_TIMEOUT = Duration.ofMillis(100);
     private static final int MAX_GROUP_QUERY_ADMINS = 12;
     private static final int GROUPS_PER_QUERY_ADMIN = 16;
     private static final int MAX_PEEK_MESSAGE_COUNT = 100;
     private static final int MAX_PEEK_SCAN_RECORDS = 1_000;
+    // Keyword search may skip many non-matching records, so allow a wider bounded scan
+    // and larger poll batches while still keeping wall-clock and record caps strict.
+    private static final int MAX_KEYWORD_PEEK_SCAN_RECORDS = 5_000;
+    private static final int KEYWORD_PEEK_POLL_RECORDS = 500;
     // 最新优先回扫时每批向窗口左侧推进的记录数，凑满配额或扫到窗口起点即停。
     private static final int REVERSE_PEEK_BATCH_RECORDS = 500;
     private static final int DEFAULT_SESSION_TIMEOUT_MS = 30_000;
@@ -69,13 +76,14 @@ public final class KafkaAgent {
 
     private static final List<String> CAPABILITIES = Collections.unmodifiableList(Arrays.asList(
         "mq_connect", "mq_test_connection", "mq_topics", "mq_consumer_groups",
-        "mq_messages", "mq_acl", "mq_config", "mq_monitoring"
+        "mq_messages", "mq_acl", "mq_config", "mq_monitoring", "kafka_bootstrap_broker_routing"
     ));
 
     private static AdminClient adminClient;
     private static final List<AdminClient> groupQueryAdmins = new ArrayList<>();
     private static KafkaProducer<String, byte[]> producer;
     private static JsonObject activeConnection;
+    private static KafkaBrokerRouting activeBrokerRouting;
     private static volatile boolean shutdownRequested;
 
     private KafkaAgent() {}
@@ -160,7 +168,8 @@ public final class KafkaAgent {
                 yield Collections.singletonMap("ok", true);
             }
             // Topic management
-            case "mq_list_topics" -> listTopics(params);
+            case "mq_list_topics" -> listTopics(requireAdmin(), requestTimeout(params));
+            case "mq_get_topic_message_counts" -> getTopicMessageCounts(params);
             case "mq_create_topic" -> createTopic(params);
             case "mq_delete_topic" -> deleteTopic(params);
             case "mq_update_partitions" -> updatePartitions(params);
@@ -199,6 +208,7 @@ public final class KafkaAgent {
 
     private static Object connect(JsonObject params) throws Exception {
         JsonObject conn = resolveBrokerConnection(connectionObject(params));
+        KafkaBrokerRouting routing = brokerRouting(conn);
         boolean previousReverseDnsMode = DbxInetAddressResolverProvider.setAvoidReverseDns(
             shouldAvoidSaslReverseDns(conn)
         );
@@ -206,20 +216,22 @@ public final class KafkaAgent {
         AdminClient nextAdmin = null;
         KafkaProducer<String, byte[]> nextProducer = null;
         try {
-            nextAdmin = buildAdminClient(conn);
-            // Verify connectivity
-            nextAdmin.describeCluster().clusterId().get(
-                intOrDefault(conn, "request_timeout_ms", DEFAULT_REQUEST_TIMEOUT_MS), TimeUnit.MILLISECONDS);
-            nextProducer = buildProducer(conn);
+            nextAdmin = routing.createClient(() -> buildAdminClient(conn));
+            int timeout = intOrDefault(conn, "connect_timeout_ms",
+                intOrDefault(conn, "request_timeout_ms", DEFAULT_REQUEST_TIMEOUT_MS));
+            probeCluster(nextAdmin, routing, timeout);
+            routing.stopRecording();
+            nextProducer = routing.createClient(() -> buildProducer(conn));
             closeClients();
             applyKerberosSystemProperties(conn);
             adminClient = nextAdmin;
             producer = nextProducer;
             activeConnection = conn.deepCopy();
+            activeBrokerRouting = routing;
             return Collections.singletonMap("ok", true);
         } catch (Exception e) {
             if (nextAdmin != null) {
-                nextAdmin.close(Duration.ofSeconds(5));
+                nextAdmin.close(PROBE_CLOSE_TIMEOUT);
             }
             if (nextProducer != null) {
                 nextProducer.close(Duration.ofSeconds(5));
@@ -232,18 +244,20 @@ public final class KafkaAgent {
 
     private static Object testConnection(JsonObject params) throws Exception {
         JsonObject conn = resolveBrokerConnection(connectionObject(params));
+        KafkaBrokerRouting routing = brokerRouting(conn);
         boolean previousReverseDnsMode = DbxInetAddressResolverProvider.setAvoidReverseDns(
             shouldAvoidSaslReverseDns(conn)
         );
         Map<String, String> previousKerberosSystemProperties = applyKerberosSystemProperties(conn);
         AdminClient probe = null;
         try {
-            probe = buildAdminClient(conn);
+            probe = routing.createClient(() -> buildAdminClient(conn));
             int timeout = intOrDefault(conn, "request_timeout_ms", DEFAULT_REQUEST_TIMEOUT_MS);
-            DescribeClusterResult cluster = probe.describeCluster();
-            String clusterId = cluster.clusterId().get(timeout, TimeUnit.MILLISECONDS);
-            Node controller = cluster.controller().get(timeout, TimeUnit.MILLISECONDS);
-            Collection<Node> brokers = cluster.nodes().get(timeout, TimeUnit.MILLISECONDS);
+            DescribeClusterResult cluster = probeCluster(probe, routing,
+                Math.min(timeout, intOrDefault(conn, "connect_timeout_ms", timeout)));
+            String clusterId = cluster.clusterId().get();
+            Node controller = cluster.controller().get();
+            Collection<Node> brokers = cluster.nodes().get();
 
             // Probe ACL support: try a describe operation and catch security errors.
             boolean aclEnabled = true;
@@ -272,10 +286,39 @@ public final class KafkaAgent {
             return result;
         } finally {
             if (probe != null) {
-                probe.close(Duration.ofSeconds(5));
+                probe.close(PROBE_CLOSE_TIMEOUT);
             }
             restoreKerberosSystemProperties(previousKerberosSystemProperties);
             DbxInetAddressResolverProvider.setAvoidReverseDns(previousReverseDnsMode);
+        }
+    }
+
+    private static KafkaBrokerRouting brokerRouting(JsonObject conn) {
+        if (!boolOrDefault(conn, "use_bootstrap_for_brokers", false)) {
+            return new KafkaBrokerRouting(null, true);
+        }
+        JsonObject properties = connectionProperties(conn);
+        String controllers = stringProperty(properties, "bootstrap.controllers");
+        if (controllers != null && !controllers.isBlank()) {
+            throw new IllegalArgumentException("Using the bootstrap address for broker connections is incompatible with bootstrap.controllers");
+        }
+        String configured = stringProperty(properties, AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG);
+        return new KafkaBrokerRouting(configured == null ? bootstrapServers(conn) : configured, true);
+    }
+
+    private static DescribeClusterResult probeCluster(AdminClient client, KafkaBrokerRouting routing, int timeoutMs)
+            throws Exception {
+        DescribeClusterResult cluster = client.describeCluster(new DescribeClusterOptions().timeoutMs(timeoutMs));
+        try {
+            routing.validateBrokerCount(cluster.nodes().get(timeoutMs, TimeUnit.MILLISECONDS).size());
+            return cluster;
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new TimeoutException(routing.timeoutMessage(timeoutMs), e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            if (e.getCause() instanceof TimeoutException) {
+                throw new TimeoutException(routing.timeoutMessage(timeoutMs), e);
+            }
+            throw e;
         }
     }
 
@@ -305,6 +348,7 @@ public final class KafkaAgent {
             producer = null;
         }
         activeConnection = null;
+        activeBrokerRouting = null;
         restoreKerberosSystemProperties(BASELINE_KERBEROS_SYSTEM_PROPERTIES);
     }
 
@@ -706,18 +750,20 @@ public final class KafkaAgent {
     // Topic management
     // -----------------------------------------------------------------------
 
-    private static Object listTopics(JsonObject params) throws Exception {
-        AdminClient admin = requireAdmin();
-        int timeout = requestTimeout(params);
+    static Object listTopics(Admin admin, int timeout) throws Exception {
+        long deadline = System.currentTimeMillis() + timeout;
         Collection<TopicListing> listings = admin.listTopics(new ListTopicsOptions().timeoutMs(timeout))
             .listings().get(timeout, TimeUnit.MILLISECONDS);
         return topicListResult(
             listings,
-            names -> admin.describeTopics(names).allTopicNames().get(timeout, TimeUnit.MILLISECONDS)
+            names -> admin.describeTopics(names).allTopicNames().get(remainingMillis(deadline), TimeUnit.MILLISECONDS)
         );
     }
 
-    static Object topicListResult(Collection<TopicListing> listings, TopicDescriptionLoader descriptionLoader) throws Exception {
+    static Object topicListResult(
+        Collection<TopicListing> listings,
+        TopicDescriptionLoader descriptionLoader
+    ) throws Exception {
         if (listings.isEmpty()) {
             return Collections.singletonMap("topics", Collections.emptyList());
         }
@@ -759,6 +805,92 @@ public final class KafkaAgent {
     @FunctionalInterface
     interface TopicDescriptionLoader {
         Map<String, TopicDescription> load(Set<String> names) throws Exception;
+    }
+
+    private static Map<String, Long> getTopicMessageCounts(JsonObject params) throws Exception {
+        Set<String> names = new LinkedHashSet<>();
+        for (JsonElement name : params.getAsJsonArray("topicNames")) {
+            names.add(name.getAsString());
+        }
+        if (names.isEmpty() || names.size() > 100) {
+            throw new IllegalArgumentException("Expected 1 to 100 Kafka topic names");
+        }
+        return getTopicMessageCounts(requireAdmin(), names, Math.min(requestTimeout(params), 2_000));
+    }
+
+    static Map<String, Long> getTopicMessageCounts(Admin admin, Set<String> names, int timeoutMs)
+        throws InterruptedException {
+        long start = System.currentTimeMillis();
+        long deadline = start + timeoutMs;
+        // Keep part of the request budget for offsets even if a topic description never arrives.
+        long descriptionDeadline = start + Math.max(1, timeoutMs / 2);
+        var futures = admin.describeTopics(names, new DescribeTopicsOptions().timeoutMs((int) remainingMillis(descriptionDeadline)))
+            .topicNameValues();
+        List<TopicDescription> descriptions = new ArrayList<>();
+        for (var future : futures.values()) {
+            try {
+                descriptions.add(future.get(Math.max(0, descriptionDeadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS));
+            } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+                // Other topics can still have usable metadata.
+            }
+        }
+        return loadTopicMessageCounts(admin, descriptions, deadline);
+    }
+
+    static Map<String, Long> loadTopicMessageCounts(
+        Admin admin,
+        Collection<TopicDescription> descriptions,
+        long deadline
+    ) throws InterruptedException {
+        Map<TopicPartition, OffsetSpec> earliestSpecs = new LinkedHashMap<>();
+        Map<TopicPartition, OffsetSpec> latestSpecs = new LinkedHashMap<>();
+        for (TopicDescription description : descriptions) {
+            for (TopicPartitionInfo partition : description.partitions()) {
+                TopicPartition key = new TopicPartition(description.name(), partition.partition());
+                earliestSpecs.put(key, OffsetSpec.earliest());
+                latestSpecs.put(key, OffsetSpec.latest());
+            }
+        }
+        if (earliestSpecs.isEmpty() || System.currentTimeMillis() >= deadline) return Collections.emptyMap();
+
+        ListOffsetsResult earliest;
+        ListOffsetsResult latest;
+        try {
+            earliest = admin.listOffsets(earliestSpecs, new ListOffsetsOptions().timeoutMs((int) remainingMillis(deadline)));
+            latest = admin.listOffsets(latestSpecs, new ListOffsetsOptions().timeoutMs((int) remainingMillis(deadline)));
+        } catch (RuntimeException error) {
+            logger().debug("Topic message estimates unavailable: {}", normalizeErrorMessage(error));
+            return Collections.emptyMap();
+        }
+
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (TopicDescription description : descriptions) {
+            if (description.partitions().isEmpty()) continue;
+            long count = 0;
+            boolean complete = true;
+            for (TopicPartitionInfo partition : description.partitions()) {
+                TopicPartition key = new TopicPartition(description.name(), partition.partition());
+                Long begin = readTopicOffset(earliest, key, deadline);
+                Long end = readTopicOffset(latest, key, deadline);
+                if (begin == null || end == null || begin < 0 || end < begin || end - begin > Long.MAX_VALUE - count) {
+                    complete = false;
+                    break;
+                }
+                count += end - begin;
+            }
+            if (complete) counts.put(description.name(), count);
+        }
+        return counts;
+    }
+
+    private static Long readTopicOffset(ListOffsetsResult result, TopicPartition partition, long deadline)
+        throws InterruptedException {
+        try {
+            return result.partitionResult(partition)
+                .get(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS).offset();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+            return null;
+        }
     }
 
     private static Object createTopic(JsonObject params) throws Exception {
@@ -871,7 +1003,7 @@ public final class KafkaAgent {
     private static Object legacyTopicStats(String name, int timeout) {
         Properties props = topicStatsConsumerProperties(activeConnection);
         Duration requestTimeout = Duration.ofMillis(timeout);
-        try (KafkaConsumer<String, byte[]> consumer = new KafkaConsumer<>(props)) {
+        try (KafkaConsumer<String, byte[]> consumer = activeBrokerRouting.createClient(() -> new KafkaConsumer<>(props))) {
             Map<String, List<PartitionInfo>> topics = consumer.listTopics(requestTimeout);
             requireExistingTopic(topics.keySet(), name);
             List<PartitionInfo> partitions = topics.get(name);
@@ -1104,7 +1236,7 @@ public final class KafkaAgent {
     private static List<Admin> consumerGroupAdmins(int groupCount) {
         int count = Math.min(MAX_GROUP_QUERY_ADMINS, (groupCount + GROUPS_PER_QUERY_ADMIN - 1) / GROUPS_PER_QUERY_ADMIN);
         while (groupQueryAdmins.size() < count - 1) {
-            groupQueryAdmins.add(buildAdminClient(activeConnection));
+            groupQueryAdmins.add(activeBrokerRouting.createClient(() -> buildAdminClient(activeConnection)));
         }
         List<Admin> admins = new ArrayList<>();
         admins.add(adminClient);
@@ -1347,22 +1479,27 @@ public final class KafkaAgent {
         descriptions.putAll(awaitGroupDescriptions(queries.descriptions(), groupIds, deadline, (groupId, message) -> snapshotErrors(errors, groupId).add("Consumer group details unavailable: " + message)));
 
         Map<String, Set<TopicPartition>> assignedPartitions = new HashMap<>();
+        Map<String, Map<TopicPartition, String>> consumerHostsByGroup = new HashMap<>();
         Set<TopicPartition> allPartitions = new LinkedHashSet<>();
         for (String groupId : groupIds) {
             Set<TopicPartition> assigned = new LinkedHashSet<>();
             ConsumerGroupDescription description = descriptions.get(groupId);
             if (description != null) {
                 for (MemberDescription member : description.members()) {
-                    assigned.addAll(member.assignment().topicPartitions());
+                    if (member != null && member.assignment() != null) {
+                        assigned.addAll(member.assignment().topicPartitions());
+                    }
                 }
             }
             assignedPartitions.put(groupId, assigned);
+            consumerHostsByGroup.put(groupId, snapshotConsumerHosts(description));
             allPartitions.addAll(assigned);
             allPartitions.addAll(committedOffsets.getOrDefault(groupId, Collections.emptyMap()).keySet());
         }
 
         Map<TopicPartition, Long> endOffsets = new HashMap<>();
         Map<TopicPartition, String> endOffsetErrors = new HashMap<>();
+        Map<String, KafkaFuture<TopicDescription>> topicDescriptions = startSnapshotTopicDescriptions(admin, allPartitions, deadline);
         if (!allPartitions.isEmpty()) {
             Map<TopicPartition, OffsetSpec> endOffsetSpecs = new LinkedHashMap<>();
             for (TopicPartition topicPartition : allPartitions) {
@@ -1391,6 +1528,7 @@ public final class KafkaAgent {
             }
         }
 
+        Map<TopicPartition, String> leaderHosts = snapshotLeaderHosts(topicDescriptions, allPartitions, deadline);
         List<Map<String, Object>> groups = new ArrayList<>();
         for (ConsumerGroupListing listing : sortedListings) {
             String groupId = listing.groupId();
@@ -1418,11 +1556,88 @@ public final class KafkaAgent {
                 committedOffsets.getOrDefault(groupId, Collections.emptyMap()),
                 committedOffsetsAvailable.getOrDefault(groupId, false),
                 endOffsets,
+                leaderHosts,
+                consumerHostsByGroup.getOrDefault(groupId, Map.of()),
                 errors.getOrDefault(groupId, new LinkedHashSet<>())
             ));
         }
 
         return Collections.singletonMap("groups", groups);
+    }
+
+    private static Map<String, KafkaFuture<TopicDescription>> startSnapshotTopicDescriptions(
+        Admin admin, Set<TopicPartition> partitions, long deadline
+    ) {
+        if (partitions.isEmpty() || deadline <= System.currentTimeMillis()) {
+            return Map.of();
+        }
+        Set<String> topics = partitions.stream().map(TopicPartition::topic).collect(Collectors.toSet());
+        try {
+            return admin.describeTopics(topics, new DescribeTopicsOptions().timeoutMs((int) remainingMillis(deadline)))
+                .topicNameValues();
+        } catch (RuntimeException error) {
+            logger().debug("Partition leaders unavailable: {}", normalizeErrorMessage(error));
+            return Map.of();
+        }
+    }
+
+    static Map<TopicPartition, String> snapshotLeaderHosts(
+        Map<String, KafkaFuture<TopicDescription>> descriptions, Set<TopicPartition> partitions, long deadline
+    ) {
+        Map<TopicPartition, String> hosts = new HashMap<>();
+        for (var entry : descriptions.entrySet()) {
+            KafkaFuture<TopicDescription> future = entry.getValue();
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0 && !future.isDone()) continue;
+            try {
+                for (TopicPartitionInfo info : future.get(Math.max(0L, remaining), TimeUnit.MILLISECONDS).partitions()) {
+                    TopicPartition partition = new TopicPartition(entry.getKey(), info.partition());
+                    Node leader = info.leader();
+                    if (partitions.contains(partition) && leader != null && !leader.isEmpty()) {
+                        hosts.put(partition, leader.host());
+                    }
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Exception error) {
+                // A denied or unavailable topic must not discard lag or another topic's leader.
+                logger().debug("Partition leaders unavailable for {}: {}", entry.getKey(), normalizeErrorMessage(error));
+            }
+        }
+        return hosts;
+    }
+
+    static Map<TopicPartition, String> snapshotConsumerHosts(ConsumerGroupDescription description) {
+        if (description == null || description.members() == null) {
+            return Map.of();
+        }
+        Map<TopicPartition, String> hosts = new HashMap<>();
+        for (MemberDescription member : description.members()) {
+            if (member == null || member.assignment() == null) {
+                continue;
+            }
+            String host = normalizeConsumerHost(member.host());
+            if (host == null) {
+                continue;
+            }
+            for (TopicPartition topicPartition : member.assignment().topicPartitions()) {
+                hosts.putIfAbsent(topicPartition, host);
+            }
+        }
+        return hosts;
+    }
+
+    static String normalizeConsumerHost(String host) {
+        if (host == null) {
+            return null;
+        }
+        String trimmed = host.trim();
+        // Kafka MemberDescription.host() comes from InetAddress.toString() (e.g. "/10.0.0.5").
+        if (trimmed.startsWith("/")) {
+            trimmed = trimmed.substring(1).trim();
+        }
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private static LinkedHashSet<String> snapshotErrors(
@@ -1441,6 +1656,8 @@ public final class KafkaAgent {
         Map<TopicPartition, OffsetAndMetadata> committedOffsets,
         boolean committedOffsetsAvailable,
         Map<TopicPartition, Long> endOffsets,
+        Map<TopicPartition, String> leaderHosts,
+        Map<TopicPartition, String> consumerHosts,
         Collection<String> errors
     ) {
         Set<TopicPartition> topicPartitions = new LinkedHashSet<>(assignedPartitions);
@@ -1471,6 +1688,8 @@ public final class KafkaAgent {
             Map<String, Object> partition = new LinkedHashMap<>();
             partition.put("topic", topicPartition.topic());
             partition.put("partition", topicPartition.partition());
+            partition.put("leaderHost", leaderHosts.get(topicPartition));
+            partition.put("consumerHost", consumerHosts.get(topicPartition));
             partition.put("currentOffset", currentOffset);
             partition.put("endOffset", endOffset);
             partition.put("lag", lag);
@@ -1729,6 +1948,8 @@ public final class KafkaAgent {
         Long startTimestamp = longOrNull(params, "timestamp");
         Long endTimestamp = longOrNull(params, "endTimestamp");
         String sortOrder = stringOrNull(params, "sortOrder");
+        String normalizedKeyword = normalizePeekKeyword(params);
+        boolean hasKeyword = normalizedKeyword != null;
         validatePeekRequest(
             startPosition, explicitStartPosition, partition, offset, startTimestamp, endTimestamp, sortOrder
         );
@@ -1740,15 +1961,15 @@ public final class KafkaAgent {
         if (conn == null) {
             throw new IllegalStateException("Kafka Agent is not connected");
         }
-        Properties props = peekConsumerProperties(conn, count);
+        Properties props = peekConsumerProperties(conn, count, hasKeyword);
         Duration requestTimeout = Duration.ofMillis(peekRequestTimeoutMs(conn, props));
 
-        try (KafkaConsumer<String, byte[]> consumer = new KafkaConsumer<>(props)) {
+        try (KafkaConsumer<String, byte[]> consumer = activeBrokerRouting.createClient(() -> new KafkaConsumer<>(props))) {
             List<TopicPartition> candidatePartitions = resolvePeekPartitions(
                 consumer, topic, partition, requestTimeout
             );
             if (candidatePartitions.isEmpty()) {
-                return peekMessagesResult(Collections.emptyList(), false);
+                return peekMessagesResult(Collections.emptyList(), false, hasKeyword ? 0 : null);
             }
 
             Map<TopicPartition, Long> beginningOffsets =
@@ -1799,22 +2020,29 @@ public final class KafkaAgent {
                 seekOffsets.put(tp, seekOffset);
             }
             if (readablePartitions.isEmpty()) {
-                return peekMessagesResult(Collections.emptyList(), false);
+                return peekMessagesResult(Collections.emptyList(), false, hasKeyword ? 0 : null);
             }
 
+            int scanLimit = peekScanLimit(count, readablePartitions.size(), startPosition, hasKeyword);
             int messagesPerPartition = startPosition == PeekStartPosition.LATEST
-                ? latestPeekMessagesPerPartition(count, readablePartitions.size())
-                : peekMessagesPerPartition(count, readablePartitions.size());
-            int scanLimit = peekScanLimit(count, readablePartitions.size(), startPosition);
+                ? latestPeekMessagesPerPartition(count, readablePartitions.size(), scanLimit)
+                // Key-routed matches often live on one partition; let any partition fill the page.
+                : (hasKeyword ? count : peekMessagesPerPartition(count, readablePartitions.size()));
             boolean latestBudgetLimited = startPosition == PeekStartPosition.LATEST
-                && latestPeekBudgetLimited(count, readablePartitions.size());
+                && messagesPerPartition < count;
             Map<TopicPartition, Long> snapshotEndOffsets = new LinkedHashMap<>();
             if (startPosition == PeekStartPosition.LATEST) {
+                int initialLatestWindow = hasKeyword
+                    ? Math.max(
+                        messagesPerPartition,
+                        Math.min(KEYWORD_PEEK_POLL_RECORDS, Math.max(1, scanLimit / readablePartitions.size()))
+                    )
+                    : messagesPerPartition;
                 for (TopicPartition tp : readablePartitions) {
                     long beginningOffset = beginningOffsets.getOrDefault(tp, 0L);
                     long endOffset = boundedEndOffsets.getOrDefault(tp, beginningOffset);
                     seekOffsets.put(tp, recentPeekStartOffset(
-                        beginningOffset, endOffset, messagesPerPartition
+                        beginningOffset, endOffset, initialLatestWindow
                     ));
                 }
             }
@@ -1842,12 +2070,19 @@ public final class KafkaAgent {
 
             long deadlineNs = System.nanoTime() + requestTimeout.toNanos();
             Duration pollTimeout = Duration.ofMillis(Math.min(500L, requestTimeout.toMillis()));
+            PeekRecordFilter keywordFilter = record -> recordMatchesKeyword(record, normalizedKeyword);
             PeekRecordFilter windowFilter = record -> recordIsBeforeEndOffset(record, snapshotEndOffsets)
-                && recordIsWithinEndTimestamp(record, endTimestamp);
+                && recordIsWithinEndTimestamp(record, endTimestamp)
+                && keywordFilter.include(record);
+            PeekPartitionPauser partitionPauser = tp -> consumer.pause(Collections.singleton(tp));
             PeekCollectionState collection;
             if (startPosition == PeekStartPosition.LATEST) {
                 collection = collectLatestPeekedMessages(
-                    consumer,
+                    timeout -> consumer.poll(timeout),
+                    consumer::position,
+                    consumer::seek,
+                    partitionPauser,
+                    keywordFilter,
                     readablePartitions,
                     beginningOffsets,
                     seekOffsets,
@@ -1864,6 +2099,7 @@ public final class KafkaAgent {
                     timeout -> consumer.poll(timeout),
                     consumer::position,
                     consumer::seek,
+                    partitionPauser,
                     windowFilter,
                     readablePartitions,
                     reverseWindowStarts,
@@ -1885,6 +2121,7 @@ public final class KafkaAgent {
                     timeout -> consumer.poll(timeout),
                     snapshotComplete,
                     windowFilter,
+                    partitionPauser,
                     collection,
                     scanLimit,
                     deadlineNs,
@@ -1894,14 +2131,25 @@ public final class KafkaAgent {
             List<Map<String, Object>> messages = sortAndLimitPeekedMessages(
                 collection.messages, count, newestFirst ? PeekStartPosition.LATEST : startPosition
             );
-            return peekMessagesResult(messages, collection.incomplete);
+            return peekMessagesResult(messages, collection.incomplete, hasKeyword ? collection.scannedRecords : null);
         }
     }
 
     static Map<String, Object> peekMessagesResult(List<Map<String, Object>> messages, boolean incomplete) {
+        return peekMessagesResult(messages, incomplete, null);
+    }
+
+    static Map<String, Object> peekMessagesResult(
+        List<Map<String, Object>> messages,
+        boolean incomplete,
+        Integer scannedCount
+    ) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("messages", messages);
         result.put("incomplete", incomplete);
+        if (scannedCount != null) {
+            result.put("scannedCount", scannedCount);
+        }
         return result;
     }
 
@@ -1940,6 +2188,10 @@ public final class KafkaAgent {
     }
 
     static Properties peekConsumerProperties(JsonObject conn, int count) {
+        return peekConsumerProperties(conn, count, false);
+    }
+
+    static Properties peekConsumerProperties(JsonObject conn, int count, boolean hasKeyword) {
         Properties props = new Properties();
         props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers(conn));
         applyConnectionProperties(conn, props);
@@ -1950,8 +2202,56 @@ public final class KafkaAgent {
             "org.apache.kafka.common.serialization.ByteArrayDeserializer");
         props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
         props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "none");
-        props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, count);
+        int pollRecords = hasKeyword ? Math.max(count, KEYWORD_PEEK_POLL_RECORDS) : count;
+        props.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, pollRecords);
         return props;
+    }
+
+    static String normalizePeekKeyword(JsonObject params) {
+        String raw = stringOrNull(params, "keyword");
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        return trimmed.isEmpty() ? null : trimmed.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Case-insensitive substring match against Kafka key, headers (key or UTF-8 value),
+     * and payload (UTF-8 text when valid, otherwise Base64 matching message display).
+     */
+    static boolean recordMatchesKeyword(ConsumerRecord<String, byte[]> record, String normalizedKeyword) {
+        if (normalizedKeyword == null || normalizedKeyword.isEmpty()) {
+            return true;
+        }
+        if (containsIgnoreCase(record.key(), normalizedKeyword)) {
+            return true;
+        }
+        if (record.headers() != null) {
+            for (Header header : record.headers()) {
+                if (containsIgnoreCase(header.key(), normalizedKeyword)) {
+                    return true;
+                }
+                byte[] headerValue = header.value();
+                if (headerValue != null && headerValue.length > 0
+                    && containsIgnoreCase(new String(headerValue, StandardCharsets.UTF_8), normalizedKeyword)) {
+                    return true;
+                }
+            }
+        }
+        byte[] value = record.value();
+        if (value != null && value.length > 0) {
+            String text = tryDecodeUtf8(value);
+            String payload = text != null ? text : Base64.getEncoder().encodeToString(value);
+            if (containsIgnoreCase(payload, normalizedKeyword)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean containsIgnoreCase(String candidate, String normalizedKeyword) {
+        return candidate != null && candidate.toLowerCase(Locale.ROOT).contains(normalizedKeyword);
     }
 
     /**
@@ -1973,6 +2273,7 @@ public final class KafkaAgent {
             poller,
             state -> state.allPartitionQuotasSatisfied() || caughtUpChecker.allPartitionsCaughtUp(),
             recordFilter,
+            ignored -> { },
             collection,
             maxScanRecords,
             deadlineNs,
@@ -1985,6 +2286,7 @@ public final class KafkaAgent {
         PeekRecordPoller poller,
         PeekCollectionCompletionChecker completionChecker,
         PeekRecordFilter recordFilter,
+        PeekPartitionPauser partitionPauser,
         PeekCollectionState collection,
         int maxScanRecords,
         long deadlineNs,
@@ -2016,7 +2318,11 @@ public final class KafkaAgent {
                     continue;
                 }
                 collection.messages.add(peekedMessageFromRecord(record));
-                collection.remainingByPartition.put(partition, remaining - 1);
+                int nextRemaining = remaining - 1;
+                collection.remainingByPartition.put(partition, nextRemaining);
+                if (nextRemaining == 0) {
+                    partitionPauser.pause(partition);
+                }
             }
         }
         return completionChecker.isComplete(collection);
@@ -2046,6 +2352,7 @@ public final class KafkaAgent {
             poller,
             positionReader,
             seeker,
+            ignored -> { },
             recordFilter,
             partitions,
             windowStartOffsets,
@@ -2062,6 +2369,7 @@ public final class KafkaAgent {
         PeekRecordPoller poller,
         PeekBatchPositionReader positionReader,
         PeekBatchSeeker seeker,
+        PeekPartitionPauser partitionPauser,
         PeekRecordFilter recordFilter,
         List<TopicPartition> partitions,
         Map<TopicPartition, Long> windowStartOffsets,
@@ -2100,11 +2408,17 @@ public final class KafkaAgent {
                 collection.scannedRecords++;
                 TopicPartition partition = new TopicPartition(record.topic(), record.partition());
                 int remaining = collection.remainingByPartition.getOrDefault(partition, 0);
-                if (remaining <= 0 || !recordFilter.include(record)) {
+                if (remaining <= 0
+                    || !recordIsBeforeEndOffset(record, batchEnds)
+                    || !recordFilter.include(record)) {
                     continue;
                 }
                 collection.messages.add(peekedMessageFromRecord(record));
-                collection.remainingByPartition.put(partition, remaining - 1);
+                int nextRemaining = remaining - 1;
+                collection.remainingByPartition.put(partition, nextRemaining);
+                if (nextRemaining == 0) {
+                    partitionPauser.pause(partition);
+                }
             }
             // Seek backward only after the current batch is fully consumed; seeking earlier
             // would drop buffered records that poll has not returned yet.
@@ -2114,7 +2428,11 @@ public final class KafkaAgent {
                 }
                 long floor = windowStartOffsets.getOrDefault(partition, 0L);
                 long batchStart = batchStarts.get(partition);
-                if (positionReader.position(partition) < batchEnds.get(partition) || batchStart <= floor) {
+                if (positionReader.position(partition) < batchEnds.get(partition)) {
+                    continue;
+                }
+                if (batchStart <= floor) {
+                    partitionPauser.pause(partition);
                     continue;
                 }
                 long previousStart = Math.max(floor, batchStart - REVERSE_PEEK_BATCH_RECORDS);
@@ -2156,11 +2474,15 @@ public final class KafkaAgent {
     }
 
     /**
-     * Starts at the snapshot tail and widens backward when compacted or retained-offset gaps
-     * leave a partition short of its record quota.
+     * Starts at the snapshot tail and widens backward when compacted offsets, retained-offset
+     * gaps, or keyword filtering leave a partition short of its record quota.
      */
-    private static PeekCollectionState collectLatestPeekedMessages(
-        KafkaConsumer<String, byte[]> consumer,
+    static PeekCollectionState collectLatestPeekedMessages(
+        PeekRecordPoller poller,
+        PeekBatchPositionReader positionReader,
+        PeekBatchSeeker seeker,
+        PeekPartitionPauser partitionPauser,
+        PeekRecordFilter recordFilter,
         List<TopicPartition> partitions,
         Map<TopicPartition, Long> beginningOffsets,
         Map<TopicPartition, Long> initialSeekOffsets,
@@ -2184,13 +2506,14 @@ public final class KafkaAgent {
             PeekCollectionCompletionChecker rangeComplete = state -> allPeekPartitionsComplete(
                 partitions,
                 state.remainingByPartition,
-                currentPeekPositions(consumer, partitions),
+                currentPeekPositions(positionReader, partitions),
                 rangeEndOffsets
             );
             if (!collectLatestPeekRange(
-                timeout -> consumer.poll(timeout),
+                poller,
                 rangeComplete,
-                record -> recordIsBeforeEndOffset(record, rangeEndOffsets),
+                rangeEndOffsets,
+                recordFilter,
                 collection,
                 maxScanRecords,
                 deadlineNs,
@@ -2206,11 +2529,13 @@ public final class KafkaAgent {
             boolean expanded = false;
             for (TopicPartition partition : partitions) {
                 if (collection.remainingByPartition.getOrDefault(partition, 0) <= 0) {
+                    partitionPauser.pause(partition);
                     continue;
                 }
                 long beginningOffset = beginningOffsets.getOrDefault(partition, 0L);
                 long currentStart = rangeStartOffsets.getOrDefault(partition, beginningOffset);
                 if (currentStart <= beginningOffset) {
+                    partitionPauser.pause(partition);
                     continue;
                 }
                 long nextStart = previousLatestPeekStartOffset(
@@ -2221,7 +2546,7 @@ public final class KafkaAgent {
                 rangeEndOffsets.put(partition, currentStart);
                 rangeStartOffsets.put(partition, nextStart);
                 rangeWidths.put(partition, Math.max(1L, currentStart - nextStart));
-                consumer.seek(partition, nextStart);
+                seeker.seek(partition, nextStart);
                 expanded = true;
             }
             if (!expanded) {
@@ -2238,6 +2563,7 @@ public final class KafkaAgent {
     private static boolean collectLatestPeekRange(
         PeekRecordPoller poller,
         PeekCollectionCompletionChecker rangeComplete,
+        Map<TopicPartition, Long> rangeEndOffsets,
         PeekRecordFilter recordFilter,
         PeekCollectionState collection,
         int maxScanRecords,
@@ -2258,6 +2584,11 @@ public final class KafkaAgent {
                 : pollTimeout;
             ConsumerRecords<String, byte[]> records = poller.poll(timeout);
             for (ConsumerRecord<String, byte[]> record : records) {
+                // Skip records past the current slice's end offset (already scanned in a
+                // newer slice or appended after snapshot) without double-counting them.
+                if (!recordIsBeforeEndOffset(record, rangeEndOffsets)) {
+                    continue;
+                }
                 if (collection.scannedRecords >= maxScanRecords) {
                     commitLatestPeekRange(rangeMessages, collection);
                     return false;
@@ -2321,9 +2652,16 @@ public final class KafkaAgent {
         KafkaConsumer<String, byte[]> consumer,
         List<TopicPartition> partitions
     ) {
+        return currentPeekPositions(consumer::position, partitions);
+    }
+
+    private static Map<TopicPartition, Long> currentPeekPositions(
+        PeekBatchPositionReader positionReader,
+        List<TopicPartition> partitions
+    ) {
         Map<TopicPartition, Long> positions = new LinkedHashMap<>();
         for (TopicPartition partition : partitions) {
-            positions.put(partition, consumer.position(partition));
+            positions.put(partition, positionReader.position(partition));
         }
         return positions;
     }
@@ -2392,11 +2730,16 @@ public final class KafkaAgent {
         void seek(TopicPartition partition, long offset);
     }
 
-    private static final class PeekCollectionState {
-        private final List<Map<String, Object>> messages = new ArrayList<>();
+    @FunctionalInterface
+    interface PeekPartitionPauser {
+        void pause(TopicPartition partition);
+    }
+
+    static final class PeekCollectionState {
+        final List<Map<String, Object>> messages = new ArrayList<>();
         private final Map<TopicPartition, Integer> remainingByPartition = new HashMap<>();
-        private int scannedRecords;
-        private boolean incomplete;
+        int scannedRecords;
+        boolean incomplete;
 
         private PeekCollectionState(List<TopicPartition> partitions, int messagesPerPartition) {
             for (TopicPartition partition : partitions) {
@@ -2585,18 +2928,28 @@ public final class KafkaAgent {
     }
 
     static int peekScanLimit(int count, int readablePartitionCount) {
-        return peekScanLimit(count, readablePartitionCount, PeekStartPosition.EARLIEST);
+        return peekScanLimit(count, readablePartitionCount, PeekStartPosition.EARLIEST, false);
     }
 
     static int peekScanLimit(int count, int readablePartitionCount, PeekStartPosition startPosition) {
+        return peekScanLimit(count, readablePartitionCount, startPosition, false);
+    }
+
+    static int peekScanLimit(
+        int count,
+        int readablePartitionCount,
+        PeekStartPosition startPosition,
+        boolean hasKeyword
+    ) {
+        int scanLimit = hasKeyword ? MAX_KEYWORD_PEEK_SCAN_RECORDS : MAX_PEEK_SCAN_RECORDS;
         if (startPosition == PeekStartPosition.LATEST
-            && readablePartitionCount > MAX_PEEK_SCAN_RECORDS) {
+            && readablePartitionCount > scanLimit) {
             throw new IllegalArgumentException(
-                "Kafka topic has more than " + MAX_PEEK_SCAN_RECORDS
+                "Kafka topic has more than " + scanLimit
                     + " readable partitions; select a partition to browse latest messages"
             );
         }
-        return MAX_PEEK_SCAN_RECORDS;
+        return scanLimit;
     }
 
     /**
@@ -2605,14 +2958,18 @@ public final class KafkaAgent {
      * partitions and the response is marked incomplete.
      */
     static int latestPeekMessagesPerPartition(int count, int readablePartitionCount) {
+        return latestPeekMessagesPerPartition(count, readablePartitionCount, MAX_PEEK_SCAN_RECORDS);
+    }
+
+    static int latestPeekMessagesPerPartition(int count, int readablePartitionCount, int scanLimit) {
         int safePartitionCount = Math.max(1, readablePartitionCount);
-        if (safePartitionCount > MAX_PEEK_SCAN_RECORDS) {
+        if (safePartitionCount > scanLimit) {
             throw new IllegalArgumentException(
-                "Kafka topic has more than " + MAX_PEEK_SCAN_RECORDS
+                "Kafka topic has more than " + scanLimit
                     + " readable partitions; select a partition to browse latest messages"
             );
         }
-        return Math.min(count, MAX_PEEK_SCAN_RECORDS / safePartitionCount);
+        return Math.min(count, scanLimit / safePartitionCount);
     }
 
     static boolean latestPeekBudgetLimited(int count, int readablePartitionCount) {

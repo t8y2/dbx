@@ -880,6 +880,12 @@ pub async fn drop_collection(client: &Client, database: &str, collection: &str) 
     client.database(database).collection::<Document>(collection).drop().await.map_err(|e| e.to_string())
 }
 
+pub async fn create_collection(client: &Client, database: &str, collection: &str) -> Result<(), String> {
+    let database = validate_mongo_namespace_name(database, "Database")?;
+    let collection = validate_mongo_namespace_name(collection, "Collection")?;
+    client.database(database).create_collection(collection).await.map_err(|e| e.to_string())
+}
+
 /// MongoDB namespace identifiers must reach the server unchanged. In
 /// particular, a collection name may legitimately contain leading or trailing
 /// whitespace, so validation only rejects the empty identifier.
@@ -3217,7 +3223,7 @@ fn agent_insert_error(value: &serde_json::Value) -> MongoBulkWriteError {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn for_each_find_document(
+pub async fn find_document_cursor(
     client: &Client,
     database: &str,
     collection: &str,
@@ -3226,8 +3232,7 @@ pub async fn for_each_find_document(
     sort: Option<&str>,
     collation: Option<&str>,
     batch_size: u32,
-    mut on_document: impl FnMut(Document) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<mongodb::Cursor<Document>, String> {
     let col = client.database(database).collection::<Document>(collection);
     let filter_doc = parse_optional_filter_document(filter)?.unwrap_or_default();
     let mut find = col.find(filter_doc).batch_size(batch_size);
@@ -3240,7 +3245,23 @@ pub async fn for_each_find_document(
     if let Some(collation) = parse_find_collation(collation)? {
         find = find.collation(collation);
     }
-    let mut cursor = find.await.map_err(|error| error.to_string())?;
+    find.await.map_err(|error| error.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn for_each_find_document(
+    client: &Client,
+    database: &str,
+    collection: &str,
+    filter: Option<&str>,
+    projection: Option<&str>,
+    sort: Option<&str>,
+    collation: Option<&str>,
+    batch_size: u32,
+    mut on_document: impl FnMut(Document) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut cursor =
+        find_document_cursor(client, database, collection, filter, projection, sort, collation, batch_size).await?;
     while cursor.advance().await.map_err(|error| error.to_string())? {
         let document = cursor.deserialize_current().map_err(|error| error.to_string())?;
         on_document(document)?;

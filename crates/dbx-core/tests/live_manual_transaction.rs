@@ -94,6 +94,28 @@ async fn live_manual_transaction_postgres_preserves_typed_selects_and_empty_meta
 
 #[tokio::test]
 #[ignore = "requires DBX_LIVE_MANUAL_TXN_POSTGRES_* env vars pointing at writable PostgreSQL"]
+async fn live_manual_transaction_postgres_shows_why_commit_failed() {
+    let config = live_config("DBX_LIVE_MANUAL_TXN_POSTGRES", DatabaseType::Postgres, 5432);
+    let database = config.database.clone().expect("database");
+    let (state, db_path) = app_state_with_config(config.clone()).await;
+
+    // A deferred constraint is checked by COMMIT. The temporary table goes with the session.
+    let txn = begin_manual_transaction(&state, &config.id, &database, None, None).await.expect("begin");
+    for sql in [
+        "CREATE TEMP TABLE dbx_deferred (id int CONSTRAINT dbx_once UNIQUE DEFERRABLE INITIALLY DEFERRED)",
+        "INSERT INTO dbx_deferred VALUES (1), (1)",
+    ] {
+        execute_in_manual_transaction(&state, &txn, sql, &database, None, Some(10)).await.expect(sql);
+    }
+    let error = commit_manual_transaction(&state, &txn).await.expect_err("the constraint is violated");
+    assert!(error.starts_with("COMMIT failed: ERROR: ") && error.contains("dbx_once"), "{error}");
+    assert!(error.contains("SQLSTATE 23505"), "{error}");
+
+    let _ = std::fs::remove_file(db_path);
+}
+
+#[tokio::test]
+#[ignore = "requires DBX_LIVE_MANUAL_TXN_POSTGRES_* env vars pointing at writable PostgreSQL"]
 async fn live_postgres_backup_snapshot_streams_after_server_deallocates_statements() {
     let config = live_config("DBX_LIVE_MANUAL_TXN_POSTGRES", DatabaseType::Postgres, 5432);
     let database = config.database.clone().expect("database");
@@ -541,6 +563,57 @@ async fn live_manual_transaction_mysql_streams_with_row_limit() {
     assert_eq!(limited[0].columns, vec!["id"]);
     assert_eq!(limited[0].rows.len(), 2);
     assert!(limited[0].truncated);
+
+    rollback_manual_transaction(&state, &txn).await.expect("rollback");
+    let _ = std::fs::remove_file(db_path);
+}
+
+#[tokio::test]
+#[ignore = "requires DBX_LIVE_MANUAL_TXN_MYSQL_* env vars pointing at writable MySQL"]
+async fn live_manual_transaction_mysql_dml_reports_execution_time() {
+    let config = live_config("DBX_LIVE_MANUAL_TXN_MYSQL", DatabaseType::Mysql, 3306);
+    let database = config.database.clone().expect("database");
+    let (state, db_path) = app_state_with_config(config.clone()).await;
+
+    let txn = begin_manual_transaction(&state, &config.id, &database, None, None).await.expect("begin");
+    // A temporary table keeps the write session-scoped, and SLEEP makes the
+    // measured duration observable instead of racing the 1 ms truncation.
+    execute_in_manual_transaction(
+        &state,
+        &txn,
+        "CREATE TEMPORARY TABLE dbx_execution_time_probe (id INT PRIMARY KEY, value INT)",
+        &database,
+        None,
+        Some(10),
+    )
+    .await
+    .expect("create temp table");
+    execute_in_manual_transaction(
+        &state,
+        &txn,
+        "INSERT INTO dbx_execution_time_probe (id, value) VALUES (1, 0)",
+        &database,
+        None,
+        Some(10),
+    )
+    .await
+    .expect("seed temp table");
+    let updated = execute_in_manual_transaction(
+        &state,
+        &txn,
+        "UPDATE dbx_execution_time_probe SET value = 1 WHERE id = 1 AND SLEEP(0.05) = 0",
+        &database,
+        None,
+        Some(10),
+    )
+    .await
+    .expect("update");
+    assert_eq!(updated[0].affected_rows, 1);
+    assert!(
+        updated[0].execution_time_ms >= 50,
+        "UPDATE must report its measured duration, got {} ms",
+        updated[0].execution_time_ms
+    );
 
     rollback_manual_transaction(&state, &txn).await.expect("rollback");
     let _ = std::fs::remove_file(db_path);

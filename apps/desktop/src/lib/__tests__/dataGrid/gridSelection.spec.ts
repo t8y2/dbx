@@ -9,6 +9,7 @@ describe("gridSelection", () => {
       numericCount: 0,
       sum: "0",
       average: null,
+      median: null,
       min: null,
       max: null,
       distinctCount: 0,
@@ -30,6 +31,7 @@ describe("gridSelection", () => {
       numericCount: 4,
       sum: "10",
       average: "2.5",
+      median: "2.5",
       min: "1",
       max: "4",
       distinctCount: 4,
@@ -51,10 +53,18 @@ describe("gridSelection", () => {
       numericCount: 3,
       sum: "105.5",
       average: "35.166666666667",
+      median: "3",
       min: "2.5",
       max: "100",
       distinctCount: 3,
     });
+  });
+
+  it("includes repeated values and preserves exact midpoints", () => {
+    const median = (...values: string[]) => summarizeSelection({ columns: ["value"], rows: values.map((value) => [value]) }).median;
+    expect(median("9", "-1.25", "-1.25", "4", "-1.25")).toBe("-1.25");
+    expect(median("-1.25", "-2")).toBe("-1.625");
+    expect(median("9007199254740994", "9007199254740993")).toBe("9007199254740993.5");
   });
 
   it("uses the same numeric participation rules for sum and average", () => {
@@ -69,6 +79,7 @@ describe("gridSelection", () => {
       numericCount: 0,
       sum: "0",
       average: null,
+      median: null,
       min: null,
       max: null,
       distinctCount: 0,
@@ -163,6 +174,7 @@ describe("gridSelection", () => {
       numericCount: 0,
       sum: "0",
       average: null,
+      median: null,
       min: null,
       max: null,
       distinctCount: 0,

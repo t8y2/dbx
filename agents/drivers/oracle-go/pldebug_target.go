@@ -46,8 +46,15 @@ func (a plDebugNativeArgument) interval() bool {
 func (a plDebugNativeArgument) scalar() bool {
 	return a.Level == 0 && a.TypeOwner == nil && a.TypeName == nil && a.TypeSubname == nil
 }
+func (a plDebugNativeArgument) cursorOutput() bool {
+	if a.Type != "REF CURSOR" || a.Level != 0 || a.Position <= 0 || a.Mode != "OUT" {
+		return false
+	}
+	return a.scalar() || a.TypeOwner != nil && *a.TypeOwner == "SYS" && a.TypeName != nil && *a.TypeName == "STANDARD" && a.TypeSubname != nil && *a.TypeSubname == "SYS_REFCURSOR"
+}
+
 func (a plDebugNativeArgument) adapted() bool {
-	return a.scalar() && (a.Type == "NUMBER" || a.Type == "VARCHAR2")
+	return a.cursorOutput() || a.scalar() && (a.Type == "NUMBER" || a.Type == "VARCHAR2")
 }
 
 func (a plDebugNativeArgument) decimalCarrier() bool {
@@ -134,6 +141,11 @@ func plDebugNativeRows(ctx context.Context, conn *sql.Conn, query string, args [
 	if err != nil {
 		return err
 	}
+	return plDebugReadNativeRows(rows, read)
+}
+
+func plDebugReadNativeRows(rows *sql.Rows, read func(*sql.Rows) error) error {
+	var err error
 	for rows.Next() {
 		if err = read(rows); err != nil {
 			break
@@ -301,6 +313,8 @@ func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plD
 	return result, nil
 }
 
+var plDebugMissingDefaulted = regexp.MustCompile(`(?i)\bORA-00904:[ \t]*(?:"DEFAULTED"|DEFAULTED)[ \t]*:`)
+
 func plDebugLoadNativeTargets(ctx context.Context, conn *sql.Conn, request plDebugNativeStart) (string, []plDebugNativeCandidate, error) {
 	typedRows, typedBytes := 0, 0
 	consumeTyped := func(value interface{}) error {
@@ -364,6 +378,10 @@ func plDebugLoadNativeTargets(ctx context.Context, conn *sql.Conn, request plDeb
 		return "", nil, err
 	}
 	candidates := []plDebugNativeCandidate{}
+	// Some legacy dictionaries lack DEFAULTED. Keep the flag unknown rather
+	// than allowing an input to be omitted without evidence of a default.
+	const argumentQuery = `SELECT ARGUMENT_NAME, POSITION, SEQUENCE, DATA_LEVEL, IN_OUT, DATA_TYPE, TYPE_OWNER, TYPE_NAME, TYPE_SUBNAME, %s FROM SYS.ALL_ARGUMENTS WHERE OWNER = :1 AND OBJECT_ID = :2 AND SUBPROGRAM_ID = :3 ORDER BY SEQUENCE`
+	defaultedColumn := "DEFAULTED"
 	for _, object := range objects {
 		filter := "PROCEDURE_NAME IS NULL"
 		args := []interface{}{owner, object.id, container, containerType}
@@ -394,14 +412,24 @@ func plDebugLoadNativeTargets(ctx context.Context, conn *sql.Conn, request plDeb
 		for _, id := range subprograms {
 			arguments := []plDebugNativeArgument{}
 			positions, sequences, names := map[int64]bool{}, map[int64]bool{}, map[string]bool{}
-			err = plDebugNativeRows(ctx, conn, `SELECT ARGUMENT_NAME, POSITION, SEQUENCE, DATA_LEVEL, IN_OUT, DATA_TYPE, TYPE_OWNER, TYPE_NAME, TYPE_SUBNAME, DEFAULTED FROM SYS.ALL_ARGUMENTS WHERE OWNER = :1 AND OBJECT_ID = :2 AND SUBPROGRAM_ID = :3 ORDER BY SEQUENCE`, []interface{}{owner, object.id, id}, func(rows *sql.Rows) error {
+			rows, err := conn.QueryContext(ctx, fmt.Sprintf(argumentQuery, defaultedColumn), owner, object.id, id)
+			if err != nil && defaultedColumn == "DEFAULTED" && plDebugMissingDefaulted.MatchString(err.Error()) {
+				defaultedColumn = "NULL AS DEFAULTED"
+				rows, err = conn.QueryContext(ctx, fmt.Sprintf(argumentQuery, defaultedColumn), owner, object.id, id)
+			}
+			if err != nil {
+				return "", nil, err
+			}
+			legacy := defaultedColumn != "DEFAULTED"
+			err = plDebugReadNativeRows(rows, func(rows *sql.Rows) error {
 				var name, mode, kind, typeOwner, typeName, typeSubname, defaulted sql.NullString
 				var position, sequence, level sql.NullInt64
 				if err := rows.Scan(&name, &position, &sequence, &level, &mode, &kind, &typeOwner, &typeName, &typeSubname, &defaulted); err != nil {
 					return err
 				}
 				a := plDebugNativeArgument{Name: plDebugNativeOptional(name), Position: position.Int64, Sequence: sequence.Int64, Level: level.Int64, Mode: plDebugNativeMode(mode.String), Type: plDebugNativeToken(kind.String), TypeOwner: plDebugNativeOptional(typeOwner), TypeName: plDebugNativeOptional(typeName), TypeSubname: plDebugNativeOptional(typeSubname), Defaulted: plDebugNativeOptional(defaulted)}
-				if position.Valid && sequence.Valid && level.Valid && a.Position == 1 && a.Sequence == 0 && a.Level == 0 && a.Name == nil && a.Type == "" && a.Mode == "IN" && a.TypeOwner == nil && a.TypeName == nil && a.TypeSubname == nil && a.Defaulted != nil && *a.Defaulted == "N" {
+				noDefault := (legacy && a.Defaulted == nil) || (a.Defaulted != nil && *a.Defaulted == "N")
+				if position.Valid && sequence.Valid && level.Valid && a.Position == 1 && a.Sequence == 0 && a.Level == 0 && a.Name == nil && a.Type == "" && a.Mode == "IN" && a.TypeOwner == nil && a.TypeName == nil && a.TypeSubname == nil && noDefault {
 					arguments = append(arguments, a)
 					return consumeTyped(a)
 				}
@@ -437,7 +465,7 @@ func plDebugLoadNativeTargets(ctx context.Context, conn *sql.Conn, request plDeb
 				if err != nil {
 					return "", nil, err
 				}
-				if len(arguments) != 1 || len(rows) != 1 || !plDebugLegacyNoArgumentsRow(rows[0]) {
+				if len(arguments) != 1 || len(rows) != 1 || !plDebugLegacyNoArgumentsRow(rows[0], legacy) {
 					return "", nil, errors.New("incomplete no-argument placeholder metadata")
 				}
 				candidate.NoArgumentPlaceholder = rows[0]

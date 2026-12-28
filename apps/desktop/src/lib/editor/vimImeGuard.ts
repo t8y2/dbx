@@ -33,6 +33,21 @@ function imeCommandKey(event: KeyboardEvent): string | undefined {
   return pair?.[event.shiftKey && pair.length > 1 ? 1 : 0];
 }
 
+function isImeCompositionKeydown(event: KeyboardEvent, view: EditorView): boolean {
+  return event.isComposing || event.keyCode === 229 || event.key === "Process" || event.key === "Unidentified" || view.compositionStarted || view.composing;
+}
+
+function insertModeExitEvent(event: KeyboardEvent): KeyboardEvent | null {
+  if (event.metaKey || event.altKey) return null;
+  if (!event.ctrlKey && (event.key === "Escape" || event.code === "Escape")) {
+    return new KeyboardEvent("keydown", { key: "Escape", code: "Escape", shiftKey: event.shiftKey });
+  }
+  if (event.ctrlKey && (event.key === "[" || event.code === "BracketLeft")) {
+    return new KeyboardEvent("keydown", { key: "[", code: "BracketLeft", ctrlKey: true, shiftKey: event.shiftKey });
+  }
+  return null;
+}
+
 /** Keep IME input on Vim's command path while normal/visual mode owns the editor. */
 export function createVimImeGuard({ EditorView, ViewPlugin }: Pick<ViewModule, "EditorView" | "ViewPlugin">, getCM: GetVimEditor): Extension {
   return [
@@ -48,13 +63,24 @@ export function createVimImeGuard({ EditorView, ViewPlugin }: Pick<ViewModule, "
         private keydown = (event: KeyboardEvent) => {
           const cm = getCM(this.view);
           const vim = cm?.state.vim;
-          if (!vim || vim.insertMode || vim.expectLiteralNext || cm.state.dialog || event.defaultPrevented) return;
-          if (event.ctrlKey || event.metaKey || event.altKey) return;
-          if (!event.isComposing && event.keyCode !== 229 && event.key !== "Process" && event.key !== "Unidentified" && !this.view.compositionStarted) return;
-          const key = imeCommandKey(event);
-          if (!key || key === "Dead") return;
+          if (!vim || cm.state.dialog || event.defaultPrevented) return;
+          if (!isImeCompositionKeydown(event, this.view)) return;
           const plugin = cm.state.vimPlugin;
           if (!plugin) return;
+
+          if (vim.insertMode) {
+            // CodeMirror also skips insert-mode Escape/Ctrl-[ when an IME drops
+            // compositionend and leaves EditorView.composing stuck true.
+            const exitEvent = insertModeExitEvent(event);
+            if (!exitEvent || !plugin.handleKey(exitEvent, this.view)) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+          }
+
+          if (vim.expectLiteralNext || event.ctrlKey || event.metaKey || event.altKey) return;
+          const key = imeCommandKey(event);
+          if (!key || key === "Dead") return;
           const handled = plugin.handleKey(new KeyboardEvent("keydown", { key, code: event.code, shiftKey: event.shiftKey }), this.view);
           if (!handled && key.length !== 1) return;
           // Even an unmapped printable key must not become SQL in normal mode.

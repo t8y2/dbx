@@ -281,20 +281,16 @@ pub fn select_strategy(
     }
 }
 
-fn strip_leading_comments(s: &str) -> &str {
-    let mut pos = 0;
-    for line in s.lines() {
-        let t = line.trim();
-        if t.is_empty() || t.starts_with("--") {
-            pos += line.len() + 1; // +1 for newline
-        } else {
-            break;
+fn strip_leading_comments(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if !s.starts_with("--") {
+            return s;
         }
-    }
-    if pos >= s.len() {
-        ""
-    } else {
-        s[pos..].trim_start()
+        let Some(end) = s.find(['\r', '\n']) else {
+            return "";
+        };
+        s = &s[end..];
     }
 }
 
@@ -344,10 +340,23 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
     let mut current = String::new();
     let mut in_string = false;
     let mut string_char = ' ';
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
     let mut chars = sql.chars().peekable();
 
     while let Some(ch) = chars.next() {
-        if in_string {
+        if in_line_comment {
+            current.push(ch);
+            if matches!(ch, '\r' | '\n') {
+                in_line_comment = false;
+            }
+        } else if in_block_comment {
+            current.push(ch);
+            if ch == '*' && chars.peek() == Some(&'/') {
+                current.push(chars.next().unwrap());
+                in_block_comment = false;
+            }
+        } else if in_string {
             current.push(ch);
             if ch == string_char {
                 // SQL escaped quote: '' or "" stays inside the string.
@@ -357,6 +366,15 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
                     in_string = false;
                 }
             }
+        } else if ch == '-' && chars.peek() == Some(&'-') {
+            // Quotes and semicolons inside comments must not change state.
+            in_line_comment = true;
+            current.push(ch);
+            current.push(chars.next().unwrap());
+        } else if ch == '/' && chars.peek() == Some(&'*') {
+            in_block_comment = true;
+            current.push(ch);
+            current.push(chars.next().unwrap());
         } else if ch == '\'' || ch == '"' {
             in_string = true;
             string_char = ch;
@@ -2383,6 +2401,45 @@ mod tests {
         let sql = "CREATE TABLE a (id INT);\nSELECT 1";
         let stmts = split_sql_statements(sql);
         assert_eq!(stmts.len(), 2);
+    }
+
+    #[test]
+    fn split_sql_statements_ignores_quotes_and_semicolons_in_comments() {
+        for (sql, expected) in [
+            (
+                "-- Drop table: user's\nDROP TABLE \"user's\";\nCREATE TABLE b (id INT);",
+                vec!["-- Drop table: user's\nDROP TABLE \"user's\";", "\nCREATE TABLE b (id INT);"],
+            ),
+            (
+                "-- say \"hi\nDROP TABLE a;\nCREATE TABLE b (id INT);",
+                vec!["-- say \"hi\nDROP TABLE a;", "\nCREATE TABLE b (id INT);"],
+            ),
+            (
+                "/* it's; here */ DROP TABLE a;\nCREATE TABLE b (id INT);",
+                vec!["/* it's; here */ DROP TABLE a;", "\nCREATE TABLE b (id INT);"],
+            ),
+            ("-- a; b\nSELECT 1;", vec!["-- a; b\nSELECT 1;"]),
+            (
+                "INSERT INTO t VALUES ('-- not a comment; x');\nINSERT INTO t VALUES ('/* nope; */');",
+                vec!["INSERT INTO t VALUES ('-- not a comment; x');", "\nINSERT INTO t VALUES ('/* nope; */');"],
+            ),
+            ("SELECT 10-1;\nSELECT 6/2;", vec!["SELECT 10-1;", "\nSELECT 6/2;"]),
+        ] {
+            assert_eq!(split_sql_statements(sql), expected, "sql={sql:?}");
+        }
+    }
+
+    #[test]
+    fn idempotent_wraps_every_statement_after_comment_with_quote() {
+        for eol in ["\n", "\r\n", "\r"] {
+            let sql = format!("-- Drop the user's old table{eol}-- Additional comment{eol}DROP TABLE old_t;{eol}-- Create table: b{eol}CREATE TABLE b (id INT);");
+            let result = apply_idempotent_strategy(&sql, DatabaseType::Mysql, IdempotentStrategy::IfNotExists);
+            assert!(
+                result.contains(&format!("-- Additional comment{eol}DROP TABLE IF EXISTS old_t;")),
+                "result={result}"
+            );
+            assert!(result.contains("CREATE TABLE IF NOT EXISTS b (id INT);"), "result={result}");
+        }
     }
 
     #[test]

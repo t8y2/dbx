@@ -16,6 +16,7 @@ public final class AgentProtocol {
     public static final String METHOD_VALIDATE_SESSION = "validate_session";
     public static final String METHOD_CANCEL_SESSION = "cancel_session";
     public static final String METHOD_TEST_CONNECTION = "test_connection";
+    public static final String METHOD_CHANGE_EXPIRED_PASSWORD = "change_expired_password";
     public static final String METHOD_CONNECTION_PARAMETERS = "connection_parameters";
     public static final String METHOD_VALIDATE_CONNECTION = "validate_connection";
     public static final String METHOD_CONNECTION_INFO = "connection_info";
@@ -27,6 +28,7 @@ public final class AgentProtocol {
     public static final String METHOD_COMPLETION_ASSISTANT_SEARCH_V1 = "completion_assistant_search_v1";
     public static final String METHOD_GET_OBJECT_SOURCE = "get_object_source";
     public static final String METHOD_GET_TABLE_DDL = "get_table_ddl";
+    public static final String METHOD_GET_TABLE_COMMENT = "get_table_comment";
     public static final String METHOD_GET_COLUMNS = "get_columns";
     public static final String METHOD_LIST_INDEXES = "list_indexes";
     public static final String METHOD_LIST_FOREIGN_KEYS = "list_foreign_keys";
@@ -57,6 +59,10 @@ public final class AgentProtocol {
     public static final String METHOD_LEGACY_JOB_STATUS = "legacy_job_status";
     public static final String METHOD_OPEN_NATIVE_JOB_SESSION = "open_native_job_session";
     public static final String METHOD_CLOSE_NATIVE_JOB_SESSION = "close_native_job_session";
+    public static final String METHOD_ORACLE_DATAPUMP_START = "oracle_datapump_start";
+    public static final String METHOD_ORACLE_DATAPUMP_STATUS = "oracle_datapump_status";
+    public static final String METHOD_ORACLE_DATAPUMP_STOP = "oracle_datapump_stop";
+    public static final String METHOD_ORACLE_DATAPUMP_CLOSE = "oracle_datapump_close";
     public static final String METHOD_DISCONNECT = "disconnect";
     public static final String METHOD_SHUTDOWN = "shutdown";
 
@@ -204,6 +210,8 @@ public final class AgentProtocol {
     public static final String CAPABILITY_NATIVE_JOB_LEGACY_OB_V1 = "native_job_legacy_ob_v1";
     public static final String CAPABILITY_NATIVE_JOB_SESSION_V1 = "native_job_session_v1";
     public static final String CAPABILITY_EXACT_METADATA_IDENTITY_V1 = "exact_metadata_identity_v1";
+    public static final String CAPABILITY_DATAPUMP_V1 = "datapump_v1";
+    public static final String CAPABILITY_QUERY_PAGE_BYTES_V1 = "query_page_bytes_v1";
     public static final String CAPABILITY_ZOOKEEPER_ENDPOINT_ROUTES = "zookeeper_endpoint_routes";
 
     public static final List<String> CAPABILITIES = Collections.unmodifiableList(Arrays.asList(
@@ -245,7 +253,9 @@ public final class AgentProtocol {
         CAPABILITY_MONGO_FIND_CURSOR,
         CAPABILITY_NATIVE_JOB_LEGACY_V1,
         CAPABILITY_NATIVE_JOB_SESSION_V1,
-        CAPABILITY_EXACT_METADATA_IDENTITY_V1
+        CAPABILITY_EXACT_METADATA_IDENTITY_V1,
+        CAPABILITY_DATAPUMP_V1,
+        CAPABILITY_QUERY_PAGE_BYTES_V1
     ));
 
     public static final List<String> MULTI_SESSION_CAPABILITIES;
@@ -342,6 +352,7 @@ public final class AgentProtocol {
 
         List<String> jdbcCapabilities = new java.util.ArrayList<>(MULTI_SESSION_CAPABILITIES);
         jdbcCapabilities.add(CAPABILITY_STRUCTURED_ERROR_V1);
+        jdbcCapabilities.add(CAPABILITY_QUERY_PAGE_BYTES_V1);
         MULTI_SESSION_JDBC_CAPABILITIES = Collections.unmodifiableList(jdbcCapabilities);
 
         List<String> jdbcAllCapabilities = new java.util.ArrayList<>(MULTI_SESSION_ALL_CAPABILITIES);
@@ -359,6 +370,17 @@ public final class AgentProtocol {
             METHOD_CLOSE_SESSION,
             METHOD_VALIDATE_SESSION,
             METHOD_CANCEL_SESSION
+        ));
+        int changeExpiredAt = methods.indexOf(METHOD_TEST_CONNECTION) + 1;
+        methods.add(changeExpiredAt, METHOD_CHANGE_EXPIRED_PASSWORD);
+        // Data Pump RPCs only exist in the multi-session (v2) protocol surface;
+        // inserted before disconnect to mirror the v2 contract file order.
+        int datapumpAt = methods.indexOf(METHOD_DISCONNECT);
+        methods.addAll(datapumpAt, Arrays.asList(
+            METHOD_ORACLE_DATAPUMP_START,
+            METHOD_ORACLE_DATAPUMP_STATUS,
+            METHOD_ORACLE_DATAPUMP_STOP,
+            METHOD_ORACLE_DATAPUMP_CLOSE
         ));
         MULTI_SESSION_METHODS = Collections.unmodifiableList(methods);
     }

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use crate::path_utils::expand_tilde;
@@ -22,6 +23,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, MissedTickBehavior};
 use tokio_util::task::AbortOnDropHandle;
+use zeroize::Zeroizing;
 
 #[cfg(test)]
 tokio::task_local! {
@@ -29,6 +31,7 @@ tokio::task_local! {
 }
 
 use crate::db::ssh_host_key::{HostKeyState, HostKeyVerifier};
+use crate::db::ssh_key_pem::{decrypt_legacy_encrypted_pem, LegacyPemError};
 use crate::db::ssh_prompt;
 use crate::models::connection::SshTunnelConfig;
 
@@ -487,7 +490,32 @@ pub async fn connect_and_authenticate(
     let connect_fut = async move {
         match proxy_stream {
             Some(stream) => client::connect_stream(config, stream, handler).await,
-            None => client::connect(config, (direct_host.as_str(), connect_port), handler).await,
+            None => {
+                let socket = match dbx_driver_support::dns_cache::connect_tcp_cached(
+                    &direct_host,
+                    connect_port,
+                    connect_timeout,
+                )
+                .await
+                {
+                    Ok(socket) => socket,
+                    Err(dbx_driver_support::dns_cache::TcpConnectError::Timeout) => {
+                        return Err(russh::Error::from(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "SSH TCP connection timed out",
+                        )));
+                    }
+                    Err(dbx_driver_support::dns_cache::TcpConnectError::Io(err)) => {
+                        return Err(russh::Error::from(err));
+                    }
+                };
+                if config.as_ref().nodelay {
+                    if let Err(err) = socket.set_nodelay(true) {
+                        log::warn!("SSH set_nodelay() failed: {err}");
+                    }
+                }
+                client::connect_stream(config, socket, handler).await
+            }
         }
     };
     tokio::pin!(connect_fut);
@@ -1155,17 +1183,36 @@ where
     }
 }
 
-fn load_ssh_private_key(path: &str, passphrase: Option<&str>) -> Result<PrivateKey, String> {
-    let expanded = expand_tilde(path);
-    let secret = fs::read_to_string(&expanded).map_err(|e| e.to_string())?;
-    match decode_secret_key(&secret, passphrase) {
+pub fn decode_ssh_private_key(secret: &str, passphrase: Option<&str>) -> Result<PrivateKey, String> {
+    if let Some(decrypted) = decrypt_legacy_encrypted_pem(secret, passphrase).map_err(|e| e.to_string())? {
+        return decode_secret_key(&decrypted.pem, None)
+            .map_err(|err| format_decrypted_legacy_pem_decode_error(&decrypted.label, &err));
+    }
+
+    match decode_secret_key(secret, passphrase) {
         Ok(key) => Ok(key),
         Err(err) if is_ssh_key_character_encoding_error(&err.to_string()) => {
-            let sanitized = sanitize_unencrypted_openssh_comment(&secret)?;
+            let sanitized = Zeroizing::new(sanitize_unencrypted_openssh_comment(secret)?);
             decode_secret_key(&sanitized, passphrase).map_err(|retry_err| retry_err.to_string())
         }
         Err(err) => Err(err.to_string()),
     }
+}
+
+fn format_decrypted_legacy_pem_decode_error(label: &str, err: &russh::keys::Error) -> String {
+    if label == "DSA PRIVATE KEY" {
+        return "DSA private keys are not supported".to_string();
+    }
+    match err {
+        russh::keys::Error::UnsupportedKeyType { .. } | russh::keys::Error::UnknownAlgorithm(_) => err.to_string(),
+        _ => LegacyPemError::InvalidPassphrase.to_string(),
+    }
+}
+
+pub fn load_ssh_private_key(path: &str, passphrase: Option<&str>) -> Result<PrivateKey, String> {
+    let expanded = expand_tilde(path);
+    let secret = Zeroizing::new(fs::read_to_string(&expanded).map_err(|e| e.to_string())?);
+    decode_ssh_private_key(&secret, passphrase)
 }
 
 fn is_ssh_key_character_encoding_error(error: &str) -> bool {
@@ -2335,12 +2382,8 @@ async fn bind_tunnel_listener(
     expose_to_lan: bool,
     requested_local_port: Option<u16>,
 ) -> Result<(TcpListener, u16), String> {
-    let local_port = match requested_local_port {
-        Some(port) => port,
-        None => portpicker::pick_unused_port().ok_or("No available port")?,
-    };
-
-    let bind_addr = if expose_to_lan { "0.0.0.0" } else { "127.0.0.1" };
+    let local_port = requested_local_port.unwrap_or(0);
+    let bind_addr = if expose_to_lan { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
     let bind_error = |error: std::io::Error| {
         if requested_local_port.is_some() {
             format!("Failed to bind requested local port {local_port}: {error}")
@@ -2359,8 +2402,7 @@ async fn bind_tunnel_listener(
     if requested_local_port.is_some() {
         probe_sibling_bind_address(bind_addr, local_port).map_err(bind_error)?;
     }
-    let listener = TcpListener::bind((bind_addr, local_port)).await.map_err(bind_error)?;
-    Ok((listener, local_port))
+    dbx_driver_support::bind_ipv4_tunnel_listener(bind_addr, local_port).await.map_err(bind_error)
 }
 
 /// BSD and macOS let a bind succeed next to a listener on the other of
@@ -2377,9 +2419,8 @@ async fn bind_tunnel_listener(
     target_os = "openbsd",
     target_os = "dragonfly"
 ))]
-fn probe_sibling_bind_address(bind_addr: &str, port: u16) -> std::io::Result<()> {
-    let sibling: std::net::Ipv4Addr =
-        if bind_addr == "0.0.0.0" { std::net::Ipv4Addr::LOCALHOST } else { std::net::Ipv4Addr::UNSPECIFIED };
+fn probe_sibling_bind_address(bind_addr: Ipv4Addr, port: u16) -> std::io::Result<()> {
+    let sibling = if bind_addr.is_unspecified() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
     let socket = tokio::net::TcpSocket::new_v4()?;
     socket.set_reuseaddr(true)?;
     socket.bind(std::net::SocketAddr::from((sibling, port)))
@@ -2442,11 +2483,11 @@ mod tests {
     use super::SshClient;
     use super::{
         abort_and_join, agent_attempts_stopped_error, bind_tunnel_listener, classify_agent_attempt,
-        connect_and_authenticate, describe_terminal_auth_failure, effective_hop_timeout, netcat_proxy_command,
-        normalize_ssh_fingerprint, openssh_padding_len, plan_chain, read_ssh_string,
-        sanitize_unencrypted_openssh_comment_bytes, server_offers_keyboard_interactive, server_offers_password,
-        ssh_client_config, tofu_prompt_deadline, AgentAttempt, HostKeyState, HostKeyVerifier, PlannedTunnel,
-        TunnelEntry, TunnelKind, TunnelManager, TunnelStatus, TOFU_PROMPT_TIMEOUT,
+        connect_and_authenticate, decode_ssh_private_key, describe_terminal_auth_failure, effective_hop_timeout,
+        load_ssh_private_key, netcat_proxy_command, normalize_ssh_fingerprint, openssh_padding_len, plan_chain,
+        read_ssh_string, sanitize_unencrypted_openssh_comment_bytes, server_offers_keyboard_interactive,
+        server_offers_password, ssh_client_config, tofu_prompt_deadline, AgentAttempt, HostKeyState, HostKeyVerifier,
+        PlannedTunnel, TunnelEntry, TunnelKind, TunnelManager, TunnelStatus, TOFU_PROMPT_TIMEOUT,
     };
     use super::{windows_ssh_agent_endpoints, WindowsSshAgentEndpoint, WINDOWS_OPENSSH_AGENT_PIPE};
     use crate::db::http_tunnel::HttpTunnelManager;
@@ -2454,10 +2495,12 @@ mod tests {
     use crate::db::ssh_prompt;
     use crate::db::transport_layer_tunnel::{start_transport_layers_with_final_ssh_local_port, stop_transport_layers};
     use crate::models::connection::{default_ssh_connect_timeout_secs, SshTunnelConfig, TransportLayerConfig};
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use base64::Engine as _;
     use russh::client;
     use russh::client::{AuthResult, Handler};
     use russh::keys::decode_secret_key;
-    use russh::keys::ssh_key::PublicKey;
+    use russh::keys::ssh_key::{HashAlg, PublicKey};
     use russh::server::{self, Auth, Response, Server};
     use russh::MethodKind;
     use russh::MethodSet;
@@ -2616,6 +2659,19 @@ mod tests {
         push_ssh_string(&mut bytes, b"fake-public-key");
         push_ssh_string(&mut bytes, private_blob);
         bytes
+    }
+
+    #[tokio::test]
+    async fn automatic_local_port_uses_the_tunnel_listening_scope() {
+        for (expose_to_lan, address) in [(false, "127.0.0.1"), (true, "0.0.0.0")] {
+            let (listener, port) = bind_tunnel_listener(expose_to_lan, None).await.unwrap();
+
+            assert_ne!(port, 0);
+            assert_eq!(
+                listener.local_addr().unwrap(),
+                format!("{address}:{port}").parse::<std::net::SocketAddr>().unwrap()
+            );
+        }
     }
 
     #[tokio::test]
@@ -3490,10 +3546,10 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             auth_rejection_time_initial: Some(std::time::Duration::ZERO),
             ..Default::default()
         };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = PasswordThenTotpServer;
         let task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         (port, task)
@@ -3613,10 +3669,10 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
     async fn start_accept_none_server() -> (u16, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = AcceptNoneServer;
         let task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         (port, task)
@@ -3843,11 +3899,11 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let ssh_port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, ssh_port) = bind_tunnel_listener(false, None).await.unwrap();
         let target = Arc::new(std::sync::Mutex::new(None));
         let mut server = DirectEchoServer { target: target.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", ssh_port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -3932,11 +3988,11 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
     ) -> (u16, Arc<std::sync::Mutex<Option<(String, u32)>>>, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let ssh_port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, ssh_port) = bind_tunnel_listener(false, None).await.unwrap();
         let target = Arc::new(std::sync::Mutex::new(None));
         let mut server = DirectEchoServer { target: target.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", ssh_port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
         HostKeyVerifier::new(data_dir.join("known_hosts"))
@@ -4150,11 +4206,11 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let command = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut server = NetcatFallbackServer { command: command.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -4207,11 +4263,11 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let command = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut server = NetcatFallbackServer { command: command.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -4463,12 +4519,12 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         // ever reached the authentication phase.
         let server_config = server::Config { keys: vec![server_key], methods: MethodSet::all(), ..Default::default() };
 
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = MitmServer { password_attempted: password_attempted.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
-        // Let the listener bind before the client connects.
+        // Let the SSH server task start before the client connects.
         tokio::time::sleep(Duration::from_millis(300)).await;
 
         // Point the verifier at a path whose parent is a file, so the unknown
@@ -4574,10 +4630,10 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             auth_rejection_time_initial: Some(std::time::Duration::ZERO),
             ..Default::default()
         };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = KeyOnceThenRejectServer { publickey_attempts };
         let task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         (port, task)
@@ -4841,5 +4897,279 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         assert!(message.contains("the server rejected the password"), "{message}");
         assert!(!message.contains("succeeded"), "a real rejection must not read as accepted: {message}");
         assert!(message.contains("remaining_methods="), "the structured detail must survive: {message}");
+    }
+
+    // --- Legacy OpenSSL PEM encrypted SSH private keys (Issue #16461) --------
+
+    #[test]
+    fn load_ssh_private_key_decrypts_legacy_openssl_rsa_keys_3des_and_aes() {
+        use openssl::rsa::Rsa;
+        use openssl::symm::Cipher;
+
+        let rsa = Rsa::generate(2048).expect("generate 2048-bit RSA key");
+        let plain_pem = String::from_utf8(rsa.private_key_to_pem().unwrap()).unwrap();
+        let expected_fp = decode_secret_key(&plain_pem, None).unwrap().public_key().fingerprint(HashAlg::Sha256);
+        let passphrase = "legacy-rsa-passphrase";
+        let dir = tempdir().unwrap();
+
+        for (label, cipher) in [
+            ("des_ede3_cbc", Cipher::des_ede3_cbc()),
+            ("aes_128_cbc", Cipher::aes_128_cbc()),
+            ("aes_192_cbc", Cipher::aes_192_cbc()),
+            ("aes_256_cbc", Cipher::aes_256_cbc()),
+        ] {
+            let encrypted_pem =
+                String::from_utf8(rsa.private_key_to_pem_passphrase(cipher, passphrase.as_bytes()).unwrap()).unwrap();
+
+            // Confirm russh::keys::decode_secret_key alone reproduces Issue #16461 for DES-EDE3-CBC.
+            if label == "des_ede3_cbc" {
+                assert!(
+                    decode_secret_key(&encrypted_pem, Some(passphrase)).is_err(),
+                    "russh::keys alone does not decrypt legacy DES-EDE3-CBC PEM keys"
+                );
+            }
+
+            let key_path = dir.path().join(format!("id_rsa_{label}.pem"));
+            std::fs::write(&key_path, &encrypted_pem).unwrap();
+
+            let loaded = load_ssh_private_key(key_path.to_str().unwrap(), Some(passphrase))
+                .unwrap_or_else(|e| panic!("failed to load {label} RSA key: {e}"));
+            assert_eq!(loaded.public_key().fingerprint(HashAlg::Sha256), expected_fp);
+        }
+    }
+
+    #[test]
+    fn load_ssh_private_key_decrypts_legacy_openssl_ec_keys_3des_and_aes() {
+        use openssl::ec::{Asn1Flag, EcGroup, EcKey};
+        use openssl::nid::Nid;
+        use openssl::symm::Cipher;
+
+        let passphrase = "legacy-ec-passphrase";
+        let dir = tempdir().unwrap();
+
+        for (curve_name, nid) in [("p256", Nid::X9_62_PRIME256V1), ("p384", Nid::SECP384R1)] {
+            let mut group = EcGroup::from_curve_name(nid).expect("EC curve group");
+            group.set_asn1_flag(Asn1Flag::NAMED_CURVE);
+            let ec = EcKey::generate(&group).expect("generate EC key");
+            let plain_pem = String::from_utf8(ec.private_key_to_pem().unwrap()).unwrap();
+            let expected_fp = decode_secret_key(&plain_pem, None).unwrap().public_key().fingerprint(HashAlg::Sha256);
+
+            for (cipher_label, cipher) in [
+                ("des_ede3_cbc", Cipher::des_ede3_cbc()),
+                ("aes_128_cbc", Cipher::aes_128_cbc()),
+                ("aes_256_cbc", Cipher::aes_256_cbc()),
+            ] {
+                let encrypted_pem =
+                    String::from_utf8(ec.private_key_to_pem_passphrase(cipher, passphrase.as_bytes()).unwrap())
+                        .unwrap();
+                let key_path = dir.path().join(format!("id_ecdsa_{curve_name}_{cipher_label}.pem"));
+                std::fs::write(&key_path, &encrypted_pem).unwrap();
+
+                let loaded = load_ssh_private_key(key_path.to_str().unwrap(), Some(passphrase))
+                    .unwrap_or_else(|e| panic!("failed to load {curve_name}/{cipher_label} EC key: {e}"));
+                assert_eq!(loaded.public_key().fingerprint(HashAlg::Sha256), expected_fp);
+            }
+        }
+    }
+
+    #[test]
+    fn decode_ssh_private_key_reports_clear_errors_without_leaking_raw_asn1_tags() {
+        use openssl::hash::{Hasher, MessageDigest};
+        use openssl::rsa::Rsa;
+        use openssl::symm::{encrypt, Cipher};
+
+        let rsa = Rsa::generate(2048).expect("generate RSA key");
+        let passphrase = "expected-passphrase";
+        let encrypted_pem = String::from_utf8(
+            rsa.private_key_to_pem_passphrase(Cipher::des_ede3_cbc(), passphrase.as_bytes()).unwrap(),
+        )
+        .unwrap();
+
+        let missing_err = decode_ssh_private_key(&encrypted_pem, None).expect_err("missing passphrase must fail");
+        assert!(missing_err.contains("requires a passphrase"), "{missing_err}");
+        assert!(!missing_err.contains("Pkcs1"), "{missing_err}");
+        assert!(!missing_err.contains("ASN.1"), "{missing_err}");
+
+        let wrong_err =
+            decode_ssh_private_key(&encrypted_pem, Some("wrong-passphrase")).expect_err("wrong passphrase must fail");
+        assert!(wrong_err.contains("Invalid passphrase"), "{wrong_err}");
+        assert!(!wrong_err.contains("Pkcs1"), "{wrong_err}");
+        assert!(!wrong_err.contains("ASN.1"), "{wrong_err}");
+        assert!(!wrong_err.contains("DER tag"), "{wrong_err}");
+
+        // Helper encrypting a minimal syntactically valid DER SEQUENCE (0x30 0x03 0x02 0x01 0x00)
+        // under DES-EDE3-CBC to verify downstream decode errors are also mapped cleanly.
+        let encrypt_der_seq = |label: &str| -> String {
+            let iv: [u8; 8] = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
+            let mut d1_hasher = Hasher::new(MessageDigest::md5()).unwrap();
+            d1_hasher.update(passphrase.as_bytes()).unwrap();
+            d1_hasher.update(&iv).unwrap();
+            let d1 = d1_hasher.finish().unwrap();
+            let mut d2_hasher = Hasher::new(MessageDigest::md5()).unwrap();
+            d2_hasher.update(&d1).unwrap();
+            d2_hasher.update(passphrase.as_bytes()).unwrap();
+            d2_hasher.update(&iv).unwrap();
+            let d2 = d2_hasher.finish().unwrap();
+            let mut key = Vec::with_capacity(24);
+            key.extend_from_slice(&d1);
+            key.extend_from_slice(&d2[..8]);
+            let ct = encrypt(Cipher::des_ede3_cbc(), &key, Some(&iv), &[0x30, 0x03, 0x02, 0x01, 0x00]).unwrap();
+            format!(
+                "-----BEGIN {label}-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: DES-EDE3-CBC,0123456789ABCDEF\n\n{}\n-----END {label}-----\n",
+                BASE64_STANDARD.encode(ct)
+            )
+        };
+
+        let bad_rsa_der = encrypt_der_seq("RSA PRIVATE KEY");
+        let bad_rsa_err =
+            decode_ssh_private_key(&bad_rsa_der, Some(passphrase)).expect_err("corrupt RSA DER must fail");
+        assert!(bad_rsa_err.contains("Invalid passphrase"), "{bad_rsa_err}");
+        assert!(!bad_rsa_err.contains("Pkcs1"), "{bad_rsa_err}");
+
+        let dsa_der = encrypt_der_seq("DSA PRIVATE KEY");
+        let dsa_err = decode_ssh_private_key(&dsa_der, Some(passphrase)).expect_err("DSA must report unsupported");
+        assert!(dsa_err.contains("DSA private keys are not supported"), "{dsa_err}");
+    }
+
+    struct AcceptExpectedPublicKeyServer {
+        expected_key: PublicKey,
+    }
+
+    impl server::Server for AcceptExpectedPublicKeyServer {
+        type Handler = AcceptExpectedPublicKeyHandler;
+
+        fn new_client(&mut self, _peer: Option<std::net::SocketAddr>) -> AcceptExpectedPublicKeyHandler {
+            AcceptExpectedPublicKeyHandler { expected_key: self.expected_key.clone() }
+        }
+    }
+
+    struct AcceptExpectedPublicKeyHandler {
+        expected_key: PublicKey,
+    }
+
+    impl server::Handler for AcceptExpectedPublicKeyHandler {
+        type Error = russh::Error;
+
+        async fn auth_publickey(
+            &mut self,
+            _user: &str,
+            public_key: &russh::keys::ssh_key::PublicKey,
+        ) -> Result<Auth, Self::Error> {
+            if public_key == &self.expected_key {
+                Ok(Auth::Accept)
+            } else {
+                Ok(Auth::Reject {
+                    proceed_with_methods: Some(MethodSet::from(&[MethodKind::PublicKey][..])),
+                    partial_success: false,
+                })
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_and_authenticate_accepts_legacy_3des_pem_rsa_key() {
+        use openssl::rsa::Rsa;
+        use openssl::symm::Cipher;
+
+        let rsa = Rsa::generate(2048).expect("generate RSA key");
+        let plain_pem = String::from_utf8(rsa.private_key_to_pem().unwrap()).unwrap();
+        let expected_client_pub = decode_secret_key(&plain_pem, None).unwrap().public_key().clone();
+        let passphrase = "tunnel-3des-passphrase";
+        let encrypted_pem = String::from_utf8(
+            rsa.private_key_to_pem_passphrase(Cipher::des_ede3_cbc(), passphrase.as_bytes()).unwrap(),
+        )
+        .unwrap();
+
+        let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
+        let config = Arc::new(server::Config { keys: vec![server_key], ..Default::default() });
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind test ssh listener");
+        let port = listener.local_addr().unwrap().port();
+        let mut srv = AcceptExpectedPublicKeyServer { expected_key: expected_client_pub };
+        let server_task = tokio::spawn(async move {
+            let _ = srv.run_on_socket(config, &listener).await;
+        });
+
+        let dir = tempdir().unwrap();
+        let known_hosts_path = dir.path().join("known_hosts");
+        let key_path = dir.path().join("id_rsa_3des.pem");
+        std::fs::write(&key_path, &encrypted_pem).unwrap();
+        HostKeyVerifier::new(known_hosts_path.clone()).learn("127.0.0.1", port, &test_server_public_key()).unwrap();
+
+        // Correct passphrase authenticates end-to-end against the SSH server.
+        let session = connect_and_authenticate(
+            "127.0.0.1",
+            port,
+            "127.0.0.1",
+            port,
+            "user",
+            "",
+            key_path.to_str().unwrap(),
+            passphrase,
+            false,
+            "",
+            "",
+            "key",
+            5,
+            &known_hosts_path,
+            "",
+        )
+        .await
+        .expect("legacy DES-EDE3-CBC RSA key should authenticate over SSH");
+        drop(session);
+
+        // Wrong passphrase returns a clean error without raw ASN.1 tag output.
+        let wrong_err = match connect_and_authenticate(
+            "127.0.0.1",
+            port,
+            "127.0.0.1",
+            port,
+            "user",
+            "",
+            key_path.to_str().unwrap(),
+            "wrong-passphrase",
+            false,
+            "",
+            "",
+            "key",
+            5,
+            &known_hosts_path,
+            "",
+        )
+        .await
+        {
+            Ok(_) => panic!("wrong passphrase must fail"),
+            Err(err) => err,
+        };
+        assert!(wrong_err.contains("Failed to load SSH key:"), "{wrong_err}");
+        assert!(wrong_err.contains("Invalid passphrase"), "{wrong_err}");
+        assert!(!wrong_err.contains("Pkcs1"), "{wrong_err}");
+
+        // Empty passphrase returns a clear passphrase-required error.
+        let missing_err = match connect_and_authenticate(
+            "127.0.0.1",
+            port,
+            "127.0.0.1",
+            port,
+            "user",
+            "",
+            key_path.to_str().unwrap(),
+            "",
+            false,
+            "",
+            "",
+            "key",
+            5,
+            &known_hosts_path,
+            "",
+        )
+        .await
+        {
+            Ok(_) => panic!("missing passphrase must fail"),
+            Err(err) => err,
+        };
+        assert!(missing_err.contains("Failed to load SSH key:"), "{missing_err}");
+        assert!(missing_err.contains("requires a passphrase"), "{missing_err}");
+
+        server_task.abort();
     }
 }

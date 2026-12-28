@@ -196,6 +196,7 @@ mod tests {
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Salesforce),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 database: None,
@@ -230,11 +231,13 @@ mod tests {
                 is_primary_key: false,
                 column_default: None,
                 extra: extra.map(|s| s.to_string()),
+                collation: None,
             })
             .collect();
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Salesforce),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 database: None,

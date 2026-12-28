@@ -25,6 +25,7 @@ function mergeFixture(context) {
     return git("rev-parse", "HEAD");
   };
   git("init", "--initial-branch=main");
+  git("config", "commit.gpgsign", "false");
   git("config", "user.email", "fixture@example.invalid");
   git("config", "user.name", "CI Fixture");
   write("crates/dbx-core/tests/old.rs", "original source\n");
@@ -67,7 +68,7 @@ test("PR routing uses the exact test merge first parent, excluding unrelated mai
     corrected.rust_matrix.include.map((entry) => entry.group),
     ["application"],
   );
-  assert.deepEqual(corrected.agent_rust.include, [{ driver: "duckdb" }]);
+  assert.deepEqual(corrected.agent_rust.include, [{ driver: "duckdb" }, { driver: "duckdb-2" }]);
   assert.equal(corrected.agent_java, false);
   assert.deepEqual(corrected.agent_go.include, []);
   assert.deepEqual(corrected.agent_integration.include, []);

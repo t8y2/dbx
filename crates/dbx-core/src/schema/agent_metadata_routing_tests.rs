@@ -1,7 +1,7 @@
 use super::{
     get_table_comment_core, get_table_ddl_core, list_databases_core, list_object_statistics_core, list_objects_core,
-    list_objects_core_with_options, AppState, ConnectionConfig, DatabaseType, MetadataIdentityMode,
-    MetadataReadOptions, PoolKind,
+    list_objects_core_with_options, list_table_children_core, list_table_roots_page_core, AppState, ConnectionConfig,
+    DatabaseType, MetadataIdentityMode, MetadataReadOptions, PoolKind,
 };
 use crate::db::agent_driver::{AgentDriverClient, PooledAgentClient};
 use crate::db::ObjectSourceKind;
@@ -107,6 +107,104 @@ impl AgentFixture {
         self.state.shutdown(Duration::from_secs(2)).await;
         drop(self.directory);
     }
+}
+
+#[tokio::test]
+async fn kingbase_schema_infos_preserve_agent_names_and_match_comments_exactly() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    fixture.state.configs.write().await.get_mut("conn").unwrap().show_system_schemas = true;
+    std::fs::write(fixture.control_path("schema-comments"), "sys").unwrap();
+
+    let schemas = super::list_schema_infos_core(&fixture.state, "conn", "configured").await.unwrap();
+    assert_eq!(
+        schemas.iter().map(|s| (s.name.as_str(), s.comment.as_deref())).collect::<Vec<_>>(),
+        [
+            ("Sales", Some("销售数据")),
+            ("sales", None),
+            ("empty", None),
+            ("blank", None),
+            ("plain", None),
+            ("sys_catalog", None),
+        ]
+    );
+    let calls = fixture.requests("list_schemas");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["params"]["show_system_schemas"], true);
+    let queries = fixture.requests("execute_query");
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0]["params"]["database"], "configured");
+    let sql = queries[0]["params"]["sql"].as_str().unwrap();
+    assert!(sql.contains("sys_catalog.sys_description"));
+    assert!(sql.contains("d.objoid = n.oid") && sql.contains("d.objsubid = 0"));
+    assert!(sql.contains("d.classoid = 'sys_catalog.sys_namespace'::regclass"));
+
+    let names = super::list_schemas_core(&fixture.state, "conn", "configured").await.unwrap();
+    assert_eq!(names, schemas.into_iter().map(|s| s.name).collect::<Vec<_>>());
+    assert_eq!(fixture.requests("execute_query").len(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_schema_infos_fall_back_to_pg_when_sys_join_returns_no_rows() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    std::fs::write(fixture.control_path("schema-comments"), "pg").unwrap();
+    let schemas = super::list_schema_infos_core(&fixture.state, "conn", "configured").await.unwrap();
+    assert_eq!(schemas[0].comment.as_deref(), Some("销售数据"));
+    let queries = fixture.requests("execute_query");
+    assert_eq!(queries.len(), 2);
+    let sql = queries[1]["params"]["sql"].as_str().unwrap();
+    assert!(sql.contains("pg_catalog.pg_description"));
+    assert!(sql.contains("d.classoid = 'pg_catalog.pg_namespace'::regclass"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_schema_infos_keep_names_when_both_catalogs_are_unavailable() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    std::fs::write(fixture.control_path("schema-comments"), "unavailable").unwrap();
+    let schemas = super::list_schema_infos_core(&fixture.state, "conn", "configured").await.unwrap();
+    assert_eq!(
+        schemas.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["Sales", "sales", "empty", "blank", "plain"]
+    );
+    assert!(schemas.iter().all(|s| s.comment.is_none()));
+    let queries = fixture.requests("execute_query");
+    assert_eq!(queries.len(), 2);
+    assert!(queries[0]["params"]["sql"].as_str().unwrap().contains("sys_catalog.sys_description"));
+    assert!(queries[1]["params"]["sql"].as_str().unwrap().contains("pg_catalog.pg_description"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_schema_infos_do_not_retry_a_timed_out_session_as_another_catalog() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    std::fs::write(fixture.control_path("statistics"), "timeout").unwrap();
+    let error = super::list_schema_infos_core(&fixture.state, "conn", "configured").await.unwrap_err();
+    assert!(error.contains("fixture timeout"), "{error}");
+    assert_eq!(fixture.requests("execute_query").len(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn sundb_whole_schema_export_writes_sequences_before_dependent_tables() {
+    let fixture = AgentFixture::new(DatabaseType::Sundb).await;
+    std::fs::write(fixture.control_path("sundb-export"), "").unwrap();
+    let destination = fixture.directory.path().join("schema.sql");
+    let request: crate::data::database_export::DatabaseExportRequest = serde_json::from_value(json!({
+        "exportId": "sundb-sequence-order", "connectionId": "conn", "database": "configured", "schema": "APP",
+        "filePath": destination, "includeStructure": true, "includeData": false, "includeObjects": false,
+        "failOnError": true, "batchSize": 100,
+    }))
+    .unwrap();
+
+    crate::data::database_export::export_database_sql_core(&fixture.state, &request, |_| {}).await.unwrap();
+
+    let script = std::fs::read_to_string(&destination).unwrap();
+    let sequence = script.find("CREATE SEQUENCE \"APP\".\"EVENT_SEQ\" START WITH 10;").expect(&script);
+    let table = script.find("CREATE TABLE \"APP\".\"EVENTS\"").expect(&script);
+    assert!(sequence < table && script.contains("DEFAULT APP.EVENT_SEQ.NEXTVAL"), "{script}");
+    assert_eq!(fixture.requests("get_object_source").len(), 1);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -524,6 +622,18 @@ async fn enumeration_legacy_sqlserver_reuses_connection_metadata_across_database
 }
 
 #[tokio::test]
+async fn sundb_table_comment_uses_the_agent_metadata_endpoint() {
+    let fixture = AgentFixture::new(DatabaseType::Sundb).await;
+    let comment = get_table_comment_core(&fixture.state, "conn", "configured", "APP", "ORDERS").await.unwrap();
+    assert_eq!(comment.as_deref(), Some("View's comment"));
+    let requests = fixture.requests("get_table_comment");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["params"]["schema"], "APP");
+    assert_eq!(requests[0]["params"]["table"], "ORDERS");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn legacy_sqlserver_table_comment_reads_extended_property_through_agent_query() {
     let fixture = AgentFixture::new(DatabaseType::SqlServer).await;
 
@@ -536,7 +646,7 @@ async fn legacy_sqlserver_table_comment_reads_extended_property_through_agent_qu
     let sql = queries[0]["params"]["sql"].as_str().unwrap();
     assert!(sql.contains("sys.extended_properties"), "{sql}");
     assert!(sql.contains("N'MS_Description'"), "{sql}");
-    assert!(sql.contains("QUOTENAME('dbo') + '.' + QUOTENAME('orders')"), "{sql}");
+    assert!(sql.contains("QUOTENAME(N'dbo') + N'.' + QUOTENAME(N'orders')"), "{sql}");
     assert_eq!(queries[0]["params"]["database"], "sales");
     fixture.shutdown().await;
 }
@@ -616,6 +726,38 @@ async fn oceanbase_statistics_routes_through_agent_and_preserves_foreground() {
         fixture.assert_only_foreground_remains(&foreground).await;
         fixture.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn vastbase_statistics_scopes_the_query_and_preserves_unknown_estimates() {
+    let fixture = AgentFixture::new(DatabaseType::Vastbase).await;
+    for (schema, expected_schema, schema_filter) in
+        [("", "public", "n.nspname = E'public'"), (r"Sales'\ops", r"Sales'\ops", r"n.nspname = E'Sales''\\ops'")]
+    {
+        std::fs::write(
+            fixture.control_path("statistics-rows.json"),
+            json!([["unanalysed", expected_schema, null, 4096], ["empty", expected_schema, 0, 8192]]).to_string(),
+        )
+        .unwrap();
+
+        let rows = list_object_statistics_core(&fixture.state, "conn", "configured", schema).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "unanalysed");
+        assert_eq!(rows[0].schema.as_deref(), Some(expected_schema));
+        assert_eq!(rows[0].estimated_rows, None);
+        assert_eq!(rows[0].total_bytes, Some(4096));
+        assert_eq!(rows[1].estimated_rows, Some(0));
+
+        let queries = fixture.requests("execute_query");
+        let query = &queries.last().unwrap()["params"];
+        assert_eq!(query["database"], "configured");
+        let sql = query["sql"].as_str().unwrap();
+        assert!(sql.contains(schema_filter), "{sql}");
+        assert!(sql.contains("WHEN c.reltuples >= 0 THEN CAST(c.reltuples AS BIGINT)"), "{sql}");
+        assert!(sql.contains("pg_catalog.pg_total_relation_size(c.oid)"), "{sql}");
+    }
+    assert_eq!(fixture.requests("execute_query").len(), 2);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -805,4 +947,67 @@ fn kingbase_view_comments_follow_the_reported_identifier_quote() {
         &[column],
     );
     assert!(ddl.ends_with("\nCOMMENT ON VIEW `app`.`v` IS 'v';\nCOMMENT ON COLUMN `app`.`v`.`id` IS 'c';"), "{ddl}");
+}
+
+#[tokio::test]
+async fn tdengine_forwards_root_and_child_scopes_to_the_agent() {
+    let fixture = AgentFixture::new(DatabaseType::Tdengine).await;
+
+    let roots =
+        list_table_roots_page_core(&fixture.state, "conn", "configured", "", None, Some(10), Some(0), None, None)
+            .await
+            .unwrap();
+    assert_eq!(roots.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["root_table"]);
+    let children =
+        list_table_children_core(&fixture.state, "conn", "configured", "", "meters", Some(3), Some(0)).await.unwrap();
+    assert_eq!(children.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["child_0", "child_1", "child_2"]);
+
+    let requests = fixture.requests("list_tables");
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0]["params"]["page_table_roots"], true);
+    assert!(requests[0]["params"].get("parent_name").is_none());
+    assert_eq!(requests[1]["params"]["parent_name"], "meters");
+    assert!(requests[1]["params"].get("page_table_roots").is_none());
+    assert_eq!(requests[1]["params"]["limit"], 3);
+    assert_eq!(requests[1]["params"]["offset"], 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn tdengine_child_listing_drops_rows_from_an_agent_that_ignores_the_scope() {
+    let fixture = AgentFixture::new(DatabaseType::Tdengine).await;
+    std::fs::write(fixture.control_path("ignores-scope"), "").unwrap();
+
+    let children =
+        list_table_children_core(&fixture.state, "conn", "configured", "", "meters", None, None).await.unwrap();
+
+    assert_eq!(children.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["child_0"]);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn oracle_table_reads_reuse_only_metadata_sessions_until_idle() {
+    let fixture = AgentFixture::new(DatabaseType::Oracle).await;
+    let state = &fixture.state;
+    state.configs.write().await.get_mut("conn").unwrap().idle_timeout_secs = 1;
+    let key = state.get_or_create_pool_for_session("conn", None, None).await.unwrap();
+    let workload = fixture.pool(&key).await;
+
+    for _ in 0..2 {
+        super::list_tables_core(state, "conn", "configured", "HR", None, None, None, None, None).await.unwrap();
+    }
+    let tables = fixture.requests("list_tables");
+    let opens = fixture.requests("open_session");
+    assert_eq!(tables.len(), 2);
+    assert_eq!(opens.len(), 2);
+    let session = &tables[0]["params"]["agentSessionId"];
+    assert!(session.is_string());
+    assert_eq!(session, &tables[1]["params"]["agentSessionId"]);
+    assert_ne!(session, &opens[0]["params"]["agentSessionId"]);
+    assert_eq!(session, &opens[1]["params"]["agentSessionId"]);
+
+    fixture.wait_for_requests("close_session", 1).await;
+    assert!(Arc::ptr_eq(&workload, &fixture.pool(&key).await));
+    assert_eq!(state.connection_pools_snapshot().await.len(), 1);
+    fixture.shutdown().await;
 }

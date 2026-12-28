@@ -189,6 +189,35 @@ jobs:
           node-version: 22.23.4
           cache: pnpm
 
+      - name: Wait for platform packages
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          wait_for_package() {
+            package="$1"
+            for attempt in $(seq 1 60); do
+              if npm view "${package}@${VERSION}" version >/dev/null 2>&1; then
+                return 0
+              fi
+              echo "Waiting for ${package}@${VERSION} (${attempt}/60)."
+              sleep 10
+            done
+            return 1
+          }
+
+          for package in \
+            @dbx-app/plugin-cli-darwin-arm64 \
+            @dbx-app/plugin-cli-darwin-x64 \
+            @dbx-app/plugin-cli-linux-arm64-gnu \
+            @dbx-app/plugin-cli-linux-x64-gnu \
+            @dbx-app/plugin-cli-win32-arm64 \
+            @dbx-app/plugin-cli-win32-x64; do
+            wait_for_package "${package}" || {
+              echo "::error::${package}@${VERSION} is unavailable; refusing to refresh pnpm-lock.yaml."
+              exit 1
+            }
+          done
+
       - name: Regenerate plugin-cli lockfile entries
         id: sync
         env:
@@ -201,7 +230,18 @@ jobs:
             echo "main pins plugin-cli ${manifest_version}; release ${VERSION} needs no lockfile refresh."
             exit 0
           fi
-          pnpm install --lockfile-only --ignore-scripts
+          for attempt in 1 2 3 4 5; do
+            pnpm install --lockfile-only --ignore-scripts
+            if pnpm install --frozen-lockfile --lockfile-only --ignore-scripts; then
+              break
+            fi
+            if [ "${attempt}" -eq 5 ]; then
+              echo "::error::Refreshed pnpm-lock.yaml still fails --frozen-lockfile; refusing to commit."
+              exit 1
+            fi
+            echo "Refreshed lockfile is missing optional packages (attempt ${attempt}/5); retrying after registry propagation."
+            sleep 10
+          done
           if git diff --quiet -- pnpm-lock.yaml; then
             echo "changed=false" >> "${GITHUB_OUTPUT}"
             echo "pnpm-lock.yaml already pins plugin-cli ${VERSION}."

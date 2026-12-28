@@ -21,6 +21,9 @@ where
 pub struct BlobBoundStatement {
     pub preview_sql: String,
     pub sql: String,
+    #[serde(default)]
+    pub parameters: Vec<serde_json::Value>,
+    #[serde(default)]
     pub blob_parameters: Vec<String>,
 }
 
@@ -32,7 +35,9 @@ pub fn validate_blob_bound_statements(previews: &[String], bound: &[BlobBoundSta
     }
     if bound.iter().any(|statement| {
         statement.sql.trim().is_empty()
-            || statement.blob_parameters.is_empty() && statement.sql != statement.preview_sql
+            || statement.blob_parameters.is_empty()
+                && statement.parameters.is_empty()
+                && statement.sql != statement.preview_sql
             || statement
                 .blob_parameters
                 .iter()
@@ -843,6 +848,27 @@ impl Serialize for JsSafeCell<'_> {
     }
 }
 
+/// Applies the [`QueryResult`] cell guarantee to one value of another payload.
+/// Such payloads carry no column types, so every number is checked as an exact
+/// decimal.
+pub fn serialize_js_safe_value<S>(value: &serde_json::Value, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    JsSafeCell(value, Some("decimal")).serialize(serializer)
+}
+
+/// [`serialize_js_safe_value`] for a map of column names to values.
+pub fn serialize_js_safe_map<S>(
+    values: &std::collections::HashMap<String, serde_json::Value>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.collect_map(values.iter().map(|(name, value)| (name, JsSafeCell(value, Some("decimal")))))
+}
+
 fn is_exact_decimal_type(data_type: &str) -> bool {
     let normalized = data_type.trim().to_ascii_lowercase();
     let normalized = normalized.strip_suffix(" unsigned").unwrap_or(&normalized).trim_end();
@@ -881,8 +907,11 @@ fn decimal_round_trips_through_f64(value: &str) -> bool {
     if !number.is_finite() || (number == 0.0 && canonical_decimal(value).is_some_and(|decimal| decimal.digits != "0")) {
         return false;
     }
+    // `f64::to_string` breaks ties differently from JavaScript: 753268957896739.25
+    // prints as ...39.3 here and as ...39.2 there.
+    let Some(number) = serde_json::Number::from_f64(number) else { return false };
     canonical_decimal(value)
-        .is_some_and(|original| canonical_decimal(&number.to_string()).is_some_and(|round_trip| original == round_trip))
+        .is_some_and(|original| canonical_decimal(number.as_str()).is_some_and(|round_trip| original == round_trip))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1081,6 +1110,8 @@ pub struct PartitionInfo {
     pub partition_type: String,
     pub partition_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_rows: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_partition_type: Option<String>,
@@ -1189,6 +1220,68 @@ pub struct PgTablePartitioning {
     /// to gate `DETACH PARTITION CONCURRENTLY` (PostgreSQL 14+).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_version_num: Option<i32>,
+}
+
+/// One row of Doris `SHOW PARTITIONS FROM db.table`.
+///
+/// Doris adds columns over time; every field is optional except the partition
+/// name so a newer server cannot break older clients. Values are read by column
+/// name, never by position.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DorisPartitionInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_id: Option<i64>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_version: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_version_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distribution_key: Option<String>,
+    /// Parsed integer when `Buckets` is numeric; `None` for `AUTO` / composite text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buckets: Option<u32>,
+    /// Raw `Buckets` text, kept so `AUTO` and `1/3` forms stay diagnosable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buckets_raw: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replication_num: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_medium: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_mutable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_in_memory: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replica_allocation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_consistency_check_time: Option<String>,
+}
+
+/// Result of the read-only Doris partition listing.
+///
+/// `supported = false` means the current object/catalog is not handled (for
+/// example an external catalog), which must stay distinguishable from an OLAP
+/// table that simply has no partitions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DorisPartitionsResult {
+    pub supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub partitions: Vec<DorisPartitionInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1766,6 +1859,7 @@ mod tests {
             .map(|preview| super::BlobBoundStatement {
                 preview_sql: preview.clone(),
                 sql: "BEGIN UPDATE T SET B=?; END;".into(),
+                parameters: Vec::new(),
                 blob_parameters: vec!["00ff".into()],
             })
             .collect::<Vec<_>>();
@@ -2163,6 +2257,8 @@ mod tests {
             "0.1234567890123456789012345",
             "1.234567890123456789e30",
             "12345678901234567",
+            "753268957896739.3",
+            "84927609890987.63",
             "1e400",
             "1e-400",
         ] {

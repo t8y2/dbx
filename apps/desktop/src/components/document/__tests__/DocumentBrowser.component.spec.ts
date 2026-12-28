@@ -1,0 +1,138 @@
+// @vitest-environment happy-dom
+import { createPinia } from "pinia";
+import { createApp, nextTick } from "vue";
+import { afterEach, expect, it, vi } from "vitest";
+import i18n from "@/i18n";
+import * as provider from "@/lib/app/documentStoreProvider";
+import * as api from "@/lib/backend/api";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import DocumentBrowser from "../DocumentBrowser.vue";
+
+vi.mock("@/components/grid/DataGrid.vue", () => ({
+  default: { inheritAttrs: false, template: '<div><slot name="search-bar" :local-filter-count="0" /></div>' },
+}));
+
+const wideChildCount = 600_000;
+const host = document.createElement("div");
+let app: ReturnType<typeof createApp>;
+
+afterEach(() => {
+  app?.unmount();
+  host.remove();
+  vi.restoreAllMocks();
+});
+
+async function mountBrowser() {
+  const pinia = createPinia();
+  const settings = useSettingsStore(pinia).editorSettings;
+  settings.mongoViewMode = "table";
+  settings.tableOpenPageSize = 1000;
+  vi.spyOn(useConnectionStore(pinia), "ensureConnected").mockResolvedValue(undefined);
+  document.body.appendChild(host);
+  app = createApp(DocumentBrowser, { connectionId: "test", database: "test", collection: "people", databaseType: "mongodb" });
+  app.use(pinia).use(i18n);
+  const browser = app.mount(host);
+  await vi.waitFor(() => expect(api.documentFindDocuments).toHaveBeenCalled());
+  await nextTick();
+  return browser;
+}
+
+function mountWideBrowser() {
+  const documents = [{ profile: { address: { city: "Paris" }, name: "Ada" }, wide: { item: 1 }, status: true }];
+  vi.spyOn(api, "documentFindDocuments").mockResolvedValue({ documents, total: 1 });
+  const tree = provider.documentFieldPathTreeFromDocuments(documents);
+  const wide = tree.find((node) => node.path === "wide")!;
+  wide.children = Array(wideChildCount).fill(wide.children[0]);
+  vi.spyOn(provider, "documentFieldPathTreeFromDocuments").mockReturnValue(tree);
+  return mountBrowser();
+}
+
+function field(label: string) {
+  return document.querySelector<HTMLButtonElement>(`button:has(span[title="${label}"])`);
+}
+
+async function openFieldPicker() {
+  host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("grid.filter")}"]`)!.click();
+  await vi.waitFor(() => expect(field("_id")).not.toBeNull());
+  const trigger = field("_id")!;
+  trigger.click();
+  await vi.waitFor(() => expect(document.querySelector('input[id^="document-filter-field-search-"]')).not.toBeNull());
+  return trigger;
+}
+
+it("renders the field picker with a wide collapsed subtree and selects a nested field", async () => {
+  await mountWideBrowser();
+  const trigger = await openFieldPicker();
+  await vi.waitFor(() => expect(field("profile")).not.toBeNull());
+  expect(field("profile > address")).toBeNull();
+  const toggle = async (label: string) => {
+    (field(label)!.previousElementSibling as HTMLButtonElement).click();
+    await nextTick();
+  };
+  await toggle("profile");
+  await toggle("profile > address");
+  expect(field("profile > address > city")).not.toBeNull();
+  await toggle("profile");
+  expect(field("profile > address > city")).toBeNull();
+  await toggle("profile");
+  field("profile > address > city")!.click();
+  await nextTick();
+  expect(trigger.textContent).toContain("profile > address > city");
+});
+
+it("updates an open field search and selects a new path when the next MongoDB chunk arrives", async () => {
+  // 1. 每条文档贡献不同的字段路径，第二片返回前保持筛选器打开。
+  const documents = Array.from({ length: 230 }, (_, row) => ({
+    _id: String(row),
+    data: Object.fromEntries(Array.from({ length: 600 }, (_, column) => [`field_${row}_${column}`, column])),
+  }));
+  let releaseSecondChunk!: (result: api.DocumentQueryResult) => void;
+  const secondChunk = new Promise<api.DocumentQueryResult>((resolve) => {
+    releaseSecondChunk = resolve;
+  });
+  const find = vi
+    .spyOn(api, "documentFindDocuments")
+    .mockResolvedValueOnce({ documents: documents.slice(0, 200), total: documents.length })
+    .mockReturnValueOnce(secondChunk);
+  await mountBrowser();
+  await vi.waitFor(() => expect(find).toHaveBeenCalledTimes(2));
+  expect(find.mock.calls.map(([, , , skip, limit]) => [skip, limit])).toEqual([
+    [0, 200],
+    [200, 200],
+  ]);
+  const trigger = await openFieldPicker();
+  expect(field("data")).not.toBeNull();
+
+  // 2. 搜索第二片独有的字段，追加后无需重新输入即可选中。
+  const search = document.querySelector<HTMLInputElement>('input[id^="document-filter-field-search-"]')!;
+  const target = "data > field_229_599";
+  search.value = "field_229_599";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(field("data")).toBeNull();
+  expect(field(target)).toBeNull();
+  releaseSecondChunk({ documents: documents.slice(200), total: documents.length });
+  await vi.waitFor(() => expect(field(target)).not.toBeNull(), { timeout: 5000 });
+  field(target)!.click();
+  await nextTick();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(trigger.textContent).toContain(target);
+  expect(find).toHaveBeenCalledTimes(2);
+});
+
+it("expands a wide subtree without mounting its rows", async () => {
+  const browser = await mountWideBrowser();
+  const { setupState } = browser.$ as unknown as {
+    setupState: {
+      toggleDocumentFilterFieldExpanded: (path: string) => void;
+      documentFilterFieldRows: (provider.DocumentFieldPathNode & { depth: number })[];
+    };
+  };
+  const collapsedCount = setupState.documentFilterFieldRows.length;
+  setupState.toggleDocumentFilterFieldExpanded("wide");
+  const rows = setupState.documentFilterFieldRows;
+  expect(rows).toHaveLength(collapsedCount + wideChildCount);
+  expect(rows.at(-2)).toMatchObject({ path: "wide.item", depth: 1 });
+  expect(rows.at(-1)).toMatchObject({ path: "status", depth: 0 });
+});

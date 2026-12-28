@@ -19,6 +19,15 @@ describe("Oracle sidebar ordering", () => {
     expect(result[0].children![0].children![1]).toBe(children[1]);
     expect(orderSidebarConnectionUtilitiesForDisplay(result)).toBe(result);
   });
+  it("shows a pinned database-links entry before an expanded schema and restores the original utility order when unpinned", () => {
+    const links: TreeNode = { id: "links", type: "oracle-db-links", label: "links", pinned: true };
+    const children: TreeNode[] = [{ id: "schema", type: "schema", label: "APP", isExpanded: true }, links, { id: "jobs", type: "database-job-admin", label: "jobs" }];
+    const nodes: TreeNode[] = [{ id: "conn", type: "connection", label: "conn", children }];
+    expect(orderSidebarConnectionUtilitiesForDisplay(nodes)[0].children?.map((node) => node.id)).toEqual(["links", "schema", "jobs"]);
+    links.pinned = false;
+    expect(orderSidebarConnectionUtilitiesForDisplay(nodes)).toBe(nodes);
+  });
+
   it("keeps schemas sorted before the three connection tools after cache normalization", () => {
     const children: TreeNode[] = [
       { id: "users", type: "user-admin", label: "users" },

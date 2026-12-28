@@ -169,3 +169,66 @@ describe("GitLab snippet sync HTTP API", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("S3 sync HTTP API", () => {
+  const config = {
+    endpoint: "http://127.0.0.1:9000",
+    region: "us-east-1",
+    bucket: "dbx-backup",
+    accessKeyId: "AKID",
+    secretAccessKey: "secret",
+    objectKey: "DBX/sync/snapshot.zip",
+    forcePathStyle: true,
+  };
+
+  function stubFetch(response: unknown = undefined) {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue(response) });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  function lastCall(fetchMock: ReturnType<typeof stubFetch>): { url: string; body: Record<string, unknown> } {
+    const [url, init] = fetchMock.mock.calls.at(-1) as [string, RequestInit];
+    return { url, body: JSON.parse(String(init.body)) as Record<string, unknown> };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("routes S3 connectivity and saved-secret operations through the Web backend", async () => {
+    const fetchMock = stubFetch({ hasSavedSecret: true });
+    const { forgetS3SavedSecret, s3SecretStatus, s3SyncTest, saveS3SavedSecret } = await import("@/lib/backend/http");
+
+    await s3SyncTest(config);
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/test", body: { config } });
+
+    await expect(s3SecretStatus(config)).resolves.toEqual({ hasSavedSecret: true });
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/secret-status", body: { config } });
+
+    await saveS3SavedSecret(config, "saved-secret");
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/save-secret", body: { config, secretAccessKey: "saved-secret" } });
+
+    await forgetS3SavedSecret(config);
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/forget-secret", body: { config } });
+  });
+
+  it("routes S3 snapshot transfers through the Web backend", async () => {
+    const fetchMock = stubFetch({ bytes: 42, bucket: config.bucket, objectKey: config.objectKey });
+    const { s3SyncDownload, s3SyncInspect, s3SyncUpload } = await import("@/lib/backend/http");
+    const editorSettings = { theme: "dark" };
+
+    await s3SyncUpload(config, editorSettings, "sync-passphrase", true);
+    expect(lastCall(fetchMock)).toEqual({
+      url: "/api/cloud-sync/s3/upload",
+      body: { config, editorSettings, secretsPassphrase: "sync-passphrase", includeSecrets: true },
+    });
+
+    await s3SyncInspect(config, "sync-passphrase");
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/inspect", body: { config, secretsPassphrase: "sync-passphrase" } });
+
+    await s3SyncDownload(config, "sync-passphrase", false);
+    expect(lastCall(fetchMock)).toEqual({ url: "/api/cloud-sync/s3/download", body: { config, secretsPassphrase: "sync-passphrase", restoreSecrets: false } });
+  });
+});

@@ -65,6 +65,34 @@ export function structureColumnCommentsForCopy(columns: readonly Pick<EditableSt
  * for a name the user typed (`#9654`) and for a metadata name, which is passed
  * through byte-exact so that an unrelated edit never turns into a bogus rename.
  */
+/**
+ * Characters that are invisible or confusable inside a column name. Cc covers
+ * control characters (tabs, newlines, DEL), Cf covers format characters (zero
+ * width, bidi, soft hyphen, BOM) and Zs covers every Unicode space; U+0020 is
+ * excluded because a normal space is visible and only matters at the edges.
+ */
+const INVISIBLE_COLUMN_NAME_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zs}]+/gu;
+
+/** Leading or trailing ASCII space: preserved byte-for-byte by SQL, but invisible in the input. */
+const EDGE_SPACE_COLUMN_NAME = /^ +| +$/g;
+
+function escapeColumnNameCharacters(characters: string): string {
+  return Array.from(characters)
+    .map((character) => "\\u" + character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0"))
+    .join("");
+}
+
+/**
+ * `name` with invisible characters spelled out as `\\uXXXX`, e.g. `id\\u200B`.
+ * Inner ASCII spaces stay readable; only leading/trailing ones are spelled out
+ * because they are invisible in the input yet preserved byte-for-byte by SQL.
+ * Equal to `name` when nothing is hidden.
+ */
+export function displayColumnNameWithInvisibleCharacters(name: string): string {
+  const escaped = name.replace(INVISIBLE_COLUMN_NAME_CHARACTERS, (characters) => (/^[ ]+$/u.test(characters) ? characters : escapeColumnNameCharacters(characters)));
+  return escaped.replace(EDGE_SPACE_COLUMN_NAME, escapeColumnNameCharacters);
+}
+
 export function draftColumnNameForSql(name: string, originalName?: string | null): string {
   return originalName === name ? name : name.trimEnd();
 }
@@ -108,6 +136,10 @@ function applyIdentifierCase(value: string, identifierCase: NonNullable<Database
   if (identifierCase === "lower") return value.toLowerCase();
   if (identifierCase === "upper") return value.toUpperCase();
   return value;
+}
+
+export function foldUnquotedTableIdentifier(name: string, databaseType?: DatabaseType, databaseInfo?: TableStructureIdentifierCaseInfo): string {
+  return applyIdentifierCase(name, databaseInfo?.unquotedIdentifierCase ?? defaultTableStructureIdentifierCaseInfo(databaseType).unquotedIdentifierCase);
 }
 
 export function tableStructureIdentifierComparisonKey(name: string, databaseType?: DatabaseType, databaseInfo?: TableStructureIdentifierCaseInfo): string {
@@ -167,6 +199,7 @@ function withPostgresArrayTypes(types: readonly string[]): string[] {
 }
 
 export const DATA_TYPE_OPTIONS: Record<string, string[]> = {
+  spark: ["STRING", "BOOLEAN", "TINYINT", "SMALLINT", "INT", "BIGINT", "FLOAT", "DOUBLE", "DECIMAL(10,2)", "DATE", "TIMESTAMP", "TIMESTAMP_NTZ", "BINARY"],
   // Use complete nested declarations so selecting a complex type produces valid SQL.
   starrocks: STARROCKS_DATA_TYPES,
   mysql: [
@@ -576,6 +609,7 @@ export const DATA_TYPE_OPTIONS: Record<string, string[]> = {
   ],
   duckdb: ["BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "FLOAT", "DOUBLE", "DECIMAL", "VARCHAR", "TEXT", "BLOB", "DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL", "UUID", "JSON"],
   h2: ["BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "IDENTITY", "DECIMAL", "NUMERIC", "REAL", "DOUBLE", "FLOAT", "CHAR", "CHARACTER", "VARCHAR", "VARCHAR_IGNORECASE", "CLOB", "BINARY", "VARBINARY", "BLOB", "DATE", "TIME", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE", "UUID", "ARRAY", "JSON"],
+  cnosdb: ["BOOLEAN", "BIGINT", "BIGINT UNSIGNED", "DOUBLE", "STRING", "BINARY", "TIMESTAMP"],
 };
 
 const DATA_TYPE_OPTION_ALIASES: Partial<Record<DatabaseType, string>> = {
@@ -605,7 +639,11 @@ const DATA_TYPE_OPTION_ALIASES: Partial<Record<DatabaseType, string>> = {
 
 export function getDataTypeOptions(dbType: DatabaseType | undefined, dynamicOptions: readonly string[] = [], productVersion?: string): string[] {
   const key = dbType ? (DATA_TYPE_OPTION_ALIASES[dbType] ?? dbType) : "";
-  const fallback = DATA_TYPE_OPTIONS[key] ?? [];
+  const baseTypes = DATA_TYPE_OPTIONS[key] ?? [];
+  // VERSION() reports TiDB's release after the MySQL compatibility version.
+  const tidbVersion = dbType === "mysql" ? /(?:^|-)tidb-v(\d+)\.(\d+)\b/i.exec(productVersion?.trim() ?? "") : null;
+  const supportsTiDbVector = tidbVersion && (Number(tidbVersion[1]) > 8 || (tidbVersion[1] === "8" && Number(tidbVersion[2]) >= 4));
+  const fallback = supportsTiDbVector ? [...baseTypes, "vector"] : baseTypes;
   // MySQL-protocol/JDBC metadata may advertise MySQL types for StarRocks.
   // Keep its editor choices native instead of reintroducing UNSIGNED/TIMESTAMP.
   if (dbType === "starrocks") return getStarRocksCapabilities(productVersion).dataTypes;
@@ -1075,7 +1113,7 @@ function columnDefaultForEditor(column: Pick<ColumnInfo, "column_default" | "dat
   return defaultValue;
 }
 
-const CHARACTER_LENGTH_METADATA_TYPES = new Set(["binary", "bpchar", "char", "character", "character varying", "nchar", "nvarchar", "nvarchar2", "varbinary", "varchar", "varchar2"]);
+const CHARACTER_LENGTH_METADATA_TYPES = new Set(["binary", "bpchar", "char", "character", "character varying", "lvarchar", "nchar", "nvarchar", "nvarchar2", "varbinary", "varchar", "varchar2"]);
 const NUMERIC_PRECISION_METADATA_TYPES = new Set(["decimal", "number", "numeric"]);
 const XUGU_SINGLE_PRECISION_METADATA_TYPES = new Set(["bit", "time", "time with time zone", "timestamp", "timestamp with time zone", "varbit"]);
 
@@ -1113,7 +1151,9 @@ function columnDataTypeForEditor(column: ColumnInfo, databaseType?: DatabaseType
   if (databaseType === "dameng" && (normalized === "timestamp" || normalized === "time") && Number.isInteger(column.numeric_scale)) {
     return combineDataTypeForDatabase(databaseType, baseType, String(column.numeric_scale));
   }
-  if (NUMERIC_PRECISION_METADATA_TYPES.has(normalized) && Number.isInteger(column.numeric_precision) && Number(column.numeric_precision) > 0) {
+  // MONEY takes a precision and scale only in Informix and GBase 8s.
+  const hasPrecision = NUMERIC_PRECISION_METADATA_TYPES.has(normalized) || ((databaseType === "informix" || databaseType === "gbase8s") && normalized === "money");
+  if (hasPrecision && Number.isInteger(column.numeric_precision) && Number(column.numeric_precision) > 0) {
     const scale = Number.isInteger(column.numeric_scale) && Number(column.numeric_scale) >= 0 ? `,${column.numeric_scale}` : "";
     return combineDataTypeForDatabase(databaseType, baseType, `${column.numeric_precision}${scale}`);
   }
@@ -1815,6 +1855,7 @@ export interface DataTypeDefaultOptions {
 
 export function getDefaultLengthForType(_dbType: DatabaseType | undefined, baseType: string, options: DataTypeDefaultOptions = {}): string {
   const key = baseType.trim().toLowerCase();
+  if (_dbType === "spark" && isDataTypeLengthDisabled(_dbType, baseType)) return "";
   if (_dbType === "starrocks" && isDataTypeLengthDisabled(_dbType, baseType)) return "";
   if ((_dbType === "oracle" || _dbType === "oceanbase-oracle") && key === "float") return "";
   if (_dbType === "duckdb" && (key === "float" || isDataTypeLengthDisabled(_dbType, baseType))) return "";
@@ -1895,6 +1936,7 @@ function isMysqlDeprecatedDefaultParameterType(baseType: string): boolean {
 
 export function isDataTypeLengthDisabled(_dbType: DatabaseType | undefined, baseType: string): boolean {
   const key = baseType.trim().toLowerCase();
+  if (_dbType === "spark") return !["char", "varchar", "decimal", "numeric"].includes(key);
   if (_dbType === "starrocks") {
     return !["tinyint", "smallint", "int", "integer", "bigint", "largeint", "char", "varchar", "binary", "varbinary", "decimal", "decimal32", "decimal64", "decimal128", "decimal256"].includes(key);
   }

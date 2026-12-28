@@ -1,5 +1,11 @@
 type XmlNode = XmlElementNode | XmlRawNode | XmlTextNode;
 
+// XML 1.0 (Fifth Edition), productions [4] NameStartChar and [4a] NameChar.
+export const XML_NAME_START_CHARS = String.raw`A-Z_a-z:\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD\u{10000}-\u{EFFFF}`;
+const elementName = `([${XML_NAME_START_CHARS}][${XML_NAME_START_CHARS}0-9.\\-\\u00B7\\u0300-\\u036F\\u203F-\\u2040]*)`;
+const openingTag = new RegExp(`^<\\s*${elementName}(?=[\\s/>])`, "u");
+const closingTag = new RegExp(`^</\\s*${elementName}\\s*>$`, "u");
+
 interface XmlElementNode {
   type: "element";
   name: string;
@@ -81,7 +87,7 @@ function parseXmlDocument(source: string): XmlNode[] {
     if (source.startsWith("</", index)) {
       const end = findMarkupEnd(source, index + 2);
       const raw = source.slice(index, end + 1);
-      const match = raw.match(/^<\/\s*([A-Za-z_:][\w:.-]*)\s*>$/);
+      const match = raw.match(closingTag);
       if (!match) throw new SyntaxError("Invalid XML closing tag");
       const element = stack.pop();
       if (!element || element.name !== match[1]) throw new SyntaxError(`Unexpected XML closing tag: ${match[1]}`);
@@ -98,7 +104,7 @@ function parseXmlDocument(source: string): XmlNode[] {
 
     const end = findMarkupEnd(source, index + 1);
     const raw = source.slice(index, end + 1);
-    const match = raw.match(/^<\s*([A-Za-z_:][\w:.-]*)(?=[\s/>])/);
+    const match = raw.match(openingTag);
     if (!match) throw new SyntaxError("Invalid XML opening tag");
     const element: XmlElementNode = { type: "element", name: match[1], open: raw, children: [] };
     add(element);

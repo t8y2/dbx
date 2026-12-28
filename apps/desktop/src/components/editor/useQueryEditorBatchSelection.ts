@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { type ShallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
@@ -254,6 +255,10 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
   }
 
   function prepareBatchColumnSelectionSession(items: SqlCompletionItem[], document: string, from: number, to: number): BatchColumnSelectionSession | null {
+    if (settingsStore.editorSettings.batchColumnSelectionEnabled === false) {
+      clearBatchColumnSelectionSession();
+      return null;
+    }
     const selectableItems = items.filter((item) => item.type === "column" && item.batchSelectionMode && item.apply);
     if (selectableItems.length === 0) {
       // One completion request builds several result sets (the local pass plus
@@ -317,12 +322,20 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
     return option;
   }
 
-  function toggleBatchColumnSelection(view: EditorViewType, sessionKey: string, candidateKey: string) {
+  function toggleBatchColumnSelection(view: EditorViewType, sessionKey: string, candidateKey: string, options?: { refresh?: boolean; checkbox?: HTMLInputElement }) {
     const session = batchColumnSelectionSession;
     if (!session || session.key !== sessionKey || !session.candidates.some((candidate) => candidate.key === candidateKey)) return;
-    setBatchColumnSelectionValue(sessionKey, candidateKey, !session.selectedKeys.has(candidateKey));
+    setBatchColumnSelectionValue(sessionKey, candidateKey, !session.selectedKeys.has(candidateKey), options?.checkbox);
     updateBatchColumnSelectionActionLabel(view, sessionKey);
     // Reopen the list so the action row and all virtualized checkboxes reflect the new state.
+    //
+    // A row press is the exception (#15929): reopening the list starts the
+    // completion source again, and while that source is pending CodeMirror has
+    // no active completion, so the second press of a double-click could not be
+    // applied — "double-click a field to insert it" silently did nothing. The
+    // pressed row's checkbox is updated in place instead, and the action row
+    // label is rewritten above, so the list does not have to be rebuilt.
+    if (options?.refresh === false) return;
     scheduleBatchColumnSelectionRefresh(view, sessionKey, candidateKey);
   }
 
@@ -515,13 +528,24 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
     const hit = batchColumnSelectionMarkerAtPoint(event.clientX, event.clientY);
     if (!hit || hit.marker.sessionKey !== session.key || target.closest("[role='option']") !== hit.checkbox.closest("[role='option']")) return;
     const currentView = view.value;
-    if (pressed && event.detail === 2 && previousCandidateKey === hit.marker.candidateKey && currentView && !currentView.state.readOnly && currentView.state.doc.toString() === session.document) return;
+    const isSecondPressOfDoubleClick = event.detail === 2 && previousCandidateKey === hit.marker.candidateKey;
+    // The double-click's second press is deliberately let through so CodeMirror's
+    // own list handler can run: @codemirror/autocomplete accepts a completion
+    // from the row's *mousedown* (CompletionTooltip's own listener calls
+    // applyCompletion), so the mousedown is the event that has to get through.
+    if (pressed && isSecondPressOfDoubleClick) {
+      if (currentView && !currentView.state.readOnly && sqlDocumentText(currentView.state.doc) === session.document) {
+        return;
+      }
+    }
 
     event.preventDefault();
     event.stopPropagation();
     if (pressed && currentView) {
       session.lastPressedCandidateKey = hit.marker.candidateKey;
-      toggleBatchColumnSelection(currentView, hit.marker.sessionKey, hit.marker.candidateKey);
+      // Keep the list open (and its completion active) so the second press of a
+      // double-click can still be applied by CodeMirror (#15929).
+      toggleBatchColumnSelection(currentView, hit.marker.sessionKey, hit.marker.candidateKey, { refresh: false, checkbox: hit.checkbox });
     }
   }
 
@@ -537,7 +561,7 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
 
   function applyBatchColumnSelection(view: EditorViewType, item: BatchColumnSelectionActionItem, from: number, to: number) {
     const session = batchColumnSelectionSession;
-    if (!session || session.key !== item.sessionKey || session.document !== view.state.doc.toString()) return;
+    if (!session || session.key !== item.sessionKey || session.document !== sqlDocumentText(view.state.doc)) return;
 
     const includeComments = settingsStore.editorSettings.batchColumnSelectionIncludeComments;
     const selected = session.candidates.filter((candidate) => session.selectedKeys.has(candidate.key)).map((candidate) => (includeComments ? candidate : { ...candidate, comment: undefined }));
@@ -588,7 +612,7 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
     }
     if (session.mode === "insert") {
       const replacement = batchColumnSelectionInsertReplacement({
-        document: view.state.doc.toString(),
+        document: sqlDocumentText(view.state.doc),
         to,
         columns,
         valuesKeyword: settingsStore.editorSettings.sqlFormatter.keywordCase === "lower" ? "values" : "VALUES",
@@ -620,7 +644,7 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
 
   function applySelectedBatchColumnSelection(view: EditorViewType): boolean {
     const session = batchColumnSelectionSession;
-    if (!session || !isBatchColumnSelectionCompletionActive(runtime.codeMirrorCompletionStatus?.(view.state) ?? null) || session.document !== view.state.doc.toString() || session.selectedKeys.size === 0) return false;
+    if (!session || !isBatchColumnSelectionCompletionActive(runtime.codeMirrorCompletionStatus?.(view.state) ?? null) || session.document !== sqlDocumentText(view.state.doc) || session.selectedKeys.size === 0) return false;
     applyBatchColumnSelection(
       view,
       {

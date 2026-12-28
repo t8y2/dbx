@@ -1,5 +1,10 @@
 import { StreamLanguage } from "@codemirror/language";
-import type { Extension } from "@codemirror/state";
+import { EditorState, type Extension } from "@codemirror/state";
+
+type NacosConfigCommentTokens = {
+  line?: string;
+  block?: { open: string; close: string };
+};
 
 export function normalizeNacosConfigFormat(value?: string): string {
   const normalized = value?.trim().toLowerCase();
@@ -22,31 +27,55 @@ export function resolveNacosConfigFormat(configType?: string, dataId?: string): 
   return normalizeNacosConfigFormat(configType) || inferNacosConfigFormat(dataId) || "text";
 }
 
-export async function loadNacosConfigLanguage(format: string): Promise<Extension[]> {
+export function nacosConfigCommentTokens(format?: string): NacosConfigCommentTokens | undefined {
   switch (normalizeNacosConfigFormat(format)) {
+    case "yaml":
+    case "properties":
+    case "toml":
+      return { line: "#" };
+    case "xml":
+    case "html":
+      return { block: { open: "<!--", close: "-->" } };
+    default:
+      return undefined;
+  }
+}
+
+export function nacosConfigSupportsComments(format?: string): boolean {
+  return !!nacosConfigCommentTokens(format);
+}
+
+function withNacosConfigCommentTokens(format: string, extensions: Extension[]): Extension[] {
+  const commentTokens = nacosConfigCommentTokens(format);
+  return commentTokens ? [...extensions, EditorState.languageData.of(() => [{ commentTokens }])] : extensions;
+}
+
+export async function loadNacosConfigLanguage(format: string): Promise<Extension[]> {
+  const normalizedFormat = normalizeNacosConfigFormat(format);
+  switch (normalizedFormat) {
     case "json": {
       const { json } = await import("@codemirror/lang-json");
-      return [json()];
+      return withNacosConfigCommentTokens(normalizedFormat, [json()]);
     }
     case "yaml": {
       const { yaml } = await import("@codemirror/lang-yaml");
-      return [yaml()];
+      return withNacosConfigCommentTokens(normalizedFormat, [yaml()]);
     }
     case "xml": {
       const { xml } = await import("@codemirror/lang-xml");
-      return [xml()];
+      return withNacosConfigCommentTokens(normalizedFormat, [xml()]);
     }
     case "html": {
       const { html } = await import("@codemirror/lang-html");
-      return [html({ matchClosingTags: false })];
+      return withNacosConfigCommentTokens(normalizedFormat, [html({ matchClosingTags: false })]);
     }
     case "properties": {
       const { properties } = await import("@codemirror/legacy-modes/mode/properties");
-      return [StreamLanguage.define(properties)];
+      return withNacosConfigCommentTokens(normalizedFormat, [StreamLanguage.define(properties)]);
     }
     case "toml": {
       const { toml } = await import("@codemirror/legacy-modes/mode/toml");
-      return [StreamLanguage.define(toml)];
+      return withNacosConfigCommentTokens(normalizedFormat, [StreamLanguage.define(toml)]);
     }
     default:
       return [];

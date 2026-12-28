@@ -1,4 +1,5 @@
 import * as api from "@/lib/backend/api";
+import { oraclePackageMemberEntries, type OraclePackageMemberEntry } from "@/lib/sql/oraclePackageMembers";
 import type { DatabaseType, QueryResult, RoutineParameterMetadata } from "@/types/database";
 import type { RoutineParameter, RoutineParameterMode } from "@/lib/table/routineExecutionSql";
 
@@ -8,6 +9,20 @@ export interface LoadRoutineParametersOptions {
   databaseType?: DatabaseType;
   schema?: string;
   routineName: string;
+  routineSignature?: string;
+}
+
+async function queryRoutineParameters(target: Pick<LoadRoutineParametersOptions, "connectionId" | "database" | "schema" | "databaseType">, sql: string, maxRows: number): Promise<QueryResult> {
+  const execute = (query: string) => api.executeQuery(target.connectionId, target.database, query, target.schema, undefined, { maxRows, pageSize: maxRows });
+  try {
+    return await execute(sql);
+  } catch (error) {
+    // Older Oracle dictionaries do not expose ALL_ARGUMENTS.DEFAULTED.
+    // Keep the result shape, but never advertise an unconfirmed default.
+    const message = error instanceof Error ? error.message : String(error);
+    if (target.databaseType !== "oracle" || !/\bORA-00904:\s*(?:(?:"A"|A)\.)?(?:"DEFAULTED"|DEFAULTED)\s*:/i.test(message)) throw error;
+    return execute(sql.replace(/(?:a\.)?DEFAULTED AS "has_default"/, 'NULL AS "has_default"'));
+  }
 }
 
 export async function loadRoutineParameters(options: LoadRoutineParametersOptions): Promise<RoutineParameter[]> {
@@ -15,18 +30,153 @@ export async function loadRoutineParameters(options: LoadRoutineParametersOption
     const source = await api.getObjectSource(options.connectionId, options.database, options.schema || options.database, options.routineName, "PROCEDURE");
     return xuguRoutineMetadataFromDefinition(source.source).parameters;
   }
+  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
+    return loadGaussRoutineParameters(options);
+  }
   const sql = routineParametersQuery(options);
   if (!sql) return [];
-  const result = await api.executeQuery(options.connectionId, options.database, sql, options.schema, undefined, {
-    maxRows: 200,
-    pageSize: 200,
-  });
+  const result = await queryRoutineParameters(options, sql, 200);
   return routineParametersFromResult(result, options.databaseType);
+}
+
+type GaussRoutineSignatureFormatter = "pg_get_function_identity_arguments" | "pg_get_function_arguments";
+
+function gaussSqlLiteral(value: string): string {
+  return `E${quoteSqlLiteral(value.replaceAll("\\", "\\\\"))}`;
+}
+
+async function loadGaussRoutineParameters(options: LoadRoutineParametersOptions): Promise<RoutineParameter[]> {
+  const execute = async (formatter: GaussRoutineSignatureFormatter) => {
+    const result = await api.executeQuery(options.connectionId, options.database, gaussRoutineParametersQuery(options, formatter), options.schema, undefined, { maxRows: 1024, pageSize: 1024 });
+    if (result.execution_error) {
+      throw new Error(result.error?.detail || String(result.rows[0]?.[0] ?? "Procedure parameter lookup failed"));
+    }
+    return result;
+  };
+
+  let result: QueryResult;
+  try {
+    result = await execute("pg_get_function_identity_arguments");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/pg_get_function_identity_arguments/i.test(message) || !/(?:does not exist|undefined function)/i.test(message)) throw error;
+    result = await execute("pg_get_function_arguments");
+  }
+  if (Number(result.rows[0]?.[5]) !== 1) throw new Error("Could not identify the selected procedure signature");
+  const rows = result.rows.filter((row) => row[1] != null);
+  return routineParametersFromResult({ ...result, rows }, options.databaseType).map((parameter, index) => (rows[index][0] ? parameter : { ...parameter, isUnnamed: true }));
+}
+
+function gaussRoutineParametersQuery(options: Pick<LoadRoutineParametersOptions, "databaseType" | "schema" | "routineName" | "routineSignature">, formatter: GaussRoutineSignatureFormatter): string {
+  const schema = options.schema || "public";
+  const signatureExpression = `pg_catalog.${formatter}(p.oid)`;
+  const signatureFilter = options.routineSignature === undefined ? "" : options.routineSignature === "" ? `AND length(${signatureExpression}) = 0` : `AND ${signatureExpression} = ${gaussSqlLiteral(options.routineSignature)}`;
+  return `
+WITH routines AS (
+  SELECT p.proargnames, p.proargmodes, p.proallargtypes, p.proargtypes,
+         p.pronargs, p.pronargdefaults,
+         COALESCE(array_length(p.proallargtypes, 1), p.pronargs::integer) AS arg_count,
+         COUNT(*) OVER () AS signature_count
+  FROM pg_catalog.pg_proc p
+  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = ${gaussSqlLiteral(schema)}
+    AND p.proname = ${gaussSqlLiteral(options.routineName)}
+    AND (pg_catalog.row_to_json(p)->>'prokind' = 'p' OR pg_catalog.row_to_json(p)->>'prosp' = 'true')
+    AND COALESCE(pg_catalog.row_to_json(p)->>'propackageid', '0') = '0'
+    ${signatureFilter}
+), args AS (
+  SELECT routines.*, pg_catalog.generate_series(1, greatest(arg_count, 1)) AS ordinal
+  FROM routines
+), expanded AS (
+  SELECT
+    g.proargnames[g.ordinal] AS name,
+    pg_catalog.format_type(COALESCE(g.proallargtypes[g.ordinal], g.proargtypes[g.ordinal - 1]), NULL) AS data_type,
+    COALESCE(g.proargmodes[g.ordinal], 'i') AS mode,
+    g.ordinal,
+    g.pronargs,
+    g.pronargdefaults,
+    g.signature_count,
+    SUM(CASE WHEN COALESCE(g.proargmodes[g.ordinal], 'i') IN ('i', 'b', 'v') THEN 1 ELSE 0 END) OVER (ORDER BY g.ordinal) AS input_ordinal
+  FROM args g
+)
+SELECT
+  expanded.name,
+  expanded.data_type,
+  CASE expanded.mode
+    WHEN 'i' THEN 'IN'
+    WHEN 'o' THEN 'OUT'
+    WHEN 'b' THEN 'INOUT'
+    WHEN 'v' THEN 'IN'
+    WHEN 't' THEN 'OUT'
+    ELSE 'IN'
+  END AS mode,
+  expanded.ordinal,
+  CASE
+    WHEN expanded.mode IN ('i', 'b', 'v') AND expanded.pronargdefaults > 0 AND expanded.input_ordinal > expanded.pronargs - expanded.pronargdefaults THEN TRUE
+    ELSE FALSE
+  END AS has_default,
+  expanded.signature_count
+FROM expanded
+ORDER BY expanded.ordinal;`.trim();
+}
+
+export type OraclePackageProcedureTarget = {
+  connectionId: string;
+  database: string;
+  schema: string;
+  packageName: string;
+  member: OraclePackageMemberEntry;
+};
+
+export async function loadOraclePackageProcedureParameters(target: OraclePackageProcedureTarget): Promise<{ parameters: RoutineParameter[] } | { unavailable: "notCallable" | "overloaded" }> {
+  const { connectionId, database, schema, packageName, member } = target;
+  const specification = await api.getObjectSource(connectionId, database, schema, packageName, "PACKAGE");
+  const isPublic = oraclePackageMemberEntries(specification.source).some(
+    (entry) =>
+      !entry.isFunction &&
+      entry.databaseName === member.databaseName &&
+      entry.databaseParameterNames.length === member.databaseParameterNames.length &&
+      entry.databaseParameterNames.every((name, index) => name === member.databaseParameterNames[index] && entry.parameterTypes[index] === member.parameterTypes[index]),
+  );
+  if (!isPublic) return { unavailable: "notCallable" };
+
+  // ALL_PROCEDURES includes no-argument members. Join each signature separately
+  // so parameter rows from overloads, standalone procedures and functions cannot mix.
+  const sql = `
+SELECT
+  a.ARGUMENT_NAME AS "name",
+  a.DATA_TYPE AS "data_type",
+  a.IN_OUT AS "mode",
+  a.POSITION AS "ordinal",
+  a.DEFAULTED AS "has_default",
+  COUNT(DISTINCT p.SUBPROGRAM_ID) OVER () AS "signature_count"
+FROM ALL_PROCEDURES p
+LEFT JOIN ALL_ARGUMENTS a ON a.OWNER = p.OWNER
+  AND a.OBJECT_ID = p.OBJECT_ID
+  AND a.SUBPROGRAM_ID = p.SUBPROGRAM_ID
+  AND a.DATA_LEVEL = 0
+WHERE p.OWNER = ${quoteSqlLiteral(schema)}
+  AND p.OBJECT_NAME = ${quoteSqlLiteral(packageName)}
+  AND p.OBJECT_TYPE = 'PACKAGE'
+  AND p.PROCEDURE_NAME = ${quoteSqlLiteral(member.databaseName)}
+ORDER BY p.SUBPROGRAM_ID, a.SEQUENCE`.trim();
+  // One extra row distinguishes a complete signature from a truncated result.
+  const maxRows = Math.max(member.databaseParameterNames.length + 1, 2);
+  const result = await queryRoutineParameters({ connectionId, database, schema, databaseType: "oracle" }, sql, maxRows);
+  const signatureCount = Number(result.rows[0]?.[5]);
+  if (signatureCount > 1) return { unavailable: "overloaded" };
+  if (signatureCount !== 1) return { unavailable: "notCallable" };
+  if (result.rows.some((row) => Number(row[3]) === 0 && row[1])) return { unavailable: "notCallable" };
+  const rows = result.rows.filter((row) => Number(row[3]) > 0);
+  if (rows.length !== member.databaseParameterNames.length || !rows.every((row, index) => row[0] === member.databaseParameterNames[index])) return { unavailable: "notCallable" };
+  return { parameters: routineParametersFromResult({ ...result, rows }, "oracle") };
 }
 
 export function supportsRoutineParameterMetadata(databaseType?: DatabaseType): boolean {
   return (
     databaseType === "postgres" ||
+    databaseType === "gaussdb" ||
+    databaseType === "opengauss" ||
     databaseType === "mysql" ||
     databaseType === "doris" ||
     databaseType === "starrocks" ||
@@ -39,11 +189,15 @@ export function supportsRoutineParameterMetadata(databaseType?: DatabaseType): b
   );
 }
 
-export function routineParametersQuery(options: Pick<LoadRoutineParametersOptions, "database" | "databaseType" | "schema" | "routineName">): string | null {
+export function routineParametersQuery(options: Pick<LoadRoutineParametersOptions, "database" | "databaseType" | "schema" | "routineName" | "routineSignature">): string | null {
   if (!supportsRoutineParameterMetadata(options.databaseType)) return null;
-  const effectiveSchema = options.schema || (options.databaseType === "postgres" ? "public" : "") || (options.databaseType === "mysql" || options.databaseType === "doris" || options.databaseType === "starrocks" ? options.database : "");
+  const effectiveSchema =
+    options.schema || (options.databaseType === "postgres" || options.databaseType === "gaussdb" || options.databaseType === "opengauss" ? "public" : "") || (options.databaseType === "mysql" || options.databaseType === "doris" || options.databaseType === "starrocks" ? options.database : "");
   const schema = quoteSqlLiteral(effectiveSchema);
   const name = quoteSqlLiteral(options.routineName);
+  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
+    return gaussRoutineParametersQuery({ ...options, schema: effectiveSchema }, "pg_get_function_identity_arguments");
+  }
   if (options.databaseType === "postgres") {
     return `
 SELECT

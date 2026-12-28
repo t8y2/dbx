@@ -117,7 +117,7 @@ const { t } = useI18n();
         >
           <Check v-if="props.options.length > 0 && props.draftValues && props.options.every((option) => props.draftValues?.has(option.key))" class="h-3 w-3 stroke-[3]" />
         </button>
-        <template v-if="props.draftMode === 'local' && props.sort">
+        <template v-if="props.sort">
           <button
             v-for="field in ['value', 'count'] as const"
             :key="field"

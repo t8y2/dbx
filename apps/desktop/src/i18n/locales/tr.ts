@@ -8941,6 +8941,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Tablo alanlarını özgün veritabanı sırasında tutmak için kapatın",
     selectFirstCompletionOnOpen: "İlk tamamlamayı otomatik seç",
     selectFirstCompletionOnOpenDescription: "Etkinleştirildiğinde liste açıldığında ilk aday seçilir ve Enter ya da Tab bunu kabul eder. Kapatıldığında Enter yeni satır ekler, Tab ilk adayı kabul eder.",
+    sqlCompletionEnabled: "Otomatik Tamamlamayı Etkinleştir",
+    sqlCompletionEnabledDescription: "SQL düzenleyicide ve veri tablosu WHERE/ORDER BY alanlarında otomatik tamamlamayı ve arka planda meta veri ön yüklemesini açar veya kapatır.",
     completionTriggerMode: "SQL tamamlama tetikleme modu",
     excludedCompletionItems: "Hariç tutulan tamamlama ögeleri",
     excludedCompletionItemsPlaceholder: "WIDTH_BUCKET\nGET_LOCK",

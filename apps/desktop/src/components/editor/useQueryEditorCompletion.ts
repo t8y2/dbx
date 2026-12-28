@@ -951,7 +951,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   function exactSqlSnippet(prefix: string, from: number) {
     const settings = settingsStore.editorSettings;
-    if (!props.connectionId || settings.completionTriggerMode === "manual" || Date.now() < compositionCompletionNotBefore) return null;
+    if (!props.connectionId || settings.sqlCompletionEnabled === false || settings.completionTriggerMode === "manual" || Date.now() < compositionCompletionNotBefore) return null;
     // Some non-SQL providers also use the SQL grammar for highlighting.
     if (isGraphQueryDatabase(props.databaseType) || ["mongodb", "meilisearch", "solr", "couchdb", "elasticsearch", "easysearch", "redis", "victoriametrics", "salesforce"].includes(props.databaseType ?? "")) return null;
     const trigger = prefix.toLowerCase();
@@ -965,6 +965,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const currentState = context.state;
     const position = context.pos;
     const explicit = context.explicit;
+    if (settingsStore.editorSettings.sqlCompletionEnabled === false) return null;
     if (!explicit && Date.now() < compositionCompletionNotBefore) return null;
     const typedActivation = isTypedCompletionActivation(explicit);
     if (runtime.imeCompositionActive || view.value?.compositionStarted || view.value?.composing) return null;

@@ -10516,6 +10516,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "Completamento SQL",
     selectFirstCompletionOnOpen: "Seleziona automaticamente il primo suggerimento",
     selectFirstCompletionOnOpenDescription: "Se attivo, il primo suggerimento viene selezionato all'apertura dell'elenco e accettato con Invio o Tab. Se disattivo, Invio inserisce una nuova riga e Tab accetta il primo suggerimento.",
+    sqlCompletionEnabled: "Abilita completamento automatico",
+    sqlCompletionEnabledDescription: "Attiva o disattiva il completamento automatico nell'editor SQL e nei campi WHERE/ORDER BY della griglia, incluso il precaricamento dei metadati.",
     completionTriggerMode: "Modalità di attivazione del completamento SQL",
     completionMatchMode: "Modalità di corrispondenza completamento SQL",
     completionMatchModeDescription: "Scegli la regola di corrispondenza utilizzata per filtrare i candidati di completamento SQL.",

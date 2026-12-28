@@ -50,6 +50,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sequenceCompletionEnabled",
   "snippetTriggerKey",
   "sortCompletionColumnsAlphabetically",
+  "sqlCompletionEnabled",
   "selectFirstCompletionOnOpen",
   "completionAutoActivationDelayMs",
   "wordWrap",

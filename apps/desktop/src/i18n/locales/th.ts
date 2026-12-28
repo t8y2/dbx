@@ -12517,6 +12517,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "ปิดเพื่อคงฟิลด์ตารางตามลำดับเดิมของฐานข้อมูล",
     selectFirstCompletionOnOpen: "เลือกผลลัพธ์แรกอัตโนมัติ",
     selectFirstCompletionOnOpenDescription: "เมื่อเปิดใช้ ระบบจะเลือกตัวเลือกแรกเมื่อเปิดรายการ และ Enter หรือ Tab จะยอมรับตัวเลือกนั้น เมื่อปิด Enter จะแทรกบรรทัดใหม่และ Tab จะยอมรับตัวเลือกแรก",
+    sqlCompletionEnabled: "เปิดใช้งานการเติมคำอัตโนมัติ",
+    sqlCompletionEnabledDescription: "เปิดหรือปิดคำแนะนำการเติมคำอัตโนมัติในตัวแก้ไข SQL และช่อง WHERE/ORDER BY ของตารางข้อมูล รวมถึงการโหลดเมตาดาต้าล่วงหน้า",
     completionTriggerMode: "โหมดเรียกใช้การเติม SQL",
     completionMatchMode: "โหมดจับคู่การเติม SQL",
     completionMatchModeDescription: "เลือกกฎการจับคู่ที่ใช้กรองตัวเลือกการเติม SQL",

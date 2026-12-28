@@ -3023,6 +3023,19 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
 });
 onMounted(codeMirrorLifecycle.initialize);
 
+watch(
+  () => settingsStore.editorSettings.sqlCompletionEnabled,
+  (enabled) => {
+    if (!enabled) {
+      if (view.value && codeMirrorRuntime.codeMirrorCompletionStatus && codeMirrorRuntime.codeMirrorCloseCompletion && codeMirrorRuntime.codeMirrorCompletionStatus(view.value.state)) {
+        codeMirrorRuntime.codeMirrorCloseCompletion(view.value);
+      }
+      return;
+    }
+    prefetchCompletionTablesIfEnabled();
+  },
+);
+
 // When completionTriggerMode changes, close any open typing session
 // that would no longer be allowed under the new mode.
 watch(
@@ -3174,7 +3187,7 @@ watch(
 );
 
 function prefetchCompletionTablesIfEnabled() {
-  if (props.prefetchCompletion) void completionMetadata.prefetchCompletionTables();
+  if (props.prefetchCompletion && settingsStore.editorSettings.sqlCompletionEnabled !== false) void completionMetadata.prefetchCompletionTables();
 }
 
 watch([() => props.connectionId, () => props.database, () => props.catalog, () => props.schema], () => {

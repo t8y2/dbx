@@ -11097,6 +11097,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Désactivez pour conserver les champs de la table dans leur ordre d’origine en base de données",
     selectFirstCompletionOnOpen: "Sélectionner automatiquement la première complétion",
     selectFirstCompletionOnOpenDescription: "Si activé, le premier candidat est sélectionné à l’ouverture de la liste, et Entrée ou Tab l’accepte. Si désactivé, Entrée insère une nouvelle ligne et Tab accepte le premier candidat.",
+    sqlCompletionEnabled: "Activer l'autocomplétion",
+    sqlCompletionEnabledDescription: "Active ou désactive l'autocomplétion dans l'éditeur SQL et les champs WHERE/ORDER BY de la grille, ainsi que le préchargement des métadonnées.",
     completionTriggerMode: "Mode de déclenchement de la complétion SQL",
     excludedCompletionItems: "Éléments de complétion exclus",
     excludedCompletionItemsPlaceholder: "WIDTH_BUCKET\nGET_LOCK",

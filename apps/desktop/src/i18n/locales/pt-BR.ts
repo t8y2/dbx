@@ -10888,6 +10888,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "Preenchimento de SQL",
     selectFirstCompletionOnOpen: "Selecionar automaticamente a primeira sugestão",
     selectFirstCompletionOnOpenDescription: "Quando ativado, a primeira sugestão é selecionada ao abrir a lista e aceita com Enter ou Tab. Quando desativado, Enter insere uma nova linha e Tab aceita a primeira sugestão.",
+    sqlCompletionEnabled: "Habilitar preenchimento automático",
+    sqlCompletionEnabledDescription: "Ativa ou desativa sugestões de preenchimento automático no editor SQL e nos campos WHERE/ORDER BY da grade, incluindo o pré-carregamento de metadados.",
     completionTriggerMode: "Modo de acionamento do autocompletar SQL",
     completionMatchMode: "Modo de correspondência do autocompletar SQL",
     completionMatchModeDescription: "Escolha a regra de correspondência usada para filtrar os candidatos de autocompletar SQL.",

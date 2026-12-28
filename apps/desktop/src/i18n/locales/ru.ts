@@ -12150,6 +12150,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Отключите, чтобы сохранять исходный порядок полей таблицы в базе данных",
     selectFirstCompletionOnOpen: "Автоматически выбирать первое автодополнение",
     selectFirstCompletionOnOpenDescription: "Если включено, при открытии списка выбирается первый кандидат, и Enter или Tab его принимает. Если отключено, Enter вставляет новую строку, а Tab принимает первого кандидата.",
+    sqlCompletionEnabled: "Включить автодополнение",
+    sqlCompletionEnabledDescription: "Включает или отключает автодополнение в редакторе SQL и полях WHERE/ORDER BY таблицы данных, включая фоновую предзагрузку метаданных.",
     completionTriggerMode: "Режим вызова автодополнения SQL",
     completionMatchMode: "Режим сопоставления автодополнения SQL",
     completionMatchModeDescription: "Выберите правило сопоставления для фильтрации вариантов автодополнения SQL.",

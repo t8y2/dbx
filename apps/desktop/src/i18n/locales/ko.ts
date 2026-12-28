@@ -10696,6 +10696,8 @@ export default withEnglishFallback({
     snippetCompletionSingleLineDescription: "수정하지 않은 기본 SQL 스니펫만 한 줄로 삽입합니다. 사용자 지정 또는 수정된 스니펫의 줄바꿈은 유지됩니다.",
     selectFirstCompletionOnOpen: "첫 번째 자동 완성 후보 자동 선택",
     selectFirstCompletionOnOpenDescription: "활성화하면 후보 목록이 열릴 때 첫 항목을 선택하고 Enter 또는 Tab으로 적용합니다. 비활성화하면 Enter는 줄을 바꾸고 Tab은 첫 후보를 적용합니다.",
+    sqlCompletionEnabled: "자동 완성 사용",
+    sqlCompletionEnabledDescription: "SQL 편집기와 데이터 그리드 WHERE/ORDER BY 입력의 자동 완성 제안 및 백그라운드 메타데이터 미리 불러오기를 켜거나 끕니다.",
     completionTriggerMode: "SQL 자동 완성 트리거 모드",
     completionMatchMode: "SQL 자동 완성 일치 모드",
     completionMatchModeDescription: "SQL 자동 완성 후보를 필터링할 일치 규칙을 선택합니다.",

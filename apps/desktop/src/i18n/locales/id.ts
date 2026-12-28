@@ -9842,6 +9842,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Nonaktifkan untuk mempertahankan bidang tabel dalam urutan database aslinya",
     selectFirstCompletionOnOpen: "Pilih kandidat pertama secara otomatis",
     selectFirstCompletionOnOpenDescription: "Jika diaktifkan, kandidat pertama dipilih saat daftar terbuka, dan Enter atau Tab menerimanya. Jika dinonaktifkan, Enter menyisipkan baris baru dan Tab menerima kandidat pertama.",
+    sqlCompletionEnabled: "Aktifkan Pelengkapan Otomatis",
+    sqlCompletionEnabledDescription: "Mengaktifkan atau menonaktifkan saran pelengkapan otomatis di editor SQL dan kolom WHERE/ORDER BY grid data, termasuk pramuat metadata latar belakang.",
     completionTriggerMode: "Mode pemicu pelengkapan SQL",
     excludedCompletionItems: "Item lengkapi otomatis yang dikecualikan",
     excludedCompletionItemsPlaceholder: "WIDTH_BUCKET\nGET_LOCK",

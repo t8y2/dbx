@@ -47,7 +47,7 @@ export interface UseDataGridConditionEditorOptions {
   columns?: MaybeRefOrGetter<readonly DataGridConditionColumnOption[] | undefined>;
   historyScope: MaybeRefOrGetter<DataGridConditionHistoryScope>;
   suggestionProvider?: DataGridConditionSuggestionProvider;
-  suggestionDebounceMs?: number;
+  suggestionDebounceMs?: MaybeRefOrGetter<number>;
   suggestionLimit?: number;
   suggestionsEnabled?: MaybeRefOrGetter<boolean>;
   databaseType?: MaybeRefOrGetter<DatabaseType | undefined>;
@@ -599,10 +599,25 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
     const requestId = suggestionRequestId;
     const controller = new AbortController();
     suggestionAbortController = controller;
+    const rawDelay = options.suggestionDebounceMs !== undefined ? toValue(options.suggestionDebounceMs) : 0;
+    const debounceMs = Number.isFinite(rawDelay) ? Math.max(0, rawDelay) : 0;
     suggestionTimer = setTimeout(() => {
       suggestionTimer = undefined;
       void loadSuggestions(target, requestId, controller);
-    }, options.suggestionDebounceMs ?? 0);
+    }, debounceMs);
+  }
+
+  function triggerSuggestions(value = options.value.value, selectionStart = options.selectionStart?.value, selectionEnd = options.selectionEnd?.value) {
+    cancelSuggestionRequest();
+    suggestions.value = [];
+    highlightedIndex.value = -1;
+    historyOpen.value = false;
+    if (!value.trim()) return;
+    const target = conditionCompletionTarget(options.kind, value, selectionStart, selectionEnd, toValue(options.identifierQuote));
+    const requestId = suggestionRequestId;
+    const controller = new AbortController();
+    suggestionAbortController = controller;
+    void loadSuggestions(target, requestId, controller);
   }
 
   function openHistory() {
@@ -711,6 +726,7 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
     replacementRange,
     dropdownOpen,
     scheduleSuggestions,
+    triggerSuggestions,
     openHistory,
     deleteHistory,
     rememberHistory,

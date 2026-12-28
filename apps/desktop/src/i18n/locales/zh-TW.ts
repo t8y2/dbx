@@ -9617,6 +9617,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "SQL 補全",
     selectFirstCompletionOnOpen: "自動選取第一個補全候選",
     selectFirstCompletionOnOpenDescription: "開啟後，候選清單彈出時會選取第一項，可用 Enter 或 Tab 接受；關閉後，Enter 換行，Tab 接受第一項。",
+    sqlCompletionEnabled: "開啟自動完成",
+    sqlCompletionEnabledDescription: "控制 SQL 編輯器與資料表 WHERE/ORDER BY 輸入框的自動完成提示與背景中繼資料預載，卡頓時可關閉。",
     completionTriggerMode: "SQL 補全觸發方式",
     completionMatchMode: "SQL 補全比對方式",
     completionMatchModeDescription: "選擇 SQL 補全候選的比對過濾規則。",

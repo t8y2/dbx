@@ -211,6 +211,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "functionCompletionIncludeParams",
     "sequenceCompletionEnabled",
     "sortCompletionColumnsAlphabetically",
+    "sqlCompletionEnabled",
     "selectFirstCompletionOnOpen",
     "completionAutoActivationDelayMs",
     "completionTriggerMode",

@@ -9023,6 +9023,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Cədvəl sahələrini verilənlər bazasındakı ilkin ardıcıllıqda saxlamaq üçün söndürün",
     selectFirstCompletionOnOpen: "İlk tamamlamanı avtomatik seç",
     selectFirstCompletionOnOpenDescription: "Aktiv olduqda siyahı açılarkən ilk namizəd seçilir və Enter və ya Tab onu qəbul edir. Deaktiv olduqda Enter yeni sətir daxil edir, Tab isə ilk namizədi qəbul edir.",
+    sqlCompletionEnabled: "Avtomatik tamamlamanı aktiv et",
+    sqlCompletionEnabledDescription: "SQL redaktorunda və məlumat cədvəlinin WHERE/ORDER BY sahələrində avtomatik tamamlamanı və arxa fon metadata ön yükləməsini açır və ya bağlayır.",
     completionTriggerMode: "SQL tamamlamasının işə düşmə rejimi",
     excludedCompletionItems: "İstisna edilən tamamlama elementləri",
     excludedCompletionItemsPlaceholder: "WIDTH_BUCKET\nGET_LOCK",

@@ -77,3 +77,28 @@ export function dataGridConditionIdentifierQuote(databaseType?: DatabaseType, ru
   if (runtimeQuote !== undefined) return runtimeQuote || undefined;
   return sqlSemanticDialectFor({ databaseType }).identifierQuotes[0]?.open;
 }
+
+export interface DataGridConditionCompletionPolicy {
+  autoSuggestEnabled: boolean;
+  manualTriggerAllowed: boolean;
+  debounceMs: number;
+}
+
+export interface DataGridConditionCompletionSettingsInput {
+  sqlCompletionEnabled?: boolean;
+  completionTriggerMode?: "manual" | "require-prefix" | "positional";
+  completionAutoActivationDelayMs?: number;
+}
+
+export function resolveDataGridConditionCompletionPolicy(settings?: DataGridConditionCompletionSettingsInput | null, explicitDebounceMs = 0): DataGridConditionCompletionPolicy {
+  const baseDebounceMs = Number.isFinite(explicitDebounceMs) ? Math.max(0, Math.round(explicitDebounceMs)) : 0;
+  if (settings?.sqlCompletionEnabled === false) {
+    return { autoSuggestEnabled: false, manualTriggerAllowed: false, debounceMs: baseDebounceMs };
+  }
+  const configuredDelay = typeof settings?.completionAutoActivationDelayMs === "number" && Number.isFinite(settings.completionAutoActivationDelayMs) ? Math.max(0, Math.round(settings.completionAutoActivationDelayMs)) : 0;
+  const debounceMs = Math.max(baseDebounceMs, configuredDelay);
+  if (settings?.completionTriggerMode === "manual") {
+    return { autoSuggestEnabled: false, manualTriggerAllowed: true, debounceMs };
+  }
+  return { autoSuggestEnabled: true, manualTriggerAllowed: true, debounceMs };
+}

@@ -10240,6 +10240,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Wyłącz, aby zachować pola tabeli w ich pierwotnej kolejności z bazy danych",
     selectFirstCompletionOnOpen: "Automatycznie zaznaczaj pierwsze dopasowanie",
     selectFirstCompletionOnOpenDescription: "Gdy włączone, pierwszy element jest zaznaczony po otwarciu listy, a klawisz Enter lub Tab go akceptuje. Gdy wyłączone, Enter wstawia nową linię, a Tab akceptuje pierwsze dopasowanie.",
+    sqlCompletionEnabled: "Włącz autouzupełnianie",
+    sqlCompletionEnabledDescription: "Przełącza podpowiedzi autouzupełniania w edytorze SQL i polach WHERE/ORDER BY siatki danych, w tym wstępne ładowanie metadanych.",
     completionTriggerMode: "Tryb wyzwalania uzupełniania SQL",
     completionTriggerModeDescription: "Wybierz sposób wyświetlania podpowiedzi uzupełniania kodu SQL.",
     completionTriggerModeManual: "Tylko ręcznie",

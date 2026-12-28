@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch, type CSSProperties } from "vue";
+import { getActivePinia } from "pinia";
 import { ChevronDown, X } from "@lucide/vue";
 import CompletionFieldLabel from "@/components/ui/CompletionFieldLabel.vue";
 import KeyCap from "@/components/ui/KeyCap.vue";
 import { completeDataGridConditionQuote, useDataGridConditionEditor, type DataGridConditionColumnOption, type DataGridConditionSuggestion, type DataGridConditionSuggestionProvider } from "@/composables/useDataGridConditionEditor";
+import { resolveDataGridConditionCompletionPolicy } from "@/lib/dataGrid/dataGridConditionCompletion";
 import { tokenizeDataGridCondition, type DataGridConditionTokenType } from "@/lib/dataGrid/dataGridConditionHighlight";
 import { CONDITION_SUGGESTION_MAX_WIDTH, getDataGridConditionSuggestionPosition, getDataGridConditionSuggestionPreferredWidth } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import type { DataGridConditionHistoryKind, DataGridConditionHistoryScope } from "@/lib/dataGrid/dataGridConditionHistory";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { DatabaseType } from "@/types/database";
 
 const props = withDefaults(
@@ -78,6 +81,10 @@ function closeConditionUndoGroup() {
   conditionUndoGroupOpen = false;
 }
 
+const settingsStore = getActivePinia() ? useSettingsStore() : undefined;
+const conditionCompletionPolicy = computed(() => resolveDataGridConditionCompletionPolicy(settingsStore?.editorSettings, props.suggestionDebounceMs));
+const autoSuggestionsEnabled = computed(() => editorFocused.value && conditionCompletionPolicy.value.autoSuggestEnabled);
+
 const editor = useDataGridConditionEditor({
   kind: props.kind,
   value: modelValue,
@@ -88,8 +95,8 @@ const editor = useDataGridConditionEditor({
   columns: () => props.columns,
   historyScope: () => props.historyScope,
   suggestionProvider: props.suggestionProvider,
-  suggestionDebounceMs: props.suggestionDebounceMs,
-  suggestionsEnabled: editorFocused,
+  suggestionDebounceMs: () => conditionCompletionPolicy.value.debounceMs,
+  suggestionsEnabled: autoSuggestionsEnabled,
 });
 
 const activeEditor = computed(() => overlayRef.value ?? inputRef.value);
@@ -510,6 +517,14 @@ async function clearCondition() {
 
 function onKeydown(event: KeyboardEvent) {
   if (handleConditionUndoRedo(event)) return;
+  if (event.ctrlKey && !event.altKey && !event.metaKey && event.code === "Space" && !event.isComposing) {
+    event.preventDefault();
+    if (conditionCompletionPolicy.value.manualTriggerAllowed) {
+      editor.triggerSuggestions();
+      updateSuggestionPosition();
+    }
+    return;
+  }
   if (completeQuote(event)) return;
   if (event.key === "Enter" || event.key === "Tab") closeConditionUndoGroup();
   const action = editor.handleKeydown(event);
@@ -631,6 +646,12 @@ watch(
   () => editor.suggestions.value.map((suggestion) => `${suggestion.kind}:${suggestion.value}`).join("\n"),
   () => {
     pointerMovedSuggestionIndex.value = -1;
+  },
+);
+watch(
+  () => conditionCompletionPolicy.value.autoSuggestEnabled,
+  (enabled) => {
+    if (!enabled && !editor.historyOpen.value) editor.dismiss();
   },
 );
 watch(

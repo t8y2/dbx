@@ -37,6 +37,7 @@ mod mysql_local_copy;
 mod mysql_remote_read;
 mod mysql_table_transaction;
 pub(crate) mod mysql_xugu;
+mod oceanbase_indexes;
 pub(crate) mod opengauss;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
@@ -79,8 +80,15 @@ tokio::task_local! {
     static TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
 }
 
-const MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES: &[&str] =
+// A MySQL transport can also front engines with a different DDL and
+// session model, e.g. Doris or StarRocks. Keep unknown profiles out.
+const MYSQL_COMPATIBLE_TRANSFER_PROFILES: &[&str] =
     &["mysql", "mariadb", "tidb", "oceanbase", "tdsql", "polardb", "greatsql", "custom_mysql"];
+
+fn is_mysql_compatible_transfer_profile(profile: Option<&str>) -> bool {
+    let profile = profile.unwrap_or_default().trim();
+    profile.is_empty() || MYSQL_COMPATIBLE_TRANSFER_PROFILES.iter().any(|name| name.eq_ignore_ascii_case(profile))
+}
 
 pub async fn with_transfer_target_foreign_key_checks_disabled<T>(
     target_pool_key: Option<String>,
@@ -100,10 +108,7 @@ pub(super) fn target_foreign_key_checks_disabled_for_pool(pool_key: &str) -> boo
 pub fn supports_transfer_target_foreign_key_checks(config: &ConnectionConfig) -> bool {
     match config.db_type {
         DatabaseType::Mysql => {
-            let profile_supported = config.driver_profile.as_deref().is_none_or(|profile| {
-                let normalized = profile.trim().to_ascii_lowercase();
-                normalized.is_empty() || MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES.contains(&normalized.as_str())
-            });
+            let profile_supported = is_mysql_compatible_transfer_profile(config.driver_profile.as_deref());
             let stateless_http_tunnel = config.effective_transport_layers().iter().any(|layer| {
                 matches!(
                     layer,
@@ -8021,8 +8026,20 @@ fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize
 }
 
 fn contains_oceanbase_mysql_table_options(sql: &str) -> bool {
-    let (sql_without_literals_or_comments, _) = protect_sql_literals(sql, true);
-    OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&sql_without_literals_or_comments)
+    // Engine options follow the table body. An index name can itself
+    // contain an option, a quote or a MySQL comment marker such as '#'.
+    let Some(body) = split_create_table_definition_items(sql, &DatabaseType::Mysql) else {
+        return false;
+    };
+    let options = &sql[body.close_paren + 1..];
+    let mut previous = 0;
+    for (start, end) in sql_non_code_spans_with_mysql_identifiers(options, true, true) {
+        if OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&options[previous..start]) {
+            return true;
+        }
+        previous = end;
+    }
+    OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&options[previous..])
 }
 
 fn mysql_ddl_collation_names(sql: &str) -> Vec<String> {

@@ -149,6 +149,7 @@ pub(super) async fn prepare_table_ddl(
 
     let mut reused_source_ddl = false;
     let mut source_definition = None;
+    let mut oceanbase_options = false;
     let ddl = if can_reuse {
         let (source_ddl, source_ddl_was_read) = if let Some(catalog) =
             resolve_external_transfer_catalog(request.source_catalog.as_deref(), source_db_type)
@@ -263,9 +264,8 @@ pub(super) async fn prepare_table_ddl(
         } else {
             std::borrow::Cow::Borrowed(source_ddl.as_str())
         };
-        if contains_oceanbase_mysql_table_options(&source_ddl)
-            && !db::oceanbase_mysql::is_profile(target_db_type, target_driver_profile.as_deref())
-        {
+        oceanbase_options = source_ddl_was_read && contains_oceanbase_mysql_table_options(&source_ddl);
+        if oceanbase_options && !db::oceanbase_mysql::is_profile(target_db_type, target_driver_profile.as_deref()) {
             generate_create_table_ddl_with_column_quoting(
                 columns,
                 target_table,
@@ -339,6 +339,24 @@ pub(super) async fn prepare_table_ddl(
     } else {
         ddl
     };
+
+    if !reused_source_ddl {
+        if let Some(sql) = oceanbase_indexes::index_query(
+            request,
+            table,
+            source_db_type,
+            source_driver_profile.as_deref(),
+            target_db_type,
+            target_driver_profile.as_deref(),
+            oceanbase_options,
+        ) {
+            let result = execute_read_on_pool(state, source_pool_key, &sql)
+                .await
+                .map_err(|e| format!("Failed to inspect OceanBase indexes for table '{table}': {e}"))?;
+            oceanbase_indexes::append_to_ddl(&mut ddl, &result, columns, request.target_column_name_case)
+                .map_err(|e| format!("Cannot transfer OceanBase indexes for table '{table}': {e}"))?;
+        }
+    }
 
     // MySQL-family targets: defer the foreign keys to ALTER statements so the table
     // creation order never has to satisfy foreign key dependencies (a foreign key cycle
@@ -471,6 +489,66 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(changed.source_evidence.unwrap(), evidence);
+    }
+
+    #[test]
+    fn generic_mysql_renames_still_inspect_the_source_ddl_for_oceanbase_indexes() {
+        let mut req = request(false);
+        req.source_schema = "tenant".into();
+        req.target_column_name_case = TransferColumnNameCase::Upper;
+        let mysql = DatabaseType::Mysql;
+        // MySQL rewrites the table header, so neither a new name nor case
+        // conversion stops the planner from inspecting the source definition.
+        for target in ["child", "renamed"] {
+            let preserve = target == "child" && req.preserves_column_names();
+            assert!(can_reuse_source_table_ddl(&mysql, &mysql, None, Some("mariadb"), preserve));
+        }
+        let ddl = "CREATE TABLE `child` (`id` INT PRIMARY KEY, `parent_id` INT) REPLICA_NUM = 3";
+        let detected = contains_oceanbase_mysql_table_options(ddl);
+        let query = oceanbase_indexes::index_query(&req, "child", &mysql, None, &mysql, Some("mariadb"), detected);
+        assert_eq!(query.as_deref(), Some("SHOW INDEX FROM `tenant`.`child`"));
+        assert!(oceanbase_indexes::index_query(&req, "child", &mysql, None, &mysql, None, false).is_none());
+    }
+
+    #[test]
+    fn index_identifiers_cannot_hide_or_fake_oceanbase_options() {
+        let mysql = "CREATE TABLE `child` (`id` int, KEY `REPLICA_NUM=2` (`id`)) ENGINE=InnoDB";
+        let oceanbase = "CREATE TABLE `child` (`id` int, KEY `by#id` (`id`)) REPLICA_NUM = 3";
+        assert!(!contains_oceanbase_mysql_table_options(mysql));
+        assert!(!contains_oceanbase_mysql_table_options(
+            "CREATE TABLE `t` (`id` int) PARTITION BY LIST(`id`) (PARTITION `PCTFREE=1` VALUES IN (1))"
+        ));
+        assert!(contains_oceanbase_mysql_table_options(oceanbase));
+    }
+
+    #[tokio::test]
+    async fn explicit_oceanbase_cannot_silently_drop_indexes_if_the_source_query_fails() {
+        let (state, _directory) = state_fixture().await;
+        for (id, profile) in [("source", "oceanbase"), ("target", "tidb")] {
+            let config: ConnectionConfig = serde_json::from_value(json!({
+                "id": id, "name": id, "db_type": "mysql", "driver_profile": profile, "host": "localhost",
+                "port": 3306, "username": "", "password": "", "database": null,
+                "one_time": false, "save_password": false, "read_only": false
+            }))
+            .unwrap();
+            state.configs.write().await.insert(id.into(), config);
+        }
+        let error = prepare_table_ddl(
+            &state,
+            &request(false),
+            "child",
+            "renamed",
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            "missing-source-pool",
+            &columns(),
+            None,
+            &HashMap::from([("child".into(), Vec::new())]),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("Failed to inspect OceanBase indexes for table 'child'"), "{error}");
     }
 
     #[tokio::test]

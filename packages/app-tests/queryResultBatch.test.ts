@@ -210,7 +210,12 @@ describe("Batch result sources and execution targets", () => {
     expect(store.activeResultExecutionTarget(id)?.database).toBe("next");
   });
 
-  it.each(["SET NOCOUNT ON\nSELECT DB_NAME() AS name", "IF 1=1 SELECT DB_NAME() AS name"])("follows a successful leading USE even with an implicit body (%s)", async (body) => {
+  it.each([
+    ["SET NOCOUNT ON\nSELECT DB_NAME() AS name", false],
+    ["IF 1=1 SELECT DB_NAME() AS name", true],
+    ["IF UPDATE([status])\nSELECT DB_NAME() AS name", true],
+    ["WHILE @i > 0\nSELECT DB_NAME() AS name", true],
+  ])("follows a successful leading USE even with an implicit body (%s)", async (body, ambiguous) => {
     mocks.getConfig.mockReturnValue({ id: "connection", name: "Test", db_type: "sqlserver" });
     const sql = "USE [next];\n" + body;
     const row = { ...okResult, columns: ["name"], rows: [["next"]] };
@@ -222,7 +227,12 @@ describe("Batch result sources and execution targets", () => {
     const tab = store.tabs.find((entry) => entry.id === id)!;
     expect(tab.database).toBe("next");
     expect(store.activeBatchExecutionTarget(id)?.database).toBe("original");
-    expect(tab.results?.[1]?.sourceStatement).toBe(body.startsWith("IF") ? undefined : "SELECT DB_NAME() AS name");
+    expect(tab.results?.[1]?.sourceStatement).toBe(ambiguous ? undefined : "SELECT DB_NAME() AS name");
+    expect(tab.results?.[1]?.sourceStatementAmbiguous === true).toBe(ambiguous);
+    if (ambiguous) {
+      expect(mocks.preparePaginationPlan).not.toHaveBeenCalled();
+      expect(mocks.executeMulti.mock.calls[0]?.[2]).toBe(sql);
+    }
     await store.executeTabSql(id, "SELECT DB_NAME()");
     expect(mocks.executeMulti.mock.calls.at(-1)?.[1]).toBe("next");
   });

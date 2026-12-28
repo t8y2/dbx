@@ -24,6 +24,12 @@ import {
 const now = 1_800_000_000_000;
 
 describe("completion cache persistence", () => {
+  it("preserves an intentionally empty Oracle popup detail", () => {
+    const tables = [{ name: "ORDERS", schema: "APP", oraclePopupDetail: "" }];
+    const payload = encodeCompletionTablesCache("fingerprint", tables, true, now);
+    expect(decodeCompletionTablesCache(payload, now)?.tables).toEqual(tables);
+  });
+
   it("scopes keys so connection and database prefixes can be deleted independently", () => {
     const connectionPrefix = completionCachePrefixForConnection("conn:1");
     const databasePrefix = completionCachePrefixForDatabase("conn:1", "db:1");

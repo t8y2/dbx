@@ -1,12 +1,14 @@
+import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import { buildExplainSql } from "@/lib/diagram/explainPlan";
 import type { BackendError } from "@/lib/backend/errorUtils";
 import i18n from "@/i18n";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import * as api from "@/lib/backend/api";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { buildTabResultSnapshot } from "@/lib/query/results/resultSnapshot";
+import { firstCompilerErrorPosition } from "@/lib/query/routineCompilation";
 import { useQueryStore } from "../queryStore";
 import { useConnectionStore } from "../connectionStore";
 import { resultRunItems } from "@/lib/tabs/tabPresentation";
@@ -56,7 +58,7 @@ function emptyResult() {
   return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
 }
 
-function setupSql(dbType: "mysql" | "postgres" | "oracle" | "oceanbase-oracle" | "dameng" | "sqlserver" | "xugu" | "cassandra" = "mysql") {
+function setupSql(dbType: "mysql" | "hive" | "postgres" | "oracle" | "oceanbase-oracle" | "dameng" | "sqlserver" | "xugu" | "cassandra" = "mysql") {
   const connections = useConnectionStore();
   connections.connections.push({ id: "original", name: dbType, db_type: dbType, host: "localhost", port: 3306, username: "", password: "", query_timeout_secs: 1, write_timeout_secs: 1 });
   vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
@@ -76,6 +78,572 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  async function parallelReads(explicit = false, dialect: "mysql" | "oracle" | "hive" = "mysql") {
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { store, id, tab } = setupSql(dialect);
+    useConnectionStore().connections[0]!.query_timeout_secs = 30;
+    if (dialect === "hive") vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementation(async ({ sql }) => ({ sqlToExecute: sql, useAgentResultSession: true, pageLimit: 1, pageOffset: 0 }));
+    const result = (n: number) => ({ ...emptyResult(), columns: ["n"], rows: [[n]] });
+    const a = deferred<ReturnType<typeof result>[]>();
+    const b = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+    const first = store.executeCurrentSql("SELECT 1 AS n", { tabId: id, openInNewResultTab: explicit });
+    await vi.advanceTimersByTimeAsync(0);
+    const second = store.executeCurrentSql("SELECT 2 AS n", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledTimes(2);
+    const [one, two] = resultRunItems(tab);
+    expect(one).toMatchObject({ sequence: 1, active: false, pending: true });
+    expect(two).toMatchObject({ sequence: 2, active: true, pending: true });
+    expect(store.getExecutionTab(two!.id)?.executionId).not.toBe(tab.executionId);
+    expect(vi.mocked(api.executeMulti).mock.calls.map((call) => call[5]?.clientSessionId)).toEqual([id, two!.id]);
+    return { store, id, tab, a, b, first, second, result, one: one!, two: two! };
+  }
+
+  async function startParallelMetadata() {
+    clearTableMetadataCache();
+    const { store, id, tab } = setupSql();
+    const indexes = deferred<Awaited<ReturnType<typeof api.listIndexes>>>();
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    vi.mocked(api.getColumns).mockImplementation(async (_connection, _database, _schema, table) => [
+      { name: "id", data_type: "INT", is_nullable: false, is_primary_key: true, column_default: null, extra: null },
+      { name: "name", data_type: "VARCHAR", character_maximum_length: 32, is_nullable: false, is_primary_key: false, comment: table, column_default: null, extra: null },
+    ]);
+    vi.mocked(api.listIndexes).mockReturnValue(indexes.promise);
+    const rows = (id: number) => ({ ...emptyResult(), columns: ["id", "name"], rows: [[id, "test"]] });
+    const a = deferred<ReturnType<typeof rows>[]>();
+    vi.mocked(api.executeMulti)
+      .mockReturnValueOnce(a.promise)
+      .mockResolvedValueOnce([rows(2)]);
+    const first = store.executeCurrentSql("SELECT * FROM customers", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    await store.executeCurrentSql("SELECT * FROM orders", { tabId: id, openInNewResultTab: true });
+    const [one, two] = resultRunItems(tab);
+    expect(store.getExecutionTab(two!.id)).toBeUndefined();
+    a.resolve([rows(1)]);
+    await first;
+    await vi.advanceTimersByTimeAsync(0);
+    return { store, id, tab, one: one!.id, two: two!.id, indexes };
+  }
+
+  it("enriches both parallel runs after worker disposal, selection changes and cache restore", async () => {
+    const snapshots = new Map<string, ReturnType<typeof buildTabResultSnapshot>>();
+    vi.spyOn(cache, "writeTabResultSnapshot").mockImplementation(async (key, snapshot) => {
+      if (!snapshot) return false;
+      snapshots.set(key, { ...snapshot, resultRuns: snapshot.resultRuns?.map((run) => ({ ...run })) });
+      return true;
+    });
+    vi.spyOn(cache, "readTabResultSnapshot").mockImplementation(async (key) => snapshots.get(key));
+    const { store, id, tab, one, two, indexes } = await startParallelMetadata();
+    expect(tab.activeResultRunId).toBe(two);
+    expect(tab.resultColumnComments?.[1]).toBe("orders");
+    expect(tab.resultColumnTypeLabels?.[1]).toMatch(/varchar\(32\)/i);
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(await store.setActiveResultRun(id, one)).toBe(true);
+    expect(tab.resultColumnComments?.[1]).toBe("customers");
+    indexes.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.queryAnalysis?.tableName).toBe("customers");
+    expect(tab.tableMeta?.primaryKeys).toEqual(["id"]);
+    expect(tab.queryAnalysis?.selectStar).toBe(true);
+    expect(tab.resultRuns?.[1]?.resultEvicted).toBe(true);
+    expect(await store.setActiveResultRun(id, two)).toBe(true);
+    expect(tab.queryAnalysis?.tableName).toBe("orders");
+    expect(tab.tableMeta?.columns[1]?.comment).toBe("orders");
+    expect(tab.queryDisplaySourceColumns?.[1]?.tableName).toBe("orders");
+    expect(tab.queryAnalysis?.selectStar).toBe(true);
+    expect(tab.result?.rows).toEqual([[2, "test"]]);
+  });
+
+  it("does not attach delayed editability to a replacement in the same slot or revive a closed run", async () => {
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    vi.spyOn(cache, "deleteTabResultSnapshot").mockResolvedValue(undefined);
+    const { store, id, tab, one, two, indexes } = await startParallelMetadata();
+    expect(await store.removeResultRun(id, one)).toBe(true);
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), columns: ["n"], rows: [[3]] }]);
+    await store.executeCurrentSql("SELECT 3 AS n", { tabId: id });
+    expect(tab.activeResultRunId).toBe(two);
+    indexes.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultRuns?.map((run) => run.id)).toEqual([two]);
+    expect(tab.resultRuns?.[0]?.tableMeta).toBeUndefined();
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(tab.resultColumnComments).toBeUndefined();
+    expect(tab.result?.rows).toEqual([[3]]);
+  });
+
+  it("keeps the inactive original's metadata through selection while the worker remains active", async () => {
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { store, id, tab, one, two, indexes } = await startParallelMetadata();
+    indexes.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.activeResultRunId).toBe(two);
+    expect(tab.queryAnalysis?.tableName).toBe("orders");
+    expect(tab.resultRuns?.[0]?.queryAnalysis?.tableName).toBe("customers");
+    expect(await store.setActiveResultRun(id, one)).toBe(true);
+    expect(tab.tableMeta?.columns[1]?.comment).toBe("customers");
+    expect(tab.queryDisplaySourceColumns?.[1]?.sourceColumn).toBe("name");
+  });
+
+  it("discards late parallel metadata after a target switch", async () => {
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { store, id, tab, indexes } = await startParallelMetadata();
+    expect(api.listIndexes).toHaveBeenCalledTimes(2);
+    store.updateDatabase(id, "other");
+    indexes.resolve([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta).toBeUndefined();
+    expect(tab.queryAnalysis).toBeUndefined();
+    expect(tab.resultRuns?.every((run) => !run.queryAnalysis && !run.tableMeta)).toBe(true);
+  });
+
+  it.each([
+    ["mysql", "CREATE TEMPORARY TABLE session_data (id INT)", false, false],
+    ["mysql", "SELECT 1; SET SESSION sql_mode = 'ANSI'", false, false],
+    ["mysql", "SELECT 1--1; SET SESSION sql_mode = 'ANSI'", false, false],
+    ["oracle", "ALTER SESSION SET CURRENT_SCHEMA = finance", false, false],
+    ["oracle", "BEGIN DBMS_SESSION.SET_IDENTIFIER('example'); END;", false, false],
+    ["oracle", "SELECT 'DBMS_SESSION.SET_IDENTIFIER' FROM dual", false, true],
+    ["hive", "SET hive.execution.engine=tez", false, false],
+    ["hive", "CREATE TEMPORARY MACRO double_it(x INT) x * 2", false, false],
+    ["hive", "ADD JAR /data/functions.jar", false, false],
+    // MySQL preserves the editor session on database switch, Oracle closes it.
+    ["mysql", "CREATE TEMPORARY TABLE cache (id INT)", "database", false],
+    ["oracle", "ALTER SESSION SET CURRENT_SCHEMA = finance", "database", true],
+    ["mysql", "CREATE TEMPORARY TABLE cache (id INT)", "session", true],
+    ["mysql", "SELECT 'SET @x=3' /* CREATE TEMPORARY TABLE t */", false, true],
+    ["mysql", "SELECT 'a@b--x'", false, true],
+    ["mysql", "SELECT '$$' /* set */", false, true],
+    ["mysql", "UPDATE customers SET score=1 WHERE id=2", false, true],
+  ] as const)("respects %s session state after %s (switch %s)", async (dialect, statement, change, canRun) => {
+    const { store, id, tab } = setupSql(dialect);
+    vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
+    vi.spyOn(api, "executeMultiWithProgress").mockResolvedValue([emptyResult(), emptyResult()]);
+    await store.executeCurrentSql(statement, { tabId: id });
+    if (change === "database") store.updateDatabase(id, "other");
+    if (change === "session") store.clearReplacedConnectionTransactions(tab.connectionId);
+    await vi.advanceTimersByTimeAsync(0);
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const first = store.executeCurrentSql("SELECT 1", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.isExecuting).toBe(true);
+    expect(store.canStartParallelRead(tab, "SELECT 2")).toBe(canRun);
+    pending.resolve([emptyResult()]);
+    await first;
+  });
+
+  it.each([false, true])("keeps parallel SELECTs in launch order when the second finishes first (explicit %s)", async (explicit) => {
+    const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(explicit);
+    b.resolve([result(2)]);
+    await second;
+    expect(tab.isExecuting).toBe(true);
+    expect(tab.result?.rows).toEqual([[2]]);
+    expect(await store.executeCurrentSql("SELECT 3", { tabId: id })).toBe(false);
+    expect(await store.executeTabSql(id, "SELECT 2 AS n", { refreshActiveResultRun: true })).toBe(false);
+    a.resolve([result(1)]);
+    await first;
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.activeResultRunId).toBe(two.id);
+    expect(tab.result?.rows).toEqual([[2]]);
+    expect(tab.resultRuns?.map((run) => run.result?.rows)).toEqual([[[1]], [[2]]]);
+    expect(await store.setActiveResultRun(id, one.id)).toBe(true);
+    expect(tab.result?.rows).toEqual([[1]]);
+    expect(store.getExecutionTab(two.id)).toBeUndefined();
+  });
+
+  it("evicts the inactive cancellation fallback once the original read has published", async () => {
+    const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(true);
+    vi.mocked(cache.writeTabResultSnapshot).mockResolvedValue(true);
+    b.resolve([result(2)]);
+    await second;
+    expect(tab.pendingResultRun?.previousRunId).toBe(two.id);
+    await store.setActiveResultRun(id, one.id);
+    expect(tab.resultRuns?.[0]?.result?.rows).toEqual([[2]]);
+    a.resolve([result(1)]);
+    await first;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.result?.rows).toEqual([[1]]);
+    expect(tab.resultRuns?.[1]).toMatchObject({ id: two.id, resultEvicted: true, result: undefined });
+  });
+
+  it("still evicts an inactive parallel result when metadata analysis fails", async () => {
+    const { tab, a, b, first, second, result, two } = await parallelReads();
+    vi.mocked(cache.writeTabResultSnapshot).mockResolvedValue(true);
+    vi.mocked(api.analyzeEditableQueryEditability).mockRejectedValueOnce(new Error("metadata unavailable"));
+    a.resolve([result(1)]);
+    await first;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultRuns?.[0]?.resultEvicted).toBe(true);
+    b.resolve([result(2)]);
+    await second;
+    expect(tab.activeResultRunId).toBe(two.id);
+    expect(tab.result?.rows).toEqual([[2]]);
+  });
+
+  it("keeps a pending sibling selectable after the first query fails", async () => {
+    const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads();
+    a.reject(new Error("first failed"));
+    await first;
+    expect(tab.isExecuting).toBe(true);
+    expect(tab.activeResultRunId).toBe(two.id);
+    expect(tab.result).toBeUndefined();
+    expect(await store.setActiveResultRun(id, one.id)).toBe(true);
+    expect(tab.result?.execution_error).toBe(true);
+    b.resolve([result(2)]);
+    await second;
+    expect(tab.result?.execution_error).toBe(true);
+    expect(tab.isExecuting).toBe(false);
+    await store.setActiveResultRun(id, two.id);
+    expect(tab.result?.rows).toEqual([[2]]);
+  });
+
+  it.each(["first", "worker"])("does not cancel an unrelated execution from a completed %s result", async (completed) => {
+    const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(true);
+    const primary = completed === "first";
+    (primary ? a : b).resolve([result(1)]);
+    await (primary ? first : second);
+    expect(await store.setActiveResultRun(id, primary ? one.id : two.id)).toBe(true);
+    expect(tab.isExecuting).toBe(true);
+    expect(await store.cancelTabExecution(id)).toBe(false);
+    expect(api.cancelQuery).not.toHaveBeenCalled();
+    (primary ? b : a).resolve([result(2)]);
+    await Promise.all([first, second]);
+    expect(tab.resultRuns).toHaveLength(2);
+    expect(tab.result?.rows).toEqual([[1]]);
+  });
+
+  it.each([false, true])("cancels only the selected parallel query and ignores its late result (first %s)", async (cancelFirst) => {
+    const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(true);
+    const target = cancelFirst ? tab.executionId : store.getExecutionTab(two.id)?.executionId;
+    if (cancelFirst) await store.setActiveResultRun(id, one.id);
+    vi.mocked(api.cancelQuery).mockResolvedValue(true);
+    await store.cancelTabExecution(id);
+    expect(api.cancelQuery).toHaveBeenCalledWith(target);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(tab.isExecuting).toBe(true);
+    if (!cancelFirst) expect(store.getExecutionTab(two.id)).toBeUndefined();
+    const kept = cancelFirst ? two : one;
+    expect(resultRunItems(tab).map((run) => run.id)).toEqual([kept.id]);
+    (cancelFirst ? b : a).resolve([result(7)]);
+    await (cancelFirst ? second : first);
+    (cancelFirst ? a : b).resolve([result(9)]);
+    await Promise.all([first, second]);
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result?.rows).toEqual([[7]]);
+    expect(tab.resultRuns?.map((run) => run.id)).toEqual([kept.id]);
+  });
+
+  it.each([
+    ["oracle", ["SYS_CONTEXT('USERENV', 'SID')", "userenv /* session */ ('SESSIONID')", "SYS.DBMS_SESSION.UNIQUE_SESSION_ID", "dbms_lock.request(7)", "dbms_transaction.local_transaction_id"]],
+    ["mysql", ["PS_CURRENT_THREAD_ID()", "CURRENT_ROLE()", "* FROM performance_schema.session_status", "col$tag$, CONNECTION_ID() FROM t", "1--1, CONNECTION_ID()"]],
+    ["hive", ["current_database()", "logged_in_user()", "current_groups()"]],
+  ] as const)("keeps %s session-dependent reads on the editor connection", async (dialect, expressions) => {
+    const { store, id, tab } = setupSql(dialect);
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const first = store.executeCurrentSql("SELECT 1", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const expression of expressions) {
+      const sql = `SELECT ${expression}${dialect === "oracle" ? " FROM dual" : ""}`;
+      expect(store.canStartParallelRead(tab, sql), sql).toBe(false);
+      expect(await store.executeCurrentSql(sql, { tabId: id, openInNewResultTab: true }), sql).toBe(false);
+    }
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    expect(store.canStartParallelRead(tab, "SELECT 'SYS_CONTEXT()' AS label, userenv FROM reports /* DBMS_SESSION.fn() PS_CURRENT_THREAD_ID() current_groups() */")).toBe(true);
+    if (dialect === "mysql") {
+      expect(store.canStartParallelRead(tab, "SELECT 'a@b--x', '$$' /* set $tag$ */")).toBe(true);
+      expect(store.canStartParallelRead(tab, "SELECT 1 /*! , 1--1, CONNECTION_ID() */")).toBe(false);
+    }
+    pending.resolve([emptyResult()]);
+    await first;
+  });
+
+  it.each(["oracle", "hive"] as const)("runs isolated %s queries and rejects session changes", async (dialect) => {
+    const { store, id, tab, a, b, first, second, result } = await parallelReads(true, dialect);
+    const unsafe = dialect === "oracle" ? "SELECT seq.NEXTVAL FROM dual" : "SELECT TRANSFORM(col) USING 'cat' FROM src";
+    expect(await store.executeCurrentSql(unsafe, { tabId: id, openInNewResultTab: true })).toBe(false);
+    b.resolve([result(2)]);
+    a.resolve([result(1)]);
+    await Promise.all([first, second]);
+    expect(tab.resultRuns?.map((run) => run.result?.rows)).toEqual([[[1]], [[2]]]);
+    expect(tab.result?.rows).toEqual([[2]]);
+  });
+
+  it.each([
+    ["sqlserver", "SELECT NEXT VALUE FOR dbo.seq"],
+    ["sqlserver", "SELECT * FROM t WITH (UPDLOCK)"],
+    ["sqlserver", "SELECT 1\nEXEC dbo.proc"],
+    ["postgres", "SELECT pg_try_advisory_lock(1)"],
+  ] as const)("keeps %s statements serialized (%s)", async (dialect, sql) => {
+    const { store, id } = setupSql(dialect);
+    const a = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(a.promise);
+    const first = store.executeCurrentSql("SELECT 1", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await store.executeCurrentSql(sql, { tabId: id, openInNewResultTab: true })).toBe(false);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    a.resolve([emptyResult()]);
+    await first;
+  });
+
+  it("keeps metadata bound to each SQL Server result when a batch switches databases in a new run", async () => {
+    clearTableMetadataCache();
+    const { store, id, tab } = setupSql("sqlserver");
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    vi.mocked(api.getColumns).mockImplementation(async (_connection, database) => [{ name: "id", data_type: "INT", is_nullable: false, is_primary_key: true, column_default: null, extra: null, comment: database }]);
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    const rows = (value: number) => ({ ...emptyResult(), columns: ["id"], rows: [[value]] });
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([rows(1), rows(2)]);
+    await store.executeCurrentSql("SELECT * FROM customers\nUSE archive\nSELECT * FROM customers", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.database).toBe("archive");
+    expect(tab.tableMeta?.database).toBe("db");
+    expect(tab.tableMeta?.columns[0]?.comment).toBe("db");
+    store.setActiveResultIndex(id, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta?.database).toBe("archive");
+    expect(tab.tableMeta?.columns[0]?.comment).toBe("archive");
+    store.setActiveResultIndex(id, 0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta?.database).toBe("db");
+    expect(tab.resultRuns?.[0]?.tableMeta?.database).toBe("db");
+  });
+
+  it("does not dispatch concurrent writes, batches, locking reads or manual transactions", async () => {
+    const { store, id, tab } = setupSql();
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const first = store.executeCurrentSql("SELECT 1", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    for (const sql of [
+      "UPDATE users SET n=1",
+      "SELECT 1; SELECT 2",
+      "SELECT * FROM users FOR UPDATE",
+      "SELECT 1 INTO @x",
+      "SELECT @x",
+      "SELECT LAST_INSERT_ID(5)",
+      "SELECT ROW_COUNT()",
+      "SELECT CONNECTION_ID()",
+      "SELECT FOUND_ROWS()",
+      "SELECT SQL_CALC_FOUND_ROWS id FROM users LIMIT 1",
+      "SELECT GET_LOCK('test', 0)",
+      "SELECT 1 /*! INTO @x */",
+      "SELECT NEXT VALUE FOR seq",
+      "BEGIN",
+    ]) {
+      expect(await store.executeCurrentSql(sql, { tabId: id, openInNewResultTab: true })).toBe(false);
+    }
+    tab.autoCommitOpenTransaction = true;
+    expect(await store.executeCurrentSql("SELECT 2", { tabId: id, openInNewResultTab: true })).toBe(false);
+    tab.autoCommitOpenTransaction = false;
+    tab.autoCommit = false;
+    expect(await store.executeCurrentSql("SELECT 2", { tabId: id, openInNewResultTab: true })).toBe(false);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    tab.autoCommit = true;
+    pending.resolve([emptyResult()]);
+    await first;
+    expect(tab.resultRuns).toBeUndefined();
+  });
+
+  it("requires a view target and keeps the source tab out of parallel execution after selection", async () => {
+    const { store, tab } = setupSql("mysql");
+    const id = store.openObjectTemplateCreation(tab.connectionId, [{ database: "app", nodeType: "group-views" }])!;
+    const creation = store.getExecutionTab(id)!;
+    creation.autoCommit = true;
+    expect(await store.executeCurrentSql("SELECT 1", { tabId: id, openInNewResultTab: true })).toBe(false);
+    expect(api.executeMulti).not.toHaveBeenCalled();
+    store.selectObjectTemplateTarget(id, 0);
+    expect(creation.objectSource?.objectType).toBe("VIEW");
+    const result = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(result.promise);
+    const first = store.executeCurrentSql("SELECT 1", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(creation.isExecuting).toBe(true);
+    expect(await store.executeCurrentSql("SELECT 2", { tabId: id, openInNewResultTab: true })).toBe(false);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    store.updateDatabase(id, "other");
+    store.updateConnection(id, "other");
+    store.updateCatalog(id, "catalog", "other");
+    store.updateSchema(id, "other");
+    expect(creation).toMatchObject({ database: "app", connectionId: tab.connectionId });
+    expect(creation.schema).toBeUndefined();
+    expect(creation.catalog).toBeUndefined();
+    expect(api.cancelQuery).not.toHaveBeenCalled();
+    result.resolve([emptyResult()]);
+    await first;
+  });
+
+  it.each(["database", "connection", "catalog", "schema", "session"])("retires both parallel reads when changing %s before either query returns", async (target) => {
+    const { store, id, tab, a, b, first, second, result, two } = await parallelReads();
+    const ids = [tab.executionId, store.getExecutionTab(two.id)?.executionId];
+    vi.mocked(api.cancelQuery).mockResolvedValue(true);
+    if (target === "database") store.updateDatabase(id, "other");
+    else if (target === "connection") store.updateConnection(id, "other");
+    else if (target === "catalog") store.updateCatalog(id, "catalog", "other");
+    else if (target === "session") store.clearReplacedConnectionTransactions(tab.connectionId);
+    else store.updateSchema(id, "other");
+    for (const executionId of ids) expect(api.cancelQuery).toHaveBeenCalledWith(executionId);
+    expect(tab.parallelResultRuns).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(tab.pendingResultRun).toBeUndefined();
+    expect(tab.isExecuting).toBe(false);
+    expect(store.getExecutionTab(two.id)).toBeUndefined();
+    a.resolve([result(1)]);
+    b.resolve([result(2)]);
+    await Promise.all([first, second]);
+    expect(tab.result).toBeUndefined();
+    expect(tab.resultRuns).toBeUndefined();
+    expect(tab.isExecuting).toBe(false);
+    expect(store.getExecutionTab(two.id)).toBeUndefined();
+  });
+
+  async function parallelHiveCursors() {
+    const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(true, "hive");
+    const metadata = deferred<ReturnType<typeof analyzeEditableQueryEditability>>();
+    vi.mocked(api.analyzeEditableQueryEditability).mockReturnValueOnce(metadata.promise);
+    vi.mocked(api.closeQuerySession).mockResolvedValue(true);
+    vi.mocked(cache.writeTabResultSnapshot).mockResolvedValue(true);
+    const primary = { ...result(1), session_id: "primary", has_more: true };
+    const worker = { ...result(2), session_id: "worker", has_more: true };
+    a.resolve([primary]);
+    await first;
+    b.resolve([worker]);
+    await second;
+    expect(tab.activeResultRunId).toBe(two.id);
+    return { store, id, tab, result, one, two, metadata };
+  }
+
+  it("closes a retained parallel Hive cursor on the original database when delayed metadata arrives after a switch", async () => {
+    const { store, id, metadata } = await parallelHiveCursors();
+    store.updateDatabase(id, "other");
+    metadata.resolve(analyzeEditableQueryEditability("SELECT 1 AS n"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "primary", id);
+  });
+
+  it("evicts the delayed Hive cursor without closing the editor client reused by another query", async () => {
+    const { store, id, tab, result, one, two, metadata } = await parallelHiveCursors();
+    const c = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(c.promise);
+    const third = store.executeCurrentSql("SELECT 3 AS n", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(api.executeMulti).mock.calls[2]?.[5]?.clientSessionId).toBe(id);
+    expect(api.closeQuerySession).not.toHaveBeenCalledWith("original", "db", "primary", id);
+    metadata.resolve(analyzeEditableQueryEditability("SELECT 1 AS n"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultRuns?.find((run) => run.id === one.id)?.resultEvicted).toBe(true);
+    expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "primary", id);
+    expect(api.closeClientConnectionSession).not.toHaveBeenCalledWith("original", "db", id);
+    c.resolve([result(3)]);
+    await third;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "worker", two.id);
+    expect(api.closeClientConnectionSession).toHaveBeenCalledWith("original", "db", two.id);
+    expect(tab.result?.rows).toEqual([[3]]);
+  });
+
+  it("closes late parallel Hive cursors on their original clients after a database switch", async () => {
+    const { store, id, tab, a, b, first, second, result, two } = await parallelReads(true, "hive");
+    vi.mocked(api.cancelQuery).mockResolvedValue(true);
+    vi.mocked(api.closeQuerySession).mockResolvedValue(true);
+    store.updateDatabase(id, "other");
+    await vi.advanceTimersByTimeAsync(2100);
+    const late = { ...result(1), session_id: "cursor", has_more: true };
+    a.resolve([late]);
+    b.resolve([{ ...late }]);
+    await Promise.all([first, second]);
+    expect(api.closeQuerySession).toHaveBeenCalledTimes(2);
+    for (const client of [id, two.id]) expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "cursor", client, undefined, undefined);
+    expect(tab.result).toBeUndefined();
+  });
+
+  it.each(["first", "worker"])("cancels only the remaining read after the %s finishes, even if cancellation fails", async (completed) => {
+    const { store, id, tab, a, b, first, second, result, two } = await parallelReads(true);
+    const remaining = completed === "first" ? store.getExecutionTab(two.id)?.executionId : tab.executionId;
+    (completed === "first" ? a : b).resolve([result(1)]);
+    await (completed === "first" ? first : second);
+    vi.mocked(api.cancelQuery).mockRejectedValue(new Error("connection closed"));
+    store.updateDatabase(id, "other");
+    expect(api.cancelQuery).toHaveBeenCalledExactlyOnceWith(remaining);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.pendingResultRun).toBeUndefined();
+    expect(tab.parallelResultRuns).toBeUndefined();
+    (completed === "first" ? b : a).resolve([result(2)]);
+    await Promise.all([first, second]);
+    expect(tab.result).toBeUndefined();
+  });
+
+  it("does not cancel a standalone new-result query as a parallel read on a database switch", async () => {
+    const { store, id } = setupSql();
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const first = store.executeCurrentSql("SELECT 1", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    store.updateDatabase(id, "other");
+    expect(api.cancelQuery).not.toHaveBeenCalled();
+    pending.resolve([emptyResult()]);
+    await first;
+  });
+
+  it("runs a third query after the initial owner finishes and only persists completed selections", async () => {
+    const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads();
+    const transfer = createTabWindowTransfer(tab, "main");
+    const destination = useQueryStore(createPinia());
+    destination.importTransferredTab(transfer.tab, transfer.liveTab);
+    const imported = destination.getExecutionTab(id)!;
+    expect(imported.activeResultRunId).toBeUndefined();
+    expect(imported.parallelResultRuns).toBeUndefined();
+    expect(resultRunItems(imported)).toEqual([]);
+    a.resolve([result(1)]);
+    await first;
+    expect(serializeOpenTabs([tab])[0]?.activeResultRunId).toBe(one.id);
+    const c = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(c.promise);
+    const third = store.executeCurrentSql("SELECT 3", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resultRunItems(tab).map((run) => run.sequence)).toEqual([1, 2, 3]);
+    await store.setActiveResultRun(id, two.id);
+    c.reject(new Error("third failed"));
+    await third;
+    b.resolve([result(2)]);
+    await second;
+    expect(tab.result?.rows).toEqual([[2]]);
+    expect(tab.resultRuns?.[2]?.result?.execution_error).toBe(true);
+    expect(tab.isExecuting).toBe(false);
+  });
+
+  it("cancels every request on editor close and releases late responses", async () => {
+    const { store, id, tab, a, b, first, second, result, two } = await parallelReads();
+    const ids = [tab.executionId, store.getExecutionTab(two.id)?.executionId];
+    vi.mocked(api.cancelQuery).mockResolvedValue(true);
+    store.closeTab(id, { force: true });
+    for (const executionId of ids) expect(api.cancelQuery).toHaveBeenCalledWith(executionId);
+    a.resolve([result(1)]);
+    b.resolve([result(2)]);
+    await Promise.all([first, second]);
+    expect(store.getExecutionTab(id)).toBeUndefined();
+    expect(store.getExecutionTab(two.id)).toBeUndefined();
+    expect(tab.resultRuns).toBeUndefined();
+  });
+
+  it.each(["UPDATE users SET n = 1", "SELECT * FROM users FOR UPDATE", "SELECT @x"])("does not promote an ineligible first statement (%s)", async (sql) => {
+    const { store, id, tab } = setupSql();
+    const a = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(a.promise);
+    const first = store.executeCurrentSql(sql, { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await store.executeCurrentSql("SELECT 2", { tabId: id, openInNewResultTab: true })).toBe(false);
+    expect(tab.pendingResultRun).toBeUndefined();
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    a.resolve([emptyResult()]);
+    await first;
+  });
+
   async function startNewResultTab(autoSave = false) {
     vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
     const { store, id, tab } = setupSql();
@@ -214,6 +782,7 @@ describe("query execution ownership", () => {
   it("transfers the last selected result to a window that cannot resume the request", async () => {
     const { tab, selected, finish } = await startWithSecondResultSelected();
     const transfer = createTabWindowTransfer(tab, "main");
+    assert(transfer);
     await finish();
     const destination = useQueryStore(createPinia());
     destination.importTransferredTab(transfer.tab, transfer.liveTab);
@@ -499,6 +1068,143 @@ describe("query execution ownership", () => {
     expect(!!tab.txnPossiblyDirty).toBe(false);
     await execute("DELETE FROM t");
     expect(tab.txnPossiblyDirty).toBe(true);
+  });
+
+  it("shows Oracle procedure errors when execution returns only an informational warning", async () => {
+    const { store, id, tab } = setupSql("oracle");
+    tab.sql = "CREATE OR REPLACE PROCEDURE APP.P_TEST AS\nBEGIN\n  missing_proc;\nEND;";
+    tab.objectSource = { schema: "APP", name: "P_TEST", objectType: "PROCEDURE" };
+    const message = "The execution is complete, but with warnings";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message }] }]);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["ATTRIBUTE", "LINE", "POSITION", "TEXT"], rows: [["ERROR", 3, 3, "PLS-00201: missing_proc"]] });
+    await store.executeTabSql(id, tab.sql);
+    expect(tab.result?.messages?.[0].message).toBe(message);
+    expect(tab.objectSourceCompileErrors?.messages).toContainEqual(expect.objectContaining({ line: 3, position: 3, text: "PLS-00201: missing_proc" }));
+    expect(firstCompilerErrorPosition(tab.objectSourceCompileErrors)).toEqual({ line: 3, column: 3 });
+    expect(tab.editorRevealRequest).toBeUndefined();
+    expect(tab.uiState).toMatchObject({ activeOutputView: "messages", resultPaneOpen: true });
+    expect(api.executeQuery).toHaveBeenCalledWith("original", "db", expect.stringContaining("OWNER = 'APP' AND NAME = 'P_TEST' AND TYPE = 'PROCEDURE'"), undefined, expect.any(String), expect.objectContaining({ clientSessionId: expect.any(String) }));
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([emptyResult()]);
+    await store.executeTabSql(id, tab.sql);
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+    expect(api.executeQuery).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the first real OceanBase error in the selected statement, preserving a warning", async () => {
+    const { store, id, tab } = setupSql("oceanbase-oracle");
+    const prefix = "select 1 from dual;\n\n";
+    const ddl = 'CREATE OR REPLACE PROCEDURE "Owner"."P\'1" AS\nBEGIN\n' + "  NULL;\n".repeat(486) + "   missing_proc;\n   other_proc;\nEND;";
+    tab.sql = prefix + ddl;
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message: "The execution is complete, but with warnings" }] }]);
+    vi.mocked(api.executeQuery).mockResolvedValueOnce({
+      ...emptyResult(),
+      columns: ["ATTRIBUTE", "LINE", "POSITION", "TEXT"],
+      rows: [
+        ["WARNING", 2, 1, "earlier warning"],
+        ["ERROR", 490, 4, "second error"],
+        ["ERROR", "489", "4", "OBE-00942: table or view does not exist"],
+      ],
+    });
+    await store.executeTabSql(id, ddl, { sourceOffset: prefix.length });
+    expect(firstCompilerErrorPosition(tab.objectSourceCompileErrors)).toEqual({ line: 491, column: 4 });
+    expect(tab.objectSourceCompileErrors?.messages.map((message) => message.line)).toEqual([491, 492, 4]);
+    expect(vi.mocked(api.executeQuery).mock.calls[0]?.[2]).toContain("OWNER = 'Owner' AND NAME = 'P''1'");
+    store.updateSql(id, tab.sql + "\n");
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it("uses Oracle's thrown compiler detail without reading the dictionary again", async () => {
+    const { store, id, tab } = setupSql("oracle");
+    tab.sql = "CREATE OR REPLACE PROCEDURE P AS\nBEGIN\n  missing_proc;\nEND;";
+    vi.mocked(api.executeMulti).mockRejectedValueOnce(new Error("ORA-24344: PROCEDURE APP.P was created with compilation errors:\nLine 3, column 3: PLS-00201: missing_proc"));
+    await store.executeTabSql(id, tab.sql);
+    expect(firstCompilerErrorPosition(tab.objectSourceCompileErrors)).toEqual({ line: 3, column: 3 });
+    expect(tab.result?.execution_error).toBe(true);
+    expect(api.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("keeps %s diagnostic failures outside the user's manual transaction", async (engine) => {
+    const { store, id, tab } = setupSql(engine);
+    tab.autoCommit = false;
+    tab.sql = "CREATE OR REPLACE PROCEDURE APP.P AS BEGIN NULL; END;";
+    const message = "The execution is complete, but with warnings";
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message }] }]);
+    vi.mocked(api.executeQuery).mockRejectedValueOnce(new Error("no dictionary access"));
+    await store.executeTabSql(id, tab.sql);
+    expect(api.executeInManualTransaction).toHaveBeenCalledTimes(1);
+    expect(api.executeQuery).toHaveBeenCalledWith("original", "db", expect.stringContaining("OWNER = 'APP'"), undefined, expect.any(String), expect.objectContaining({ clientSessionId: undefined }));
+    expect(tab.txnSessionId).toBe("txn");
+    expect(tab.result?.messages?.[0].message).toBe(message);
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it("does not substitute a different session's current schema for an unqualified manual DDL", async () => {
+    const { store, id, tab } = setupSql("oracle");
+    tab.autoCommit = false;
+    tab.sql = "CREATE OR REPLACE PROCEDURE P AS BEGIN NULL; END;";
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("txn");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message: "The execution is complete, but with warnings" }] }]);
+    await store.executeTabSql(id, tab.sql);
+    expect(api.executeInManualTransaction).toHaveBeenCalledTimes(1);
+    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it.each(["failed", "acknowledged"])("retains a completed DDL result when diagnostic cancellation is %s", async (outcome) => {
+    const { store, id, tab } = setupSql("oceanbase-oracle");
+    tab.sql = "CREATE PROCEDURE APP.P AS BEGIN NULL; END;";
+    const started = deferred<void>();
+    const read = deferred<Awaited<ReturnType<typeof api.executeQuery>>>();
+    const message = "The execution is complete, but with warnings";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message }] }]);
+    vi.mocked(api.executeQuery).mockImplementationOnce(() => {
+      started.resolve();
+      return read.promise;
+    });
+    if (outcome === "failed") vi.mocked(api.cancelQuery).mockRejectedValueOnce(new Error("cancel failed"));
+    else vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    const running = store.executeTabSql(id, tab.sql);
+    await started.promise;
+    const completed = tab.result;
+    await store.cancelTabExecution(id);
+    await vi.advanceTimersByTimeAsync(2100);
+    read.resolve({ ...emptyResult(), columns: ["ATTRIBUTE", "LINE", "POSITION", "TEXT"], rows: [["ERROR", 1, 1, "late error"]] });
+    await running;
+    expect(api.cancelQuery).toHaveBeenCalledTimes(1);
+    expect(tab.result).toBe(completed);
+    expect(tab.result?.messages?.[0].message).toBe(message);
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+    expect(tab.isExecuting).toBe(false);
+  });
+
+  it("keeps the original result if a diagnostic read fails and never replays DDL", async () => {
+    const { store, id, tab } = setupSql("oceanbase-oracle");
+    tab.sql = "CREATE PROCEDURE P AS BEGIN NULL; END;";
+    const message = "The execution is complete, but with warnings";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), messages: [{ severity: "INFO", message }] }]);
+    vi.mocked(api.executeQuery).mockRejectedValueOnce(new Error("no access"));
+    await store.executeTabSql(id, tab.sql);
+    expect(tab.result?.messages?.[0].message).toBe(message);
+    expect(api.executeMulti).toHaveBeenCalledTimes(1);
+    expect(api.executeQuery).toHaveBeenCalledTimes(1);
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
+  });
+
+  it("discards a late diagnostic after the editor changed and was restored", async () => {
+    const { store, id, tab } = setupSql("oceanbase-oracle");
+    tab.sql = "CREATE PROCEDURE P AS BEGIN NULL; END;";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([emptyResult()]);
+    vi.mocked(api.executeQuery).mockImplementationOnce(async () => {
+      const original = tab.sql;
+      store.updateSql(id, "");
+      store.updateSql(id, original);
+      return { ...emptyResult(), rows: [["ERROR", 1, 1, "old"]] };
+    });
+    await store.executeTabSql(id, tab.sql);
+    expect(api.executeQuery).toHaveBeenCalledTimes(1);
+    expect(tab.editorRevealRequest).toBeUndefined();
+    expect(tab.objectSourceCompileErrors).toBeUndefined();
   });
 
   it("keeps partial manual-transaction results and clears the dead session on a rolled-back batch", async () => {

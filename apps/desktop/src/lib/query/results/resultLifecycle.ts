@@ -88,6 +88,15 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   function restorePendingResultRun(tab: QueryTab, executionId: string): boolean {
     const runId = pendingResultRunRestores.get(executionId);
     pendingResultRunRestores.delete(executionId);
+    if (tab.pendingResultRun?.id === executionId && tab.pendingResultRun.parallel) {
+      if (tab.activeResultRunId) return true;
+      const sibling = tab.parallelResultRuns?.[tab.parallelResultRuns.length - 1];
+      if (sibling) {
+        selection.invalidate(tab);
+        projectResultRun(tab, sibling);
+        return true;
+      }
+    }
     if (!runId) return false;
     const run = tab.resultRuns?.find((item) => item.id === runId);
     if (!run || !resultRunHasPayload(run)) return false;
@@ -195,6 +204,8 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
       if (!action.current()) return true;
     }
 
+    const pending = tab.parallelResultRuns?.[tab.parallelResultRuns.length - 1] ?? (tab.pendingResultRun?.parallel ? tab.pendingResultRun : undefined);
+    if (pending && (await action.select(pending.id))) return true;
     tab.activeResultRunId = undefined;
     clearResultPayload(tab);
     return true;
@@ -294,9 +305,10 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     if (!run.resultSessionId) return;
     const { result, resultSessionId, resultClientSessionId } = run;
     const target = run.multiDbExecution?.target;
+    // Preserve the editor ID so closing the cursor cannot also close the
+    // shared editor client. A worker's private client still has its own ID.
     const sessionOwner = {
       ...tab,
-      id: `result-run:${run.id}`,
       connectionId: target?.connectionId ?? tab.connectionId,
       database: target?.database ?? tab.database,
       schema: target?.schema ?? tab.schema,
@@ -329,11 +341,16 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   // Queue owners, not snapshots. Build at most one inactive snapshot per
   // tab at a time and recheck ownership after each asynchronous boundary.
   const pendingEvictions = new WeakMap<QueryTab, Set<QueryResultRun>>();
+  const pendingParallelMetadata = new WeakSet<QueryResult>();
+
+  function awaitingMetadata(run: QueryResultRun) {
+    return !!run.result && pendingParallelMetadata.has(toRaw(run.result));
+  }
 
   // Cancelling a pending run restores its predecessor synchronously, even
   // when the user inspected a different result while waiting.
   function canEvictRun(tab: QueryTab, run: QueryResultRun) {
-    return run.id !== tab.activeResultRunId && run.id !== tab.pendingResultRun?.previousRunId;
+    return run.id !== tab.activeResultRunId && run.id !== tab.pendingResultRun?.previousRunId && !awaitingMetadata(run);
   }
 
   function evictInactiveResultRunPayloads(tab: QueryTab) {
@@ -404,6 +421,56 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
       tab.resultCacheState = run.resultCacheState;
     }
     evictInactiveResultRunPayloads(tab);
+  }
+
+  // A completion fills only its reserved slot. The user may already be
+  // inspecting another result, including another request still in flight.
+  function captureParallelResult(source: QueryTab, worker: QueryTab, pending: QueryResultRun, analyze?: (tabId: string, runId: string) => Promise<void>) {
+    const primary = worker.results?.[0] ?? worker.result;
+    const run: QueryResultRun = {
+      id: pending.id,
+      title: pending.title,
+      sequence: pending.sequence,
+      sql: pending.sql,
+      createdAt: pending.createdAt,
+      connectionId: pending.connectionId,
+      ...captureRunState(worker),
+      sourceLabel: primary?.sourceLabel,
+      sourceLabelKind: primary?.sourceLabelKind,
+      sourceName: primary?.sourceName,
+      resultCacheKey: undefined,
+      resultGridRevision: uuid(),
+    };
+    source.resultRuns = insertResultRun(source.resultRuns ?? [], run);
+    if (source.pendingResultRun && source.pendingResultRun.id !== run.id && !source.pendingResultRun.previousRunId) {
+      source.pendingResultRun.previousRunId = run.id;
+      pendingResultRunRestores.set(source.pendingResultRun.id, run.id);
+    }
+    if ((source.activeResultRunId ?? source.pendingResultRun?.id) === run.id) {
+      selection.invalidate(source);
+      void persistResultRun(source, run);
+      projectResultRun(source, run);
+    }
+    transferResultCount(worker, source, worker.resultViewGeneration, run);
+    // The original read has now published. Its cancellation fallback must
+    // be eligible for eviction even if the user switched back to this run.
+    if (source.pendingResultRun?.id === run.id) source.pendingResultRun = undefined;
+    // Keep the payload resident until both the display and editability
+    // metadata can be included in the snapshot used for later restoration.
+    if (analyze && run.result) {
+      const result = toRaw(run.result);
+      pendingParallelMetadata.add(result);
+      void analyze(source.id, run.id).finally(() => {
+        pendingParallelMetadata.delete(result);
+        if (findExecutionTab(source.id) !== source) return;
+        const retained = source.resultRuns?.find((item) => item.id === run.id && toRaw(item.result) === result);
+        if (!retained) return;
+        if (source.pendingResultRun?.previousRunId === run.id && source.activeResultRunId !== run.id) void persistResultRun(source, retained);
+        evictInactiveResultRunPayloads(source);
+        scheduleResultCacheTrim();
+      });
+    }
+    evictInactiveResultRunPayloads(source);
   }
 
   function captureMultiDbExecutionWorkerResult(sourceTabId: string, workerId: string, sql: string, execution: MultiDbResultRunExecution): string | undefined {
@@ -534,7 +601,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   }
 
   function mayEvictResult(tab: QueryTab) {
-    return !isVisible(tab.id) && !tab.isExecuting && !tab.isCancelling && !tab.isExplaining && !tab.hasPendingDataEditorDraft && !tab.pendingDataChangeCount && !!(tab.result || tab.results);
+    return !isVisible(tab.id) && !tab.resultRuns?.some(awaitingMetadata) && !tab.isExecuting && !tab.isCancelling && !tab.isExplaining && !tab.hasPendingDataEditorDraft && !tab.pendingDataChangeCount && !!(tab.result || tab.results);
   }
 
   function resultEvictionCandidate(tab: QueryTab) {
@@ -689,6 +756,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     releaseResultLargeValues,
     releaseReplacedResultLargeValues,
     captureDisplayedResultRun,
+    captureParallelResult,
     captureMultiDbExecutionWorkerResult,
     toggleResultAutoSave,
     setResultAutoSave,

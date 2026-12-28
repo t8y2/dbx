@@ -181,6 +181,7 @@ export interface UseDataGridExportOptions {
   cellClipboardText?: (value: CellValue, columnIndex: number) => string | undefined;
   externalCellValue?: (value: CellValue, columnIndex: number) => CellValue;
   identifierQuote?: ComputedRef<string | undefined>;
+  compatibilityMode?: ComputedRef<string | undefined>;
   connectionId: ComputedRef<string | undefined>;
   database: ComputedRef<string | undefined>;
   context: ComputedRef<"results" | "table-data" | undefined>;
@@ -953,6 +954,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return buildDataGridCopyInsertStatement({
       databaseType: databaseType.value,
       identifierQuote: options.identifierQuote?.value,
+      compatibilityMode: options.compatibilityMode?.value,
       tableMeta: tableMeta.value,
       columns: data.columns,
       columnTypes: data.columnTypes,
@@ -1172,6 +1174,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     smartMultiColumnFormat: options.smartMultiColumnFormat,
     databaseType,
     identifierQuote,
+    compatibilityMode: options.compatibilityMode,
     tableMeta,
     database: options.database,
     includeDatabaseName: options.includeDatabaseName,

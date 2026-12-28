@@ -586,7 +586,7 @@ sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libappindicator3-dev 
 
 </div>
 
-**NIXOS/NIX :** 
+**NIXOS/NIX :**
 
 <a href="README-NIX.md">انظر README-NIX.md</a>
 

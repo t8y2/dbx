@@ -207,6 +207,7 @@ export const saveSavedSqlFile = forward("saveSavedSqlFile");
 export const updateSavedSqlTargets = forward("updateSavedSqlTargets");
 export const saveDefaultQueryContent = forward("saveDefaultQueryContent");
 export const deleteSavedSqlFile = forward("deleteSavedSqlFile");
+export const restoreSavedSqlFileLocation = forward("restoreSavedSqlFileLocation");
 export const savedSqlStorageDir = forward("savedSqlStorageDir");
 export const openSavedSqlStorageDir = forward("openSavedSqlStorageDir");
 export const revealPathInFileManager = forward("revealPathInFileManager");
@@ -220,6 +221,8 @@ export const isSqliteDatabaseFile = forward("isSqliteDatabaseFile");
 export const backupSqliteDatabase = forward("backupSqliteDatabase");
 export const restoreSqliteDatabase = forward("restoreSqliteDatabase");
 export const syncSavedSqlDirectory = forward("syncSavedSqlDirectory");
+export const copySavedSqlFilesToClipboard = forward("copySavedSqlFilesToClipboard");
+export const copyFilePathsToClipboard = forward("copyFilePathsToClipboard");
 
 // Schema
 export const listDatabases = forward("listDatabases");
@@ -230,6 +233,7 @@ export const getSqlServerCompletionContext = forward("getSqlServerCompletionCont
 export const listDorisCatalogs = forward("listDorisCatalogs");
 export const listDorisCatalogDatabases = forward("listDorisCatalogDatabases");
 export const listSqlServerLinkedServers = forward("listSqlServerLinkedServers");
+export const listSqlServerSidebarDatabases = forward("listSqlServerSidebarDatabases");
 export const listSqlServerLinkedServerCatalogs = forward("listSqlServerLinkedServerCatalogs");
 export const listSqlServerLinkedServerSchemas = forward("listSqlServerLinkedServerSchemas");
 export const listSqlServerLinkedServerTables = forward("listSqlServerLinkedServerTables");
@@ -281,6 +285,7 @@ export const listDorisPartitions = forward("listDorisPartitions");
 export const listInvalidIndexes = forward("listInvalidIndexes");
 export const listSubpartitions = forward("listSubpartitions");
 export const getTableDdl = forward("getTableDdl");
+export const loadSchemaDiffMetadata = forward("loadSchemaDiffMetadata");
 export const getTableDisplayDdl = forward("getTableDisplayDdl");
 export const listFunctions = forward("listFunctions");
 export const loadSchemaDiffRoutines = forward("loadSchemaDiffRoutines");
@@ -496,6 +501,7 @@ export const saveSavedSqlEditorPositions = forward("saveSavedSqlEditorPositions"
 export const loadTransferTaskLibrary = forward("loadTransferTaskLibrary");
 export const saveTransferTaskLibrary = forward("saveTransferTaskLibrary");
 export const webdavSyncTest = forward("webdavSyncTest");
+export const openTemporaryWorkspace = forward("openTemporaryWorkspace");
 export const migrationStatus = forward("migrationStatus");
 export const migrationStart = forward("migrationStart");
 export const migrationRetry = forward("migrationRetry");
@@ -650,6 +656,7 @@ export const sortTablesByFkDependency = forward("sortTablesByFkDependency");
 
 // Table File Import
 export const previewTableImportFile = forward("previewTableImportFile");
+export const previewTableImportWriteSql = forward("previewTableImportWriteSql");
 export const previewTableImportCreateSql = forward("previewTableImportCreateSql");
 export const importTableFile = forward("importTableFile");
 export const cancelTableImport = forward("cancelTableImport");
@@ -1279,6 +1286,7 @@ export type {
   TableImportParseOptions,
   TableImportCreateTablePreviewRequest,
   TableImportPreviewRequest,
+  TableImportSqlPreviewRequest,
   TableImportPreview,
   TableImportPreparedSource,
   TableImportRequest,

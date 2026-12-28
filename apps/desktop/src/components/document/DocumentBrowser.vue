@@ -3949,7 +3949,6 @@ defineExpose({ focusSearch });
 <style scoped>
 .document-query-input {
   min-height: 20px;
-  max-height: 120px;
   line-height: 1.25rem;
   resize: none;
   overflow-y: auto;

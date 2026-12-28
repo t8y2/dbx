@@ -17562,7 +17562,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           v-if="showDataGridTopbar"
           :data-grid-toolbar-layout="settingsStore.editorSettings.dataGridToolbarLayout"
           class="data-grid-topbar-shell min-w-0 shrink-0 border-b bg-muted/20"
-          :class="splitDataGridToolbar ? 'grid h-16 grid-cols-[auto_minmax(0,1fr)] grid-rows-2' : 'flex h-8 items-center'"
+          :class="[splitDataGridToolbar ? 'grid grid-cols-[auto_minmax(0,1fr)]' : 'flex items-center', splitDataGridToolbar ? (hasSearchBarSlot ? 'grid-rows-[2rem_auto] min-h-16' : 'h-16 grid-rows-2') : hasSearchBarSlot ? 'min-h-8' : 'h-8']"
         >
           <div v-if="hasResultToolbarLeadingSlot" data-grid-topbar-row="actions" class="flex shrink-0 items-center border-r" :class="splitDataGridToolbar ? 'col-start-1 row-start-1' : ''">
             <slot name="result-toolbar-leading" :compact="compactDataGridToolbarLeading" />

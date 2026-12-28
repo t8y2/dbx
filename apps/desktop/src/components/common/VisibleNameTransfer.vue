@@ -9,6 +9,7 @@ import { visibleNameMatchesSearch } from "@/lib/database/visibleDatabases";
 
 const props = defineProps<{
   names: readonly string[];
+  collapsedNames?: ReadonlySet<string>;
   patternMatches?: ReadonlySet<string>;
   searchHint: string;
   disabled?: boolean;
@@ -28,10 +29,13 @@ const bySide = computed(() => ({
   available: [...catalog.value].filter((name) => !selection.value.has(name) && !props.patternMatches?.has(name)),
   selected: [...catalog.value].filter((name) => selection.value.has(name) || props.patternMatches?.has(name)),
 }));
-const filtered = computed(() => ({
-  available: bySide.value.available.filter((name) => visibleNameMatchesSearch(name, searches.available)),
-  selected: bySide.value.selected.filter((name) => visibleNameMatchesSearch(name, searches.selected)),
-}));
+function filterPane(side: Side) {
+  const query = searches[side].trim();
+  if (query) return bySide.value[side].filter((name) => visibleNameMatchesSearch(name, query));
+  const collapsed = props.collapsedNames;
+  return collapsed?.size ? bySide.value[side].filter((name) => !collapsed.has(name)) : bySide.value[side];
+}
+const filtered = computed(() => ({ available: filterPane("available"), selected: filterPane("selected") }));
 const movable = computed(() => ({ available: filtered.value.available, selected: filtered.value.selected.filter((name) => selection.value.has(name)) }));
 const checkedResults = computed(() => ({
   available: movable.value.available.filter((name) => checked.available.has(name)),
@@ -94,7 +98,7 @@ function move(side: Side, names: readonly string[]) {
       </div>
       <section v-for="side in sides" :key="side" class="row-start-1 min-w-0 overflow-hidden rounded-md border bg-background/50" :class="side === 'available' ? 'col-start-1' : 'col-start-3'" :data-visible-transfer-side="side">
         <div class="space-y-2 border-b p-2">
-          <strong class="block truncate text-xs">{{ t(`visibleDatabases.transfer.${side}`) }} ({{ searches[side].trim() ? `${filtered[side].length}/${bySide[side].length}` : bySide[side].length }})</strong>
+          <strong class="block truncate text-xs">{{ t(`visibleDatabases.transfer.${side}`) }} ({{ searches[side].trim() || filtered[side].length !== bySide[side].length ? `${filtered[side].length}/${bySide[side].length}` : bySide[side].length }})</strong>
           <div class="flex min-w-0 items-center gap-1 rounded-md border bg-background px-2" :title="searchHint">
             <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <Input v-model="searches[side]" :aria-label="t(`visibleDatabases.transfer.${side}Search`)" :placeholder="t(`visibleDatabases.transfer.${side}Search`)" class="h-8 min-w-0 border-0 px-0 shadow-none focus-visible:ring-0" :disabled="disabled" />
@@ -112,7 +116,7 @@ function move(side: Side, names: readonly string[]) {
             <span class="truncate">{{ t("visibleDatabases.selectFiltered") }}</span>
           </label>
         </div>
-        <div class="h-56 p-1">
+        <div class="h-56 p-1" :class="{ 'max-h-[28dvh]': collapsedNames }">
           <RecycleScroller v-if="filtered[side].length" class="h-full" :items="filtered[side]" :item-size="32" :key-field="(name: string) => name" :buffer="320" :skip-hover="true">
             <template #default="{ item: name, active }">
               <label v-if="active" class="flex h-8 min-w-0 items-center gap-2 rounded-sm px-2 hover:bg-accent" :data-visible-transfer-row="name" @dblclick.prevent="(side === 'available' || selection.has(name)) && move(side, [name])">

@@ -65,6 +65,28 @@ describe("row count ownership", () => {
     setActivePinia(undefined);
   });
 
+  it("transfers both parallel counts to their original results when they settle out of order", async () => {
+    vi.spyOn(tabResultCache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { store, id, tab, count } = setup();
+    const firstRows = deferred<QueryResult[]>();
+    const secondCount = deferred<QueryResult>();
+    vi.mocked(api.executeMulti)
+      .mockReturnValueOnce(firstRows.promise)
+      .mockResolvedValueOnce([rows(3, 4)]);
+    vi.mocked(api.executeQuery).mockReturnValueOnce(secondCount.promise);
+    const first = store.executeCurrentSql(sql, { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    await store.executeCurrentSql("SELECT 2", { tabId: id, openInNewResultTab: true });
+    firstRows.resolve([rows(1, 2)]);
+    await first;
+    expect(api.executeQuery).toHaveBeenCalledTimes(2);
+    count.resolve(rows(11));
+    secondCount.resolve(rows(22));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultTotalRowCount).toBe(22);
+    expect(tab.resultRuns?.map((run) => run.resultTotalRowCount)).toEqual([11, 22]);
+  });
+
   it("shares a returned count error without publishing zero and permits a fresh retry", async () => {
     const { store, id, tab, count } = setup();
     await store.executeTabSql(id, sql);

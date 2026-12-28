@@ -354,7 +354,7 @@ function writeVersions(repository, versions) {
 
 function commitAll(repository, message) {
   git(repository, ["add", "."]);
-  git(repository, ["commit", "-m", message]);
+  git(repository, ["commit", "--no-gpg-sign", "-m", message]);
 }
 
 function git(repository, args) {

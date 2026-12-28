@@ -782,7 +782,7 @@ async function importDriverFile(driver: AgentDriverInfo) {
       return;
     }
   } catch (e: any) {
-    toast(t("driverStore.driverImportFailed", { label, error: backendError(e) }));
+    toast(t("driverStore.driverImportFailed", { label, error: backendError(e) }), 8000);
     return;
   }
   const installSelectedFile = async (selected: string | File) => {

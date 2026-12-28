@@ -73,12 +73,12 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
   const active = new WeakMap<QueryTab, ReturnType<typeof track>>();
 
   function reset(tab: QueryTab) {
-    tab.isExecuting = false;
+    tab.isExecuting = !!tab.parallelResultRuns?.length;
     tab.isCancelling = false;
     tab.executionId = undefined;
-    tab.executingResultRunId = undefined;
+    tab.executingResultRunId = tab.isExecuting ? null : undefined;
     tab.pendingResultRun = undefined;
-    tab.queryExecutionStartedAt = undefined;
+    tab.queryExecutionStartedAt = tab.parallelResultRuns?.[0]?.createdAt;
   }
 
   // A target switch invalidates publication immediately. Only the owner of the
@@ -119,7 +119,8 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     }
 
     function settle(status: "acknowledged" | "missing" | "failed", error?: unknown) {
-      if (!current()) {
+      // Cancellation of a follow-up read cannot change a published SQL outcome.
+      if (!current() || run.resultFinalized) {
         finish();
         return;
       }
@@ -147,7 +148,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
       settleTimer = setTimeout(() => settle("acknowledged"), CANCEL_ACK_SETTLE_TIMEOUT_MS);
     }
 
-    const run = { executionId, current, cancelled, retire, finish, settle, acknowledge, onPageCancel };
+    const run = { executionId, current, cancelled, retire, finish, settle, acknowledge, onPageCancel, resultFinalized: false };
     active.set(tab, run);
     return run;
   }

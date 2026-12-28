@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildResultGridMenu } from "@/lib/dataGrid/resultGridMenuLayout";
+import { normalizeCellMenuPreferences, type CellMenuItem } from "@/lib/dataGrid/cellMenuPreferences";
 import {
   createDataGridCellContextMenuItems,
   createDataGridColumnContextMenuItems,
@@ -14,6 +16,16 @@ import {
 const icon = {};
 
 describe("dataGridContextMenu", () => {
+  it("preserves unknown actions, duplicate previews and disabled states when applying a layout", () => {
+    const preview: CellMenuItem = { label: "Hex", cellMenuActionId: "binaryText" };
+    const secondPreview = { ...preview, label: "Text" };
+    const copy: CellMenuItem = { label: "Copy", cellMenuActionId: "copy", disabled: () => true };
+    const extra = { label: "New upstream action", children: [{ label: "Child", action: vi.fn() }] };
+    const separator = { label: "", separator: true };
+    const items: CellMenuItem[] = [extra, separator, copy, preview, secondPreview, { label: "Filtered out", cellMenuActionId: "filter", visible: false }, { label: "Sort", cellMenuActionId: "localAscending" }, separator];
+    expect(buildResultGridMenu(items, { placements: { localAscending: "hidden" }, order: [] }, { label: "More" })).toEqual([preview, secondPreview, separator, copy, separator, extra]);
+  });
+
   it("marks only the active sort action and enables clear", () => {
     const state = { column: "id", columnIndex: 0, direction: "desc" as const, mode: "local" as const };
     const items = createDataGridSortMenuItems({
@@ -28,8 +40,8 @@ describe("dataGridContextMenu", () => {
     expect(dataGridSelectedSortMenuValue(state, "id", 0)).toBe("local-desc");
   });
 
-  it("omits database sort entries from the sort menu when database sort is unsupported", () => {
-    const state = { column: "id", columnIndex: 0, direction: "desc" as const, mode: "local" as const };
+  it.each(["local", "database"] as const)("allows clearing only local sorts while database sorting is blocked (%s)", (mode) => {
+    const state = { column: "id", columnIndex: 0, direction: "desc" as const, mode };
     const items = createDataGridSortMenuItems({
       column: "id",
       columnIndex: 0,
@@ -40,7 +52,8 @@ describe("dataGridContextMenu", () => {
     });
     expect(items.map((item) => item.value)).toEqual(["local-asc", "local-desc", "clear"]);
     expect(items[0]?.separatorBefore).toBeFalsy();
-    expect(dataGridSelectedSortMenuValue(state, "id", 0)).toBe("local-desc");
+    expect(items.at(-1)?.disabled).toBe(mode === "database");
+    expect(dataGridSelectedSortMenuValue(state, "id", 0)).toBe(mode + "-desc");
   });
 
   it("omits database sort entries from the column context menu when database sort is unsupported", () => {
@@ -67,6 +80,7 @@ describe("dataGridContextMenu", () => {
       filterSubmenu: filter,
     });
     expect(items.map((item) => item.label)).toEqual(["local asc", "local desc", "clear sort", "", "filter"]);
+    expect(items.find((item) => item.label === "clear sort")?.disabled).toBe(true);
   });
 
   it("omits unavailable server actions and disables unavailable formatter", () => {
@@ -163,6 +177,7 @@ describe("dataGridContextMenu", () => {
     canHideIdenticalColumns?: boolean;
     canCopyComment?: boolean;
     canCopyMetadata?: boolean;
+    copyAddColumnItem?: CellMenuItem;
   }) {
     const action = vi.fn();
     const filter = createDataGridFilterSubmenu({
@@ -228,6 +243,16 @@ describe("dataGridContextMenu", () => {
       ...overrides,
     });
   }
+
+  it("keeps the upstream ADD COLUMN action available until it is hidden in the layout", () => {
+    const action = vi.fn();
+    const items = columnMenuItems({ copyAddColumnItem: { label: "ADD COLUMN", action } });
+    const visible = buildResultGridMenu(items, { placements: {}, order: [] }, { label: "More" });
+    expect(visible.find((item) => item.cellMenuActionId === "copyAddColumnSql")?.action).toBe(action);
+    const hidden = buildResultGridMenu(items, { placements: { copyAddColumnSql: "hidden" }, order: [] }, { label: "More" });
+    expect(hidden.map((item) => item.label)).not.toContain("ADD COLUMN");
+    expect(hidden.map((item) => item.label)).toContain("copy name");
+  });
 
   it("offers result column metadata from the header menu", () => {
     expect(columnMenuItems({ canCopyMetadata: true }).map((item) => item.label)).toContain("copy metadata");
@@ -538,7 +563,7 @@ describe("dataGridContextMenu", () => {
       copySubmenu: { label: "copy" },
       revertCellItem: { label: "Revert Cell", action: revertCell },
     });
-    const revertCellEntry = editableCellItems.find((item) => item.cellMenuActionId === "revertCell");
+    const revertCellEntry = buildResultGridMenu(editableCellItems, normalizeCellMenuPreferences(undefined), { label: "More" }).find((item) => item.label === "Revert Cell");
     expect(revertCellEntry?.label).toBe("Revert Cell");
     revertCellEntry?.action?.();
     expect(revertCell).toHaveBeenCalledOnce();
@@ -570,7 +595,9 @@ describe("dataGridContextMenu", () => {
       icons: { clone: icon, restore: icon, delete: icon },
       actions: { clone: action, restore: action, delete: action },
     });
-    const revertRowEntry = rowItems.find((item) => item.cellMenuActionId === "revertRowChanges");
+    const rowPreferences = normalizeCellMenuPreferences({ placements: { revertRowChanges: "group" } });
+    const rowMenu = buildResultGridMenu(rowItems, rowPreferences, { label: "More" });
+    const revertRowEntry = rowMenu.find((item) => item.label === "More")?.children?.find((item) => item.label === "Revert Row Changes");
     expect(revertRowEntry?.label).toBe("Revert Row Changes");
     revertRowEntry?.action?.();
     expect(revertRow).toHaveBeenCalledOnce();

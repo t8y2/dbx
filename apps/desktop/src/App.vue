@@ -4129,6 +4129,10 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
     showQueryEditorDdlDialog.value = true;
     return;
   }
+  if (navigationTarget === "structure") {
+    queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, undefined, undefined, target.catalog);
+    return;
+  }
   if (navigationTarget === "ddl") {
     queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, "ddl", undefined, target.catalog);
     return;

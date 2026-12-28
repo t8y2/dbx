@@ -5152,19 +5152,23 @@ async function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
   const liveNode = findSidebarActionTarget(connectionStore.treeNodes, previousDatabaseNode);
   // Both table and schema loaders locate the database by its current connection:name key.
   const renamed = { id: `${connectionId}:${newName}`, label: newName, database: newName };
-  if (liveNode) Object.assign(liveNode, renamed, { children: [], hiddenChildren: undefined });
+  if (liveNode) Object.assign(liveNode, renamed, { children: [], hiddenChildren: undefined, isLoading: false });
   connectionStore.updateDatabaseVGroupMember(previousDatabaseNode, newName);
   try {
-    if (!liveNode) await connectionStore.loadDatabases(connectionId, { force: true, connectedOnly: true });
+    if (!liveNode) {
+      await connectionStore.loadDatabases(connectionId, { force: true, connectedOnly: true });
+      await connectionStore.revealPagedDatabase(connectionId, newName);
+    }
     const replacement = { ...previousDatabaseNode, ...renamed };
     connectionStore.replacePinnedTreeNode(previousDatabaseNode, replacement);
-    if (liveNode || findSidebarActionTarget(connectionStore.treeNodes, replacement)) {
+    const target = liveNode ?? findSidebarActionTarget(connectionStore.treeNodes, replacement);
+    if (target) {
       const oldId = previousDatabaseNode.id;
       if (connectionStore.selectedTreeNodeId === oldId) connectionStore.selectedTreeNodeId = renamed.id;
       if (connectionStore.treeSelectionAnchorId === oldId) connectionStore.treeSelectionAnchorId = renamed.id;
       if (connectionStore.selectedTreeNodeIds.includes(oldId)) connectionStore.selectedTreeNodeIds = [...new Set(connectionStore.selectedTreeNodeIds.map((id) => (id === oldId ? renamed.id : id)))];
+      await connectionStore.refreshTreeNode(target);
     }
-    if (liveNode) await connectionStore.refreshTreeNode(liveNode);
   } catch (error) {
     if (!liveNode) connectionStore.removePinnedTreeNodes([previousDatabaseNode]);
     toast(t("contextMenu.objectMutationRefreshFailed", { message: translateBackendError(t, error) }), { persistent: true });
@@ -5172,6 +5176,7 @@ async function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
 }
 
 async function confirmRenameObject() {
+  if (viewRenameExecuting.value) return;
   const node = sidebarFormTarget.value ?? activeNode.value;
   let newName = renameObjectName.value.trim();
   if (!newName || newName === (node.objectName || node.label) || !node.connectionId || !node.database) return;
@@ -5180,6 +5185,8 @@ async function confirmRenameObject() {
     await renamePostgresSchema(node, newName);
     return;
   }
+  const releaseDatabaseMember = node.type === "database" ? connectionStore.retainDatabaseVGroupMemberDuringRename(node) : undefined;
+  if (node.type === "database") viewRenameExecuting.value = true;
   let renameApplied = false;
   let updatedViewDependencies: number | undefined;
   let updatedTableDependencies: number | undefined;
@@ -5407,6 +5414,7 @@ async function confirmRenameObject() {
     }
     renameObjectError.value = e?.message || String(e);
   } finally {
+    releaseDatabaseMember?.();
     tableRenameFreeze?.cancel();
     tableRenameFreeze?.finish();
     viewRenameExecuting.value = false;

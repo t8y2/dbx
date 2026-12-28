@@ -9,6 +9,9 @@ import type { ColumnGenerateConfig, TableGenerateConfig } from "@/lib/dataGrid/d
 import { defaultGeneratorParams, displayGeneratedValue, findGeneratorKey, formatGeneratedValue, generateTableData, nextIntegerSequenceStart, supportsGeneratedMultiRowValues, UniqueValueGenerationError } from "@/lib/dataGrid/dataGenerate";
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { constrainMysqlGenerateColumns, mysqlGeneratePartitionQuery, MysqlGeneratePartitionError, type MysqlGeneratePartition } from "@/lib/dataGrid/mysqlGeneratePartitions";
+import { loadSqlServerGenerateColumns } from "@/lib/dataGrid/sqlServerGenerateColumns";
+import { SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
+import { isSqlServerInsertableColumn } from "@/lib/sql/insertValueHintColumns";
 import { uniqueConstraintColumns } from "@/lib/table/uniqueConstraintColumns";
 import { DATA_GRID_COL_AUTO_FIT_MAX_WIDTH, DATA_GRID_COL_MIN_WIDTH } from "@/lib/dataGrid/dataGridColumnWidth";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -184,6 +187,22 @@ async function toggleSchema(schema: string) {
   }
 }
 
+function canGenerateColumn(column: ColumnInfo): boolean {
+  return dbType.value !== "sqlserver" || isSqlServerInsertableColumn(column);
+}
+
+async function readTableColumns(schema: string, table: string) {
+  const key = tableKey(schema, table);
+  if (tableColumnsExt[key]) return tableColumnsExt[key];
+  const cid = props.prefillConnectionId!;
+  const database = props.prefillDatabase!;
+  const connection = store.getConfig(cid);
+  const jdbc = connection?.db_type === "jdbc" || connection?.driver_profile?.trim().toLowerCase() === SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
+  const columns = dbType.value === "sqlserver" ? await loadSqlServerGenerateColumns(cid, database, schema, table, jdbc) : await tableReads.getColumns(cid, database, schema, table);
+  tableColumnsExt[key] = columns;
+  return columns;
+}
+
 async function toggleTable(schema: string, table: string) {
   const key = tableKey(schema, table);
   if (expandedTables[key]) {
@@ -194,10 +213,9 @@ async function toggleTable(schema: string, table: string) {
   if (!tableColumnsExt[key] && props.prefillConnectionId && props.prefillDatabase) {
     tableColumnsLoading[key] = true;
     try {
-      const cols = await tableReads.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table);
-      tableColumnsExt[key] = cols;
-    } catch {
-      // ignore
+      await readTableColumns(schema, table);
+    } catch (error) {
+      generationError.value = generationErrorMessage(error);
     } finally {
       tableColumnsLoading[key] = false;
     }
@@ -208,16 +226,15 @@ async function loadColumns(schema: string, table: string) {
   const key = tableKey(schema, table);
   if (configs[key]) return configs[key];
   if (!props.prefillConnectionId || !props.prefillDatabase) return null;
-  const cols = tableColumnsExt[key] ?? (await tableReads.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table));
+  const cols = await readTableColumns(schema, table);
   const uniqueColumns = await singleColumnUniqueConstraints(props.prefillConnectionId, props.prefillDatabase, schema, table);
-  tableColumnsExt[key] = cols;
   const cfg: TableGenerateConfig = {
     tableName: table,
     tableType: tableInfo(schema, table)?.table_type,
     schema,
     database: props.prefillDatabase,
     rowCount: 1000,
-    columns: cols.map((c: ColumnInfo) => {
+    columns: cols.filter(canGenerateColumn).map((c) => {
       const isAI = c.extra === "auto_increment" || (c.column_default?.toLowerCase().includes("nextval") ?? false);
       const gKey = findGeneratorKey(c.name, c.data_type, isAI);
       const attrs = {
@@ -276,8 +293,9 @@ async function activateTable(schema: string, table: string) {
   panelColumnName.value = null;
 }
 
-async function toggleColumn(schema: string, table: string, column: string) {
-  const ck = colKey(schema, table, column);
+async function toggleColumn(schema: string, table: string, column: ColumnInfo) {
+  if (!canGenerateColumn(column)) return;
+  const ck = colKey(schema, table, column.name);
   const key = tableKey(schema, table);
   checkedColumns[ck] = !checkedColumns[ck];
   if (checkedColumns[ck]) {
@@ -292,11 +310,8 @@ async function toggleColumn(schema: string, table: string, column: string) {
       }
     }
   } else {
-    const cols = tableColumnsExt[key] ?? configs[key]?.columns;
-    if (cols) {
-      const hasAny = cols.some((c) => checkedColumns[colKey(schema, table, c.name ?? (c as any).columnName)]);
-      if (!hasAny) delete checkedTables[key];
-    }
+    const hasAny = configs[key]?.columns.some((c) => checkedColumns[colKey(schema, table, c.columnName)]);
+    if (!hasAny) delete checkedTables[key];
   }
 }
 
@@ -636,7 +651,10 @@ const tableOrder = ref<string[]>([]);
 // Preserve the configured order, then append tables checked after the order dialog was closed.
 const selectedKeys = computed(() => [...new Set([...tableOrder.value, ...Object.keys(checkedTables)])].filter((key) => checkedTables[key]));
 const selectedTables = computed(() => selectedKeys.value.map((key) => configs[key]).filter(Boolean));
-const hasSelectedTables = computed(() => selectedTables.value.length > 0 && selectedTables.value.length === selectedKeys.value.length);
+const hasSelectedTables = computed(() => {
+  if (!selectedTables.value.length || selectedTables.value.length !== selectedKeys.value.length) return false;
+  return selectedTables.value.every((cfg) => cfg.columns.some((col) => checkedColumns[colKey(cfg.schema, cfg.tableName, col.columnName)] !== false));
+});
 
 function openOrderDialog() {
   tableOrder.value = [...selectedKeys.value];
@@ -652,11 +670,11 @@ function moveOrderItem(index: number, dir: -1 | 1) {
 
 function isPartialTable(schema: string, table: string): boolean {
   const key = tableKey(schema, table);
-  const cols = tableColumnsExt[key] ?? configs[key]?.columns;
+  const cols = configs[key]?.columns;
   if (!cols || cols.length === 0) return false;
   let n = 0;
   for (const c of cols) {
-    if (checkedColumns[colKey(schema, table, c.name ?? (c as any).columnName)]) n++;
+    if (checkedColumns[colKey(schema, table, c.columnName)]) n++;
   }
   return n > 0 && n < cols.length;
 }
@@ -789,10 +807,23 @@ async function saveProfile() {
   }
 }
 
-function applyProfileData(data: Partial<GenerateProfileJson> & { configs?: Record<string, TableGenerateConfig> }) {
+async function applyProfileData(data: Partial<GenerateProfileJson> & { configs?: Record<string, TableGenerateConfig> }) {
   if (!data.configs || typeof data.configs !== "object") {
     throw new Error("Invalid profile file: missing configs");
   }
+  // 旧配置可能保存了标识列，按当前目标表的元数据重新检查后再替换配置
+  if (dbType.value === "sqlserver") {
+    for (const cfg of Object.values(data.configs)) {
+      if (!cfg?.tableName) continue;
+      const columns = await readTableColumns(cfg.schema, cfg.tableName);
+      const writable = new Set(columns.filter(canGenerateColumn).map((col) => col.name));
+      cfg.columns = cfg.columns.filter((col) => writable.has(col.columnName));
+      for (const column of columns) {
+        if (!writable.has(column.name) && data.checkedColumns) delete data.checkedColumns[colKey(cfg.schema, cfg.tableName, column.name)];
+      }
+    }
+  }
+  generationError.value = "";
   Object.keys(configs).forEach((k) => delete configs[k]);
   Object.keys(checkedTables).forEach((k) => delete checkedTables[k]);
   Object.keys(checkedColumns).forEach((k) => delete checkedColumns[k]);
@@ -840,9 +871,9 @@ async function triggerLoadProfile() {
       if (!path) return;
       const text = await readTextFile(path as string);
       const data = JSON.parse(text);
-      applyProfileData(data);
-    } catch (e: any) {
-      console.warn("profile load error (tauri):", e?.message ?? e);
+      await applyProfileData(data);
+    } catch (error) {
+      generationError.value = generationErrorMessage(error);
     }
   } else {
     fileInputRef.value?.click();
@@ -856,9 +887,9 @@ async function onFileSelected(event: Event) {
   try {
     const text = await file.text();
     const data = JSON.parse(text);
-    applyProfileData(data);
-  } catch (e: any) {
-    console.warn("profile load error:", e?.message ?? e);
+    await applyProfileData(data);
+  } catch (error) {
+    generationError.value = generationErrorMessage(error);
   } finally {
     input.value = "";
   }
@@ -924,11 +955,11 @@ async function onFileSelected(event: Event) {
                       <div
                         v-for="col in tableColumnsExt[tableKey(sc, tbl.name)]"
                         :key="col.name"
-                        class="group flex items-center gap-1.5 py-0.5 px-2 cursor-pointer hover:bg-accent"
-                        :class="{ 'bg-accent': panelColumnName === col.name && panelTableKey === tableKey(sc, tbl.name) }"
-                        @click="showColumn(sc, tbl.name, col.name)"
+                        class="group flex items-center gap-1.5 py-0.5 px-2"
+                        :class="[canGenerateColumn(col) ? 'cursor-pointer hover:bg-accent' : 'cursor-not-allowed opacity-50', { 'bg-accent': panelColumnName === col.name && panelTableKey === tableKey(sc, tbl.name) }]"
+                        @click="canGenerateColumn(col) && showColumn(sc, tbl.name, col.name)"
                       >
-                        <input type="checkbox" class="h-3 w-3 accent-primary shrink-0" :checked="!!checkedColumns[colKey(sc, tbl.name, col.name)]" @click.stop @change="toggleColumn(sc, tbl.name, col.name)" />
+                        <input type="checkbox" class="h-3 w-3 accent-primary shrink-0" :disabled="!canGenerateColumn(col)" :checked="!!checkedColumns[colKey(sc, tbl.name, col.name)]" @click.stop @change="toggleColumn(sc, tbl.name, col)" />
                         <Columns class="h-3 w-3 shrink-0 text-muted-foreground" />
                         <span class="text-xs truncate font-mono">{{ col.name }}</span>
                       </div>

@@ -5409,6 +5409,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "Ləğv et",
     copyColumnsApply: "{count} sahəni kopyala",
     columnTemplates: "Əvvəlcədən təyin edilmiş sahələri daxil et",
+    dropPrimaryKey: "Əsas açarı sil",
+    oraclePrimaryKeyManagedInConstraintsHint: "Mövcud Oracle əsas açarları Məhdudiyyətlər vərəqindən və ya Əsas açarı sil düyməsindən redaktə edilə və ya silinə bilər.",
     configureColumnTemplates: "Əvvəlcədən təyin edilmiş sahələri tənzimlə",
     presetFieldsTemplate: "Əvvəlcədən təyin edilmiş sahə dəsti",
     searchColumns: "Sütun/şərh axtar",

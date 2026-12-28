@@ -6818,6 +6818,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "Annulla",
     copyColumnsApply: "Copia {count} campi",
     columnTemplates: "Inserisci campi predefiniti",
+    dropPrimaryKey: "Elimina chiave primaria",
+    oraclePrimaryKeyManagedInConstraintsHint: "Le chiavi primarie Oracle esistenti possono essere modificate o eliminate dalla scheda Vincoli o tramite Elimina chiave primaria.",
     configureColumnTemplates: "Configura campi predefiniti",
     presetFieldsTemplate: "Set di campi predefiniti",
     hideCommonColumns: "Nascondi campi comuni",

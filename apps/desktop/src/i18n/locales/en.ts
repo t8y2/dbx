@@ -7948,6 +7948,8 @@ export default {
     copyColumnsCancel: "Cancel",
     copyColumnsApply: "Copy {count} field(s)",
     columnTemplates: "Insert Preset Fields",
+    dropPrimaryKey: "Drop Primary Key",
+    oraclePrimaryKeyManagedInConstraintsHint: "Existing Oracle primary keys can be edited or dropped from the Constraints tab or via Drop Primary Key.",
     configureColumnTemplates: "Configure Preset Fields",
     presetFieldsTemplate: "Preset Field Set",
     hideCommonColumns: "Hide Common Fields",

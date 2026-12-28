@@ -7203,6 +7203,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "Annuler",
     copyColumnsApply: "Copier {count} champ(s)",
     columnTemplates: "Insérer des champs prédéfinis",
+    dropPrimaryKey: "Supprimer la clé primaire",
+    oraclePrimaryKeyManagedInConstraintsHint: "Les clés primaires Oracle existantes peuvent être modifiées ou supprimées depuis l'onglet Contraintes ou via Supprimer la clé primaire.",
     configureColumnTemplates: "Configurer les champs prédéfinis",
     presetFieldsTemplate: "Jeu de champs prédéfinis",
     searchColumns: "Rechercher une colonne/un commentaire",

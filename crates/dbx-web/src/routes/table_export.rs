@@ -135,6 +135,7 @@ mod tests {
             .route("/api/table/cancel", post(cancel_table_export))
             .route("/api/query", post(super::super::query_result_export::start_query_result_export))
             .route("/api/query/progress/{id}", get(super::super::query_result_export::query_result_export_progress))
+            .route("/api/query/status/{id}", get(super::super::query_result_export::query_result_export_status))
             .route(
                 "/api/query/download/{id}",
                 get(super::super::query_result_export::query_result_export_download).head(reject_download_head),
@@ -201,6 +202,33 @@ mod tests {
 
         let table_generation = table_accepted["generation"].as_str().unwrap();
         let query_generation = query_accepted["generation"].as_str().unwrap();
+        let status_path = "/query/status/shared-id";
+        let status_url = format!("{status_path}?generation={query_generation}");
+        assert_eq!(get(status_path, "owner").send().await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(get(&status_url, "other").send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+        for wrong in [stale.to_string().as_str(), table_generation] {
+            let wrong_status = format!("{status_path}?generation={wrong}");
+            assert_eq!(get(&wrong_status, "owner").send().await.unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+        }
+        // The query export reaches completion before any SSE stream is opened.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let response = get(&status_url, "owner").send().await.unwrap().error_for_status().unwrap();
+                assert_eq!(response.headers()["cache-control"], "no-store");
+                let status: serde_json::Value = response.json().await.unwrap();
+                if !status.is_null() {
+                    assert_eq!(status["exportId"], "shared-id");
+                    assert_eq!(status["generation"], query_generation);
+                    assert_ne!(status["status"], "Error", "{status}");
+                    if status["status"] == "Done" {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("query export completes while only polling its status");
         for (endpoint, generation, other_generation) in
             [("table", table_generation, query_generation), ("query", query_generation, table_generation)]
         {

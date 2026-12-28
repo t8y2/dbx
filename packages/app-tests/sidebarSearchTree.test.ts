@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
-import { test } from "vitest";
+import { test, vi } from "vitest";
+import { refreshSidebarDatabaseAliases, sidebarDatabaseAliasKey } from "../../apps/desktop/src/lib/sidebar/sidebarDatabaseAlias.ts";
 import { filterSidebarSearchRootsByConnectionState, filterSidebarTree, mergeSidebarRegexIndexScopes, nodeMatchesRegexScopeIdentity, resolveSidebarObjectSearchFilter, reuseLiveSidebarTreeNodes } from "../../apps/desktop/src/lib/sidebar/sidebarSearchTree.ts";
 import type { TreeNode, TreeNodeType } from "../../apps/desktop/src/types/database.ts";
 
@@ -1458,4 +1459,49 @@ test("unmatched service directories remain manually expandable during search", (
   );
   assert.equal(result.at(-1)?.isExpanded, true);
   assert.equal(result.at(-1)?.children?.[0].id, "server");
+});
+
+test("navigation reveals database aliases and comments only outside exact mode", () => {
+  const db: TreeNode = { id: "db", type: "database", connectionId: "c", database: "sales", label: "sales", comment: "warehouse" };
+  const nodes: TreeNode[] = [{ id: "c", type: "connection", label: "server", children: [db] }];
+  const search = (query: string, matchMode: "fuzzy" | "exact") => filterSidebarTree(nodes, query, new Set(), undefined, { keepNavigation: true, matchMode })[0];
+  vi.stubGlobal("localStorage", { getItem: () => JSON.stringify({ [sidebarDatabaseAliasKey(db)!]: "reports" }) });
+  try {
+    refreshSidebarDatabaseAliases();
+    for (const query of ["reports", "warehouse"]) {
+      assert.equal(search(query, "fuzzy").isExpanded, true);
+      assert.equal(search(query, "exact").isExpanded, false);
+    }
+    assert.equal(search("sales", "exact").isExpanded, true);
+  } finally {
+    vi.unstubAllGlobals();
+    refreshSidebarDatabaseAliases();
+  }
+});
+
+test("a scope picker alone is navigation, while a matching range reveals its connection", () => {
+  const range: TreeNode = { id: "db", type: "database", label: "archive" };
+  const picker: TreeNode = { id: "picker", type: "relational-scope", label: "Scope", connectionId: "c", relationalNavigationRanges: [range] };
+  const nodes: TreeNode[] = [{ id: "c", type: "connection", label: "server", children: [picker] }];
+  const search = (query: string) => filterSidebarTree(nodes, query, new Set(), undefined, { keepNavigation: true, scopeControlConnectionIds: new Set(["c"]) })[0];
+  const idle = search("absent");
+  assert.deepEqual(idle.children, [picker]);
+  assert.equal(idle.isExpanded, false);
+  const hit = search("archive");
+  assert.equal(hit.isExpanded, true);
+  assert.deepEqual(
+    hit.children?.map((child) => child.id),
+    ["picker", "db"],
+  );
+});
+
+test("pinyin reveals connections but not database names or unrelated navigation paths", () => {
+  const db: TreeNode = { id: "db", type: "database", label: "财务系统" };
+  const connection: TreeNode = { id: "c", type: "connection", label: "生产环境", children: [db] };
+  const nodes: TreeNode[] = [{ id: "g", type: "connection-group", label: "group", children: [connection] }];
+  const search = (query: string) => filterSidebarTree(nodes, query, new Set(), undefined, { keepNavigation: true, matchMode: "fuzzy" })[0];
+  assert.equal(search("schj").isExpanded, true);
+  assert.equal(search("cwxt").isExpanded, false);
+  assert.equal(search("cwxt").children?.[0].isExpanded, false);
+  assert.equal(search("").children?.[0], connection);
 });

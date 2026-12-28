@@ -64,6 +64,123 @@ pub use mcp_connection_update::{
     McpConnectionCredentialTarget, McpConnectionCredentialUpdate, McpCredentialUpdateAttempt,
     McpCredentialUpdateOutcome, McpSkippedConnectionSummary, McpUpdateConnectionsResult, McpUpdatedConnectionSummary,
 };
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresSchemaRenameEndpoint {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub database: String,
+    pub url_authority: Option<String>,
+    pub transport: Vec<PostgresSchemaRenameTransport>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresSchemaRenameTransport {
+    kind: String,
+    profile_id: String,
+    host: String,
+    port: Option<u16>,
+    username: String,
+}
+
+fn postgres_schema_rename_url_authority(url: &str) -> Option<String> {
+    let url = url.trim();
+    let parsed = reqwest::Url::parse(url.strip_prefix("jdbc:").unwrap_or(url)).ok()?;
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
+impl From<&ConnectionConfig> for PostgresSchemaRenameEndpoint {
+    fn from(config: &ConnectionConfig) -> Self {
+        Self {
+            host: config.host.clone(),
+            port: config.port,
+            username: config.username.clone(),
+            database: config
+                .database
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or("postgres")
+                .to_owned(),
+            url_authority: config.connection_string.as_deref().and_then(postgres_schema_rename_url_authority),
+            transport: config
+                .transport_layers
+                .iter()
+                .filter_map(|layer| {
+                    let (kind, profile_id, host, port, username) = match layer {
+                        TransportLayerConfig::Ssh(value) if value.enabled => {
+                            ("ssh", &value.profile_id, value.host.clone(), Some(value.port), value.user.clone())
+                        }
+                        TransportLayerConfig::Proxy(value) if value.enabled => {
+                            ("proxy", &value.profile_id, value.host.clone(), Some(value.port), value.username.clone())
+                        }
+                        TransportLayerConfig::HttpTunnel(value) if value.enabled => (
+                            "http_tunnel",
+                            &value.profile_id,
+                            postgres_schema_rename_url_authority(&value.url).unwrap_or_default(),
+                            None,
+                            String::new(),
+                        ),
+                        _ => return None,
+                    };
+                    Some(PostgresSchemaRenameTransport {
+                        kind: kind.to_owned(),
+                        profile_id: profile_id.clone(),
+                        host,
+                        port,
+                        username,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresSchemaRenamePreferences {
+    pub default_schema: Option<String>,
+    pub visible_schemas: Option<Vec<String>>,
+    pub schema_visibility: Option<HashMap<String, bool>>,
+    pub migrate_legacy: Option<bool>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostgresSchemaRenamePreferenceUpdate {
+    pub connection_id: String,
+    pub database: String,
+    pub old_name: String,
+    pub new_name: String,
+    pub expected: String,
+}
+
+impl PostgresSchemaRenamePreferences {
+    pub(crate) fn apply_to_config(&self, config: &mut ConnectionConfig, database: &str) {
+        let key = if database == "_" { "" } else { database };
+        config.default_schema.clone_from(&self.default_schema);
+        if let Some(names) = &self.visible_schemas {
+            config.visible_schemas.get_or_insert_with(HashMap::new).insert(key.to_owned(), names.clone());
+        } else if let Some(visible) = &mut config.visible_schemas {
+            visible.remove(key);
+        }
+        if let Some(overrides) = &self.schema_visibility {
+            let visibility =
+                config.schema_visibility.get_or_insert_with(|| crate::models::connection::SchemaVisibility {
+                    migrate_legacy: self.migrate_legacy.unwrap_or(true),
+                    databases: HashMap::new(),
+                });
+            visibility.databases.insert(key.to_owned(), overrides.clone());
+        } else if let Some(visibility) = &mut config.schema_visibility {
+            visibility.databases.remove(key);
+        }
+    }
+}
 
 const SSH_TUNNEL_SECRET_PREFIX: &str = "ssh_tunnels.";
 const TRANSPORT_LAYER_SECRET_PREFIX: &str = "transport_layers.";
@@ -617,6 +734,8 @@ pub struct TabRuntimeCachePruneResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopSettings {
     pub show_tray_icon: bool,
+    #[serde(default)]
+    pub minimize_to_tray_on_start: bool,
     /// Exposed to sync snapshots. The value is stored with app appearance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_theme_mode: Option<String>,
@@ -1253,6 +1372,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             show_tray_icon: true,
+            minimize_to_tray_on_start: false,
             app_theme_mode: None,
             linux_floating_frame_enabled: true,
             icon_theme: DesktopIconTheme::Default,
@@ -3431,6 +3551,26 @@ fn migrate_legacy_app_settings_secrets_sync(conn: &mut Connection, codec: &Secre
 fn open_read_only_sqlite(path: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("Failed to open db read-only: {e}"))
+}
+
+fn desktop_show_tray_icon(settings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    settings
+        .get("show_tray_icon")
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| settings.get("run_in_background").and_then(serde_json::Value::as_bool))
+        .unwrap_or_else(|| DesktopSettings::default().show_tray_icon)
+}
+
+/// Read the opt-in before the window would otherwise become visible.
+pub fn prefers_start_minimized_to_tray(path: &Path) -> bool {
+    let read_preference = || -> Result<bool, String> {
+        let conn = open_read_only_sqlite(path)?;
+        conn.busy_timeout(std::time::Duration::ZERO).map_err(|error| error.to_string())?;
+        let settings = app_settings_map_from_conn(&conn)?;
+        Ok(settings.get("minimize_to_tray_on_start").and_then(serde_json::Value::as_bool) == Some(true)
+            && desktop_show_tray_icon(&settings))
+    };
+    read_preference().unwrap_or(false)
 }
 
 fn sqlite_db_has_user_data(conn: &Connection) -> Result<bool, String> {
@@ -5647,6 +5787,8 @@ impl Storage {
                 .optional()
                 .map_err(|e| e.to_string())?;
             let dedicated_keys = [
+                SNIPPET_SYNC_IDS_KEY,
+                SNIPPET_PENDING_CLEANUPS_KEY,
                 APP_APPEARANCE_SETTINGS_KEY,
                 MCP_GLOBAL_POLICY_KEY,
                 MCP_ACCESS_POLICY_KEY,
@@ -6180,6 +6322,10 @@ impl Storage {
         settings.remove("run_in_background");
         settings.insert("show_tray_icon".to_string(), serde_json::Value::Bool(desktop_settings.show_tray_icon));
         settings.insert(
+            "minimize_to_tray_on_start".to_string(),
+            serde_json::Value::Bool(desktop_settings.minimize_to_tray_on_start),
+        );
+        settings.insert(
             "icon_theme".to_string(),
             serde_json::to_value(desktop_settings.icon_theme).map_err(|e| e.to_string())?,
         );
@@ -6276,11 +6422,11 @@ impl Storage {
                 .get("linux_floating_frame_enabled")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true),
-            show_tray_icon: settings
-                .get("show_tray_icon")
-                .and_then(|value| value.as_bool())
-                .or_else(|| settings.get("run_in_background").and_then(|value| value.as_bool()))
-                .unwrap_or_else(|| DesktopSettings::default().show_tray_icon),
+            show_tray_icon: desktop_show_tray_icon(&settings),
+            minimize_to_tray_on_start: settings
+                .get("minimize_to_tray_on_start")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             icon_theme: DesktopIconTheme::from_settings_value(settings.get("icon_theme")),
             quit_on_close: settings
                 .get("quit_on_close")
@@ -6765,20 +6911,63 @@ impl Storage {
         self.save_app_settings_json(&settings).await
     }
 
+    // Read and write the two per-provider maps in one transaction. A late
+    // cleanup must not restore an ID changed by another settings window.
+    async fn update_snippet_settings<T, F>(&self, provider: &str, update: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut SnippetSyncState) -> Result<T, String> + Send + 'static,
+    {
+        let provider = provider.to_string();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let mut settings = app_settings_map_from_conn(&tx)?;
+            let mut state = Self::snippet_state_from_settings(&settings, &provider)?;
+            let result = update(&mut state)?;
+            let cleanup = state.pending_cleanup.map(serde_json::to_value).transpose().map_err(|e| e.to_string())?;
+            for (key, value) in [
+                (SNIPPET_SYNC_IDS_KEY, state.snippet_id.map(serde_json::Value::String)),
+                (SNIPPET_PENDING_CLEANUPS_KEY, cleanup),
+            ] {
+                let entries = settings
+                    .entry(key)
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(|| format!("invalid snippet settings: {key}"))?;
+                if let Some(value) = value {
+                    entries.insert(provider.clone(), value);
+                } else {
+                    entries.remove(&provider);
+                }
+            }
+            write_app_settings_map(&tx, &settings)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(result)
+        })
+        .await
+    }
+
     pub async fn save_snippet_sync_id(&self, provider: &str, snippet_id: Option<&str>) -> Result<(), String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        match snippet_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(id) => {
-                ids.insert(provider.to_string(), serde_json::Value::String(id.to_string()));
+        let id = snippet_id.map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            state.snippet_id = id;
+            Ok(())
+        })
+        .await
+    }
+
+    /// A first upload can finish after another window has selected a target.
+    /// Check for an empty slot inside the same transaction that fills it.
+    pub async fn initialize_snippet_sync_id(&self, provider: &str, snippet_id: &str) -> Result<bool, String> {
+        let id = required_snippet_state_value(snippet_id, "snippet id")?.to_owned();
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id.is_some() {
+                return Ok(false);
             }
-            None => {
-                ids.remove(provider);
-            }
-        }
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-        self.save_app_settings_json(&settings).await
+            state.snippet_id = Some(id);
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_id(&self, provider: &str) -> Result<Option<String>, String> {
@@ -6791,34 +6980,36 @@ impl Storage {
         replacement_snippet_id: &str,
         legacy_snippet_id: &str,
         expected_content_hash: &str,
+        expected_saved_id: Option<&str>,
     ) -> Result<(), String> {
-        let replacement_snippet_id = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?;
-        let legacy_snippet_id = required_snippet_state_value(legacy_snippet_id, "legacy snippet id")?;
-        let expected_content_hash = required_snippet_state_value(expected_content_hash, "legacy content hash")?;
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        ids.insert(provider.to_string(), serde_json::Value::String(replacement_snippet_id.to_string()));
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        pending_cleanups.insert(
-            provider.to_string(),
-            serde_json::to_value(SnippetPendingCleanup {
-                snippet_id: legacy_snippet_id.to_string(),
-                expected_content_hash: expected_content_hash.to_string(),
-            })
-            .map_err(|e| e.to_string())?,
-        );
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await
+        let replacement = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?.to_string();
+        let pending = validate_snippet_pending_cleanup(SnippetPendingCleanup {
+            snippet_id: legacy_snippet_id.to_string(),
+            expected_content_hash: expected_content_hash.to_string(),
+        })?;
+        let expected = expected_saved_id.map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id != expected {
+                return Err(format!(
+                    "The saved snippet changed during migration. Encrypted snippet {replacement} was created, but the saved ID was not replaced and legacy snippet {} was not deleted.",
+                    pending.snippet_id
+                ));
+            }
+            state.snippet_id = Some(replacement);
+            state.pending_cleanup = Some(pending);
+            Ok(())
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_state(&self, provider: &str) -> Result<SnippetSyncState, String> {
-        let settings = self.load_app_settings_json().await?;
+        Self::snippet_state_from_settings(&self.load_app_settings_json().await?, provider)
+    }
+
+    fn snippet_state_from_settings(
+        settings: &serde_json::Map<String, serde_json::Value>,
+        provider: &str,
+    ) -> Result<SnippetSyncState, String> {
         let snippet_id = settings
             .get(SNIPPET_SYNC_IDS_KEY)
             .and_then(serde_json::Value::as_object)
@@ -6845,31 +7036,15 @@ impl Storage {
         provider: &str,
         expected: &SnippetPendingCleanup,
     ) -> Result<bool, String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        let Some(current) = pending_cleanups
-            .get(provider)
-            .cloned()
-            .map(serde_json::from_value::<SnippetPendingCleanup>)
-            .transpose()
-            .map_err(|e| format!("invalid pending snippet cleanup state: {e}"))?
-            .map(validate_snippet_pending_cleanup)
-            .transpose()?
-        else {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        };
-        if current != *expected {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        }
-        pending_cleanups.remove(provider);
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await?;
-        Ok(true)
+        let expected = expected.clone();
+        self.update_snippet_settings(provider, move |state| {
+            if state.pending_cleanup.as_ref() != Some(&expected) {
+                return Ok(false);
+            }
+            state.pending_cleanup = None;
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn save_max_agent_turns(&self, max_agent_turns: u32) -> Result<(), String> {
@@ -7677,6 +7852,65 @@ fn preserve_saved_mqtt_topics(tx: &Transaction<'_>, config: &mut ConnectionConfi
         external_config.insert("savedTopics".to_string(), saved_topics);
     }
     Ok(())
+}
+
+pub(crate) fn postgres_schema_rename_stamp(config: &ConnectionConfig, owner: &str) -> Option<String> {
+    postgres_schema_rename_digest(config, owner, "persist")
+}
+
+pub fn postgres_schema_rename_client_proof(config: &ConnectionConfig, owner: &str) -> Option<String> {
+    postgres_schema_rename_digest(config, owner, "client")
+}
+
+fn postgres_schema_rename_digest(config: &ConnectionConfig, owner: &str, purpose: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    static NONCE: OnceLock<uuid::Uuid> = OnceLock::new();
+    if !config.db_type.is_native_postgres_profile(config.driver_profile.as_deref()) {
+        return None;
+    }
+    let sanitized = sanitized_connection_config(config);
+    let identity = serde_json::json!({
+        "connection": config.id,
+        "driverProfile": config.driver_profile.as_deref().filter(|profile| !profile.is_empty()).unwrap_or("postgres").to_ascii_lowercase(),
+        "owner": owner,
+        "purpose": purpose,
+        "readOnly": config.read_only,
+        "endpoint": PostgresSchemaRenameEndpoint::from(config),
+        "transport": sanitized.transport_layers,
+        "connectionString": config.connection_string.as_deref().filter(|value| !value.is_empty()),
+        "urlParams": config.url_params.as_deref().filter(|value| !value.is_empty()),
+        "initScript": config.init_script.as_deref().filter(|value| !value.is_empty()),
+        "ssl": config.ssl,
+        "caCertPath": config.ca_cert_path,
+        "clientCertPath": config.client_cert_path,
+        "clientKeyPath": config.client_key_path,
+        "jdbcDriverClass": config.jdbc_driver_class,
+        "jdbcDriverPaths": config.jdbc_driver_paths,
+        "agentJavaOptions": config.agent_java_options,
+    });
+    let mut hash = Sha256::new();
+    hash.update(NONCE.get_or_init(uuid::Uuid::new_v4).as_bytes());
+    hash.update(identity.to_string().as_bytes());
+    Some(format!("{:x}", hash.finalize()))
+}
+
+fn load_postgres_schema_rename_config(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    connection_id: &str,
+) -> Result<Option<(serde_json::Value, ConnectionConfig)>, String> {
+    let json: Option<String> = tx
+        .query_row("SELECT config_json FROM connections WHERE id = ?1", [connection_id], |row| row.get(0))
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some(json) = json else { return Ok(None) };
+    let document: serde_json::Value = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    let mut config: ConnectionConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    config.connection_string =
+        get_secret_in_tx(tx, codec, connection_id, "connection_string")?.or(config.connection_string);
+    config.url_params = get_secret_in_tx(tx, codec, connection_id, URL_PARAMS_SECRET_KEY)?.or(config.url_params);
+    config.init_script = get_secret_in_tx(tx, codec, connection_id, "init_script")?.or(config.init_script);
+    Ok(Some((document, config)))
 }
 
 fn persist_connection_in_tx(
@@ -8586,6 +8820,104 @@ impl Storage {
             conn.execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", params![json, connection_id])
                 .map(|_| ())
                 .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub async fn capture_postgres_schema_rename_target(
+        &self,
+        runtime: &ConnectionConfig,
+        owner: &str,
+        allow_read_only: bool,
+    ) -> Result<Option<String>, String> {
+        if runtime.read_only && !allow_read_only {
+            return Ok(None);
+        }
+        let Some(expected) = postgres_schema_rename_stamp(runtime, owner) else { return Ok(None) };
+        let connection_id = runtime.id.clone();
+        let owner = owner.to_owned();
+        let codec = self.secret_codec(false)?;
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().map_err(|error| error.to_string())?;
+            let Some((_, saved)) = load_postgres_schema_rename_config(&tx, &codec, &connection_id)? else {
+                return Ok(None);
+            };
+            let stamp = postgres_schema_rename_stamp(&saved, &owner).filter(|stamp| stamp == &expected);
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(stamp)
+        })
+        .await
+    }
+
+    /// Rename the latest preferences for one database, even when another window
+    /// saved an unrelated connection edit after the operation started.
+    pub async fn save_postgres_schema_rename_preferences(
+        &self,
+        update: PostgresSchemaRenamePreferenceUpdate,
+        owner: &str,
+        allow_read_only: bool,
+    ) -> Result<Option<PostgresSchemaRenamePreferences>, String> {
+        let PostgresSchemaRenamePreferenceUpdate { connection_id, database, old_name, new_name, expected } = update;
+        if database.is_empty() || old_name.is_empty() || new_name.is_empty() || old_name == new_name {
+            return Ok(None);
+        }
+        let owner = owner.to_owned();
+        let codec = self.secret_codec(false)?;
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let Some((mut document, config)) = load_postgres_schema_rename_config(&tx, &codec, &connection_id)? else {
+                return Ok(None);
+            };
+            if (config.read_only && !allow_read_only)
+                || postgres_schema_rename_stamp(&config, &owner).as_deref() != Some(expected.as_str())
+            {
+                return Ok(None);
+            }
+            let key = if database == "_" { "" } else { database.as_str() };
+            let mut preferences = PostgresSchemaRenamePreferences {
+                default_schema: config.default_schema.clone(),
+                visible_schemas: config.visible_schemas.as_ref().and_then(|databases| databases.get(key)).cloned(),
+                schema_visibility: config
+                    .schema_visibility
+                    .as_ref()
+                    .and_then(|visibility| visibility.databases.get(key))
+                    .cloned(),
+                migrate_legacy: config.schema_visibility.as_ref().map(|visibility| visibility.migrate_legacy),
+            };
+            let mut changed = false;
+            if PostgresSchemaRenameEndpoint::from(&config).database == database
+                && preferences.default_schema.as_deref() == Some(old_name.as_str())
+            {
+                preferences.default_schema = Some(new_name.clone());
+                document["default_schema"] = serde_json::json!(&preferences.default_schema);
+                changed = true;
+            }
+            if let Some(names) = preferences.visible_schemas.as_mut().filter(|names| names.contains(&old_name)) {
+                let mut seen = HashSet::new();
+                for name in names.iter_mut().filter(|name| name.as_str() == old_name) {
+                    name.clone_from(&new_name);
+                }
+                names.retain(|name| seen.insert(name.clone()));
+                document["visible_schemas"][key] = serde_json::json!(names);
+                changed = true;
+            }
+            if let Some(overrides) = preferences.schema_visibility.as_mut() {
+                if let Some(visible) = overrides.remove(&old_name) {
+                    overrides.insert(new_name, visible);
+                    document["schema_visibility"]["databases"][key] = serde_json::json!(overrides);
+                    changed = true;
+                }
+            }
+            if changed {
+                tx.execute(
+                    "UPDATE connections SET config_json = ?1 WHERE id = ?2",
+                    params![document.to_string(), connection_id],
+                )
+                .map_err(|error| error.to_string())?;
+            }
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(Some(preferences))
         })
         .await
     }
@@ -11136,6 +11468,7 @@ fn apply_desktop_settings_in_tx(
         serde_json::Value::Bool(settings.linux_floating_frame_enabled),
     );
     values.insert("show_tray_icon".to_string(), serde_json::Value::Bool(settings.show_tray_icon));
+    values.insert("minimize_to_tray_on_start".to_string(), serde_json::Value::Bool(settings.minimize_to_tray_on_start));
     values.insert("icon_theme".to_string(), serde_json::to_value(settings.icon_theme).map_err(|e| e.to_string())?);
     values.insert("quit_on_close".to_string(), serde_json::Value::Bool(settings.quit_on_close));
     values.insert("close_action_prompted".to_string(), serde_json::Value::Bool(settings.close_action_prompted));
@@ -14723,10 +15056,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -14810,10 +15145,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -15095,6 +15432,131 @@ mod tests {
         assert_eq!(mq_token(&loaded[0]), Some("mq-secret"));
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn postgres_schema_rename_preferences_merge_latest_row_and_leave_saved_secrets_untouched() {
+        use super::PostgresSchemaRenamePreferenceUpdate;
+        use std::collections::HashMap;
+
+        let path = temp_db_path("postgres-schema-rename-preferences");
+        let first = crate::persistence::test_storage::open(&path).await.unwrap();
+        let second = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut config = mq_connection("postgres-schema-rename", "");
+        config.db_type = DatabaseType::Postgres;
+        config.driver_profile = None;
+        config.host = "original.example".into();
+        config.port = 5432;
+        config.username = "owner".into();
+        config.password = "original-password".into();
+        config.save_password = true;
+        config.database = Some("app".into());
+        config.default_schema = Some("old".into());
+        config.external_config = None;
+        config.connection_string = Some("jdbc:postgresql://original.example:5432/app".into());
+        config.visible_schemas =
+            Some(HashMap::from([("app".into(), vec!["old".into()]), ("other".into(), vec!["old".into()])]));
+        config.schema_visibility = Some(crate::models::connection::SchemaVisibility {
+            migrate_legacy: true,
+            databases: HashMap::from([
+                ("app".into(), HashMap::from([("old".into(), false)])),
+                ("other".into(), HashMap::from([("old".into(), true)])),
+            ]),
+        });
+        first.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        let stamp = first.capture_postgres_schema_rename_target(&config, "first-window", false).await.unwrap().unwrap();
+        let update = |old_name: &str, new_name: &str| PostgresSchemaRenamePreferenceUpdate {
+            connection_id: config.id.clone(),
+            database: "app".into(),
+            old_name: old_name.into(),
+            new_name: new_name.into(),
+            expected: stamp.clone(),
+        };
+        assert!(first
+            .save_postgres_schema_rename_preferences(update("old", "wrong"), "another-owner", false)
+            .await
+            .unwrap()
+            .is_none());
+
+        let mut newer = config.clone();
+        newer.note = "edit from the other window".into();
+        newer.password = "new-password".into();
+        newer.visible_schemas.as_mut().unwrap().get_mut("app").unwrap().push("other-visible".into());
+        newer.schema_visibility.as_mut().unwrap().databases.get_mut("app").unwrap().insert("another".into(), true);
+        second.save_connections(std::slice::from_ref(&newer)).await.unwrap();
+        let id = config.id.clone();
+        let read_secret = |storage: Storage, id: String| async move {
+            storage
+                .with_conn(move |conn| {
+                    conn.query_row(
+                        "SELECT secret, secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = 'password'",
+                        [id],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                    )
+                    .map_err(|error| error.to_string())
+                })
+                .await
+                .unwrap()
+        };
+        let before_secret = read_secret(first.clone(), id.clone()).await;
+        let preferences = first
+            .save_postgres_schema_rename_preferences(update("old", "new"), "first-window", false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preferences.default_schema.as_deref(), Some("new"));
+        assert_eq!(preferences.visible_schemas.unwrap(), ["new", "other-visible"]);
+        assert_eq!(
+            preferences.schema_visibility.unwrap(),
+            HashMap::from([("new".into(), false), ("another".into(), true)])
+        );
+        let mut expected = newer;
+        expected.default_schema = Some("new".into());
+        expected.visible_schemas.as_mut().unwrap().get_mut("app").unwrap()[0] = "new".into();
+        let visibility = expected.schema_visibility.as_mut().unwrap().databases.get_mut("app").unwrap();
+        visibility.remove("old");
+        visibility.insert("new".into(), false);
+        let saved = second.load_connections().await.unwrap().remove(0);
+        assert_eq!(saved.note, expected.note);
+        assert_eq!(saved.password, expected.password);
+        assert_eq!(saved.default_schema, expected.default_schema);
+        assert_eq!(saved.visible_schemas, expected.visible_schemas);
+        assert_eq!(saved.schema_visibility, expected.schema_visibility);
+        assert_eq!(read_secret(second.clone(), id.clone()).await, before_secret);
+
+        let mut changed_host = saved.clone();
+        changed_host.host = "replacement.example".into();
+        let mut changed_url = saved.clone();
+        changed_url.connection_string = Some("jdbc:postgresql://replacement.example:5432/app".into());
+        let mut read_only = saved.clone();
+        read_only.read_only = true;
+        let mut polar = saved.clone();
+        polar.driver_profile = Some("polardb-postgres".into());
+        second.save_connections(std::slice::from_ref(&polar)).await.unwrap();
+        let polar_stamp =
+            first.capture_postgres_schema_rename_target(&polar, "first-window", false).await.unwrap().unwrap();
+        assert_ne!(polar_stamp, stamp);
+        let mut incompatible = saved.clone();
+        incompatible.driver_profile = Some("kingbase".into());
+        assert!(super::postgres_schema_rename_stamp(&incompatible, "first-window").is_none());
+        for changed in [changed_host, changed_url, read_only, polar] {
+            second.save_connections(std::slice::from_ref(&changed)).await.unwrap();
+            assert!(first
+                .capture_postgres_schema_rename_target(&saved, "first-window", false)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(first
+                .save_postgres_schema_rename_preferences(update("new", "wrong"), "first-window", false)
+                .await
+                .unwrap()
+                .is_none());
+            let after = second.load_connections().await.unwrap().remove(0);
+            assert_eq!(after.host, changed.host);
+            assert_eq!(after.connection_string, changed.connection_string);
+            assert_eq!(after.read_only, changed.read_only);
+            assert_eq!(after.default_schema.as_deref(), Some("new"));
+        }
     }
 
     #[tokio::test]
@@ -16453,6 +16915,7 @@ mod tests {
         storage
             .save_desktop_settings(&DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -16479,6 +16942,7 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -18474,10 +18938,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_app_settings_and_cleanup_cannot_undo_a_snippet_selection() {
+        let db = temp_db_path("snippet-target-race");
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_migration_state("github", "replacement", "legacy", "hash", None).await.unwrap();
+        storage.save_app_settings_json(&stale).await.unwrap();
+        let migrated = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(migrated.snippet_id.as_deref(), Some("replacement"));
+        let pending = migrated.pending_cleanup.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_sync_id("github", Some("other")).await.unwrap();
+        assert!(storage.clear_snippet_pending_cleanup_if_matches("github", &pending).await.unwrap());
+        storage.save_app_settings_json(&stale).await.unwrap();
+        drop(storage);
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let current = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(current.snippet_id.as_deref(), Some("other"));
+        assert!(current.pending_cleanup.is_none());
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[tokio::test]
     async fn pending_snippet_cleanup_survives_restart_and_clears_only_when_matched() {
         let db = temp_db_path("snippet-cleanup-restart");
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();
-        storage.save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash").await.unwrap();
+        storage
+            .save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash", None)
+            .await
+            .unwrap();
         drop(storage);
 
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();

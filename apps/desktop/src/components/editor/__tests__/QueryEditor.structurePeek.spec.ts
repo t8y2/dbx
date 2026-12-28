@@ -17,9 +17,9 @@ vi.mock("@/lib/metadata/objectMetadataCache", async (importOriginal) => ({
   loadObjectMetadataFacet: vi.fn(async () => ({ value: [] })),
 }));
 
-async function mountEditor(sql: string, databaseType: "mysql" | "postgres" | "oracle" | "snowflake") {
+async function mountEditor(sql: string, databaseType: "mysql" | "postgres" | "oracle" | "snowflake", layout: "full" | "grouped" = "full") {
   const pinia = createPinia();
-  useSettingsStore(pinia).editorSettings.sidebarMenuLayout = "full";
+  if (layout === "full") useSettingsStore(pinia).editorSettings.sqlEditorMenuCustomization.fullLayout = true;
   const lookup = vi.spyOn(useConnectionStore(pinia), "lookupLocalCompletionTables");
   const setupHover = vi.spyOn(hover, "useQueryEditorHover");
   vi.spyOn(ddlCache, "loadObjectDdl").mockResolvedValue({ ddl: "CREATE TABLE orders (id int)", cacheStatus: "memory" });
@@ -43,11 +43,24 @@ async function mountEditor(sql: string, databaseType: "mysql" | "postgres" | "or
     posAtCoords.mockReturnValue(pos);
     host.querySelector("[data-query-editor-root]")!.dispatchEvent(new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true }));
     await nextTick();
+    if (layout === "grouped") {
+      const viewMenu = document.querySelector<HTMLElement>('[data-menu-action="menu.editor.view"]')!;
+      viewMenu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      await nextTick();
+    }
     document.querySelector<HTMLElement>('[data-menu-action="editor.object.peek-table-structure"]')!.click();
     await nextTick();
   };
   return { lookup, setupHover, view, openFromMenu };
 }
+
+it("opens a structure preview with its loaded comment from the default grouped menu", async () => {
+  const sql = "SELECT * FROM orders";
+  const { lookup, openFromMenu } = await mountEditor(sql, "mysql", "grouped");
+  lookup.mockReturnValue([{ name: "orders", comment: "客户订单" }]);
+  await openFromMenu(sql.indexOf("orders") + 1);
+  expect(document.querySelector("[data-structure-peek-panel]")?.getAttribute("aria-label")).toBe("表结构：orders — 客户订单");
+});
 
 it.each([
   ['public."Orders"', "public.Orders"],

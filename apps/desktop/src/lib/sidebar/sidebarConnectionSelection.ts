@@ -43,7 +43,11 @@ export function selectedConnectionTestTargets(currentNode: TreeNode, selectedNod
 }
 
 export function selectedConnectionDisconnectTargets(currentNode: TreeNode, selectedNodes: TreeNode[]): ConnectionTreeNode[] {
-  return selectedConnectionActionTargets(currentNode, selectedNodes);
+  // Ignore selected folders without expanding them to unselected connections.
+  return selectedConnectionActionTargets(
+    currentNode,
+    selectedNodes.filter((node) => !isConnectionGroupNode(node)),
+  );
 }
 
 export function selectedConnectionMoveTargets(currentNode: TreeNode, selectedNodes: TreeNode[]): ConnectionTreeNode[] {

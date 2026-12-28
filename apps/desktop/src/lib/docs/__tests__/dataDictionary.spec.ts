@@ -291,6 +291,14 @@ describe("buildDataDictionaryPdf", () => {
     expect(textAt(pdf, ".orders")).toBeGreaterThan(-1);
     expect(textAt(pdf, "analytics.*")).toBe(-1);
   });
+
+  it("marks nullable columns with a check mark in the PDF preview", () => {
+    const nullable = table({ columns: [column({ name: "note", data_type: "text", is_nullable: true })] });
+    const nonNull = table({ columns: [column({ name: "id", data_type: "integer", is_primary_key: true, is_nullable: false })] });
+    const layout = applyTemplate("compact", { title: "shop", introduction: "intro", detailedIntroduction: "detail", leftFooter: "shop" });
+    expect(pdfText(buildDataDictionaryPdf([nullable], labels, layout))).toContain("1.15 w");
+    expect(pdfText(buildDataDictionaryPdf([nonNull], labels, layout))).not.toContain("1.15 w");
+  });
 });
 
 describe("rowTextFirstBaseline", () => {
@@ -349,6 +357,28 @@ describe("drawTable cell baselines", () => {
     const tall = /1 0 0 1 (-?[\d.]+) (-?[\d.]+) Tm \(LONGTEXT /.exec(pdf);
     expect(tall).not.toBeNull();
     expect(Number(tall![2])).toBeCloseTo(shared, 1);
+  });
+});
+
+describe("mixed-script cell runs", () => {
+  it("starts the CJK run after the true end of the preceding Helvetica run (#17053)", () => {
+    const layout = applyTemplate("compact", { title: "shop", introduction: "intro", detailedIntroduction: "detail", leftFooter: "shop" });
+    const size = layout.bodySize;
+    const mixed = table({
+      name: "rowmix",
+      columns: [column({ name: "updated_at", data_type: "datetime", extra: "DEFAULT_GENERATED", comment: "创建时间" })],
+    });
+    const pdf = pdfText(buildDataDictionaryPdf([mixed], labels, layout));
+
+    const ascii = /\/F2 [\d.]+ Tf 1 0 0 1 (-?[\d.]+) (-?[\d.]+) Tm \(DEFAULT_GENERATED \) Tj/.exec(pdf);
+    expect(ascii).not.toBeNull();
+    const cjk = new RegExp(`/F1 [\\d.]+ Tf 1 0 0 1 (-?[\\d.]+) (-?[\\d.]+) Tm <${pdfUtf16Hex("创建时间")}>`).exec(pdf);
+    expect(cjk).not.toBeNull();
+
+    // Helvetica AFM advances for "DEFAULT_GENERATED " (uppercase words are far
+    // wider than the old 0.52em guess); the CJK run may not start before that.
+    const width = 11613 * 0.001 * size;
+    expect(Number(cjk![1])).toBeGreaterThanOrEqual(Number(ascii![1]) + width - 0.5);
   });
 });
 

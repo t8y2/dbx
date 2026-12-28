@@ -517,6 +517,11 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     }
 
     @Override
+    protected boolean moneyTakesPrecision() {
+        return true;
+    }
+
+    @Override
     public List<ColumnInfo> getColumns(String schema, String table) {
         try {
             Connection conn = requireConnection();
@@ -875,6 +880,11 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             throw new UnsupportedOperationException("Object source is not supported");
         }
         return new ObjectSource(name, "VIEW", emptyToNull(trim(schema)), viewSource(schema, name), isEditableView(schema, name));
+    }
+
+    @Override
+    protected boolean includeColumnCommentsInTableDdl() {
+        return true;
     }
 
     @Override
@@ -1493,6 +1503,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             || normalized.startsWith("drop ")
             || normalized.startsWith("alter ")
             || normalized.startsWith("rename ")
-            || normalized.startsWith("truncate ");
+            || normalized.startsWith("truncate ")
+            || normalized.startsWith("comment ");
     }
 }

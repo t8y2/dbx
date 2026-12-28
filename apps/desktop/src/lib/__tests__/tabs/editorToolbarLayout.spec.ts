@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { EDITOR_TOOLBAR_MAX_TIER, EDITOR_TOOLBAR_STEP_DOWN_MIN_GROWTH_PX, EDITOR_TOOLBAR_STEP_DOWN_SLACK_PX, resolveNextEditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
+import { EDITOR_TOOLBAR_MAX_TIER, EDITOR_TOOLBAR_OVERFLOW_TOLERANCE_PX, EDITOR_TOOLBAR_STEP_DOWN_MIN_GROWTH_PX, EDITOR_TOOLBAR_STEP_DOWN_SLACK_PX, resolveNextEditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 
 describe("editor toolbar measured condensation", () => {
   it("steps up one tier while the content overflows", () => {
     expect(resolveNextEditorToolbarTier({ tier: 0, availableWidth: 400, contentWidth: 700 })).toBe(1);
     expect(resolveNextEditorToolbarTier({ tier: 1, availableWidth: 400, contentWidth: 450 })).toBe(2);
     expect(resolveNextEditorToolbarTier({ tier: 2, availableWidth: 400, contentWidth: 420 })).toBe(3);
+  });
+
+  it.each([0, 1] as const)("does not condense for a sub-pixel overflow at tier %s (#17338)", (tier) => {
+    // Fractional UI zoom sizes a flex pane fractionally: clientWidth floors
+    // and scrollWidth ceils, so a fitting row reports availableWidth + 1.
+    expect(resolveNextEditorToolbarTier({ tier, availableWidth: 1000, contentWidth: 1000 + EDITOR_TOOLBAR_OVERFLOW_TOLERANCE_PX })).toBe(tier);
+  });
+
+  it("still condenses once the overflow exceeds the sub-pixel tolerance", () => {
+    expect(resolveNextEditorToolbarTier({ tier: 0, availableWidth: 1000, contentWidth: 1000 + EDITOR_TOOLBAR_OVERFLOW_TOLERANCE_PX + 1 })).toBe(1);
+    expect(resolveNextEditorToolbarTier({ tier: 1, availableWidth: 1000, contentWidth: 1000 + EDITOR_TOOLBAR_OVERFLOW_TOLERANCE_PX + 1 })).toBe(2);
   });
 
   it("holds at the maximum tier when even the condensed row overflows", () => {

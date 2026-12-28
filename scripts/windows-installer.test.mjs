@@ -309,3 +309,50 @@ SectionEnd
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("NSIS compares the exact build after stable promotion", { skip: !compilerAvailable }, async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dbx-version-"));
+  const source = path.join(dir, "version.nsi");
+  const exe = path.join(dir, "version.exe");
+  const readVersion = template.match(/ReadRegStr \$R0 SHCTX .*"DisplayVersion"[\s\S]*?\$\{EndIf\}/)[0];
+  const writeVersion = template.match(/WriteRegStr SHCTX .*"DBXBuildVersion".*\r?\n.*"DisplayVersion".*/)[0];
+  const script = `Unicode true
+!include LogicLib.nsh
+!define UNINSTKEY "Software\\${path.basename(dir)}"
+!define VERSION "0.6.71-beta.20261115.1"
+OutFile "${exe}"
+RequestExecutionLevel user
+SilentInstall silent
+Function CheckVersion
+  ${readVersion}
+  \${If} $R0 != $0
+    DeleteRegKey SHCTX "\${UNINSTKEY}"
+    SetErrorLevel 1
+    Quit
+  \${EndIf}
+FunctionEnd
+Section
+  StrCpy $0 "0.6.70"
+  WriteRegStr SHCTX "\${UNINSTKEY}" "DisplayVersion" "$0"
+  Call CheckVersion
+  ${writeVersion}
+  StrCpy $0 "\${VERSION}"
+  Call CheckVersion
+  WriteRegStr SHCTX "\${UNINSTKEY}" "DisplayVersion" "0.6.71"
+  Call CheckVersion
+  StrCpy $0 "0.6.70"
+  WriteRegStr SHCTX "\${UNINSTKEY}" "DisplayVersion" "$0"
+  Call CheckVersion
+  DeleteRegKey SHCTX "\${UNINSTKEY}"
+SectionEnd
+`;
+  try {
+    writeFileSync(source, script);
+    execFileSync(compiler, [process.platform === "win32" ? "/V2" : "-V2", source], { timeout: 30_000 });
+    await t.test("legacy, beta, promoted and downgraded installs", { skip: !available }, () => {
+      execFileSync(exe, ["/S"], { timeout: 15_000 });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

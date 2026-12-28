@@ -98,6 +98,7 @@ fn transfer_request(
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 2,
     }
@@ -209,6 +210,7 @@ async fn run_live_mysql_cross_version_transfer_completes_on_small_stack() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -369,6 +371,7 @@ async fn live_mysql_transfer_keeps_columns_whose_comment_mentions_foreign_key() 
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -533,6 +536,7 @@ async fn live_mysql_transfer_downgrades_unsupported_source_collations() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -602,6 +606,7 @@ async fn live_mysql_transfer_downgrades_unsupported_source_collations() {
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
             strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 10,
         };
@@ -914,6 +919,7 @@ async fn live_mysql_transfer_structure_overwrite_rejects_incompatible_target_col
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -975,6 +981,7 @@ async fn live_mysql_transfer_structure_overwrite_rejects_incompatible_target_col
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
             strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 10,
         };
@@ -1077,6 +1084,7 @@ async fn live_mysql_transfer_structure_only_rejects_incompatible_target_columns(
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1181,6 +1189,7 @@ async fn live_mysql_transfer_drop_target_parent_child_foreign_key() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1379,6 +1388,7 @@ async fn live_mysql_transfer_drop_target_rebuilds_incompatible_structure() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1572,6 +1582,7 @@ async fn live_mysql_transfer_drop_target_rejects_external_incoming_fk() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1668,6 +1679,7 @@ async fn live_mysql_transfer_drop_target_circular_foreign_keys() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1902,6 +1914,7 @@ async fn live_mysql_transfer_drop_target_retains_backup_on_failure() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -2085,6 +2098,7 @@ async fn live_mysql_keyset_pagination_copies_every_row() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 3,
     };
@@ -2214,6 +2228,7 @@ async fn live_mysql_progress_read_survives_total_duration_beyond_timeout() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10000,
     };
@@ -2319,6 +2334,7 @@ async fn live_mysql_transfer_drop_target_inspects_dependent_views_without_the_us
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -2670,4 +2686,77 @@ async fn live_mysql_transfer_same_connection_copies_native_values() {
     let cleanup = setup.query_drop(format!("DROP DATABASE `{source}`; DROP DATABASE `{target}`")).await;
     outcome.unwrap();
     cleanup.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires disposable MySQL 8 via DBX_LIVE_MYSQL_TRANSFER_*"]
+async fn live_mysql_table_transaction() {
+    use dbx_core::transfer::{clear_cancelled, set_cancelled};
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let src = format!("dbx_tx_src_{id}");
+    let dst = format!("dbx_tx_dst_{id}");
+    let config = live_mysql_config(&id);
+    let pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    let dir = std::env::temp_dir().join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(id.clone(), config);
+    for db in [&src, &dst] {
+        mysql::execute_query(&pool, &format!("CREATE DATABASE `{db}`"), false).await.unwrap();
+    }
+    let source = state.get_or_create_pool(&id, Some(&src)).await.unwrap();
+    let target = state.get_or_create_pool(&id, Some(&dst)).await.unwrap();
+    let mut req = transfer_request(id.clone(), &id, &src, &dst, TransferMode::Append);
+    req.transaction_per_table = true;
+    req.content = TransferContent::DataOnly;
+    req.tables = ["good", "conflict", "cancelled", "unsupported"].map(String::from).to_vec();
+    let mut results = Vec::new();
+    for (index, table) in req.tables.iter().enumerate() {
+        let engine = if table == "unsupported" { "MyISAM" } else { "InnoDB" };
+        let seed = if table == "conflict" { 4 } else { 99 };
+        let ddl = format!(
+            "CREATE TABLE {src}.{table} (id INT PRIMARY KEY) ENGINE=InnoDB;
+            INSERT INTO {src}.{table} VALUES (1),(2),(3),(4),(5);
+            CREATE TABLE {dst}.{table} (id INT PRIMARY KEY) ENGINE={engine};
+            INSERT INTO {dst}.{table} VALUES ({seed})"
+        );
+        mysql::execute_query(&pool, &ddl, false).await.unwrap();
+        let mut saw_batch = false;
+        let result = transfer_table(
+            &state,
+            &req,
+            table,
+            index,
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            &source,
+            &target,
+            &std::collections::HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |p| {
+                if p.rows_transferred > 0 {
+                    saw_batch = true;
+                    if table == "cancelled" {
+                        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(set_cancelled(&id)));
+                    }
+                }
+            },
+        )
+        .await;
+        clear_cancelled(&id).await;
+        results.push((result, saw_batch));
+    }
+    let mut rows = Vec::new();
+    for table in &req.tables {
+        rows.push(query_text(&pool, &format!("SELECT GROUP_CONCAT(id ORDER BY id) FROM {dst}.{table}")).await);
+    }
+    mysql::execute_query(&pool, &format!("DROP DATABASE {src}; DROP DATABASE {dst}"), false).await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(rows, ["1,2,3,4,5,99", "4", "99", "99"], "{results:?}");
+    assert_eq!(results[0].0, Ok(5));
+    assert!(results[1].1 && results[1].0.as_ref().unwrap_err().contains("Duplicate"));
+    assert!(results[2].1 && results[2].0.as_ref().unwrap_err().contains("Cancelled"));
+    assert!(results[3].0.as_ref().unwrap_err().contains("InnoDB"));
 }

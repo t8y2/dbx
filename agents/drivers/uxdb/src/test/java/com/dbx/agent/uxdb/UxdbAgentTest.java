@@ -4,6 +4,8 @@ import com.dbx.agent.ConnectParams;
 import com.dbx.agent.test.JdbcMetadataSqlFake;
 import com.dbx.agent.test.TestSupport;
 import org.junit.jupiter.api.Test;
+import java.lang.reflect.Field;
+import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,6 +27,17 @@ class UxdbAgentTest {
     void usesPostgresStyleSchemaSearchPath() {
         assertEquals("SET search_path TO \"public\"", new UxdbAgent().setSchemaSQL("public"));
         assertEquals("RESET search_path", new UxdbAgent().resetSchemaSQL());
+    }
+
+    @Test
+    void resolvesDriverScramAuthenticatorWithOngresScramClasses() throws Exception {
+        Class<?> authenticator = Class.forName("com.uxsino.uxdb.jre7.sasl.ScramAuthenticator");
+        Field[] fields = authenticator.getDeclaredFields();
+        assertTrue(
+            Arrays.stream(fields).anyMatch((field) -> field.getType().getName().equals("com.ongres.scram.client.ScramClient")),
+            "ScramAuthenticator must link the ongres ScramClient from the packaged runtime dependencies"
+        );
+        assertEquals("com.ongres.scram.client.ScramClient", Class.forName("com.ongres.scram.client.ScramClient").getName());
     }
 
     @Test

@@ -9,12 +9,12 @@ function completionTableDetail(comment: string | null | undefined): string | und
   return normalized ? `→ ${normalized}` : undefined;
 }
 
-export function completionSchemasFromTree(nodes: readonly TreeNode[], connectionId: string, database: string, options?: { matchAnyDatabase?: boolean }): string[] {
+export function completionSchemasFromTree(nodes: readonly TreeNode[], connectionId: string, database: string, options?: { matchAnyDatabase?: boolean; exactSchema?: boolean }): string[] {
   const seen = new Set<string>();
   const schemas: string[] = [];
   visitTree(nodes, (node) => {
     if (node.connectionId !== connectionId || (!options?.matchAnyDatabase && node.database !== database) || node.type !== "schema" || !node.schema) return;
-    const key = node.schema.toLowerCase();
+    const key = options?.exactSchema ? node.schema : node.schema.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
     schemas.push(node.schema);
@@ -22,8 +22,14 @@ export function completionSchemasFromTree(nodes: readonly TreeNode[], connection
   return schemas;
 }
 
-export function completionTablesFromTree(nodes: readonly TreeNode[], connectionId: string, database: string, schema?: string, catalog?: string, options?: { matchAnyDatabase?: boolean }): SqlCompletionTable[] {
-  const preferredSchema = schema?.toLowerCase();
+// PostgreSQL catalog names are case-sensitive for both schemas and relations.
+export function completionTableIdentity(table: SqlCompletionTable, exactSchema: boolean, includeDatabase = false): string {
+  const schema = exactSchema ? table.schema : table.schema?.toLowerCase();
+  return JSON.stringify([table.catalog?.toLowerCase() ?? "", includeDatabase ? table.database?.toLowerCase() : undefined, schema ?? "", exactSchema ? table.name : table.name.toLowerCase()]);
+}
+
+export function completionTablesFromTree(nodes: readonly TreeNode[], connectionId: string, database: string, schema?: string, catalog?: string, options?: { matchAnyDatabase?: boolean; exactSchema?: boolean }): SqlCompletionTable[] {
+  const preferredSchema = options?.exactSchema ? schema : schema?.toLowerCase();
   const preferredCatalog = catalog?.toLowerCase();
   const tables: SqlCompletionTable[] = [];
   visitTree(nodes, (node) => {
@@ -31,7 +37,7 @@ export function completionTablesFromTree(nodes: readonly TreeNode[], connectionI
     // External catalogs can contain databases and tables with the same names as
     // the internal catalog. Keep the two metadata scopes isolated.
     if ((node.catalog?.toLowerCase() ?? undefined) !== preferredCatalog) return;
-    if (preferredSchema && node.schema?.toLowerCase() !== preferredSchema) return;
+    if (preferredSchema && (options?.exactSchema ? node.schema : node.schema?.toLowerCase()) !== preferredSchema) return;
     const comment = node.comment?.trim();
     const detail = completionTableDetail(comment);
     tables.push({
@@ -43,7 +49,7 @@ export function completionTablesFromTree(nodes: readonly TreeNode[], connectionI
       ...(isTdengineStableTableType(node.tableType) ? { tableType: node.tableType } : {}),
     });
   });
-  return dedupeCompletionTables(tables);
+  return dedupeCompletionTables(tables, !!options?.exactSchema);
 }
 
 function visitTree(nodes: readonly TreeNode[], visit: (node: TreeNode) => void) {
@@ -54,11 +60,11 @@ function visitTree(nodes: readonly TreeNode[], visit: (node: TreeNode) => void) 
   }
 }
 
-function dedupeCompletionTables(tables: SqlCompletionTable[]): SqlCompletionTable[] {
+function dedupeCompletionTables(tables: SqlCompletionTable[], exactSchema: boolean): SqlCompletionTable[] {
   const seen = new Set<string>();
   const result: SqlCompletionTable[] = [];
   for (const table of tables) {
-    const key = `${table.catalog ?? ""}.${table.schema ?? ""}.${table.name}`.toLowerCase();
+    const key = completionTableIdentity(table, exactSchema);
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(table);

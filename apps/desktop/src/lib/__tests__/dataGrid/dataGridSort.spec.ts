@@ -160,3 +160,16 @@ describe("primaryKeyTieBreakerIndexes", () => {
     expect(primaryKeyTieBreakerIndexes(undefined, ["id"])).toEqual([]);
   });
 });
+
+it("preserves comparator order, stable ties, null placement and the original row objects", () => {
+  for (const type of ["DECIMAL", "timestamp", "varchar", undefined]) {
+    for (const direction of ["asc", "desc"] as const) {
+      const rows = [null, "3.10", "3.1", "-0.000000000000003", "4e90", "900719925474099300004", 900719925474099300003n, undefined, "2025-01-01 08:00:00+08", "2025-01-01 00:00:00+00", "Z", "z", null].map((value, index) => [value, index]);
+      const original = rows.slice();
+      const expected = rows.slice().sort(([a], [b]) => compareDataGridValues(a, b, type) * (a == null || b == null || direction === "asc" ? 1 : -1));
+      const actual = sortDataGridRows(rows, 0, direction, type);
+      actual.forEach((row, i) => expect(row).toBe(expected[i]));
+      expect(rows).toEqual(original);
+    }
+  }
+});

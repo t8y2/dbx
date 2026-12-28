@@ -1,3 +1,5 @@
+import { sqlKeywordCaseText, type SqlFormatterCase } from "@/lib/sql/sqlFormatterConfig";
+
 export const SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH = 1024 * 1024;
 export const SQL_IN_LIST_PASTE_MAX_VALUES = 10_000;
 
@@ -27,7 +29,7 @@ interface ParsedPasteValues {
 
 const SIMPLE_SLASH_LIST_VALUE_RE = /^[A-Za-z0-9_.:-]+$/;
 
-export function buildSqlInConditionFromPasteSource(source: string, keywordCase: "preserve" | "upper" | "lower" = "upper"): SqlInListPasteResult {
+export function buildSqlInConditionFromPasteSource(source: string, keywordCase: SqlFormatterCase = "upper"): SqlInListPasteResult {
   if (source.length > SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH) {
     return { ok: false, reason: "too-large", limit: SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH };
   }
@@ -41,10 +43,9 @@ export function buildSqlInConditionFromPasteSource(source: string, keywordCase: 
   }
 
   const literals = values.map(formatSqlLiteral);
-  const inKeyword = keywordCase === "lower" ? "in" : "IN";
   return {
     ok: true,
-    sql: `${inKeyword} (${literals.join(", ")})`,
+    sql: `${sqlKeywordCaseText("IN", keywordCase)} (${literals.join(", ")})`,
     valueCount: values.length,
   };
 }

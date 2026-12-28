@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { formatCsv, formatTsv } from "@/lib/export/exportFormats";
 
 describe("formatCsv NULL handling", () => {
@@ -83,5 +84,20 @@ describe("formatTsv", () => {
     const output = formatTsv(["id", "name"], [[1, null]], "");
 
     expect(output).toBe("id\tname\n1\t");
+  });
+});
+
+describe("CSV long integers for Excel", () => {
+  it("keeps the existing quote preference when toggling Excel compatibility", () => {
+    for (const csvQuoteMode of ["all", "necessary"] as const) {
+      expect(csvExportMode({ csvQuoteMode })).toBe(csvQuoteMode);
+      expect(csvExportMode({ csvQuoteMode, csvLongIntegerAsText: true })).toBe(csvQuoteMode + "Excel");
+    }
+  });
+
+  it("only wraps integer cells, keeping headers, decimals and NULL unchanged", () => {
+    expect(formatCsv(["123456789012", "b", "c", "d"], [["001234567890", -123456789012, "123456789012.0", null]], "necessaryExcel", "")).toBe('123456789012,b,c,d\n"=""001234567890""","=""-123456789012""",123456789012.0,');
+    expect(formatCsv(["id"], [["1234567890123456789"]], "allExcel")).toBe('"id"\n"=""1234567890123456789"""');
+    expect(formatCsv(["id"], [["1234567890123456789"]])).toBe('"id"\n"1234567890123456789"');
   });
 });

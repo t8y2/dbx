@@ -1,12 +1,11 @@
 import { buildXlsxWorkbookMulti } from "@/lib/export/xlsxExport";
-import { columnComment, qualifiedObjectName, typeLabel, type DataDictionaryLabels, type DictionaryTable } from "./dataDictionary";
+import { columnComment, qualifiedObjectName, typeLabel, type DataDictionaryLabels, type DictionaryExportFormat, type DictionaryTable } from "./dataDictionary";
+import { renderDataDictionaryWord, type DictionaryDocumentObject, type DictionarySection } from "./renderDataDictionaryWord";
 
 export interface DictionaryTabularLabels extends DataDictionaryLabels {
   object: string;
   warnings: string;
 }
-
-type DictionarySection = { title: string; columns: string[]; rows: string[][] };
 
 function objectType(table: DictionaryTable, labels: DataDictionaryLabels): string {
   if (table.kind === "VIEW") return labels.kindView;
@@ -53,14 +52,15 @@ function markdownTable({ columns, rows }: DictionarySection): string {
   return [line(columns), "| " + columns.map(() => "---").join(" | ") + " |", ...rows.map(line)].join("\n");
 }
 
-export function renderDataDictionaryTabular(format: "md" | "xlsx", tables: DictionaryTable[], labels: DictionaryTabularLabels, options: { title: string; includeIndexesAndForeignKeys: boolean; warnings: string[] }): Uint8Array {
+export function renderDataDictionaryTabular(format: Exclude<DictionaryExportFormat, "pdf">, tables: DictionaryTable[], labels: DictionaryTabularLabels, options: { title: string; includeIndexesAndForeignKeys: boolean; warnings: string[] }): Uint8Array {
   const buildSections = options.includeIndexesAndForeignKeys ? [columnSection, indexSection, foreignKeySection] : [columnSection];
-  const objects = tables.map((table) => ({
+  const objects: DictionaryDocumentObject[] = tables.map((table) => ({
     name: qualifiedObjectName(table),
     kind: objectType(table, labels),
     note: table.note ?? "",
     sections: buildSections.map((build) => build(table, labels)),
   }));
+  if (format === "docx") return renderDataDictionaryWord(objects, options.title, labels.warnings, options.warnings);
   if (format === "xlsx") {
     const sheets = [
       {

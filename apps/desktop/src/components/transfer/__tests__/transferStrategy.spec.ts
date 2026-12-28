@@ -489,3 +489,9 @@ describe("supportsTransferStripNotNull", () => {
     expect(supportsTransferStripNotNull({ dbType: "sqlserver" }, {})).toBe(false);
   });
 });
+
+it("preserves skipDuplicates across saved task conversion without rebuilding the table", () => {
+  const options = transferStrategyOptions("skipDuplicates");
+  expect(options).toEqual({ mode: "skipDuplicates", dropTargetBeforeCreate: false });
+  expect(resolveTransferStrategy(options)).toBe("skipDuplicates");
+});

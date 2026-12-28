@@ -665,7 +665,7 @@ function filterSidebarTreeWithMatcher(nodes: TreeNode[], filter: SidebarTreeFilt
         // Keep the picker intact and surface matching database/schema names as search hits.
         for (const range of node.relationalNavigationRanges) {
           if (searchableNodeTypes && !searchableNodeTypes.has(range.type)) continue;
-          const match = bestMatch(matchLabel, normalizedLabel(range, resolveLabel), exactNameOnly ? undefined : range.comment, exactNameOnly ? undefined : searchAliases(range));
+          const match = bestMatch(matchLabel, range, normalizedLabel(range, resolveLabel), exactNameOnly);
           if (match) filteredNodes.push({ node: { ...range, children: undefined, isExpanded: false }, score: match.score });
         }
       }

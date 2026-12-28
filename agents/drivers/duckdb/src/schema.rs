@@ -32,7 +32,13 @@ pub fn duckdb_query_tables_in_database_with_attached(
             })
         })
         .map_err(|e| e.to_string())?;
-    let tables: Vec<db::TableInfo> = rows.filter_map(|r| r.ok()).collect();
+    let mut tables: Vec<db::TableInfo> = rows.filter_map(|r| r.ok()).collect();
+    if !tables.is_empty() {
+        let object_comments = duckdb_object_comments(con, &database, schema);
+        for table in &mut tables {
+            table.comment = object_comments.get(&table.name).cloned().flatten();
+        }
+    }
     if tables.is_empty() && duckdb_is_quack_catalog(con, &database) {
         if let Some(remote) = duckdb_quack_remote_tables(con, &database, schema) {
             return Ok(remote);
@@ -394,6 +400,25 @@ fn duckdb_query_columns_in_catalog(
     Ok(columns)
 }
 
+fn duckdb_object_comments(con: &duckdb::Connection, database: &str, schema: &str) -> HashMap<String, Option<String>> {
+    let Ok(mut stmt) = con.prepare(
+        "SELECT table_name, comment FROM duckdb_tables() \
+         WHERE database_name = ? AND schema_name = ? \
+         UNION ALL \
+         SELECT view_name, comment FROM duckdb_views() \
+         WHERE database_name = ? AND schema_name = ?",
+    ) else {
+        // Older DuckDB versions may not expose the comment column; keep metadata browsing functional.
+        return HashMap::new();
+    };
+    let Ok(rows) = stmt.query_map((database, schema, database, schema), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    }) else {
+        return HashMap::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
 fn duckdb_column_comments(
     con: &duckdb::Connection,
     database: &str,
@@ -540,7 +565,14 @@ fn duckdb_completion_tables(
             })
         })
         .map_err(|e| e.to_string())?;
-    Ok(rows.filter_map(|row| row.ok()).collect())
+    let mut candidates: Vec<db::CompletionAssistantCandidate> = rows.filter_map(|row| row.ok()).collect();
+    if !candidates.is_empty() {
+        let object_comments = duckdb_object_comments(con, &database, schema);
+        for candidate in &mut candidates {
+            candidate.comment = object_comments.get(&candidate.name).cloned().flatten();
+        }
+    }
+    Ok(candidates)
 }
 
 fn duckdb_completion_columns(
@@ -637,6 +669,64 @@ mod tests {
         assert!(!attached_tables.iter().any(|table| table.name == "main_table"));
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn duckdb_query_tables_includes_table_and_view_comments() {
+        let con = duckdb::Connection::open_in_memory().unwrap();
+        duckdb_attach_database(&con, "analytics", ":memory:", false).unwrap();
+        con.execute_batch(
+            "CREATE TABLE orders (id INTEGER); \
+             CREATE TABLE plain_table (id INTEGER); \
+             CREATE VIEW active_orders AS SELECT id FROM orders; \
+             COMMENT ON TABLE orders IS 'Customer orders'; \
+             COMMENT ON VIEW active_orders IS 'Active orders view'; \
+             CREATE TABLE analytics.orders (id INTEGER); \
+             CREATE VIEW analytics.active_orders AS SELECT id FROM analytics.orders; \
+             COMMENT ON TABLE analytics.orders IS 'Analytics orders'; \
+             COMMENT ON VIEW analytics.active_orders IS 'Analytics active orders view';",
+        )
+        .unwrap();
+
+        let tables = duckdb_query_tables_in_database(&con, "main", "main").unwrap();
+        let comment_of = |name: &str| tables.iter().find(|table| table.name == name).and_then(|t| t.comment.as_deref());
+        assert_eq!(comment_of("orders"), Some("Customer orders"));
+        assert_eq!(comment_of("active_orders"), Some("Active orders view"));
+        assert_eq!(comment_of("plain_table"), None);
+
+        let attached_tables =
+            duckdb_query_tables_in_database_with_attached(&con, "analytics", "main", &["analytics".to_string()])
+                .unwrap();
+        let attached_comment_of =
+            |name: &str| attached_tables.iter().find(|table| table.name == name).and_then(|t| t.comment.as_deref());
+        assert_eq!(attached_comment_of("orders"), Some("Analytics orders"));
+        assert_eq!(attached_comment_of("active_orders"), Some("Analytics active orders view"));
+
+        let completion = duckdb_completion_assistant_search(
+            &con,
+            &db::CompletionAssistantRequest {
+                connection_id: "c1".to_string(),
+                database: "main".to_string(),
+                schema: Some("main".to_string()),
+                object_kinds: vec![db::CompletionAssistantObjectKind::Table, db::CompletionAssistantObjectKind::View],
+                mask: "".to_string(),
+                case_sensitive: false,
+                global_search: false,
+                max_results: Some(10),
+                search_in_comments: false,
+                search_in_definitions: false,
+                parent_schema: Some("main".to_string()),
+                parent_name: None,
+                match_mode: Some(db::CompletionAssistantMatchMode::Prefix),
+            },
+            &["analytics".to_string()],
+        )
+        .unwrap();
+        let completion_comment_of =
+            |name: &str| completion.candidates.iter().find(|c| c.name == name).and_then(|c| c.comment.as_deref());
+        assert_eq!(completion_comment_of("orders"), Some("Customer orders"));
+        assert_eq!(completion_comment_of("active_orders"), Some("Active orders view"));
+        assert_eq!(completion_comment_of("plain_table"), None);
     }
 
     #[test]

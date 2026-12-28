@@ -1,6 +1,7 @@
 import { StateEffect } from "@codemirror/state";
 import type { StatementExecutionMarker } from "@/lib/tabs/tabPresentation";
 import { type SqlSemanticDiagnostic } from "@/lib/sql/semantic/diagnostics";
+import type { SnippetMenuController } from "@/lib/editor/queryEditorSnippetMenu";
 
 interface CodeMirrorBindings {
   editorViewModule: typeof import("@codemirror/view") | null;
@@ -40,6 +41,7 @@ interface CodeMirrorBindings {
   /** Parses one bounded statement or window with the full Lezer grammar, for documents past the syntax budget. */
   parseSqlWindowTree: ((text: string) => import("@/lib/editor/codemirrorSqlWindowTree").SqlWindowTree) | null;
   buildSqlSemanticHighlightExtension: (() => import("@codemirror/state").Extension) | null;
+  snippetMenu: SnippetMenuController | null;
   codeMirrorSnippetCompletion: typeof import("@codemirror/autocomplete").snippetCompletion;
   codeMirrorCompletionStatus: typeof import("@codemirror/autocomplete").completionStatus | null;
   codeMirrorAcceptCompletion: typeof import("@codemirror/autocomplete").acceptCompletion | null;
@@ -201,6 +203,7 @@ export function createQueryEditorCodeMirrorRuntime() {
     buildSqlLanguageExtension: null,
     parseSqlWindowTree: null,
     buildSqlSemanticHighlightExtension: null,
+    snippetMenu: null,
     codeMirrorSnippetCompletion: undefined!,
     codeMirrorCompletionStatus: null,
     codeMirrorAcceptCompletion: null,

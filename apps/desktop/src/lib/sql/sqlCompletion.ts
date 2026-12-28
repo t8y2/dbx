@@ -1047,6 +1047,11 @@ const MAX_TABLE_COMPLETION_ITEMS = 200;
 const MAX_COLUMN_COMPLETION_ITEMS = 200;
 const EXACT_LABEL_MATCH_BOOST = 10000;
 const EXACT_CUSTOM_SNIPPET_TRIGGER_BOOST = 40000;
+// Menu siblings rank by CodeMirror's label-match score, where a snippet's
+// display label can tie with longer-trigger siblings and lose the alphabetical
+// tiebreak ("SCGB" above "SC"). The typed word hitting the full trigger
+// outranks everything, mirroring EXACT_CUSTOM_SNIPPET_TRIGGER_BOOST.
+const SNIPPET_MENU_EXACT_TRIGGER_BOOST = 40000;
 
 function isTableTriggerKeyword(keyword: string, options: SqlSemanticBuildOptions): boolean {
   const dialectId = resolveSqlDialectId(options);
@@ -8720,6 +8725,41 @@ export function buildSnippetItems(prefix: string, snippets: SqlSnippet[], keywor
         apply,
         exactMatch: isExactCustomTrigger || undefined,
         boost: Math.max(boostByPrefix, boostByLabel) + baseBoost + (isExactCustomTrigger ? EXACT_CUSTOM_SNIPPET_TRIGGER_BOOST : 0),
+      };
+    });
+}
+
+/**
+ * Every enabled snippet, ungated: the explicit snippet menu (Ctrl+Alt+Space)
+ * lists them all instead of matching a typed prefix, with CodeMirror's live
+ * filter narrowing the list as the user keeps typing from the word start.
+ * When `typedPrefix` is supplied, the snippet whose trigger or label it
+ * completes gets an exact-match boost so it ranks above longer siblings ("sc"
+ * above "SCGB" when the typed word is "sc"). The label counts as much as the
+ * trigger: entries can carry an empty or descriptive trigger while the label
+ * is the text the user sees and imitates, and CodeMirror ranks menu options by
+ * label match score where a shorter label loses the case-fold penalty to
+ * longer uppercase siblings.
+ */
+export function buildSnippetMenuItems(snippets: SqlSnippet[] | undefined, keywordCase?: SqlKeywordCase, databaseType?: DatabaseType, typedPrefix?: string): SqlCompletionItem[] {
+  const typed = typedPrefix ? typedPrefix.toLowerCase() : "";
+  return (snippets ?? DEFAULT_SQL_SNIPPETS)
+    .filter((snippet) => snippet.enabled !== false)
+    .map((snippet) => {
+      const resolvedBody = resolveSqlSnippetBodyForDatabase(snippet, databaseType);
+      const body = applyBuiltinSnippetKeywordCase(snippet, resolvedBody, keywordCase);
+      const apply = finalizeSnippetCursor(applyBuiltinSnippetKeywordCase(snippet, applyBuiltinSnippetPlaceholders(snippet, resolvedBody), keywordCase));
+      const exactTrigger = typed.length > 0 && typed === snippet.prefix.toLowerCase();
+      const exactLabel = typed.length > 0 && typed === snippet.label.toLowerCase();
+      return {
+        label: snippet.label,
+        filterText: snippet.prefix,
+        type: "snippet" as const,
+        detail: body,
+        apply,
+        // Neutral ranking unless the typed word completes this snippet's
+        // trigger or label, which jumps to the top of the menu.
+        boost: exactTrigger || exactLabel ? SNIPPET_MENU_EXACT_TRIGGER_BOOST : 0,
       };
     });
 }

@@ -9,6 +9,7 @@ import type { CompletionMetadataScope } from "./queryEditorTypes";
 import { completionMatchRanges } from "@/lib/common/completionMatch";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import {
+  buildSnippetMenuItems,
   buildSnippetItems,
   buildSqlCompletionItemsFromContext,
   buildPostgresSequenceLiteralCompletionItems,
@@ -70,7 +71,8 @@ import { buildGraphCompletionItems, getGraphCompletionContext, graphCompletionVa
 import { isGraphQueryDatabase, type GraphQueryDatabase } from "@/lib/graph/graphQueryLanguage";
 import type { SqlCompletionColumn, SqlCompletionContext, SqlCompletionForeignKey, SqlCompletionItem, SqlCompletionObject, SqlCompletionReferencedTable, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import type { SqlLocalSchemaOverlay, SqlLocalSchemaTable } from "@/lib/sql/semantic/localSchema";
-import type { CompletionAssistantObjectKind, SqlServerCompletionContext } from "@/types/database";
+import type { CompletionAssistantObjectKind, SqlServerCompletionContext, SqlSnippet } from "@/types/database";
+import type { SnippetMenuController } from "@/lib/editor/queryEditorSnippetMenu";
 import type { ShallowRef, ComputedRef } from "vue";
 import type { Composer } from "vue-i18n";
 import type { CompletionRemoteObserver, useConnectionStore } from "@/stores/connectionStore";
@@ -85,6 +87,7 @@ interface QueryEditorCompletionRuntime {
   codeMirrorSnippetCompletion: typeof import("@codemirror/autocomplete").snippetCompletion;
   codeMirrorStartCompletion: typeof import("@codemirror/autocomplete").startCompletion | null;
   imeCompositionActive: boolean;
+  snippetMenu: Pick<SnippetMenuController, "isActive"> | null;
 }
 interface QueryEditorCompletionOptions {
   props: Readonly<QueryEditorProps>;
@@ -535,6 +538,27 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       : [];
     const routineScope = scope && props.databaseType === "sqlserver" && completionContext.contextKind === "exec" ? routineCompletionTargetForContext(completionContext, scope) : undefined;
     return buildCompletionResult(actions.length > 0 ? [...replacement.items, ...actions] : replacement.items, replacement.from, getSqlCompletionResultValidFor(fullDoc, position), completionContext.prefix, fullDoc.slice(replacement.from, position), routineScope);
+  }
+
+  // The "Show snippets in autocomplete" toggle removes snippets from typing
+  // suggestions — an empty list, never undefined, or the engine would fall
+  // back to its built-in snippets. The explicit snippet menu reads the list
+  // directly and ignores the toggle.
+  function activeEditorSnippets(): SqlSnippet[] | undefined {
+    return settingsStore.editorSettings.snippetSuggestions === false ? [] : settingsStore.editorSettings.snippets;
+  }
+
+  function buildSnippetMenuCompletionResult(state: import("@codemirror/state").EditorState, position: number) {
+    // Filter from the word head so the menu follows typing. No `validFor`:
+    // re-running the (cheap, synchronous) source per keystroke keeps the
+    // exact-trigger boost in sync with the typed word instead of freezing it
+    // at menu-open time, while CodeMirror still narrows the live list.
+    const word = state.wordAt(position);
+    const from = word ? word.from : position;
+    const typedPrefix = word ? state.sliceDoc(from, position) : "";
+    const items = buildSnippetMenuItems(settingsStore.editorSettings.snippets, settingsStore.editorSettings.sqlFormatter.keywordCase, snippetDatabaseType.value, typedPrefix);
+    if (items.length === 0) return null;
+    return buildCompletionResult(items, from);
   }
 
   function itemHasHanText(item: QueryCompletionItem | BatchColumnSelectionActionItem): boolean {
@@ -1045,7 +1069,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
           functionCase: settingsStore.editorSettings.sqlFormatter.functionCase,
           functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
-          snippets: settingsStore.editorSettings.snippets,
+          snippets: activeEditorSnippets(),
         },
       ),
       completionContext.from,
@@ -1096,6 +1120,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (props.databaseType === "salesforce") {
       return provideSoqlCompletions(currentState, position, explicit);
     }
+    // DBeaver-style snippet menu (Ctrl+Alt+Space): an explicit request swaps
+    // the mixed suggestions for the snippet list, so the typing toggle does
+    // not apply and the trigger modes below never gate it.
+    if (runtime.snippetMenu?.isActive(currentState)) return buildSnippetMenuCompletionResult(currentState, position);
     const hasDatabase = props.database != null;
     clearMetadataSession();
     const epoch = ++completionEpoch;
@@ -1234,7 +1262,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           columnsByTable: localColumnsByTable,
           schemas: [],
           translations: completionTranslations.value,
-          snippets: settingsStore.editorSettings.snippets,
+          snippets: activeEditorSnippets(),
           dialect: props.dialect,
           databaseType: snippetDatabaseType.value,
           driverProfile: sqlDriverProfile.value,
@@ -1311,7 +1339,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           columnsByTable: localColumnsByTable,
           schemas: [],
           translations: completionTranslations.value,
-          snippets: settingsStore.editorSettings.snippets,
+          snippets: activeEditorSnippets(),
           dialect: props.dialect,
           databaseType: snippetDatabaseType.value,
           driverProfile: sqlDriverProfile.value,
@@ -1761,7 +1789,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       foreignKeysByTable: completionMetadata.cachedForeignKeysByTable,
       schemas: schemaNames,
       translations: completionTranslations.value,
-      snippets: settingsStore.editorSettings.snippets,
+      snippets: activeEditorSnippets(),
       dialect: props.dialect,
       databaseType: snippetDatabaseType.value,
       driverProfile: sqlDriverProfile.value,
@@ -2383,7 +2411,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       foreignKeysByTable: oracle && tableNameCompletion ? completionMetadata.cachedForeignKeysByTable : foreignKeysByTable,
       schemas: schemaNames,
       translations: completionTranslations.value,
-      snippets: settingsStore.editorSettings.snippets,
+      snippets: activeEditorSnippets(),
       dialect: props.dialect,
       databaseType: snippetDatabaseType.value,
       driverProfile: sqlDriverProfile.value,

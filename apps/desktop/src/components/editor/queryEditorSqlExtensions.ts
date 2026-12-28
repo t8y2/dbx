@@ -12,6 +12,7 @@ import { buildSqlProcedureSignatureHelp, getSqlFunctionSignatureHelp } from "@/l
 import { shellLineCommentTheme, sqlSemanticHighlightTheme } from "@/lib/editor/editorThemes";
 import { createStatementGutterMarkerDom } from "@/lib/editor/codemirrorStatementGutter";
 import { compareSqlCompletions } from "@/lib/editor/sqlCompletionPresentation";
+import { createSnippetMenuState } from "@/lib/editor/queryEditorSnippetMenu";
 import { currentStatementFrameLayer } from "@/lib/editor/codemirrorCurrentStatementFrameLayer";
 import { createSqlAliasHighlights } from "@/lib/editor/codemirrorSqlAliasHighlights";
 import { createSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
@@ -416,6 +417,11 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     return [procedureCall, procedureSignatures, procedureLookup, tooltip];
   };
 
+  // The explicit snippet menu (Ctrl+Alt+Space) steers the shared completion
+  // source from editor state; completionStatus is resolved lazily because the
+  // runtime fills its module bindings asynchronously.
+  codeMirrorRuntime.snippetMenu = createSnippetMenuState({ StateEffect, StateField }, (state) => codeMirrorRuntime.codeMirrorCompletionStatus?.(state) ?? null);
+
   const setCompletionLoading = StateEffect.define<Tooltip | null>();
   const completionLoading = StateField.define<Tooltip | null>({
     create: () => null,
@@ -552,7 +558,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       ],
       override: [async (context: CompletionContext) => provideSqlCompletions(context)],
     });
-    return [completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme];
+    return [codeMirrorRuntime.snippetMenu?.extensions ?? [], completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme];
   };
 
   const shellLineCommentHighlightPlugin = createShellLineCommentHighlight({ ViewPlugin, Decoration, highlightingFor, syntaxTree });

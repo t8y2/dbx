@@ -6525,6 +6525,13 @@ function isCurrentSnippetTarget(target: SnippetSyncConfig) {
   return current.provider === target.provider && current.instanceUrl === target.instanceUrl && current.snippetId === target.snippetId;
 }
 
+function requireActiveSnippetAccount(target: SnippetSyncConfig) {
+  const active = readSnippetAutoUploadConfig();
+  if (active.provider !== target.provider || active.instanceUrl !== target.instanceUrl) {
+    throw new Error(t("settings.syncSnippetTargetChanged"));
+  }
+}
+
 async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate" | "cleanup", action: () => Promise<string>, persistCurrentTarget = true) {
   const target = currentSnippetAccountConfig();
   const isCurrentTarget = () => isCurrentSnippetTarget(target);
@@ -6534,6 +6541,7 @@ async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate"
   try {
     await withSnippetSyncLock(async () => {
       if (!isCurrentTarget()) return;
+      if (kind === "migrate" || kind === "cleanup") requireActiveSnippetAccount(target);
       localStorage.setItem(snippetPreferenceKey(), String(snippetRememberToken.value));
       if (persistCurrentTarget) {
         localStorage.setItem("dbx-snippet-provider", snippetProvider.value);
@@ -6585,14 +6593,14 @@ async function uploadSnippetSnapshot() {
 // cleared it, refresh the displayed target instead of submitting an old action.
 async function verifyLegacySnippetTarget(config: SnippetSyncConfig, cleanupId?: string) {
   const saved = await snippetSyncSettings(config.provider, config.instanceUrl);
-  const active = readSnippetAutoUploadConfig();
-  if (!isCurrentSnippetTarget(config) || active.provider !== config.provider || active.instanceUrl !== config.instanceUrl) return false;
+  if (!isCurrentSnippetTarget(config)) return false;
+  requireActiveSnippetAccount(config);
   const savedId = saved.snippetId?.trim() || "";
   if (savedId === (config.snippetId ?? "") && (cleanupId ? saved.legacyCleanupRequiredId === cleanupId : !!savedId)) return true;
   snippetId.value = savedId;
   legacySnippetId.value = "";
   pendingLegacyCleanupId.value = saved.legacyCleanupRequiredId || "";
-  return false;
+  throw new Error(t("settings.syncSnippetTargetChanged"));
 }
 
 async function migrateLegacySnippet() {
@@ -6606,7 +6614,15 @@ async function migrateLegacySnippet() {
       const recordUpload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
       const includeSecrets = snippetIncludeSecrets.value;
       const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, includeSecrets, snippetSecretsPassphrase.value || undefined);
-      if (!(await recordUpload(summary, includeSecrets))) return "";
+      if (!(await recordUpload(summary, includeSecrets))) {
+        // The server may have already created a replacement and removed the
+        // original. Preserve the receipt without changing the current selection.
+        if (!isCurrentSnippetTarget(config)) return "";
+        const created = summary.provider === config.provider && summary.snippetId && summary.snippetId !== config.snippetId;
+        const receipt = created ? t("settings.syncSnippetMigrateLegacyCreated", { id: summary.snippetId }) : "";
+        const cleanup = created && summary.legacyCleanupRequiredId === id ? t("settings.syncSnippetMigrateLegacyCleanupRequired", { id }) : "";
+        throw new Error([receipt, cleanup, t("settings.syncSnippetTargetChanged")].filter(Boolean).join(" "));
+      }
       snippetId.value = summary.snippetId;
       writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
       legacySnippetId.value = "";
@@ -6629,7 +6645,11 @@ async function retryLegacySnippetCleanup() {
       const config = currentSnippetConfig();
       if (!(await verifyLegacySnippetTarget(config, id)) || pendingLegacyCleanupId.value !== id) return "";
       const settings = await retrySnippetLegacyCleanup(config, id);
-      if (!isCurrentSnippetTarget(config) || settings.snippetId?.trim() !== config.snippetId) return "";
+      if (!isCurrentSnippetTarget(config)) return "";
+      requireActiveSnippetAccount(config);
+      if ((settings.snippetId?.trim() || undefined) !== config.snippetId || (settings.legacyCleanupRequiredId && settings.legacyCleanupRequiredId !== id)) {
+        throw new Error(t("settings.syncSnippetTargetChanged"));
+      }
       pendingLegacyCleanupId.value = settings.legacyCleanupRequiredId || "";
       if (settings.legacyCleanupRequiredId) {
         throw new Error(t("settings.syncSnippetMigrateLegacyCleanupRequired", { id: settings.legacyCleanupRequiredId }));
@@ -7134,7 +7154,9 @@ async function confirmSyncSelection(selection: SyncSelection) {
         await savedSqlStore.reloadFromStorage();
         await tunnelProfileStore.refresh();
         await settingsStore.reloadAiConfigs();
-        if (!current) return "";
+        // The data is already applied. Keep the receipt and the secrets
+        // outcome in the original dialog even if the active account changed.
+        if (!current && (!isCurrentSnippetTarget(config) || result.summary.provider !== config.provider || result.summary.snippetId !== config.snippetId)) return "";
         let message = t("settings.syncSnippetDownloadSuccess", { bytes: result.summary.bytes, id: result.summary.snippetId });
         if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsSkipped")}`;
         if (result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsApplied")}`;

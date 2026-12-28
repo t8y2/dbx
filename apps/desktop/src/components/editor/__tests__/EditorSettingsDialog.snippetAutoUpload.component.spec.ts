@@ -3,6 +3,10 @@ import { createApp, h, nextTick } from "vue";
 import { createPinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { expect, it, vi } from "vitest";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { useSavedSqlStore } from "@/stores/savedSqlStore";
+import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { markSnippetAutoUploadProtected, readSnippetAutoUploadConfig, snippetRemoteContentHashKey, writeSnippetAutoUploadFields, writeSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import EditorSettingsDialog from "../EditorSettingsDialog.vue";
 
@@ -41,7 +45,7 @@ async function withSettings(test: (host: HTMLElement, checkbox: HTMLInputElement
   writeSnippetAutoUploadFields("github", undefined, { enabled: true, intervalMinutes: 5 });
   const app = createApp({ render: () => h(EditorSettingsDialog, { variant: "page", initialTab: "sync" }) });
   app.use(createPinia());
-  app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false, messages: { en: { settings: { syncSnippetUploadSuccess: "Uploaded to {id}" } } } }));
+  app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false, messages: { en: { settings: { syncSnippetUploadSuccess: "Uploaded to {id}", syncSnippetMigrateLegacyCreated: "Created {id}" } } } }));
   const host = document.createElement("div");
   document.body.append(host);
   try {
@@ -236,4 +240,79 @@ it("can retry an unchanged cleanup after the user intentionally cleared the sele
     expect(api.retrySnippetLegacyCleanup).toHaveBeenCalledOnce();
     expect(api.saveSnippetSyncId).not.toHaveBeenCalled();
   }, "legacy");
+});
+
+it("explains why migration stopped when another window switched providers", async () => {
+  await withSettings(async (host) => {
+    await offerMigration(host);
+    api.saveSnippetSyncId.mockClear();
+    localStorage.setItem("dbx-snippet-provider", "gitlab");
+    await runLegacyAction(host, "settings.syncSnippetMigrateLegacy");
+    expect(api.snippetSyncUpload).toHaveBeenCalledOnce();
+    expect(api.saveSnippetSyncId).not.toHaveBeenCalled();
+    expect(localStorage.getItem("dbx-snippet-provider")).toBe("gitlab");
+    expect(host.textContent).toContain("settings.syncSnippetTargetChanged");
+  });
+});
+
+it("explains a GitLab instance switch while cleanup is checking the saved ID", async () => {
+  localStorage.setItem("dbx-snippet-provider", "gitlab");
+  localStorage.setItem("dbx-gitlab-instance-url", "https://first.example");
+  writeSnippetAutoUploadFields("gitlab", "https://first.example", { enabled: true, intervalMinutes: 5 });
+  await withSettings(async (host) => {
+    api.snippetSyncSettings.mockImplementationOnce(async () => {
+      localStorage.setItem("dbx-gitlab-instance-url", "https://second.example");
+      return { snippetId: "42", legacyCleanupRequiredId: "legacy" };
+    });
+    await runLegacyAction(host, "settings.syncSnippetRetryLegacyCleanup");
+    expect(api.retrySnippetLegacyCleanup).not.toHaveBeenCalled();
+    expect(api.saveSnippetSyncId).not.toHaveBeenCalled();
+    expect(localStorage.getItem("dbx-gitlab-instance-url")).toBe("https://second.example");
+    expect(host.textContent).toContain("settings.syncSnippetTargetChanged");
+  }, "legacy");
+});
+
+it.each([undefined, "42"])("reports a replacement after a provider switch with cleanup pending for %s", async (legacyCleanupRequiredId) => {
+  await withSettings(async (host) => {
+    await offerMigration(host);
+    api.snippetSyncUpload.mockImplementationOnce(async () => {
+      localStorage.setItem("dbx-snippet-provider", "gitlab");
+      api.snippetSyncSettings.mockResolvedValue({ snippetId: "43" });
+      return { provider: "github", snippetId: "43", bytes: 1, remoteContentHash: "v2", encryptedSecretsPresent: false, legacyCleanupRequiredId };
+    });
+    await runLegacyAction(host, "settings.syncSnippetMigrateLegacy");
+    expect(host.textContent).toContain("Created 43");
+    expect(host.textContent?.includes("settings.syncSnippetMigrateLegacyCleanupRequired")).toBe(!!legacyCleanupRequiredId);
+    expect(host.textContent).toContain("settings.syncSnippetTargetChanged");
+    expect(host.querySelector<HTMLInputElement>("#snippet-sync-id")?.value).toBe("42");
+  });
+});
+
+it("does not report another cleanup as a failure of the confirmed operation", async () => {
+  await withSettings(async (host) => {
+    api.retrySnippetLegacyCleanup.mockResolvedValue({ snippetId: "42", legacyCleanupRequiredId: "different" });
+    await runLegacyAction(host, "settings.syncSnippetRetryLegacyCleanup");
+    expect(host.textContent).toContain("settings.syncSnippetTargetChanged");
+    expect(host.textContent).not.toContain("settings.syncSnippetLegacyCleanupSuccess");
+  }, "legacy");
+});
+
+it("reports an applied download after another window switches providers", async () => {
+  await withSettings(async (host) => {
+    vi.spyOn(useSettingsStore(), "updateDesktopSettings").mockResolvedValue(undefined);
+    vi.spyOn(useSettingsStore(), "reloadAiConfigs").mockResolvedValue(undefined);
+    vi.spyOn(useSavedSqlStore(), "reloadFromStorage").mockResolvedValue(undefined);
+    vi.spyOn(useConnectionStore(), "initFromDisk").mockResolvedValue(undefined);
+    vi.spyOn(useTunnelProfileStore(), "refresh").mockResolvedValue(undefined);
+    const confirm = await beginSelection(host, "settings.syncDownload");
+    api.snippetSyncDownload.mockImplementationOnce(async () => {
+      localStorage.setItem("dbx-snippet-provider", "gitlab");
+      return { summary: { provider: "github", snippetId: "42", bytes: 12, remoteContentHash: "v2" }, desktopSettings: {}, applySummary: { encryptedSecretsPresent: true, secretsApplied: false } };
+    });
+    confirm.click();
+    await vi.waitFor(() => expect(useSettingsStore().reloadAiConfigs).toHaveBeenCalled());
+    expect(host.textContent).toContain("settings.syncSnippetDownloadSuccess");
+    expect(host.textContent).toContain("settings.syncSecretsSkipped");
+    expect(localStorage.getItem("dbx-snippet-provider")).toBe("gitlab");
+  });
 });

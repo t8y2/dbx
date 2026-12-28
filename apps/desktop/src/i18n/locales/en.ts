@@ -11994,6 +11994,7 @@ export default {
     syncSnippetAutoUploadMissingToken: "enter the access token, select its save option, then click Test to save it on this device",
     syncSnippetAutoUploadMissingPassphrase: "enter the snippet encryption password, select its save option, then click Test to save it on this device",
     syncSnippetAutoUploadMissingSnippet: "manually upload once to create a snippet and establish its baseline",
+    syncSnippetTargetChanged: "The sync target or version changed. Reopen settings and check the selected snippet.",
     syncSnippetAutoUploadProtected: "Automatic uploads paused because the remote snapshot contains encrypted credentials. Sync this snippet manually. To resume automatic uploads, manually sync a snapshot without credentials, then enable automatic uploads again.",
     syncSnippetAutoUploadMissingBaseline: "successfully upload or download this snippet once; Test only checks access and does not establish a baseline",
     syncSnippetIncludeSecrets: "Include encrypted credentials when uploading",

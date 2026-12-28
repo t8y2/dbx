@@ -11612,6 +11612,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "inserisci il token di accesso, seleziona l'opzione di salvataggio e fai clic su Test per salvarlo su questo dispositivo",
     syncSnippetAutoUploadMissingPassphrase: "inserisci la password di crittografia dello snippet, seleziona l'opzione di salvataggio e fai clic su Test per salvarla su questo dispositivo",
     syncSnippetAutoUploadMissingSnippet: "carica manualmente una volta per creare uno snippet e stabilire la versione remota di riferimento",
+    syncSnippetTargetChanged: "La destinazione o la versione della sincronizzazione è cambiata. Riapri le impostazioni e verifica il frammento di codice selezionato.",
     syncSnippetAutoUploadProtected: "Il caricamento automatico è sospeso perché lo snapshot remoto contiene credenziali cifrate. Sincronizza questo snippet manualmente. Per riprendere, sincronizza manualmente uno snapshot senza credenziali e riattiva il caricamento automatico.",
     syncSnippetAutoUploadMissingBaseline: "carica o scarica manualmente questo snippet con successo una volta; Test controlla solo l'accesso e non stabilisce una versione di riferimento",
     syncSnippetLastSuccessfulUpload: "Ultimo caricamento riuscito: {time}",

@@ -11994,6 +11994,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "アクセストークンを入力し、保存オプションを選択してから、テストをクリックしてこの端末に保存してください",
     syncSnippetAutoUploadMissingPassphrase: "スニペットの暗号化パスワードを入力し、保存オプションを選択してから、テストをクリックしてこの端末に保存してください",
     syncSnippetAutoUploadMissingSnippet: "スニペットを作成してリモートの基準を設定するため、手動で一度アップロードしてください",
+    syncSnippetTargetChanged: "同期先またはバージョンが変更されました。設定を開き直して、選択したスニペットを確認してください。",
     syncSnippetAutoUploadProtected: "リモートのスナップショットに暗号化された認証情報が含まれるため、自動アップロードを一時停止しました。このスニペットは手動で同期してください。再開するには、認証情報を含まないスナップショットを手動で同期し、自動アップロードを再度有効にしてください。",
     syncSnippetAutoUploadMissingBaseline: "このスニペットを一度手動で正常にアップロードまたはダウンロードしてください。テストは接続確認のみで、基準は作成しません",
     syncSnippetLastSuccessfulUpload: "最終アップロード成功日時: {time}",

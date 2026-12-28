@@ -9754,6 +9754,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "masukkan token akses, pilih opsi penyimpanan, lalu klik Tes untuk menyimpannya di perangkat ini",
     syncSnippetAutoUploadMissingPassphrase: "masukkan kata sandi enkripsi snippet, pilih opsi penyimpanan, lalu klik Tes untuk menyimpannya di perangkat ini",
     syncSnippetAutoUploadMissingSnippet: "unggah secara manual sekali untuk membuat snippet dan menetapkan kondisi awal jarak jauh",
+    syncSnippetTargetChanged: "Tujuan atau versi sinkronisasi berubah. Buka kembali pengaturan dan periksa cuplikan kode yang dipilih.",
     syncSnippetAutoUploadProtected: "Unggahan otomatis dijeda karena snapshot jarak jauh berisi kredensial terenkripsi. Sinkronkan cuplikan ini secara manual. Untuk melanjutkan, sinkronkan snapshot tanpa kredensial secara manual, lalu aktifkan kembali unggahan otomatis.",
     syncSnippetAutoUploadMissingBaseline: "unggah atau unduh snippet ini secara manual dengan sukses sekali; Tes hanya memeriksa akses dan tidak menetapkan kondisi awal",
     syncSnippetLastSuccessfulUpload: "Waktu unggahan berhasil terakhir: {time}",

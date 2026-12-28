@@ -11011,6 +11011,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "saisissez le jeton d’accès, sélectionnez son option d’enregistrement, puis cliquez sur Tester pour l’enregistrer sur cet appareil",
     syncSnippetAutoUploadMissingPassphrase: "saisissez le mot de passe de chiffrement de l’extrait, sélectionnez son option d’enregistrement, puis cliquez sur Tester pour l’enregistrer sur cet appareil",
     syncSnippetAutoUploadMissingSnippet: "effectuez un téléversement manuel une fois pour créer un extrait et établir sa base de référence",
+    syncSnippetTargetChanged: "La cible ou la version de synchronisation a changé. Rouvrez les paramètres et vérifiez l’extrait de code sélectionné.",
     syncSnippetAutoUploadProtected: "L’envoi automatique est suspendu car l’instantané distant contient des identifiants chiffrés. Synchronisez cet extrait manuellement. Pour reprendre, synchronisez manuellement un instantané sans identifiants, puis réactivez l’envoi automatique.",
     syncSnippetAutoUploadMissingBaseline: "téléversez ou téléchargez cet extrait une fois avec succès ; Tester vérifie uniquement l’accès et n’établit pas de base de référence",
     syncSnippetIncludeSecrets: "Inclure les identifiants chiffrés lors du téléversement",

@@ -8853,6 +8853,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "erişim tokenini girin, kaydetme seçeneğini işaretleyin ve bu cihaza kaydetmek için Test'e tıklayın",
     syncSnippetAutoUploadMissingPassphrase: "kod parçası şifreleme parolasını girin, kaydetme seçeneğini işaretleyin ve bu cihaza kaydetmek için Test'e tıklayın",
     syncSnippetAutoUploadMissingSnippet: "kod parçası oluşturmak ve uzak başlangıç noktasını belirlemek için bir kez elle yükleyin",
+    syncSnippetTargetChanged: "Eşitleme hedefi veya sürümü değişti. Ayarları yeniden açın ve seçilen kod parçacığını kontrol edin.",
     syncSnippetAutoUploadProtected: "Uzak anlık görüntü şifrelenmiş kimlik bilgileri içerdiği için otomatik yükleme duraklatıldı. Bu kod parçacığını elle eşitleyin. Devam etmek için kimlik bilgileri içermeyen bir anlık görüntüyü elle eşitleyip otomatik yüklemeyi yeniden açın.",
     syncSnippetAutoUploadMissingBaseline: "bu kod parçasını bir kez elle başarıyla yükleyin veya indirin; Test yalnızca erişimi denetler, başlangıç noktası oluşturmaz",
     syncSnippetLastSuccessfulUpload: "Son başarılı yükleme: {time}",

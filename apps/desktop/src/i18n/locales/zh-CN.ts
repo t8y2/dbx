@@ -11949,6 +11949,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "输入访问令牌，勾选“加密保存在本机”，再点“测试”保存到本机",
     syncSnippetAutoUploadMissingPassphrase: "输入代码片段加密密码，勾选“在本机安全保存加密密码”，再点“测试”保存到本机",
     syncSnippetAutoUploadMissingSnippet: "先手动上传一次，创建代码片段并建立远端基线",
+    syncSnippetTargetChanged: "同步目标或版本已变更。请重新打开设置，核对所选的代码片段。",
     syncSnippetAutoUploadProtected: "远端快照含有加密敏感信息，自动上传已暂停。请手动同步此片段。如需恢复，请先手动同步不含敏感信息的快照，再启用自动上传。",
     syncSnippetAutoUploadMissingBaseline: "对当前代码片段成功手动上传或下载一次；“测试”只检查连通性，不会建立基线",
     syncSnippetIncludeSecrets: "上传时包含加密敏感信息",

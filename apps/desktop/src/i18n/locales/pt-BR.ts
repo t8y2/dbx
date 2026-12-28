@@ -12010,6 +12010,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadMissingToken: "informe o token de acesso, marque a opção para salvá-lo e clique em Testar para armazená-lo neste dispositivo",
     syncSnippetAutoUploadMissingPassphrase: "informe a senha de criptografia do snippet, marque a opção para salvá-la e clique em Testar para armazená-la neste dispositivo",
     syncSnippetAutoUploadMissingSnippet: "faça um envio manual para criar um snippet e estabelecer a referência remota",
+    syncSnippetTargetChanged: "O destino ou a versão da sincronização mudou. Reabra as configurações e confira o trecho de código selecionado.",
     syncSnippetAutoUploadProtected: "O envio automático foi pausado porque o instantâneo remoto contém credenciais criptografadas. Sincronize este trecho manualmente. Para retomar, sincronize manualmente um instantâneo sem credenciais e reative o envio automático.",
     syncSnippetAutoUploadMissingBaseline: "envie ou baixe este snippet manualmente com sucesso; Testar verifica apenas o acesso e não cria uma referência",
     syncSnippetLastSuccessfulUpload: "Último envio bem-sucedido: {time}",

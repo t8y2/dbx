@@ -20,10 +20,10 @@ use crate::sql::{SqlParsingOptions, SqlStatementSplitter};
 use crate::sql_dialect::{qualified_table_name, row_limit_clause, uses_single_row_insert_statements};
 use crate::transfer::{
     format_ch_array_sql_literal, format_pg_array_sql_literal, format_postgres_vector_sql_literal,
-    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_generated_always_identity_extra,
-    is_postgres_generated_column_extra, is_postgres_vector_type, keyset_pagination_sql_with_identifier_quote,
-    qualified_table_with_explicit_quote, quote_identifier, quote_identifier_with_explicit_quote,
-    quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
+    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_computed_column_extra,
+    is_postgres_generated_always_identity_extra, is_postgres_generated_column_extra, is_postgres_vector_type,
+    keyset_pagination_sql_with_identifier_quote, qualified_table_with_explicit_quote, quote_identifier,
+    quote_identifier_with_explicit_quote, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
@@ -2253,7 +2253,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
     // `.sql` files stay readable in plain text editors. Statements that hold a
     // single tuple keep the compact `VALUES (..);` form, which also preserves
     // the "one INSERT per row" output of the single-row insert mode.
-    let overriding = if options.database_type == Some(DatabaseType::Postgres)
+    let overriding = if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase))
         && insert_columns.iter().any(|(index, _, _)| {
             is_postgres_generated_always_identity_extra(
                 options.column_extras.get(*index).and_then(|value| value.as_deref()),
@@ -2603,6 +2603,7 @@ fn is_export_insert_column(
         && !is_sqlserver_non_insertable_export_column(database_type, column_type, column_extra)
         && (database_type != Some(DatabaseType::Postgres) || !is_postgres_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Mysql) || !is_mysql_generated_column_extra(column_extra))
+        && (database_type != Some(DatabaseType::Kingbase) || !is_postgres_computed_column_extra(column_extra))
 }
 
 fn is_postgres_json_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {
@@ -5828,6 +5829,22 @@ async fn export_database_sql_core_inner(
         .await
 }
 
+async fn database_export_identifier_quote(
+    state: &crate::connection::AppState,
+    connection_id: &str,
+    pool_key: &str,
+    db_type: &DatabaseType,
+) -> Result<Option<String>, String> {
+    // 金仓的兼容模式由实际导出连接决定，建连时驱动已缓存标识符引号
+    if *db_type == DatabaseType::Kingbase {
+        return Ok(match state.pool_handle(pool_key).await {
+            Some(PoolKind::Agent(client)) => client.identifier_quote().map(str::to_owned),
+            _ => None,
+        });
+    }
+    crate::transfer::opengauss_pool_identifier_quote(state, connection_id, pool_key, db_type).await
+}
+
 async fn export_database_sql_core_inner_with_phases(
     state: &Arc<crate::connection::AppState>,
     request: &DatabaseExportRequest,
@@ -5866,9 +5883,7 @@ async fn export_database_sql_core_inner_with_phases(
 
     // All schemas in a dump use the compatibility mode of this database.
     if database_quote.is_none() {
-        *database_quote =
-            crate::transfer::opengauss_pool_identifier_quote(state, &request.connection_id, &pool_key, &db_type)
-                .await?;
+        *database_quote = database_export_identifier_quote(state, &request.connection_id, &pool_key, &db_type).await?;
     }
     let identifier_quote = database_quote.as_deref();
 
@@ -6643,7 +6658,10 @@ async fn export_database_sql_core_inner_with_phases(
                         DdlNormalizeOptions { omit_auto_increment: request.omit_auto_increment },
                     );
                     // pg_get_tabledef can be supplemented with PG-style COMMENT statements.
-                    let ddl = crate::transfer::opengauss::quote_postgres_ddl(&ddl, identifier_quote);
+                    // 金仓驱动已按兼容模式生成 DDL，不能将双引号字符串当作 PG 标识符改写
+                    let pg_quote = identifier_quote
+                        .filter(|_| matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss));
+                    let ddl = crate::transfer::opengauss::quote_postgres_ddl(&ddl, pg_quote);
                     writeln!(file, "{ddl}").map_err(|e| format!("Failed to write file: {e}"))?;
                     if let Some(phases) = phases.as_deref_mut() {
                         if !ddl.trim().is_empty() {
@@ -11266,6 +11284,61 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         );
     }
 
+    #[tokio::test]
+    async fn kingbase_database_export_uses_the_selected_pools_identifier_quote() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(dir.path()).await;
+        let db_type = DatabaseType::Kingbase;
+        let columns = ["a`b".to_string()];
+        let table = "config_info_aggr";
+        let schema = "nacos_config";
+        for (pool_key, quote, qualified, column) in [
+            ("mysql", Some("`"), "`nacos_config`.`config_info_aggr`", "`a``b`"),
+            ("postgres", Some("\""), r#""nacos_config"."config_info_aggr""#, r#""a`b""#),
+            ("unknown", None, r#""nacos_config"."config_info_aggr""#, r#""a`b""#),
+        ] {
+            let mut client = crate::db::agent_driver::AgentDriverClient::test_stub();
+            client.set_identifier_quote(quote.map(str::to_owned));
+            state
+                .update_connection_pools(|pools| {
+                    pools.insert(pool_key.to_string(), PoolKind::agent(client));
+                })
+                .await;
+            let resolved = super::database_export_identifier_quote(&state, "kb", pool_key, &db_type).await.unwrap();
+            let sql = crate::transfer::keyset_pagination_sql_with_identifier_quote(
+                &columns,
+                table,
+                schema,
+                &db_type,
+                &columns,
+                &[],
+                10,
+                resolved.as_deref(),
+            );
+            assert!(sql.starts_with(&format!("SELECT {column} FROM {qualified} ORDER BY {column} ASC ")), "{sql}");
+
+            let mut file = Vec::new();
+            write_database_export_rows_with_mode(
+                &mut file,
+                &[vec![json!(1)]],
+                &columns,
+                &[Some("int".into())],
+                &[None],
+                table,
+                schema,
+                &db_type,
+                resolved.as_deref(),
+                SqlInsertDialect::Source,
+                SqlInsertMode::default(),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(String::from_utf8(file).unwrap(), format!("INSERT INTO {qualified} ({column}) VALUES (1);\n"));
+        }
+    }
+
     #[test]
     fn opengauss_b_database_export_quotes_stream_and_insert_identifiers() {
         let db_type = DatabaseType::OpenGauss;
@@ -13544,6 +13617,23 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 }
             }
         }
+    }
+
+    #[test]
+    fn kingbase_identity_export_preserves_explicit_values_like_postgres() {
+        // #17542: KingbaseES accepts OVERRIDING SYSTEM VALUE for GENERATED
+        // ALWAYS identity columns, so an exported Kingbase INSERT carries it.
+        let options = serde_json::from_value(json!({
+            "databaseType": "kingbase", "schema": "public", "tableName": "users",
+            "columns": ["id", "double_id", "name"], "columnTypes": ["bigint", "bigint", "text"],
+            "columnExtras": ["generated always as identity", "GENERATED ALWAYS AS (id * 2) STORED", null],
+            "rows": [[42, 84, "Ada"]]
+        }))
+        .unwrap();
+        assert_eq!(
+            build_export_sql_insert(options).unwrap(),
+            "INSERT INTO \"public\".\"users\" (\"id\", \"name\") OVERRIDING SYSTEM VALUE VALUES (42, 'Ada');"
+        );
     }
 
     #[test]

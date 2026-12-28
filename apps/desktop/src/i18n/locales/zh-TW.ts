@@ -4110,6 +4110,9 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "清除已儲存的預設條件",
     tableQueryDefaultsSaveFailed: "無法儲存此表預設條件。",
     copyExtractorReplaceInto: "使用 REPLACE INTO（鍵衝突時取代原記錄）",
+    collectionQueryDefaults: "集合預設查詢",
+    collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
+    collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
   },
   exportProgress: {
     downloadResult: "下載結果",
@@ -10985,6 +10988,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "不區分",
     duplicateTabTitleModeNoneDescription: "不自動新增序號或連線名稱後綴，保留原始標題（已手動設定的自訂後綴仍會顯示）。",
     shortcutOpenPluginCenter: "開啟外掛中心",
+    sqlVariableSyntax_dollar: "美元工作階段變數",
+    sqlVariableSyntax_dollarDescription: "在 DuckDB 中透過內聯變數宣告展開 $name 參照。",
     snippetSuggestionsEnabled: "在自動完成中顯示程式碼片段",
     snippetSuggestionsEnabledDescription: "關閉後輸入時不再出現程式碼片段；程式碼片段選單快速鍵仍可依需求開啟清單。",
     shortcutOpenSnippetMenu: "開啟程式碼片段選單",

@@ -467,7 +467,7 @@ impl MySqlSqlFileExecutor {
                     db::mysql::execute_query_on_conn_with_max_rows(conn, sql, self.bare, None, self.dialect),
                 )
                 .await
-                .map(|result| packet.affected.push(result.affected_rows))
+                .map(|result| (packet.on_result)(result.affected_rows))
             };
 
             if result.is_ok() {
@@ -3513,9 +3513,10 @@ async fn execute_sql_file_statement_with_executor(
     pinned_session_id: Option<&str>,
 ) -> Result<u64, String> {
     if let Some(mysql_executor) = mysql_executor {
-        let mut packet = MySqlFilePacket::new(sql, 1);
+        let mut affected = 0;
+        let mut packet = MySqlFilePacket { sql, expected: 1, on_result: &mut |rows| affected = rows };
         mysql_executor.execute_packet(state, request, &mut packet, token, statement_index).await?;
-        Ok(packet.affected[0])
+        Ok(affected)
     } else {
         execute_sql_file_statement(state, request, sql, token, statement_index, pinned_session_id)
             .await

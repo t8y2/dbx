@@ -32,7 +32,7 @@ export interface DictionaryExportRequest {
   labels: DictionaryTabularLabels;
   format?: DictionaryExportFormat;
   connection?: JdbcDialectConnection;
-  html?: Omit<DictionaryHtmlOptions, "catalog" | "showTriggerCount">;
+  html?: Omit<DictionaryHtmlOptions, "catalog" | "showTriggerCount" | "showRoutineCount">;
   outputPath: string;
   overwrite: boolean;
   continueOnError: boolean;
@@ -133,10 +133,12 @@ export function startDataDictionaryExport(request: DictionaryExportRequest): boo
         const { renderDataDictionaryTabular } = await import("./renderDataDictionaryTabular");
         if (format === "html") {
           if (!request.html) throw new Error("HTML dictionary labels are missing");
+          const { catalogLabels } = request.html;
           const scopes = dictionaryCatalogScopes(dictionaryCatalogDatabaseType(request.connection), request.databases, request.schemas);
-          const catalog = await collectDictionaryHtmlCatalog(request.connectionId, request.connection, ordered, scopes, (scope, error) => {
+          const catalog = await collectDictionaryHtmlCatalog(request.connectionId, request.connection, ordered, scopes, (scope, error, source) => {
             if (!request.continueOnError) throw error;
-            warnings.push(request.skippedDatabase(scope, error instanceof Error ? error.message : String(error)));
+            const section = source === "triggers" ? catalogLabels.TRIGGER : [catalogLabels.PROCEDURE, catalogLabels.FUNCTION].join(" / ");
+            warnings.push(`${scope} · ${section} — ${error instanceof Error ? error.message : String(error)}`);
           });
           bytes = renderDataDictionaryTabular("html", ordered, request.labels, { ...tabularOptions, html: { ...request.html, ...catalog } });
         } else {

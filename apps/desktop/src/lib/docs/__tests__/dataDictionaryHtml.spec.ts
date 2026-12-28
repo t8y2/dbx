@@ -52,7 +52,7 @@ describe("HTML dictionary", () => {
       title: "Catalog closing tag </title>",
       includeIndexesAndForeignKeys: false,
       warnings: ["Permission: <role>"],
-      html: { lang: "en", backToContents: "Contents", catalogLabels: { PROCEDURE: "Procedures", FUNCTION: "Functions", TRIGGER: "Triggers" }, catalog: [{ kind: "TRIGGER", name: "store.public.items / audit" }], showTriggerCount: true },
+      html: { lang: "en", backToContents: "Contents", catalogLabels: { PROCEDURE: "Procedures", FUNCTION: "Functions", TRIGGER: "Triggers" }, catalog: [{ kind: "TRIGGER", name: "store.public.items / audit" }], showTriggerCount: true, showRoutineCount: true },
     });
     const document = new DOMParser().parseFromString(new TextDecoder().decode(bytes), "text/html");
     expect(document.querySelector("title")?.textContent).toBe("Catalog closing tag </title>");
@@ -71,7 +71,7 @@ describe("HTML dictionary", () => {
       .mockRejectedValueOnce(new Error("denied"));
     vi.mocked(api.listTriggers).mockResolvedValue([{ name: "audit", timing: "AFTER", event: "UPDATE", level: "ROW" }]);
     const onReadError = vi.fn();
-    const { catalog, showTriggerCount } = await collectDictionaryHtmlCatalog(
+    const { catalog, showTriggerCount, showRoutineCount } = await collectDictionaryHtmlCatalog(
       "conn",
       { db_type: "postgres" },
       [relation],
@@ -84,7 +84,8 @@ describe("HTML dictionary", () => {
     expect(api.listObjects).toHaveBeenCalledWith("conn", "store", "public", ["PROCEDURE", "FUNCTION"]);
     expect(api.listTriggers).toHaveBeenCalledOnce();
     expect(api.listTriggers).toHaveBeenCalledWith("conn", "store", "public", "items");
-    expect(onReadError).toHaveBeenCalledExactlyOnceWith("store.private", expect.any(Error));
+    expect(onReadError).toHaveBeenCalledExactlyOnceWith("store.private", expect.any(Error), "routines");
+    expect(showRoutineCount).toBe(false);
     expect(showTriggerCount).toBe(true);
     expect(catalog).toEqual([
       { kind: "FUNCTION", name: "store.public.find_item(text)", note: undefined },

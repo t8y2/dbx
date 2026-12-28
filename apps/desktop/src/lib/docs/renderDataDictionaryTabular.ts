@@ -15,6 +15,7 @@ export interface DictionaryHtmlOptions {
   catalogLabels: Record<DictionaryCatalogKind, string>;
   catalog: DictionaryCatalogObject[];
   showTriggerCount: boolean;
+  showRoutineCount: boolean;
 }
 
 function objectType(table: DictionaryTable, labels: DataDictionaryLabels): string {
@@ -79,7 +80,8 @@ function dictionaryHtml(objects: DictionaryDocumentObject[], labels: DictionaryT
   });
   // Anchor IDs are generated rather than interpolated from schema or object names.
   const toc = Array.from(groups, ([label, indexes]) => {
-    const showCount = label !== options.catalogLabels.TRIGGER || options.showTriggerCount;
+    const isRoutine = label === options.catalogLabels.PROCEDURE || label === options.catalogLabels.FUNCTION;
+    const showCount = label === options.catalogLabels.TRIGGER ? options.showTriggerCount : !isRoutine || options.showRoutineCount;
     if (!showCount && !indexes.length) return "";
     const count = showCount ? ` <span>${indexes.length}</span>` : "";
     const links = indexes.map((index) => `<li><a href="#object-${index}">${text(entries[index]!.name)}</a></li>`).join("");

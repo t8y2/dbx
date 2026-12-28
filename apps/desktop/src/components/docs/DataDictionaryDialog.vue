@@ -83,8 +83,10 @@ const dbType = computed(() => connection.value?.db_type);
 const catalogDatabaseType = computed(() => dictionaryCatalogDatabaseType(connection.value));
 const schemaAware = computed(() => isSchemaAware(catalogDatabaseType.value));
 const checkedDatabases = computed(() => databases.value.filter((item) => item.checked).map((item) => item.name));
-const outputFileName = computed(() => withDictionaryFileFormat(dataDictionaryFileName(checkedDatabases.value[0] || "DataDictionary", false), outputFormat.value));
 const checkedSchemas = computed(() => schemas.value.filter((item) => item.checked && checkedDatabases.value.includes(item.database)));
+const exportScopes = computed(() => dictionaryCatalogScopes(catalogDatabaseType.value, checkedDatabases.value, checkedSchemas.value));
+const exportDatabases = computed(() => [...new Set(exportScopes.value.map(({ database }) => database))]);
+const outputFileName = computed(() => withDictionaryFileFormat(dataDictionaryFileName(exportDatabases.value[0] || "DataDictionary", false), outputFormat.value));
 const filteredObjects = computed(() => {
   const query = objectSearch.value.trim().toLowerCase();
   return objects.value.filter((item) => !query || `${item.database} ${item.schema} ${item.name}`.toLowerCase().includes(query));
@@ -162,7 +164,7 @@ function warningText(warning: SnapshotWarning): string {
 
 function chooseTemplate(id: DictionaryTemplateId): void {
   templateId.value = id;
-  const title = checkedDatabases.value.join(", ") || props.prefillDatabase || "Data Dictionary";
+  const title = exportDatabases.value.join(", ") || props.prefillDatabase || "Data Dictionary";
   layout.value = applyTemplate(id, {
     title,
     introduction: t("dataDictionary.introductionDefault"),
@@ -232,7 +234,7 @@ async function loadObjects(): Promise<void> {
   loading.value = true;
   loadError.value = null;
   try {
-    const targets = dictionaryCatalogScopes(catalogDatabaseType.value, checkedDatabases.value, checkedSchemas.value);
+    const targets = exportScopes.value;
     const listed: DictionaryObjectRef[] = [];
     for (const target of targets) {
       const tables = await api.listTables(connectionId, target.database, target.schema, undefined, undefined, undefined, ["TABLE", "VIEW", "MATERIALIZED_VIEW"] satisfies SidebarObjectKind[]);

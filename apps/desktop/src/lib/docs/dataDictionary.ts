@@ -277,13 +277,29 @@ export function qualifiedObjectName(table: Pick<DictionaryTable, "database" | "s
 }
 
 /**
- * Display-only copy of the selected tables with PostgreSQL type spellings
+ * Display-only metadata for the dictionary. PostgreSQL type spellings are
  * normalized to `pg_type.typname` (`int8`, `varchar`, ...) so the dictionary
  * agrees with query-result column headers (#15861). Never feed the result back
  * into editing or SQL generation — the driver's canonical `data_type` stays the
  * source of truth there.
  */
 export function displayDictionaryTables(tables: DictionaryTable[], databaseType: DatabaseType | string | null | undefined): DictionaryTable[] {
+  if (databaseType === "mysql") {
+    // Integer precision and text/blob capacity describe storage, not DDL parameters.
+    return tables.map((table) => {
+      const columns = table.columns.map((column) => {
+        const type = column.data_type.trim();
+        if (/^(tinyint|smallint|mediumint|int|integer|bigint)\b/i.test(type) && column.numeric_precision != null) {
+          return { ...column, numeric_precision: null, numeric_scale: null };
+        }
+        if (/^(tiny|medium|long)?(text|blob)\b/i.test(type) && column.character_maximum_length != null) {
+          return { ...column, character_maximum_length: null };
+        }
+        return column;
+      });
+      return columns.every((column, index) => column === table.columns[index]) ? table : { ...table, columns };
+    });
+  }
   if (!isPostgresDisplayTypeDatabase(databaseType)) return tables;
   return tables.map((table) => ({
     ...table,

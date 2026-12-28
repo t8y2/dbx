@@ -26,24 +26,24 @@ export async function collectDictionaryHtmlCatalog(
   connection: JdbcDialectConnection | undefined,
   tables: ReadonlyArray<DictionaryTable>,
   scopes: ReadonlyArray<{ database: string; schema: string }>,
-  onReadError: (scope: string, error: unknown) => void,
-): Promise<{ catalog: DictionaryCatalogObject[]; showTriggerCount: boolean }> {
+  onReadError: (scope: string, error: unknown, source: "routines" | "triggers") => void,
+): Promise<{ catalog: DictionaryCatalogObject[]; showTriggerCount: boolean; showRoutineCount: boolean }> {
   const databaseType = effectiveDatabaseTypeForConnection(connection);
   const schemaAware = isSchemaAware(dictionaryCatalogDatabaseType(connection));
   const routineKinds = sidebarObjectKindsForDatabase(databaseType).filter((kind) => kind === "PROCEDURE" || kind === "FUNCTION" || kind === "FUNCTION_INTERNAL" || kind === "FUNCTION_UDF");
   // Match the snapshot's small metadata fan-out; SQL Server shares a serialized session.
   const concurrency = databaseType === "sqlserver" ? 1 : 2;
-  async function read(scope: string, load: () => Promise<DictionaryCatalogObject[]>): Promise<DictionaryCatalogObject[] | null> {
+  async function read(source: "routines" | "triggers", scope: string, load: () => Promise<DictionaryCatalogObject[]>): Promise<DictionaryCatalogObject[] | null> {
     try {
       return await load();
     } catch (error) {
-      onReadError(scope, error);
+      onReadError(scope, error, source);
       return null;
     }
   }
 
   const routines = await mapWithConcurrency(routineKinds.length ? scopes : [], concurrency, ({ database, schema }) =>
-    read([database, schema].filter(Boolean).join("."), async () => {
+    read("routines", [database, schema].filter(Boolean).join("."), async () => {
       const querySchema = schemaAware && schema ? schema : connectionObjectTreeQuerySchema(connection, database, schema);
       const objects = await api.listObjects(connectionId, database, querySchema, routineKinds);
       return objects.flatMap((object): DictionaryCatalogObject[] => {
@@ -64,7 +64,7 @@ export async function collectDictionaryHtmlCatalog(
     concurrency,
     (table) => {
       const scope = qualifiedObjectName(table);
-      return read(scope, async () => {
+      return read("triggers", scope, async () => {
         const schema = connectionDatabaseMetadataSchema(connection, table.database, table.schema ?? undefined);
         const entries = exactTriggerOptions ? await api.listTriggers(connectionId, table.database, schema, table.name, undefined, exactTriggerOptions) : await api.listTriggers(connectionId, table.database, schema, table.name);
         // PostgreSQL returns one row per event. Trigger names are unique only within a relation.
@@ -86,5 +86,6 @@ export async function collectDictionaryHtmlCatalog(
   const entries = triggers.flatMap((items) => items ?? []);
   const reliableEmpty = !!connection?.db_type && nativeTriggerReaders.has(connection.db_type) && connection.driver_profile?.trim().toLowerCase() !== SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
   const showTriggerCount = triggers.length > 0 && triggers.every((items) => items !== null) && (entries.length > 0 || reliableEmpty);
-  return { catalog: [...routines.flatMap((items) => items ?? []), ...entries], showTriggerCount };
+  const showRoutineCount = routines.every((items) => items !== null);
+  return { catalog: [...routines.flatMap((items) => items ?? []), ...entries], showTriggerCount, showRoutineCount };
 }

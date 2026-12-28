@@ -272,7 +272,7 @@ describe("dictionary file formats", () => {
     const html = new TextDecoder().decode(vi.mocked(saveDataDictionaryFile).mock.calls[0]![1]);
     expect(html).toContain("<h3>Triggers</h3>");
     expect(html).toContain("shop.a / audit</a>");
-    expect(html).toContain("shop.b: denied");
+    expect(html).toContain("shop.b · Triggers — denied");
   });
 
   it("fails without saving if a strict HTML export cannot read the catalog", async () => {
@@ -297,7 +297,10 @@ describe("dictionary file formats", () => {
     }
     await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 1));
     const [, bytes] = vi.mocked(saveDataDictionaryFile).mock.calls[0]!;
-    expect(new TextDecoder().decode(bytes)).toContain("shop: Access denied for routines");
+    const html = new TextDecoder().decode(bytes);
+    expect(html).toContain("shop · Procedures / Functions — Access denied for routines");
+    expect(html).not.toContain("<h3>Procedures");
+    expect(html).not.toContain("<h3>Functions");
   });
 
   it("writes HTML with catalog entries and escaped read warnings in permissive mode", async () => {
@@ -311,8 +314,8 @@ describe("dictionary file formats", () => {
     expect(path).toBe(input.outputPath);
     expect(options.format).toBe("html");
     expect(html).toContain("shop.find_item");
-    expect(html).toContain("shop.a: Denied: &lt;role&gt;");
-    expect(html).not.toContain("Triggers");
+    expect(html).toContain("shop.a · Triggers — Denied: &lt;role&gt;");
+    expect(html).not.toContain("<h3>Triggers");
     expect(tracker.tasks.value[0]?.dictionaryWarnings).toBe(1);
   });
 

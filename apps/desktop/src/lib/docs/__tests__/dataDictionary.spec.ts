@@ -11,6 +11,7 @@ import {
   orderDictionaryTables,
   resolveDictionaryExportPath,
   toggleOrderedKey,
+  typeLabel,
   warningsForSelection,
   type DictionaryLayout,
   type DictionaryTable,
@@ -350,6 +351,22 @@ describe("drawTable cell baselines", () => {
     expect(tall).not.toBeNull();
     expect(Number(tall![2])).toBeCloseTo(shared, 1);
   });
+});
+
+it("omits MySQL storage limits without dropping declared lengths and decimal precision", () => {
+  const items = table({
+    name: "items",
+    columns: [
+      column({ name: "id", data_type: "int", numeric_precision: 10, numeric_scale: 0 }),
+      column({ name: "count", data_type: "bigint", numeric_precision: 19, numeric_scale: 0 }),
+      column({ name: "note", data_type: "text", character_maximum_length: 65535 }),
+      column({ name: "label", data_type: "varchar", character_maximum_length: 64 }),
+      column({ name: "price", data_type: "decimal", numeric_precision: 10, numeric_scale: 2 }),
+    ],
+  });
+  const [display] = displayDictionaryTables([items], "mysql");
+  expect(display!.columns.map(typeLabel)).toEqual(["int", "bigint", "text", "varchar(64)", "decimal(10,2)"]);
+  expect(items.columns[0]!.numeric_precision).toBe(10);
 });
 
 describe("PostgreSQL udt type labels", () => {

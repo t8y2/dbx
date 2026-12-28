@@ -1,6 +1,6 @@
 use super::*;
 fn running_task_id(fixture: &Fixture, access: &PlDebugAccess, execution_id: &str) -> String {
-    fixture.state.pl_routine.0.lock().unwrap()[&key(access, "conn", execution_id)].running_task_id.clone()
+    fixture.state.pl_routine.0.lock().unwrap().active[&key(access, "conn", execution_id)].running_task_id.clone()
 }
 
 mod deadline;
@@ -17,10 +17,11 @@ async fn expired_results_free_capacity_without_replaying_released_execution_ids(
     execute(fixture.state.clone(), &access, original.clone()).await.unwrap();
     {
         let mut entries = fixture.state.pl_routine.0.lock().unwrap();
-        entries.get_mut(&key(&access, "conn", "expired-0")).unwrap().completed_at = Some(Instant::now() - RESULT_TTL);
-        entries.get_mut(&key(&access, "conn", "expired-0")).unwrap().last_access = Instant::now() - RESULT_TTL;
+        entries.active.get_mut(&key(&access, "conn", "expired-0")).unwrap().completed_at =
+            Some(Instant::now() - RESULT_TTL);
+        entries.active.get_mut(&key(&access, "conn", "expired-0")).unwrap().last_access = Instant::now() - RESULT_TTL;
         for index in 1..128 {
-            entries.insert(
+            entries.active.insert(
                 key(&access, "conn", &format!("expired-{index}")),
                 Entry {
                     access: access.clone(),
@@ -43,12 +44,10 @@ async fn expired_results_free_capacity_without_replaying_released_execution_ids(
     );
     assert!(execute(fixture.state.clone(), &access, original).await.is_err());
     let entries = fixture.state.pl_routine.0.lock().unwrap();
-    assert_eq!(entries.len(), 129);
-    assert_eq!(entries.values().filter(|entry| !entry.released).count(), 1);
-    assert!(entries
-        .values()
-        .filter(|entry| entry.released)
-        .all(|entry| entry.data.is_empty() && entry.snapshot.get("outParams").is_none()));
+    assert_eq!(entries.active.len(), 1);
+    let receipts = &entries.receipts[&access.routine_owner_key()];
+    assert_eq!(receipts.len(), 128);
+    assert!(receipts.values().all(|entry| entry.snapshot.get("outParams").is_none()));
     assert_eq!(fixture.calls().iter().filter(|call| call["method"] == "pl_routine_execute").count(), 2);
     fixture.runtime.kill();
 }
@@ -64,9 +63,9 @@ async fn logout_releases_only_its_owners_results_and_keeps_execution_tombstones(
     revoke_web_owner(&fixture.state, "logged-out");
     assert!(execute(fixture.state.clone(), &owner, request).await.is_err());
     let entries = fixture.state.pl_routine.0.lock().unwrap();
-    assert!(entries[&key(&owner, "conn", "owner-call")].released);
-    assert!(!entries[&key(&neighbor, "conn", "neighbor-call")].released);
-    assert_eq!(entries.len(), 2);
+    assert!(entries.receipt(&key(&owner, "conn", "owner-call")).is_some());
+    assert!(!entries.active[&key(&neighbor, "conn", "neighbor-call")].released);
+    assert_eq!(entries.active.len(), 1);
     fixture.runtime.kill();
 }
 
@@ -79,14 +78,14 @@ async fn retained_page_status_keeps_old_results_readable_without_another_executi
     let previous_access = Instant::now() - Duration::from_secs(60);
     {
         let mut entries = fixture.state.pl_routine.0.lock().unwrap();
-        let entry = entries.get_mut(&identity).unwrap();
+        let entry = entries.active.get_mut(&identity).unwrap();
         entry.completed_at = Some(Instant::now() - RESULT_TTL);
         entry.last_access = previous_access;
     }
     assert_eq!(status(&fixture.state, &access, "conn", "open-page").unwrap()["executionOutcome"], "succeeded");
     let entries = fixture.state.pl_routine.0.lock().unwrap();
-    assert!(!entries[&identity].released);
-    assert!(entries[&identity].last_access > previous_access);
+    assert!(!entries.active[&identity].released);
+    assert!(entries.active[&identity].last_access > previous_access);
     assert_eq!(fixture.calls().iter().filter(|call| call["method"] == "pl_routine_execute").count(), 1);
     fixture.runtime.kill();
 }
@@ -120,7 +119,7 @@ async fn admission_rejections_prove_no_dispatch_without_creating_execution_recor
     {
         let mut entries = fixture.state.pl_routine.0.lock().unwrap();
         for index in 0..128 {
-            entries.insert(
+            entries.active.insert(
                 key(&access, "conn", &format!("retained-{index}")),
                 Entry {
                     access: access.clone(),
@@ -351,6 +350,35 @@ async fn unconfirmed_session_cancel_keeps_the_result_and_retires_the_original_se
     .is_err());
     assert!(!fixture.calls().iter().any(|call| call["method"] == "execute_query"));
     std::fs::write(fixture.directory.path().join("calls.jsonl.ack"), "ready").unwrap();
+    fixture.runtime.kill();
+}
+
+#[tokio::test]
+async fn pre_dispatch_disconnect_finishes_the_call_without_reusing_the_broken_connection() {
+    let fixture = Fixture::with_mode("lookup_disconnect").await;
+    let access = PlDebugAccess::desktop();
+    let request = fixture.request("lookup");
+    let snapshot = execute(fixture.state.clone(), &access, request.clone()).await.unwrap();
+    assert_eq!(snapshot["state"], "ended");
+    assert_eq!(snapshot["executionOutcome"], "not_started");
+    assert_eq!(snapshot["connectionSafety"], "unverified");
+    assert!(fixture.state.pool_handle(&fixture.pool_key).await.is_none());
+    assert_eq!(status(&fixture.state, &access, "conn", "lookup").unwrap(), snapshot);
+    assert_eq!(execute(fixture.state.clone(), &access, request).await.unwrap(), snapshot);
+    assert_eq!(fixture.calls().iter().filter(|call| call["method"] == "pl_routine_execute").count(), 1);
+    fixture.runtime.kill();
+}
+
+#[tokio::test]
+async fn pre_dispatch_disconnect_keeps_manual_transaction_uncertainty() {
+    let fixture = Fixture::with_mode("lookup_disconnect").await;
+    let access = PlDebugAccess::desktop();
+    let request = fixture.manual_request("manual-lookup").await;
+    let snapshot = execute(fixture.state.clone(), &access, request).await.unwrap();
+    assert_eq!(snapshot["state"], "unknown");
+    assert_eq!(snapshot["executionOutcome"], "not_started");
+    assert_eq!(snapshot["transactionSessionEndReason"], "connection_unverified");
+    assert!(!fixture.state.transaction_sessions.read().await.contains_key("stop-tx"));
     fixture.runtime.kill();
 }
 

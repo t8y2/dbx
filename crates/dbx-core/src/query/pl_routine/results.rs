@@ -13,10 +13,12 @@ pub struct PlRoutineResultPage {
 
 pub fn page(state: &AppState, access: &PlDebugAccess, request: &PlRoutineResultPage) -> Result<Value, String> {
     let mut entries = state.pl_routine.0.lock().unwrap_or_else(|error| error.into_inner());
-    expire_results(&mut entries);
-    let entry = entries
-        .get_mut(&key(access, &request.connection_id, &request.execution_id))
-        .ok_or("The original ordinary execution is not available")?;
+    entries.expire_results();
+    let identity = key(access, &request.connection_id, &request.execution_id);
+    if entries.receipt(&identity).is_some_and(|receipt| receipt.connection == request.connection_id) {
+        return Err("The original ordinary results were released".into());
+    }
+    let entry = entries.active.get_mut(&identity).ok_or("The original ordinary execution is not available")?;
     if entry.released {
         return Err("The original ordinary results were released".into());
     }

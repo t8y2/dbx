@@ -88,23 +88,47 @@ impl Entry {
     }
 }
 
-fn expire_results(entries: &mut HashMap<(String, String, String), Entry>) {
-    for entry in entries.values_mut() {
-        if !entry.released
-            && entry.completed_at.is_some_and(|finished| finished.elapsed() >= RESULT_TTL)
-            && entry.last_access.elapsed() >= RESULT_TTL
-        {
+// Released calls keep a status receipt for late waiters and replay prevention.
+// Only the bounded active set participates in expiry and admission scans.
+#[derive(Default)]
+struct Executions {
+    active: HashMap<ExecutionKey, Entry>,
+    receipts: HashMap<String, HashMap<String, Receipt>>,
+}
+
+struct Receipt {
+    connection: String,
+    snapshot: Value,
+}
+
+impl Executions {
+    fn receipt(&self, (owner, _, execution): &ExecutionKey) -> Option<&Receipt> {
+        self.receipts.get(owner)?.get(execution)
+    }
+
+    fn expire_results(&mut self) {
+        self.active.retain(|(owner, connection, execution), entry| {
+            let Some(finished) = entry.completed_at else { return true };
+            if !entry.released && (finished.elapsed() < RESULT_TTL || entry.last_access.elapsed() < RESULT_TTL) {
+                return true;
+            }
             entry.release_results();
-        }
+            self.receipts
+                .entry(owner.clone())
+                .or_default()
+                .insert(execution.clone(), Receipt { connection: connection.clone(), snapshot: entry.snapshot.take() });
+            false
+        });
     }
 }
 
 pub fn revoke_web_owner(state: &AppState, token: &str) {
     let mut entries = state.pl_routine.0.lock().unwrap_or_else(|error| error.into_inner());
-    for entry in entries.values_mut().filter(|entry| entry.access.is_web_owner(token)) {
+    for entry in entries.active.values_mut().filter(|entry| entry.access.is_web_owner(token)) {
         state.running_queries.cancel(&entry.running_task_id);
         entry.release_results();
     }
+    entries.expire_results();
     state
         .pl_routine
         .1
@@ -114,7 +138,7 @@ pub fn revoke_web_owner(state: &AppState, token: &str) {
 }
 
 #[derive(Default)]
-pub struct PlRoutineRegistry(Mutex<HashMap<ExecutionKey, Entry>>, Mutex<HashMap<ExecutionKey, EarlyCancel>>);
+pub struct PlRoutineRegistry(Mutex<Executions>, Mutex<HashMap<ExecutionKey, EarlyCancel>>);
 
 fn key(access: &PlDebugAccess, connection: &str, execution: &str) -> ExecutionKey {
     (access.routine_owner_key(), connection.into(), execution.into())
@@ -132,8 +156,11 @@ pub fn cancel(
     }
     let identity = key(access, connection, execution);
     let entries = state.pl_routine.0.lock().unwrap_or_else(|error| error.into_inner());
-    if let Some(entry) = entries.get(&identity) {
+    if let Some(entry) = entries.active.get(&identity) {
         return &entry.scope == scope && state.running_queries.cancel(&entry.running_task_id);
+    }
+    if entries.receipt(&identity).is_some() {
+        return false;
     }
     let mut pending = state.pl_routine.1.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(entry) = pending.get(&identity) {
@@ -355,13 +382,15 @@ pub fn submit(
     let scope = PlRoutineCancelScope::from(&request);
     let (registered, running_task_id) = {
         let mut entries = state.pl_routine.0.lock().unwrap_or_else(|error| error.into_inner());
-        expire_results(&mut entries);
-        if entries.keys().any(|key| key.0 == identity.0 && key.2 == identity.2 && key.1 != identity.1) {
+        entries.expire_results();
+        if entries.receipt(&identity).is_some()
+            || entries.active.keys().any(|key| key.0 == identity.0 && key.2 == identity.2 && key.1 != identity.1)
+        {
             return Err(
                 BackendError::from_legacy_backend("executionId belongs to another original ordinary call").into()
             );
         }
-        if let Some(entry) = entries.get(&identity) {
+        if let Some(entry) = entries.active.get(&identity) {
             if entry.request != frozen {
                 return Err(
                     BackendError::from_legacy_backend("executionId conflicts with the original ordinary call").into()
@@ -371,7 +400,7 @@ pub fn submit(
         }
         validate(&request).map_err(|error| BackendError::from_rejected_before_dispatch(&error))?;
         // 已释放的身份只用于拒绝业务重放，不占用活动结果额度。
-        if entries.values().filter(|entry| entry.completed_at.is_none() || !entry.released).count() >= 128 {
+        if entries.active.len() >= 128 {
             return Err(BackendError::from_rejected_before_dispatch(
                 "Close unused routine result tabs before starting another call",
             )
@@ -390,7 +419,7 @@ pub fn submit(
         if early.remove(&identity).is_some_and(|pending| pending.scope == scope) {
             registered.token().cancel();
         }
-        entries.insert(
+        entries.active.insert(
             identity.clone(),
             Entry {
                 access: access.clone(),
@@ -428,29 +457,28 @@ pub fn submit(
             }
         };
         snapshot["executionId"] = json!(request.execution_id);
-        snapshot["state"] =
-            json!(if snapshot["executionOutcome"] == "unknown" || snapshot["connectionSafety"] == "unverified" {
-                "unknown"
-            } else {
-                "ended"
-            });
+        // A failed lookup can retire the auto-commit connection before the routine
+        // was invoked. Keep that warning without turning a known outcome into a pending call.
+        let not_started = snapshot["executionOutcome"] == "not_started" && request.txn_session_id.is_none();
+        let unverified = snapshot["connectionSafety"] == "unverified";
+        let terminal = snapshot["executionOutcome"] != "unknown" && (!unverified || not_started);
+        snapshot["state"] = json!(if terminal { "ended" } else { "unknown" });
         let data = snapshot
             .as_object_mut()
             .and_then(|object| object.remove("resultData"))
             .and_then(|value| value.as_array().cloned())
             .unwrap_or_default();
-        let terminal = snapshot["state"] != "unknown";
         if terminal && matches!(snapshot["executionOutcome"].as_str(), Some("succeeded" | "failed" | "cancelled")) {
             snapshot["elapsedMs"] = json!(started_at.elapsed().as_millis() as u64);
         }
-        if terminal {
+        if terminal && !unverified {
             registered.finish_with_database_result::<()>(&Ok(()));
         } else {
             drop(registered);
         }
         {
             let mut entries = app.pl_routine.0.lock().unwrap_or_else(|error| error.into_inner());
-            if let Some(entry) = entries.get_mut(&id) {
+            if let Some(entry) = entries.active.get_mut(&id) {
                 if entry.released {
                     snapshot
                         .as_object_mut()
@@ -489,7 +517,7 @@ impl PlRoutineSubmission {
             let timed_out = tokio::time::timeout_at(sent_at + wait, notified).await.is_err();
             if timed_out {
                 let mut entries = state.pl_routine.0.lock().unwrap_or_else(|error| error.into_inner());
-                if let Some(entry) = entries.get_mut(&identity).filter(|entry| entry.completed_at.is_none()) {
+                if let Some(entry) = entries.active.get_mut(&identity).filter(|entry| entry.completed_at.is_none()) {
                     entry.snapshot["waitExpired"] = json!(true);
                     return Ok(entry.snapshot.clone());
                 }
@@ -642,13 +670,16 @@ pub fn status(
     execution_id: &str,
 ) -> Result<Value, String> {
     let mut entries = state.pl_routine.0.lock().unwrap_or_else(|error| error.into_inner());
-    expire_results(&mut entries);
+    entries.expire_results();
+    let identity = key(access, connection_id, execution_id);
+    if let Some(entry) = entries.active.get_mut(&identity) {
+        entry.last_access = Instant::now();
+        return Ok(entry.snapshot.clone());
+    }
     entries
-        .get_mut(&key(access, connection_id, execution_id))
-        .map(|entry| {
-            entry.last_access = Instant::now();
-            entry.snapshot.clone()
-        })
+        .receipt(&identity)
+        .filter(|receipt| receipt.connection == connection_id)
+        .map(|receipt| receipt.snapshot.clone())
         .ok_or_else(|| "The original ordinary execution is not available".into())
 }
 
@@ -659,9 +690,12 @@ pub fn release(
     execution_id: &str,
 ) -> Result<(), String> {
     let mut entries = state.pl_routine.0.lock().unwrap_or_else(|error| error.into_inner());
-    let entry = entries
-        .get_mut(&key(access, connection_id, execution_id))
-        .ok_or("The original ordinary execution is not available")?;
+    let identity = key(access, connection_id, execution_id);
+    if entries.receipt(&identity).is_some_and(|receipt| receipt.connection == connection_id) {
+        return Ok(());
+    }
+    let entry = entries.active.get_mut(&identity).ok_or("The original ordinary execution is not available")?;
     entry.release_results();
+    entries.expire_results();
     Ok(())
 }

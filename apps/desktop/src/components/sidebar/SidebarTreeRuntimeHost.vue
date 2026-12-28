@@ -9802,7 +9802,8 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       });
     }
     if ((node.type === "procedure" && !isPackageMember) || ((currentDatabaseType() === "oracle" || currentDatabaseType() === "oceanbase-oracle") && (connectionStore.getConfig(node.connectionId ?? "")?.driver_profile ?? "").trim().toLowerCase() !== "oci")) {
-      items.push({ label: t(node.type === "function" ? "routineExecution.functionTitle" : "contextMenu.executeProcedure"), action: openProcedureExecution, icon: Play });
+      const executeAction = node.type === "function" ? "routineExecution.functionTitle" : "contextMenu.executeProcedure";
+      items.push({ sidebarActionId: executeAction, label: t(executeAction), action: openProcedureExecution, icon: Play });
     }
     if (!isPackageMember && currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
       items.push({ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });

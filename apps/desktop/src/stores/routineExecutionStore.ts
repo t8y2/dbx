@@ -169,6 +169,8 @@ export const useRoutineExecutionStore = defineStore("routine-execution", () => {
   function scheduleStatus(id: string, workspace: RoutineExecutionWorkspace, executionId: string) {
     if (disposed || workspaces.value[id] !== workspace || workspace.executionId !== executionId || closes.has(workspace)) return;
     stopPolling(id);
+    // Pre-dispatch failures have no result pages to keep alive.
+    if (workspace.snapshot?.state === "ended" && workspace.snapshot.executionOutcome === "not_started") return;
     const keepingResults = workspace.phase === "ready" && workspace.snapshot?.state === "ended";
     if (!keepingResults && !["running", "stopping", "unknown"].includes(workspace.phase)) return;
     polls.set(

@@ -23,7 +23,8 @@ async fn released_identities_do_not_exhaust_new_calls_or_allow_business_replay()
                 last_access: Instant::now(),
             };
             entry.release_results();
-            entries.insert(key(&access, "conn", &format!("retired-{index}")), entry);
+            entries.active.insert(key(&access, "conn", &format!("retired-{index}")), entry);
+            entries.expire_results();
         }
     }
     let next = execute(fixture.state.clone(), &access, fixture.request("next-call")).await;
@@ -33,7 +34,13 @@ async fn released_identities_do_not_exhaust_new_calls_or_allow_business_replay()
     assert_eq!(next.unwrap()["executionOutcome"], "succeeded");
     assert!(replay.is_err());
     assert_eq!(call_count, 2);
+    let receipt = status(&fixture.state, &access, "conn", "original-call").unwrap();
+    assert_eq!(receipt["state"], "ended");
+    assert!(receipt.get("outParams").is_none());
+    assert!(status(&fixture.state, &access, "another", "original-call").is_err());
+    assert!(release(&fixture.state, &access, "another", "original-call").is_err());
+    release(&fixture.state, &access, "conn", "original-call").unwrap();
     let entries = fixture.state.pl_routine.0.lock().unwrap();
-    assert_eq!(entries.len(), 4098);
-    assert_eq!(entries.values().filter(|entry| !entry.released).count(), 1);
+    assert_eq!(entries.active.len(), 1);
+    assert_eq!(entries.receipts[&access.routine_owner_key()].len(), 4097);
 }

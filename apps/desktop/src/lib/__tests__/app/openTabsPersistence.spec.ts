@@ -32,6 +32,20 @@ describe("openTabsPersistence originalSql round-trip", () => {
     expect(restored.activeTabId).toBe(draft.id);
   });
 
+  it("skips pending creation targets and routines in both tab persistence and SQL spill", () => {
+    const sql = "x".repeat(MAX_PERSISTED_TAB_SQL_CHARS + 1);
+    const tabs = [
+      queryTab({ id: "routine", mode: "pl-routine", sql }),
+      queryTab({ id: "job", nativeJobCreationTargets: [], sql }),
+      queryTab({ id: "query", queryCreation: { targets: [] }, sql }),
+      queryTab({ id: "structure", structureCreationTargets: [], sql }),
+      queryTab({ id: "selected", queryCreation: { targets: [], selected: 0 }, sql }),
+    ];
+    const { savedTabs, spills } = planOpenTabSqlSpill(tabs);
+    expect(savedTabs.map((tab) => tab.id)).toEqual(["selected"]);
+    expect(spills.map((spill) => spill.tabId)).toEqual(["selected"]);
+  });
+
   it("persists bookmarks for drafts and clean files before file content hydrates", () => {
     const tabs = [queryTab({ sql: "a\nb\nc", editorBookmarks: [2, 3] }), queryTab({ id: "file", sql: "a\nb\nc", originalSql: "a\nb\nc", savedSqlId: "saved-example", editorBookmarks: [3] })];
     const saved = serializeOpenTabs(tabs);

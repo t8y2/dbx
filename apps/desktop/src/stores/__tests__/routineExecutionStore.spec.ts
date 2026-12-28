@@ -89,6 +89,24 @@ describe("ordinary routine execution", () => {
     expect(store.workspaces.tab?.snapshot?.executionOutcome).toBe("succeeded");
   });
 
+  it("stops polling after a failed auto-commit lookup and waits for an explicit new execution", async () => {
+    vi.useFakeTimers();
+    const store = await prepared();
+    api.plRoutineExecute.mockImplementationOnce(async ({ executionId }) => ended(executionId, { executionOutcome: "not_started", connectionSafety: "unverified", executionError: "Lost connection during lookup" }));
+    await store.start("tab");
+    const workspace = store.workspaces.tab!;
+    const original = workspace.executionId;
+    expect(workspace.phase).toBe("ready");
+    expect(workspace.snapshot?.connectionSafety).toBe("unverified");
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(api.plRoutineStatus).not.toHaveBeenCalled();
+    expect(api.plRoutineExecute).toHaveBeenCalledOnce();
+    await store.start("tab");
+    expect(api.plRoutineReleaseResults).toHaveBeenCalledWith("c", original);
+    expect(workspace.executionId).not.toBe(original);
+    expect(workspace.snapshot?.executionOutcome).toBe("succeeded");
+  });
+
   it("sends no call when production confirmation is dismissed", async () => {
     getConfig.mockReturnValue({ id: "c", name: "Production", is_production: true });
     const store = await prepared();

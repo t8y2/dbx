@@ -29,6 +29,7 @@ def handle(req):
         if mode=='held':
             while not pathlib.Path(sys.argv[1]+'.finish').exists(): time.sleep(.01)
         result={'executionOutcome':'cancelled' if mode=='cancelled' else 'succeeded','executionStopped':True,'resourcesReleased':True,'businessError':None,'outParams':[{'name':'O','mode':'OUT','type':'CLOB','state':'value','resultRef':{'generation':'g','resultId':'r','encoding':'utf16','length':4}}],'resultData':[{'generation':'g','resultId':'r','encoding':'utf16','length':4,'data':'A\U0001f600B'}],'output':'done','outputComplete':True}
+        if mode=='lookup_disconnect': result={'executionOutcome':'not_started','executionError':'Connection lost during lookup','connectionSafety':'unverified'}
         if mode=='resources': result.update(connectionSafety='unverified',resourcesReleased=False)
     elif method=='pl_routine_cancel':
         cancelled.set()

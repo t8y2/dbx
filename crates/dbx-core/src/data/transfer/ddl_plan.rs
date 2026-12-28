@@ -257,17 +257,8 @@ pub(super) async fn prepare_table_ddl(
         if source_columns.is_some() && source_ddl_was_read {
             source_definition = Some(source_ddl.clone());
         }
-        // KingbaseES reports its identifier quote on the live Agent pool. In
-        // MySQL mode its native DDL uses backticks, which the PostgreSQL
-        // schema rewriter would otherwise leave pointing at the source.
-        let kingbase_uses_backticks = source_ddl_was_read
-            && *source_db_type == DatabaseType::Kingbase
-            && matches!(
-                state.pool_handle(source_pool_key).await,
-                Some(PoolKind::Agent(client)) if client.identifier_quote() == Some("`")
-            );
-        // Keep the PostgreSQL planner and statement splitter on PG identifiers.
-        let source_ddl = if source_ddl_was_read && (source_quote == Some("`") || kingbase_uses_backticks) {
+        // Keep the existing PostgreSQL planner and statement splitter on PG identifiers.
+        let source_ddl = if source_ddl_was_read && source_quote == Some("`") {
             opengauss::normalize_opengauss_ddl(&source_ddl)
         } else {
             std::borrow::Cow::Borrowed(source_ddl.as_str())

@@ -1,7 +1,7 @@
 use dbx_core::{
-    connection::AppState,
+    connection::{AppState, PoolKind},
     models::connection::{ConnectionConfig, DatabaseType},
-    transfer::{execute_on_pool, execute_read_on_pool, TransferRequest},
+    transfer::{execute_on_pool, execute_read_on_pool, preview_transfer_ownership, TransferContent, TransferRequest},
     transfer_runner::run_transfer,
 };
 use serde_json::{json, Value};
@@ -72,6 +72,28 @@ async fn live_kingbase_cross_schema_empty_target() {
                 ], "mode": "append", "batchSize": 2, "quoteTargetColumnNames": true,
             }))
             .unwrap();
+            if request.create_table {
+                let mut preview_request = request.clone();
+                preview_request.content = TransferContent::StructureOnly;
+                let preview = Box::pin(preview_transfer_ownership(
+                    &state,
+                    &preview_request,
+                    &DatabaseType::Kingbase,
+                    &DatabaseType::Kingbase,
+                    &src,
+                    &dst,
+                ))
+                .await?;
+                let structure = preview.structure.ok_or("Missing structure preview")?;
+                let Some(PoolKind::Agent(client)) = state.pool_handle(&dst).await else {
+                    return Err("Expected a Kingbase Agent pool".into());
+                };
+                let quote = client.identifier_quote().ok_or("Missing target identifier quote")?;
+                let expected = format!("CREATE TABLE {quote}{target_schema}{quote}.{quote}items{quote}");
+                if !structure.sql.contains(&expected) {
+                    return Err(format!("Expected {expected} in preview: {}", structure.sql));
+                }
+            }
             let mut errors = Vec::new();
             let result = Box::pin(run_transfer(
                 state.clone(),

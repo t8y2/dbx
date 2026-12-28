@@ -12,11 +12,13 @@ vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () 
 vi.mock("@/stores/transferTaskStore", () => ({ useTransferTaskStore: () => ({ initFromStorage: vi.fn() }) }));
 vi.mock("@/stores/connectionStore", () => {
   const connections = ["source", "target"].map((id) => ({ id, name: id, db_type: "mysql" }));
+  connections.push({ id: "pg", name: "pg", db_type: "postgres" });
   return { useConnectionStore: () => ({ connections, getConfig: (id: string) => connections.find((c) => c.id === id), ensureConnected: vi.fn() }) };
 });
-vi.mock("@/composables/useDatabaseOptions", () => ({ fetchNamespaceOptionsForConnection: async () => ["db"], namespaceOptionsAreSchemas: () => false }));
+vi.mock("@/composables/useDatabaseOptions", () => ({ fetchNamespaceOptionsForConnection: async (id: string) => (id === "pg" ? ["db", "archive"] : ["db"]), namespaceOptionsAreSchemas: () => false }));
 vi.mock("@/lib/backend/api", () => ({
-  listTables: async () => [{ name: "orders", table_type: "TABLE" }],
+  listSchemas: async () => ["public"],
+  listTables: async (_id: string, database: string) => [{ name: database === "archive" ? "history" : "orders", table_type: "TABLE" }],
   listObjects: async () => [],
   previewTransferOwnership: async () => ({ missingOwners: [], targetOwner: "" }),
 }));
@@ -24,9 +26,13 @@ vi.mock("@/components/transfer/DataTransferProgressDialog.vue", () => ({ default
 vi.mock("@/components/editor/SqlPreviewPanel.vue", () => ({ default: () => null }));
 vi.mock("@/components/diff/SchemaDiffDeployStep.vue", () => ({ default: () => null }));
 vi.mock("@/components/transfer/TransferTaskTree.vue", () => ({ default: () => null }));
-vi.mock("@/components/transfer/ObjectSelectionTree.vue", () => ({ default: () => null }));
+vi.mock("@/components/transfer/ObjectSelectionTree.vue", () => ({
+  default: ({ groups, modelValue }: { groups: { kind: string; items: string[] }[]; modelValue: Record<string, string[]> }) => h("output", { "data-selected": (modelValue.TABLE ?? []).join() }, groups.find((g) => g.kind === "TABLE")?.items.join()),
+}));
 vi.mock("@/components/connection/ConnectionTreeSelect.vue", () => ({ default: () => null }));
-vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", () => ({ default: () => null }));
+vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", () => ({
+  default: ({ options, "onUpdate:modelValue": update }: { options: string[]; "onUpdate:modelValue": (value: string) => void }) => (options.includes("archive") ? h("button", { id: "switch-db", onClick: () => update("archive") }, "archive") : null),
+}));
 vi.mock("@/components/editor/DangerConfirmDialog.vue", () => ({ default: () => null }));
 vi.mock("@/components/ui/dialog", async () => {
   const { defineComponent, h } = await import("vue");
@@ -41,13 +47,14 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 let app: App;
-function mountDialog() {
+function mountDialog(source = "source") {
   const open = ref(true);
   app = createApp(() =>
     h(DataTransferDialog, {
       open: open.value,
       "onUpdate:open": (value: boolean) => (open.value = value),
-      prefillConnectionId: "source",
+      prefillConnectionId: source,
+      prefillDatabase: source === "pg" ? "db" : undefined,
       prefillTargetConnectionId: "target",
       prefillTables: ["orders"],
     }),
@@ -73,6 +80,15 @@ afterEach(() => {
   document.body.innerHTML = "";
   localStorage.clear();
   vi.clearAllMocks();
+});
+
+it("reloads tables and clears the selection when two PostgreSQL databases share public", async () => {
+  mountDialog("pg");
+  const tree = () => document.querySelector("output");
+  await vi.waitFor(() => expect(tree()?.dataset.selected).toBe("orders"));
+  document.querySelector<HTMLButtonElement>("#switch-db")!.click();
+  await vi.waitFor(() => expect(tree()?.textContent).toBe("history"));
+  expect(tree()?.dataset.selected).toBe("");
 });
 
 describe("data transfer window preference", () => {

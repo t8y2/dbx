@@ -885,6 +885,10 @@ watch(sourceDatabase, async (db) => {
     skipSourceDatabaseWatch.value = false;
     return;
   }
+  objectGroups.value = {};
+  selectedObjects.value = {};
+  loadingObjects.value = false;
+  sourceSchemas.value = [];
   tableFilters.value = {};
   targetTableNames.value = {};
   if (isTransferDatabaseSelected(db)) {
@@ -897,10 +901,14 @@ watch(sourceDatabase, async (db) => {
       sourceSchema.value = database;
     } else if (isSchemaAware(config?.db_type)) {
       // A saved task loaded meanwhile owns the schema; this chain must not apply its default over it.
+      const previousSchema = sourceSchema.value;
       const isCancelled = taskLoadTracker.watchGuard();
-      await loadSchemas(sourceConnectionId.value, database, "source", pendingSourceSchemaPrefill.value, isCancelled);
-      if (isCancelled()) return;
+      const preferredSchema = pendingSourceSchemaPrefill.value;
       pendingSourceSchemaPrefill.value = "";
+      await loadSchemas(sourceConnectionId.value, database, "source", preferredSchema, isCancelled);
+      if (isCancelled() || sourceDatabase.value !== db) return;
+      // Switching between two public schemas does not trigger the schema watcher.
+      if (sourceSchema.value === previousSchema) await loadObjects(isCancelled);
     } else {
       sourceSchema.value = database;
     }

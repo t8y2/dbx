@@ -2856,10 +2856,76 @@ public final class DamengAgent extends AbstractJdbcAgent {
                         ));
                     }
                 }
+            } catch (SQLException error) {
+                // 部分 DM8 的 ALL_TAB_COLUMNS.DATA_TYPE 依赖无法解析的 SF_GET_TYPE_WITH_LENGTH。
+                // JDBC 驱动直接读取系统目录，不再经过同样依赖该函数的 USER/DBA_TAB_COLUMNS。
+                if (!isMissingColumnTypeFunction(error)) throw error;
+                try {
+                    result = columnsFromJdbcMetadata(schema, table, pkColumns, identityColumns);
+                } catch (Exception fallbackError) {
+                    if (fallbackError != error) fallbackError.addSuppressed(error);
+                    throw fallbackError;
+                }
+                // 不要把不可见或未匹配的表误报成没有列的表。
+                if (result.isEmpty()) throw error;
             }
             fillMissingColumnComments(schema, table, result);
             return result;
         });
+    }
+
+    private static boolean isMissingColumnTypeFunction(SQLException error) {
+        if (isDamengConnectionError(error) || isTimeoutError(error)) return false;
+        boolean missing = false;
+        for (Throwable cause : error) {
+            if (!(cause instanceof SQLException sql)) continue;
+            if (isConnectionError(sql)) return false;
+            if (sql.getErrorCode() == -2207
+                && coalesce(sql.getMessage()).toUpperCase(Locale.ROOT).contains("SF_GET_TYPE_WITH_LENGTH")) {
+                missing = true;
+            }
+        }
+        return missing;
+    }
+
+    private List<ColumnInfo> columnsFromJdbcMetadata(
+        String schema, String table, Set<String> pkColumns, Set<String> identityColumns
+    ) throws Exception {
+        DatabaseMetaData metadata = requireConnected().getMetaData();
+        List<ColumnInfo> result = new ArrayList<>();
+        String ownerPattern = escapeJdbcMetadataPattern(metadata, schema);
+        String tablePattern = escapeJdbcMetadataPattern(metadata, table);
+        try (ResultSet rs = metadata.getColumns(null, ownerPattern, tablePattern, "%")) {
+            while (rs.next()) {
+                // JDBC 接收的是模式串，不能把相似名称的表或其他模式的列混入结构编辑器。
+                if (!schema.equals(rs.getString("TABLE_SCHEM")) || !table.equals(rs.getString("TABLE_NAME"))) continue;
+                String name = rs.getString("COLUMN_NAME");
+                String base = rs.getString("TYPE_NAME");
+                Integer size = intObject(rs, "COLUMN_SIZE");
+                Integer scale = intObject(rs, "DECIMAL_DIGITS");
+                String type = base.toUpperCase(Locale.ROOT);
+                Integer precision = switch (type) {
+                    case "NUMBER", "NUMERIC", "DECIMAL" -> size;
+                    default -> null;
+                };
+                Integer charLen = switch (type) {
+                    case "VARCHAR", "VARCHAR2", "CHAR", "NVARCHAR2", "NCHAR" -> size;
+                    default -> null;
+                };
+                // 达梦 JDBC 的 DECIMAL_DIGITS 可能包含字符列的原始 SCALE，单位未知时不猜测。
+                String charUsed = charLen != null && Integer.valueOf(0).equals(scale) ? "B" : null;
+                String dataType = formatDataType(base, precision, scale, size, charLen, charUsed, null);
+                String comment = rs.getString("REMARKS");
+                String defaultValue = readLongColumn(rs, "COLUMN_DEF");
+                boolean nullable = "YES".equalsIgnoreCase(rs.getString("IS_NULLABLE"));
+                boolean identity = identityColumns.contains(name) || "YES".equalsIgnoreCase(rs.getString("IS_AUTOINCREMENT"));
+                result.add(new ColumnInfo(
+                    name, dataType, nullable, defaultValue, pkColumns.contains(name), identity ? "identity" : null,
+                    comment, precision, scale, charLen
+                ));
+            }
+        }
+        return result;
     }
 
     private Set<String> identityColumns(String schema, String table) {

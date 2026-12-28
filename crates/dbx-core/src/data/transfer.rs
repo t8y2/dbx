@@ -4714,6 +4714,30 @@ fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     format!("'{}'", trimmed.replace('\'', "''"))
 }
 
+/// PostgreSQL reports a default as an expression. Kept are the constants and the current time, which
+/// MySQL can say too; a sequence, a function or a default of a type that takes none is left out.
+fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
+    static CONSTANT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r#"(?s)\A\(?('(?:[^']|'')*'|-?[0-9.]+)\)?(?:::[a-zA-Z_ ."]+(?:\([0-9, ]+\))?)?\z"#)
+            .expect("valid constant regex")
+    });
+    static NOW: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"\A(?:NOW\(\)|(?:CURRENT_TIMESTAMP|LOCALTIMESTAMP)(?:\([0-6]\))?)\z").expect("valid time regex")
+    });
+    let (base, digits) = target_type.split_once('(').unwrap_or((target_type, ""));
+    match base.trim().to_ascii_uppercase().as_str() {
+        "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "BLOB" | "LONGBLOB" | "JSON" => None,
+        "TINYINT" if value.eq_ignore_ascii_case("true") => Some("1".into()),
+        "TINYINT" if value.eq_ignore_ascii_case("false") => Some("0".into()),
+        "DATETIME" if NOW.is_match(&value.to_ascii_uppercase()) => Some(match digits {
+            "" => "CURRENT_TIMESTAMP".into(),
+            digits => format!("CURRENT_TIMESTAMP({digits}"),
+        }),
+        // A backslash is an ordinary character in PostgreSQL's constants.
+        _ => CONSTANT.captures(value).map(|found| found[1].replace('\\', r"\\")),
+    }
+}
+
 fn dameng_to_postgres_default(value: &str, target_type: &str) -> Option<String> {
     static STRING_LITERAL: std::sync::LazyLock<Regex> =
         std::sync::LazyLock::new(|| Regex::new(r"\A'([^'\x00]|'')*'\z").expect("valid string literal regex"));
@@ -4762,6 +4786,9 @@ fn column_default_clause(
         let default_value = column.column_default.as_deref()?.trim();
         if default_value.is_empty() {
             return None;
+        }
+        if is_postgres_transfer_dialect(source_db) {
+            return postgres_to_mysql_default(default_value, target_type).map(|value| format!("DEFAULT {value}"));
         }
         return Some(format!("DEFAULT {}", format_mysql_default_literal(default_value, &column.data_type)));
     }
@@ -5968,6 +5995,13 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             }
         }
         serde_json::Value::String(s) => {
+            // PostgreSQL's text protocol spells bytes `\x…`. Every target below knows `0x…`.
+            let prefixed = column_type
+                .filter(|kind| is_binary_transfer_column_type(kind))
+                .and_then(|_| s.strip_prefix(r"\x"))
+                .filter(|hex| is_postgres_bytea_hex_payload(hex))
+                .map(|hex| format!("0x{hex}"));
+            let s = prefixed.as_ref().unwrap_or(s);
             if *db_type == DatabaseType::Db2 {
                 return db2::string_literal(s, column_type);
             }
@@ -5998,7 +6032,9 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             if let Some(temporal_literal) = format_oracle_temporal_sql_literal(s, db_type, column_type) {
                 return temporal_literal;
             }
-            if *db_type == DatabaseType::H2 && column_type.is_some_and(is_binary_transfer_column_type) {
+            if matches!(db_type, DatabaseType::H2 | DatabaseType::Sqlite)
+                && column_type.is_some_and(is_binary_transfer_column_type)
+            {
                 if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
                     if hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                         return format!("X'{hex}'");
@@ -6739,6 +6775,16 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
     // `CHAR(1)` — every transferred value was blank-padded to the declared width and
     // anything longer than a single character was rejected outright. A real `char`
     // column still reports `character`, so it keeps taking the CHAR arm.
+    if is_postgres_transfer_dialect(source_db) && *target_db == DatabaseType::Mysql {
+        // MySQL keeps no decimals of a number and no fraction of a second unless the type says so.
+        let digits = t.split(['(', ')']).nth(1).and_then(|digits| digits.trim().parse::<u8>().ok()).unwrap_or(6);
+        match base.split(' ').next().unwrap_or(base) {
+            "numeric" | "decimal" if !t.contains('(') => return "DECIMAL(65,30)".into(),
+            "timestamp" | "timestamptz" if digits > 0 => return format!("DATETIME({digits})"),
+            "time" | "timetz" if digits > 0 => return format!("TIME({digits})"),
+            _ => {}
+        }
+    }
     base = match base {
         "character varying" => "varchar",
         _ => base.split(' ').next().unwrap_or(base).trim(),
@@ -6966,7 +7012,8 @@ pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &
         },
         "bytea" => match target_db {
             target_db if is_postgres_transfer_dialect(target_db) => "BYTEA".into(),
-            DatabaseType::Mysql => "BLOB".into(),
+            // A bytea holds up to 1 GiB, a BLOB of MySQL 64 KiB.
+            DatabaseType::Mysql => "LONGBLOB".into(),
             _ => "BLOB".into(),
         },
         "json" | "jsonb" => match target_db {
@@ -31964,8 +32011,53 @@ SELECT 1 FROM dual"#
         );
         assert_eq!(
             map_column_type("timestamp with time zone", &DatabaseType::Postgres, &DatabaseType::Mysql),
-            "DATETIME"
+            "DATETIME(6)"
         );
+    }
+
+    #[test]
+    fn postgres_defaults_are_left_out_of_mysql_when_it_cannot_say_them() {
+        for (value, target, expected) in [
+            ("'it''s; new'::character varying", "VARCHAR(20)", Some("'it''s; new'")),
+            (r"'C:\tmp'::text", "VARCHAR(20)", Some(r"'C:\\tmp'")),
+            ("0.5", "DECIMAL(10,2)", Some("0.5")),
+            ("(-1)", "INT", Some("-1")),
+            ("'-1'::integer", "INT", Some("'-1'")),
+            ("true", "TINYINT(1)", Some("1")),
+            ("now()", "DATETIME(6)", Some("CURRENT_TIMESTAMP(6)")),
+            ("CURRENT_TIMESTAMP", "DATETIME", Some("CURRENT_TIMESTAMP")),
+            ("nextval('boats_nr_seq'::regclass)", "INT", None),
+            ("'{}'::jsonb", "JSON", None),
+            ("'none'::text", "TEXT", None),
+            ("lower('A'::text)", "VARCHAR(20)", None),
+            ("'a'::text || 'b'::text", "VARCHAR(20)", None),
+        ] {
+            assert_eq!(postgres_to_mysql_default(value, target).as_deref(), expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn postgres_columns_keep_their_digits_and_bytes_in_mysql() {
+        for (source, target) in [
+            ("timestamp without time zone", "DATETIME(6)"),
+            ("timestamp(3) without time zone", "DATETIME(3)"),
+            ("timestamp(0) without time zone", "DATETIME"),
+            ("time without time zone", "TIME(6)"),
+            ("numeric", "DECIMAL(65,30)"),
+            ("numeric(20,6)", "DECIMAL(20,6)"),
+            ("bytea", "LONGBLOB"),
+        ] {
+            assert_eq!(map_column_type(source, &DatabaseType::Postgres, &DatabaseType::Mysql), target, "{source}");
+        }
+        for (target, kind, literal) in [
+            (DatabaseType::Mysql, "LONGBLOB", "0x00ff10"),
+            (DatabaseType::Sqlite, "BLOB", "X'00ff10'"),
+            (DatabaseType::SqlServer, "VARBINARY(MAX)", "0x00ff10"),
+            (DatabaseType::Postgres, "BYTEA", "decode('00ff10', 'hex')"),
+            (DatabaseType::Mysql, "TEXT", r"'\\x00ff10'"),
+        ] {
+            assert_eq!(escape_value_typed(&json!(r"\x00ff10"), &target, Some(kind)), literal, "{target:?}");
+        }
     }
 
     #[test]

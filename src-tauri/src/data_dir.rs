@@ -711,10 +711,10 @@ mod tests {
         write_worker_secret_key_policy(dir.path(), SecretKeyPolicy::ManagedDataDir).unwrap();
         #[cfg(unix)]
         let parent = dir.path().join("database-backups");
-        let path = super::worker_secret_key_policy_path(dir.path());
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
+            let path = super::worker_secret_key_policy_path(dir.path());
             // An exclusive handle on the existing record makes the rename fail
             // deterministically (sharing violation) without relying on attributes.
             let holder = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();

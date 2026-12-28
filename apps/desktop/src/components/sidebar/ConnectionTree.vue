@@ -4255,7 +4255,9 @@ defineExpose({
 
 .sticky-database-header,
 .sticky-connection-header {
-  background-color: var(--sidebar);
+  /* Wallpaper and translucent-surface modes tint --sidebar with alpha; sticky
+     headers sit over scrolling tree rows and need an opaque surface. */
+  background-color: var(--sidebar-solid, var(--sidebar));
   container-type: inline-size;
   overflow: clip;
 }

@@ -405,7 +405,7 @@ import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDataba
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
 import { APP_CUSTOM_UI_COLOR_DEFS, APP_THEME_PALETTES, type AppCornerStyle, type AppCustomUiColors, type AppThemeAppearance, type AppThemeMode, type AppThemePalette } from "@/lib/app/appTheme";
 import { BACKGROUND_IMAGE_DISPLAY_MODES, BACKGROUND_IMAGE_STORAGE_LIMIT_BYTES, defaultBackgroundImageSettings, normalizeBackgroundImageDisplayMode, type BackgroundImageSettings } from "@/lib/app/appBackgroundImage";
-import { isNativeWindowTransparencyActive, normalizeTranslucentSurfacesSettings, TRANSLUCENT_SURFACES_MAX_OPACITY, TRANSLUCENT_SURFACES_MIN_OPACITY, type TranslucentSurfacesSettings } from "@/lib/app/translucentSurfaces";
+import { defaultTranslucentSurfacesSettings, isNativeWindowTransparencyActive, normalizeTranslucentSurfacesSettings, TRANSLUCENT_SURFACES_MAX_OPACITY, TRANSLUCENT_SURFACES_MIN_OPACITY, type TranslucentSurfacesSettings } from "@/lib/app/translucentSurfaces";
 import {
   editorSettingsDraftChanged,
   editorSettingsDraftFromSettings,
@@ -3415,6 +3415,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
     editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
     editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
+    editTranslucentSurfaces.value = defaultTranslucentSurfacesSettings();
     editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
     editActiveCustomThemeId.value = DEFAULT_EDITOR_SETTINGS.activeCustomThemeId;
     editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
@@ -3604,6 +3605,7 @@ function resetAllDefaults() {
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
   editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
   editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
+  editTranslucentSurfaces.value = defaultTranslucentSurfacesSettings();
   editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
   editActiveCustomThemeId.value = DEFAULT_EDITOR_SETTINGS.activeCustomThemeId;
   editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;

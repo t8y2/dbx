@@ -13480,6 +13480,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "Не различать",
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
     sidebarPreloadSqlServerLinkedServers: "Предзагружать связанные серверы SQL Server",
+    colorizeConnectionSidebar: "Окрашивать фон боковой панели по цвету подключения",
+    colorizeConnectionSidebarDescription: "Показывать в боковой панели цвет конфигурации подключения. Цвета вкладок и пользовательских групп настраиваются отдельно.",
     sidebarPreloadSqlServerLinkedServersDescription: "Если отключено, при разворачивании подключения SQL Server перечисление связанных серверов пропускается, а загрузка выполняется при разворачивании группы «Связанные серверы».",
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",

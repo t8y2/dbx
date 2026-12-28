@@ -254,6 +254,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "queryResultsOnRight",
     "crossWindowTabDragPreviewEnabled",
     "tabGroupMode",
+    "colorizeConnectionSidebar",
     "colorizeConnectionTabs",
     "colorizeConnectionTabsScope",
     "tabSortMode",

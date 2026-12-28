@@ -12843,6 +12843,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "Aucune distinction",
     duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
     sidebarPreloadSqlServerLinkedServers: "Précharger les serveurs liés SQL Server",
+    colorizeConnectionSidebar: "Colorer l’arrière-plan de la barre latérale selon la couleur de la connexion",
+    colorizeConnectionSidebarDescription: "Afficher la couleur de la configuration de connexion dans la barre latérale. Les couleurs des onglets et des groupes personnalisés sont configurables indépendamment.",
     sidebarPreloadSqlServerLinkedServersDescription: "Une fois désactivé, l’énumération des serveurs liés est ignorée lors de l’expansion d’une connexion SQL Server ; les serveurs liés sont chargés à l’ouverture du groupe « Serveurs liés ».",
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",

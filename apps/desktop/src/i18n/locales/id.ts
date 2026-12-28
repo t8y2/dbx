@@ -11504,6 +11504,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "Tidak dibedakan",
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
     sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
+    colorizeConnectionSidebar: "Bedakan latar belakang sidebar berdasarkan warna koneksi",
+    colorizeConnectionSidebarDescription: "Tampilkan warna konfigurasi koneksi di sidebar. Warna tab dan warna grup kustom diatur secara terpisah.",
     sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",

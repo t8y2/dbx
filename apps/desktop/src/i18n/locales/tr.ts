@@ -10570,6 +10570,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "Ayrım yok",
     duplicateTabTitleModeNoneDescription: "Otomatik olarak sıra numarası veya bağlantı adı son eki eklemez; özgün başlığı korur (manuel olarak ayarlanmış özel son ekler yine de görüntülenir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server Bağlı Sunucularını Önceden Yükle",
+    colorizeConnectionSidebar: "Kenar çubuğu arka planını bağlantı rengine göre renklendir",
+    colorizeConnectionSidebarDescription: "Bağlantı yapılandırmasının rengini kenar çubuğunda göster. Sekme rengi ve özel grup rengi ayrı olarak ayarlanır.",
     sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
     searchFontStack: "Yazı tiplerini arayın veya girin, virgülle ayrılmış",
     queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",

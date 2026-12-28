@@ -10676,6 +10676,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "Fərqləndirmə yoxdur",
     duplicateTabTitleModeNoneDescription: "Avtomatik olaraq nömrə və ya bağlantı adı şəkilçisi əlavə etmir və orijinal başlığı saxlayır (əl ilə təyin edilmiş fərdi şəkilçilər yenə də göstərilir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
+    colorizeConnectionSidebar: "Yan panelin fonunu bağlantı rənginə görə fərqləndir",
+    colorizeConnectionSidebarDescription: "Yan paneldə bağlantı konfiqurasiyasının rəngini göstər. Tab rəngi və xüsusi qrup rəngi ayrıca təyin olunur.",
     sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",

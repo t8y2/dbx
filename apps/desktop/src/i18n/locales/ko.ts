@@ -11981,6 +11981,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "구분 안 함",
     duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server 연결된 서버 미리 로드",
+    colorizeConnectionSidebar: "연결 색상별로 사이드바 배경 구분",
+    colorizeConnectionSidebarDescription: "사이드바에 연결 구성의 색상을 표시합니다. 탭 색상과 사용자 지정 그룹 색상은 별도로 설정됩니다.",
     sidebarPreloadSqlServerLinkedServersDescription: "끄면 SQL Server 연결을 펼칠 때 연결된 서버 열거를 건너뛰고, '연결된 서버' 그룹을 펼칠 때 로드합니다.",
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",

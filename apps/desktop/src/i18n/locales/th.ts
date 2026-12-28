@@ -13837,6 +13837,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "ไม่แยกแยะ",
     duplicateTabTitleModeNoneDescription: "จะไม่เพิ่มหมายเลขลำดับหรือคำต่อท้ายชื่อการเชื่อมต่อโดยอัตโนมัติ และคงชื่อเดิมไว้ (คำต่อท้ายแบบกำหนดเองที่ตั้งไว้ด้วยตนเองจะยังคงแสดงอยู่)",
     sidebarPreloadSqlServerLinkedServers: "โหลดลิงก์เซิร์ฟเวอร์ SQL Server ล่วงหน้า",
+    colorizeConnectionSidebar: "แยกสีพื้นหลังแถบด้านข้างตามสีการเชื่อมต่อ",
+    colorizeConnectionSidebarDescription: "แสดงสีของการกำหนดค่าการเชื่อมต่อในแถบด้านข้าง สีแท็บและสีกลุ่มที่กำหนดเองจะตั้งค่าแยกกัน",
     sidebarPreloadSqlServerLinkedServersDescription: "เมื่อปิดใช้งาน การขยายการเชื่อมต่อ SQL Server จะข้ามการแจกแจงลิงก์เซิร์ฟเวอร์ และจะโหลดเมื่อขยายกลุ่ม “ลิงก์เซิร์ฟเวอร์” เท่านั้น",
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",

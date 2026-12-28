@@ -12158,6 +12158,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "Sin distinción",
     duplicateTabTitleModeNoneDescription: "No añade automáticamente un número de orden ni un sufijo con el nombre de la conexión; conserva el título original (los sufijos personalizados establecidos manualmente seguirán apareciendo).",
     sidebarPreloadSqlServerLinkedServers: "Precargar servidores vinculados de SQL Server",
+    colorizeConnectionSidebar: "Colorear el fondo de la barra lateral según el color de la conexión",
+    colorizeConnectionSidebarDescription: "Mostrar el color de la configuración de la conexión en la barra lateral. Los colores de las pestañas y los colores de los grupos personalizados se configuran de forma independiente.",
     sidebarPreloadSqlServerLinkedServersDescription: "Si se desactiva, al expandir una conexión de SQL Server se omite la enumeración de servidores vinculados y se cargan al expandir el grupo «Servidores vinculados».",
     searchFontStack: "Buscar o introducir fuentes, separadas por comas",
     queryResultsOnRight: "Mostrar los resultados de la consulta a la derecha",

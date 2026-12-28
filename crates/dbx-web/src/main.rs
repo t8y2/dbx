@@ -1,3 +1,8 @@
+// The web binary proves Send for the same nested driver futures as dbx-core
+// and dbx-mcp. Crate limits are not inherited. A shallower limit forces the
+// nightly solver to repeatedly rebuild overflowing proofs during codegen.
+#![recursion_limit = "256"]
+
 mod auth;
 mod captcha;
 mod credentials;
@@ -734,6 +739,14 @@ async fn serve() -> Result<(), String> {
         .route("/connection/connect-info", post(routes::connection::connect_db_with_info))
         .route("/connection/database-info", post(routes::connection::connected_database_info))
         .route("/connection/database-info/save", post(routes::connection::save_connection_database_info))
+        .route(
+            "/connection/postgres-schema-rename/target",
+            post(routes::connection::capture_postgres_schema_rename_target),
+        )
+        .route(
+            "/connection/postgres-schema-rename/preferences",
+            post(routes::connection::save_postgres_schema_rename_preferences),
+        )
         .route("/connection/write-unlock", post(routes::connection::unlock_connection_writes))
         .route("/connection/write-unlock/lock", post(routes::connection::lock_connection_writes))
         .route("/connection/write-unlock/state", post(routes::connection::connection_write_unlock_state))
@@ -1542,6 +1555,7 @@ async fn serve() -> Result<(), String> {
             "/export/query-result/progress/{exportId}",
             get(routes::query_result_export::query_result_export_progress),
         )
+        .route("/export/query-result/status/{exportId}", get(routes::query_result_export::query_result_export_status))
         .route(
             "/export/query-result/download/{exportId}",
             get(routes::query_result_export::query_result_export_download)
@@ -1679,6 +1693,7 @@ async fn serve() -> Result<(), String> {
         .route("/cloud-sync/snippet/forget-passphrase", post(routes::cloud_sync::forget_snippet_saved_passphrase))
         .route("/cloud-sync/snippet/settings", post(routes::cloud_sync::snippet_sync_settings))
         .route("/cloud-sync/snippet/save-id", post(routes::cloud_sync::save_snippet_sync_id))
+        .route("/cloud-sync/snippet/initialize-id", post(routes::cloud_sync::initialize_snippet_sync_id))
         .route("/cloud-sync/snippet/retry-legacy-cleanup", post(routes::cloud_sync::retry_snippet_legacy_cleanup))
         .route("/cloud-sync/snippet/upload", post(routes::cloud_sync::snippet_sync_upload))
         .route("/cloud-sync/snippet/inspect", post(routes::cloud_sync::snippet_sync_inspect))

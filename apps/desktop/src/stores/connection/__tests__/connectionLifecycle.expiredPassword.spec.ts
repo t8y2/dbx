@@ -51,10 +51,13 @@ function createHarness(initialConfig: ConnectionConfig) {
   const getConfig = (id: string) => connections.value.find((c) => c.id === id);
   const status = createConnectionStatus(getConfig, vi.fn());
   const persistConnections = vi.fn().mockResolvedValue(undefined);
+  const scheduleRelationalNavigationInitialization = vi.fn();
   const rebuildTreeNodes = vi.fn();
   const applyOracleConnectMode = vi.fn((_id: string, _mode: ConnectionConfig["oracle_connection_type"], fingerprint: string) => fingerprint);
 
   const lifecycle = createConnectionLifecycle({
+    runConnectionConfigWrite: (_connectionId, write) => write(),
+    scheduleRelationalNavigationInitialization,
     findConnectionNode: () => null,
     status,
     clearConnectionRootMetadataLoad: vi.fn(),
@@ -89,7 +92,7 @@ function createHarness(initialConfig: ConnectionConfig) {
     recordSidebarSearchConnectionFailure: vi.fn(),
   });
 
-  return { lifecycle, connections, connectedIds, persistConnections, applyOracleConnectMode, status };
+  return { lifecycle, connections, connectedIds, persistConnections, scheduleRelationalNavigationInitialization, applyOracleConnectMode, status };
 }
 
 beforeEach(() => {
@@ -104,7 +107,7 @@ beforeEach(() => {
 describe("connectionLifecycle Oracle expired password flow", () => {
   it("prompts, resets, retries via connectDbWithInfo, and preserves oracleConnectVariant for default Oracle connections", async () => {
     const config = defaultOracleConfig();
-    const { lifecycle, connections, connectedIds, persistConnections, applyOracleConnectMode } = createHarness(config);
+    const { lifecycle, connections, connectedIds, persistConnections, scheduleRelationalNavigationInitialization, applyOracleConnectMode } = createHarness(config);
 
     backend.connectDbWithInfo.mockRejectedValueOnce(new Error("Oracle connection failed: ORA-28001: the password has expired")).mockResolvedValueOnce({ id: config.id, oracleConnectVariant: "sid" });
 
@@ -123,13 +126,14 @@ describe("connectionLifecycle Oracle expired password flow", () => {
     expect(backend.changeExpiredPassword).toHaveBeenCalledWith(expect.objectContaining({ id: config.id, db_type: "oracle", username: "app_user" }), "NewOraclePass_123!");
     expect(applyOracleConnectMode).toHaveBeenCalledWith(config.id, "sid", expect.any(String));
     expect(connectedIds.value.has(config.id)).toBe(true);
-    expect(persistConnections).toHaveBeenCalled();
+    expect(persistConnections).toHaveBeenCalledWith([expect.objectContaining({ id: config.id, password: "NewOraclePass_123!", save_password: true })]);
     expect(connections.value[0]?.password).toBe("NewOraclePass_123!");
+    expect(scheduleRelationalNavigationInitialization).toHaveBeenCalledExactlyOnceWith(config.id);
   });
 
   it("propagates ORA-28001 when the user cancels the expired-password prompt on a default Oracle connection", async () => {
     const config = defaultOracleConfig();
-    const { lifecycle, connectedIds, status } = createHarness(config);
+    const { lifecycle, connectedIds, persistConnections, scheduleRelationalNavigationInitialization, status } = createHarness(config);
 
     backend.connectDbWithInfo.mockRejectedValueOnce(new Error("Oracle connection failed: ORA-28001: the password has expired"));
     expiredPasswordPrompt.requestPasswordReset.mockResolvedValueOnce(null);
@@ -138,6 +142,8 @@ describe("connectionLifecycle Oracle expired password flow", () => {
     expect(backend.connectDbWithInfo).toHaveBeenCalledTimes(1);
     expect(backend.changeExpiredPassword).not.toHaveBeenCalled();
     expect(connectedIds.value.has(config.id)).toBe(false);
+    expect(persistConnections).not.toHaveBeenCalled();
+    expect(scheduleRelationalNavigationInitialization).not.toHaveBeenCalled();
     expect(status.connectionErrors.value[config.id]).toContain("ORA-28001");
   });
 });

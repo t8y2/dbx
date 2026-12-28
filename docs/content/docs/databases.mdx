@@ -97,8 +97,16 @@ Redis, MongoDB, search, vector, HBase, configuration-center, and message-queue w
 ### Backup and Export
 
 - [Database Export](/en/docs/database-export) is a capability-driven logical SQL export
-- [Database Backup](/en/docs/database-backup) currently schedules consistent MySQL, PostgreSQL, and openGauss backups in Desktop only
+- [Database Backup](/en/docs/database-backup) currently schedules consistent MySQL, PostgreSQL, and openGauss backups in Desktop and Web
 - Cloud Sync and configuration export migrate DBX settings, not business database contents
+
+### Object Navigation
+
+With a tree row focused, press the Menu key or `Shift+F10` to open its context menu, then `Esc` to close it.
+
+Relational databases provide a single scope or **All** at their database, catalog, and schema levels. Advanced view groups objects by type below the selector, while simple view keeps ordinary objects flat. Both views share directory sources and caches. The browser initially uses a known default or **All**. It then restores a valid saved selection. **All** marks each object's scope. Open pages and SQL sessions keep their execution targets while you browse. The tree shows actual object counts once each directory finishes loading and displays permission and other load errors as they occur.
+
+Open administration tools from the connection menu and saved queries from the SQL Library. Enable **Show tools and saved queries in the object tree** under editor settings to show the user and job shortcuts and saved queries in the tree. Saved connection preferences still control which shortcuts appear.
 
 ### Native Job and Scheduler Management
 
@@ -154,7 +162,7 @@ For a partial or unknown result, use **Read again**, **Correct draft**, and **Ch
 
 ### Desktop and Docker/Web
 
-Both runtimes share most Rust core query, metadata, and safety policy, but are not feature-identical. Local SQL folders, system file selection, Deep Links, local CLI Agents, and scheduled database backup are Desktop-only. Web files, drivers, and Agents live in the server data directory.
+Both runtimes share most Rust core query, metadata, and safety policy, but are not feature-identical. Local SQL folders, system file selection, Deep Links, and local CLI Agents are Desktop-only. Web files, drivers, and Agents live in the server data directory.
 
 ## Default Ports and Connection URLs
 

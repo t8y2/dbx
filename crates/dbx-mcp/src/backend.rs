@@ -459,6 +459,15 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, schema, sql, options);
         Err("SQL batch execution is not supported by this backend.".to_string())
     }
+    /// Backends without a local pool can only use metadata for the selected database.
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        let info = connection.database_info.as_ref()?;
+        let known_database = info.current_database.as_deref().or(connection.database.as_deref());
+        if known_database.unwrap_or_default() != database {
+            return None;
+        }
+        info.compatibility_mode.clone()
+    }
     /// Dialect-aware execution plan for a batch script, computed the way the core
     /// will split it (including the SQL Server agent `GO`-batch splitter), so the
     /// MCP pre-check's transaction-entry decision never diverges from the core.
@@ -1837,6 +1846,10 @@ impl DbxBackend for LocalBackend {
         drop(registered);
         let results = executed?;
         Ok(results.into_iter().map(BatchStatementResult::from).collect())
+    }
+
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        dbx_core::data::sql_file_import::sql_file_compatibility_mode(&self.state, &connection.id, database).await
     }
 
     async fn execution_plan(

@@ -8,7 +8,9 @@ pub mod mysql_data_charset_policy;
 mod mysql_data_charset_tests;
 pub mod object_cache;
 pub mod oracle_datapump;
+mod parameter_defaults;
 pub mod pl_debug;
+pub mod pl_routine;
 pub mod plugin_data;
 pub mod plugin_plan;
 pub mod query_cancel;
@@ -1049,6 +1051,10 @@ pub fn statement_split_database_type(config: &ConnectionConfig) -> DatabaseType 
         DatabaseType::ClickHouse
     } else if let Some(database_type) = crate::schema::jdbc_common_external_driver_database_type(config) {
         database_type
+    } else if config.db_type == DatabaseType::Jdbc
+        && crate::sql::sql_file_parsing_dialect(config, DatabaseType::Jdbc) == DatabaseType::Dameng
+    {
+        DatabaseType::Dameng
     } else {
         config.db_type
     }
@@ -7617,7 +7623,30 @@ pub async fn begin_manual_transaction(
     schema: Option<&str>,
     catalog: Option<&str>,
 ) -> Result<String, String> {
-    begin_transaction_session(state, connection_id, database, schema, catalog, false).await
+    begin_transaction_session(state, connection_id, database, schema, catalog, false, None).await
+}
+
+/// Begin the ordinary Oracle-family transaction on its own Agent session and
+/// bind it to the originating editor workspace.
+pub async fn begin_manual_transaction_for_workspace(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: Option<&str>,
+    catalog: Option<&str>,
+    workspace_client_session_id: &str,
+) -> Result<String, String> {
+    if workspace_client_session_id.is_empty() || workspace_client_session_id.len() > 128 {
+        return Err("A valid routine workspace is required".into());
+    }
+    if !matches!(
+        connection_database_type(state, connection_id).await,
+        Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+    ) {
+        return Err("Workspace transactions require an Oracle-family connection".into());
+    }
+    begin_transaction_session(state, connection_id, database, schema, catalog, false, Some(workspace_client_session_id))
+        .await
 }
 
 /// Start a read-only, repeatable snapshot for a database backup.
@@ -7626,7 +7655,7 @@ pub async fn begin_database_backup_snapshot(
     connection_id: &str,
     database: &str,
 ) -> Result<String, String> {
-    begin_transaction_session(state, connection_id, database, None, None, true).await
+    begin_transaction_session(state, connection_id, database, None, None, true, None).await
 }
 
 /// Schema discovery runs before a PostgreSQL snapshot is handed to its caller.
@@ -7807,6 +7836,7 @@ async fn begin_transaction_session(
     schema: Option<&str>,
     catalog: Option<&str>,
     consistent_snapshot: bool,
+    workspace_client_session_id: Option<&str>,
 ) -> Result<String, String> {
     let schema = normalize_execution_schema(schema);
     if !consistent_snapshot && connection_database_type(state, connection_id).await == Some(DatabaseType::SqlServer) {
@@ -7980,6 +8010,7 @@ async fn begin_transaction_session(
     let txn_session_id = uuid::Uuid::new_v4().to_string();
     let session = TransactionSession {
         mysql_data_charset,
+        workspace_client_session_id: workspace_client_session_id.map(str::to_owned),
         sqlserver: None,
         connection: Arc::new(tokio::sync::Mutex::new(txn_conn)),
         pool_key: pool_key.clone(),
@@ -8135,16 +8166,37 @@ pub async fn keep_manual_transaction_alive(
 struct ManualTransactionBusyGuard<'a> {
     state: &'a AppState,
     txn_session_id: &'a str,
+    armed: bool,
 }
 
 impl<'a> ManualTransactionBusyGuard<'a> {
     fn new(state: &'a AppState, txn_session_id: &'a str) -> Self {
-        Self { state, txn_session_id }
+        Self { state, txn_session_id, armed: true }
+    }
+
+    async fn complete(&mut self) {
+        let mut sessions = self.state.transaction_sessions.write().await;
+        let should_watch = if let Some(session) = sessions.get_mut(self.txn_session_id) {
+            session.busy = false;
+            session.last_activity = std::time::Instant::now();
+            true
+        } else {
+            false
+        };
+        // Disarm while the map is locked so Drop cannot clear a later operation's busy flag.
+        self.armed = false;
+        drop(sessions);
+        if should_watch {
+            spawn_txn_idle_watcher(self.state, self.txn_session_id.to_string());
+        }
     }
 }
 
 impl Drop for ManualTransactionBusyGuard<'_> {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
         // A dropped future cannot await, so retry the non-blocking lock briefly
         // instead of leaving the session wedged when a poller happens to hold it.
         for _ in 0..100 {
@@ -9348,6 +9400,24 @@ mod tests {
     use tokio::time::timeout;
 
     #[test]
+    fn jdbc_file_grammar_applies_editor_priority_after_driver_resolution() {
+        for (url, profile, driver, grammar) in [
+            ("jdbc:h2:mem:test", "postgres", DatabaseType::Jdbc, DatabaseType::Postgres),
+            ("jdbc:postgresql://db", "mysql", DatabaseType::Postgres, DatabaseType::Mysql),
+            ("jdbc:sqlserver://db", "postgres", DatabaseType::SqlServer, DatabaseType::Postgres),
+        ] {
+            let config = serde_json::from_value(serde_json::json!({
+                "id": "c", "name": "test", "db_type": "jdbc", "host": "localhost", "port": 0,
+                "username": "", "password": "", "driver_profile": profile, "connection_string": url,
+            }))
+            .unwrap();
+            let resolved = crate::query::statement_split_database_type(&config);
+            assert_eq!(resolved, driver, "{url}");
+            assert_eq!(crate::sql::sql_file_parsing_dialect(&config, resolved), grammar, "{url}");
+        }
+    }
+
+    #[test]
     fn mysql_session_lost_message_keeps_the_statement_error() {
         let message = mysql_session_lost_message(
             Some("Input/output error: Driver error: Connection to the server is closed."),
@@ -9810,6 +9880,7 @@ mod tests {
                 "snapshot".to_string(),
                 TransactionSession {
                     mysql_data_charset: None,
+                    workspace_client_session_id: None,
                     sqlserver: None,
                     connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Postgres(Box::new(connection)))),
                     pool_key: "conn-1".to_string(),
@@ -10988,6 +11059,7 @@ for line in sys.stdin:
     pub(super) fn idle_test_session(idle_timeout: Duration) -> TransactionSession {
         TransactionSession {
             mysql_data_charset: None,
+            workspace_client_session_id: None,
             sqlserver: None,
             connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
             pool_key: "conn-1".to_string(),
@@ -11116,10 +11188,12 @@ for line in sys.stdin:
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -13247,6 +13321,44 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn jdbc_dameng_execution_plan_keeps_anonymous_blocks_whole() {
+        let block = "BEGIN x := 1; y := 2; END;";
+        for (profile, url) in [
+            ("dm", ""),
+            ("dm6-custom", "__DBX_SAVED_CREDENTIAL__:jdbc"),
+            ("dameng", "jdbc:proxy:test"),
+            ("dm8", "jdbc:dm://localhost:5236"),
+            ("", "jdbc:DM8://localhost:5236"),
+        ] {
+            let mut config = test_connection_config(DatabaseType::Jdbc);
+            config.driver_profile = Some(profile.to_string());
+            config.connection_string = Some(url.to_string());
+            let grammar = statement_split_database_type(&config);
+            assert_eq!(grammar, DatabaseType::Dameng, "{profile}");
+            for separator in ["\n", "\n/\n"] {
+                let sql = format!("{block}{separator}SELECT 2;");
+                let plan = query_execution_plan(&sql, Some(grammar), false);
+                assert_eq!(plan.statements, vec![block, "SELECT 2"], "{profile}");
+                let manual = crate::sql::split_sql_statements_for_database_with_compatibility(&sql, grammar, None);
+                assert_eq!(manual, plan.statements);
+            }
+        }
+
+        let mut proxied = test_connection_config(DatabaseType::Jdbc);
+        proxied.connection_string = Some("jdbc:proxy:test".into());
+        proxied.jdbc_driver_class = Some("dm.jdbc.driver.DmDriver".into());
+        assert_eq!(statement_split_database_type(&proxied), DatabaseType::Dameng);
+
+        let mut other = test_connection_config(DatabaseType::Jdbc);
+        other.driver_profile = Some("dm".to_string());
+        for url in ["jdbc:h2:mem:test", "jdbc:h2:mem:dameng", "jdbc:dml://localhost/db"] {
+            other.connection_string = Some(url.to_string());
+            assert_eq!(statement_split_database_type(&other), DatabaseType::Jdbc, "{url}");
+            assert_ne!(crate::sql::sql_file_parsing_dialect(&other, DatabaseType::Jdbc), DatabaseType::Dameng);
+        }
+    }
+
+    #[test]
     fn jdbc_oracle_execution_plan_keeps_plsql_units_whole() {
         let mut oracle = test_connection_config(DatabaseType::Jdbc);
         oracle.connection_string = Some("jdbc:oracle:thin:@//127.0.0.1:1521/FREEPDB1".to_string());
@@ -14021,6 +14133,7 @@ done
             "txn-test".to_string(),
             TransactionSession {
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: None,
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::ExternalDriver {
                     session,
@@ -14777,10 +14890,12 @@ done
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -15958,6 +16073,7 @@ for line in sys.stdin:
             txn_session_id.clone(),
             TransactionSession {
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: None,
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Agent {
                     client: Arc::new(crate::db::agent_driver::PooledAgentClient::new(client)),
@@ -16023,6 +16139,7 @@ for line in sys.stdin:
             mysql_txn_id.clone(),
             TransactionSession {
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: None,
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
                 pool_key: "mysql-conn".to_string(),

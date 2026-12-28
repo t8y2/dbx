@@ -81,6 +81,8 @@ export function hasMultipleExecutionTargets(sql: string, databaseType?: Database
   return splitSqlStatementRanges(sql, databaseType, parameterOptions).length > 1;
 }
 
+export type SoftStatementRanges = Map<RawStatement, RawStatement[]>;
+
 export interface RawStatement {
   /** Start offset (inclusive) of whitespace that can still target this statement. */
   hitFrom: number;
@@ -813,8 +815,9 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
         const isOraclePlSql = typeof resolvedOraclePlSqlStatementEnd === "number";
         const isSapHanaScriptBlock = isSapHanaScriptBlockDatabase(databaseType) && statementStart !== -1 && startsWithSapHanaScriptBlock(sql.slice(statementStart, i), databaseType);
         const isFirebirdRoutineBlock = isFirebirdRoutineBlockDatabase(databaseType) && statementStart !== -1 && startsWithFirebirdRoutineBlock(sql.slice(statementStart, i));
+        const isSqliteTriggerBlock = isSqliteTriggerBlockDatabase(databaseType) && statementStart !== -1 && startsWithSqliteTriggerBlock(sql.slice(statementStart, i));
         const isDb2RoutineBlock = isDb2RoutineBlockDatabase(databaseType) && statementStart !== -1 && db2RoutineBlockStartsUpTo(i);
-        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock || isDb2RoutineBlock) {
+        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock || isSqliteTriggerBlock || isDb2RoutineBlock) {
           markContent(i);
           if (isOraclePlSql && i + 1 < resolvedOraclePlSqlStatementEnd) {
             i += 1;
@@ -825,6 +828,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
             continue;
           }
           if (isFirebirdRoutineBlock && !firebirdRoutineBlockIsComplete(sql.slice(statementStart, i + 1))) {
+            i += 1;
+            continue;
+          }
+          if (isSqliteTriggerBlock && !sqliteTriggerBlockIsComplete(sql.slice(statementStart, i + 1))) {
             i += 1;
             continue;
           }
@@ -874,7 +881,7 @@ export function firstStatementStartingAfter(ranges: readonly { from: number }[],
  * The returned range covers only the statement's own text (no trailing `;`),
  * which lets the editor highlight a tight preview range.
  */
-export function statementRangeAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, parsed?: RawStatement[]): SqlTextRange | null {
+export function statementRangeAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, parsed?: RawStatement[], cachedSoftRanges?: SoftStatementRanges): SqlTextRange | null {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   const pos = clampCursor(sql, cursorPos);
   if (isCursorOnBlankLine(sql, pos)) return null;
@@ -884,7 +891,7 @@ export function statementRangeAtCursor(sql: string, cursorPos: number, databaseT
   const start = Math.max(0, firstStatementStartingAfter(statements, pos) - 1);
   for (let index = start; index < statements.length && index <= start + 1; index += 1) {
     const statement = statements[index];
-    const softRanges = splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions);
+    const softRanges = cachedSoftRanges?.get(statement) ?? splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions);
     // Cursor inside the statement body, including the exact start/end.
     if (pos >= statement.from && pos <= statement.to) {
       return rangeForCursorInSoftRanges(sql, softRanges, pos) ?? rangeFor(statement, sql);
@@ -902,7 +909,7 @@ export function statementRangeAtCursor(sql: string, cursorPos: number, databaseT
     if (pos >= statement.hitFrom && pos < statement.from && (sql.slice(pos, statement.from).trim() === "" || (isHttpJsonRestDatabaseType(databaseType) && isElasticsearchRequestPreamble(sql.slice(statement.hitFrom, statement.from))))) {
       const previous = statements[index - 1];
       if (previous && isCursorInTrailingDelimiterGap(sql, previous.to, pos)) {
-        const previousSoftRanges = splitStatementRangeAtSoftStarts(sql, previous, databaseType, parameterOptions);
+        const previousSoftRanges = cachedSoftRanges?.get(previous) ?? splitStatementRangeAtSoftStarts(sql, previous, databaseType, parameterOptions);
         return rangeForCursorInSoftRanges(sql, previousSoftRanges, pos) ?? rangeFor(previousSoftRanges[previousSoftRanges.length - 1] ?? previous, sql);
       }
       return rangeForCursorInSoftRanges(sql, softRanges, pos) ?? rangeFor(statement, sql);
@@ -973,6 +980,7 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
   if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) return [statement];
   if (isSapHanaScriptBlockStatement(statement.sql, databaseType)) return [statement];
   if (isFirebirdRoutineBlockStatement(statement.sql, databaseType)) return [statement];
+  if (isSqliteTriggerBlockDatabase(databaseType) && startsWithSqliteTriggerBlock(statement.sql)) return [statement];
   if (isDb2RoutineBlockStatement(statement.sql, databaseType)) return [statement];
   // Routine bodies contain top-level-looking SET/INSERT/SELECT lines that are not independent statements.
   if (isMysqlRoutineBlockDatabase(databaseType) && startsWithMysqlRoutineBlock(statement.sql, parameterOptions, databaseType)) return [statement];
@@ -1054,6 +1062,10 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
     }
 
     if (currentBodyKeyword === "ALTER" && isMysqlAlterTableTruncatePartitionContinuation(sql, boundaries[boundaries.length - 1].from, lineStart.from, lineStart.keyword, databaseType)) {
+      continue;
+    }
+
+    if (currentBodyKeyword === "ALTER" && isAlterTableReplaceContinuation(sql, boundaries[boundaries.length - 1].from, lineStart.from, lineStart.keyword, databaseType)) {
       continue;
     }
 
@@ -1556,6 +1568,15 @@ function isMysqlAlterTableTruncatePartitionContinuation(sql: string, statementFr
   if (databaseType !== "mysql" || keyword !== "TRUNCATE") return false;
   if (!startsWithSqlWords(sql, statementFrom, ["ALTER", "TABLE"], databaseType)) return false;
   return nextSqlWord(sql, lineStartFrom + keyword.length, databaseType) === "PARTITION";
+}
+
+function isAlterTableReplaceContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType): boolean {
+  if ((databaseType !== "doris" && databaseType !== "starrocks") || keyword !== "REPLACE") return false;
+  if (!startsWithSqlWords(sql, statementFrom, ["ALTER", "TABLE"], databaseType)) return false;
+  // `REPLACE INTO` stays a statement of its own. StarRocks swaps tables with `SWAP WITH`,
+  // so only Doris has `REPLACE WITH`.
+  const next = nextSqlWord(sql, lineStartFrom + keyword.length, databaseType);
+  return next === "PARTITION" || (next === "WITH" && databaseType === "doris");
 }
 
 function isMergeActionContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
@@ -2380,6 +2401,10 @@ function isFirebirdRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
   return databaseType === "firebird";
 }
 
+function isSqliteTriggerBlockDatabase(databaseType?: DatabaseType): boolean {
+  return databaseType === "sqlite" || databaseType === "rqlite" || databaseType === "turso" || databaseType === "cloudflare-d1";
+}
+
 function isFirebirdRoutineBlockStatement(sql: string, databaseType?: DatabaseType): boolean {
   return isFirebirdRoutineBlockDatabase(databaseType) && startsWithFirebirdRoutineBlock(sql);
 }
@@ -2833,8 +2858,25 @@ function startsWithFirebirdRoutineBlock(sql: string): boolean {
 }
 
 function firebirdRoutineBlockIsComplete(sql: string): boolean {
-  if (!startsWithFirebirdRoutineBlock(sql)) return false;
+  return startsWithFirebirdRoutineBlock(sql) && beginEndBlockIsClosed(sql);
+}
 
+/** SQLite `CREATE [TEMP | TEMPORARY] TRIGGER ...`; its body is `BEGIN ... END`. */
+function startsWithSqliteTriggerBlock(sql: string): boolean {
+  const [first, second, third] = oraclePlSqlWords(sql);
+  if (first !== "CREATE") return false;
+  return second === "TRIGGER" || ((second === "TEMP" || second === "TEMPORARY") && third === "TRIGGER");
+}
+
+function sqliteTriggerBlockIsComplete(sql: string): boolean {
+  // Match sqlite3_complete(): a WHEN expression may end with CASE ... END just before BEGIN.
+  const tokens = oraclePlSqlTokens(sql, undefined, true);
+  const n = tokens.length;
+  return tokens[n - 3]?.kind === "semicolon" && tokens[n - 2]?.value === "END" && tokens[n - 1]?.kind === "semicolon";
+}
+
+/** Whether a Firebird BEGIN ... END body (including CASE expressions) has closed. */
+function beginEndBlockIsClosed(sql: string): boolean {
   const tokens = oraclePlSqlTokens(sql);
   let blockDepth = 0;
   let caseDepth = 0;
@@ -3086,9 +3128,9 @@ function oraclePlSqlBlockEnd(sql: string, databaseType?: DatabaseType): number |
   if (!startsWithOraclePlSqlBlockWords(words)) return null;
   const withFunctionDeclaration = isOracleWithFunctionDeclaration(words);
 
-  // Package/type specifications have no BEGIN — only declarations closed by
-  // END [name];. Bodies also own an outer END beyond nested routine END pairs.
-  const objectKind = oraclePlSqlCreateObjectKind(words);
+  // These objects own an outer END beyond any nested routine or trigger
+  // timing section. Package specifications only have that outer END.
+  const objectKind = oraclePlSqlCreateObjectKind(sql, tokens, words);
   const stack: string[] = objectKind === "body" ? ["OBJECT_BODY"] : objectKind === "spec" ? ["OBJECT_SPEC"] : [];
   let sawBegin = false;
   let inMainQuery = false;
@@ -3170,11 +3212,11 @@ function oraclePlSqlBlockEnd(sql: string, databaseType?: DatabaseType): number |
 
 /**
  * Classify CREATE programmable objects:
- * - body: PACKAGE BODY / TYPE BODY (outer END beyond nested routines)
+ * - body: PACKAGE BODY, TYPE BODY, or a compound trigger
  * - spec: PACKAGE specification only (declarations + END, no BEGIN)
- * - null: ordinary SQL / other objects (including plain CREATE TYPE ... AS OBJECT)
+ * - null: ordinary SQL / other objects (including simple triggers)
  */
-function oraclePlSqlCreateObjectKind(words: readonly string[]): "body" | "spec" | null {
+function oraclePlSqlCreateObjectKind(sql: string, tokens: readonly OraclePlSqlToken[], words: readonly string[]): "body" | "spec" | null {
   if (words[0] !== "CREATE") return null;
 
   const index = skipOraclePlSqlCreateModifiers(words, 1);
@@ -3184,6 +3226,15 @@ function oraclePlSqlCreateObjectKind(words: readonly string[]): "body" | "spec" 
   // Only PACKAGE specs lack BEGIN; plain TYPE objects end with ");".
   if (words[index] === "PACKAGE") {
     return "spec";
+  }
+  if (words[index] === "TRIGGER") {
+    // The compound marker is part of the CREATE header. Do not scan into
+    // a simple trigger's body or across a statement boundary.
+    for (let headerIndex = index + 1; headerIndex < tokens.length; headerIndex += 1) {
+      const token = tokens[headerIndex];
+      if (token.kind !== "word" || token.value === "DECLARE" || token.value === "BEGIN" || token.value === "CALL") break;
+      if (token.value === "COMPOUND" && nextAdjacentWord(sql, tokens, headerIndex) === "TRIGGER") return "body";
+    }
   }
   return null;
 }
@@ -3203,7 +3254,7 @@ function oraclePlSqlWordValues(tokens: readonly OraclePlSqlToken[]): string[] {
   return tokens.filter((token) => token.kind === "word").map((token) => token.value);
 }
 
-function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType): OraclePlSqlToken[] {
+function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType, sqliteQuotes = false): OraclePlSqlToken[] {
   const tokens: OraclePlSqlToken[] = [];
   let state: QuoteState | "lineComment" = "none";
   let i = 0;
@@ -3260,6 +3311,17 @@ function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType): OraclePlSq
     }
     if (ch === '"') {
       state = "double";
+      i += 1;
+      continue;
+    }
+    if (sqliteQuotes && ch === "[") {
+      const close = sql.indexOf("]", i + 1);
+      i = close === -1 ? sql.length : close + 1;
+      continue;
+    }
+    if (sqliteQuotes && ch === "`") {
+      i += 1;
+      while (i < sql.length && (sql[i] !== "`" || sql[i + 1] === "`")) i += sql[i] === "`" ? 2 : 1;
       i += 1;
       continue;
     }
@@ -3475,8 +3537,12 @@ export function executableStatementRanges(sql: string, databaseType?: DatabaseTy
   return executableRangesFromStatements(sql, splitSqlStatementRanges(sql, databaseType, parameterOptions, mysqlDelimiterCommands), databaseType, parameterOptions);
 }
 
-export function executableRangesFromStatements(sql: string, statements: RawStatement[], databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange[] {
-  return statements.flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions).map((range) => rangeFor(range, sql)));
+export function executableRangesFromStatements(sql: string, statements: RawStatement[], databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, cache?: SoftStatementRanges): SqlTextRange[] {
+  return statements.flatMap((statement) => {
+    const ranges = splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions);
+    cache?.set(statement, ranges);
+    return ranges.map((range) => rangeFor(range, sql));
+  });
 }
 
 export function currentExecutableStatementRange(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange | null {
@@ -3549,10 +3615,10 @@ function nestedRangesInStatement(statement: SqlTextRange, cursorPos: number, dat
   return groups;
 }
 
-export function buildExecutionCandidates(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, parsed?: RawStatement[], includeNested = true): SqlExecutionCandidate[] {
+export function buildExecutionCandidates(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, parsed?: RawStatement[], includeNested = true, cachedSoftRanges?: SoftStatementRanges): SqlExecutionCandidate[] {
   const full = fullSqlRange(sql);
   const command = databaseType === "redis" || databaseType === "mongodb";
-  const cursorStatement = command ? currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions) : statementRangeAtCursor(sql, cursorPos, databaseType, parameterOptions, parsed);
+  const cursorStatement = command ? currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions) : statementRangeAtCursor(sql, cursorPos, databaseType, parameterOptions, parsed, cachedSoftRanges);
 
   if (!full && !cursorStatement) return [];
   // Nested queries sort innermost-first so the picker reads like DataGrip's

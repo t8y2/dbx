@@ -28,6 +28,17 @@ export function createResultSelection(findTab: (id: string) => QueryTab | undefi
     const current = () => selections.get(tab) === selection && findTab(tab.id) === tab && (!guard || guard());
 
     async function select(runId: string, trim = true) {
+      if (tab.pendingResultRun?.id === runId && current()) {
+        // A pending tab has no snapshot. Project its loading state without
+        // making it the active owner of a saved result.
+        if (tab.activeResultRunId) {
+          projectResultRun(tab, tab.pendingResultRun);
+          // Projection clones saved batches, but progress events still update the live batch.
+          tab.batchSqlExecution = tab.pendingResultRun.batchSqlExecution;
+          tab.activeResultRunId = undefined;
+        }
+        return true;
+      }
       let run = tab.resultRuns?.find((item) => item.id === runId);
       if (!run || !current()) return false;
       if (!resultRunHasPayload(run)) {

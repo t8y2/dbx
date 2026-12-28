@@ -102,6 +102,22 @@ test("Windows CMD installer with offline release fixtures", { skip: process.plat
   const original = readFileSync(exe);
   assert.equal(readFileSync(marker, "utf8").trim(), "0.4.9");
   rmSync(join(root, "SHA256SUMS"));
+  // The PowerShell installer writes UTF-8 without a BOM and with one LF.
+  // No checksums are available here: a spurious upgrade cannot silently pass.
+  const cmdMarker = readFileSync(marker);
+  const sibling = join(bin, "keep.txt");
+  writeFileSync(sibling, "user-owned");
+  writeFileSync(marker, "0.4.9\n");
+  install("0.4.9", true, { LEGACY: "1" });
+  install("0.4.8", true, { LEGACY: "1" });
+  assert.deepEqual(readFileSync(exe), original);
+  assert.deepEqual(readFileSync(marker), Buffer.from("0.4.9\n"));
+  // A stale marker must not override a working executable's version.
+  writeFileSync(marker, "0.4.7\n");
+  install("0.4.9", true);
+  assert.deepEqual(readFileSync(exe), original);
+  assert.equal(readFileSync(marker, "utf8"), "0.4.7\n");
+  writeFileSync(marker, cmdMarker);
   install("0.4.9", true);
   install("0.4.8", true, { LEGACY: "1" });
   install("0.4.10", false);
@@ -147,7 +163,10 @@ test("Windows CMD installer with offline release fixtures", { skip: process.plat
   await whileLocked(fixture, [lock], () => install("0.4.10", false, { LOCK_HELD: "1" }));
   assert.deepEqual(readFileSync(exe), original);
   assert.deepEqual(readFileSync(marker), oldMarker);
-  assert.deepEqual(readdirSync(bin).filter((name) => name.startsWith(".dbx-mcp-install.")), [".dbx-mcp-install.lock"]);
+  assert.deepEqual(
+    readdirSync(bin).filter((name) => name.startsWith(".dbx-mcp-install.")),
+    [".dbx-mcp-install.lock"],
+  );
   rmSync(lock);
   writeFileSync(marker, "0.4.8\r\n0.4.9\r\n");
   install("0.4.10", false, { LEGACY: "1" });
@@ -166,5 +185,6 @@ test("Windows CMD installer with offline release fixtures", { skip: process.plat
   assert.deepEqual(readFileSync(exe), original);
   install("0.4.10", true, {}, false, true);
   assert.deepEqual(readFileSync(exe), readFileSync(join(root, "dbx-mcp.exe")));
+  assert.equal(readFileSync(sibling, "utf8"), "user-owned");
   assert.equal(readFileSync(marker, "utf8").trim(), "0.4.10");
 });

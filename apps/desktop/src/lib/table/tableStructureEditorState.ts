@@ -1113,7 +1113,7 @@ function columnDefaultForEditor(column: Pick<ColumnInfo, "column_default" | "dat
   return defaultValue;
 }
 
-const CHARACTER_LENGTH_METADATA_TYPES = new Set(["binary", "bpchar", "char", "character", "character varying", "nchar", "nvarchar", "nvarchar2", "varbinary", "varchar", "varchar2"]);
+const CHARACTER_LENGTH_METADATA_TYPES = new Set(["binary", "bpchar", "char", "character", "character varying", "lvarchar", "nchar", "nvarchar", "nvarchar2", "varbinary", "varchar", "varchar2"]);
 const NUMERIC_PRECISION_METADATA_TYPES = new Set(["decimal", "number", "numeric"]);
 const XUGU_SINGLE_PRECISION_METADATA_TYPES = new Set(["bit", "time", "time with time zone", "timestamp", "timestamp with time zone", "varbit"]);
 
@@ -1151,7 +1151,9 @@ function columnDataTypeForEditor(column: ColumnInfo, databaseType?: DatabaseType
   if (databaseType === "dameng" && (normalized === "timestamp" || normalized === "time") && Number.isInteger(column.numeric_scale)) {
     return combineDataTypeForDatabase(databaseType, baseType, String(column.numeric_scale));
   }
-  if (NUMERIC_PRECISION_METADATA_TYPES.has(normalized) && Number.isInteger(column.numeric_precision) && Number(column.numeric_precision) > 0) {
+  // MONEY takes a precision and scale only in Informix and GBase 8s.
+  const hasPrecision = NUMERIC_PRECISION_METADATA_TYPES.has(normalized) || ((databaseType === "informix" || databaseType === "gbase8s") && normalized === "money");
+  if (hasPrecision && Number.isInteger(column.numeric_precision) && Number(column.numeric_precision) > 0) {
     const scale = Number.isInteger(column.numeric_scale) && Number(column.numeric_scale) >= 0 ? `,${column.numeric_scale}` : "";
     return combineDataTypeForDatabase(databaseType, baseType, `${column.numeric_precision}${scale}`);
   }

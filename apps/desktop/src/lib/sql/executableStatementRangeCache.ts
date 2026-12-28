@@ -8,6 +8,7 @@ import {
   firstStatementStartingAfter,
   splitSqlStatementRanges,
   type RawStatement,
+  type SoftStatementRanges,
   executableStatementRanges,
   mysqlDelimiterAt,
   mysqlDelimiterPrefixAt,
@@ -28,6 +29,7 @@ export interface ExecutableStatementRangeCache {
   ranges: SqlTextRange[];
   // The picker distinguishes hard delimiters from soft starts and needs hitFrom.
   statements?: RawStatement[];
+  softRanges?: SoftStatementRanges;
   mysqlDelimiterCommands: MysqlDelimiterCommand[];
 }
 
@@ -105,7 +107,8 @@ export function executableStatementRangeCacheForDoc(
   const mysqlDelimiterCommands: MysqlDelimiterCommand[] = [];
   const dialect = statementParsingDatabaseType(databaseType, parameterOptions);
   const statements = parse === executableStatementRanges && dialect !== "redis" && dialect !== "mongodb" ? splitSqlStatementRanges(sql, dialect, parameterOptions, mysqlDelimiterCommands) : undefined;
-  const ranges = statements ? executableRangesFromStatements(sql, statements, dialect, parameterOptions) : parse(sql, databaseType, parameterOptions);
+  const softRanges: SoftStatementRanges | undefined = statements ? new Map() : undefined;
+  const ranges = statements ? executableRangesFromStatements(sql, statements, dialect, parameterOptions, softRanges) : parse(sql, databaseType, parameterOptions);
   let currentLine = doc.lines > 0 ? doc.line(1) : null;
   for (const range of ranges) {
     byStart.set(range.from, range);
@@ -120,7 +123,7 @@ export function executableStatementRangeCacheForDoc(
       byExecutableLineStart.set(doc.lineAt(executableStart).from, range);
     }
   }
-  return { doc, databaseType, parameterOptions, parameterSyntaxKey, byStart, byExecutableLineStart, ranges, statements, mysqlDelimiterCommands };
+  return { doc, databaseType, parameterOptions, parameterSyntaxKey, byStart, byExecutableLineStart, ranges, statements, softRanges, mysqlDelimiterCommands };
 }
 
 export function executableScriptFromStatement(cache: ExecutableStatementRangeCache, startIndex: number, position: number): SqlTextRange | null {

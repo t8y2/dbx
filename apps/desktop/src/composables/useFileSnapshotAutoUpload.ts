@@ -26,6 +26,7 @@ export function useFileSnapshotAutoUpload<Config>(adapter: FileSnapshotAutoUploa
   const maxTimeoutDelayMs = 2_147_000_000;
   let timer: ReturnType<typeof window.setTimeout> | undefined;
   let timerSequence = 0;
+  let clearEpoch = 0;
   let nextUploadAt = 0;
   let uploading = false;
 
@@ -88,10 +89,19 @@ export function useFileSnapshotAutoUpload<Config>(adapter: FileSnapshotAutoUploa
   function schedule() {
     clearTimer();
     const config = adapter.readConfig();
-    if (!config.enabled || !config.target) return;
+    if (!config.target) {
+      clearEpoch++;
+      return;
+    }
+    if (!config.enabled) return;
 
     nextUploadAt = computeNextUploadAt(config.target, config.intervalMinutes);
     armTimer();
+  }
+
+  function isRunStillCurrent(startSequence: number, startClearEpoch: number, requestTarget: string): boolean {
+    const currentConfig = adapter.readConfig();
+    return Boolean(startSequence === timerSequence && startClearEpoch === clearEpoch && currentConfig.enabled && currentConfig.target && adapter.targetKey(currentConfig.target) === requestTarget);
   }
 
   async function runAutoUpload(expectedSequence?: number): Promise<boolean> {
@@ -102,16 +112,20 @@ export function useFileSnapshotAutoUpload<Config>(adapter: FileSnapshotAutoUploa
     const requestConfig = { ...config.target };
     const requestTarget = adapter.targetKey(requestConfig);
     const startSequence = expectedSequence ?? timerSequence;
+    const startClearEpoch = clearEpoch;
 
     uploading = true;
     try {
       const secretsStatus = await adapter.secretsStatus();
+      if (!isRunStillCurrent(startSequence, startClearEpoch, requestTarget)) return false;
+
       const selection = adapter.readSelection();
       const includeSecrets = (selection?.includeSecrets ?? secretsStatus.enabled) && secretsStatus.enabled && secretsStatus.hasSavedPassphrase;
       const summary = await adapter.upload(requestConfig, settingsStore.editorSettings, includeSecrets, selection);
 
       const currentConfig = adapter.readConfig();
-      const isStillCurrent = Boolean(startSequence === timerSequence && currentConfig.enabled && currentConfig.target && adapter.targetKey(currentConfig.target) === requestTarget);
+      if (startClearEpoch !== clearEpoch || !currentConfig.target) return false;
+      const isStillCurrent = Boolean(startSequence === timerSequence && currentConfig.enabled && adapter.targetKey(currentConfig.target) === requestTarget);
 
       adapter.recordSuccess(requestConfig);
       adapter.writeLastUploadAt(requestConfig, Date.now(), false);

@@ -1790,6 +1790,16 @@ mod tests {
     }
 
     #[test]
+    fn redshift_preview_qualifies_the_schema_and_pages_without_postgres_system_columns() {
+        let mut options = opts(DatabaseType::Redshift, None, Some("demo"), "events");
+        options.schema = Some("sales".into());
+        options.table_type = Some("TABLE".into());
+        options.include_row_id = true;
+        options.offset = Some(10);
+        assert_eq!(build_table_data_select_sql(options), "SELECT * FROM \"sales\".\"events\" LIMIT 10 OFFSET 10;");
+    }
+
+    #[test]
     fn salesforce_table_select_drops_the_synthetic_row_id() {
         // The grid's synthetic row-id column is a DBX artifact for drivers without a
         // primary key; it is not an sObject field, so projecting it would be an

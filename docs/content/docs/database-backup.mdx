@@ -7,7 +7,7 @@ Scheduled database backups use the DBX database-export engine to generate SQL fi
 
 For a backup that should run only once, use **Back up now** in Settings instead of creating a schedule. Configure the same connection, destination, database, table, and content scope, then choose **Start backup**. This one-shot run does not create or change a schedule, does not calculate a next run, and appears in the same backup history as scheduled runs.
 
-<Callout type="warn">Scheduled backups currently require DBX Desktop to remain running. They are not an independent server scheduler and do not replace physical backups, point-in-time recovery, WAL/binlog archiving, or cloud-provider backup services.</Callout>
+<Callout type="warn">To run schedules after quitting DBX Desktop, enable **Background backups after closing DBX** and make sure the background worker is running. Scheduled SQL exports cannot replace physical backups, point-in-time recovery, WAL/binlog archiving, or cloud-provider backup services.</Callout>
 
 ## Support Scope
 
@@ -114,10 +114,18 @@ Each backup establishes a consistent snapshot session before exporting database/
 Backup runs appear in the shared export task area and show:
 
 - Current database and object
-- Success, failure, or cancelled status
+- Status from the time the backup enters the queue until it completes, fails, or is cancelled
 - Manual or scheduled trigger
 - Generated file list
 - Error details and timestamps
+
+You can cancel a **Queued** backup while it waits for a worker. The progress bar and timer appear in the export panel when the backup starts. If you confirm that DBX should quit and interrupt tasks, it waits for queued backups to be cancelled before exiting.
+
+![A queued one-time backup and its cancel button in DBX Web backup history](/screenshots/database-backup-queued.png)
+
+If the background worker cannot start or exits unexpectedly, DBX Desktop checks for queued jobs and due schedules every 10 seconds while idle. Enabled schedules can run even when the queue is empty. Each overdue schedule runs once, even if it missed several intervals.
+
+When DBX Desktop takes over, the backup settings page prompts you to keep DBX open. The next queued backup can start as soon as the previous one finishes. Quitting cancels backups running in the desktop process even when background backups are enabled.
 
 Cancellation stops remaining exports. On failure or cancellation, DBX attempts to remove partial files from the run so incomplete output is not mistaken for a successful backup.
 
@@ -177,7 +185,7 @@ DBX also restores `.nb3` files, including archives created by Navicat. Open the 
 - Protect and encrypt the destination according to the data sensitivity level
 - Never commit SQL files containing business data to a public repository
 - Recheck scope after databases or tables are renamed
-- If DBX Desktop is closed, the computer sleeps, or the destination is unavailable, schedules do not run with server-scheduler reliability
+- Scheduled backups cannot complete on time if both DBX Desktop and its background worker are stopped, the computer sleeps, or the destination is unavailable
 
 <Cards>
   <Card title="One-time database export" href="/en/docs/database-export">

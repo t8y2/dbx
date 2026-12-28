@@ -12441,6 +12441,7 @@ export default withEnglishFallback({
     shortcutGoToLastPage: "末页",
     shortcutNewQuery: "新建查询",
     shortcutOpenSettings: "打开设置",
+    shortcutOpenPluginCenter: "打开插件中心",
     shortcutCloseTab: "关闭标签页",
     shortcutReopenClosedTab: "重新打开关闭的标签页",
     shortcutCloseWindow: "关闭窗口",

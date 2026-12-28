@@ -13831,6 +13831,7 @@ export default withEnglishFallback({
     mcpManualCommands: "คำสั่งติดตั้งด้วยตนเอง (คัดลอกเท่านั้น)",
     mcpCmdUnavailable: "CMD รองรับเฉพาะ Windows x64 เท่านั้น ต้องขอหมายเลขเวอร์ชันที่เสถียรก่อน",
     mcpVersionMismatch: "ไม่สามารถตรวจสอบ MCP {target} ได้ ตรวจพบ {actual} โปรดรีเฟรชแล้วลองอีกครั้ง",
+    shortcutOpenPluginCenter: "เปิดศูนย์ปลั๊กอิน",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

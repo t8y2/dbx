@@ -12483,6 +12483,7 @@ export default {
     shortcutGoToLastPage: "Last page",
     shortcutNewQuery: "New query",
     shortcutOpenSettings: "Open settings",
+    shortcutOpenPluginCenter: "Open Plugin Center",
     shortcutCloseTab: "Close tab",
     shortcutReopenClosedTab: "Reopen closed tab",
     shortcutCloseWindow: "Close window",

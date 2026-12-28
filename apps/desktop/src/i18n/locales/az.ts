@@ -10670,6 +10670,7 @@ export default withEnglishFallback({
     mcpManualCommands: "Əl ilə quraşdırma əmri (yalnız kopyalayın)",
     mcpCmdUnavailable: "CMD yalnız Windows x64 dəstəkləyir, əvvəlcə sabit versiya nömrəsi əldə edilməlidir.",
     mcpVersionMismatch: "MCP {target} yoxlanıla bilmədi, {actual} aşkar edildi. Yeniləyib yenidən cəhd edin.",
+    shortcutOpenPluginCenter: "Plagin mərkəzini aç",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

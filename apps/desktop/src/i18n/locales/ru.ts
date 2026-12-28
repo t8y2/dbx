@@ -13474,6 +13474,7 @@ export default withEnglishFallback({
     mcpManualCommands: "Команда ручной установки (только копирование)",
     mcpCmdUnavailable: "CMD поддерживается только в Windows x64; сначала нужно получить номер стабильной версии.",
     mcpVersionMismatch: "Не удалось проверить MCP {target}, обнаружено {actual}. Обновите страницу и повторите попытку.",
+    shortcutOpenPluginCenter: "Открыть центр плагинов",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

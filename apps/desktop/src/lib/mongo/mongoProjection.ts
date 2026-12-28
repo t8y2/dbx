@@ -6,14 +6,17 @@ export type MongoProjectionSelection = {
   includeId: boolean;
 };
 
-const PROJECTION_VALUE_TO_MODE: Record<string, MongoProjectionSelection["mode"]> = { "1": "include", "0": "exclude" };
+const PROJECTION_VALUE_TO_MODE = new Map<string, MongoProjectionSelection["mode"]>([
+  ["1", "include"],
+  ["0", "exclude"],
+]);
 
 export function parseMongoProjectionSelection(projection: Record<string, unknown>): MongoProjectionSelection | null {
   const fields: string[] = [];
   let mode: MongoProjectionSelection["mode"] | undefined;
   let includeId = true;
   for (const [field, rawValue] of Object.entries(projection)) {
-    const nextMode = PROJECTION_VALUE_TO_MODE[String(rawValue)];
+    const nextMode = PROJECTION_VALUE_TO_MODE.get(String(rawValue));
     if (!nextMode) return null;
     if (field === "_id") {
       includeId = nextMode === "include";
@@ -32,16 +35,21 @@ export function parseMongoProjectionSelection(projection: Record<string, unknown
   return { mode, fields, includeId };
 }
 
+function setProjectionField(projection: Record<string, 0 | 1>, field: string, value: 0 | 1) {
+  // Plain assignment would drop a field literally named `__proto__`.
+  Object.defineProperty(projection, field, { value, enumerable: true, writable: true, configurable: true });
+}
+
 export function buildMongoProjectionSelection(selection: MongoProjectionSelection): Record<string, 0 | 1> {
   const fields = [...new Set(selection.fields)].filter(Boolean);
   const projection: Record<string, 0 | 1> = {};
   if (selection.mode === "exclude") {
-    for (const field of fields) projection[field] = 0;
-    if (!selection.includeId) projection._id = 0;
+    for (const field of fields) setProjectionField(projection, field, 0);
+    if (!selection.includeId) setProjectionField(projection, "_id", 0);
     return projection;
   }
-  for (const field of fields) projection[field] = 1;
-  if (!selection.includeId) projection._id = 0;
+  for (const field of fields) setProjectionField(projection, field, 1);
+  if (!selection.includeId) setProjectionField(projection, "_id", 0);
   return projection;
 }
 

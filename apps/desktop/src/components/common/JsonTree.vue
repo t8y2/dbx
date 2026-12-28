@@ -126,6 +126,7 @@ function collapseAll() {
 }
 
 function isNodeExpanded(node: JsonTreeNode): boolean {
+  if (isEditing(node, "value")) return false;
   const override = expansionOverrides.value.get(node.path);
   if (override !== undefined) return override;
 
@@ -309,20 +310,20 @@ function renderJsonNode(node: JsonTreeNode): VNodeChild {
     }
   }
 
-  if (containerValue !== undefined) {
+  if (isEditing(node, "value")) {
+    rowChildren.push(editInput(node, "value"));
+  } else if (containerValue !== undefined) {
     const kind = jsonTreeContainerKind(containerValue);
     rowChildren.push(h("span", { class: `json-tree-bracket is-${kind}` }, kind === "array" ? "[" : "{"));
     if (!expanded) {
       rowChildren.push(h("span", { class: "json-tree-summary" }, jsonTreeContainerSummary(containerValue)), h("span", { class: `json-tree-bracket is-${kind}` }, kind === "array" ? "]" : "}"));
     }
-  } else if (isEditing(node, "value")) {
-    rowChildren.push(editInput(node, "value"));
   } else {
     rowChildren.push(highlightedJsonSpan(scalarClass(node.value), scalarText(node.value), node, "value"));
   }
 
   const children =
-    containerValue !== undefined && expanded
+    containerValue !== undefined && expanded && !isEditing(node, "value")
       ? h("div", { class: "json-tree-children" }, [
           ...getJsonTreeChildren(node).map(renderJsonNode),
           h("div", { class: "json-tree-row", style: { paddingInlineStart: indent } }, [h("span", { class: `json-tree-bracket json-tree-closing is-${jsonTreeContainerKind(containerValue)}` }, jsonTreeContainerKind(containerValue) === "array" ? "]" : "}")]),
@@ -403,15 +404,8 @@ defineExpose({ expandAll, collapseAll, resetExpansion, refresh, revealSearchMatc
                   </template>
                 </template>
 
-                <template v-if="isJsonTreeContainer(node.value)">
-                  <span class="json-tree-bracket" :class="`is-${jsonTreeContainerKind(node.value)}`">{{ jsonTreeContainerKind(node.value) === "array" ? "[" : "{" }}</span>
-                  <template v-if="!isNodeExpanded(node)">
-                    <span class="json-tree-summary">{{ jsonTreeContainerSummary(node.value) }}</span>
-                    <span class="json-tree-bracket" :class="`is-${jsonTreeContainerKind(node.value)}`">{{ jsonTreeContainerKind(node.value) === "array" ? "]" : "}" }}</span>
-                  </template>
-                </template>
                 <input
-                  v-else-if="isEditing(node, 'value')"
+                  v-if="isEditing(node, 'value')"
                   data-json-tree-editing
                   class="json-tree-inline-input is-value"
                   :value="editingDraft"
@@ -425,6 +419,13 @@ defineExpose({ expandAll, collapseAll, resetExpansion, refresh, revealSearchMatc
                   @click.stop
                   @dblclick.stop
                 />
+                <template v-else-if="isJsonTreeContainer(node.value)">
+                  <span class="json-tree-bracket" :class="`is-${jsonTreeContainerKind(node.value)}`">{{ jsonTreeContainerKind(node.value) === "array" ? "[" : "{" }}</span>
+                  <template v-if="!isNodeExpanded(node)">
+                    <span class="json-tree-summary">{{ jsonTreeContainerSummary(node.value) }}</span>
+                    <span class="json-tree-bracket" :class="`is-${jsonTreeContainerKind(node.value)}`">{{ jsonTreeContainerKind(node.value) === "array" ? "]" : "}" }}</span>
+                  </template>
+                </template>
                 <span v-else :class="scalarClass(node.value)" v-html="highlightedJson(scalarText(node.value), node, 'value')" />
               </template>
             </div>

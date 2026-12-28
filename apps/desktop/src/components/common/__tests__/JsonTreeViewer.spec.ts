@@ -91,3 +91,28 @@ describe("JsonTreeViewer", () => {
     expect(edits[0]).toMatchObject({ part: "value", text: '"omega"' });
   });
 });
+
+it("edits a BSON wrapper value in place instead of expanding it", async () => {
+  const edits: unknown[] = [];
+  mountViewer(
+    { createdAt: { $date: "2026-01-01T00:00:00Z" } },
+    {
+      editText: (node: { value: unknown }) => JSON.stringify(node.value),
+      canEdit: (_node: unknown, part: string) => part === "value",
+      "onEdit-commit": (node: unknown, part: string, text: string) => edits.push({ node, part, text }),
+    },
+  );
+  await nextTick();
+  const wrapper = host.querySelector('[data-json-path="/createdAt"]')!;
+  const bracket = wrapper.querySelector(".json-tree-bracket")!;
+  bracket.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  await nextTick();
+  const input = host.querySelector<HTMLInputElement>("input[data-json-tree-editing]")!;
+  expect(input).not.toBeNull();
+  expect(input.value).toBe('{"$date":"2026-01-01T00:00:00Z"}');
+  input.value = '{"$date":"2026-02-01T00:00:00Z"}';
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await nextTick();
+  expect(edits).toHaveLength(1);
+});

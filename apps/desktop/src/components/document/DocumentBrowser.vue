@@ -447,6 +447,9 @@ function documentLocalColumnFilterSignature(): string | undefined {
 const documentLocalColumnFilterRestoreKey = computed(() => documentLocalColumnFilterSignature());
 
 let loadedDocumentDataSignature: string | undefined;
+// Projection the rows currently on screen were loaded with; live input edits
+// must not re-enable editing until a reload returns full documents.
+const loadedDocumentProjection = ref<string | null>(null);
 
 function captureDocumentBrowserData(): DocumentBrowserDataSnapshot | undefined {
   // Cursor stores (DynamoDB/Elasticsearch) drop their cursor stacks on unmount
@@ -534,6 +537,7 @@ if (restoredDocumentData) {
   totalIsExact.value = restoredDocumentData.totalIsExact;
   paginationTotal.value = restoredDocumentData.paginationTotal;
   loadedDocumentDataSignature = restoredDocumentData.signature;
+  loadedDocumentProjection.value = safeCurrentDocumentProjection() ?? null;
   // Same rows as before the switch, so the grid may replay its viewport.
   documentViewGeneration.value = restoredDocumentData.viewGeneration;
   const restoredSelectedIdx = restoredDocumentData.selectedIdx;
@@ -592,7 +596,7 @@ const dynamodbSelectedIndex = computed(() => {
 });
 
 const dynamodbPartialProjectionReadOnly = computed(() => documentStoreProvider.value.kind === "dynamodb" && !!dynamodbSelectedIndex.value && dynamodbSelectedIndex.value.projectionType !== "ALL");
-const mongoProjectionActive = computed(() => documentStoreProvider.value.kind === "mongodb" && !!safeCurrentDocumentProjection());
+const mongoProjectionActive = computed(() => documentStoreProvider.value.kind === "mongodb" && !!loadedDocumentProjection.value);
 const documentStoreEditable = computed(() => !dynamodbPartialProjectionReadOnly.value && !mongoProjectionActive.value);
 const documentStoreEditDisabledReason = computed(() => {
   if (dynamodbPartialProjectionReadOnly.value) return t("dynamodb.partialProjectionReadOnly", { projection: dynamodbSelectedIndex.value?.projectionType ?? "UNKNOWN" });
@@ -860,7 +864,7 @@ function captureDocumentStoreExport(queued = true) {
   const database = props.database;
   const collection = props.collection;
   const filter = currentDocumentFilter();
-  const projection = currentDocumentProjection();
+  const projection = safeCurrentDocumentProjection();
   const sort = currentDocumentSortJson(sortInput.value);
   const exportSettings = settingsStore.editorSettings;
   const batchSize = Math.max(1, Math.trunc(exportSettings.exportBatchSize));
@@ -1439,7 +1443,7 @@ function formatProjectionInput() {
 }
 
 function currentProjectionObject(): Record<string, unknown> | null {
-  const raw = currentDocumentProjection();
+  const raw = safeCurrentDocumentProjection();
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
@@ -2524,6 +2528,7 @@ async function load(options: { page?: number; append?: boolean; offset?: number;
     // Mark which conditions these rows belong to, so the unmount capture can
     // tell a still-valid page from one the user has since edited away.
     loadedDocumentDataSignature = documentDataSignature();
+    loadedDocumentProjection.value = projection ?? null;
     // A replacement dataset must not adopt the previous viewport; an
     // infinite-scroll append keeps rendering the same logical result.
     if (options.append !== true || !documentViewGeneration.value) documentViewGeneration.value = uuid();

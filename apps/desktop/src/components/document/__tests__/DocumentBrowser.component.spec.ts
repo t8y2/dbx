@@ -155,6 +155,13 @@ it("applies the MongoDB projection bar to document loads and disables editing", 
   const { setupState } = browser.$ as unknown as { setupState: { documentStoreEditable: boolean; documentStoreEditDisabledReason?: string } };
   expect(setupState.documentStoreEditable).toBe(false);
   expect(setupState.documentStoreEditDisabledReason).toBe(i18n.global.t("mongo.projectionReadOnly"));
+
+  // Clearing the textarea without pressing Enter must not re-enable editing
+  // against the projected rows still on screen.
+  projection!.value = "";
+  projection!.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(setupState.documentStoreEditable).toBe(false);
 });
 
 it("renders the MongoDB JSON view as a searchable tree instead of a truncated text block", async () => {
@@ -170,4 +177,27 @@ it("renders the MongoDB JSON view as a searchable tree instead of a truncated te
   search!.dispatchEvent(new Event("input", { bubbles: true }));
   await nextTick();
   expect(host.querySelector("[data-json-tree-search-status]")?.textContent).toContain("1/1");
+});
+
+it("does not throw while the projection bar holds incomplete JSON", async () => {
+  vi.spyOn(api, "documentFindDocuments").mockResolvedValue({ documents: [{ _id: "1", name: "Ada" }], total: 1 });
+  const errors: unknown[] = [];
+  const pinia = createPinia();
+  const settings = useSettingsStore(pinia).editorSettings;
+  settings.mongoViewMode = "table";
+  vi.spyOn(useConnectionStore(pinia), "ensureConnected").mockResolvedValue(undefined);
+  document.body.appendChild(host);
+  app = createApp(DocumentBrowser, { connectionId: "test", database: "test", collection: "people", databaseType: "mongodb" });
+  app.config.errorHandler = (error) => errors.push(error);
+  app.use(pinia).use(i18n);
+  app.mount(host);
+  await vi.waitFor(() => expect(api.documentFindDocuments).toHaveBeenCalled());
+  await nextTick();
+  const projection = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${i18n.global.t("mongo.projection")}"]`)!;
+  for (const partial of ["{", '{"name":']) {
+    projection.value = partial;
+    projection.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+  }
+  expect(errors).toEqual([]);
 });

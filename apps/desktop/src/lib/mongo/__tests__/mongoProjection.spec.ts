@@ -16,6 +16,12 @@ describe("mongoProjection", () => {
     expect(parseMongoProjectionSelection({})).toBeNull();
   });
 
+  it("keeps __proto__ as an own field and ignores inherited object members", () => {
+    const built = buildMongoProjectionSelection({ mode: "include", fields: ["__proto__", "name"], includeId: true });
+    expect(Object.prototype.hasOwnProperty.call(built, "__proto__")).toBe(true);
+    expect(JSON.parse(JSON.stringify(built))).toEqual(JSON.parse('{"__proto__":1,"name":1}'));
+  });
+
   it("builds projections and toggles fields", () => {
     expect(buildMongoProjectionSelection({ mode: "include", fields: ["name", "name", "nested.city"], includeId: false })).toEqual({ name: 1, "nested.city": 1, _id: 0 });
     expect(buildMongoProjectionSelection({ mode: "exclude", fields: ["secret"], includeId: true })).toEqual({ secret: 0 });

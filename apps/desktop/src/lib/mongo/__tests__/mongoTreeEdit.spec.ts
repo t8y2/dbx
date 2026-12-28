@@ -51,6 +51,14 @@ describe("mongoTreeEdit", () => {
     expect(next.createdAt).toEqual({ $date: "2026-02-01T00:00:00Z" });
   });
 
+  it("renames a field to __proto__ without dropping it", () => {
+    const next = doc();
+    applyMongoTreeEdit(next, "/name", "key", "__proto__");
+    expect(Object.prototype.hasOwnProperty.call(next, "__proto__")).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(next, "__proto__")?.value).toBe("alpha");
+    expect(Object.getPrototypeOf(next)).toBe(Object.prototype);
+  });
+
   it("rejects invalid typed wrapper edits", () => {
     const next = doc();
     expect(applyMongoTreeEdit(next, "/createdAt", "value", "not-a-date")).toEqual({ ok: false, code: "invalid-value" });

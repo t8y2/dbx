@@ -42,6 +42,11 @@ export function canEditMongoTreeValue(document: unknown, path: string): boolean 
   return existing !== undefined && (!isJsonTreeContainer(existing) || mongoExtendedJsonValueType(existing) !== undefined);
 }
 
+function setOwnField(object: Record<string, unknown>, key: string, value: unknown) {
+  // Plain assignment would trigger the prototype setter for a field named `__proto__`.
+  Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 function parseMongoTreeScalarInput(text: string, original: unknown): unknown {
   if (typeof original === "string") {
     const trimmed = text.trim();
@@ -75,7 +80,7 @@ export function applyMongoTreeEdit(document: Record<string, unknown>, path: stri
     if (Array.isArray(parent)) {
       parent[Number(key)] = parsed;
     } else if (parent && typeof parent === "object") {
-      (parent as Record<string, unknown>)[key] = parsed;
+      setOwnField(parent as Record<string, unknown>, key, parsed);
     } else {
       return { ok: false, code: "root-locked" };
     }
@@ -99,6 +104,6 @@ export function applyMongoTreeEdit(document: Record<string, unknown>, path: stri
 
   const entries = Object.entries(parentObject);
   for (const key of Object.keys(parentObject)) delete parentObject[key];
-  for (const [key, value] of entries) parentObject[key === oldKey ? nextKey : key] = value;
+  for (const [key, value] of entries) setOwnField(parentObject, key === oldKey ? nextKey : key, value);
   return { ok: true, document };
 }

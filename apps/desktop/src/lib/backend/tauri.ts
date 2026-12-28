@@ -7,6 +7,7 @@ import type { AppThemeMode } from "@/lib/app/appTheme";
 import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { notifySavedSqlLibraryChanged } from "@/lib/savedSql/savedSqlLibraryEvents";
 import { Channel, Resource } from "@tauri-apps/api/core";
 import { SnapshotCompletionError, unwrapSnapshotCompletion } from "@/lib/export/snapshotCompletion";
@@ -474,6 +475,15 @@ export interface SavedSqlSyncRequest {
   entries: SavedSqlSyncEntry[];
 }
 
+export interface SavedSqlClipboardFile {
+  fileName: string;
+  sql: string;
+}
+
+export interface SavedSqlClipboardRequest {
+  files: SavedSqlClipboardFile[];
+}
+
 export interface WebDavConfig {
   endpoint: string;
   username?: string;
@@ -665,6 +675,9 @@ export interface QueryPaginationExecutionPlanOptions {
   pagination: QueryPagination;
   useAgentCursor: boolean;
   firstPageUsesActualSql?: boolean;
+  /** Force the first page onto an Agent result session so multi-page exports
+   *  stay on one stable result set without changing interactive grid paging. */
+  forceAgentCursor?: boolean;
   /** Optimizer hint injected into the generated count (dbx_count) and page (dbx_page) SQL.
    *  Example: GaussDB parallel execution hint: + set(query_dop 8). */
   executionHint?: string;
@@ -1567,8 +1580,8 @@ export async function writeExternalSqlFile(path: string, content: string, option
   });
 }
 
-export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string, defaultDirectory?: string): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
-  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8", defaultDirectory });
+export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string, defaultDirectory?: string, saveInDefaultDirectory?: boolean): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
+  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8", defaultDirectory, ...(saveInDefaultDirectory ? { saveInDefaultDirectory } : {}) });
 }
 
 export interface SqlFileEntry {
@@ -2018,6 +2031,10 @@ export async function closeDatabaseConnection(connectionId: string, database: st
 
 export async function listDatabases(connectionId: string): Promise<DatabaseInfo[]> {
   return invoke("list_databases", { connectionId });
+}
+
+export async function listSqlServerSidebarDatabases(connectionId: string): Promise<DatabaseInfo[] | null> {
+  return invoke("list_sqlserver_sidebar_databases", { connectionId });
 }
 
 export async function listDatabaseMetadata(connectionId: string): Promise<DatabaseInfo[]> {
@@ -3851,8 +3868,8 @@ export async function deleteSavedSqlFolder(id: string): Promise<void> {
   await notifySavedSqlLibraryChanged();
 }
 
-export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile> {
-  const saved = await invoke<SavedSqlFile>("save_saved_sql_file", { file });
+export async function saveSavedSqlFile(file: SavedSqlFile, restore = false): Promise<SavedSqlFile> {
+  const saved = await invoke<SavedSqlFile>("save_saved_sql_file", restore ? { file, restore } : { file });
   await notifySavedSqlLibraryChanged();
   return saved;
 }
@@ -3868,8 +3885,14 @@ export async function saveDefaultQueryContent(id: string, sql: string, updatedAt
   await notifySavedSqlLibraryChanged();
 }
 
-export async function deleteSavedSqlFile(id: string): Promise<void> {
-  await invoke("delete_saved_sql_file", { id });
+export async function deleteSavedSqlFile(id: string, undoSnapshot = false): Promise<SavedSqlFile | null> {
+  const file = await invoke<SavedSqlFile | null>("delete_saved_sql_file", undoSnapshot ? { id, undoSnapshot } : { id });
+  await notifySavedSqlLibraryChanged();
+  return file;
+}
+
+export async function restoreSavedSqlFileLocation(id: string, fromFolderId: string | undefined, toFolderId: string | undefined, orderIndex: number): Promise<void> {
+  await invoke("restore_saved_sql_file_location", { id, fromFolderId, toFolderId, orderIndex });
   await notifySavedSqlLibraryChanged();
 }
 
@@ -3907,6 +3930,14 @@ export async function restoreSqliteDatabase(connectionId: string, sourcePath: st
 
 export async function syncSavedSqlDirectory(request: SavedSqlSyncRequest): Promise<void> {
   return invoke("sync_saved_sql_directory", { request });
+}
+
+export async function copySavedSqlFilesToClipboard(request: SavedSqlClipboardRequest): Promise<void> {
+  return invoke("copy_saved_sql_files_to_clipboard", { request });
+}
+
+export async function copyFilePathsToClipboard(paths: string[]): Promise<void> {
+  return invoke("copy_file_paths_to_clipboard", { paths });
 }
 
 export async function saveSidebarLayout(layout: import("@/types/database").SidebarLayout): Promise<void> {
@@ -3978,6 +4009,7 @@ export interface UpdateDownloadProgress {
 export type UpdateDownloadState = { state: "idle" | "installing" } | { state: "downloading"; attempt_id: string; version: string; progress: UpdateDownloadProgress | null } | { state: "ready"; update: DownloadedUpdate };
 
 export interface McpServerStatus {
+  windows_native_platform?: "win32-x64" | "win32-arm64" | null;
   installed: boolean;
   installation_source: "native" | "homebrew" | "npm" | null;
   npm_available: boolean;
@@ -4012,12 +4044,12 @@ export async function authorizeMcpKeychain(): Promise<string> {
   return invoke("authorize_mcp_keychain");
 }
 
-export async function installMcpServer(): Promise<string> {
-  return invoke("install_mcp_server");
+export async function installMcpServer(targetVersion?: string): Promise<string> {
+  return invoke("install_mcp_server", targetVersion ? { targetVersion } : undefined);
 }
 
-export async function installNativeMcpServer(): Promise<string> {
-  return invoke("install_native_mcp_server");
+export async function installNativeMcpServer(targetVersion?: string): Promise<string> {
+  return invoke("install_native_mcp_server", targetVersion ? { targetVersion } : undefined);
 }
 
 export async function uninstallMcpServer(): Promise<string> {
@@ -4102,6 +4134,7 @@ export interface RedisKeyMetadata {
   key_raw: string;
   key_type?: string;
   ttl: number;
+  string_preview?: RedisBlob;
 }
 
 export interface RedisDatabaseInfo {
@@ -4282,11 +4315,12 @@ export async function redisScanKeysBatch(connectionId: string, db: number, curso
   });
 }
 
-export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[]): Promise<RedisKeyMetadata[]> {
+export async function redisKeyMetadataBatch(connectionId: string, db: number, keyRaws: string[], includeStringPreview?: boolean): Promise<RedisKeyMetadata[]> {
   return invoke("redis_key_metadata_batch", {
     connectionId,
     db,
     keyRaws,
+    includeStringPreview,
   });
 }
 
@@ -6712,6 +6746,23 @@ export interface TableImportPreview {
   sheets?: string[];
 }
 
+export interface TableImportSqlPreviewRequest {
+  connectionId: string;
+  database: string;
+  filePath: string;
+  sourceFormat: TableImportSourceFormat;
+  parseOptions: TableImportParseOptions;
+  schema: string;
+  table: string;
+  mappings: TableImportColumnMapping[];
+  targetColumnTypes: [string, string][];
+  primaryKeyColumns: string[];
+  mode: TableImportMode;
+  conflictPolicy: TableImportConflictPolicy;
+  batchSize: number;
+  dateTimeFormat?: string;
+}
+
 export interface TableImportPreparedSource {
   fingerprint: string;
   columns: string[];
@@ -6784,6 +6835,15 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export interface TableImportSqlPreview {
+  sql: string;
+  sampleRows: number;
+}
+
+export function previewTableImportWriteSql(request: TableImportSqlPreviewRequest): Promise<TableImportSqlPreview> {
+  return invoke("preview_table_import_write_sql", { request });
 }
 
 export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
@@ -7214,6 +7274,7 @@ export interface QueryResultExportRequest {
   clientSessionId?: string;
   /** MySQL source session, borrowed while streaming without transferring ownership. */
   sourceClientSessionId?: string;
+  sourceClientSessionToken?: string;
   /** Open manual transaction to read through, so the export sees its uncommitted changes. */
   txnSessionId?: string;
   executionId?: string;
@@ -7242,7 +7303,13 @@ export interface QueryResultExportRequest {
   primaryKeys?: string[];
 }
 
+const activeTableExports = new Map<string, { started: Promise<boolean>; cancelRequested: boolean }>();
+
 export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void, reportCompletion = false): Promise<TableExportProgress> {
+  if (activeTableExports.has(request.exportId)) throw new BackendErrorException("A table export with this ID is already running");
+  let finishStarting: (accepted: boolean) => void = () => {};
+  const operation = { started: new Promise<boolean>((resolve) => (finishStarting = resolve)), cancelRequested: false };
+  activeTableExports.set(request.exportId, operation);
   let unlisten: UnlistenFn | undefined;
   let invoked = false;
   let settled = false;
@@ -7261,22 +7328,40 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
     callback();
   };
 
+  let accepted = false;
   try {
-    unlisten = await listen<TableExportProgress>("table-export-progress", (event) => {
-      if (event.payload.exportId !== request.exportId) return;
-      onProgress(event.payload);
-      if (event.payload.status === "Unknown") {
-        finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
-      } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
-        if (event.payload.status === "Error") {
-          finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
-        } else {
-          finish(() => resolveTerminal(event.payload));
-        }
+    try {
+      unlisten = await listen<TableExportProgress>(
+        "table-export-progress",
+        (event) => {
+          if (event.payload.exportId !== request.exportId) return;
+          onProgress(event.payload);
+          if (event.payload.status === "Unknown") {
+            finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
+          } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
+            if (event.payload.status === "Error") {
+              finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
+            } else {
+              finish(() => resolveTerminal(event.payload));
+            }
+          }
+        },
+        { target: { kind: "WebviewWindow", label: getCurrentWebviewWindow().label } },
+      );
+      if (operation.cancelRequested) {
+        const cancelled: TableExportProgress = { exportId: request.exportId, tableName: request.tableName, rowsExported: 0, totalRows: null, status: "Cancelled" };
+        finish(() => {
+          onProgress(cancelled);
+          resolveTerminal(cancelled);
+        });
+      } else {
+        invoked = true;
+        await invoke("start_table_export", { request });
+        accepted = true;
       }
-    });
-    invoked = true;
-    await invoke("start_table_export", { request });
+    } finally {
+      finishStarting(accepted);
+    }
     return await terminalProgress;
   } catch (error) {
     if (!settled) {
@@ -7287,10 +7372,18 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
       throw new SnapshotCompletionError("failed", error instanceof Error ? error.message : String(error));
     }
     throw error instanceof BackendErrorException ? error : new BackendErrorException(error);
+  } finally {
+    activeTableExports.delete(request.exportId);
   }
 }
 
 export async function cancelTableExport(exportId: string): Promise<void> {
+  // The native side only accepts cancellation for an active task. Let this
+  // window finish registering its invocation before forwarding an early click.
+  const operation = activeTableExports.get(exportId);
+  if (!operation) return;
+  operation.cancelRequested = true;
+  if (!(await operation.started)) return;
   return invoke("cancel_table_export", { exportId });
 }
 

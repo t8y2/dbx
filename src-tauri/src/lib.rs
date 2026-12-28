@@ -2386,6 +2386,7 @@ pub fn run() {
         .manage(WindowOwnershipState::new())
         .manage(workspace_session::WorkspaceSessionState::default())
         .manage(commands::tab_drag_preview::TabDragPreviewState::default())
+        .manage(commands::table_export::TableExportTasks::default())
         .manage(commands::plugin_file::PluginFileState::new())
         .manage(commands::plugin_media::PluginMediaState::new())
         .manage(commands::plugin_storage::PluginUiStorageState::new())
@@ -2861,6 +2862,8 @@ pub fn run() {
             commands::app_settings::set_promoted_build,
             #[cfg(target_os = "linux")]
             commands::linux_clipboard::get_x11_clipboard_text_limit,
+            #[cfg(target_os = "linux")]
+            commands::linux_clipboard::write_x11_clipboard,
             commands::app_settings::complete_app_close,
             commands::app_settings::cancel_app_quit,
             commands::app_settings::complete_window_close,
@@ -2893,6 +2896,8 @@ pub fn run() {
             commands::mcp_http_server::save_mcp_http_server_settings,
             commands::mcp_http_server::mcp_http_server_status,
             commands::mcp_http_server::rotate_mcp_http_server_token,
+            commands::app_settings::load_startup_ssh_forward_ids,
+            commands::app_settings::set_startup_ssh_forward,
             commands::app_settings::load_editor_settings,
             commands::app_settings::save_editor_settings,
             commands::app_settings::load_global_search_settings,
@@ -2905,6 +2910,9 @@ pub fn run() {
             commands::app_settings::list_workspace_window_names,
             commands::app_settings::rename_workspace_window,
             commands::app_settings::delete_detached_tab_handoff,
+            commands::app_settings::save_workspace_window_snapshot,
+            commands::app_settings::load_workspace_window_snapshot,
+            commands::app_settings::list_workspace_window_snapshots,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,
             commands::app_settings::load_sql_document_bookmarks,
@@ -3218,6 +3226,7 @@ pub fn run() {
             commands::deep_link::pending_open_ai_config_links,
             commands::deep_link::pending_open_plugin_install_links,
             commands::table_import::preview_table_import_file,
+            commands::table_import::preview_table_import_write_sql,
             commands::table_import::preview_table_import_create_sql,
             commands::table_import::import_table_file,
             commands::table_import::cancel_table_import,
@@ -3362,9 +3371,12 @@ pub fn run() {
             commands::saved_sql::update_saved_sql_targets,
             commands::saved_sql::save_default_query_content,
             commands::saved_sql::delete_saved_sql_file,
+            commands::saved_sql::restore_saved_sql_file_location,
             commands::saved_sql::saved_sql_storage_dir,
             commands::saved_sql::open_saved_sql_storage_dir,
             commands::saved_sql::sync_saved_sql_directory,
+            commands::saved_sql::copy_saved_sql_files_to_clipboard,
+            commands::saved_sql::copy_file_paths_to_clipboard,
             commands::shortcut_recording::set_shortcut_recording,
             commands::fs_open::reveal_path_in_file_manager,
             commands::fs_open::open_path_with_default_app,
@@ -3698,6 +3710,7 @@ pub fn run() {
             commands::text_export::export_query_result_json,
             commands::text_export::export_query_result_markdown,
             commands::text_export::export_query_result_html,
+            commands::text_export::export_query_result_text,
             commands::agents::list_installed_agents,
             commands::agents::list_installed_agents_local,
             commands::agents::is_agent_installed,
@@ -3745,6 +3758,11 @@ pub fn run() {
         })
         .run(|app_handle, event| {
             startup_recovery::record_run_event();
+            #[cfg(target_os = "linux")]
+            if matches!(&event, RunEvent::Exit) {
+                commands::linux_clipboard::store_clipboard_on_exit();
+            }
+
             #[cfg(not(target_os = "macos"))]
             let _ = (&app_handle, &event);
 

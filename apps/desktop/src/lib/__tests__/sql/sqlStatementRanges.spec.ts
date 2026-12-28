@@ -3198,6 +3198,21 @@ describe("SQL Server IF/WHILE guard statements (#15717)", () => {
     expect(rangeSqlTexts(ranges)).toEqual(["IF @x=1\n  UPDATE t SET a=1", "SELECT 3"]);
   });
 
+  it.each([
+    ["IF 1=0 UPDATE t\nSET a=1", "SELECT 2"],
+    ["IF 1=1\nUPDATE t SET a=1", "SET @x=2"],
+    ["IF 1=1\nUPDATE t\nSET a=1", "SET @x=2"],
+    ["IF 1=1\nINSERT INTO t VALUES(1)", "SELECT 2"],
+    ["WHILE @n>0 INSERT INTO t(x)\nSELECT @n", "SELECT 2"],
+    ["IF 1=0 INSERT INTO t(x) SELECT 1", "SELECT 2"],
+    ["IF 1=0\nIF 2=2 UPDATE t\nSET a=1", "SET @x=2"],
+  ])("keeps the guarded DML body %s separate from %s", (guarded, following) => {
+    const sql = guarded + "\n" + following;
+    expect(rangeSqlTexts(executableStatementRanges(sql, "sqlserver"))).toEqual([guarded, following]);
+    expect(statementRangeAtCursor(sql, guarded.length - 1, "sqlserver")?.sql).toBe(guarded);
+    expect(buildExecutionCandidates(sql, sql.length - 1, "sqlserver")[0]?.sql).toBe(following);
+  });
+
   it("keeps a WHILE guard with its SET body together", () => {
     const sql = "WHILE @i<10\nSET @i=@i+1\nSELECT 1";
     const ranges = executableStatementRanges(sql, "sqlserver");

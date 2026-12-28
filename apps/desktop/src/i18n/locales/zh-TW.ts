@@ -1594,6 +1594,8 @@ export default withEnglishFallback({
     damengSslVerificationHint: "憑證驗證方式由 DM8 伺服器端 ENABLE_ENCRYPT 決定：模式 5 驗證伺服器憑證，模式 4 僅加密而不驗證憑證。",
     redisTlsInsecure: "跳過憑證驗證",
     redisTlsInsecureHint: "等價於 redis-cli --tls --insecure，適用於自簽名憑證或私有 CA。",
+    elasticsearchTlsInsecure: "略過憑證驗證",
+    elasticsearchTlsInsecureHint: "允許自簽或不受信任的 TLS 憑證，同樣適用於從 HTTP 入口重新導向至 HTTPS 的情境。",
     mysqlTlsMode: "TLS 模式",
     firebirdCharset: "連線字元集",
     firebirdCharsetHint: "控制連線字元集及 CHARACTER SET NONE 欄位的解碼。欄位宣告為 ISO8859_1、實際儲存為 GBK 等編碼時，還需設定舊資料庫資料編碼。",

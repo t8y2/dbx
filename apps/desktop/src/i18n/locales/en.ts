@@ -1981,6 +1981,8 @@ export default {
     sundbCustomDriverHint: "The SunDB Agent ships the vendor JDBC driver, so no JAR is needed (driver class csii.sundb.jdbc.SundbDriver). Provide a JAR here only to load a newer vendor driver; custom drivers are loaded in isolation inside the Agent.",
     redisTlsInsecure: "Skip certificate verification",
     redisTlsInsecureHint: "Equivalent to redis-cli --tls --insecure, for self-signed certificates or private CAs.",
+    elasticsearchTlsInsecure: "Skip certificate verification",
+    elasticsearchTlsInsecureHint: "Allow self-signed or untrusted TLS certificates, including HTTPS redirects from an HTTP endpoint.",
     redisCaCert: "CA certificate (optional)",
     redisCaCertPlaceholder: "Path to a PEM CA certificate",
     redisCaCertBrowse: "Select Redis CA certificate",

@@ -939,6 +939,8 @@ export default withEnglishFallback({
     sundbCustomDriverHint: "SunDB agent'i üretici JDBC sürücüsünü içerir, bu yüzden JAR gerekmez (sürücü sınıfı csii.sundb.jdbc.SundbDriver). Yalnızca daha yeni bir üretici sürücüsü yüklemek için burada JAR belirtin; özel sürücü agent içinde yalıtılarak yüklenir.",
     redisTlsInsecure: "Sertifika doğrulamasını atla",
     redisTlsInsecureHint: "redis-cli --tls --insecure ile eşdeğerdir; kendinden imzalı sertifikalar veya özel CA'lar içindir.",
+    elasticsearchTlsInsecure: "Sertifika doğrulamasını atla",
+    elasticsearchTlsInsecureHint: "HTTP uç noktasından HTTPS yönlendirmeleri dahil kendinden imzalı veya güvenilmeyen TLS sertifikalarına izin verin.",
     mysqlTlsMode: "TLS Modu",
     firebirdCharset: "Karakter kümesi",
     firebirdCharsetHint: "Bağlantı karakter kümesini ve CHARACTER SET NONE alanlarının çözümlemesini ayarlar. ISO8859_1 alanlarında saklanan GBK veya diğer eski veriler için eski veri kodlamasını da ayarlayın.",

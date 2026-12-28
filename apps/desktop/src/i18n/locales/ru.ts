@@ -1622,6 +1622,8 @@ export default withEnglishFallback({
       "Агент SunDB уже включает драйвер JDBC от производителя, поэтому JAR указывать не нужно (класс драйвера csii.sundb.jdbc.SundbDriver). Укажите JAR здесь, только чтобы загрузить более новую версию драйвера производителя; пользовательский драйвер загружается изолированно внутри агента.",
     redisTlsInsecure: "Пропускать проверку сертификата",
     redisTlsInsecureHint: "Эквивалентно redis-cli --tls --insecure, для самоподписанных сертификатов или частных CA.",
+    elasticsearchTlsInsecure: "Пропустить проверку сертификата",
+    elasticsearchTlsInsecureHint: "Разрешить самоподписанные или недоверенные TLS-сертификаты, включая перенаправления с HTTP на HTTPS.",
     mysqlTlsMode: "Режим TLS",
     firebirdCharset: "Кодировка",
     firebirdCharsetHint: "Управляет кодировкой соединения и декодированием полей CHARACTER SET NONE. Для данных GBK или другой старой кодировки в полях ISO8859_1 также настройте кодировку старых данных.",

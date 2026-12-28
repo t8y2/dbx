@@ -1191,6 +1191,8 @@ export default withEnglishFallback({
     sundbCustomDriverHint: "SunDB Agent sudah menyertakan driver JDBC vendor, jadi tidak diperlukan JAR (driver class csii.sundb.jdbc.SundbDriver). Sediakan JAR di sini hanya untuk memuat driver vendor yang lebih baru; driver kustom dimuat secara terisolasi di dalam Agent.",
     redisTlsInsecure: "Lewati verifikasi sertifikat",
     redisTlsInsecureHint: "Setara dengan redis-cli --tls --insecure, untuk sertifikat self-signed atau CA privat.",
+    elasticsearchTlsInsecure: "Lewati verifikasi sertifikat",
+    elasticsearchTlsInsecureHint: "Izinkan sertifikat TLS yang ditandatangani sendiri atau tidak tepercaya, termasuk pengalihan HTTP ke HTTPS.",
     mysqlTlsMode: "Mode TLS",
     firebirdCharset: "Charset",
     firebirdCharsetHint: "Mengatur charset koneksi dan decoding kolom CHARACTER SET NONE. Untuk data lama GBK atau encoding lain dalam kolom ISO8859_1, atur juga encoding data lama.",

@@ -1649,6 +1649,8 @@ export default withEnglishFallback({
     sundbCustomDriverHint: "SunDB 에이전트에는 벤더 JDBC 드라이버가 포함되어 있으므로 JAR을 지정할 필요가 없습니다(드라이버 클래스 csii.sundb.jdbc.SundbDriver). 더 새로운 벤더 드라이버를 로드할 때만 여기에서 JAR을 지정하세요. 사용자 지정 드라이버는 에이전트 내에서 격리되어 로드됩니다.",
     redisTlsInsecure: "인증서 검증 건너뛰기",
     redisTlsInsecureHint: "redis-cli --tls --insecure과 동일하며, 자체 서명 인증서나 사설 CA용입니다.",
+    elasticsearchTlsInsecure: "인증서 검증 건너뛰기",
+    elasticsearchTlsInsecureHint: "자체 서명되었거나 신뢰할 수 없는 TLS 인증서를 허용합니다(HTTP에서 HTTPS로 리디렉션되는 경우 포함).",
     mysqlTlsMode: "TLS 모드",
     firebirdCharset: "문자 집합",
     firebirdCharsetHint: "연결 문자 집합과 CHARACTER SET NONE 필드의 디코딩을 설정합니다. ISO8859_1 필드에 GBK 등으로 저장된 기존 데이터는 데이터 인코딩도 설정하세요.",

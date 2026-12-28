@@ -255,6 +255,7 @@ import {
   elasticsearchKibanaBasePathFromConfig,
   type ElasticsearchConnectionMode,
 } from "@/lib/connection/elasticsearchKibanaProxy";
+import { elasticsearchSkipTlsVerifyFromUrlParams, setElasticsearchSkipTlsVerifyInUrlParams } from "@/lib/connection/elasticsearchTlsOptions";
 import {
   GAUSSDB_M_JDBC_DRIVER_CLASS,
   gaussdbConnectionMode,
@@ -4435,6 +4436,12 @@ const redisTlsInsecure = computed({
   get: () => getUrlParam(form.value.url_params, "insecure").toLowerCase() === "true",
   set: (value: boolean) => {
     form.value.url_params = setUrlParam(form.value.url_params, "insecure", value ? "true" : "");
+  },
+});
+const elasticsearchTlsInsecure = computed({
+  get: () => elasticsearchSkipTlsVerifyFromUrlParams(form.value.url_params),
+  set: (value: boolean) => {
+    form.value.url_params = setElasticsearchSkipTlsVerifyInUrlParams(form.value.url_params, value);
   },
 });
 const etcdEndpointsLines = computed({
@@ -10945,6 +10952,16 @@ function openExternalUrl(url: string) {
                     <p class="col-span-3 text-xs leading-5 text-muted-foreground">{{ t("connection.redisTlsCertificateHint") }}</p>
                   </div>
                 </template>
+
+                <div v-if="form.db_type === 'elasticsearch' || form.db_type === 'easysearch'" class="grid grid-cols-4 items-start gap-4">
+                  <Label :class="connectionLabelSmallClass">{{ t("connection.elasticsearchTlsInsecure") }}</Label>
+                  <label class="col-span-3 flex items-start gap-2 cursor-pointer">
+                    <input type="checkbox" v-model="elasticsearchTlsInsecure" class="mr-0 mt-0.5" />
+                    <span class="text-xs leading-5 text-muted-foreground">
+                      {{ t("connection.elasticsearchTlsInsecureHint") }}
+                    </span>
+                  </label>
+                </div>
 
                 <template v-if="form.db_type === 'etcd' || form.db_type === 'consul' || form.db_type === 'zookeeper' || form.db_type === 'elasticsearch' || form.db_type === 'easysearch' || form.db_type === 'nebula'">
                   <div class="grid grid-cols-4 items-start gap-4">

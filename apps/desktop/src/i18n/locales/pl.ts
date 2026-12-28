@@ -1242,6 +1242,8 @@ export default withEnglishFallback({
     sundbCustomDriverHint: "Agent SunDB zawiera sterownik JDBC producenta, więc plik JAR nie jest wymagany (klasa csii.sundb.jdbc.SundbDriver). Podaj tutaj plik JAR tylko w celu użycia nowszego sterownika producenta; niestandardowe sterowniki są ładowane w izolacji przez agenta.",
     redisTlsInsecure: "Pomiń weryfikację certyfikatu",
     redisTlsInsecureHint: "Odpowiada poleceniu redis-cli --tls --insecure; używaj dla certyfikatów samopodpisanych lub prywatnych urzędów CA.",
+    elasticsearchTlsInsecure: "Pomiń weryfikację certyfikatu",
+    elasticsearchTlsInsecureHint: "Zezwalaj na samopodpisane lub niezaufane certyfikaty TLS, w tym przy przekierowaniach z HTTP na HTTPS.",
     mysqlTlsMode: "Tryb TLS",
     firebirdCharset: "Zestaw znaków",
     firebirdCharsetHint: "Określa kodowanie połączenia i dekodowanie pól CHARACTER SET NONE. W przypadku danych GBK lub innych starszych kodowań zapisanych w polach ISO8859_1 ustaw również kodowanie starszych danych.",

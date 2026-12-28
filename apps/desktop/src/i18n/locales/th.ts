@@ -1778,6 +1778,8 @@ export default withEnglishFallback({
     sundbCustomDriverHint: "SunDB Agent มาพร้อม Driver JDBC ของผู้จำหน่าย จึงไม่ต้องใช้ JAR (คลาส Driver csii.sundb.jdbc.SundbDriver) ระบุ JAR ที่นี่เฉพาะเมื่อต้องการโหลด Driver ของผู้จำหน่ายเวอร์ชันใหม่กว่า Driver กำหนดเองจะโหลดแบบแยกภายใน Agent",
     redisTlsInsecure: "ข้ามการตรวจสอบใบรับรอง",
     redisTlsInsecureHint: "เทียบเท่ากับ redis-cli --tls --insecure สำหรับใบรับรอง Self-signed หรือ CA ส่วนตัว",
+    elasticsearchTlsInsecure: "ข้ามการตรวจสอบใบรับรอง",
+    elasticsearchTlsInsecureHint: "อนุญาตใบรับรอง TLS ที่ลงนามเองหรือไม่น่าเชื่อถือ รวมถึงการเปลี่ยนเส้นทางจาก HTTP ไปยัง HTTPS",
     mysqlTlsMode: "โหมด TLS",
     firebirdCharset: "ชุดอักขระ",
     firebirdCharsetHint: "ควบคุมชุดอักขระของการเชื่อมต่อและการถอดรหัสฟิลด์ CHARACTER SET NONE สำหรับข้อมูล GBK หรือ Legacy อื่นที่จัดเก็บในฟิลด์ ISO8859_1 ให้ตั้งค่าการเข้ารหัสข้อมูล Legacy ด้วย",

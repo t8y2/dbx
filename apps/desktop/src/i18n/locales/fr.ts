@@ -1556,6 +1556,8 @@ export default withEnglishFallback({
       "L'agent SunDB fournit le pilote JDBC du fournisseur ; aucun JAR n'est donc nécessaire (classe de pilote csii.sundb.jdbc.SundbDriver). Ne fournissez un JAR ici que pour charger un pilote plus récent du fournisseur ; les pilotes personnalisés sont chargés de manière isolée dans l'agent.",
     redisTlsInsecure: "Ignorer la vérification du certificat",
     redisTlsInsecureHint: "Équivalent à redis-cli --tls --insecure, pour les certificats auto-signés ou les CA privées.",
+    elasticsearchTlsInsecure: "Ignorer la vérification du certificat",
+    elasticsearchTlsInsecureHint: "Autoriser les certificats TLS auto-signés ou non approuvés, y compris après redirection HTTP vers HTTPS.",
     redisCaCert: "Certificat CA (facultatif)",
     redisCaCertPlaceholder: "Chemin d'un certificat CA PEM",
     redisCaCertBrowse: "Sélectionner le certificat CA Redis",

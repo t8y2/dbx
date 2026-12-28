@@ -1682,6 +1682,8 @@ export default withEnglishFallback({
     damengSslVerificationHint: "La verificación del certificado depende de ENABLE_ENCRYPT en el servidor DM8. El modo 5 verifica el certificado del servidor; el modo 4 cifra sin verificar certificados.",
     redisTlsInsecure: "Omitir verificación del certificado",
     redisTlsInsecureHint: "Equivale a redis-cli --tls --insecure, para certificados autofirmados o CA privadas.",
+    elasticsearchTlsInsecure: "Omitir verificación de certificado",
+    elasticsearchTlsInsecureHint: "Permitir certificados TLS autofirmados o no confiables, incluidas las redirecciones de HTTP a HTTPS.",
     mysqlTlsMode: "Modo TLS",
     firebirdCharset: "Juego de caracteres",
     firebirdCharsetHint: "Controla el juego de caracteres de conexión y la decodificación de campos CHARACTER SET NONE. Para datos GBK u otros datos heredados en campos ISO8859_1, configure también la codificación de datos heredados.",

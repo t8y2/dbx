@@ -1914,6 +1914,8 @@ export default withEnglishFallback({
     sundbCustomDriverHint: "科蓝 SUNDB Agent 已内置厂商 JDBC 驱动，无需指定 JAR（驱动类 csii.sundb.jdbc.SundbDriver）。仅在需要加载更新版厂商驱动时在此指定 JAR；自定义驱动在 Agent 内隔离加载。",
     redisTlsInsecure: "跳过证书验证",
     redisTlsInsecureHint: "等价于 redis-cli --tls --insecure，适用于自签名证书或私有 CA。",
+    elasticsearchTlsInsecure: "跳过证书验证",
+    elasticsearchTlsInsecureHint: "允许自签名或不受信任的 TLS 证书，同样适用于从 HTTP 入口重定向到 HTTPS 的场景。",
     redisCaCert: "CA 证书（可选）",
     redisCaCertPlaceholder: "PEM 格式 CA 证书路径",
     redisCaCertBrowse: "选择 Redis CA 证书",

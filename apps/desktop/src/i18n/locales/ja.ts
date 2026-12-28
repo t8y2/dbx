@@ -1787,6 +1787,8 @@ export default withEnglishFallback({
     damengSslVerificationHint: "証明書の検証方法は DM8 サーバーの ENABLE_ENCRYPT 設定で決まります。モード 5 はサーバー証明書を検証し、モード 4 は証明書を検証せず暗号化のみ行います。",
     redisTlsInsecure: "証明書の検証をスキップ",
     redisTlsInsecureHint: "自己署名証明書やプライベートCA用の、redis-cli --tls --insecure 相当の設定です。",
+    elasticsearchTlsInsecure: "証明書の検証をスキップ",
+    elasticsearchTlsInsecureHint: "自己署名証明書や信頼されていない TLS 証明書を許可します（HTTP から HTTPS へのリダイレクト先を含む）。",
     mysqlTlsMode: "TLSモード",
     firebirdCharset: "文字セット",
     firebirdCharsetHint: "接続文字セットと CHARACTER SET NONE 列のデコードを設定します。ISO8859_1 列に GBK などで保存された旧データには、旧データの文字コードも設定してください。",

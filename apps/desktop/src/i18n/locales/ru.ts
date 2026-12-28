@@ -3019,6 +3019,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "Сопоставление значений",
     formatterEnumMappingInvalid: "Введите объект JSON с непустыми текстовыми метками.",
     duplicateColumnTitle: "Повторяющиеся имена столбцов",
+    duplicateColumnHideToday: "Сегодня больше не показывать",
     duplicateColumnDisplay: "Изменены только заголовки",
     duplicateColumnHint: "Имя столбца «{name}» повторяется. Задайте уникальный псевдоним с помощью AS.",
     savingBulkChanges: "Сохранение изменений ({count})",

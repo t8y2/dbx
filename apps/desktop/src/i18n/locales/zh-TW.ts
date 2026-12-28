@@ -2909,6 +2909,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "列舉映射",
     formatterEnumMappingInvalid: "請輸入 JSON 物件，標籤須為非空文字。",
     duplicateColumnTitle: "結果欄位重名",
+    duplicateColumnHideToday: "今天不再提示",
     duplicateColumnDisplay: "僅調整欄位標題顯示",
     duplicateColumnHint: "結果欄位名稱「{name}」重複，建議用 AS 指定不同的別名。",
     savingBulkChanges: "正在儲存 {count} 項變更",

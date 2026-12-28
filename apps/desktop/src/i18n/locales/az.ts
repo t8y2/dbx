@@ -2100,6 +2100,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "Sadalanan dəyərlərin xəritəsi",
     formatterEnumMappingInvalid: "Dəyərləri boş olmayan mətnlərdən ibarət JSON obyekti daxil edin.",
     duplicateColumnTitle: "Təkrarlanan sütun adları",
+    duplicateColumnHideToday: "Bu gün bir daha göstərmə",
     duplicateColumnDisplay: "Yalnız başlıqlar dəyişib",
     duplicateColumnHint: "“{name}” sütun adı təkrarlanır. AS ilə fərqli ad verin.",
     savingBulkChanges: "{count} dəyişiklik saxlanılır",

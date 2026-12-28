@@ -2960,6 +2960,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "Correspondance des valeurs",
     formatterEnumMappingInvalid: "Saisissez un objet JSON dont les libellés sont des textes non vides.",
     duplicateColumnTitle: "Noms de colonnes en double",
+    duplicateColumnHideToday: "Masquer pour aujourd’hui",
     duplicateColumnDisplay: "Seuls les en-têtes ont changé",
     duplicateColumnHint: "Le nom de colonne « {name} » est en double. Utilisez AS pour lui donner un alias unique.",
     showStatusSql: "Afficher le SQL dans le pied de page",

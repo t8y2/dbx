@@ -3169,6 +3169,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "การแมปค่า Enum",
     formatterEnumMappingInvalid: "ป้อนอ็อบเจ็กต์ JSON ที่มีป้ายกำกับเป็นข้อความที่ไม่ว่าง",
     duplicateColumnTitle: "ชื่อคอลัมน์ซ้ำ",
+    duplicateColumnHideToday: "ไม่ต้องแสดงอีกในวันนี้",
     duplicateColumnDisplay: "ปรับเฉพาะหัวคอลัมน์",
     duplicateColumnHint: "ชื่อคอลัมน์ “{name}” ซ้ำกัน ใช้ AS เพื่อตั้งชื่อแทนที่ไม่ซ้ำ",
     savingBulkChanges: "กำลังบันทึกการเปลี่ยนแปลง {count} รายการ",

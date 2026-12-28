@@ -3323,6 +3323,7 @@ export default {
     formatterEnumMapping: "Enum Mapping",
     formatterEnumMappingInvalid: "Enter a JSON object with non-empty text labels.",
     duplicateColumnTitle: "Duplicate column names",
+    duplicateColumnHideToday: "Hide for today",
     duplicateColumnDisplay: "Only the grid headers changed",
     duplicateColumnHint: "Duplicate result column “{name}”. Use AS to give it a unique alias.",
     savingBulkChanges: "Saving {count} changes",

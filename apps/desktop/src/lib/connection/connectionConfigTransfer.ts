@@ -91,6 +91,10 @@ export function scrubConnectionForPlaintextExport(connection: ConnectionConfig):
     if (copy.type === "ssh") {
       copy.password = "";
       copy.key_passphrase = "";
+      // A TOTP secret is a long-lived bearer credential, same class as the
+      // passphrase: the loaded config carries the real value, so it must not
+      // survive a plaintext export.
+      copy.totp_secret = undefined;
     } else if (copy.type === "proxy") {
       copy.password = "";
     } else {
@@ -107,6 +111,7 @@ export function scrubTunnelProfileForPlaintextExport(profile: TunnelProfile): Tu
   if (scrubbed.type === "ssh") {
     scrubbed.password = "";
     scrubbed.key_passphrase = "";
+    scrubbed.totp_secret = undefined;
   } else if (scrubbed.type === "proxy") {
     scrubbed.password = "";
   } else {

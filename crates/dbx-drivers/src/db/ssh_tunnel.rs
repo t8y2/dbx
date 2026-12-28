@@ -345,7 +345,7 @@ fn keyboard_interactive_prompt_text(name: &str, instructions: &str, prompt: &str
 ///
 /// Whether a prompt may be answered *without* the dialog is decided for the
 /// whole challenge in [`authenticate_keyboard_interactive`] (see
-/// [`ssh_totp::challenge_allows_local_answer`]); this function is the only
+/// [`ssh_totp::challenge_plan`]); this function is the only
 /// interactive path, so there is no second place that could fill a credential.
 async fn request_keyboard_interactive_answer(
     host: &str,
@@ -391,7 +391,7 @@ async fn start_keyboard_interactive(
 /// Answers a keyboard-interactive challenge, locally when it is safe to.
 ///
 /// Eligibility is decided once per challenge by
-/// [`ssh_totp::challenge_allows_local_answer`], and an eligible challenge is
+/// [`ssh_totp::challenge_plan`], and an eligible challenge is
 /// answered in full from the local secret — every other challenge goes to the
 /// interactive dialog prompt by prompt. A code is spent at most once per
 /// session: after a locally answered round, later rounds are prompted, so a
@@ -5208,6 +5208,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             5,
             &known_hosts_path,
             "",
+            None,
         )
         .await
         .expect("legacy DES-EDE3-CBC RSA key should authenticate over SSH");
@@ -5230,6 +5231,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             5,
             &known_hosts_path,
             "",
+            None,
         )
         .await
         {
@@ -5257,6 +5259,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             5,
             &known_hosts_path,
             "",
+            None,
         )
         .await
         {

@@ -11948,7 +11948,7 @@ function openExternalUrl(url: string) {
                       <Label :class="connectionLabelSmallClass">{{ t("connection.sshPassword") }}</Label>
                       <PasswordInput v-model="selectedSshLayer.password" class="col-span-3" :placeholder="t('connection.sshPasswordPlaceholder')" :disabled="selectedSshLayer.enabled === false" />
                     </div>
-                    <div v-if="!selectedSshLayer.auth_method || selectedSshLayer.auth_method === 'password' || selectedSshLayer.auth_method === 'key+password'" class="grid grid-cols-4 items-start gap-4">
+                    <div v-if="selectedSshLayer.auth_method !== 'none'" class="grid grid-cols-4 items-start gap-4">
                       <Label :class="connectionLabelSmallClass">{{ t("connection.sshTotpSecret") }}</Label>
                       <div class="col-span-3 space-y-1">
                         <PasswordInput v-model="selectedSshLayer.totp_secret" :placeholder="t('connection.sshTotpSecretPlaceholder')" :disabled="selectedSshLayer.enabled === false" />

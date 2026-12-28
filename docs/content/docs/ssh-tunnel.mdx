@@ -70,6 +70,16 @@ SSH tunnels are built in. You do not need to create a manual terminal port forwa
   </Tab>
 </Tabs>
 
+### Two-Step Verification (TOTP)
+
+Some bastions finish password or key authentication with a keyboard-interactive challenge that asks for a one-time code. Fill **TOTP Secret** with the Base32 secret behind the authenticator entry (for example `JBSWY3DPEHPK3PXP`) and DBX computes the six-digit code itself instead of asking you each time. The field is optional and appears for every authentication method except **No Credential**.
+
+- Supported parameters are the RFC 6238 defaults: HMAC-SHA1, six digits, a 30-second step. HOTP, other digit counts, and other periods are not supported.
+- The secret is stored in the encrypted secret store like the password and key passphrase, never in plaintext connection JSON, and it is cleared from plaintext exports.
+- A code is generated only for a single hidden-input prompt that names a one-time code and has no sibling prompts. Echoed prompts and multi-prompt challenges go to the interactive dialog instead of exposing the code or guessing at the rest of the form.
+- After DBX answers a challenge locally, later challenges in the same session are prompted, so a rejected code does not burn fresh codes in a loop.
+- It is required for headless hosts such as the standalone MCP server, which have no dialog to ask through and otherwise fail closed on such a challenge.
+
 ### Host-Key Verification
 
 DBX verifies the SSH host key before it sends a credential. Trusted keys come from the system `known_hosts` files and DBX's own `known_hosts` under the data directory:

@@ -2672,11 +2672,11 @@ async fn connect_db_inner(
     client_attempt: Option<u64>,
 ) -> Result<ConnectionConnectResult, String> {
     let mut config = config.canonicalized();
-    // The frontend sends a scrubbed config, so transport-layer secrets (SSH
-    // password, key passphrase, TOTP secret) arrive empty. Read them back
-    // before anything opens a tunnel, otherwise `dbx-mcp` and the desktop
-    // disagree — only the former goes through `load_connections`.
-    state.storage.hydrate_connection_transport_secrets(&mut config).await?;
+    // A config that went through persistence carries the scrubbed TOTP secret
+    // (`None`), and nothing downstream re-reads the store on this path. Read it
+    // back before anything opens a tunnel, so the desktop connect path sees the
+    // same value `load_connections` gives `dbx-mcp`.
+    state.storage.hydrate_connection_totp_secrets(&mut config).await?;
     state.hydrate_persisted_mqtt_saved_topics(&mut config).await?;
     if config.db_type == DatabaseType::SqlServer {
         state.validate_connection_runtime_options(&config)?;

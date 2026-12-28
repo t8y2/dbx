@@ -128,30 +128,17 @@ pub enum CodeAnswer {
 
 /// Decides, per challenge, which — if any — prompt gets a locally generated code.
 ///
-/// The decision has to span the whole challenge because the server verifies the
-/// answers as one unit: a form that pairs `Password:` with `OTP Code:` must be
-/// answered field by field, and refusing the whole form would push the code
-/// prompt into a dialog the user has no code for.
-///
-/// Recognising a code prompt is not enough on its own. The rules below keep the
-/// generated answer off any prompt that is plainly asking for something else,
-/// and off a challenge the server may treat as a credential form:
+/// Only the single hidden-input code prompt is answered locally. Every other
+/// challenge — echoed prompts, multi-prompt forms, credentials alongside a code,
+/// or two code prompts — stays on the interactive dialog, because there is no
+/// bastion available to verify those compatibility exceptions and a generated
+/// code must never be exposed or paired with a guessed credential:
 ///
 /// * a non-blank secret must be configured, and no code may have been spent yet
 ///   in this session, so a rejected round falls back to the dialog instead of
 ///   burning fresh codes;
-/// * exactly one prompt may look like a code request — two of them is a shape
-///   DBX has never seen and cannot answer safely;
-/// * a multi-prompt challenge is only answered when every other prompt is
-///   recognisably *not* a credential request. Anything that could be a password
-///   field (`Password:`, `Passphrase:`, an empty or unrecognised question) keeps
-///   the whole challenge interactive, because a generated code alongside a
-///   guessed credential is worse than one extra dialog.
-///
-/// An echoed code prompt is answered: several bastions flag the OTP field as
-/// echo-visible while masking it on their side, and refusing those would make a
-/// correctly configured connection unusable. The code is short lived and single
-/// use, and it is what the user would have typed anyway.
+/// * the challenge must consist of exactly one prompt, asking for a one-time
+///   code, with echo disabled (`echo == false`).
 pub fn challenge_plan(secret: Option<&str>, prompts: &[(&str, bool)], totp_spent: bool) -> CodeAnswer {
     if totp_spent {
         return CodeAnswer::None;
@@ -159,47 +146,14 @@ pub fn challenge_plan(secret: Option<&str>, prompts: &[(&str, bool)], totp_spent
     if secret.is_none_or(|secret| secret.trim().is_empty()) {
         return CodeAnswer::None;
     }
-
-    let mut code_at = None;
-    for (index, (prompt, _echo)) in prompts.iter().enumerate() {
-        if is_totp_prompt(prompt) {
-            if code_at.is_some() {
-                return CodeAnswer::None;
-            }
-            code_at = Some(index);
-        }
-    }
-    let Some(code_at) = code_at else {
+    if prompts.len() != 1 {
         return CodeAnswer::None;
-    };
-
-    // A lone code prompt is the common MFA shape.
-    if prompts.len() == 1 {
-        return CodeAnswer::At(code_at);
     }
-
-    // With siblings, every one of them must be clearly not a credential prompt.
-    let siblings_are_safe = prompts
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| *index != code_at)
-        .all(|(_, (prompt, _))| is_non_credential_prompt(prompt));
-    if siblings_are_safe {
-        CodeAnswer::At(code_at)
-    } else {
-        CodeAnswer::None
+    let (prompt, echo) = prompts[0];
+    if echo || !is_totp_prompt(prompt) {
+        return CodeAnswer::None;
     }
-}
-
-/// Whether a prompt is clearly asking for something other than a credential.
-///
-/// Deliberately narrow: only wording DBX can attribute to a non-secret answer
-/// qualifies. An unrecognised prompt counts as a credential so the challenge
-/// stays interactive.
-fn is_non_credential_prompt(prompt: &str) -> bool {
-    let prompt = prompt.to_lowercase();
-    const MARKERS: [&str; 6] = ["username", "user name", "account", "domain", "登录名", "用户名"];
-    MARKERS.iter().any(|marker| prompt.contains(marker))
+    CodeAnswer::At(0)
 }
 
 #[cfg(test)]
@@ -298,36 +252,30 @@ mod tests {
     #[test]
     fn challenge_answers_a_lone_code_prompt() {
         assert_eq!(
-            challenge_plan(SECRET, &[("Please enter the mobile app OTP verification code:", true)], false),
+            challenge_plan(SECRET, &[("Please enter the mobile app OTP verification code:", false)], false),
             CodeAnswer::At(0)
         );
         assert_eq!(challenge_plan(SECRET, &[("OTP Code: ", false)], false), CodeAnswer::At(0));
         assert_eq!(challenge_plan(SECRET, &[("请输入验证码", false)], false), CodeAnswer::At(0));
     }
 
-    /// A bastion that masks the field but still flags it echo-visible must not
-    /// be locked out; a real one sends exactly this shape.
+    /// An echoed code prompt would expose the generated code, so the whole
+    /// challenge stays on the interactive password-masked dialog.
     #[test]
-    fn challenge_answers_an_echoed_code_prompt() {
-        assert_eq!(challenge_plan(SECRET, &[("Verification code:", true)], false), CodeAnswer::At(0));
+    fn challenge_refuses_an_echoed_code_prompt() {
+        assert_eq!(challenge_plan(SECRET, &[("Verification code:", true)], false), CodeAnswer::None);
+        let prompts = [("Username: ", false), ("OTP Code: ", true)];
+        assert_eq!(challenge_plan(SECRET, &prompts, false), CodeAnswer::None);
     }
 
-    /// A code paired with a username is answerable field by field: the username
-    /// is not a secret.
+    /// Multi-prompt challenges are unverified compatibility exceptions, so they
+    /// stay interactive even when the sibling is a username.
     #[test]
-    fn challenge_answers_a_code_prompt_beside_a_username() {
+    fn challenge_refuses_every_multi_prompt_challenge() {
         let prompts = [("Username: ", false), ("OTP Code: ", false)];
-        assert_eq!(challenge_plan(SECRET, &prompts, false), CodeAnswer::At(1));
-    }
-
-    /// A code beside anything that could be a password keeps the challenge
-    /// interactive: a generated code plus a guessed credential is worse than
-    /// one extra dialog.
-    #[test]
-    fn challenge_refuses_when_a_sibling_may_be_a_credential() {
+        assert_eq!(challenge_plan(SECRET, &prompts, false), CodeAnswer::None);
         assert_eq!(challenge_plan(SECRET, &[("Password: ", false), ("OTP Code: ", false)], false), CodeAnswer::None);
         assert_eq!(challenge_plan(SECRET, &[("Passphrase: ", false), ("OTP Code: ", false)], false), CodeAnswer::None);
-        // An unrecognised question is treated as a credential.
         assert_eq!(challenge_plan(SECRET, &[("Which role?", false), ("OTP Code: ", false)], false), CodeAnswer::None);
     }
 

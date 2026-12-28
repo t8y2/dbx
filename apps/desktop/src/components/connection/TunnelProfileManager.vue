@@ -395,7 +395,7 @@ async function testSelected() {
           <Label class="text-xs">{{ t("connection.sshPassword") }}</Label>
           <PasswordInput v-model="selectedSsh.password" class="col-span-3" :placeholder="t('connection.sshPasswordPlaceholder')" />
         </div>
-        <div v-if="!selectedSsh.auth_method || selectedSsh.auth_method === 'password' || selectedSsh.auth_method === 'key+password'" class="grid grid-cols-4 items-start gap-4">
+        <div v-if="selectedSsh.auth_method !== 'none'" class="grid grid-cols-4 items-start gap-4">
           <Label class="text-xs">{{ t("connection.sshTotpSecret") }}</Label>
           <div class="col-span-3 space-y-1">
             <PasswordInput v-model="selectedSsh.totp_secret" :placeholder="t('connection.sshTotpSecretPlaceholder')" />

@@ -610,7 +610,19 @@ pub async fn get_columns(
     client_session_id: Option<String>,
     current_schema: Option<String>,
     exact_identity: Option<bool>,
+    session_objects: Option<bool>,
 ) -> Result<Vec<db::ColumnInfo>, String> {
+    if session_objects.unwrap_or(false) {
+        return dbx_core::schema::get_session_object_columns_core(
+            &state,
+            &connection_id,
+            &database,
+            &schema,
+            &table,
+            client_session_id.as_deref(),
+        )
+        .await;
+    }
     if exact_identity.unwrap_or(false) {
         return dbx_core::schema::exact_metadata::columns(
             &state,

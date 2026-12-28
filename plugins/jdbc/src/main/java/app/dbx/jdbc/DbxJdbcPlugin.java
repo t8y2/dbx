@@ -994,7 +994,8 @@ public final class DbxJdbcPlugin {
                 connection,
                 database,
                 metadataText(params, "schema", exactIdentity),
-                metadataText(params, "table", exactIdentity), exactIdentity
+                metadataText(params, "table", exactIdentity), exactIdentity,
+                params.path("session_objects").asBoolean(false)
             );
             case "getExplainInfo" -> getExplainInfo(
                 connection,
@@ -3892,10 +3893,14 @@ public final class DbxJdbcPlugin {
     }
 
     private static JsonNode getColumns(JsonNode connection, String database, String schema, String table) throws SQLException {
-        return getColumns(connection, database, schema, table, false);
+        return getColumns(connection, database, schema, table, false, false);
     }
 
     private static JsonNode getColumns(JsonNode connection, String database, String schema, String table, boolean exactIdentity) throws SQLException {
+        return getColumns(connection, database, schema, table, exactIdentity, false);
+    }
+
+    private static JsonNode getColumns(JsonNode connection, String database, String schema, String table, boolean exactIdentity, boolean sessionObjects) throws SQLException {
         ArrayNode result = MAPPER.createArrayNode();
         Connection conn = openConnection(connection);
         if (driverQuirks(connection).useOracleMetadata()) {
@@ -3914,6 +3919,12 @@ public final class DbxJdbcPlugin {
         JdbcDriverQuirks quirks = driverQuirks(connection);
         String catalog = metadataCatalog(database, quirks);
         String schemaPattern = resolveSchemaPattern(meta, database, schema, quirks);
+        if (sessionObjects && quirks.useCatalogFallbackSql()) {
+            mergeShowFullColumnMetadata(conn, result, schemaPattern, table);
+            if (!result.isEmpty()) {
+                return result;
+            }
+        }
         JdbcMetadataIdentity identity = appendColumns(result, meta, catalog, schemaPattern, table);
         if (result.isEmpty() && isSybaseConnection(connection) && schemaPattern != null) {
             identity = appendColumns(result, meta, catalog, null, table);
@@ -5157,6 +5168,9 @@ public final class DbxJdbcPlugin {
         try (Statement statement = conn.createStatement(); ResultSet rs = statement.executeQuery("SHOW FULL COLUMNS FROM " + target)) {
             int fieldIndex = resultSetColumnIndex(rs, "Field");
             int typeIndex = resultSetColumnIndex(rs, "Type");
+            int nullIndex = resultSetColumnIndex(rs, "Null");
+            int keyIndex = resultSetColumnIndex(rs, "Key");
+            int defaultIndex = resultSetColumnIndex(rs, "Default");
             int extraIndex = resultSetColumnIndex(rs, "Extra");
             int commentIndex = resultSetColumnIndex(rs, "Comment");
             if (fieldIndex <= 0) {
@@ -5168,6 +5182,22 @@ public final class DbxJdbcPlugin {
                     ObjectNode item = columnNode(result, name);
                     if (typeIndex > 0) {
                         putNullablePreferValue(item, "data_type", rs.getString(typeIndex));
+                    }
+                    // Catalog metadata hides MySQL temporary tables, so this fallback
+                    // may create the column node. Rust ColumnInfo requires these fields.
+                    if (!item.hasNonNull("data_type")) {
+                        item.put("data_type", "");
+                    }
+                    if (!item.has("is_nullable")) {
+                        String nullable = nullIndex > 0 ? rs.getString(nullIndex) : null;
+                        item.put("is_nullable", nullable == null || !"NO".equalsIgnoreCase(nullable));
+                    }
+                    if (defaultIndex > 0 && !item.has("column_default")) {
+                        putNullable(item, "column_default", emptyToNull(rs.getString(defaultIndex)));
+                    }
+                    if (!item.has("is_primary_key")) {
+                        String key = keyIndex > 0 ? rs.getString(keyIndex) : null;
+                        item.put("is_primary_key", "PRI".equalsIgnoreCase(key));
                     }
                     if (extraIndex > 0) {
                         putNullablePreferValue(item, "extra", rs.getString(extraIndex));

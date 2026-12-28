@@ -67,7 +67,7 @@ const navigationHoverRange = StateField.define<NavigationHoverRange | null>({
 
 export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigationOptions) {
   const { props, view, settingsStore, connectionStore, metadata: completionMetadata, runtime: codeMirrorRuntime, dismissHoverTooltip, startEditorSelectionDrag, endNativeSelectionDrag, emit } = options;
-  const { getEditorSemanticModel, mergeCompletionTables, usesLocalOnlyCompletionMetadata, usesOracleSessionCompletionColumns, completionCacheKey, completionMetadataTarget, listCompletionColumnsForEditor } = completionMetadata;
+  const { getEditorSemanticModel, mergeCompletionTables, usesLocalOnlyCompletionMetadata, usesOracleSessionCompletionColumns, completionMetadataTarget, listCompletionColumnsForEditor, getCachedColumnsForTable, cacheLoadedCompletionColumns } = completionMetadata;
   const SEMANTIC_SQL_COMPLETION_ENABLED = options.semanticCompletionEnabled;
   const MAX_COMPLETION_TABLES = options.maxCompletionTables;
 
@@ -491,7 +491,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           return {
             ...rt,
             name: cached.name,
-            ...(!rt.schema && cached.schema ? { schema: cached.schema } : {}),
+            ...(!rt.schema && cached.schema ? { schema: cached.schema, unqualified: true } : {}),
             ...(cached.type ? { type: cached.type } : {}),
             metadataMatched: true,
           };
@@ -548,17 +548,16 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         }> = [];
 
         for (const refTable of tablesToCheck) {
-          const cacheKey = completionCacheKey(refTable);
-
-          // Use persistent column cache; fetch only if missing
-          let cols = completionMetadata.cachedColumnsByTable.get(cacheKey);
+          // Use persistent column cache; fetch only if missing. Session temp
+          // columns live on the tab session key, not the shared table key.
+          let cols = getCachedColumnsForTable(refTable);
           if (!cols) {
             try {
               const target = completionMetadataTarget(refTable);
               if (!target) continue;
               cols = await listCompletionColumnsForEditor(props.connectionId!, target.database, refTable.name, target.schema, target.catalog, refTable);
               if (generation !== completionMetadata.generation) return;
-              if (cols.length) completionMetadata.cachedColumnsByTable.set(cacheKey, cols);
+              if (cols.length) cacheLoadedCompletionColumns(refTable, undefined, cols);
             } catch {
               continue;
             }

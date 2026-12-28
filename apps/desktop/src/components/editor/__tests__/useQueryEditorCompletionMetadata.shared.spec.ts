@@ -265,6 +265,103 @@ describe("connection completion cache", () => {
     expect(other.metadata.invalidated).toBe(true);
   });
 
+  it("does not reuse unqualified temp columns for a schema-qualified reference", async () => {
+    const store = mockStore();
+    store.lookupLocalCompletionColumns.mockImplementation((_connectionId: string, _database: string, table: string, _schema?: string, _catalog?: string, context?: { unqualified?: boolean }) => {
+      if (table !== "events") return [];
+      return context?.unqualified ? [{ name: "temp_id", table: "events" }] : [{ name: "perm_id", table: "events" }];
+    });
+    store.listCompletionColumns.mockImplementation(async (_connectionId: string, _database: string, table: string, _schema?: string, context?: { unqualified?: boolean }) => {
+      if (table !== "events") return [{ table: "orders", name: "id" }];
+      return context?.unqualified ? [{ name: "temp_id", table: "events" }] : [{ name: "perm_id", table: "events" }];
+    });
+    const { metadata } = editor(store);
+    await expect(metadata.ensureColumnsForTable({ name: "events" })).resolves.toEqual([expect.objectContaining({ name: "temp_id" })]);
+    await expect(metadata.ensureColumnsForTable({ name: "events", schema: "public", unqualified: true })).resolves.toEqual([expect.objectContaining({ name: "temp_id" })]);
+    expect(metadata.cachedColumnsByTable.get("public.events")).toBeUndefined();
+    expect(metadata.getCachedColumnsForTable({ name: "events", schema: "public", unqualified: true })).toEqual([expect.objectContaining({ name: "temp_id" })]);
+    await expect(metadata.ensureColumnsForTable({ name: "events", schema: "public" }, { schema: "public" })).resolves.toEqual([expect.objectContaining({ name: "perm_id" })]);
+    expect(metadata.getCachedColumnsForTable({ name: "events", schema: "public" })).toEqual([expect.objectContaining({ name: "perm_id" })]);
+    expect(metadata.getCachedColumnsForTable({ name: "events", schema: "public", unqualified: true })).toEqual([expect.objectContaining({ name: "temp_id" })]);
+  });
+
+  it("keeps MySQL qualified lookups on the session temp columns", async () => {
+    const store = mockStore();
+    store.getConfig.mockReturnValue({ username: "alice", db_type: "mysql" });
+    store.lookupLocalCompletionColumns.mockImplementation((_connectionId: string, _database: string, table: string, _schema?: string, _catalog?: string, context?: { unqualified?: boolean; clientSessionId?: string }) => {
+      if (table !== "events") return [];
+      return context?.clientSessionId === "tab-mysql" ? [{ name: "temp_id", table: "events" }] : [{ name: "perm_id", table: "events" }];
+    });
+    store.listCompletionColumns.mockImplementation(async (_connectionId: string, _database: string, table: string, _schema?: string, context?: { clientSessionId?: string }) => {
+      if (table !== "events") return [{ table: "orders", name: "id" }];
+      return context?.clientSessionId === "tab-mysql" ? [{ name: "temp_id", table: "events" }] : [{ name: "perm_id", table: "events" }];
+    });
+    const { metadata } = editor(store, { databaseType: "mysql", schema: "app", clientSessionId: "tab-mysql" });
+    await expect(metadata.ensureColumnsForTable({ name: "events", schema: "app", unqualified: true })).resolves.toEqual([expect.objectContaining({ name: "temp_id" })]);
+    await expect(metadata.ensureColumnsForTable({ name: "events", schema: "app" }, { schema: "app" })).resolves.toEqual([expect.objectContaining({ name: "temp_id" })]);
+  });
+
+  it("isolates unqualified temp columns across two editor tabs", async () => {
+    const store = mockStore();
+    store.lookupLocalCompletionColumns.mockImplementation((_connectionId: string, _database: string, table: string, _schema?: string, _catalog?: string, context?: { clientSessionId?: string; unqualified?: boolean }) => {
+      if (table !== "events" || !context?.unqualified) return [];
+      if (context.clientSessionId === "tab-a") return [{ name: "tab_a_id", table: "events" }];
+      if (context.clientSessionId === "tab-b") return [{ name: "tab_b_id", table: "events" }];
+      return [];
+    });
+    store.listCompletionColumns.mockImplementation(async (_connectionId: string, _database: string, table: string, _schema?: string, context?: { clientSessionId?: string; unqualified?: boolean }) => {
+      if (table !== "events") return [{ table: "orders", name: "id" }];
+      if (context?.unqualified && context.clientSessionId === "tab-a") return [{ name: "tab_a_id", table: "events" }];
+      if (context?.unqualified && context.clientSessionId === "tab-b") return [{ name: "tab_b_id", table: "events" }];
+      return [{ name: "perm_id", table: "events" }];
+    });
+    const tabA = editor(store, { clientSessionId: "tab-a" }).metadata;
+    const tabB = editor(store, { clientSessionId: "tab-b" }).metadata;
+    await expect(tabA.ensureColumnsForTable({ name: "events", schema: "public", unqualified: true })).resolves.toEqual([expect.objectContaining({ name: "tab_a_id" })]);
+    await expect(tabB.ensureColumnsForTable({ name: "events", schema: "public", unqualified: true })).resolves.toEqual([expect.objectContaining({ name: "tab_b_id" })]);
+    expect(tabA.getCachedColumnsForTable({ name: "events", schema: "public", unqualified: true })).toEqual([expect.objectContaining({ name: "tab_a_id" })]);
+    expect(tabB.getCachedColumnsForTable({ name: "events", schema: "public", unqualified: true })).toEqual([expect.objectContaining({ name: "tab_b_id" })]);
+    await expect(tabA.ensureColumnsForTable({ name: "events", schema: "public" }, { schema: "public" })).resolves.toEqual([expect.objectContaining({ name: "perm_id" })]);
+  });
+
+  it("keeps SQLite main.events on catalog columns after an unqualified temp lookup", async () => {
+    const store = mockStore();
+    store.getConfig.mockReturnValue({ username: "alice", db_type: "sqlite" });
+    store.lookupLocalCompletionColumns.mockReturnValue([]);
+    store.listCompletionColumns.mockImplementation(async (_connectionId: string, _database: string, table: string, schema?: string, context?: { unqualified?: boolean; clientSessionId?: string }) => {
+      if (table !== "events") return [{ table: "orders", name: "id" }];
+      if (context?.unqualified && context.clientSessionId === "tab-sqlite") return [{ name: "temp_id", table: "events" }];
+      if (!context?.unqualified && schema === "main") return [{ name: "perm_id", table: "events" }];
+      return [{ name: "perm_id", table: "events" }];
+    });
+    const { metadata } = editor(store, { databaseType: "sqlite", database: "main", schema: undefined, clientSessionId: "tab-sqlite" });
+    expect(metadata.completionMetadataTarget({ name: "events", schema: "main" })).toEqual({ database: "main", schema: "main", catalog: undefined });
+    await expect(metadata.ensureColumnsForTable({ name: "events", schema: "main", unqualified: true })).resolves.toEqual([expect.objectContaining({ name: "temp_id" })]);
+    await expect(metadata.ensureColumnsForTable({ name: "events", schema: "main" })).resolves.toEqual([expect.objectContaining({ name: "perm_id" })]);
+    expect(metadata.getCachedColumnsForTable({ name: "events", schema: "main", unqualified: true })).toEqual([expect.objectContaining({ name: "temp_id" })]);
+    expect(metadata.getCachedColumnsForTable({ name: "events", schema: "main" })).toEqual([expect.objectContaining({ name: "perm_id" })]);
+    expect(metadata.completionCacheKey({ name: "events", schema: "main", unqualified: true })).toBe("events");
+    expect(metadata.completionCacheKey({ name: "events", schema: "main" })).toBe("main.events");
+    expect(store.listCompletionColumns).toHaveBeenCalledWith("c", "main", "events", "main", expect.objectContaining({ unqualified: false }), undefined);
+  });
+
+  it("keeps SQLite unqualified events on temp columns after a main.events lookup", async () => {
+    const store = mockStore();
+    store.getConfig.mockReturnValue({ username: "alice", db_type: "sqlite" });
+    store.lookupLocalCompletionColumns.mockReturnValue([]);
+    store.listCompletionColumns.mockImplementation(async (_connectionId: string, _database: string, table: string, schema?: string, context?: { unqualified?: boolean; clientSessionId?: string }) => {
+      if (table !== "events") return [{ table: "orders", name: "id" }];
+      if (context?.unqualified && context.clientSessionId === "tab-sqlite") return [{ name: "temp_id", table: "events" }];
+      if (!context?.unqualified && schema === "main") return [{ name: "perm_id", table: "events" }];
+      return [{ name: "perm_id", table: "events" }];
+    });
+    const { metadata } = editor(store, { databaseType: "sqlite", database: "main", schema: undefined, clientSessionId: "tab-sqlite" });
+    await expect(metadata.ensureColumnsForTable({ name: "events", schema: "main" })).resolves.toEqual([expect.objectContaining({ name: "perm_id" })]);
+    await expect(metadata.ensureColumnsForTable({ name: "events", schema: "main", unqualified: true })).resolves.toEqual([expect.objectContaining({ name: "temp_id" })]);
+    expect(metadata.getCachedColumnsForTable({ name: "events", schema: "main" })).toEqual([expect.objectContaining({ name: "perm_id" })]);
+    expect(metadata.getCachedColumnsForTable({ name: "events", schema: "main", unqualified: true })).toEqual([expect.objectContaining({ name: "temp_id" })]);
+  });
+
   it("sees tree edits including hidden children on the next lookup", () => {
     const store = connection();
     const row = { id: "1", type: "table", database: "db", connectionId: "c", schema: "s", tableName: "old", label: "old" };

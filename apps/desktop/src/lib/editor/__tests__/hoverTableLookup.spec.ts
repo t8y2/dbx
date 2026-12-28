@@ -52,6 +52,22 @@ describe("resolveHoverTableLookupTarget", () => {
     });
   });
 
+  it("keeps SQLite main.table as a schema qualifier", () => {
+    const target = resolveHoverTableLookupTarget({
+      database: "main",
+      databaseType: "sqlite",
+      tableName: "events",
+      identifierParts: ["main", "events"],
+      mode: "fallback",
+    });
+    expect(target).toMatchObject({
+      database: "main",
+      schema: "main",
+      schemaFromQualifier: true,
+      allowGlobalFallback: false,
+    });
+  });
+
   it("treats MySQL-style db.table as database qualifier", () => {
     const target = resolveHoverTableLookupTarget({
       database: "app",

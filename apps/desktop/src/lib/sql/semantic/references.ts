@@ -79,6 +79,7 @@ export function sqlSemanticTableReferences(model: SqlSemanticModel, scopeId = 0)
         name: sourceTableName(source),
         database: sourceDatabase(source),
         schema,
+        ...(!source.qualifierParts.length ? { unqualified: true } : {}),
         alias: source.alias,
         span: semanticSpanToSqlTextSpan(model.sql, span),
         scope_id: scopeId,

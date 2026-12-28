@@ -3609,6 +3609,33 @@ final class DbxJdbcPluginTest {
         assertEquals("varchar(32)", columns.path(0).path("data_type").asText());
         assertEquals("auto_increment", columns.path(0).path("extra").asText());
         assertEquals("姓名", columns.path(0).path("comment").asText());
+        assertEquals(false, columns.path(0).path("is_nullable").asBoolean());
+        assertEquals(true, columns.path(0).path("is_primary_key").asBoolean());
+        assertEquals(true, columns.path(0).path("column_default").isNull());
+    }
+
+    @Test
+    void showFullColumnsMetadataCreatesDecodableColumnsWhenCatalogIsEmpty() throws Exception {
+        Method method = DbxJdbcPlugin.class.getDeclaredMethod(
+            "mergeShowFullColumnMetadata",
+            Connection.class,
+            ArrayNode.class,
+            String.class,
+            String.class
+        );
+        method.setAccessible(true);
+        ArrayNode columns = MAPPER.createArrayNode();
+
+        method.invoke(null, showFullColumnsConnection(), columns, "app", "tmp_live");
+
+        assertEquals(1, columns.size());
+        assertEquals("name", columns.path(0).path("name").asText());
+        assertEquals("varchar(32)", columns.path(0).path("data_type").asText());
+        assertEquals(false, columns.path(0).path("is_nullable").asBoolean());
+        assertEquals(true, columns.path(0).path("is_primary_key").asBoolean());
+        assertEquals(true, columns.path(0).path("column_default").isNull());
+        assertEquals("auto_increment", columns.path(0).path("extra").asText());
+        assertEquals("姓名", columns.path(0).path("comment").asText());
     }
 
     @Test
@@ -5177,8 +5204,8 @@ final class DbxJdbcPluginTest {
     }
 
     private static ResultSet showFullColumnsResultSet() {
-        String[] labels = { "Field", "Type", "Extra", "Comment" };
-        String[][] rows = { { "name", "varchar(32)", "auto_increment", "姓名" } };
+        String[] labels = { "Field", "Type", "Null", "Key", "Default", "Extra", "Comment" };
+        String[][] rows = { { "name", "varchar(32)", "NO", "PRI", null, "auto_increment", "姓名" } };
         return (ResultSet) Proxy.newProxyInstance(
             DbxJdbcPluginTest.class.getClassLoader(),
             new Class<?>[] { ResultSet.class },

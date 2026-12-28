@@ -910,3 +910,140 @@ export function sqlMetadataRefreshTarget(sql: string, context?: string | SqlMeta
   if (schemas.length === 1 && !hasSchemaLessTarget) return namespaceTarget(databases[0], schemas[0]);
   return namespaceTarget(databases[0], undefined);
 }
+
+const OBJECT_DDL_RE = /\b(CREATE|ALTER|DROP|RENAME)\s+(OR\s+REPLACE\s+)?(((GLOBAL|LOCAL)\s+)?TEMP(ORARY)?\s+)?(MATERIALIZED\s+)?(TABLE|VIEW|INDEX|SEQUENCE|PROCEDURE|FUNCTION|TRIGGER|TYPE)\b/i;
+const EXPLICIT_TEMP_OBJECT_DDL_RE = /\b(?:CREATE|ALTER|DROP|RENAME)\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?TEMP(?:ORARY)?\s+(?:TABLE|VIEW|INDEX)\b/i;
+const SQLSERVER_TEMP_TABLE_DDL_RE = /\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?:\[##?[^\]]+\]|##?[A-Za-z_][\w$#]*)/i;
+
+const SQLSERVER_TEMP_TABLE_TOKEN_RE = /(\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?)(\[?)(##?)([A-Za-z_][\w$#]*)(\]?)/gi;
+const TEMP_HASH_PLACEHOLDER = "\u0000dbx-temp-hash\u0000";
+
+function stripSqlMetadataComments(sql: string): string {
+  return sql
+    .replace(SQLSERVER_TEMP_TABLE_TOKEN_RE, (_match, prefix: string, openBracket: string, hashes: string, name: string, closeBracket: string) => {
+      return `${prefix}${openBracket}${hashes.replaceAll("#", TEMP_HASH_PLACEHOLDER)}${name}${closeBracket}`;
+    })
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/--.*$/gm, " ")
+    .replace(/#.*$/gm, " ")
+    .replaceAll(TEMP_HASH_PLACEHOLDER, "#");
+}
+
+function splitSqlMetadataStatements(sql: string): string[] {
+  return stripSqlMetadataComments(sql)
+    .split(";")
+    .map((stmt) => stmt.trim())
+    .filter(Boolean);
+}
+
+function tableNameFromDdlStatement(statement: string): string | undefined {
+  const parts = tableNamePartsFromDdlStatement(statement);
+  return parts?.[parts.length - 1];
+}
+
+function tableNamePartsFromDdlStatement(statement: string): string[] | undefined {
+  const tokens = tokenizeSqlSemantic(statement, "generic").filter((token) => token.kind !== "comment");
+  let index = 0;
+  while (index < tokens.length && !(tokens[index]?.kind === "word" && ["create", "alter", "drop", "rename"].includes(tokens[index]!.normalized))) index++;
+  if (index >= tokens.length) return undefined;
+  index++;
+  while (tokens[index]?.kind === "word" && ["or", "replace", "global", "local", "temp", "temporary"].includes(tokens[index]!.normalized)) index++;
+  if (tokens[index]?.normalized !== "table") return undefined;
+  index++;
+  if (tokens[index]?.normalized === "if") {
+    index++;
+    if (tokens[index]?.normalized === "not") index++;
+    if (tokens[index]?.normalized !== "exists") return undefined;
+    index++;
+  }
+  if (tokens[index]?.normalized === "only") index++;
+
+  const parts: string[] = [];
+  while (tokenIsIdentifier(tokens[index])) {
+    parts.push(unquoteSqlSemanticIdentifier(tokens[index]!));
+    index++;
+    if (tokens[index]?.text !== ".") return parts;
+    index++;
+  }
+  return undefined;
+}
+
+function isTemporaryObjectDdl(statement: string): boolean {
+  return EXPLICIT_TEMP_OBJECT_DDL_RE.test(statement) || SQLSERVER_TEMP_TABLE_DDL_RE.test(statement);
+}
+
+/** Temp-table creates and drops in statement order; a plain `DROP TABLE` counts only when unqualified or temp-schema qualified. */
+export function sqlTemporaryTableDdlChanges(sql: string): Array<{ name: string; action: "create" | "drop" }> {
+  const changes: Array<{ name: string; action: "create" | "drop" }> = [];
+  for (const statement of splitSqlMetadataStatements(sql)) {
+    const parts = tableNamePartsFromDdlStatement(statement);
+    const name = parts?.[parts.length - 1];
+    if (!parts || !name) continue;
+    const drop = /^\s*drop\b/i.test(statement);
+    if (isTemporaryObjectDdl(statement)) {
+      changes.push({ name, action: drop ? "drop" : "create" });
+      continue;
+    }
+    const qualifier = parts.length > 1 ? parts[parts.length - 2]! : undefined;
+    if (drop && /^\s*drop\s+table\b/i.test(statement) && (!qualifier || /^(?:temp|pg_temp(?:_\d+)?)$/i.test(qualifier))) changes.push({ name, action: "drop" });
+  }
+  return changes;
+}
+
+export function sqlTableDdlInvalidationNames(sql: string): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const statement of splitSqlMetadataStatements(sql)) {
+    if (!OBJECT_DDL_RE.test(statement) && !isTemporaryObjectDdl(statement) && !/\b(?:CREATE|ALTER|DROP|RENAME)\s+TABLE\b/i.test(statement)) continue;
+    const table = tableNameFromDdlStatement(statement);
+    if (!table) continue;
+    const key = table.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(table);
+  }
+  return names;
+}
+
+function statementHasOnCommitDrop(statement: string): boolean {
+  const tokens = tokenizeSqlSemantic(statement, "generic").filter((token) => token.kind !== "comment");
+  for (let index = 0; index < tokens.length - 2; index++) {
+    if (tokens[index]?.normalized === "on" && tokens[index + 1]?.normalized === "commit" && tokens[index + 2]?.normalized === "drop") return true;
+  }
+  return false;
+}
+
+/** Temporary tables that PostgreSQL drops when the current transaction ends. */
+export function sqlOnCommitDropTableNames(sql: string): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const statement of splitSqlMetadataStatements(sql)) {
+    if (!isTemporaryObjectDdl(statement) || !statementHasOnCommitDrop(statement)) continue;
+    const table = tableNameFromDdlStatement(statement);
+    if (!table) continue;
+    const key = table.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(table);
+  }
+  return names;
+}
+
+export function sqlTransactionBoundary(statement: string): { action: "begin" | "commit" | "rollback"; open: boolean } | undefined {
+  const tokens = tokenizeSqlSemantic(statement, "generic").filter((token) => token.kind !== "comment");
+  const command = tokens.map((token) => token.normalized).join(" ");
+  if (/^(?:begin|start transaction)(?: |$)/.test(command)) return { action: "begin", open: true };
+  if (/^rollback\s+to\b/.test(command)) return undefined;
+  const match = /^(commit|end|rollback|abort)(?: (?:work|transaction))?(?: and (chain|no chain))?$/.exec(command);
+  if (!match) return undefined;
+  return { action: match[1] === "commit" || match[1] === "end" ? "commit" : "rollback", open: match[2] === "chain" };
+}
+
+export function sqlTransactionEndKind(sql: string): "commit" | "rollback" | undefined {
+  let kind: "commit" | "rollback" | undefined;
+  for (const statement of splitSqlMetadataStatements(sql)) {
+    const boundary = sqlTransactionBoundary(statement);
+    if (boundary?.action === "commit" || boundary?.action === "rollback") kind = boundary.action;
+  }
+  return kind;
+}

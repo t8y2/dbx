@@ -3736,7 +3736,11 @@ pub async fn get_column_metadata(
     schema: &str,
     table: &str,
 ) -> Result<Vec<SqlServerColumnMetadata>, String> {
-    let sql = sqlserver_columns_sql(schema, table);
+    let sql = if sqlserver_is_temp_table_name(table) {
+        sqlserver_temp_columns_sql(table)
+    } else {
+        sqlserver_columns_sql(schema, table)
+    };
     let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows.iter().map(sqlserver_column_metadata_from_row).collect())
@@ -3950,28 +3954,51 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          cc.definition AS COMPUTED_DEFINITION, \
          CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED";
 
+fn sqlserver_unquoted_table_name(table: &str) -> &str {
+    let trimmed = table.trim();
+    if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
+fn sqlserver_is_temp_table_name(table: &str) -> bool {
+    sqlserver_unquoted_table_name(table).starts_with('#')
+}
+
+fn sqlserver_temp_columns_sql(table: &str) -> String {
+    let table_name = sqlserver_unquoted_table_name(table);
+    let object_id = format!("OBJECT_ID(N'tempdb..' + QUOTENAME({}))", sqlserver_nstring_literal(table_name));
+    sqlserver_columns_sql_for_catalog("tempdb.sys.", &format!("o.object_id = {object_id}"))
+}
+
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
     let schema_filter = sqlserver_object_schema_name_predicate(schema, table, "s.name");
+    sqlserver_columns_sql_for_catalog("sys.", &format!("{schema_filter} AND o.name = {table_name}"))
+}
+
+fn sqlserver_columns_sql_for_catalog(catalog_prefix: &str, object_predicate: &str) -> String {
     // COLUMNPROPERTY keeps hidden/generated flags separate and returns NULL on
     // SQL Server versions that do not expose a newer property.
     format!(
         "SELECT {SQLSERVER_COLUMN_METADATA_SELECT} \
-         FROM sys.objects o \
-         JOIN sys.schemas s ON s.schema_id = o.schema_id \
-         JOIN sys.columns c ON c.object_id = o.object_id \
-         JOIN sys.types ty ON ty.user_type_id = c.user_type_id \
-         LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id \
-         LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id \
-         LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id \
+         FROM {catalog_prefix}objects o \
+         JOIN {catalog_prefix}schemas s ON s.schema_id = o.schema_id \
+         JOIN {catalog_prefix}columns c ON c.object_id = o.object_id \
+         JOIN {catalog_prefix}types ty ON ty.user_type_id = c.user_type_id \
+         LEFT JOIN {catalog_prefix}default_constraints dc ON dc.object_id = c.default_object_id \
+         LEFT JOIN {catalog_prefix}identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id \
+         LEFT JOIN {catalog_prefix}computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id \
          LEFT JOIN ( \
            SELECT ic.object_id, ic.column_id \
-           FROM sys.indexes i \
-           JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+           FROM {catalog_prefix}indexes i \
+           JOIN {catalog_prefix}index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
            WHERE i.is_primary_key = 1 \
          ) pk ON pk.object_id = c.object_id AND pk.column_id = c.column_id \
-         OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = N'MS_Description') ep \
-         WHERE {schema_filter} AND o.name = {table_name} AND o.type IN ('U','V') \
+         OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM {catalog_prefix}extended_properties ep WHERE ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = N'MS_Description') ep \
+         WHERE {object_predicate} AND o.type IN ('U','V') \
          ORDER BY c.column_id"
     )
 }
@@ -5595,12 +5622,12 @@ mod tests {
         sqlserver_query_transport_for_engine_edition, sqlserver_query_transport_for_request,
         sqlserver_referential_action, sqlserver_schema_name_predicate, sqlserver_spatial_marker,
         sqlserver_split_name_list, sqlserver_supports_session_database_switch, sqlserver_synonym_target_sql,
-        sqlserver_table_comment_sql, sqlserver_table_objects_sql, sqlserver_temporal_metadata_sql,
-        sqlserver_triggers_sql, sqlserver_triggers_sql_for_tables, sqlserver_visible_object_predicate,
-        strip_dbx_sqlserver_row_number_column, SqlServerDescribedColumn, SqlServerProbeOutputNameOverride,
-        SqlServerQueryTransport, SqlServerRestoredColumn, SqlServerResultSet, SqlServerSpatialColumn,
-        SqlServerTdsEvent, SQLSERVER_BATCH_METADATA_TABLES_PER_QUERY, SQLSERVER_COMPLETION_CONTEXT_SQL,
-        SQLSERVER_RESULT_TYPE_PROBE_SQL,
+        sqlserver_table_comment_sql, sqlserver_table_objects_sql, sqlserver_temp_columns_sql,
+        sqlserver_temporal_metadata_sql, sqlserver_triggers_sql, sqlserver_triggers_sql_for_tables,
+        sqlserver_visible_object_predicate, strip_dbx_sqlserver_row_number_column, SqlServerDescribedColumn,
+        SqlServerProbeOutputNameOverride, SqlServerQueryTransport, SqlServerRestoredColumn, SqlServerResultSet,
+        SqlServerSpatialColumn, SqlServerTdsEvent, SQLSERVER_BATCH_METADATA_TABLES_PER_QUERY,
+        SQLSERVER_COMPLETION_CONTEXT_SQL, SQLSERVER_RESULT_TYPE_PROBE_SQL,
     };
     use crate::types::{
         CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest, QueryResult,
@@ -7333,6 +7360,18 @@ mod tests {
         assert!(!sql.contains("DECLARE @sql nvarchar(max) ="));
         assert!(sql.contains("DECLARE @retention nvarchar(max);"));
         assert!(sql.contains("DECLARE @sql nvarchar(max);"));
+    }
+
+    #[test]
+    fn sqlserver_temp_columns_sql_reads_tempdb_by_session_object_id() {
+        let sql = sqlserver_temp_columns_sql("#stage");
+        assert!(sql.contains("FROM tempdb.sys.objects o"));
+        assert!(sql.contains("JOIN tempdb.sys.columns c ON c.object_id = o.object_id"));
+        assert!(sql.contains("OBJECT_ID(N'tempdb..' + QUOTENAME(N'#stage'))"));
+        assert!(!sql.contains("FROM sys.objects o"));
+
+        let global_sql = sqlserver_temp_columns_sql("[##global_stage]");
+        assert!(global_sql.contains("QUOTENAME(N'##global_stage')"));
     }
 
     #[test]

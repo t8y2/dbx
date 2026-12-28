@@ -65,6 +65,8 @@ import { isSchemaAware, supportsDatabaseNameCompletion } from "@/lib/database/da
 import { sqlSnippetDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { oracleDatabaseLinkCompletionItems } from "@/lib/sql/oracleDatabaseLinkCompletion";
 import { isOracleCompletionDatabase, isSequenceCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
+import { sessionTempTableDetail, sessionTempTableSchema, supportsSessionObjectColumns } from "@/lib/sql/sessionObjectCompletion";
+import { sessionTempTableNames } from "@/lib/sql/sessionTempTableLifecycle";
 import { buildRedisCompletionItemsFromContext, getRedisCompletionContext, getRedisCompletionResultValidFor, shouldAutoOpenRedisCompletion, takesKeyArgument } from "@/lib/redis/redisCompletion";
 import { buildGraphCompletionItems, getGraphCompletionContext, graphCompletionValidFor, shouldAutoOpenGraphCompletion } from "@/lib/graph/graphCompletion";
 import { isGraphQueryDatabase, type GraphQueryDatabase } from "@/lib/graph/graphQueryLanguage";
@@ -215,8 +217,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     listCompletionColumnsForEditor,
     listCompletionTablesWithLatencyBudget,
     allowsOnDemandQualifiedTableCompletion,
-    completionPrefixCacheKey,
-    cachePrefixColumns,
+    cacheLoadedCompletionColumns,
+    cacheLoadedPrefixColumns,
   } = completionMetadata;
   const { clearBatchColumnSelectionSession, prepareBatchColumnSelectionSession, batchColumnSelectionAllSelected, isBatchColumnSelectionAction, toggleAllBatchColumnSelection, applyBatchColumnSelection, batchColumnSelectionMarkerForItem, cacheBatchColumnSelectionOption } = options.batchSelection;
   const COMPLETION_DEBOUNCE_DELAY_MS = options.debounceDelayMs;
@@ -1440,6 +1442,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       } else if (reference.schema) {
         if (table.schema) {
           if (!localSchemaNameMatches(table.schema, table.schemaQuoted, reference.schema, reference.schemaQuoted)) return false;
+        } else if (!reference.unqualified && props.databaseType !== "mysql") {
+          // PostgreSQL public.events and SQLite main.events must not pick up an
+          // unqualified CREATE TEMP TABLE events overlay.
+          return false;
         } else if (normalizeIdentifierPart(scope.schema ?? "") !== normalizeIdentifierPart(reference.schema)) return false;
       }
       if (reference.database) {
@@ -1460,8 +1466,14 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const schema = props.databaseType === "postgres" ? postgresCompletionSchema(table, scope.schema) : table.schema;
       const name = props.databaseType === "postgres" ? postgresCompletionTableName(table) : table.name;
       const columns = table.columns.map((column) => ({ ...column, table: name, schema }));
-      columnsByTable.set(completionCacheKey(reference, scope), columns);
-      if (props.databaseType !== "postgres" || !schema) columnsByTable.set(reference.name, columns);
+      if (reference.unqualified) {
+        // Unqualified overlay tables stay on the bare name so they cannot
+        // shadow `public.events` / `main.events` cache entries.
+        columnsByTable.set(props.databaseType === "postgres" ? postgresCompletionTableName(reference) : reference.name, columns);
+      } else {
+        columnsByTable.set(completionCacheKey(reference, scope), columns);
+        if (props.databaseType !== "postgres" || !schema) columnsByTable.set(reference.name, columns);
+      }
     }
   }
 
@@ -1470,6 +1482,26 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const part = (value: string | null | undefined, quoted: boolean | undefined) => (value == null ? "" : `${quoted ? "quoted" : "unquoted"}:${quoted ? value : value.toLowerCase()}`);
     const schemaKey = props.databaseType === "postgres" ? postgresCompletionSchema(table) : part(table.schema, table.schemaQuoted);
     return JSON.stringify([part(table.catalog, false), part(table.database, false), schemaKey, props.databaseType === "postgres" ? postgresCompletionTableName(table) : part(table.name, table.nameQuoted)]);
+  }
+
+  function withSessionTempTables(tables: SqlCompletionTable[], completionContext: Pick<SqlCompletionContext, "suggestTables" | "qualifier" | "prefix">): SqlCompletionTable[] {
+    if (!completionContext.suggestTables || !props.connectionId || !props.clientSessionId || !supportsSessionObjectColumns(props.databaseType)) return tables;
+    const tempSchema = sessionTempTableSchema(props.databaseType);
+    const qualifier = completionContext.qualifier?.trim().toLowerCase();
+    if (qualifier && qualifier !== tempSchema) return tables;
+    const prefix = completionContext.prefix.trim().toLowerCase();
+    const temps = sessionTempTableNames(props.connectionId, props.clientSessionId)
+      .filter((name) => name.toLowerCase().includes(prefix))
+      .map((name): SqlCompletionTable => ({ name, schema: tempSchema, type: "table", ...(tempSchema ? {} : { detail: sessionTempTableDetail(props.databaseType, name) }) }));
+    if (temps.length === 0) return tables;
+    const tempNames = new Set(temps.map((temp) => temp.name.toLowerCase()));
+    // MySQL temp tables hide the same-named permanent table for every reference.
+    const visible = tables.filter((table) => {
+      if (!tempNames.has(table.name.toLowerCase())) return true;
+      if (props.databaseType === "mysql") return false;
+      return (table.schema ?? "").toLowerCase() !== (tempSchema ?? "");
+    });
+    return [...visible, ...temps];
   }
 
   function mergeLocalSchemaTables(tables: SqlCompletionTable[], overlay: SqlLocalSchemaOverlay, context?: SqlCompletionContext, schema?: string): SqlCompletionTable[] {
@@ -1530,7 +1562,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const tables = schemaLookupDatabase
       ? []
       : shouldLoadTables
-        ? connectionStore.lookupLocalCompletionTables(props.connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, globalOracleTableSearch ? undefined : tableLookupTarget.schema, props.catalog)
+        ? withSessionTempTables(connectionStore.lookupLocalCompletionTables(props.connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, globalOracleTableSearch ? undefined : tableLookupTarget.schema, props.catalog), completionContext)
         : completionMetadata.cachedTables;
 
     const shouldLoadObjects = shouldLoadCompletionObjects(completionContext);
@@ -1614,7 +1646,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         (props.databaseType === "postgres" || props.databaseType === "mysql") && completionContext.qualifier && completionContext.prefix.length >= 2 && isReferencedTableQualifier(completionContext) && matchesTableQualifier(refTable, completionContext) ? completionContext.prefix : undefined;
       const cached = (prefixCompletion ? lookupCachedPrefixColumns(refTable, scope, prefixCompletion) : undefined) ?? getCachedColumnsForTable(refTable, scope);
       if (cached) {
-        columnsByTable.set(cacheKey, cached);
+        if (refTable.unqualified) columnsByTable.set(refTable.name, cached);
+        else columnsByTable.set(cacheKey, cached);
         continue;
       }
       const target = completionMetadataTarget(refTable, scope);
@@ -1622,7 +1655,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const prefixColumns = target && prefixCompletion ? connectionStore.lookupLocalCompletionColumnsByPrefix(props.connectionId, target.database, refTable.name, target.schema, prefixCompletion, target.catalog, refColumnContext) : [];
       const localColumns = prefixColumns.length > 0 ? prefixColumns : target && !usesOracleSessionCompletionColumns(target.schema) ? connectionStore.lookupLocalCompletionColumns(props.connectionId, target.database, refTable.name, target.schema, target.catalog, refColumnContext) : [];
       if (localColumns.length > 0) {
-        columnsByTable.set(cacheKey, localColumns);
+        if (refTable.unqualified) columnsByTable.set(refTable.name, localColumns);
+        else columnsByTable.set(cacheKey, localColumns);
       }
       const localForeignKeys = target ? connectionStore.lookupLocalCompletionForeignKeys(props.connectionId, target.database, props.databaseType === "postgres" ? postgresCompletionTableName(refTable) : refTable.name, target.schema, target.catalog) : [];
       if (localForeignKeys.length > 0) {
@@ -1749,13 +1783,12 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (!onDemandOnlyColumns && completionContext.insertTable) {
       const insertTable = insertCompletionTable(completionContext);
       const target = insertCompletionMetadataTarget(insertTable, scope);
-      const insertCacheKey = completionCacheKey(insertTable, scope);
       const hadCachedColumns = !!getCachedColumnsForTable(insertTable, scope);
       const refreshEpoch = completionEpoch;
       void refreshCompletionColumnsForEditor(connectionId, target.database, insertTable.name, target.schema, target.catalog, insertTable)
         .then((columns) => {
           if (refreshEpoch !== completionEpoch || !columns.length) return;
-          completionMetadata.cachedColumnsByTable.set(insertCacheKey, columns);
+          cacheLoadedCompletionColumns(insertTable, scope, columns);
           if (!hadCachedColumns) {
             void refreshActiveSqlCompletion(fullDoc, position, completionContext);
           }
@@ -1775,7 +1808,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         void refreshCompletionColumnsForEditor(connectionId, target.database, qualifiedCacheTable.name, target.schema, target.catalog, qualifiedCacheTable)
           .then((columns) => {
             if (refreshEpoch === completionEpoch && columns.length > 0) {
-              completionMetadata.cachedColumnsByTable.set(qualifiedColumnCacheKey, columns);
+              cacheLoadedCompletionColumns(qualifiedCacheTable, scope, columns);
               void refreshActiveSqlCompletion(fullDoc, position, completionContext);
             }
           })
@@ -1806,8 +1839,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         void refreshCompletionColumnsForEditor(connectionId, target.database, resolvedRef.name, target.schema, target.catalog, resolvedRef)
           .then((columns) => {
             if (refreshEpoch === completionEpoch && columns.length > 0) {
-              completionMetadata.cachedColumnsByTable.set(cacheKey, columns);
-              if (rawCacheKey !== cacheKey) completionMetadata.cachedColumnsByTable.set(rawCacheKey, columns);
+              cacheLoadedCompletionColumns(resolvedRef, scope, columns);
+              if (rawCacheKey !== cacheKey) cacheLoadedCompletionColumns(refTable, scope, columns);
               void refreshActiveSqlCompletion(fullDoc, position, completionContext);
             }
           })
@@ -1824,7 +1857,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   function withResolvedSchema(table: SqlCompletionReferencedTable, schema: string): SqlCompletionReferencedTable {
-    return props.databaseType === "postgres" ? { ...table, schema, schemaQuoted: schema !== schema.toLowerCase() } : { ...table, schema };
+    return props.databaseType === "postgres" ? { ...table, schema, schemaQuoted: schema !== schema.toLowerCase(), unqualified: true } : { ...table, schema, unqualified: true };
   }
 
   function findCachedTableForUnqualifiedRef(candidates: SqlCompletionTable[], reference: SqlCompletionReferencedTable, activeSchema?: string, database?: string): SqlCompletionTable | undefined {
@@ -1991,7 +2024,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   function insertCompletionTable(context: ReturnType<typeof getSqlCompletionContext>) {
-    return { name: context.insertTable!, database: context.insertDatabase, schema: context.insertSchema, nameQuoted: context.insertTableQuoted, schemaQuoted: context.insertSchemaQuoted };
+    return { name: context.insertTable!, database: context.insertDatabase, schema: context.insertSchema, nameQuoted: context.insertTableQuoted, schemaQuoted: context.insertSchemaQuoted, ...(!context.insertSchema ? { unqualified: true } : {}) };
   }
 
   function insertCompletionMetadataTarget(table: ReturnType<typeof insertCompletionTable>, scope: CompletionMetadataScope) {
@@ -2073,6 +2106,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       tables = await listCompletionTablesWithLatencyBudget(props.connectionId!, tableLookupTarget.database, tableLookupTarget.filter, PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT, tableLookupTarget.schema, false, props.catalog, scope.schema);
     }
     if (epoch !== completionEpoch) return null;
+    if (shouldLoadTables) tables = withSessionTempTables(tables, completionContext);
 
     const shouldLoadObjects = shouldLoadCompletionObjects(completionContext);
     const completionObjectScope = routineCompletionScopeForContext(completionContext, scope);
@@ -2212,7 +2246,6 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           if (refTable.columns && refTable.columns.length > 0) return;
           const cacheKey = completionCacheKey(refTable, scope);
           const prefixCompletion = hasQualifiedColumnPrefix ? completionContext.prefix : undefined;
-          const prefixCacheKey = prefixCompletion ? completionPrefixCacheKey(refTable, scope, prefixCompletion) : undefined;
           if (prefixCompletion ? lookupCachedPrefixColumns(refTable, scope, prefixCompletion) : getCachedColumnsForTable(refTable, scope)) return;
           try {
             const target = completionMetadataTarget(refTable, scope);
@@ -2220,8 +2253,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
             const columns = await listCompletionColumnsForEditor(props.connectionId!, target.database, refTable.name, target.schema, target.catalog, refTable, prefixCompletion);
             if (epoch !== completionEpoch) return;
             if (columns.length === 0) return;
-            if (prefixCacheKey) cachePrefixColumns(prefixCacheKey, columns);
-            else completionMetadata.cachedColumnsByTable.set(cacheKey, columns);
+            if (prefixCompletion) cacheLoadedPrefixColumns(refTable, scope, prefixCompletion, columns);
+            else cacheLoadedCompletionColumns(refTable, scope, columns);
           } catch (e) {
             console.error(`[DBX] Failed to load columns for ${cacheKey}:`, e);
           }
@@ -2263,7 +2296,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           (props.databaseType === "postgres" || props.databaseType === "mysql") && completionContext.qualifier && completionContext.prefix.length >= 2 && isReferencedTableQualifier(completionContext) && matchesTableQualifier(refTable, completionContext) ? completionContext.prefix : undefined;
         const cached = (prefixCompletion ? lookupCachedPrefixColumns(refTable, scope, prefixCompletion) : undefined) ?? getCachedColumnsForTable(refTable, scope);
         if (cached) {
-          columnsByTable.set(cacheKey, cached);
+          if (refTable.unqualified) columnsByTable.set(refTable.name, cached);
+          else columnsByTable.set(cacheKey, cached);
         }
         let cachedForeignKeys = completionMetadata.cachedForeignKeysByTable.get(cacheKey);
         if (!cachedForeignKeys) {

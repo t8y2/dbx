@@ -666,6 +666,10 @@ async fn wait_for_shared_agent_reaper(child_reaped: Arc<AtomicBool>) {
     }
 }
 
+fn take_agent_result(mut response: Value) -> Option<Value> {
+    response.get_mut("result").map(Value::take)
+}
+
 fn decode_agent_response<T: DeserializeOwned>(
     response: Value,
     strict_structured_errors: bool,
@@ -674,12 +678,12 @@ fn decode_agent_response<T: DeserializeOwned>(
     if let Some(err) = response.get("error") {
         return Err(parse_agent_call_error(err, strict_structured_errors, expected_session_id));
     }
-    let result = response.get("result").ok_or_else(|| AgentCallError::ContractViolation {
+    let result = take_agent_result(response).ok_or_else(|| AgentCallError::ContractViolation {
         rpc_code: None,
         message: "Agent response missing both 'result' and 'error'".to_string(),
         reason: ContractViolationReason::MissingResultOrError,
     })?;
-    serde_json::from_value(result.clone()).map_err(|e| AgentCallError::ContractViolation {
+    serde_json::from_value(result).map_err(|e| AgentCallError::ContractViolation {
         rpc_code: None,
         message: format!("Failed to deserialize agent result: {e}"),
         reason: ContractViolationReason::InvalidResult,
@@ -1511,6 +1515,8 @@ impl AgentHandshake {
 pub enum AgentCapability {
     ZooKeeperEndpointRoutes,
     ExactMetadataIdentityV1,
+    ObjectListCommentsV1,
+    TableListCommentsV1,
     BlobBindStatementsV1,
     Connect,
     TestConnection,
@@ -1625,7 +1631,7 @@ fn parse_agent_rpc_error_header(header: &str) -> (Option<i64>, String) {
 }
 
 impl AgentCapability {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 38] = [
         Self::ZooKeeperEndpointRoutes,
         Self::Connect,
         Self::TestConnection,
@@ -1658,6 +1664,8 @@ impl AgentCapability {
         Self::ExactMetadataIdentityV1,
         Self::DatapumpV1,
         Self::QueryPageBytesV1,
+        Self::ObjectListCommentsV1,
+        Self::TableListCommentsV1,
         Self::MultiSession,
         Self::StructuredErrorV1,
         Self::BlobBindStatementsV1,
@@ -1668,6 +1676,8 @@ impl AgentCapability {
         match self {
             Self::ZooKeeperEndpointRoutes => "zookeeper_endpoint_routes",
             Self::ExactMetadataIdentityV1 => "exact_metadata_identity_v1",
+            Self::ObjectListCommentsV1 => "object_list_comments_v1",
+            Self::TableListCommentsV1 => "table_list_comments_v1",
             Self::BlobBindStatementsV1 => "blob_bind_statements_v1",
             Self::NativeJobLegacyV1 => "native_job_legacy_v1",
             Self::NativeJobSessionV1 => "native_job_session_v1",
@@ -1715,6 +1725,7 @@ pub enum AgentMethod {
     ValidateSession,
     CancelSession,
     TestConnection,
+    ChangeExpiredPassword,
     ValidateConnection,
     ConnectionInfo,
     ListDatabases,
@@ -1761,7 +1772,7 @@ pub enum AgentMethod {
 }
 
 impl AgentMethod {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::Handshake,
         Self::Connect,
         Self::OpenSession,
@@ -1769,6 +1780,7 @@ impl AgentMethod {
         Self::ValidateSession,
         Self::CancelSession,
         Self::TestConnection,
+        Self::ChangeExpiredPassword,
         Self::ValidateConnection,
         Self::ConnectionInfo,
         Self::ListDatabases,
@@ -1820,6 +1832,7 @@ impl AgentMethod {
             Self::ValidateSession => "validate_session",
             Self::CancelSession => "cancel_session",
             Self::TestConnection => "test_connection",
+            Self::ChangeExpiredPassword => "change_expired_password",
             Self::ValidateConnection => "validate_connection",
             Self::ConnectionInfo => "connection_info",
             Self::ListDatabases => "list_databases",
@@ -2668,9 +2681,8 @@ impl AgentDriverClient {
             let response_id = agent_json_rpc_response_id(&resp);
             let result = if let Some(err) = resp.get("error") {
                 Err(format_agent_rpc_error(err))
-            } else if let Some(result_val) = resp.get("result") {
-                serde_json::from_value::<T>(result_val.clone())
-                    .map_err(|e| format!("Failed to deserialize agent result: {e}"))
+            } else if let Some(result_val) = take_agent_result(resp) {
+                serde_json::from_value::<T>(result_val).map_err(|e| format!("Failed to deserialize agent result: {e}"))
             } else {
                 Err(format!("Agent response missing both 'result' and 'error': {line}"))
             };
@@ -4162,6 +4174,8 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
         capability,
         AgentCapability::ZooKeeperEndpointRoutes
             | AgentCapability::ExactMetadataIdentityV1
+            | AgentCapability::ObjectListCommentsV1
+            | AgentCapability::TableListCommentsV1
             | AgentCapability::BlobBindStatementsV1
             | AgentCapability::Kv
             | AgentCapability::KvTtl
@@ -5209,6 +5223,19 @@ for line in sys.stdin:
         let suffixed = format!("{}: fallback failed", violation.into_legacy_string());
         assert!(matches!(agent_error_from_legacy(&suffixed, None), AgentCallError::ContractViolation { .. }));
         assert_eq!(crate::backend_error::BackendError::from_legacy_string(&suffixed).code(), "DBX-JDBC-5002");
+    }
+
+    #[test]
+    fn agent_response_moves_nested_results_and_distinguishes_missing_from_null() {
+        use serde_json::{json, Value};
+        let response = json!({"result": [["hello", null]], "id": 1});
+        let ptr = response["result"][0][0].as_str().unwrap().as_ptr();
+        let rows = decode_agent_response::<Vec<Vec<Option<String>>>>(response, false, None).unwrap();
+        assert_eq!(rows[0][0].as_ref().unwrap().as_ptr(), ptr);
+        assert_eq!(rows[0][1], None);
+        assert_eq!(decode_agent_response::<Value>(json!({"result": null}), false, None).unwrap(), Value::Null);
+        assert!(decode_agent_response::<Value>(json!({}), false, None).is_err());
+        assert!(decode_agent_response::<Value>(json!({"error":{"message":"bad"}, "result":1}), false, None).is_err());
     }
 
     #[test]
@@ -7779,7 +7806,9 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
         assert_eq!(AgentCapability::DatapumpV1.as_str(), "datapump_v1");
         assert_eq!(AgentCapability::QueryPageBytesV1.as_str(), "query_page_bytes_v1");
-        assert_eq!(AgentCapability::ALL.len(), 36);
+        assert_eq!(AgentCapability::ObjectListCommentsV1.as_str(), "object_list_comments_v1");
+        assert_eq!(AgentCapability::TableListCommentsV1.as_str(), "table_list_comments_v1");
+        assert_eq!(AgentCapability::ALL.len(), 38);
     }
 
     #[test]
@@ -8157,6 +8186,25 @@ for line in sys.stdin:
         assert!(handshake.supports(AgentCapability::Metadata));
         assert!(!handshake.supports(AgentCapability::Query));
         assert!(!handshake.supports(AgentCapability::Kv));
+    }
+
+    #[test]
+    fn object_list_comments_requires_explicit_process_support() {
+        assert!(!agent_supports_capability(None, AgentCapability::TableListCommentsV1));
+        assert!(!agent_supports_capability(None, AgentCapability::ObjectListCommentsV1));
+        let mut handshake = AgentHandshake {
+            protocol_version: AGENT_PROTOCOL_VERSION,
+            agent_protocol_version: AGENT_PROTOCOL_VERSION,
+            capabilities: vec!["metadata".into()],
+            pl_debug: None,
+        };
+        assert!(!agent_supports_capability(Some(&handshake), AgentCapability::ObjectListCommentsV1));
+        assert!(!agent_supports_capability(Some(&handshake), AgentCapability::TableListCommentsV1));
+        handshake.capabilities.push("object_list_comments_v1".into());
+        assert!(agent_supports_capability(Some(&handshake), AgentCapability::ObjectListCommentsV1));
+        assert!(!agent_supports_capability(Some(&handshake), AgentCapability::TableListCommentsV1));
+        handshake.capabilities.push("table_list_comments_v1".into());
+        assert!(agent_supports_capability(Some(&handshake), AgentCapability::TableListCommentsV1));
     }
 
     #[test]

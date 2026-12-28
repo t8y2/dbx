@@ -898,10 +898,14 @@ pub struct ExecuteBatchQueryRequest {
     #[schemars(description = "Database name")]
     #[schemars(extend("type" = "string"))]
     pub database: Option<String>,
+    #[schemars(description = "Inline SQL script. Supply exactly one of sql or sql_file.")]
+    #[schemars(extend("type" = "string"))]
+    pub sql: Option<String>,
     #[schemars(
-        description = "SQL script containing one or more statements. Statements are split using the database-dialect-aware splitter, so semicolons inside strings, comments, and stored procedures are handled."
+        description = "Local .sql file name in DBX_MCP_SQL_DIR, without directory components (stdio only, 8 MiB maximum). Uses the same policies as inline SQL."
     )]
-    pub sql: String,
+    #[schemars(extend("type" = "string"))]
+    pub sql_file: Option<String>,
     #[schemars(
         description = "Session ID from dbx_open_session. When set, every statement runs on the session's pinned connection, preserving USE/SET, temporary tables and other session state across statements in the script and across calls."
     )]
@@ -1223,6 +1227,7 @@ pub struct DbxMcpServer {
     sessions: Arc<McpSessionStore>,
     pending_salesforce_writes: Arc<PendingSalesforceWrites>,
     transport: McpTransport,
+    sql_file_dir: Option<std::path::PathBuf>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -1277,6 +1282,9 @@ impl PluginToolsMode {
 #[derive(Clone, Debug, Default)]
 pub struct McpScope {
     pub connection_ids: Vec<String>,
+    /// None means unset. An explicitly empty group restriction matches nothing.
+    pub group_ids: Option<Vec<String>>,
+    pub group_paths: Option<Vec<Vec<String>>>,
     pub connection_name: Option<String>,
     pub database: Option<String>,
     pub schema: Option<String>,
@@ -1303,22 +1311,73 @@ enum DatabaseScope {
 
 impl McpScope {
     pub fn from_env() -> Self {
-        let mut connection_ids = scoped_connection_ids(std::env::var("DBX_MCP_SCOPE_CONNECTION_IDS").ok().as_deref());
+        Self::from_settings(|key| std::env::var_os(key))
+    }
+
+    fn from_settings(read: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        // Non-Unicode and empty settings must not silently disable a group restriction.
+        let setting = |key: &str| read(key).map(|raw| raw.into_string().unwrap_or_default());
+        let non_empty =
+            |key: &str| setting(key).map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+        let mut connection_ids = scoped_connection_ids(setting("DBX_MCP_SCOPE_CONNECTION_IDS").as_deref());
         if connection_ids.is_empty() {
-            if let Some(connection_id) = non_empty_env("DBX_MCP_SCOPE_CONNECTION_ID") {
+            if let Some(connection_id) = non_empty("DBX_MCP_SCOPE_CONNECTION_ID") {
                 connection_ids.push(connection_id);
             }
         }
         Self {
             connection_ids,
-            connection_name: non_empty_env("DBX_MCP_SCOPE_CONNECTION_NAME"),
-            database: non_empty_env("DBX_MCP_SCOPE_DATABASE"),
-            schema: non_empty_env("DBX_MCP_SCOPE_SCHEMA"),
+            group_ids: setting("DBX_MCP_SCOPE_GROUP_IDS").map(|raw| scoped_connection_ids(Some(&raw))),
+            group_paths: setting("DBX_MCP_SCOPE_GROUPS")
+                .or_else(|| setting("DBX_MCP_SCOPE_GROUP"))
+                .map(|raw| scoped_group_paths(&raw)),
+            connection_name: non_empty("DBX_MCP_SCOPE_CONNECTION_NAME"),
+            database: non_empty("DBX_MCP_SCOPE_DATABASE"),
+            schema: non_empty("DBX_MCP_SCOPE_SCHEMA"),
         }
     }
 
     fn enabled(&self) -> bool {
-        self.connection_scope_enabled() || self.database.is_some() || self.schema.is_some()
+        self.group_scope_enabled()
+            || self.connection_scope_enabled()
+            || self.database.is_some()
+            || self.schema.is_some()
+    }
+
+    fn group_scope_enabled(&self) -> bool {
+        self.group_ids.is_some() || self.group_paths.is_some()
+    }
+
+    fn validate_group_paths(&self, layout: &dbx_core::mcp_policy::McpGroupLayout) -> Result<(), String> {
+        // Two sibling groups can have the same display name. Never silently
+        // widen a path selector to both groups; stable IDs disambiguate them.
+        for prefix in self.group_paths.iter().flatten() {
+            let mut matches =
+                layout.groups.iter().chain(layout.connections.values()).filter(|path| path.names.starts_with(prefix));
+            if let Some(first) = matches.next() {
+                let Some(ids) = first.ids.get(..prefix.len()) else {
+                    return Err("MCP_POLICY_UNAVAILABLE: missing group IDs for scoped path.".into());
+                };
+                if ids.iter().any(|id| id.trim().is_empty())
+                    || matches.any(|path| path.ids.get(..prefix.len()) != Some(ids))
+                {
+                    return Err("Ambiguous MCP group path. Use DBX_MCP_SCOPE_GROUP_IDS instead.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn matches_group(&self, path: Option<&dbx_core::mcp_policy::McpConnectionGroupPath>) -> bool {
+        if !self.group_scope_enabled() {
+            return true;
+        }
+        let Some(path) = path else { return false };
+        self.group_ids.as_ref().is_none_or(|ids| ids.iter().any(|id| path.ids.contains(id)))
+            && self
+                .group_paths
+                .as_ref()
+                .is_none_or(|paths| paths.iter().any(|prefix| !prefix.is_empty() && path.names.starts_with(prefix)))
     }
 
     fn connection_scope_enabled(&self) -> bool {
@@ -1698,7 +1757,12 @@ impl DbxMcpServer {
     }
 
     pub fn new(backend: Arc<dyn DbxBackend>) -> Self {
-        Self::with_runtime_options(backend, McpScope::from_env(), std::env::var_os("DBX_WEB_URL").is_some())
+        // Only the stdio entry point opts into local scripts. In particular,
+        // HTTP creates a server per request and must never probe this path.
+        let mut server =
+            Self::with_runtime_options(backend, McpScope::from_env(), std::env::var_os("DBX_WEB_URL").is_some());
+        server.sql_file_dir = crate::sql_file::configured_directory();
+        server
     }
 
     pub fn with_runtime_options(backend: Arc<dyn DbxBackend>, scope: McpScope, web_mode: bool) -> Self {
@@ -1800,6 +1864,7 @@ impl DbxMcpServer {
             sessions,
             pending_salesforce_writes,
             transport: McpTransport::Stdio,
+            sql_file_dir: None,
             tool_router,
         }
     }
@@ -2709,19 +2774,7 @@ impl DbxMcpServer {
             Ok(connections) if connections.is_empty() => {
                 structured_text(json!({ "connections": [] }), "No connections configured in DBX.")
             }
-            Ok(connections) => {
-                let group_paths = self.backend.load_connection_group_details().await.unwrap_or_default();
-                let rows = connections
-                    .iter()
-                    .map(|connection| {
-                        let mut summary = ConnectionSummary::from(connection);
-                        summary.group_path =
-                            group_paths.get(&connection.id).map(|path| path.names.clone()).unwrap_or_default();
-                        summary
-                    })
-                    .collect::<Vec<_>>();
-                structured_text(json!({ "connections": rows }), format_connections(&rows))
-            }
+            Ok(rows) => structured_text(json!({ "connections": rows }), format_connections(&rows)),
             Err(error) => backend_tool_error("CONNECTION_LOAD_ERROR", error),
         }
     }
@@ -3264,7 +3317,8 @@ impl DbxMcpServer {
                         cell_char_limit: request.cell_char_limit,
                     },
                     database: request.database.clone(),
-                    sql: request.sql.clone(),
+                    sql: Some(request.sql.clone()),
+                    sql_file: None,
                     session_id: request.session_id.clone(),
                     continue_on_error: None,
                     use_transaction: None,
@@ -3618,7 +3672,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_execute_batch",
-        description = "Execute a SQL script containing multiple statements in one call and return a result per statement. Statements are split with a database-dialect-aware parser, so semicolons inside strings, comments and stored procedures are handled. Stops at the first failing statement unless continue_on_error is true. Pass session_id (from dbx_open_session) when statements must share one connection (e.g. temporary tables, USE/SET). Pass cell_char_offset/cell_char_limit to expand long string cells in every statement's result, exactly like dbx_execute_query. When use_transaction is true and the script has multiple statements, the whole script runs in one transaction and the call returns a single merged result instead of one result per statement (single-statement scripts run normally and return that one result); use_transaction cannot be combined with session_id or continue_on_error, and is rejected when the backend cannot provide a rollbackable transaction or for MySQL-family DDL scripts (DDL implicitly commits and cannot be rolled back). This tool can write, so it stays annotated destructive; a single read-only statement belongs in dbx_query, which is annotated read-only and rejects writes server-side.",
+        description = "Execute a SQL script and return a result per statement. Supply either sql or sql_file, never both. Statements are split with a database-dialect-aware parser, so semicolons inside strings, comments and stored procedures are handled. Stops at the first failing statement unless continue_on_error is true. Pass session_id (from dbx_open_session) when statements must share one connection (e.g. temporary tables, USE/SET). Pass cell_char_offset/cell_char_limit to expand long string cells in every statement's result, exactly like dbx_execute_query. When use_transaction is true and the script has multiple statements, the whole script runs in one transaction and the call returns a single merged result instead of one result per statement (single-statement scripts run normally and return that one result); use_transaction cannot be combined with session_id or continue_on_error, and is rejected when the backend cannot provide a rollbackable transaction or for MySQL-family DDL scripts (DDL implicitly commits and cannot be rolled back). This tool can write, so it stays annotated destructive; a single read-only statement belongs in dbx_query, which is annotated read-only and rejects writes server-side.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn execute_batch_tool(
@@ -3656,10 +3710,6 @@ impl DbxMcpServer {
                 "DBX_BATCH_UNSUPPORTED",
                 format!("Batch SQL execution is not available for {connection:?} connections."),
             );
-        }
-        let sql = request.sql.trim();
-        if sql.is_empty() {
-            return tool_error("SQL_BATCH_EMPTY", "SQL script cannot be empty.");
         }
         // Every statement is rendered on its own, so the requested per-cell
         // character window has to reach `format_batch_results`; without it the
@@ -3705,6 +3755,26 @@ impl DbxMcpServer {
                 );
             }
         }
+        // Resolve the target and session before accessing any file. Read exactly
+        // once, so approval, scope checks, execution and history see the same SQL.
+        let from_file = request.sql_file.is_some();
+        let script = match (request.sql, request.sql_file) {
+            (Some(sql), None) => sql,
+            (None, Some(name)) => {
+                let Some(dir) = self.sql_file_dir.as_ref().filter(|_| self.transport == McpTransport::Stdio) else {
+                    return tool_error("SQL_FILE_DISABLED", "SQL files require stdio and an absolute DBX_MCP_SQL_DIR.");
+                };
+                match crate::sql_file::read(dir.clone(), name).await {
+                    Ok(sql) => sql,
+                    Err(message) => return tool_error("SQL_FILE_INVALID", message),
+                }
+            }
+            _ => return tool_error("SQL_BATCH_SOURCE", "Supply exactly one of sql or sql_file."),
+        };
+        let sql = script.trim();
+        if sql.is_empty() {
+            return tool_error("SQL_BATCH_EMPTY", "SQL script cannot be empty.");
+        }
         // A pinned session makes USE/SET CATALOG meaningful, so database
         // switching is allowed — unless a hard database scope is configured.
         let allow_database_switch = session.is_some() && self.scope.database.is_none();
@@ -3716,6 +3786,33 @@ impl DbxMcpServer {
         if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, sql) {
             return error;
         }
+        // Only probe a pool after file, session and database-scope validation.
+        // Ordinary SQL and inline batches need no additional connection lookup.
+        let script = if from_file && dbx_core::data::sql_file_import::has_sql_file_directive_candidate(&script) {
+            let driver = dbx_core::query::statement_split_database_type(connection);
+            let dialect = dbx_core::sql::sql_file_parsing_dialect(connection, driver);
+            // A stale profile must not hide a directive from the execution lexer.
+            let script = if driver != DatabaseType::Jdbc && driver != dialect {
+                match crate::sql_file::validate(script, driver, None).await {
+                    Ok(sql) => sql,
+                    Err(message) => return tool_error("SQL_FILE_INVALID", message),
+                }
+            } else {
+                script
+            };
+            let mode = if matches!(connection.db_type, DatabaseType::Kingbase | DatabaseType::OpenGauss) {
+                self.backend.sql_file_compatibility_mode(connection, &database).await
+            } else {
+                None
+            };
+            match crate::sql_file::validate(script, dialect, mode).await {
+                Ok(sql) => sql,
+                Err(message) => return tool_error("SQL_FILE_INVALID", message),
+            }
+        } else {
+            script
+        };
+        let sql = script.trim();
         // Split with the same dialect-aware splitter the core uses, early, so the
         // option-validity checks below only fire for scripts that actually enter
         // transaction mode (more than one statement). A single-statement script
@@ -5848,7 +5945,7 @@ impl DbxMcpServer {
         }
     }
 
-    async fn load_scoped_connections(&self) -> Result<Vec<dbx_core::models::connection::ConnectionConfig>, String> {
+    async fn load_scoped_connections(&self) -> Result<Vec<ConnectionSummary>, String> {
         let policy = self.backend.load_mcp_global_policy().await?;
         let access = self.backend.load_mcp_access_policy().await?;
         let connections = self.backend.load_connections().await?;
@@ -5862,6 +5959,13 @@ impl DbxMcpServer {
                 resolved.visible && resolved.level >= dbx_core::mcp_access::McpAccessLevel::Read
             })
             .filter(|connection| !self.scope.connection_scope_enabled() || self.scope.matches(connection))
+            .filter(|connection| self.scope.matches_group(group_paths.get(&connection.id)))
+            .map(|connection| {
+                // Report the same membership snapshot used for authorization.
+                let mut summary = ConnectionSummary::from(&connection);
+                summary.group_path = group_paths.get(&connection.id).map(|path| path.names.clone()).unwrap_or_default();
+                summary
+            })
             .collect())
     }
 
@@ -5869,9 +5973,14 @@ impl DbxMcpServer {
         &self,
         policy: &McpGlobalPolicy,
     ) -> Result<HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>, String> {
-        match self.backend.load_connection_group_details().await {
-            Ok(paths) => Ok(paths),
-            Err(error) if dbx_core::mcp_policy::policy_uses_connection_groups(policy) => {
+        match self.backend.load_connection_group_layout().await {
+            Ok(layout) => {
+                self.scope.validate_group_paths(&layout)?;
+                Ok(layout.connections)
+            }
+            Err(error)
+                if self.scope.group_scope_enabled() || dbx_core::mcp_policy::policy_uses_connection_groups(policy) =>
+            {
                 Err(format!("MCP_POLICY_UNAVAILABLE: {error}"))
             }
             Err(_) => Ok(HashMap::new()),
@@ -6263,6 +6372,8 @@ impl DbxMcpServer {
                 let matches_type = types.contains(&connection.db_type)
                     || (descriptor.name == "dbx_explain_query" && supports_estimated_plan_for_connection(connection));
                 matches_type
+                    && (!self.scope.connection_scope_enabled() || self.scope.matches(connection))
+                    && self.scope.matches_group(group_paths.get(&connection.id))
                     && policy_allows_connection(&policy, group_paths.get(&connection.id), connection)
                     && connection_has_tool_access(
                         &access,
@@ -6391,7 +6502,9 @@ impl DbxMcpServer {
                 .into_iter()
                 .find(|connection| connection.id == id)
                 .ok_or_else(|| tool_error("CONNECTION_NOT_FOUND", format!("Connection with id \"{id}\" not found.")))?;
-            if self.scope.connection_scope_enabled() && !self.scope.matches(&connection) {
+            if !self.scope.matches_group(group_paths.get(&connection.id))
+                || (self.scope.connection_scope_enabled() && !self.scope.matches(&connection))
+            {
                 return Err(tool_error(
                     "CONNECTION_OUT_OF_SCOPE",
                     format!("Connection \"{id}\" is outside this DBX AI session scope."),
@@ -6405,6 +6518,24 @@ impl DbxMcpServer {
             }
             ensure_access(&connection)?;
             return Ok(resolved_connection(policy, connection, group_paths.get(id)));
+        }
+        if self.scope.group_scope_enabled() {
+            let name = selector.connection_name.as_deref().map(str::trim).filter(|name| !name.is_empty());
+            let mut candidates = connections.into_iter().filter(|connection| {
+                name.is_none_or(|name| connection.name.eq_ignore_ascii_case(name))
+                    && (!self.scope.connection_scope_enabled() || self.scope.matches(connection))
+                    && self.scope.matches_group(group_paths.get(&connection.id))
+                    && policy_allows_connection(&policy, group_paths.get(&connection.id), connection)
+                    && ensure_access(connection).is_ok()
+            });
+            let Some(connection) = candidates.next() else {
+                return Err(tool_error("CONNECTION_OUT_OF_SCOPE", "No matching connection in this MCP group scope."));
+            };
+            if candidates.next().is_some() {
+                return Err(tool_error("AMBIGUOUS_CONNECTION", "Select one connection by connection_id."));
+            }
+            let path = group_paths.get(&connection.id);
+            return Ok(resolved_connection(policy, connection, path));
         }
         if self.scope.connection_scope_enabled() {
             let connection = connections
@@ -6474,7 +6605,9 @@ impl DbxMcpServer {
             let Some(plugin_id) = config.plugin_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) else {
                 continue;
             };
-            if self.scope.connection_scope_enabled() && !self.scope.matches(&config) {
+            if !self.scope.matches_group(group_paths.get(&config.id))
+                || (self.scope.connection_scope_enabled() && !self.scope.matches(&config))
+            {
                 continue;
             }
             if !policy_allows_connection(&policy, group_paths.get(&config.id), &config) {
@@ -8523,10 +8656,6 @@ fn mongo_aggregate_target_databases(pipeline: &str, active_database: &str) -> Re
         .map_err(|error| tool_error("QUERY_ERROR", error.strip_prefix("QUERY_ERROR: ").unwrap_or(&error)))
 }
 
-fn non_empty_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
-}
-
 #[cfg(feature = "mq-admin")]
 fn format_peek_messages_result(
     result: dbx_core::mq::PeekMessagesResult,
@@ -8639,6 +8768,14 @@ fn format_send_message_result(
         output.push_str(&format!("\ntimestamp: {timestamp}"));
     }
     output
+}
+
+fn scoped_group_paths(value: &str) -> Vec<Vec<String>> {
+    value
+        .split(',')
+        .map(|path| path.split('/').map(str::to_owned).collect::<Vec<_>>())
+        .filter(|parts| parts.iter().all(|part| !part.trim().is_empty()))
+        .collect()
 }
 
 fn scoped_connection_ids(value: Option<&str>) -> Vec<String> {
@@ -9275,6 +9412,8 @@ mod tests {
 
     type RecordedPluginToolCalls = std::sync::Mutex<Vec<(String, String, Option<String>, serde_json::Value)>>;
 
+    type GroupDetails = HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>;
+
     struct FakeBackend {
         connections: Vec<ConnectionConfig>,
         policy: McpGlobalPolicy,
@@ -9321,7 +9460,8 @@ mod tests {
         explain_result: Option<Result<dbx_core::query::plugin_plan::PluginPlanResult, String>>,
         /// Desktop reply returned by `bridge_request`; `None` = app not running.
         bridge_error: Option<String>,
-        group_details: HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>,
+        group_details: GroupDetails,
+        group_override: std::sync::Mutex<Option<Result<GroupDetails, String>>>,
         #[cfg(feature = "mq-admin")]
         peek_result: Option<dbx_core::mq::PeekMessagesResult>,
     }
@@ -9369,6 +9509,7 @@ mod tests {
                 explain_result: None,
                 bridge_error: None,
                 group_details: HashMap::new(),
+                group_override: Default::default(),
                 #[cfg(feature = "mq-admin")]
                 peek_result: None,
             }
@@ -9687,7 +9828,8 @@ mod tests {
                 selector: selector("mysql"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: batch_sql.to_string(),
+                sql: Some(batch_sql.to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -9728,7 +9870,7 @@ mod tests {
         async fn load_connection_group_details(
             &self,
         ) -> Result<HashMap<String, dbx_core::mcp_policy::McpConnectionGroupPath>, String> {
-            Ok(self.group_details.clone())
+            self.group_override.lock().unwrap().clone().unwrap_or_else(|| Ok(self.group_details.clone()))
         }
 
         async fn bridge_request(&self, _path: &str, _body: serde_json::Value) -> Result<(), String> {
@@ -13077,12 +13219,183 @@ mod tests {
         let scope = McpScope {
             connection_ids: vec!["first".to_string()],
             connection_name: Some("scope-name".to_string()),
-            database: None,
-            schema: None,
+            ..Default::default()
         };
 
         assert!(scope.matches(&first));
         assert!(!scope.matches(&named));
+    }
+
+    #[test]
+    fn group_scope_reads_exact_names_and_only_falls_back_when_unset() {
+        let read = |vars: &[(&str, &str)]| {
+            McpScope::from_settings(|key| vars.iter().find(|(name, _)| *name == key).map(|(_, raw)| (*raw).into()))
+        };
+        let old = read(&[("DBX_MCP_SCOPE_CONNECTION_ID", " c1 ")]);
+        assert_eq!(old.connection_ids, ["c1"]);
+        assert!(!old.group_scope_enabled());
+        let scope = read(&[("DBX_MCP_SCOPE_GROUP", " Dev/A ,Dev/B")]);
+        assert!(!scope.matches_group(Some(&project_path("a1", "A"))));
+        assert!(scope.matches_group(Some(&project_path("b1", "B"))));
+        let mut padded = project_path("a1", "A ");
+        padded.names[0] = " Dev".into();
+        assert!(scope.matches_group(Some(&padded)));
+        for key in ["DBX_MCP_SCOPE_GROUPS", "DBX_MCP_SCOPE_GROUP_IDS"] {
+            let empty = read(&[(key, ""), ("DBX_MCP_SCOPE_GROUP", "Dev")]);
+            assert!(empty.group_scope_enabled());
+            assert!(!empty.matches_group(Some(&project_path("a1", "A"))));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_group_settings_fail_closed() {
+        use std::os::unix::ffi::OsStringExt;
+        for name in ["DBX_MCP_SCOPE_GROUPS", "DBX_MCP_SCOPE_GROUP_IDS", "DBX_MCP_SCOPE_GROUP"] {
+            let scope = McpScope::from_settings(|key| (key == name).then(|| std::ffi::OsString::from_vec(vec![0xff])));
+            assert!(scope.group_scope_enabled());
+            assert!(!scope.matches_group(Some(&project_path("a1", "A"))));
+        }
+    }
+
+    #[test]
+    fn group_scope_rejects_an_empty_sibling_with_the_same_path() {
+        let layout = dbx_core::mcp_policy::connection_group_layout(&json!({
+            "groups": [{"id":"empty","name":"Dev"}, {"id":"live","name":"Dev"}],
+            "order": [{"type":"group","id":"empty","children":[]},
+                      {"type":"group","id":"live","connectionIds":["db"]}]
+        }))
+        .unwrap();
+        let scope = McpScope { group_paths: Some(scoped_group_paths("Dev")), ..Default::default() };
+        assert!(scope.validate_group_paths(&layout).is_err());
+        let by_id = McpScope { group_ids: Some(vec!["live".into()]), ..Default::default() };
+        assert!(by_id.validate_group_paths(&layout).is_ok());
+        assert!(by_id.matches_group(layout.connections.get("db")));
+    }
+
+    fn project_path(id: &str, name: &str) -> dbx_core::mcp_policy::McpConnectionGroupPath {
+        dbx_core::mcp_policy::McpConnectionGroupPath {
+            ids: vec!["dev".into(), id.into()],
+            names: vec!["Dev".into(), name.into()],
+        }
+    }
+
+    #[tokio::test]
+    async fn group_scope_intersects_global_and_connection_rules_without_defaulting_to_first() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![
+                connection("hidden", "Shared", "sqlite", "main"),
+                connection("a", "Shared", "sqlite", "main"),
+                connection("b", "Second", "sqlite", "main"),
+                connection("outside", "Shared", "sqlite", "main"),
+                connection("loose", "Loose", "sqlite", "main"),
+            ],
+            policy: McpGlobalPolicy {
+                allowed_connection_ids: Some(vec!["a".into(), "b".into(), "outside".into(), "loose".into()]),
+                ..Default::default()
+            },
+            group_details: HashMap::from([
+                ("a".into(), project_path("a1", "A")),
+                ("b".into(), project_path("b1", "B")),
+                ("hidden".into(), project_path("a1", "A")),
+                ("outside".into(), project_path("a2", "A2")),
+            ]),
+            ..Default::default()
+        });
+        let scope = McpScope { group_paths: Some(scoped_group_paths("Dev/A,Dev/B")), ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope.clone(), false);
+        let list = server.load_scoped_connections().await.unwrap();
+        assert_eq!(list.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(list[0].group_path, ["Dev", "A"]);
+        assert!(!server.tool_router.list_all().iter().any(|tool| tool.name == "dbx_add_connection"));
+        for id in ["hidden", "outside", "loose"] {
+            assert!(server.resolve_connection(&selector(id)).await.is_err());
+        }
+        for (name, expected) in [("Shared", "a"), ("second", "b")] {
+            let by_name = ConnectionSelector { connection_id: None, connection_name: Some(name.into()) };
+            assert_eq!(server.resolve_connection(&by_name).await.unwrap().connection.id, expected);
+        }
+        let implicit = ConnectionSelector { connection_id: None, connection_name: None };
+        let err = server.resolve_connection(&implicit).await.err().unwrap();
+        assert!(result_text(&err).contains("AMBIGUOUS_CONNECTION"));
+        let narrowed = McpScope { connection_ids: vec!["outside".into(), "b".into()], ..scope };
+        let server = DbxMcpServer::with_runtime_options(backend, narrowed, false);
+        assert_eq!(server.resolve_connection(&implicit).await.unwrap().connection.id, "b");
+        assert!(server.resolve_connection(&selector("a")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn group_scope_limits_advertised_tools_and_requires_stable_path_ids() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("a", "A", "redis", "0"), connection("b", "B", "sqlite", "main")],
+            group_details: HashMap::from([
+                ("a".into(), project_path("a1", "A")),
+                ("b".into(), project_path("b1", "B")),
+            ]),
+            ..Default::default()
+        });
+        let scope = McpScope { group_paths: Some(scoped_group_paths("Dev")), ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope.clone(), false);
+        assert!(server.visible_scoped_tools().await.unwrap().0.contains("dbx_execute_redis_command"));
+        let narrowed = McpScope { connection_ids: vec!["b".into()], ..scope };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), narrowed, false);
+        assert!(!server.visible_scoped_tools().await.unwrap().0.contains("dbx_execute_redis_command"));
+        let mut missing_id = project_path("b1", "B");
+        missing_id.ids.clear();
+        *backend.group_override.lock().unwrap() = Some(Ok(HashMap::from([("b".into(), missing_id)])));
+        assert!(server.load_scoped_connections().await.is_err());
+        assert!(server.resolve_connection(&selector("b")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn group_scope_reloads_membership_for_lists_plugin_bindings_and_calls() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![plugin_connection("p", "Plugin", "io.dbx.example")],
+            group_details: HashMap::from([("p".into(), project_path("a1", "A"))]),
+            ..Default::default()
+        });
+        let scope = McpScope { group_ids: Some(vec!["dev".into()]), ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+        assert_eq!(server.allowed_plugin_connections().await.unwrap()["io.dbx.example"][0].0, "p");
+        assert!(server.resolve_connection(&selector("p")).await.is_ok());
+        *backend.group_override.lock().unwrap() = Some(Ok(HashMap::new()));
+        assert!(server.allowed_plugin_connections().await.unwrap().is_empty());
+        assert!(server.resolve_connection(&selector("p")).await.is_err());
+        assert!(server.load_scoped_connections().await.unwrap().is_empty());
+        *backend.group_override.lock().unwrap() = Some(Err("layout unavailable".into()));
+        assert!(server.load_scoped_connections().await.is_err());
+        assert!(server.resolve_connection(&selector("p")).await.is_err());
+        *backend.group_override.lock().unwrap() = None;
+        assert_eq!(server.load_scoped_connections().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn group_scope_rejects_ambiguous_paths_and_never_widens_empty_selections() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("a", "A", "sqlite", "main"), connection("b", "B", "sqlite", "main")],
+            group_details: HashMap::from([
+                ("a".into(), project_path("a1", "A")),
+                ("b".into(), project_path("a2", "A")),
+            ]),
+            ..Default::default()
+        });
+        for (paths, ids, count) in [
+            (Some("Dev/A"), None, None),
+            (Some("Dev"), None, Some(2)),
+            (Some("Dev"), Some("a1"), Some(1)),
+            (Some("Dev"), Some(""), Some(0)),
+            (Some("A"), None, Some(0)),
+            (Some(", , /,Dev//A"), None, Some(0)),
+            (None, Some("missing"), Some(0)),
+        ] {
+            let scope = McpScope {
+                group_paths: paths.map(scoped_group_paths),
+                group_ids: ids.map(|s| scoped_connection_ids(Some(s))),
+                ..Default::default()
+            };
+            let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+            assert_eq!(server.load_scoped_connections().await.ok().map(|rows| rows.len()), count);
+        }
     }
 
     #[tokio::test]
@@ -14442,7 +14755,8 @@ mod tests {
                     .execute_batch(Parameters(ExecuteBatchQueryRequest {
                         selector: selector("mysql"),
                         database: None,
-                        sql: sql.into(),
+                        sql: Some(sql.into()),
+                        sql_file: None,
                         session_id: Some(session_id.clone()),
                         cell_window: CellWindowArgs::default(),
                         continue_on_error: None,
@@ -14662,8 +14976,11 @@ mod tests {
                         selector: selector("mysql"),
                         cell_window: CellWindowArgs::default(),
                         database: None,
-                        sql: "UPDATE accounts SET name = 'first' WHERE id = 1; SELECT id FROM accounts WHERE id = 1"
-                            .to_string(),
+                        sql: Some(
+                            "UPDATE accounts SET name = 'first' WHERE id = 1; SELECT id FROM accounts WHERE id = 1"
+                                .to_string(),
+                        ),
+                        sql_file: None,
                         session_id: Some(session_id),
                         continue_on_error: Some(true),
                         use_transaction: None,
@@ -15245,6 +15562,145 @@ mod tests {
         assert!(result_text(&missing).contains("SESSION_NOT_FOUND"));
     }
 
+    #[test]
+    fn batch_args_accept_a_file_instead_of_inline_sql() {
+        let req = serde_json::from_value::<ExecuteBatchQueryRequest>(json!({
+            "connection_id": "pg", "sql_file": "report.sql", "continue_on_error": true
+        }));
+        assert!(req.is_ok(), "{req:?}");
+    }
+
+    #[tokio::test]
+    async fn sql_file_batch_executes_the_decoded_script_with_existing_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let sql = "SELECT ';' AS label;\nSELECT 2;";
+        std::fs::write(dir.path().join("report.sql"), format!("\u{feff}{sql}")).unwrap();
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("pg", "pg", "postgres", "app")],
+            ..Default::default()
+        });
+        let mut server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        server.sql_file_dir = Some(dir.path().canonicalize().unwrap());
+        let args = serde_json::from_value(json!({
+            "connection_id": "pg", "sql_file": "report.sql", "timeout_secs": 17, "continue_on_error": true
+        }))
+        .unwrap();
+        let result = server.execute_batch(Parameters(args)).await;
+        assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+        let calls = backend.recorded_arguments.lock().unwrap();
+        let (_, arguments) = calls.iter().find(|(name, _)| name == "execute_batch").unwrap();
+        assert_eq!(arguments["sql"], sql);
+        assert_eq!(arguments["timeout_secs"], 17);
+        assert_eq!(arguments["continue_on_error"], true);
+        assert_eq!(backend.history.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sql_file_batch_uses_the_selected_kingbase_compatibility_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = connection("kb", "kb", "kingbase", "app");
+        config.database_info = Some(dbx_core::models::connection::DatabaseConnectionInfo {
+            current_database: Some("app".into()),
+            compatibility_mode: Some("mysql".into()),
+            ..Default::default()
+        });
+        let backend = Arc::new(FakeBackend { connections: vec![config], ..Default::default() });
+        let mut server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        server.sql_file_dir = Some(dir.path().canonicalize().unwrap());
+        let args =
+            || Parameters(serde_json::from_value(json!({"connection_id":"kb", "sql_file":"input.sql"})).unwrap());
+        let path = dir.path().join("input.sql");
+        // Only in MySQL mode does the apostrophe belong to a hash comment.
+        std::fs::write(&path, "# don't\r\n-- @include x.sql\r\nSELECT 1;").unwrap();
+        let result = server.execute_batch(args()).await;
+        assert!(result_text(&result).contains("SQL_FILE_INVALID"), "{}", result_text(&result));
+        assert!(!backend.recorded_arguments.lock().unwrap().iter().any(|(name, _)| name == "execute_batch"));
+
+        let literal = "SELECT 'first\n-- @include x.sql\nlast';";
+        std::fs::write(&path, literal).unwrap();
+        let result = server.execute_batch(args()).await;
+        assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+        let calls = backend.recorded_arguments.lock().unwrap();
+        assert_eq!(calls.iter().find(|(name, _)| name == "execute_batch").unwrap().1["sql"], literal);
+    }
+
+    #[tokio::test]
+    async fn sql_file_batch_requires_approval_for_the_exact_script_and_rechecks_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let sql = "CREATE TABLE approved_batch (id INT); INSERT INTO approved_batch VALUES (1)";
+        std::fs::write(dir.path().join("migrate.sql"), format!(" {sql}\n")).unwrap();
+        for revoked in [false, true] {
+            let backend = Arc::new(FakeBackend {
+                connections: vec![connection("mysql", "MySQL", "mysql", "app")],
+                policy: McpGlobalPolicy { prompt_high_risk_sql: true, ..Default::default() },
+                revoke_on_approval: revoked,
+                ..Default::default()
+            });
+            let mut server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+            server.sql_file_dir = Some(dir.path().canonicalize().unwrap());
+            let args = serde_json::from_value(json!({"connection_id":"mysql", "sql_file":"migrate.sql"})).unwrap();
+            let result = server.execute_batch(Parameters(args)).await;
+            assert_eq!(backend.approved_sql.lock().unwrap().as_slice(), [sql]);
+            let calls = backend.recorded_arguments.lock().unwrap();
+            let batch = calls.iter().find(|(name, _)| name == "execute_batch");
+            if revoked {
+                assert!(
+                    result_text(&result).contains("SQL_BLOCKED") && result_text(&result).contains("revoked"),
+                    "{}",
+                    result_text(&result)
+                );
+                assert!(batch.is_none());
+            } else {
+                assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+                assert_eq!(backend.consumed_sql.lock().unwrap().as_slice(), [sql]);
+                assert_eq!(batch.unwrap().1["sql"], sql);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sql_file_batch_rejects_invalid_inputs_and_respects_read_only_and_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("write.sql"), "SELECT 1; DELETE FROM t;").unwrap();
+        std::fs::write(dir.path().join("blank.sql"), "  \r\n").unwrap();
+        let mut pg = connection("pg", "pg", "postgres", "app");
+        pg.read_only = true;
+        let backend = Arc::new(FakeBackend { connections: vec![pg], ..Default::default() });
+        let scope = McpScope { database: Some("app".into()), ..Default::default() };
+        let mut server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+        server.sql_file_dir = None;
+        let args = |mut value: serde_json::Value| {
+            value["connection_id"] = json!("pg");
+            Parameters(serde_json::from_value(value).unwrap())
+        };
+        let source = json!({"sql_file":"write.sql"});
+        let disabled = server.execute_batch(args(source.clone())).await;
+        assert!(result_text(&disabled).contains("SQL_FILE_DISABLED"));
+        server.sql_file_dir = Some(dir.path().canonicalize().unwrap());
+        for (input, code) in [
+            (json!({}), "SQL_BATCH_SOURCE"),
+            (json!({"sql":"SELECT 1","sql_file":"write.sql"}), "SQL_BATCH_SOURCE"),
+            (json!({"sql_file":"blank.sql"}), "SQL_BATCH_EMPTY"),
+            (json!({"sql_file":"missing.sql"}), "SQL_FILE_INVALID"),
+            (json!({"sql_file":"../other.sql"}), "SQL_FILE_INVALID"),
+            (json!({"sql_file":"write.sql","session_id":"unknown"}), "SESSION_NOT_FOUND"),
+        ] {
+            let result = server.execute_batch(args(input)).await;
+            assert!(result_text(&result).contains(code), "{}", result_text(&result));
+            assert!(!result_text(&result).contains(dir.path().to_str().unwrap()));
+        }
+        let wrong_db = server.execute_batch(args(json!({"sql_file":"missing.sql","database":"other"}))).await;
+        assert_eq!(wrong_db.is_error, Some(true));
+        assert!(!result_text(&wrong_db).contains("SQL_FILE_INVALID"));
+        let forbidden = server.execute_batch(args(source.clone())).await;
+        assert_eq!(forbidden.is_error, Some(true));
+        let http = server.with_transport(McpTransport::StreamableHttp);
+        let denied = http.execute_batch(args(source)).await;
+        assert!(result_text(&denied).contains("SQL_FILE_DISABLED"));
+        assert!(backend.history.lock().unwrap().is_empty());
+        assert!(!backend.recorded_arguments.lock().unwrap().iter().any(|(name, _)| name == "execute_batch"));
+    }
+
     #[tokio::test]
     async fn execute_batch_forwards_options_and_surfaces_results() {
         let postgres = connection("pg", "pg", "postgres", "app");
@@ -15256,7 +15712,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: Some("app".to_string()),
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: None,
@@ -15305,7 +15762,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: Some(session_id.clone()),
                 continue_on_error: Some(false),
                 use_transaction: None,
@@ -15330,7 +15788,8 @@ mod tests {
                     selector: selector(id),
                     cell_window: CellWindowArgs::default(),
                     database: None,
-                    sql: "SELECT 1".to_string(),
+                    sql: Some("SELECT 1".to_string()),
+                    sql_file: None,
                     session_id: None,
                     continue_on_error: None,
                     use_transaction: None,
@@ -15356,7 +15815,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -15383,7 +15843,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "   ".to_string(),
+                sql: Some("   ".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -15442,7 +15903,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: sql.to_string(),
+                sql: Some(sql.to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: None,
@@ -15467,7 +15929,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1 /* FAIL_MCP_NO_MESSAGE_TEST */".to_string(),
+                sql: Some("SELECT 1 /* FAIL_MCP_NO_MESSAGE_TEST */".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -15491,7 +15954,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: " ".to_string(),
+                sql: Some(" ".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -15559,7 +16023,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: Some(session_id),
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15584,7 +16049,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: Some(true),
@@ -15611,7 +16077,8 @@ mod tests {
                 selector: selector("my"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "CREATE TABLE a (id INT); INSERT INTO missing VALUES (1)".to_string(),
+                sql: Some("CREATE TABLE a (id INT); INSERT INTO missing VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15631,7 +16098,8 @@ mod tests {
                 selector: selector("goldendb"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "CREATE TABLE a (id INT); INSERT INTO missing VALUES (1)".to_string(),
+                sql: Some("CREATE TABLE a (id INT); INSERT INTO missing VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15646,7 +16114,8 @@ mod tests {
                 selector: selector("my"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15668,7 +16137,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "CREATE TABLE a (id INT); INSERT INTO t VALUES (1)".to_string(),
+                sql: Some("CREATE TABLE a (id INT); INSERT INTO t VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15693,7 +16163,8 @@ mod tests {
                 selector: selector("ora"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "CREATE TABLE a (id NUMBER); INSERT INTO missing VALUES (1)".to_string(),
+                sql: Some("CREATE TABLE a (id NUMBER); INSERT INTO missing VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15722,7 +16193,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: Some(true),
@@ -15750,7 +16222,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: Some(session_id),
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15774,7 +16247,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -16128,7 +16602,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -16159,7 +16634,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -16187,7 +16663,8 @@ mod tests {
                 selector: selector("mssql"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -16656,7 +17133,8 @@ mod tests {
             .execute_batch(Parameters(ExecuteBatchQueryRequest {
                 selector: selector("sfdc"),
                 database: None,
-                sql: "SELECT Id FROM Account".to_string(),
+                sql: Some("SELECT Id FROM Account".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -17140,7 +17618,8 @@ mod tests {
                     selector: selector("pg"),
                     cell_window: CellWindowArgs::default(),
                     database: None,
-                    sql: "SELECT 1; SELECT 2".to_string(),
+                    sql: Some("SELECT 1; SELECT 2".to_string()),
+                    sql_file: None,
                     session_id: None,
                     continue_on_error: None,
                     use_transaction: None,
@@ -17184,7 +17663,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,

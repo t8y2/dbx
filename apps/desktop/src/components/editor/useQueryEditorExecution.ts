@@ -59,7 +59,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
   }
 
   function requestExecute(options: RequestExecuteOptions = {}) {
-    if (props.isExecuting) return false;
+    if (props.isExecuting && !options.openInNewResultTab) return false;
     executionViewportOwnership.cancelPendingRequest();
     const currentView = view.value;
     if (!currentView) return false;
@@ -67,7 +67,6 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
   }
 
   function requestExecuteInNewResultTab() {
-    if (props.isExecuting) return false;
     return requestExecute({ bypassPicker: true, openInNewResultTab: true });
   }
 
@@ -111,7 +110,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     }
     const cached = matchingStatementCache(statementCache(), currentView.state.doc, props.databaseType, parameterOptions);
     const parsed = props.databaseType === "redis" ? undefined : (cached?.statements ?? splitSqlStatementRanges(doc, props.databaseType, parameterOptions));
-    const candidates = buildExecutionCandidates(doc, cursorPos, props.databaseType, parameterOptions, parsed, usePicker);
+    const candidates = buildExecutionCandidates(doc, cursorPos, props.databaseType, parameterOptions, parsed, usePicker, cached?.softRanges);
     if (candidates.length === 0) {
       if (executeMode === "current") toast(t("editor.noExecutableStatementAtCursor"), 3000);
       else if (doc.trim()) {

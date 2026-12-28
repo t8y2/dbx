@@ -2,7 +2,7 @@
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import ToolbarSettingsList from "@/components/editor/ToolbarSettingsList.vue";
 import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, mergeToolbarItemOrder, type ToolbarSettingsGroup, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
-import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
+import { HOVER_TOOLTIP_DELAY_MAX, HOVER_TOOLTIP_DELAY_MIN, SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { cleanupMcpHistoryRetention, loadMcpHistoryRetentionLimit, saveMcpHistoryRetentionLimit } from "@/lib/backend/api";
 import { HISTORY_RETENTION_LIMITS, useHistoryRetentionSetting } from "@/composables/useHistoryRetentionSetting";
 import { appUpdateCheckError, deriveAppUpdateStatus } from "@/composables/useAppUpdater";
@@ -135,6 +135,7 @@ import {
   type ClickTableNavigationTarget,
   type EditorSettings,
   type WebLogoPosition,
+  type WindowControlsStyle,
   type SnippetTriggerKey,
   type SqlCompletionTriggerMode,
   type SqlCompletionMatchMode,
@@ -219,6 +220,7 @@ import {
   saveSnippetSavedToken,
   saveSnippetSavedPassphrase,
   saveSnippetSyncId,
+  initializeSnippetSyncId,
   retrySnippetLegacyCleanup,
   snippetSyncDownload,
   snippetSyncInspect,
@@ -268,13 +270,15 @@ import {
   type S3Config,
 } from "@/lib/backend/api";
 import type { DesktopSettings } from "@/lib/backend/tauri";
+import { prepareManualSnippetSync } from "@/composables/useSnippetAutoUpload";
 import {
   MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES,
+  isSnippetAutoUploadProtected,
   normalizedSnippetAutoUploadInterval,
   readSnippetAutoUploadConfig,
   readSnippetLastSuccessfulUpload,
   readSnippetRemoteContentHash,
-  snippetRemoteContentHashKey,
+  SNIPPET_VERSION_CHANGED_EVENT,
   SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT,
   SNIPPET_LAST_UPLOAD_CHANGED_EVENT,
   writeSnippetAutoUploadFields,
@@ -282,7 +286,6 @@ import {
   writeSnippetSyncSecretPreferences,
   writeSnippetLastSuccessfulUpload,
   writeSnippetAutoUploadSelection,
-  writeSnippetRemoteContentHash,
   withSnippetSyncLock,
 } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import { createModifierDoubleTapShortcutController } from "@/lib/editor/modifierDoubleTapShortcut";
@@ -452,6 +455,8 @@ import {
   WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY,
   WEB_DAV_SYNC_SUCCESS_EVENT,
   readWebDavAutoUploadConfig,
+  readWebDavPasswordTargets,
+  writeWebDavPasswordTargets,
   webDavSyncTarget,
   writeWebDavAutoUploadFields,
   writeWebDavBackupSelection,
@@ -897,6 +902,7 @@ const editSequenceCompletionEnabled = ref(settingsStore.editorSettings.sequenceC
 const showSqlServerSpaceConfirmsCompletion = computed(() => hasSqlServerConnection.value || settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion || editSqlServerSpaceConfirmsCompletion.value);
 const editSortCompletionColumnsAlphabetically = ref(settingsStore.editorSettings.sortCompletionColumnsAlphabetically);
 const editSelectFirstCompletionOnOpen = ref(settingsStore.editorSettings.selectFirstCompletionOnOpen);
+const editCompactSqlCompletionSources = ref(settingsStore.editorSettings.compactSqlCompletionSources);
 const editCompletionAutoActivationDelayMs = ref<string | number>(settingsStore.editorSettings.completionAutoActivationDelayMs);
 const editCompletionTriggerMode = ref<SqlCompletionTriggerMode>(settingsStore.editorSettings.completionTriggerMode);
 const editCompletionMatchMode = ref<SqlCompletionMatchMode>(settingsStore.editorSettings.completionMatchMode);
@@ -937,6 +943,8 @@ const editAiSqlApplyTargetMode = ref<AiSqlApplyTargetMode>(settingsStore.editorS
 const editWelcomePageMode = ref<WelcomePageMode>(settingsStore.editorSettings.welcomePageMode);
 const editAppLayout = ref(settingsStore.editorSettings.appLayout);
 const editWebLogoPosition = ref<WebLogoPosition>(settingsStore.editorSettings.webLogoPosition);
+const editWindowControlsStyle = ref<WindowControlsStyle>(settingsStore.editorSettings.windowControlsStyle);
+const editDisconnectConnectionsOnExit = ref(settingsStore.editorSettings.disconnectConnectionsOnExit);
 const editTabLayout = ref(settingsStore.editorSettings.tabLayout);
 const editTabWrapMaxRows = ref(settingsStore.editorSettings.tabWrapMaxRows);
 const editCrossWindowTabDragPreviewEnabled = ref(settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
@@ -990,6 +998,7 @@ const editDataGridTransposeMetadataInInfoColumn = ref(settingsStore.editorSettin
 const editColorizeDataGridCellTypes = ref(settingsStore.editorSettings.colorizeDataGridCellTypes);
 const editShowIndexIndicatorsInHeader = ref(settingsStore.editorSettings.showIndexIndicatorsInHeader);
 const editCompactColumnHeaderActions = ref(settingsStore.editorSettings.compactColumnHeaderActions);
+const editQueryResultHeaderClickOpensFilter = ref(settingsStore.editorSettings.queryResultHeaderClickOpensFilter);
 const editDataGridQuickEntry = ref(settingsStore.editorSettings.dataGridQuickEntry);
 const editDataGridFilterEditorView = ref<DataGridFilterEditorView>(settingsStore.editorSettings.dataGridFilterEditorView);
 const editDataGridToolbarLayout = ref<DataGridToolbarLayout>(settingsStore.editorSettings.dataGridToolbarLayout);
@@ -1014,6 +1023,7 @@ const editDataGridPrimaryKeyColumnColor = ref(settingsStore.editorSettings.dataG
 const editDataGridNotNullColumnColorEnabled = ref(settingsStore.editorSettings.dataGridNotNullColumnColorEnabled);
 const editDataGridNotNullColumnColor = ref(settingsStore.editorSettings.dataGridNotNullColumnColor);
 const editDataGridRowPadding = ref(settingsStore.editorSettings.dataGridRowPadding);
+const editDataGridConnectionColors = ref(settingsStore.editorSettings.dataGridConnectionColors);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
 const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
@@ -1138,6 +1148,7 @@ const editSidebarActivation = ref(settingsStore.editorSettings.sidebarActivation
 const editSidebarColumnDoubleClickAction = ref(settingsStore.editorSettings.sidebarColumnDoubleClickAction);
 const editSidebarObjectDisplay = ref(settingsStore.editorSettings.sidebarObjectDisplay);
 const editSidebarSimpleHideIndexes = ref(settingsStore.editorSettings.sidebarSimpleHideIndexes);
+const editSidebarShowTreeTools = ref(settingsStore.editorSettings.sidebarShowTreeTools);
 const sidebarObjectDisplayHelp = ref<"grouped" | "simple" | null>(null);
 const dataTabReuseModeHelp = ref<DataTabReuseMode | null>(null);
 const editRoutineSourceOpenMode = ref(settingsStore.editorSettings.routineSourceOpenMode);
@@ -1198,9 +1209,11 @@ const editSidebarObjectInfoMode = ref<SidebarObjectInfoMode>(settingsStore.edito
 const editSidebarAllowHorizontalScroll = ref(settingsStore.editorSettings.sidebarAllowHorizontalScroll);
 const editSidebarShowConnectionEndpoints = ref(settingsStore.editorSettings.sidebarShowConnectionEndpoints);
 const editSidebarShowGroupConnectionCounts = ref(settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
+const editSidebarEmacsNavigation = ref(settingsStore.editorSettings.sidebarEmacsNavigation);
 const editSidebarShowPinnedObjects = ref(settingsStore.editorSettings.sidebarShowPinnedObjects);
 const editSidebarHoverEnabled = ref(settingsStore.editorSettings.sidebarHoverEnabled);
 const editSidebarHoverDelay = ref(settingsStore.editorSettings.sidebarHoverDelay);
+const editHoverTooltipDelayMs = ref(settingsStore.editorSettings.hoverTooltipDelayMs);
 const editSidebarShowTooltips = ref(settingsStore.editorSettings.sidebarShowTooltips);
 const editSidebarIndent = ref(settingsStore.editorSettings.sidebarIndent);
 const editSidebarFontSize = ref(settingsStore.editorSettings.sidebarFontSize);
@@ -1508,6 +1521,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sequenceCompletionEnabled: editSequenceCompletionEnabled.value,
     sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically.value,
     selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen.value,
+    compactSqlCompletionSources: editCompactSqlCompletionSources.value,
     completionAutoActivationDelayMs: normalizeCompletionAutoActivationDelayDraft(editCompletionAutoActivationDelayMs.value),
     completionTriggerMode: editCompletionTriggerMode.value,
     completionMatchMode: editCompletionMatchMode.value,
@@ -1532,6 +1546,8 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     welcomePageMode: editWelcomePageMode.value,
     appLayout: editAppLayout.value,
     webLogoPosition: editWebLogoPosition.value,
+    windowControlsStyle: editWindowControlsStyle.value,
+    disconnectConnectionsOnExit: editDisconnectConnectionsOnExit.value,
     tabLayout: editTabLayout.value,
     tabWrapMaxRows: editTabWrapMaxRows.value,
     crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled.value,
@@ -1559,6 +1575,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     activeDataGridTypeColorSchemeId: editActiveDataGridTypeColorSchemeId.value,
     showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader.value,
     compactColumnHeaderActions: editCompactColumnHeaderActions.value,
+    queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter.value,
     dataGridQuickEntry: editDataGridQuickEntry.value,
     dataGridFilterEditorView: editDataGridFilterEditorView.value,
     dataGridToolbarLayout: editDataGridToolbarLayout.value,
@@ -1582,6 +1599,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled.value,
     dataGridNotNullColumnColor: editDataGridNotNullColumnColor.value,
     dataGridRowPadding: editDataGridRowPadding.value,
+    dataGridConnectionColors: editDataGridConnectionColors.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
     dataGridResultBackground: editDataGridResultBackground.value,
@@ -1608,6 +1626,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction.value,
     sidebarObjectDisplay: editSidebarObjectDisplay.value,
     sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes.value,
+    sidebarShowTreeTools: editSidebarShowTreeTools.value,
     routineSourceOpenMode: editRoutineSourceOpenMode.value,
     sidebarTableSearchEnabled: editSidebarTableSearchEnabled.value,
     sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly.value,
@@ -1646,9 +1665,11 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll.value,
     sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints.value,
     sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts.value,
+    sidebarEmacsNavigation: editSidebarEmacsNavigation.value,
     sidebarShowPinnedObjects: editSidebarShowPinnedObjects.value,
     sidebarHoverEnabled: editSidebarHoverEnabled.value,
     sidebarHoverDelay: editSidebarHoverDelay.value,
+    hoverTooltipDelayMs: normalizeHoverTooltipDelayMs(editHoverTooltipDelayMs.value),
     sidebarShowTooltips: editSidebarShowTooltips.value,
     sidebarIndent: editSidebarIndent.value,
     sidebarFontSize: editSidebarFontSize.value,
@@ -2397,6 +2418,7 @@ function syncEditorSettingsDraftFromStore() {
   editSequenceCompletionEnabled.value = settingsStore.editorSettings.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = settingsStore.editorSettings.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = settingsStore.editorSettings.selectFirstCompletionOnOpen;
+  editCompactSqlCompletionSources.value = settingsStore.editorSettings.compactSqlCompletionSources;
   editCompletionAutoActivationDelayMs.value = settingsStore.editorSettings.completionAutoActivationDelayMs;
   editCompletionTriggerMode.value = settingsStore.editorSettings.completionTriggerMode;
   editCompletionMatchMode.value = settingsStore.editorSettings.completionMatchMode;
@@ -2421,6 +2443,8 @@ function syncEditorSettingsDraftFromStore() {
   editWelcomePageMode.value = settingsStore.editorSettings.welcomePageMode;
   editAppLayout.value = settingsStore.editorSettings.appLayout;
   editWebLogoPosition.value = settingsStore.editorSettings.webLogoPosition;
+  editWindowControlsStyle.value = settingsStore.editorSettings.windowControlsStyle;
+  editDisconnectConnectionsOnExit.value = settingsStore.editorSettings.disconnectConnectionsOnExit;
   editTabLayout.value = settingsStore.editorSettings.tabLayout;
   editTabWrapMaxRows.value = settingsStore.editorSettings.tabWrapMaxRows;
   editCrossWindowTabDragPreviewEnabled.value = settingsStore.editorSettings.crossWindowTabDragPreviewEnabled;
@@ -2448,6 +2472,7 @@ function syncEditorSettingsDraftFromStore() {
   editActiveDataGridTypeColorSchemeId.value = settingsStore.editorSettings.activeDataGridTypeColorSchemeId;
   editShowIndexIndicatorsInHeader.value = settingsStore.editorSettings.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = settingsStore.editorSettings.compactColumnHeaderActions;
+  editQueryResultHeaderClickOpensFilter.value = settingsStore.editorSettings.queryResultHeaderClickOpensFilter;
   editDataGridQuickEntry.value = settingsStore.editorSettings.dataGridQuickEntry;
   editDataGridFilterEditorView.value = settingsStore.editorSettings.dataGridFilterEditorView;
   editDataGridToolbarLayout.value = settingsStore.editorSettings.dataGridToolbarLayout;
@@ -2471,6 +2496,7 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridNotNullColumnColorEnabled.value = settingsStore.editorSettings.dataGridNotNullColumnColorEnabled;
   editDataGridNotNullColumnColor.value = settingsStore.editorSettings.dataGridNotNullColumnColor;
   editDataGridRowPadding.value = settingsStore.editorSettings.dataGridRowPadding;
+  editDataGridConnectionColors.value = settingsStore.editorSettings.dataGridConnectionColors;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
   editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
@@ -2498,6 +2524,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarColumnDoubleClickAction.value = settingsStore.editorSettings.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = settingsStore.editorSettings.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = settingsStore.editorSettings.sidebarSimpleHideIndexes;
+  editSidebarShowTreeTools.value = settingsStore.editorSettings.sidebarShowTreeTools;
   editRoutineSourceOpenMode.value = settingsStore.editorSettings.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = settingsStore.editorSettings.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly;
@@ -2540,9 +2567,11 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarAllowHorizontalScroll.value = settingsStore.editorSettings.sidebarAllowHorizontalScroll;
   editSidebarShowConnectionEndpoints.value = settingsStore.editorSettings.sidebarShowConnectionEndpoints;
   editSidebarShowGroupConnectionCounts.value = settingsStore.editorSettings.sidebarShowGroupConnectionCounts;
+  editSidebarEmacsNavigation.value = settingsStore.editorSettings.sidebarEmacsNavigation;
   editSidebarShowPinnedObjects.value = settingsStore.editorSettings.sidebarShowPinnedObjects;
   editSidebarHoverEnabled.value = settingsStore.editorSettings.sidebarHoverEnabled;
   editSidebarHoverDelay.value = settingsStore.editorSettings.sidebarHoverDelay;
+  editHoverTooltipDelayMs.value = settingsStore.editorSettings.hoverTooltipDelayMs;
   editSidebarShowTooltips.value = settingsStore.editorSettings.sidebarShowTooltips;
   editSidebarIndent.value = settingsStore.editorSettings.sidebarIndent;
   editSidebarFontSize.value = settingsStore.editorSettings.sidebarFontSize;
@@ -2623,6 +2652,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sequenceCompletionEnabled: editSequenceCompletionEnabled,
   sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically,
   selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen,
+  compactSqlCompletionSources: editCompactSqlCompletionSources,
   completionAutoActivationDelayMs: editCompletionAutoActivationDelayMs,
   wordWrap: editWordWrap,
   showWhitespace: editShowWhitespace,
@@ -2643,6 +2673,8 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   welcomePageMode: editWelcomePageMode,
   appLayout: editAppLayout,
   webLogoPosition: editWebLogoPosition,
+  windowControlsStyle: editWindowControlsStyle,
+  disconnectConnectionsOnExit: editDisconnectConnectionsOnExit,
   tabLayout: editTabLayout,
   tabWrapMaxRows: editTabWrapMaxRows,
   crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled,
@@ -2670,6 +2702,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   activeDataGridTypeColorSchemeId: editActiveDataGridTypeColorSchemeId,
   showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader,
   compactColumnHeaderActions: editCompactColumnHeaderActions,
+  queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter,
   dataGridQuickEntry: editDataGridQuickEntry,
   dataGridFilterEditorView: editDataGridFilterEditorView,
   dataGridToolbarLayout: editDataGridToolbarLayout,
@@ -2693,6 +2726,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled,
   dataGridNotNullColumnColor: editDataGridNotNullColumnColor,
   dataGridRowPadding: editDataGridRowPadding,
+  dataGridConnectionColors: editDataGridConnectionColors,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
   dataGridResultBackground: editDataGridResultBackground,
@@ -2715,6 +2749,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction,
   sidebarObjectDisplay: editSidebarObjectDisplay,
   sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes,
+  sidebarShowTreeTools: editSidebarShowTreeTools,
   routineSourceOpenMode: editRoutineSourceOpenMode,
   sidebarTableSearchEnabled: editSidebarTableSearchEnabled,
   sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly,
@@ -2753,9 +2788,11 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll,
   sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints,
   sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts,
+  sidebarEmacsNavigation: editSidebarEmacsNavigation,
   sidebarShowPinnedObjects: editSidebarShowPinnedObjects,
   sidebarHoverEnabled: editSidebarHoverEnabled,
   sidebarHoverDelay: editSidebarHoverDelay,
+  hoverTooltipDelayMs: editHoverTooltipDelayMs,
   sidebarShowTooltips: editSidebarShowTooltips,
   sidebarIndent: editSidebarIndent,
   sidebarFontSize: editSidebarFontSize,
@@ -3223,8 +3260,9 @@ async function persistSettings() {
   desktopCloseBehaviorResetPending.value = false;
   hasImportedSettingsPendingApply.value = false;
   if (sidebarObjectDisplayChanged) {
-    await connectionStore.refreshAllTree();
-  } else if (sidebarTablePageSizeChanged) {
+    await Promise.all(connectionStore.connections.map((connection) => connectionStore.refreshNavigationPresentation(connection.id)));
+  }
+  if (sidebarTablePageSizeChanged) {
     await connectionStore.refreshSidebarObjectPagination();
   }
   await commitMcpPolicyDraft();
@@ -3329,6 +3367,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
     editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
     editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
+    editCompactSqlCompletionSources.value = DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources;
     editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
     editCompletionTriggerMode.value = DEFAULT_EDITOR_SETTINGS.completionTriggerMode;
     editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
@@ -3373,6 +3412,8 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarConnectionIconStyle.value = DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
     editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
     editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+    editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
+    editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
     editTabLayout.value = DEFAULT_EDITOR_SETTINGS.tabLayout;
     editTabWrapMaxRows.value = DEFAULT_EDITOR_SETTINGS.tabWrapMaxRows;
     editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
@@ -3399,6 +3440,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
     editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
     editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
+    editSidebarShowTreeTools.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTreeTools;
     editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
     editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
     editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -3430,9 +3472,11 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
     editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
     editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
+    editSidebarEmacsNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarEmacsNavigation;
     editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
     editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
     editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
+    editHoverTooltipDelayMs.value = DEFAULT_EDITOR_SETTINGS.hoverTooltipDelayMs;
     editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
     editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
     editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
@@ -3457,6 +3501,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editActiveDataGridTypeColorSchemeId.value = DEFAULT_EDITOR_SETTINGS.activeDataGridTypeColorSchemeId;
     editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
     editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
+    editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
     editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
     editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
     editDataGridToolbarLayout.value = DEFAULT_EDITOR_SETTINGS.dataGridToolbarLayout;
@@ -3480,6 +3525,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
     editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
     editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
+    editDataGridConnectionColors.value = DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -3582,6 +3628,7 @@ function resetAllDefaults() {
   editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
+  editCompactSqlCompletionSources.value = DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources;
   editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
   editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
   editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
@@ -3605,6 +3652,8 @@ function resetAllDefaults() {
   editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
   editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
   editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+  editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
+  editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
   editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
   editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
   editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
@@ -3626,6 +3675,7 @@ function resetAllDefaults() {
   editActiveDataGridTypeColorSchemeId.value = DEFAULT_EDITOR_SETTINGS.activeDataGridTypeColorSchemeId;
   editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
+  editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
   editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
   editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
   editDataGridToolbarLayout.value = DEFAULT_EDITOR_SETTINGS.dataGridToolbarLayout;
@@ -3649,6 +3699,7 @@ function resetAllDefaults() {
   editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
   editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
   editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
+  editDataGridConnectionColors.value = DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
   editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
@@ -3676,6 +3727,7 @@ function resetAllDefaults() {
   editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
+  editSidebarShowTreeTools.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTreeTools;
   editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -3712,9 +3764,11 @@ function resetAllDefaults() {
   editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
   editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
   editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
+  editSidebarEmacsNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarEmacsNavigation;
   editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
   editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
   editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
+  editHoverTooltipDelayMs.value = DEFAULT_EDITOR_SETTINGS.hoverTooltipDelayMs;
   editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
   editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
   editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
@@ -6090,10 +6144,23 @@ const webdavAutoUploadIntervalHint = computed(() => {
 });
 const webdavBusy = ref<"" | "test" | "upload" | "download" | "clear">("");
 const webdavPasswordTargets = reactive(new Map<string, WebDavConfig>());
+function setWebDavPasswordTarget(config: WebDavConfig) {
+  const target = { ...config, password: undefined };
+  webdavPasswordTargets.set(webDavSyncTarget(target), target);
+  writeWebDavPasswordTargets([...webdavPasswordTargets.values()]);
+}
+function deleteWebDavPasswordTarget(config: WebDavConfig) {
+  webdavPasswordTargets.delete(webDavSyncTarget(config));
+  writeWebDavPasswordTargets([...webdavPasswordTargets.values()]);
+}
+for (const target of readWebDavPasswordTargets()) {
+  webdavPasswordTargets.set(webDavSyncTarget(target), target);
+}
 {
   const initialWebDavConfig = readWebDavAutoUploadConfig().webDavConfig;
   if (initialWebDavConfig?.endpoint.trim()) {
-    webdavPasswordTargets.set(webDavSyncTarget(initialWebDavConfig), { ...initialWebDavConfig, password: undefined });
+    const target = { ...initialWebDavConfig, password: undefined };
+    webdavPasswordTargets.set(webDavSyncTarget(target), target);
   }
 }
 const webdavMessage = ref("");
@@ -6157,7 +6224,7 @@ const snippetHasSavedToken = ref(false);
 const snippetPassphrase = ref("");
 const snippetRememberPassphrase = ref(localStorage.getItem(snippetPassphrasePreferenceKey()) === "true");
 const snippetHasSavedPassphrase = ref(false);
-const snippetRemoteContentHashCache = ref(new Map<string, string | null>());
+const snippetRemoteContentHash = ref<string>();
 const initialSnippetAutoUploadConfig = readSnippetAutoUploadConfig();
 const snippetAutoUploadEnabled = ref(initialSnippetAutoUploadConfig.enabled);
 const snippetAutoUploadIntervalMinutes = ref(initialSnippetAutoUploadConfig.intervalMinutes);
@@ -6197,6 +6264,9 @@ const snippetLastUploadDisplay = computed(() => {
   return t("settings.syncSnippetLastSuccessfulUpload", { time });
 });
 const legacySnippetId = ref("");
+watch(snippetId, (id) => {
+  if (id.trim() !== legacySnippetId.value) legacySnippetId.value = "";
+});
 const pendingLegacyCleanupId = ref("");
 const snippetSyncSettingsLoading = ref(true);
 
@@ -6239,20 +6309,29 @@ const snippetAutoUploadRequirements = computed(() => {
   if (!snippetHasSavedPassphrase.value) requirements.push(t("settings.syncSnippetAutoUploadMissingPassphrase"));
 
   const id = snippetId.value.trim();
-  if (!id) {
-    requirements.push(t("settings.syncSnippetAutoUploadMissingSnippet"));
-  } else {
-    const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-    const hashKey = snippetRemoteContentHashKey(snippetProvider.value, instanceUrl, id);
-    const hashCache = snippetRemoteContentHashCache.value;
-    const remoteContentHash = hashCache.has(hashKey) ? hashCache.get(hashKey) : readSnippetRemoteContentHash(snippetProvider.value, instanceUrl, id);
-    if (!remoteContentHash) requirements.push(t("settings.syncSnippetAutoUploadMissingBaseline"));
-  }
+  if (!id) requirements.push(t("settings.syncSnippetAutoUploadMissingSnippet"));
+  else if (!snippetRemoteContentHash.value) requirements.push(t("settings.syncSnippetAutoUploadMissingBaseline"));
   return requirements;
 });
-const snippetAutoUploadReady = computed(() => !snippetSyncSettingsLoading.value && snippetAutoUploadRequirements.value.length === 0);
+const snippetAutoUploadProtected = ref(false);
+function refreshSnippetProtection() {
+  const id = snippetId.value.trim();
+  snippetRemoteContentHash.value = id ? readSnippetRemoteContentHash(snippetProvider.value, activeSnippetInstanceUrl.value, id) : undefined;
+  snippetAutoUploadProtected.value = !!id && isSnippetAutoUploadProtected(snippetProvider.value, activeSnippetInstanceUrl.value, id);
+}
+watch([snippetProvider, activeSnippetInstanceUrl, snippetId], refreshSnippetProtection);
+// The instance switch may still belong to another snippet. Show the effective
+// state for this ID without writing to the switch on a failed ID recheck.
+const snippetAutoUploadChecked = computed({
+  get: () => snippetAutoUploadEnabled.value && !snippetAutoUploadProtected.value,
+  set: (value: boolean) => {
+    snippetAutoUploadEnabled.value = value;
+  },
+});
+const snippetAutoUploadReady = computed(() => !snippetSyncSettingsLoading.value && !snippetAutoUploadProtected.value && snippetAutoUploadRequirements.value.length === 0);
 const snippetAutoUploadSetupHint = computed(() => {
   if (snippetSyncSettingsLoading.value) return t("settings.syncSnippetAutoUploadChecking");
+  if (snippetAutoUploadProtected.value) return t("settings.syncSnippetAutoUploadProtected");
   return t("settings.syncSnippetAutoUploadNeedsSetup", {
     requirements: snippetAutoUploadRequirements.value.join(t("settings.syncSnippetAutoUploadRequirementSeparator")),
   });
@@ -6274,15 +6353,6 @@ function currentSnippetConfig(replaceLegacySnippet = false): SnippetSyncConfig {
 
 function currentSnippetAccountConfig(): SnippetSyncConfig {
   return { ...currentSnippetConfig(), token: undefined };
-}
-
-function persistSnippetRemoteContentHash(snippetId: string, remoteContentHash: string | undefined) {
-  const provider = snippetProvider.value;
-  const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-  writeSnippetRemoteContentHash(provider, instanceUrl, snippetId, remoteContentHash);
-  const cache = new Map(snippetRemoteContentHashCache.value);
-  cache.set(snippetRemoteContentHashKey(provider, instanceUrl, snippetId), remoteContentHash || null);
-  snippetRemoteContentHashCache.value = cache;
 }
 
 async function refreshSnippetTokenStatus() {
@@ -6321,8 +6391,16 @@ async function refreshSnippetSyncSettings(provider = snippetProvider.value, inst
     }
     const legacyId = provider === "gitlab" ? undefined : localStorage.getItem(`dbx-snippet-id-${provider}`)?.trim();
     if (legacyId) {
-      await saveSnippetSyncId(provider, legacyId);
+      const initialized = await initializeSnippetSyncId(provider, legacyId);
       localStorage.removeItem(`dbx-snippet-id-${provider}`);
+      if (!initialized) {
+        const current = await snippetSyncSettings(provider);
+        if (isCurrent()) {
+          snippetId.value = current.snippetId || "";
+          pendingLegacyCleanupId.value = current.legacyCleanupRequiredId || "";
+        }
+        return;
+      }
     }
     if (!isCurrent()) return;
     snippetId.value = legacyId || "";
@@ -6338,9 +6416,11 @@ async function refreshSnippetSyncSettings(provider = snippetProvider.value, inst
 
 async function persistSnippetSyncId() {
   const id = snippetId.value.trim();
-  const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-  await saveSnippetSyncId(snippetProvider.value, id || undefined, instanceUrl);
-  if (!id || !readSnippetRemoteContentHash(snippetProvider.value, instanceUrl, id)) snippetAutoUploadEnabled.value = false;
+  const provider = snippetProvider.value;
+  const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
+  await saveSnippetSyncId(provider, id || undefined, instanceUrl);
+  if (provider !== snippetProvider.value || (provider === "gitlab" && instanceUrl !== activeSnippetInstanceUrl.value) || id !== snippetId.value.trim()) return;
+  if (!id || !readSnippetRemoteContentHash(provider, instanceUrl, id) || isSnippetAutoUploadProtected(provider, instanceUrl, id)) snippetAutoUploadEnabled.value = false;
 }
 
 function commitSnippetInstance() {
@@ -6440,33 +6520,70 @@ async function clearSnippetSavedPassphrase() {
   }
 }
 
-function syncSnippetPreferences() {
+function syncSnippetAutoUploadState() {
+  refreshSnippetProtection();
   const config = readSnippetAutoUploadConfig();
+  const target = currentSnippetAccountConfig();
+  if (config.provider !== target.provider || config.instanceUrl !== target.instanceUrl) return;
   snippetAutoUploadEnabled.value = config.enabled;
   snippetAutoUploadIntervalMinutes.value = config.intervalMinutes;
+}
+
+function onSnippetAutoUploadStorage(event: StorageEvent) {
+  if (event.key !== null && !event.key.startsWith("dbx-snippet-auto-upload-")) return;
+  // Other windows update storage without emitting this window's config event.
+  syncSnippetAutoUploadState();
+}
+
+function syncSnippetPreferences() {
+  syncSnippetAutoUploadState();
   const secretPreferences = readSnippetSyncSecretPreferences(snippetProvider.value, activeSnippetInstanceUrl.value);
   snippetIncludeSecrets.value = secretPreferences.includeSecrets;
   snippetRestoreSecrets.value = secretPreferences.restoreSecrets;
 }
 
-async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate" | "cleanup", action: () => Promise<string>, persistCurrentSnippetId = true) {
+function isCurrentSnippetTarget(target: SnippetSyncConfig) {
+  const current = currentSnippetAccountConfig();
+  return current.provider === target.provider && current.instanceUrl === target.instanceUrl && current.snippetId === target.snippetId;
+}
+
+function requireActiveSnippetAccount(target: SnippetSyncConfig) {
+  const active = readSnippetAutoUploadConfig();
+  if (active.provider !== target.provider || active.instanceUrl !== target.instanceUrl) {
+    throw new Error(t("settings.syncSnippetTargetChanged"));
+  }
+}
+
+async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate" | "cleanup", action: () => Promise<string>, persistCurrentTarget = true) {
+  const target = currentSnippetAccountConfig();
+  const isCurrentTarget = () => isCurrentSnippetTarget(target);
   snippetBusy.value = kind;
   snippetMessage.value = "";
   snippetError.value = false;
   try {
     await withSnippetSyncLock(async () => {
-      localStorage.setItem("dbx-snippet-provider", snippetProvider.value);
+      if (!isCurrentTarget()) return;
+      if (kind === "migrate" || kind === "cleanup") requireActiveSnippetAccount(target);
       localStorage.setItem(snippetPreferenceKey(), String(snippetRememberToken.value));
-      if (persistCurrentSnippetId) await persistSnippetSyncId();
+      if (persistCurrentTarget) {
+        localStorage.setItem("dbx-snippet-provider", snippetProvider.value);
+        await persistSnippetSyncId();
+      }
+      if (!isCurrentTarget()) return;
       await applySnippetTokenPreference();
+      if (!isCurrentTarget()) return;
       await applySnippetPassphrasePreference();
+      if (!isCurrentTarget()) return;
       snippetMessage.value = await action();
     });
   } catch (e: any) {
-    snippetMessage.value = e?.message || String(e);
-    if (kind === "upload" && snippetMessage.value.includes("legacy unencrypted DBX snapshot")) {
-      legacySnippetId.value = snippetId.value.trim();
+    const message = e?.message || String(e);
+    if (kind === "upload" && message.includes("legacy unencrypted DBX snapshot")) {
+      // A late legacy error must never offer migration for another snippet.
+      if (!isCurrentTarget()) return;
+      legacySnippetId.value = target.snippetId || "";
     }
+    snippetMessage.value = message;
     snippetError.value = true;
   } finally {
     snippetBusy.value = "";
@@ -6494,20 +6611,42 @@ async function uploadSnippetSnapshot() {
   });
 }
 
+// The dialog has already saved the source ID. If another window changed or
+// cleared it, refresh the displayed target instead of submitting an old action.
+async function verifyLegacySnippetTarget(config: SnippetSyncConfig, cleanupId?: string) {
+  const saved = await snippetSyncSettings(config.provider, config.instanceUrl);
+  if (!isCurrentSnippetTarget(config)) return false;
+  requireActiveSnippetAccount(config);
+  const savedId = saved.snippetId?.trim() || "";
+  if (savedId === (config.snippetId ?? "") && (cleanupId ? saved.legacyCleanupRequiredId === cleanupId : !!savedId)) return true;
+  snippetId.value = savedId;
+  legacySnippetId.value = "";
+  pendingLegacyCleanupId.value = saved.legacyCleanupRequiredId || "";
+  throw new Error(t("settings.syncSnippetTargetChanged"));
+}
+
 async function migrateLegacySnippet() {
   const id = legacySnippetId.value;
-  if (!id || !window.confirm(t("settings.syncSnippetMigrateLegacyConfirm", { id }))) return;
+  if (!id || id !== snippetId.value.trim() || !window.confirm(t("settings.syncSnippetMigrateLegacyConfirm", { id }))) return;
   await runSnippetAction(
     "migrate",
     async () => {
       const config = currentSnippetConfig(true);
-      config.snippetId = id;
-      const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, snippetIncludeSecrets.value, snippetSecretsPassphrase.value || undefined);
+      if (!(await verifyLegacySnippetTarget(config)) || legacySnippetId.value !== id) return "";
+      const recordUpload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+      const includeSecrets = snippetIncludeSecrets.value;
+      const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, includeSecrets, snippetSecretsPassphrase.value || undefined);
+      if (!(await recordUpload(summary, includeSecrets))) {
+        // The server may have already created a replacement and removed the
+        // original. Preserve the receipt without changing the current selection.
+        if (!isCurrentSnippetTarget(config)) return "";
+        const created = summary.provider === config.provider && summary.snippetId && summary.snippetId !== config.snippetId;
+        const receipt = created ? t("settings.syncSnippetMigrateLegacyCreated", { id: summary.snippetId }) : "";
+        const cleanup = created && summary.legacyCleanupRequiredId === id ? t("settings.syncSnippetMigrateLegacyCleanupRequired", { id }) : "";
+        throw new Error([receipt, cleanup, t("settings.syncSnippetTargetChanged")].filter(Boolean).join(" "));
+      }
       snippetId.value = summary.snippetId;
-      await persistSnippetSyncId();
-      persistSnippetRemoteContentHash(summary.snippetId, summary.remoteContentHash);
-      const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-      writeSnippetLastSuccessfulUpload(snippetProvider.value, instanceUrl, summary.snippetId);
+      writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
       legacySnippetId.value = "";
       pendingLegacyCleanupId.value = summary.legacyCleanupRequiredId || "";
       if (!summary.legacyCleanupRequiredId) {
@@ -6522,15 +6661,25 @@ async function migrateLegacySnippet() {
 async function retryLegacySnippetCleanup() {
   const id = pendingLegacyCleanupId.value;
   if (!id) return;
-  await runSnippetAction("cleanup", async () => {
-    const settings = await retrySnippetLegacyCleanup(currentSnippetConfig());
-    if (settings.snippetId) snippetId.value = settings.snippetId;
-    pendingLegacyCleanupId.value = settings.legacyCleanupRequiredId || "";
-    if (settings.legacyCleanupRequiredId) {
-      throw new Error(t("settings.syncSnippetMigrateLegacyCleanupRequired", { id: settings.legacyCleanupRequiredId }));
-    }
-    return t("settings.syncSnippetLegacyCleanupSuccess", { id });
-  });
+  await runSnippetAction(
+    "cleanup",
+    async () => {
+      const config = currentSnippetConfig();
+      if (!(await verifyLegacySnippetTarget(config, id)) || pendingLegacyCleanupId.value !== id) return "";
+      const settings = await retrySnippetLegacyCleanup(config, id);
+      if (!isCurrentSnippetTarget(config)) return "";
+      requireActiveSnippetAccount(config);
+      if ((settings.snippetId?.trim() || undefined) !== config.snippetId || (settings.legacyCleanupRequiredId && settings.legacyCleanupRequiredId !== id)) {
+        throw new Error(t("settings.syncSnippetTargetChanged"));
+      }
+      pendingLegacyCleanupId.value = settings.legacyCleanupRequiredId || "";
+      if (settings.legacyCleanupRequiredId) {
+        throw new Error(t("settings.syncSnippetMigrateLegacyCleanupRequired", { id: settings.legacyCleanupRequiredId }));
+      }
+      return t("settings.syncSnippetLegacyCleanupSuccess", { id });
+    },
+    false,
+  );
 }
 
 async function downloadSnippetSnapshot() {
@@ -6607,9 +6756,9 @@ async function refreshWebDavPasswordStatus() {
     webdavHasSavedPassword.value = status.hasSavedPassword;
     if (status.hasSavedPassword) {
       webdavRememberPassword.value = true;
-      webdavPasswordTargets.set(webDavSyncTarget(accountConfig), accountConfig);
+      setWebDavPasswordTarget(accountConfig);
     } else {
-      webdavPasswordTargets.delete(webDavSyncTarget(accountConfig));
+      deleteWebDavPasswordTarget(accountConfig);
     }
   } catch {
     webdavHasSavedPassword.value = false;
@@ -6622,14 +6771,14 @@ async function applyWebDavPasswordPreference() {
     const accountConfig = currentWebDavAccountConfig();
     await saveWebdavSavedPassword(accountConfig, password);
     webdavHasSavedPassword.value = true;
-    webdavPasswordTargets.set(webDavSyncTarget(accountConfig), accountConfig);
+    setWebDavPasswordTarget(accountConfig);
     return;
   }
   if (!webdavRememberPassword.value && webdavHasSavedPassword.value) {
     const accountConfig = currentWebDavAccountConfig();
     await forgetWebdavSavedPassword(accountConfig);
     webdavHasSavedPassword.value = false;
-    webdavPasswordTargets.delete(webDavSyncTarget(accountConfig));
+    deleteWebDavPasswordTarget(accountConfig);
   }
 }
 
@@ -6674,7 +6823,7 @@ async function clearWebDavSavedPassword() {
     webdavRememberPassword.value = false;
     webdavHasSavedPassword.value = false;
     webdavPassword.value = "";
-    webdavPasswordTargets.delete(webDavSyncTarget(accountConfig));
+    deleteWebDavPasswordTarget(accountConfig);
   } catch (e: any) {
     setWebDavResult(e?.message || String(e), true);
   }
@@ -6697,10 +6846,10 @@ async function clearWebDavSettings() {
       const accountConfig = { ...cfg, password: undefined };
       try {
         await forgetWebdavSavedPassword(accountConfig);
-        webdavPasswordTargets.delete(key);
+        deleteWebDavPasswordTarget(accountConfig);
       } catch (e: any) {
         if (hadSavedPassword) {
-          webdavPasswordTargets.set(key, accountConfig);
+          setWebDavPasswordTarget(accountConfig);
           passwordError = e?.message || String(e);
         }
       }
@@ -6970,7 +7119,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
       }
 
       const result = await localBackupImport(localBackupPath.value, selection.includeSecrets ? localBackupSecretsPassphrase.value : undefined, selection.includeSecrets, selection);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -6985,35 +7134,57 @@ async function confirmSyncSelection(selection: SyncSelection) {
   }
 
   if (syncMethodTab.value === "snippet") {
+    // Opening the selection dialog already persisted this target. Repeating
+    // that write on confirmation would overwrite a newer choice in another window.
     if (syncSelectionMode.value === "upload") {
       snippetIncludeSecrets.value = selection.includeSecrets;
-      await runSnippetAction("upload", async () => {
-        const summary = await snippetSyncUpload(currentSnippetConfig(), settingsStore.editorSettings, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
-        snippetId.value = summary.snippetId;
-        await persistSnippetSyncId();
-        const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-        writeSnippetAutoUploadSelection(snippetProvider.value, instanceUrl, selection);
-        persistSnippetRemoteContentHash(summary.snippetId, summary.remoteContentHash);
-        writeSnippetLastSuccessfulUpload(snippetProvider.value, instanceUrl, summary.snippetId);
-        return t("settings.syncSnippetUploadSuccess", { bytes: summary.bytes, id: summary.snippetId });
-      });
+      await runSnippetAction(
+        "upload",
+        async () => {
+          const config = currentSnippetConfig();
+          const recordUpload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+          const includeSecrets = selection.includeSecrets;
+          const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, includeSecrets, includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
+          const message = t("settings.syncSnippetUploadSuccess", { bytes: summary.bytes, id: summary.snippetId });
+          // The upload completed even if we could not verify the saved target.
+          // Keep the receipt (including a newly created ID) in the original dialog.
+          if (!(await recordUpload(summary, includeSecrets))) {
+            const sameUpload = summary.provider === config.provider && summary.snippetId && (!config.snippetId || config.snippetId === summary.snippetId);
+            return sameUpload && isCurrentSnippetTarget(config) ? message : "";
+          }
+          snippetId.value = summary.snippetId;
+          writeSnippetAutoUploadSelection(config.provider, config.instanceUrl, selection);
+          writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
+          return message;
+        },
+        false,
+      );
       return;
     }
     snippetRestoreSecrets.value = selection.includeSecrets;
-    await runSnippetAction("download", async () => {
-      const result = await snippetSyncDownload(currentSnippetConfig(), snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
-      persistSnippetRemoteContentHash(result.summary.snippetId, result.summary.remoteContentHash);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
-      await applySyncedDesktopSettings(result.desktopSettings);
-      await connectionStore.initFromDisk();
-      await savedSqlStore.reloadFromStorage();
-      await tunnelProfileStore.refresh();
-      await settingsStore.reloadAiConfigs();
-      let message = t("settings.syncSnippetDownloadSuccess", { bytes: result.summary.bytes, id: result.summary.snippetId });
-      if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsSkipped")}`;
-      if (result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsApplied")}`;
-      return message;
-    });
+    await runSnippetAction(
+      "download",
+      async () => {
+        const config = currentSnippetConfig();
+        const recordDownload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+        const result = await snippetSyncDownload(config, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
+        const current = await recordDownload(result.summary, result.applySummary.encryptedSecretsPresent);
+        await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
+        await applySyncedDesktopSettings(result.desktopSettings);
+        await connectionStore.initFromDisk();
+        await savedSqlStore.reloadFromStorage();
+        await tunnelProfileStore.refresh();
+        await settingsStore.reloadAiConfigs();
+        // The data is already applied. Keep the receipt and the secrets
+        // outcome in the original dialog even if the active account changed.
+        if (!current && (!isCurrentSnippetTarget(config) || result.summary.provider !== config.provider || result.summary.snippetId !== config.snippetId)) return "";
+        let message = t("settings.syncSnippetDownloadSuccess", { bytes: result.summary.bytes, id: result.summary.snippetId });
+        if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsSkipped")}`;
+        if (result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsApplied")}`;
+        return message;
+      },
+      false,
+    );
     return;
   }
 
@@ -7036,7 +7207,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
     await runS3Action("download", async () => {
       const config = currentS3Config();
       const result = await s3SyncDownload(config, secretsPassphrase, selection.includeSecrets, selection);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -7069,7 +7240,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
   await runWebDavAction("download", async () => {
     const config = currentWebDavConfig();
     const result = await webdavSyncDownload(config, selection.includeSecrets ? webdavSecretsPassphrase.value || undefined : undefined, selection.includeSecrets, selection);
-    if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+    await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
     await applySyncedDesktopSettings(result.desktopSettings);
     await connectionStore.initFromDisk();
     await savedSqlStore.reloadFromStorage();
@@ -7364,6 +7535,8 @@ watch(
 onMounted(() => {
   syncSnippetPreferences();
   window.addEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetPreferences);
+  window.addEventListener(SNIPPET_VERSION_CHANGED_EVENT, refreshSnippetProtection);
+  window.addEventListener("storage", onSnippetAutoUploadStorage);
   window.addEventListener("blur", modifierDoubleTapRecorder.reset);
   document.addEventListener("visibilitychange", modifierDoubleTapRecorder.reset);
   window.addEventListener("pointerdown", modifierDoubleTapRecorder.cancel, true);
@@ -7388,6 +7561,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetPreferences);
+  window.removeEventListener(SNIPPET_VERSION_CHANGED_EVENT, refreshSnippetProtection);
+  window.removeEventListener("storage", onSnippetAutoUploadStorage);
   window.removeEventListener("blur", modifierDoubleTapRecorder.reset);
   document.removeEventListener("visibilitychange", modifierDoubleTapRecorder.reset);
   window.removeEventListener("pointerdown", modifierDoubleTapRecorder.cancel, true);
@@ -9548,6 +9723,16 @@ onUnmounted(() => {
                   <Switch id="editor-select-first-completion-on-open" v-model="editSelectFirstCompletionOnOpen" class="mt-0.5" />
                 </div>
 
+                <div data-settings-search-id="editor-compact-sql-completion-sources" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-compact-sql-completion-sources">{{ t("settings.compactSqlCompletionSources") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.compactSqlCompletionSourcesDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-compact-sql-completion-sources" v-model="editCompactSqlCompletionSources" class="mt-0.5" />
+                </div>
+
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="editor-completion-auto-activation-delay">{{ t("settings.completionAutoActivationDelay") }}</Label>
@@ -10574,6 +10759,22 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div v-if="!isWeb && !isMacOS()" data-settings-search-id="appearance-window-controls-style" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-window-controls-style')]">
+                <div class="space-y-1">
+                  <Label for="window-controls-style">{{ t("settings.windowControlsStyle") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.windowControlsStyleDescription") }}</p>
+                </div>
+                <Select :model-value="editWindowControlsStyle" @update:model-value="editWindowControlsStyle = $event as WindowControlsStyle">
+                  <SelectTrigger id="window-controls-style" class="h-8 w-44 shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="native">{{ t("settings.windowControlsStyleNative") }}</SelectItem>
+                    <SelectItem value="traffic-lights">{{ t("settings.windowControlsStyleTrafficLights") }}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
               <div v-if="!isWeb && getPlatform() === 'linux'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">
                   <Label for="linux-floating-frame">{{ t("settings.linuxFloatingFrame") }}</Label>
@@ -10603,6 +10804,16 @@ onUnmounted(() => {
                   </p>
                 </div>
                 <Switch id="quit-on-close" v-model="editQuitOnClose" />
+              </div>
+
+              <div v-if="!isWeb" data-settings-search-id="appearance-disconnect-on-exit" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-disconnect-on-exit')]">
+                <div class="space-y-1">
+                  <Label for="disconnect-connections-on-exit">{{ t("settings.disconnectConnectionsOnExit") }}</Label>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("settings.disconnectConnectionsOnExitDescription") }}
+                  </p>
+                </div>
+                <Switch id="disconnect-connections-on-exit" v-model="editDisconnectConnectionsOnExit" />
               </div>
 
               <Separator />
@@ -10975,6 +11186,10 @@ onUnmounted(() => {
                   </Button>
                 </div>
               </div>
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <Label for="sidebar-show-tree-tools">{{ t("settings.sidebarShowTreeTools") }}</Label>
+                <Switch id="sidebar-show-tree-tools" v-model="editSidebarShowTreeTools" />
+              </div>
               <div v-if="editSidebarObjectDisplay === 'simple'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <Label for="sidebar-simple-hide-indexes">{{ t("settings.sidebarSimpleHideIndexes") }}</Label>
                 <Switch id="sidebar-simple-hide-indexes" v-model="editSidebarSimpleHideIndexes" />
@@ -11019,6 +11234,7 @@ onUnmounted(() => {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="data">{{ t("contextMenu.viewData") }}</SelectItem>
+                      <SelectItem value="structure">{{ t("contextMenu.editStructure") }}</SelectItem>
                       <SelectItem value="ddl">{{ t("contextMenu.viewDdl") }}</SelectItem>
                       <SelectItem value="sidebar">{{ t("sidebar.locateActiveTab") }}</SelectItem>
                     </SelectContent>
@@ -11314,6 +11530,13 @@ onUnmounted(() => {
                 </div>
                 <Switch id="sidebar-show-group-connection-counts" v-model="editSidebarShowGroupConnectionCounts" />
               </div>
+              <div data-settings-search-id="sidebar-emacs-navigation" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('sidebar-emacs-navigation')]">
+                <div class="space-y-1">
+                  <Label for="sidebar-emacs-navigation">{{ t("settings.sidebarEmacsNavigation") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.sidebarEmacsNavigationDescription") }}</p>
+                </div>
+                <Switch id="sidebar-emacs-navigation" v-model="editSidebarEmacsNavigation" />
+              </div>
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">
                   <Label for="sidebar-hover-enabled">{{ t("settings.sidebarHoverEnabled") }}</Label>
@@ -11353,6 +11576,27 @@ onUnmounted(() => {
                   </HelpTooltip>
                 </div>
                 <Switch id="sidebar-show-tooltips" v-model="editSidebarShowTooltips" />
+              </div>
+              <div data-settings-search-id="navigation-hover-tooltip-delay" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('navigation-hover-tooltip-delay')]">
+                <div class="space-y-1">
+                  <Label for="hover-tooltip-delay">{{ t("settings.hoverTooltipDelay") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.hoverTooltipDelayDescription") }}</p>
+                </div>
+                <Input
+                  id="hover-tooltip-delay"
+                  type="number"
+                  class="w-24 text-right"
+                  :min="HOVER_TOOLTIP_DELAY_MIN"
+                  :max="HOVER_TOOLTIP_DELAY_MAX"
+                  :step="100"
+                  :model-value="editHoverTooltipDelayMs"
+                  @update:model-value="
+                    (value: string | number) => {
+                      const n = typeof value === 'string' ? Number(value) : value;
+                      if (Number.isFinite(n)) editHoverTooltipDelayMs = n;
+                    }
+                  "
+                />
               </div>
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">
@@ -12044,6 +12288,13 @@ onUnmounted(() => {
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
+                    <Label for="query-result-header-click-filter">{{ t("settings.queryResultHeaderClickOpensFilter") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.queryResultHeaderClickOpensFilterDescription") }}</p>
+                  </div>
+                  <Switch id="query-result-header-click-filter" v-model="editQueryResultHeaderClickOpensFilter" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
                     <Label for="data-grid-quick-entry">
                       {{ t("settings.dataGridQuickEntry") }}
                     </Label>
@@ -12194,6 +12445,13 @@ onUnmounted(() => {
                       <SelectItem v-for="index in DATA_GRID_ROW_PADDING_MAX + 1" :key="index" :value="index - 1">{{ index - 1 }} px</SelectItem>
                     </SelectContent>
                   </Select>
+                </div>
+                <div data-settings-search-id="data-grid-connection-colors" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-connection-colors">{{ t("settings.dataGridConnectionColors") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.dataGridConnectionColorsDescription") }}</p>
+                  </div>
+                  <Switch id="data-grid-connection-colors" v-model="editDataGridConnectionColors" />
                 </div>
                 <div data-settings-search-id="data-grid-striped-rows" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
@@ -13171,10 +13429,10 @@ LIMIT 100;</pre>
 
             <section v-else-if="activeSettingsTab === 'sync'" data-settings-search-id="sync" :class="['py-2', settingsSearchTargetClass('sync')]">
               <Tabs v-model="syncMethodTab" class="w-full">
-                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-4']">
+                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-3' : 'grid-cols-4']">
                   <TabsTrigger value="webdav">WebDAV</TabsTrigger>
                   <TabsTrigger value="s3">S3</TabsTrigger>
-                  <TabsTrigger v-if="!isWeb" value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
+                  <TabsTrigger value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
                   <TabsTrigger v-if="!isWeb" value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
                 </TabsList>
 
@@ -13468,7 +13726,7 @@ LIMIT 100;</pre>
                       </div>
                       <label class="flex items-center gap-2 text-xs text-muted-foreground">
                         <input v-model="snippetRememberToken" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span>{{ t("settings.syncSnippetRememberToken") }}</span>
+                        <span>{{ isWeb ? t("settings.syncSnippetRememberTokenWeb") : t("settings.syncSnippetRememberToken") }}</span>
                       </label>
                       <p class="text-xs text-muted-foreground">
                         {{ t("settings.syncSnippetTokenDescription") }}
@@ -13480,7 +13738,7 @@ LIMIT 100;</pre>
                       <div class="flex items-center justify-between gap-3">
                         <label class="flex items-center gap-2 text-xs text-muted-foreground">
                           <input v-model="snippetRememberPassphrase" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                          <span>{{ t("settings.syncSnippetRememberPassphrase") }}</span>
+                          <span>{{ isWeb ? t("settings.syncSnippetRememberPassphraseWeb") : t("settings.syncSnippetRememberPassphrase") }}</span>
                         </label>
                         <Button v-if="snippetHasSavedPassphrase" type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :title="t('settings.syncClearSavedPassword')" @click="clearSnippetSavedPassphrase">
                           <X class="mr-1 size-3.5" />
@@ -13491,20 +13749,20 @@ LIMIT 100;</pre>
                         {{ t("settings.syncSnippetPassphraseDescription") }}
                       </p>
                       <p class="text-xs text-muted-foreground">
-                        {{ t("settings.syncSnippetRememberPassphraseDescription") }}
+                        {{ isWeb ? t("settings.syncSnippetRememberPassphraseDescriptionWeb") : t("settings.syncSnippetRememberPassphraseDescription") }}
                       </p>
                     </div>
-                    <div class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
+                    <div v-if="!isWeb" class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
                       <label class="flex items-center gap-2 text-xs">
-                        <input v-model="snippetAutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadEnabled" />
+                        <input v-model="snippetAutoUploadChecked" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadChecked" />
                         <span class="font-medium">{{ t("settings.syncSnippetAutoUpload") }}</span>
                       </label>
                       <div class="flex items-center gap-2">
                         <Label for="snippet-auto-upload-interval" class="text-xs text-muted-foreground">{{ t("settings.syncSnippetAutoUploadInterval") }}</Label>
-                        <Input id="snippet-auto-upload-interval" v-model.number="snippetAutoUploadIntervalMinutes" type="number" min="1" :max="MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!snippetAutoUploadEnabled" />
+                        <Input id="snippet-auto-upload-interval" v-model.number="snippetAutoUploadIntervalMinutes" type="number" min="1" :max="MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!snippetAutoUploadChecked" />
                         <span class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadMinutes") }}</span>
                       </div>
-                      <p class="text-xs text-muted-foreground" aria-live="polite">
+                      <p v-if="!snippetAutoUploadProtected" class="text-xs text-muted-foreground" aria-live="polite">
                         {{ snippetAutoUploadIntervalHint }}
                       </p>
                       <p class="text-xs text-muted-foreground">

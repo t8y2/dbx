@@ -2862,6 +2862,8 @@ pub fn run() {
             commands::app_settings::set_promoted_build,
             #[cfg(target_os = "linux")]
             commands::linux_clipboard::get_x11_clipboard_text_limit,
+            #[cfg(target_os = "linux")]
+            commands::linux_clipboard::write_x11_clipboard,
             commands::app_settings::complete_app_close,
             commands::app_settings::cancel_app_quit,
             commands::app_settings::complete_window_close,
@@ -2959,6 +2961,7 @@ pub fn run() {
             commands::cloud_sync::forget_snippet_saved_passphrase,
             commands::cloud_sync::snippet_sync_settings,
             commands::cloud_sync::save_snippet_sync_id,
+            commands::cloud_sync::initialize_snippet_sync_id,
             commands::cloud_sync::retry_snippet_legacy_cleanup,
             commands::cloud_sync::snippet_sync_upload,
             commands::cloud_sync::snippet_sync_download,
@@ -2993,6 +2996,8 @@ pub fn run() {
             commands::connection::connection_identifier_quote,
             commands::connection::connection_database_info,
             commands::connection::save_connection_database_info,
+            commands::connection::capture_postgres_schema_rename_target,
+            commands::connection::save_postgres_schema_rename_preferences,
             commands::connection::unlock_connection_writes,
             commands::connection::lock_connection_writes,
             commands::connection::connection_write_unlock_state,
@@ -3224,6 +3229,7 @@ pub fn run() {
             commands::deep_link::pending_open_ai_config_links,
             commands::deep_link::pending_open_plugin_install_links,
             commands::table_import::preview_table_import_file,
+            commands::table_import::preview_table_import_write_sql,
             commands::table_import::preview_table_import_create_sql,
             commands::table_import::import_table_file,
             commands::table_import::cancel_table_import,
@@ -3372,6 +3378,8 @@ pub fn run() {
             commands::saved_sql::saved_sql_storage_dir,
             commands::saved_sql::open_saved_sql_storage_dir,
             commands::saved_sql::sync_saved_sql_directory,
+            commands::saved_sql::copy_saved_sql_files_to_clipboard,
+            commands::saved_sql::copy_file_paths_to_clipboard,
             commands::shortcut_recording::set_shortcut_recording,
             commands::fs_open::reveal_path_in_file_manager,
             commands::fs_open::open_path_with_default_app,
@@ -3753,6 +3761,11 @@ pub fn run() {
         })
         .run(|app_handle, event| {
             startup_recovery::record_run_event();
+            #[cfg(target_os = "linux")]
+            if matches!(&event, RunEvent::Exit) {
+                commands::linux_clipboard::store_clipboard_on_exit();
+            }
+
             #[cfg(not(target_os = "macos"))]
             let _ = (&app_handle, &event);
 

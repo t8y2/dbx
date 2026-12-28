@@ -1,7 +1,7 @@
 import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOracleFamilyCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema, postgresCompletionTableName } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
-import { executableRangesFromStatements, executableStatementRanges, firstStatementStartingAfter, keepsOracleStyleBlockTogether, splitSqlStatementRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { executableStatementRanges, firstStatementStartingAfter, keepsOracleStyleBlockTogether, sqlServerDiagnosticBatchRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
 import { scalarPositionToUtf16Offset } from "@/lib/sql/sqlDiagnostics";
 import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan, SqlSyntaxDiagnostic } from "@/types/database";
@@ -89,15 +89,9 @@ function sqlServerSemanticDiagnosticRanges(sql: string): SqlTextRange[] {
   const ranges: SqlTextRange[] = [];
   for (const batch of sqlServerBatchRanges(sql)) {
     if (isSqlServerRoutineDefinitionBatch(batch.sql)) continue;
-    // Grouping a DECLARE with its uses can hide a later cursor declaration
-    // or WHILE. Retain the original boundaries for the GO batch decision.
-    const raw = splitSqlStatementRanges(batch.sql, "sqlserver");
-    const statements = executableRangesFromStatements(batch.sql, raw, "sqlserver").map((statement) => ({
-      from: batch.from + statement.from,
-      to: batch.from + statement.to,
-      sql: statement.sql,
-    }));
-    pushSqlServerDiagnosticBatchRanges(ranges, sql, statements, raw);
+    for (const statement of sqlServerDiagnosticBatchRanges(batch.sql)) {
+      ranges.push({ from: batch.from + statement.from, to: batch.from + statement.to, sql: statement.sql });
+    }
   }
   return ranges;
 }
@@ -272,21 +266,6 @@ function updateSqlServerBatchScanState(line: string, state: SqlServerBatchScanSt
       index += 1;
     }
   }
-}
-
-function pushSqlServerDiagnosticBatchRanges(ranges: SqlTextRange[], sql: string, batch: readonly SqlTextRange[], raw: readonly SqlTextRange[]) {
-  const needsContext = (statement: SqlTextRange) => sqlServerStatementNeedsBatchContext(statement.sql);
-  if (batch.length > 1 && (batch.some(needsContext) || raw.some(needsContext))) {
-    const from = batch[0].from;
-    const to = batch[batch.length - 1].to;
-    ranges.push({ from, to, sql: sql.slice(from, to) });
-  } else {
-    ranges.push(...batch);
-  }
-}
-
-function sqlServerStatementNeedsBatchContext(sql: string): boolean {
-  return /^\s*(?:WHILE|BEGIN|END|IF|ELSE|TRY|CATCH)\b/i.test(sql) || /^\s*DECLARE\s+(?:\[[^\]]+\]|"[^"]+"|[A-Z_@#][\w@$#]*)\s+CURSOR\b/i.test(sql);
 }
 
 function irisArrowPropertyOffsets(sql: string): Set<number> {

@@ -118,6 +118,8 @@ import { createQueryEditorReplaceShortcutBindings, createQueryEditorReplaceShort
 import { createQueryEditorEscapeHandler } from "@/lib/editor/queryEditorEscape";
 import { buildQueryEditorLineNumbersExtension, createQueryEditorLineNumberAlignmentExtension } from "@/lib/editor/queryEditorLineNumbers";
 import { createQueryEditorBookmarks, type QueryEditorBookmarks } from "@/lib/editor/codemirrorBookmarks";
+import { createObjectSourceDiffExtension, type ObjectSourceDiffExtensionHandle } from "@/lib/editor/codemirrorObjectSourceDiff";
+import { computeObjectSourceLineDiff } from "@/lib/editor/objectSourceDiff";
 import { createQueryEditorLastEditLocations, type QueryEditorLastEditLocations } from "@/lib/editor/codemirrorLastEditLocation";
 import { keepGuttersAttachedDuringSync } from "@/lib/editor/codemirrorGutterSync";
 import { searchKeymapWithoutModD } from "@/lib/editor/codemirrorSearchKeymap";
@@ -1679,6 +1681,39 @@ function runSqlShortcutAction(action: ReturnType<typeof enabledSqlShortcutAction
 
 let bookmarkShortcuts: QueryEditorBookmarks | null = null;
 let lastEditLocations: QueryEditorLastEditLocations | null = null;
+let objectSourceDiffHandle: ObjectSourceDiffExtensionHandle | null = null;
+let objectSourceDiffTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearObjectSourceDiffTimer() {
+  if (objectSourceDiffTimer) {
+    clearTimeout(objectSourceDiffTimer);
+    objectSourceDiffTimer = undefined;
+  }
+}
+
+function applyObjectSourceDiffMarkersNow() {
+  clearObjectSourceDiffTimer();
+  const currentView = view.value;
+  if (!currentView || !objectSourceDiffHandle) return;
+  if (props.diffBaseline === undefined) {
+    objectSourceDiffHandle.setMarkers(currentView, new Map());
+    return;
+  }
+  const result = computeObjectSourceLineDiff(props.diffBaseline, sqlDocumentText(currentView.state.doc));
+  objectSourceDiffHandle.setMarkers(currentView, result.skipped ? new Map() : result.markers);
+}
+
+function scheduleObjectSourceDiffMarkers() {
+  clearObjectSourceDiffTimer();
+  if (props.diffBaseline === undefined) {
+    applyObjectSourceDiffMarkersNow();
+    return;
+  }
+  objectSourceDiffTimer = setTimeout(() => {
+    objectSourceDiffTimer = undefined;
+    applyObjectSourceDiffMarkersNow();
+  }, 120);
+}
 
 function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view"))["keymap"]) {
   const shortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
@@ -2582,6 +2617,8 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
       toggleLabel: () => t("settings.shortcutToggleBookmark"),
     });
     bookmarkShortcuts = bookmarks;
+    const objectSourceDiff = createObjectSourceDiffExtension(modules);
+    objectSourceDiffHandle = objectSourceDiff;
     const lastEditLocationRuntime = createQueryEditorLastEditLocations({
       modules: { StateField: modules.StateField, StateEffect: modules.StateEffect },
     });
@@ -2647,6 +2684,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         createQueryEditorMultilineImeExtension({ EditorView, ViewPlugin, Prec, Transaction }),
         createQueryEditorImeSyllableSpaceGuard(ViewPlugin),
         initializedRuntime.runGutterComp.of(runStatementGutterExtension()),
+        objectSourceDiff.extension,
         bookmarks.extension,
         lastEditLocationRuntime.extension,
         initializedRuntime.lineNumbersComp.of(lineNumbersExtension(initialSettings.showLineNumbers)),
@@ -3482,7 +3520,23 @@ onMounted(() => {
   warmActiveTabConnection();
 });
 
+watch(
+  () => [view.value, props.diffBaseline] as const,
+  () => {
+    applyObjectSourceDiffMarkersNow();
+  },
+  { flush: "post" },
+);
+
+watch(
+  () => props.modelValue,
+  () => {
+    if (props.diffBaseline !== undefined) scheduleObjectSourceDiffMarkers();
+  },
+);
+
 onBeforeUnmount(() => {
+  clearObjectSourceDiffTimer();
   window.removeEventListener("keydown", wheelZoom.recordModifiers, true);
   window.removeEventListener("keyup", wheelZoom.recordModifiers, true);
   window.removeEventListener("blur", wheelZoom.reset);
@@ -3838,6 +3892,70 @@ defineExpose({
 
 :deep(.cm-run-statement-gutter) {
   min-width: 28px;
+}
+
+:deep(.cm-object-source-diff-gutter) {
+  min-width: 5px;
+}
+
+:deep(.cm-object-source-diff-gutter .cm-gutterElement) {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 0 1px;
+  min-width: 5px;
+}
+
+:deep(.cm-object-source-diff-marker) {
+  position: relative;
+  display: block;
+  width: 3px;
+  min-height: 100%;
+  border-radius: 1px;
+}
+
+:deep(.cm-object-source-diff-marker--added) {
+  background-color: rgb(34 197 94 / 0.85);
+}
+
+:deep(.cm-object-source-diff-marker--modified) {
+  background-color: rgb(217 119 6 / 0.9);
+}
+
+:deep(.cm-object-source-diff-marker--deleted-above)::before,
+:deep(.cm-object-source-diff-marker--deleted-below)::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  width: 0;
+  height: 0;
+  border-left: 5px solid rgb(239 68 68 / 0.9);
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
+}
+
+:deep(.cm-object-source-diff-marker--deleted-above)::before {
+  top: -2px;
+}
+
+:deep(.cm-object-source-diff-marker--deleted-below)::after {
+  bottom: -2px;
+}
+
+:deep(.cm-object-source-line-added) {
+  background-color: rgb(34 197 94 / 0.1);
+}
+
+:deep(.cm-object-source-line-modified) {
+  background-color: rgb(245 158 11 / 0.11);
+}
+
+:global(.dark) :deep(.cm-object-source-line-added) {
+  background-color: rgb(34 197 94 / 0.14);
+}
+
+:global(.dark) :deep(.cm-object-source-line-modified) {
+  background-color: rgb(245 158 11 / 0.15);
 }
 
 :deep(.cm-run-statement-gutter .cm-gutterElement) {

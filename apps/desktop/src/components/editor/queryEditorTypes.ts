@@ -54,6 +54,8 @@ export interface QueryEditorProps {
   initialFolds?: SavedSqlEditorFoldSnapshot;
   revealRequest?: { id: number; line: number; column?: number };
   statementExecutionMarkers?: StatementExecutionMarker[];
+  /** Baseline source text for object source diff markers (undefined disables diff markers). */
+  diffBaseline?: string;
   /** MongoDB query tabs: SQL mode uses the SQL statement splitter and formatter. */
   mongoQueryLanguage?: MongoQueryLanguage;
 }

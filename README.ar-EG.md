@@ -252,7 +252,7 @@
 <table>
   <tr>
     <td width="50%">
-      <h3>🪶 25 MB، دون بيئات تشغيل زائدة</h3>
+      <h3>‏🪶 25 MB، دون بيئات تشغيل زائدة</h3>
       <p>لا حاجة إلى Java JRE. ولا إلى بيئة Python افتراضية (venv). ولا Chromium مضمّن. يُوزَّع DBX في ملف تنفيذي واحد صغير — نزّله وثبّته ثم اتصل. يحتاج DBeaver إلى Java، بينما TablePlus بنموذج Freemium. أما DBX فيعمل في كل مكان دون أي شيء إضافي.</p>
     </td>
     <td width="50%">
@@ -262,7 +262,7 @@
   </tr>
   <tr>
     <td>
-      <h3>🔌 MCP: قواعد بياناتك جاهزة للذكاء الاصطناعي</h3>
+      <h3>‏🔌 MCP: قواعد بياناتك جاهزة للذكاء الاصطناعي</h3>
       <p>يدعم DBX بروتوكول Model Context Protocol. يمكن لـ Claude Code و Cursor و Windsurf وغيرها من وكلاء البرمجة بالذكاء الاصطناعي الاستعلام عن قواعد بياناتك عبر الاتصالات التي أعددتها بالفعل. إعداد واحد يعمل في كل مكان.</p>
     </td>
     <td>
@@ -286,11 +286,11 @@
 
 ### أكثر من 100 قاعدة بيانات في أداة واحدة
 
-MySQL، PostgreSQL، SQLite، Cloudflare D1، Redis، Valkey، MongoDB، DuckDB، ClickHouse، SQL Server، Oracle، Elasticsearch، Easysearch، Meilisearch، CouchDB، Qdrant، Milvus، Weaviate، MariaDB، TiDB، OceanBase، openGauss، GaussDB، KWDB، KingbaseES، Vastbase، GoldenDB، Doris، SelectDB، StarRocks، Manticore Search، Redshift، DM، TDengine، XuguDB، CockroachDB، Access، HighGo، UXDB، Dolt، وغيرها. تُوسّع الملفات التعريفية المعتمدة على الوكلاء (agent-based profiles) نطاق DBX ليشمل H2، Snowflake، Trino، PrestoSQL، Hive، DB2، Informix، Neo4j، Cassandra، BigQuery، Cloud Spanner، Kylin، SunDB، JDBCX، واتصالات JDBC مخصصة. كما تغطي برامج التشغيل (drivers) الأصلية الجديدة والمعتمدة على الوكلاء Databricks، SAP HANA، Teradata، Vertica، Firebird، Exasol، YashanDB، GBase 8a/8s، Databend، RQLite، Turso، InfluxDB، QuestDB، IoTDB، etcd، ZooKeeper، Nacos، Consul KV، IRIS، وغيرها. كل ذلك في تطبيق واحد بحجم نحو 25 MB. دون Chromium مضمّن.
+‏MySQL، PostgreSQL، SQLite، Cloudflare D1، Redis، Valkey، MongoDB، DuckDB، ClickHouse، SQL Server، Oracle، Elasticsearch، Easysearch، Meilisearch، CouchDB، Qdrant، Milvus، Weaviate، MariaDB، TiDB، OceanBase، openGauss، GaussDB، KWDB، KingbaseES، Vastbase، GoldenDB، Doris، SelectDB، StarRocks، Manticore Search، Redshift، DM، TDengine، XuguDB، CockroachDB، Access، HighGo، UXDB، Dolt، وغيرها. تُوسّع الملفات التعريفية المعتمدة على الوكلاء (agent-based profiles) نطاق DBX ليشمل H2، Snowflake، Trino، PrestoSQL، Hive، DB2، Informix، Neo4j، Cassandra، BigQuery، Cloud Spanner، Kylin، SunDB، JDBCX، واتصالات JDBC مخصصة. كما تغطي برامج التشغيل (drivers) الأصلية الجديدة والمعتمدة على الوكلاء Databricks، SAP HANA، Teradata، Vertica، Firebird، Exasol، YashanDB، GBase 8a/8s، Databend، RQLite، Turso، InfluxDB، QuestDB، IoTDB، etcd، ZooKeeper، Nacos، Consul KV، IRIS، وغيرها. كل ذلك في تطبيق واحد بحجم نحو 25 MB. دون Chromium مضمّن.
 
 ### محرر الاستعلامات
 
-CodeMirror 6 مع تلوين صياغة SQL، وإكمال تلقائي يراعي البيانات الوصفية (metadata)، وتنفيذ بالضغط على `Cmd+Enter`، وتنفيذ SQL المحدَّد فقط، وتنسيق SQL، والتشخيصات (diagnostics)، و 9 سمات للمحرر. ويُبقي سجل الاستعلامات الدائم ومقتطفات SQL المحفوظة واستعادة علامات التبويب وتنفيذ ملفات SQL الأعمال المتكررة في متناول يدك.
+‏CodeMirror 6 مع تلوين صياغة SQL، وإكمال تلقائي يراعي البيانات الوصفية (metadata)، وتنفيذ بالضغط على `Cmd+Enter`، وتنفيذ SQL المحدَّد فقط، وتنسيق SQL، والتشخيصات (diagnostics)، و 9 سمات للمحرر. ويُبقي سجل الاستعلامات الدائم ومقتطفات SQL المحفوظة واستعادة علامات التبويب وتنفيذ ملفات SQL الأعمال المتكررة في متناول يدك.
 
 ### مساعد SQL بالذكاء الاصطناعي
 
@@ -323,14 +323,14 @@ CodeMirror 6 مع تلوين صياغة SQL، وإكمال تلقائي يراع
 
 ### مستعرضات متخصصة
 
-- **Redis** — بحث بأنماط المفاتيح، وعمليات دفعية على المفاتيح، ومنفّذ الأوامر، وتحرير TTL، وجميع أنواع البيانات (String و Hash و List و Set و ZSet و Stream)
-- **MongoDB** — إنشاء المستندات وقراءتها وتحديثها وحذفها (CRUD) مع التقسيم إلى صفحات، والاتصال عبر عنوان URL لـ Atlas ومجموعات النسخ المتماثل (replica set)
+- ‏**Redis** — بحث بأنماط المفاتيح، وعمليات دفعية على المفاتيح، ومنفّذ الأوامر، وتحرير TTL، وجميع أنواع البيانات (String و Hash و List و Set و ZSet و Stream)
+- ‏**MongoDB** — إنشاء المستندات وقراءتها وتحديثها وحذفها (CRUD) مع التقسيم إلى صفحات، والاتصال عبر عنوان URL لـ Atlas ومجموعات النسخ المتماثل (replica set)
 
 ### وحدات تحكم قوائم انتظار الرسائل والبرمجيات الوسيطة
 
-- **Kafka / RocketMQ / RabbitMQ / Pulsar** — المواضيع ومجموعات المستهلكين وتصفح الرسائل والاستعلام والتتبع ومراقبة الوسطاء (brokers) والأذونات والسياسات
-- **MQTT** — التنقل في شجرة المواضيع والاشتراك والنشر
-- **Nacos / Consul / ZooKeeper / etcd** — اكتشاف الخدمات وتصفح KV / الإعدادات والحالة الصحية (health) وقوائم التحكم في الوصول (ACL)
+- ‏**Kafka / RocketMQ / RabbitMQ / Pulsar** — المواضيع ومجموعات المستهلكين وتصفح الرسائل والاستعلام والتتبع ومراقبة الوسطاء (brokers) والأذونات والسياسات
+- ‏**MQTT** — التنقل في شجرة المواضيع والاشتراك والنشر
+- ‏**Nacos / Consul / ZooKeeper / etcd** — اكتشاف الخدمات وتصفح KV / الإعدادات والحالة الصحية (health) وقوائم التحكم في الوصول (ACL)
 
 ### نظام الإضافات
 
@@ -712,7 +712,7 @@ make package
 
 ## ادعم DBX
 
-DBX مجاني ومفتوح المصدر، لكن الصيانة المستمرة واختبار توافق قواعد البيانات والبنية التحتية وأعمال الإصدار تتطلب وقتًا وموارد متواصلة.
+‏DBX مجاني ومفتوح المصدر، لكن الصيانة المستمرة واختبار توافق قواعد البيانات والبنية التحتية وأعمال الإصدار تتطلب وقتًا وموارد متواصلة.
 
 - [ادعم DBX](https://my.feishu.cn/wiki/WMTkwdATDiiu4rk14JMcoyhTnoh) — تبرعات طوعية عبر WeChat أو Alipay
 - [الرعاة والشركاء](https://my.feishu.cn/wiki/CgOWwwTzzify79k9Oq8cXpUNn6e) — الرعاية والبنية التحتية والأدوات والتعاون المجتمعي

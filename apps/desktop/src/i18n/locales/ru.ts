@@ -4161,6 +4161,7 @@ export default withEnglishFallback({
     insertJsonSyntaxErrorAt: "Неверный JSON (строка {line}, столбец {column}): {message}",
     insertJsonValid: "JSON корректен (документов: {count}).",
     insertJsonAdded: "Добавлено документов: {count}.",
+    jsonDocumentReopen: "Таблица или целевой объект изменились. Завершите редактирование и снова откройте редактор JSON.",
     insertJsonPartialFailure: "Вставлено {inserted}/{total} документов, затем произошла ошибка: {message}",
     editRow: "Редактировать строку",
     editRowSelectHint: "Выберите сохранённую строку для редактирования в формате JSON",

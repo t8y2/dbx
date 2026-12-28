@@ -4196,6 +4196,8 @@ async function confirmBatchDropTables() {
     if (plan.length === 0) return;
     targets = plan.map(({ target }) => target);
     batchDropProgress.value = { completed: 0, total: targets.length };
+    const tablesOnly = targets.every((row) => row.type === "TABLE");
+    const continueOnError = tablesOnly && targets.length > 1 && batchDropContinueOnError.value;
     const useForeignKeyChecks = batchForeignKeyChecksOverride.value;
     batchSql = useForeignKeyChecks ? foreignKeyChecksPreview(plan.map(({ sql }) => sql).join("\n"), batchForeignKeyChecks.value, effectiveDatabaseType.value) : plan.map(({ sql }) => sql).join(";\n");
     const result = await executeObjectBrowserSqlWithProductionGuard(batchSql, async () => {
@@ -4205,14 +4207,14 @@ async function confirmBatchDropTables() {
           (completed) => {
             batchDropProgress.value = { completed, total: targets.length };
           },
-          hasSelectedTablesOnly.value ? { continueOnError: batchDropContinueOnError.value } : undefined,
+          { continueOnError },
         );
         return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
       }
       return runBatchTableDrop({
         databaseType: effectiveDatabaseType.value,
         plan,
-        continueOnError: batchDropContinueOnError.value,
+        continueOnError,
         executeStatement: (sql) => api.executeQuery(props.connection.id, props.database, sql),
         executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
         onProgress: (progress) => {
@@ -4234,7 +4236,6 @@ async function confirmBatchDropTables() {
       target: targets.map((t) => t.name).join(", "),
     }).catch((err) => console.warn("[DBX] failed to record batch drop history", err));
 
-    const tablesOnly = hasSelectedTablesOnly.value;
     for (const row of result.succeeded) closeDroppedTableObjectTabsForRow(row);
     if (result.succeeded.length > 0) {
       if (sourceRow.value && result.succeeded.some((row) => row.id === sourceRow.value?.id)) closeSource();
@@ -4255,7 +4256,7 @@ async function confirmBatchDropTables() {
     }
 
     if (result.failed) {
-      if (batchDropContinueOnError.value && result.succeeded.length > 0 && result.failures?.length) {
+      if (continueOnError && result.succeeded.length > 0 && result.failures?.length) {
         toast(
           t("contextMenu.batchDropPartialFailure", {
             success: result.succeeded.length,

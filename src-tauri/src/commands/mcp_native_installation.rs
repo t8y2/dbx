@@ -1,3 +1,4 @@
+#[cfg(not(windows))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -6,8 +7,9 @@ use std::time::{Duration, Instant};
 const HOMEBREW_FORMULA: &str = "t8y2/tap/dbx-mcp";
 #[cfg(not(windows))]
 const INSTALLER_SCRIPT: &str = include_str!("../../../docs/public/install-mcp.sh");
-#[cfg(windows)]
-const INSTALLER_SCRIPT: &str = include_str!("../../../docs/public/install-mcp.ps1");
+#[cfg(any(windows, test))]
+#[path = "mcp_windows/mod.rs"]
+pub(super) mod windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativeInstallationKind {
@@ -18,6 +20,8 @@ enum NativeInstallationKind {
 pub(super) struct NativeInstallation {
     pub binary: PathBuf,
     pub version: Option<String>,
+    #[cfg(windows)]
+    version_from_marker: bool,
     kind: NativeInstallationKind,
 }
 
@@ -93,6 +97,10 @@ fn discover(directory: &Path) -> Option<NativeInstallation> {
     let version = None;
     let mut installation = discover_binary(binary, version, NativeInstallationKind::Installer)?;
     if installation.version.is_none() {
+        #[cfg(windows)]
+        {
+            installation.version_from_marker = true;
+        }
         installation.version =
             std::fs::read_to_string(directory.join(".dbx-mcp-version")).ok().and_then(|value| parse_version(&value));
     }
@@ -130,7 +138,13 @@ fn discover_binary(
         }
     }
     let version = binary_version(&binary).or(fallback_version);
-    Some(NativeInstallation { binary, version, kind })
+    Some(NativeInstallation {
+        binary,
+        version,
+        kind,
+        #[cfg(windows)]
+        version_from_marker: false,
+    })
 }
 
 /// Result of probing whether a background `dbx-mcp` launch can read the DBX
@@ -202,6 +216,15 @@ pub(super) fn install_command() -> &'static str {
 }
 
 impl NativeInstallation {
+    // A legacy marker can prevent a downgrade but cannot prove a binary runs.
+    pub(super) fn status_version(&self) -> Option<&str> {
+        #[cfg(windows)]
+        if self.version_from_marker {
+            return None;
+        }
+        self.version.as_deref()
+    }
+
     pub fn source(&self) -> &'static str {
         match self.kind {
             NativeInstallationKind::Installer => "native",
@@ -285,6 +308,8 @@ impl NativeInstallation {
         if self.binary != expected {
             return Err(format!("Refusing to remove unexpected native MCP path: {}", self.binary.display()));
         }
+        #[cfg(windows)]
+        let _lock = windows::acquire_for_action(expected.parent().ok_or("Missing MCP directory")?, &binary_version)?;
         std::fs::remove_file(&self.binary)
             .map_err(|error| format!("Failed to remove {}: {error}", self.binary.display()))?;
         let marker = self.binary.with_file_name(".dbx-mcp-version");
@@ -331,31 +356,39 @@ impl NativeInstallation {
     }
 }
 
-pub(super) fn install_or_update(existing: Option<&NativeInstallation>, npm_installed: bool) -> Result<String, String> {
+pub(super) fn install_or_update(
+    existing: Option<&NativeInstallation>,
+    npm_installed: bool,
+    target: Option<&str>,
+) -> Result<String, String> {
     if let Some(existing) = existing.filter(|installation| installation.kind == NativeInstallationKind::Homebrew) {
         return existing.run_homebrew("upgrade");
     }
 
-    run_embedded_installer()?;
-    let installation = discover_standalone()
-        .ok_or_else(|| "The native installer completed, but ~/.dbx/bin/dbx-mcp could not be validated.".to_string())?;
-    let action = if existing.is_some() { "Updated" } else { "Installed" };
-    let mut message = format!(
-        "{action} native DBX MCP{} at {}",
-        installation.version.as_deref().map(|version| format!(" {version}")).unwrap_or_default(),
-        installation.binary.display()
-    );
+    #[cfg(windows)]
+    let mut message = windows::install(target)?;
+    #[cfg(not(windows))]
+    let mut message = {
+        let _ = target;
+        run_embedded_installer()?;
+        let installation = discover_standalone().ok_or_else(|| {
+            "The native installer completed, but ~/.dbx/bin/dbx-mcp could not be validated.".to_string()
+        })?;
+        let action = if existing.is_some() { "Updated" } else { "Installed" };
+        format!(
+            "{action} native DBX MCP{} at {}",
+            installation.version.as_deref().map(|version| format!(" {version}")).unwrap_or_default(),
+            installation.binary.display()
+        )
+    };
     if existing.is_none() && npm_installed {
         message.push_str(". The existing npm installation was kept as a fallback; update external client configurations to use the native path.");
     }
     Ok(message)
 }
 
+#[cfg(not(windows))]
 fn run_embedded_installer() -> Result<(), String> {
-    #[cfg(windows)]
-    let (program, arguments): (&str, &[&str]) =
-        ("powershell", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-"]);
-    #[cfg(not(windows))]
     let (program, arguments): (&str, &[&str]) = ("sh", &["-s"]);
 
     let mut command = dbx_core::process::new_std_command(program);
@@ -503,6 +536,50 @@ mod tests {
         assert!(discover(directory.path()).is_none());
     }
 
+    #[test]
+    fn standalone_discovery_accepts_both_marker_formats_but_never_removes_an_external_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let bin = standalone_bin_directory(&directory.path().join("DBX 用户 & (test!)"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let binary = bin.join(if cfg!(windows) { "dbx-mcp.exe" } else { "dbx-mcp" });
+        let marker = bin.join(".dbx-mcp-version");
+        // Model an old installation where --version cannot be executed.
+        std::fs::write(&binary, "legacy").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (contents, version) in
+            [("0.4.154\n", Some("0.4.154")), ("0.4.155\r\n", Some("0.4.155")), ("0.4.154\r\n0.4.155\r\n", None)]
+        {
+            std::fs::write(&marker, contents).unwrap();
+            let installation = discover(&bin).unwrap();
+            assert_eq!(installation.source(), "native");
+            assert_eq!(installation.binary, binary);
+            assert_eq!(installation.version.as_deref(), version);
+            #[cfg(windows)]
+            assert_eq!(installation.status_version(), None);
+            assert!(installation.uninstall().is_err());
+            assert_eq!(std::fs::read_to_string(&binary).unwrap(), "legacy");
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), contents);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_or_failed_probes_cannot_override_the_legacy_marker() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("dbx-mcp");
+        std::fs::write(directory.path().join(".dbx-mcp-version"), "0.4.154\n").unwrap();
+        for body in ["printf 'dbx-mcp 9.9.9\\nextra\\n'", "echo 'dbx-mcp 9.9.9'; exit 1"] {
+            std::fs::write(&binary, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(discover(directory.path()).unwrap().version.as_deref(), Some("0.4.154"));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn native_version_precedes_marker_and_legacy_binary_uses_marker() {
@@ -556,6 +633,18 @@ mod tests {
         assert_eq!(installation.install_command(), "brew install t8y2/tap/dbx-mcp");
         assert_eq!(installation.update_command(), "brew upgrade t8y2/tap/dbx-mcp");
         assert_eq!(installation.uninstall_command(), "brew uninstall t8y2/tap/dbx-mcp");
+        // A brew upgrade can retarget the same stable symlink.
+        let upgraded = directory.path().join("Cellar/dbx-mcp/0.4.97/bin/dbx-mcp");
+        std::fs::create_dir_all(upgraded.parent().unwrap()).unwrap();
+        std::fs::copy(&cellar_binary, &upgraded).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        symlink(&upgraded, &link).unwrap();
+        let refreshed = discover_homebrew(&link).unwrap();
+        assert_eq!(refreshed.binary, link);
+        assert_eq!(refreshed.version.as_deref(), Some("0.4.97"));
+        assert_eq!(refreshed.update_command(), installation.update_command());
+        std::fs::remove_file(upgraded).unwrap();
+        assert!(discover_homebrew(&link).is_none());
         assert!(discover_homebrew(Path::new("/bin/sh")).is_none());
     }
 }

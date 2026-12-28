@@ -3453,6 +3453,11 @@ fn mysql_connection_session_variable_assignments(url: &str) -> Vec<String> {
 /// Initialize native MySQL sessions in auto-commit mode unless the connection
 /// URL explicitly configures it. Apply this only during connection setup/reset,
 /// never on checkout: changing it on a live session could commit a transaction.
+///
+/// Use `SET autocommit = 1` rather than `SET SESSION autocommit = 1`. Both set
+/// the MySQL session value, but ClickHouse/CNCH MySQL protocol only treats
+/// `SET AUTOCOMMIT ...` as a compatibility no-op; the `SESSION` form is parsed
+/// as ClickHouse SQL and rejected.
 pub fn default_autocommit_setup_query(url: &str) -> Option<&'static str> {
     let configured = mysql_connection_session_variable_assignments(url).into_iter().any(|assignment| {
         let Some((name, _)) = assignment.split_once('=') else {
@@ -3463,7 +3468,7 @@ pub fn default_autocommit_setup_query(url: &str) -> Option<&'static str> {
         let name = name.strip_prefix("session.").or_else(|| name.strip_prefix("local.")).unwrap_or(name);
         name.trim_matches('`') == "autocommit"
     });
-    (!configured).then_some("SET SESSION autocommit = 1")
+    (!configured).then_some("SET autocommit = 1")
 }
 
 /// Detects an explicit `group_concat_max_len` assignment in the connection URL.
@@ -15798,6 +15803,16 @@ mod tests {
     }
 
     #[test]
+    fn mysql_default_autocommit_uses_clickhouse_compatible_session_syntax() {
+        // ClickHouse/CNCH MySQL protocol accepts `SET AUTOCOMMIT ...` as a no-op,
+        // but `SET SESSION autocommit = 1` falls through to the ClickHouse parser
+        // and fails at position 13 (`SESSION ` is 12 characters).
+        let query = default_autocommit_setup_query("mysql://host/db").expect("default autocommit setup");
+        assert_eq!(query, "SET autocommit = 1");
+        assert!(!query.to_ascii_lowercase().contains("session"));
+    }
+
+    #[test]
     fn mysql_default_autocommit_ignores_user_and_global_variables() {
         for url in [
             "mysql://host/db",
@@ -15806,7 +15821,7 @@ mod tests {
             "mysql://host/db?sessionVariables=%40%40global.autocommit%3D0",
             "mysql://host/db?sessionVariables=sql_mode%3D%27autocommit%3D0%27",
         ] {
-            assert_eq!(default_autocommit_setup_query(url), Some("SET SESSION autocommit = 1"), "{url}");
+            assert_eq!(default_autocommit_setup_query(url), Some("SET autocommit = 1"), "{url}");
         }
     }
 

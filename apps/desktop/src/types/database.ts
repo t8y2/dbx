@@ -148,7 +148,7 @@ export interface ConnectionConfig {
   id: string;
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
-  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
+  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle" | "redshift";
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -1081,6 +1081,12 @@ export interface JdbcPluginStatus {
   path: string;
 }
 
+export interface SqlServerDatabaseStatus {
+  state: number | null;
+  user_access: number | null;
+  is_read_only: boolean | null;
+}
+
 export interface DatabaseInfo {
   name: string;
   size_bytes?: number | null;
@@ -1091,6 +1097,7 @@ export interface DatabaseInfo {
   default_collation?: string | null;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibility_mode?: string | null;
+  sqlserver_status?: SqlServerDatabaseStatus;
 }
 
 export interface DatabaseStorageInfo {
@@ -1957,8 +1964,11 @@ export interface QueryResult {
     ordinaryReadSafe: boolean;
   };
   session_id?: string | null;
-  /** Frontend-only owner of a manual transaction's result cursor, including retained runs. */
+  /** Frontend-only owner of a manual transaction's result, including retained runs. */
   manual_transaction_session_id?: string;
+  mysql_source_session_token?: string;
+  /** Frontend-only logical session paired with the server's physical-session token. */
+  mysqlSourceClientSessionId?: string;
   has_more?: boolean;
   /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
   page_has_more?: boolean;
@@ -1988,9 +1998,13 @@ export interface QueryResult {
   /** 结果集来源的对象名（通常为表名），关闭“结果集名称包含数据库名”时用于展示短名称。 */
   sourceName?: string;
   sourceStatement?: string;
+  /** Execution target of this statement, independent of the editor's current database. */
+  sourceExecutionTarget?: MultiDbExecutionTarget;
+  /** Original execution target of the whole batch, stored on its first result. */
+  batchExecutionTarget?: MultiDbExecutionTarget;
   /**
    * The result came from a batch that could not be attributed to one source
-   * statement (a multi-statement SQL Server GO batch after a rollback). Without
+   * statement (e.g. a mixed T-SQL batch or a partial result after rollback). Without
    * a safe single-statement replay target, per-result actions must not fall
    * back to the whole submitted script.
    */
@@ -2485,6 +2499,7 @@ export interface TreeNode {
   database?: string;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibilityMode?: string;
+  sqlServerStatus?: SqlServerDatabaseStatus;
   catalog?: string;
   catalogType?: string;
   linkedServer?: string;
@@ -2827,7 +2842,9 @@ export interface TabUiState {
   page?: Record<string, TabPageUiState>;
 }
 
-export type DatabaseSearchScope = "data" | "structure";
+export type DatabaseSearchScope = "data" | "structure" | "source";
+export type DatabaseSourceKind = "PROCEDURE" | "VIEW" | "FUNCTION";
+export type DatabaseSourceFilter = DatabaseSourceKind | "ALL";
 
 export interface DatabaseSearchResultItem {
   id: string;
@@ -2837,7 +2854,7 @@ export interface DatabaseSearchResultItem {
   matchedColumns: string[];
   preview: string;
   whereInput: string;
-  /** Present for structure-scope hits (column name / comment search). */
+  sourceKind?: DatabaseSourceKind;
   searchScope?: DatabaseSearchScope;
   columnName?: string;
   columnComment?: string;
@@ -2852,6 +2869,7 @@ export interface DatabaseSearchTableTask {
 export interface DatabaseSearchTabState {
   keyword: string;
   searchScope?: DatabaseSearchScope;
+  sourceFilter?: DatabaseSourceFilter;
   selectedObjects?: string[];
   perTableLimit: number;
   progressDone: number;
@@ -2977,6 +2995,10 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   liveQueryMessages?: QueryMessage[];
   /** Ephemeral result run targeted by the current execution; null means a new run is being produced. */
   executingResultRunId?: string | null;
+  /** Explicit new result tab, kept out of saved runs until the request publishes a result. */
+  pendingResultRun?: QueryResultRun & { previousRunId?: string; parallel?: boolean };
+  /** In-flight editor reads with independent sessions. Never persisted as results. */
+  parallelResultRuns?: QueryResultRun[];
   isExplaining?: boolean;
   explainExecutionId?: string;
   /** Per-run connection session for explain flows that require session state. */

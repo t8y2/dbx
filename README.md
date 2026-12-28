@@ -449,10 +449,13 @@ the `latest` tag to pull the current release.
 # The default keeps the key in the persistent /app/data volume.
 docker run -d --pull=always --name dbx -p 4224:4224 \
   -v dbx-data:/app/data \
+  -v dbx-backups:/app/backups \
   t8y2/dbx:latest
 ```
 
-This uses the cross-platform `dbx-data` named volume. Users in China can use
+The `dbx-data` volume stores application data. For database backups, use `/app/backups` or an existing writable subdirectory in the `dbx-backups` volume.
+
+Users in China can use
 the CNB image, `docker.cnb.cool/dbxio.com/dbx:latest`, for faster pulls.
 
 For Docker Compose, `deploy/docker-compose.yml` remains the source-build
@@ -474,11 +477,12 @@ services:
       - "4224:4224"
     volumes:
       - dbx-data:/app/data
+      - dbx-backups:/app/backups
     restart: unless-stopped
 
 volumes:
   dbx-data:
-
+  dbx-backups:
 ```
 
 Open `http://localhost:4224` in your browser. Multi-arch images (amd64 / arm64) are available.
@@ -489,8 +493,7 @@ written to `dbx.db`. Desktop builds use the local platform credential store
 Web/Docker and directly running `dbx-web` use the same managed data-directory
 key by default: `${DBX_DATA_DIR}/.dbx/secret.key`. The key is created only when
 migration starts or the first sensitive value is written, and must be backed up
-together with `dbx.db`. Persisting `/app/data` is therefore sufficient for a
-normal Docker deployment. This key protects the database contents, but cannot
+together with `dbx.db`. Persisting `/app/data` keeps the managed key and application database together. This key protects the database contents, but cannot
 protect the whole data volume if the volume itself is copied or exposed.
 
 Windows portable builds are the exception to the desktop platform-key rule.

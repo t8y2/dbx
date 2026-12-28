@@ -69,6 +69,7 @@ import {
   RotateCcw,
   Scissors,
   Search,
+  ScanSearch,
   ScrollText,
   ShieldCheck,
   Sparkles,
@@ -92,6 +93,8 @@ import ToolbarOverflowMenu from "@/components/ui/ToolbarOverflowMenu.vue";
 import { useToolbarOverflow } from "@/composables/useToolbarOverflow";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ObjectNameLabel from "@/components/objects/ObjectNameLabel.vue";
+import { useObjectQuickLocate } from "@/composables/useObjectQuickLocate";
+import { createSidebarHighlightMatcher } from "@/lib/sidebar/sidebarSearch";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import ProcedureExecutionDialog from "@/components/objects/ProcedureExecutionDialog.vue";
 import { launchPlDebug } from "@/components/debug/plDebugLaunch";
@@ -442,6 +445,10 @@ const rows = ref<ObjectBrowserRow[]>([]);
 const rootRef = ref<HTMLElement>();
 const search = ref(props.initialSearchQuery ?? "");
 const searchHistory = ref<InstanceType<typeof ObjectSearchHistory>>();
+const quickLocateHighlight = computed(() => {
+  const query = quickLocate.query.value.trim();
+  return query ? createSidebarHighlightMatcher(query, { matchMode: "fuzzy" }) : undefined;
+});
 /**
  * Single normalization for the first mount and for tab reuse. The sidebar sets
  * the preferred category when a group row is double-clicked; resolving it in one
@@ -5316,6 +5323,29 @@ function scrollObjectRowIntoView(itemIndex: number) {
   if (scroller && !(scroller instanceof HTMLElement)) scroller.updateVisibleItems?.(false);
 }
 
+const quickLocate = useObjectQuickLocate(filteredRows, locateBrowserObject);
+const { active: quickLocateActive, query: quickLocateQuery, status: quickLocateStatus } = quickLocate;
+const visibleSearchInput = computed({
+  get: () => (quickLocateActive.value ? quickLocateQuery.value : search.value),
+  set: (value: string) => {
+    if (quickLocateActive.value) quickLocateQuery.value = value;
+    else search.value = value;
+  },
+});
+function toggleQuickLocate() {
+  quickLocate.toggle();
+  getSearchInput()?.focus();
+}
+
+function locateBrowserObject(id: string) {
+  const index = filteredRows.value.findIndex((row) => row.id === id);
+  if (index < 0) return;
+
+  clearArrowSyncTimer();
+  selectedRowId.value = id;
+  scrollObjectRowIntoView(index);
+}
+
 function confirmKeyboardTableSwitch() {
   if (!sourceRow.value || !sourceEditing.value || sourceDraft.value === sourceEditableText.value) return true;
   return sourceTriggerRequested.value ? confirmTriggerDraftDiscard() : window.confirm(t("objectDependencies.navigateDiscardConfirm"));
@@ -6930,6 +6960,7 @@ function focusSearch(target: Element | null = null): boolean {
 }
 
 function recordSearch() {
+  if (quickLocateActive.value) return;
   searchHistory.value?.record(search.value);
 }
 
@@ -6939,7 +6970,7 @@ function selectSearchHistory(query: string) {
 }
 
 function onSearchKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || quickLocate.onKeydown(event)) return;
   if (event.key === "Enter" && !event.isComposing) recordSearch();
   if (!isCancelSearchShortcut(event)) return;
   event.preventDefault();
@@ -7549,11 +7580,40 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       </div>
       <div class="flex flex-1 items-center gap-2">
         <div class="relative min-w-[12rem] flex-1">
-          <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <ObjectSearchHistory ref="searchHistory" scope="objects" @select="selectSearchHistory" v-slot="{ inputProps }">
-            <Input v-bind="inputProps" v-model="search" data-object-search-input class="h-7 pl-8 pr-6 text-xs" :placeholder="isMongodb ? t('objects.searchCollections') : t('objects.search')" @change="recordSearch" @keydown="onSearchKeydown" />
+          <button
+            type="button"
+            class="absolute left-1 top-1/2 flex h-5 w-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent"
+            :title="t('common.quickLocateByName') + ' (' + quickLocate.title + ')'"
+            :aria-label="t('common.quickLocateByName')"
+            :aria-pressed="quickLocateActive"
+            @mousedown.prevent
+            @click="toggleQuickLocate"
+          >
+            <ScanSearch v-if="quickLocateActive" class="h-3.5 w-3.5 text-primary" />
+            <Search v-else class="h-3.5 w-3.5" />
+          </button>
+          <ObjectSearchHistory ref="searchHistory" :disabled="quickLocateActive" scope="objects" @select="selectSearchHistory" v-slot="{ inputProps }">
+            <Input
+              v-bind="inputProps"
+              v-model="visibleSearchInput"
+              data-object-search-input
+              class="h-7 pl-8 text-xs"
+              :class="quickLocateActive ? 'pr-14' : 'pr-6'"
+              :placeholder="quickLocateActive ? t('common.quickLocatePlaceholder') : isMongodb ? t('objects.searchCollections') : t('objects.search')"
+              @change="recordSearch"
+              @keydown="onSearchKeydown"
+              @blur="quickLocate.stop"
+            />
           </ObjectSearchHistory>
-          <button v-if="search" type="button" class="absolute right-1 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @mousedown.prevent @click="clearObjectSearch">
+          <span v-if="quickLocateActive" role="status" class="pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs tabular-nums text-muted-foreground">{{ quickLocateStatus }}</span>
+          <button
+            v-if="!quickLocateActive && search"
+            type="button"
+            class="absolute right-1 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+            :aria-label="t('common.clear')"
+            @mousedown.prevent
+            @click="clearObjectSearch"
+          >
             <X class="h-3 w-3" />
           </button>
         </div>
@@ -8088,7 +8148,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                         <component :is="iconFor(item)" class="h-3.5 w-3.5 shrink-0" :class="iconClass(item.type)" />
                         <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                       </span>
-                      <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="truncate text-[13px] font-medium text-foreground focus-visible:outline focus-visible:outline-primary" />
+                      <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="truncate text-[13px] font-medium text-foreground focus-visible:outline focus-visible:outline-primary" />
                       <span v-if="item.partitionCount" class="shrink-0 rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
                         {{ t("objects.partitions", { count: item.partitionCount }) }}
                       </span>
@@ -8247,7 +8307,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <component :is="iconFor(item)" class="h-6 w-6" :class="iconClass(item.type)" />
                       <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-0.5 -bottom-0.5 h-4 w-4 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                     </div>
-                    <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="w-full truncate text-sm font-medium leading-tight text-foreground focus-visible:outline focus-visible:outline-primary" />
+                    <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="w-full truncate text-sm font-medium leading-tight text-foreground focus-visible:outline focus-visible:outline-primary" />
                     <div class="flex items-center gap-1.5">
                       <span class="text-xs text-muted-foreground">{{ typeLabel(item) }}</span>
                       <span v-if="item.valid != null" class="rounded border px-1 py-px text-[10px] font-medium" :class="item.valid ? 'border-emerald-500/30 text-emerald-600' : 'border-destructive/30 text-destructive'">
@@ -8291,7 +8351,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <Square v-else class="h-3.5 w-3.5" />
                     </button>
                     <component :is="iconFor(item)" class="h-3.5 w-3.5 shrink-0" :class="iconClass(item.type)" aria-hidden="true" />
-                    <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="min-w-0 truncate font-medium focus-visible:outline focus-visible:outline-primary" />
+                    <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="min-w-0 truncate font-medium focus-visible:outline focus-visible:outline-primary" />
                   </div>
                 </CustomContextMenu>
               </div>

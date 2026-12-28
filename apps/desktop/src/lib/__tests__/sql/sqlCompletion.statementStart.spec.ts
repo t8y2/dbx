@@ -17,9 +17,20 @@ describe("SQL completion after a semicolon-free statement line (#18063)", () => 
     expect(buildSqlCompletionItems(sql, sql.length, { ...options(), tables: [], columnsByTable: new Map() }).map((item) => item.label)).toContain("DROP");
   });
 
-  it("does not split a multi-line SELECT or UPDATE statement", () => {
-    const selectSql = "select a,\ndescription";
+  it.each(["d", "dr", "dro", "drop", "drop ", "drop t", "create ", "alter "])("starts a new statement for the evolving keyword input %s after SHOW CREATE TABLE", (input) => {
+    const sql = `show create table t\n${input}`;
+    const context = getSqlCompletionContext(sql, sql.length, options());
+
+    expect(context.showCreateTableTarget).toBeUndefined();
+    expect(context.selectListColumnContext).toBe(false);
+  });
+
+  it("does not mistake a column prefix for a statement in a multi-line SELECT", () => {
+    const selectSql = "select a,\ndr";
     expect(getSqlCompletionContext(selectSql, selectSql.length, options()).selectListColumnContext).toBe(true);
+
+    const longerColumnSql = "select a,\ndriver_id";
+    expect(getSqlCompletionContext(longerColumnSql, longerColumnSql.length, options()).selectListColumnContext).toBe(true);
 
     const updateSql = "update t\nset a = 1";
     expect(getSqlCompletionContext(updateSql, updateSql.length, options()).prefix).toBe("");

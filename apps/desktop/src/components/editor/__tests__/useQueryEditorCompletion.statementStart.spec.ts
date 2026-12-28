@@ -73,6 +73,11 @@ describe("completion after a semicolon-free statement line (#18063)", () => {
     expect(await suggest(`${previousLine}\ndr`)).toContain("DROP");
   });
 
+  it.each(["d", "dr", "dro"])("keeps DROP completion as the prefix evolves to %s", async (prefix) => {
+    const { suggest } = editor("mysql");
+    expect(await suggest(`show create table t\n${prefix}`, true)).toContain("DROP");
+  });
+
   it("keeps keyword completion when the new statement line is indented", async () => {
     const { suggest } = editor("mysql");
     expect(await suggest("select 1\n  dr")).toContain("DROP");
@@ -81,5 +86,6 @@ describe("completion after a semicolon-free statement line (#18063)", () => {
   it("does not split a multi-line statement when a column keyword prefix appears", async () => {
     const { suggest } = editor("mysql");
     expect(await suggest("select a,\ndescription")).not.toContain("DROP");
+    expect(await suggest("select a,\ndr", true)).not.toContain("DROP");
   });
 });

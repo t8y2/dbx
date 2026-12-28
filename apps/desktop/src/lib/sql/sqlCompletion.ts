@@ -3106,13 +3106,20 @@ function maskSqlForStructureScan(sql: string): string {
 }
 
 // Statements users type without a trailing semicolon: a line starting one of
-// these at top level begins a new statement block (t8y2/dbx#9370).
-const STATEMENT_START_LINE_PATTERN = /^(?:select|with|insert|update|delete|create|drop|alter)\b/i;
-// The cursor line can already open the next statement before its keyword is
-// complete (e.g. `dr` for DROP after `SHOW CREATE TABLE ...`), so recognize
-// statement keywords and unambiguous short prefixes there without mistaking
-// column prefixes like `sel` for a new SELECT statement (t8y2/dbx#18063).
-const CURSOR_LINE_STATEMENT_START_PATTERN = /^(?:(?:show|describe|desc|explain|truncate|grant|revoke|commit|rollback|begin|call)\b|dr$)/i;
+// these at top level begins a new statement block (t8y2/dbx#9370, #18063).
+const STATEMENT_START_KEYWORDS = ["select", "with", "insert", "update", "delete", "create", "drop", "alter", "show", "describe", "desc", "explain", "truncate", "grant", "revoke", "commit", "rollback", "begin", "call"] as const;
+const STATEMENT_START_LINE_PATTERN = new RegExp(`^(?:${STATEMENT_START_KEYWORDS.join("|")})\\b`, "i");
+
+function isPartialStatementStartLine(line: string): boolean {
+  const token = line.trim();
+  return token.length > 0 && !/\s/.test(token) && STATEMENT_START_KEYWORDS.some((keyword) => keyword === "drop" && keyword.startsWith(token) && keyword !== token);
+}
+
+function previousLineContinuesStatement(sql: string, lineStart: number): boolean {
+  const lines = sql.slice(0, lineStart).trimEnd().split(/\r?\n/);
+  const previousLine = lines[lines.length - 1]?.trimEnd() ?? "";
+  return /(?:[,+*/%=<>|&-]|\b(?:and|or|when|then|else|as)\s*)$/i.test(previousLine);
+}
 
 function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatementSpan: SqlSemanticSpan): SqlSemanticSpan | null {
   const safeCursor = Math.max(0, Math.min(cursor, sql.length));
@@ -3150,11 +3157,11 @@ function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatemen
         if (inWithStatement && !seenWithMainQuery && /^(?:insert|update|delete)\b/i.test(trimmed)) {
           seenWithMainQuery = true;
         } else {
-          start = /^(?:insert|update|delete)\b/i.test(trimmed) ? offset + indentation : null;
+          start = offset + indentation;
           inWithStatement = false;
           seenWithMainQuery = false;
         }
-      } else if (localOffset + line.length === beforeCursor.length && offset > activeStatementSpan.start && CURSOR_LINE_STATEMENT_START_PATTERN.test(trimmed)) {
+      } else if (localOffset + line.length === beforeCursor.length && offset > activeStatementSpan.start && isPartialStatementStartLine(trimmed) && !previousLineContinuesStatement(beforeCursor, localOffset - (localOffset > 0 && beforeCursor[localOffset - 1] === "\n" ? 1 : 0))) {
         start = offset + indentation;
         inWithStatement = false;
         seenWithMainQuery = false;

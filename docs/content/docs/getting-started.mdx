@@ -69,7 +69,7 @@ This guide gets you through three things:
     ```
 
     - **Standard Linux DEB** works directly on some Kylin V11 desktops. The standard build requires glibc 2.34 or later. Dependencies include WebKitGTK 4.1, GTK 3 and libappindicator3.
-    - **Compatibility DEB** targets Kylin V10 and UnionTech UOS desktops with glibc 2.28 or later, GTK 3.24 or later and WebKitGTK 4.0 (version 2.36 or later). Choose Linux DEB in the [download menu](/en). Update in the app or install a newer version of the same package.
+    - **Compatibility DEB** targets Kylin V10 and UnionTech UOS desktops with glibc 2.28 or later, GTK 3.24 or later and WebKitGTK 4.0 (version 2.36 or later). Choose Linux DEB in the [download menu](/en). After installation, search for **DBX (Kylin)** in the applications menu or run `dbx-kylin` in a terminal. The app is installed in `/usr/lib/dbx-kylin/`. If no desktop shortcut appears, right-click the menu entry and choose **Send to Desktop** if available. Update in the app or install a newer version of the same package.
     - **Linux browser package** is an option for Kylin Server editions with glibc older than 2.28 or systems missing desktop dependencies. Use the static browser package or see the Docker tab. Avoid replacing system glibc to install DBX.
 
     Check dependencies with `apt -s install ./filename.deb`, substituting the actual package filename.

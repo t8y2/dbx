@@ -110,6 +110,14 @@ pub async fn list_databases(
 }
 
 #[tauri::command]
+pub async fn list_sqlserver_sidebar_databases(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+) -> Result<Option<Vec<db::sqlserver::SqlServerSidebarDatabase>>, String> {
+    dbx_core::schema::list_sqlserver_sidebar_databases_core(&state, &connection_id).await
+}
+
+#[tauri::command]
 pub async fn list_database_metadata(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -760,6 +768,37 @@ pub async fn list_foreign_keys_for_database(
             return Ok(std::collections::HashMap::new());
         }
         dbx_core::schema::list_foreign_keys_for_database_core(&operation_app, &connection_id, &database, &schema).await
+    })
+    .await
+}
+
+/// Batched schema-diff metadata for a whole table list (#14405): replaces the
+/// four per-table readers the compare dialog fans out with schema-wide queries.
+/// `client_session_id` keeps the ephemeral metadata session semantics of the
+/// per-table path; `execution_id` makes the batch cancellable like the other
+/// schema-diff loads.
+#[tauri::command]
+pub async fn load_schema_diff_metadata(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: String,
+    schema: String,
+    tables: Vec<String>,
+    client_session_id: Option<String>,
+    execution_id: Option<String>,
+) -> Result<dbx_core::schema::SchemaDiffTableMetadataBatch, String> {
+    let app = Arc::clone(state.inner());
+    let operation_app = Arc::clone(&app);
+    run_cancellable(&app, execution_id, async move {
+        dbx_core::schema::get_schema_diff_metadata_batch_core(
+            &operation_app,
+            &connection_id,
+            &database,
+            &schema,
+            &tables,
+            client_session_id.as_deref(),
+        )
+        .await
     })
     .await
 }

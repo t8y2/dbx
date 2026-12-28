@@ -185,6 +185,7 @@ const DamengUserAdmin = defineAsyncComponent(() => import("@/components/admin/Da
 const DamengRoleAdmin = defineAsyncComponent(() => import("@/components/admin/DamengRoleAdmin.vue"));
 const SolrAdmin = defineAsyncComponent(() => import("@/components/solr/SolrAdmin.vue"));
 const PluginFilesystemTab = defineAsyncComponent(() => import("@/components/plugins/PluginFilesystemTab.vue"));
+const ResultSetComparisonDialog = defineAsyncComponent(() => import("@/components/layout/ResultSetComparisonDialog.vue"));
 const ExplainPlanViewer = defineAsyncComponent(() => import("@/components/explain/ExplainPlanViewer.vue"));
 const QueryChart = defineAsyncComponent(() => import("@/components/chart/QueryChart.vue"));
 const GraphResultView = defineAsyncComponent(() => import("@/components/graph/GraphResultView.vue"));
@@ -855,6 +856,27 @@ const allResultExportSheets = computed(() => {
 type ResultSetItem = (typeof visibleResultItems.value)[number];
 
 const resultBatchBusy = ref(false);
+const comparisonItems = shallowRef<ResultSetItem[]>([]);
+const comparisonOpen = computed({
+  get: () => comparisonItems.value.length > 0,
+  set: (open) => {
+    if (!open) comparisonItems.value = [];
+  },
+});
+
+function compareSelectedResults(items: ResultSetItem[]) {
+  if (items.length >= 2) comparisonItems.value = items;
+}
+
+watch([() => props.activeTab.id, () => props.activeTab.activeResultRunId, () => props.activeTab.resultViewGeneration], () => {
+  comparisonOpen.value = false;
+});
+watch(
+  () => comparisonItems.value.every((item) => props.activeTab.results?.[item.index] === item.result),
+  (current) => {
+    if (!current) comparisonOpen.value = false;
+  },
+);
 
 async function copySelectedResultSql(items: ResultSetItem[]) {
   if (resultBatchBusy.value) return;
@@ -3006,6 +3028,7 @@ defineExpose({
                   :key="`${activeTab.id}:${activeTab.activeResultRunId ?? 'current'}`"
                   :items="visibleResultItems"
                   :busy="resultBatchBusy"
+                  :can-compare="activeTab.mode === 'query' && activeOutputView === 'result' && redisResultViewMode === 'grid' && !hasNeo4jNodes && !activeElasticsearchJsonResponse"
                   :can-export-xlsx="activeOutputView === 'result' && redisResultViewMode === 'grid' && !!activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse"
                   :active-index="activeTab.activeResultIndex ?? 0"
                   :active="activeOutputView === 'result'"
@@ -3017,6 +3040,7 @@ defineExpose({
                   @select="selectResultItem"
                   @copy-sql="copySelectedResultSql"
                   @copy-query-sql="copySelectedResultQueries"
+                  @compare="compareSelectedResults"
                   @export-xlsx="exportSelectedResultSheets"
                 />
               </template>
@@ -4712,6 +4736,7 @@ defineExpose({
       :load-result="loadQueryResultForTransfer"
       :load-source-ddl="loadQueryResultSourceDdl"
     />
+    <ResultSetComparisonDialog v-if="comparisonOpen" v-model:open="comparisonOpen" :items="comparisonItems" :tab-id="activeTab.id" :connection-id="activeResultConnectionId" :database="activeResultDatabase" :schema="activeResultSchema" :database-type="activeEffectiveDatabaseType" />
   </div>
 </template>
 

@@ -368,10 +368,14 @@ SQL text is not included in normal MCP errors or logged by default. Enable tempo
 | `DBX_MCP_ALLOW_WRITES` | `0`/`false` forces the current run to be read-only; `1`/`true` never widens DBX permissions |
 | `DBX_MCP_SCOPE_CONNECTION_ID` | Compatibility scope for one connection ID |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | Compatibility scope for multiple connection IDs |
+| `DBX_MCP_SCOPE_GROUP_IDS` | Comma-separated stable group IDs including descendants. Prefer IDs over names |
+| `DBX_MCP_SCOPE_GROUPS` | Exact paths from the root (case and spaces matter), e.g. `Dev/A,Dev/B`. Falls back to `DBX_MCP_SCOPE_GROUP` if unset. Use IDs for ambiguous paths |
 | `DBX_MCP_SCOPE_CONNECTION_NAME` | Restrict tools to one connection name |
 | `DBX_MCP_SCOPE_DATABASE` | Restrict tools to one database |
 | `DBX_MCP_DEBUG_SQL` | Include SQL in temporary diagnostics |
 | `DBX_MCP_BINARY` | Override the native binary used by the npm launcher |
+
+Each request uses the current sidebar groups and their descendants. Group IDs, paths, connection filters and global permissions must all allow the connection. An empty or unmatched group restriction allows no connections. Group scope hides connection management and desktop tools. Use IDs for names containing commas or slashes.
 
 ## Troubleshooting
 
@@ -739,10 +743,14 @@ MongoDB 更新和删除在未启用完全访问时必须提供可验证有效的
 | `DBX_MCP_ALLOW_WRITES` | `0`/`false` 强制本次运行只读；`1`/`true` 不会扩大 DBX 权限 |
 | `DBX_MCP_SCOPE_CONNECTION_ID` | 兼容旧配置：限制到指定连接 ID |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | 兼容旧配置：限制到多个连接 ID |
+| `DBX_MCP_SCOPE_GROUP_IDS` | 逗号分隔的分组 ID，包含子分组。推荐使用稳定 ID |
+| `DBX_MCP_SCOPE_GROUPS` | 从根分组开始的完整路径，区分大小写并保留首尾空格，例如 `开发/甲,开发/乙`。未设置时可用 `DBX_MCP_SCOPE_GROUP`。重名路径请改用 ID |
 | `DBX_MCP_SCOPE_CONNECTION_NAME` | 限制到指定连接名称 |
 | `DBX_MCP_SCOPE_DATABASE` | 限制到指定数据库 |
 | `DBX_MCP_DEBUG_SQL` | 临时输出 SQL 诊断信息 |
 | `DBX_MCP_BINARY` | 覆盖 npm 启动器使用的原生文件 |
+
+每次请求按当前侧栏分组及其子分组筛选连接。分组、连接和全局授权取交集。分组限制为空或没有匹配项时不允许任何连接，分组模式下隐藏连接管理和桌面工具。分组名称包含逗号或斜杠时请使用 ID。
 
 ### 常见问题
 

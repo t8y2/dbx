@@ -11,6 +11,11 @@ code 13 and SCRAM mechanism selection), sm3_auth.go (HMAC-SM3 response) and
 the module files. Authentication still runs inside the driver's existing TLS
 connection. This does not implement a separate GM/TLS transport.
 
+The DBX changes in conn.go and rows.go also preserve a connection-local
+`sys.bit` OID supplied by the agent. `bit_type_test.go` checks that row
+descriptions still distinguish native `BIT` from SQL Server flags without
+altering the process-wide type map. Preserve this distinction on upgrade.
+
 When replacing this copy with an upstream release, remove the replacement,
 run `go mod tidy` and run `go test ./...` from the agent directory.
 The password handshake test checks both SM3 and legacy MD5 packets. The SCRAM

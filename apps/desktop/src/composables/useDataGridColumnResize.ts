@@ -43,6 +43,7 @@ export interface UseDataGridColumnResizeOptions {
   resultKey?: ComputedRef<string | undefined>;
   columnStructureSignature: ComputedRef<string>;
   measureHeaderText?: (text: string) => number | undefined;
+  measureHeaderMetadata?: (column: string, actualColumnIndex: number | undefined) => number | undefined;
   headerMeasurementKey?: Ref<unknown>;
   valueWidthScale?: ComputedRef<number>;
   rowNumberWidth?: Ref<number> | ComputedRef<number>;
@@ -51,7 +52,7 @@ export interface UseDataGridColumnResizeOptions {
 }
 
 export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions) {
-  const { columns, sourceRows, columnIndexes, density, compactColumnHeaderActions, measureHeaderText } = options;
+  const { columns, sourceRows, columnIndexes, density, compactColumnHeaderActions, measureHeaderText, measureHeaderMetadata } = options;
 
   const columnWidths = ref<number[]>([]);
   let isResizing = false;
@@ -93,6 +94,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
       compactColumnHeaderActions: compactColumnHeaderActions.value,
       hideColumnHeaderActions: options.hideColumnHeaderActions?.value,
       headerTextWidth: measureHeaderText?.(colName),
+      headerMetadataWidth: measureHeaderMetadata?.(colName, columnIndexes.value[colIdx]),
       valueWidthScale: options.valueWidthScale?.value,
       hasIndexIndicator: options.columnIndexIndicators?.value[colIdx] ?? false,
     });
@@ -251,6 +253,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
       hideColumnHeaderActions: options.hideColumnHeaderActions?.value,
       includeValues: true,
       headerTextWidth: measureHeaderText?.(colName),
+      headerMetadataWidth: measureHeaderMetadata?.(colName, columnIndexes.value[colIdx]),
       valueWidthScale: options.valueWidthScale?.value,
       hasIndexIndicator: options.columnIndexIndicators?.value[colIdx] ?? false,
     });

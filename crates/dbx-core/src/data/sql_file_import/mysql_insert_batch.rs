@@ -66,14 +66,10 @@ fn plan_packet(statements: &[ControlledSqlFileImportStatement], limit: usize) ->
 pub(super) struct MySqlFilePacket<'a> {
     pub(super) sql: &'a str,
     pub(super) expected: usize,
-    pub(super) affected: Vec<u64>,
+    pub(super) on_result: &'a mut (dyn FnMut(u64) + Send),
 }
 
-impl<'a> MySqlFilePacket<'a> {
-    pub(super) fn new(sql: &'a str, expected: usize) -> Self {
-        Self { sql, expected, affected: Vec::with_capacity(expected) }
-    }
-
+impl MySqlFilePacket<'_> {
     pub(super) async fn execute_inserts(
         &mut self,
         conn: &mut mysql_async::Conn,
@@ -83,7 +79,7 @@ impl<'a> MySqlFilePacket<'a> {
         let clock = Arc::new(StreamProgressClock::new());
         let mut record = |_: usize, result: &QueryResult| {
             clock.mark();
-            self.affected.push(result.affected_rows);
+            (self.on_result)(result.affected_rows);
         };
         let outcome = await_stream_with_progress_timeout(
             db::mysql::execute_non_result_batch_on_conn(conn, self.sql, self.expected, &mut record),
@@ -96,11 +92,30 @@ impl<'a> MySqlFilePacket<'a> {
         if let Some(error) = outcome.error {
             return Err(error);
         }
-        if self.affected.len() != self.expected {
-            return Err(db::mysql::mysql_batch_fewer_results_error(self.expected, self.affected.len()));
+        if outcome.results.len() != self.expected {
+            return Err(db::mysql::mysql_batch_fewer_results_error(self.expected, outcome.results.len()));
         }
         Ok(())
     }
+}
+
+// The driver requires a Send callback but the progress sink can borrow
+// non-Send state. Poll both on this task, draining all confirmed rows (at most
+// MAX_STATEMENTS) before reporting an error at the next statement.
+async fn drive_packet(
+    execute: impl std::future::Future<Output = Result<(), String>>,
+    mut rows: tokio::sync::mpsc::UnboundedReceiver<u64>,
+    mut report: impl FnMut(usize, u64),
+) -> (Result<(), String>, usize) {
+    let progress = async {
+        let mut confirmed = 0;
+        while let Some(affected) = rows.recv().await {
+            report(confirmed, affected);
+            confirmed += 1;
+        }
+        confirmed
+    };
+    tokio::join!(execute, progress)
 }
 
 impl MySqlSqlFileExecutor {
@@ -127,7 +142,6 @@ impl MySqlSqlFileExecutor {
         progress: &mut SqlFileExecutionProgress,
         emit: &mut impl FnMut(SqlFileProgress),
     ) -> Result<usize, String> {
-        let mut packet = MySqlFilePacket::new(sql, statements.len());
         let id = &request.execution_id;
         emit(sql_file_progress(
             id,
@@ -143,8 +157,16 @@ impl MySqlSqlFileExecutor {
         if token.is_cancelled() {
             return Ok(0);
         }
-        let result = self.execute_packet(state, request, &mut packet, token, progress.statement_index + 1).await;
-        for (statement, rows) in statements.iter().zip(&packet.affected) {
+        let first_index = progress.statement_index + 1;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let execute = async {
+            let mut report = move |rows| {
+                let _ = tx.send(rows);
+            };
+            let mut packet = MySqlFilePacket { sql, expected: statements.len(), on_result: &mut report };
+            self.execute_packet(state, request, &mut packet, token, first_index).await
+        };
+        let (result, confirmed) = drive_packet(execute, rx, |index, rows| {
             progress.statement_index += 1;
             progress.success_count += 1;
             progress.affected_rows += rows;
@@ -156,11 +178,11 @@ impl MySqlSqlFileExecutor {
                 progress.failure_count,
                 progress.affected_rows,
                 started_at,
-                &statement_summary(&statement.statement.sql),
+                &statement_summary(&statements[index].statement.sql),
                 None,
             ));
-        }
-        let confirmed = packet.affected.len();
+        })
+        .await;
         if let Err(error) = result {
             let Some(failed) = statements.get(confirmed) else {
                 emit(sql_file_execution_error_progress(id, started_at, progress, error.clone()));
@@ -198,6 +220,32 @@ impl MySqlSqlFileExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reports_first_ack_before_packet_finishes_and_drains_before_error() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (first, reported) = tokio::sync::oneshot::channel();
+        let mut first = Some(first);
+        let mut seen = Vec::new();
+        let execute = async move {
+            tx.send(0).unwrap();
+            reported.await.unwrap();
+            tx.send(2).unwrap();
+            Err("third statement failed".to_string())
+        };
+        let drive = drive_packet(execute, rx, |index, rows| {
+            seen.push((index, rows));
+            if let Some(first) = first.take() {
+                first.send(()).unwrap();
+            }
+        });
+        let (result, confirmed) = tokio::time::timeout(Duration::from_secs(5), drive)
+            .await
+            .expect("first OK must not wait for the last statement");
+        assert_eq!(seen, [(0, 0), (1, 2)]);
+        assert_eq!(confirmed, 2);
+        assert_eq!(result.unwrap_err(), "third statement failed");
+    }
 
     #[test]
     fn accepts_only_simple_values_and_filtered_selects() {

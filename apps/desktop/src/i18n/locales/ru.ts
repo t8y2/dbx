@@ -2668,6 +2668,7 @@ export default withEnglishFallback({
       executeScriptFromHere: "Выполнить SQL-скрипт отсюда",
       compareWithClipboard: "Сравнить с буфером обмена",
       executeAllWithoutTimeout: "Выполнить все (на этот раз без клиентского тайм-аута)",
+      createViewDraft: "Создать черновик представления",
     },
     delimitedList: {
       title: "Преобразовать в список с разделителями",

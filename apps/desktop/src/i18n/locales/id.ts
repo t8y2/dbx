@@ -2602,6 +2602,7 @@ export default withEnglishFallback({
       deleteEmptyLines: "Hapus baris kosong",
       selectAll: "Pilih semua",
       executeAllWithoutTimeout: "Jalankan semua (kali ini tanpa batas waktu klien)",
+      createViewDraft: "Buat draf view",
     },
     delimitedList: {
       title: "Konversi ke Daftar Berpemisah",

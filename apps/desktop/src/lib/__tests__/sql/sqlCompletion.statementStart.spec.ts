@@ -27,10 +27,14 @@ describe("SQL completion after a semicolon-free statement line (#18063)", () => 
 
   it("does not mistake a column prefix for a statement in a multi-line SELECT", () => {
     expect(getSqlCompletionContext("select a,\ndr", "select a,\ndr".length, options()).selectListColumnContext).toBe(true);
-    for (const sql of ["select * from t where\ndr", "select * from t order by\ndr", "select a, -- comment\ndr", "select a,\ndrop", "update t\nset\ndr"]) {
+    const continuedContexts = ["select * from t where\ndr", "select * from t order by\ndr", "update t\nset\ndr", "select * from users u\njoin\ndr", "select * from users u\njoin users v\non\ndr", "select * from users\nunion\ndr"];
+    for (const sql of continuedContexts) {
       const context = getSqlCompletionContext(sql, sql.length, options());
       expect(context.showCreateTableTarget, sql).toBeUndefined();
+      expect(context.referencedTables.length, sql).toBeGreaterThan(0);
     }
+    expect(getSqlCompletionContext("select a, -- comment\ndr", "select a, -- comment\ndr".length, options()).selectListColumnContext).toBe(true);
+    expect(getSqlCompletionContext("select case\nwhen dr", "select case\nwhen dr".length, options()).selectListColumnContext).toBe(true);
 
     const longerColumnSql = "select a,\ndriver_id";
     expect(getSqlCompletionContext(longerColumnSql, longerColumnSql.length, options()).selectListColumnContext).toBe(true);

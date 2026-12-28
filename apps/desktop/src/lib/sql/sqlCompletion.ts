@@ -3119,7 +3119,8 @@ function previousLineContinuesStatement(sql: string, lineStart: number): boolean
   const lines = sql.slice(0, lineStart).trimEnd().split(/\r?\n/);
   const previousLine = lines[lines.length - 1]?.trimEnd() ?? "";
   const maskedPreviousLine = maskSqlForStructureScan(previousLine).trimEnd();
-  return /(?:[,+*/%=<>|&-]|\b(?:and|or|when|then|else|as|where|having|order\s+by|group\s+by|set|from)\s*)$/i.test(maskedPreviousLine);
+  const lastKeyword = /\b([A-Za-z_][\w$]*)\s*$/.exec(maskedPreviousLine)?.[1]?.toLowerCase();
+  return /(?:[,+*/%=<>|&-])$/.test(maskedPreviousLine) || (!!lastKeyword && INCOMPLETE_SQL_TAIL_KEYWORDS.has(lastKeyword));
 }
 
 function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatementSpan: SqlSemanticSpan): SqlSemanticSpan | null {
@@ -4890,6 +4891,7 @@ function isAfterJoinOnCondition(beforeToken: string, databaseType: DatabaseType 
 
 const SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS = new Set(["where", "and", "or", "not", "having", "group", "order", "by", "on", "is", "in", "like", "between", ...JOIN_MODIFIERS]);
 const CONDITION_INCOMPLETE_TAIL_KEYWORDS = new Set(["where", "and", "or", "not", "having", "on", "is", "in", "like", "between", "exists"]);
+const INCOMPLETE_SQL_TAIL_KEYWORDS = new Set([...SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS, ...CONDITION_INCOMPLETE_TAIL_KEYWORDS, "case", "from", "join", "set", "union"]);
 
 function isAfterConditionExpression(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
   const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trimEnd();

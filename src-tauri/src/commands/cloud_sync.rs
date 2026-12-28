@@ -401,6 +401,22 @@ pub async fn save_snippet_sync_id(
 }
 
 #[tauri::command]
+pub async fn initialize_snippet_sync_id(
+    state: State<'_, Arc<AppState>>,
+    provider: SnippetProvider,
+    instance_url: Option<String>,
+    snippet_id: String,
+) -> Result<bool, String> {
+    dbx_core::cloud_sync::initialize_snippet_sync_id_for_instance(
+        &state.storage,
+        provider,
+        instance_url.as_deref(),
+        &snippet_id,
+    )
+    .await
+}
+
+#[tauri::command]
 pub async fn retry_snippet_legacy_cleanup(
     state: State<'_, Arc<AppState>>,
     mut config: SnippetSyncConfig,

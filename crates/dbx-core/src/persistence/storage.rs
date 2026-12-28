@@ -6812,6 +6812,20 @@ impl Storage {
         .await
     }
 
+    /// A first upload can finish after another window has selected a target.
+    /// Check for an empty slot inside the same transaction that fills it.
+    pub async fn initialize_snippet_sync_id(&self, provider: &str, snippet_id: &str) -> Result<bool, String> {
+        let id = required_snippet_state_value(snippet_id, "snippet id")?.to_owned();
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id.is_some() {
+                return Ok(false);
+            }
+            state.snippet_id = Some(id);
+            Ok(true)
+        })
+        .await
+    }
+
     pub async fn load_snippet_sync_id(&self, provider: &str) -> Result<Option<String>, String> {
         Ok(self.load_snippet_sync_state(provider).await?.snippet_id)
     }

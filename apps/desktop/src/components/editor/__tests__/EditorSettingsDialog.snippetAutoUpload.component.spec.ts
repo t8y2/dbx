@@ -7,10 +7,10 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
-import { markSnippetAutoUploadProtected, readSnippetAutoUploadConfig, snippetRemoteContentHashKey, writeSnippetAutoUploadFields, writeSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
+import { markSnippetAutoUploadProtected, readSnippetAutoUploadConfig, readSnippetAutoUploadSelection, readSnippetLastSuccessfulUpload, snippetRemoteContentHashKey, writeSnippetAutoUploadFields, writeSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import EditorSettingsDialog from "../EditorSettingsDialog.vue";
 
-const api = vi.hoisted(() => ({ snippetSyncSettings: vi.fn(), saveSnippetSyncId: vi.fn(), snippetSyncUpload: vi.fn(), snippetSyncDownload: vi.fn(), retrySnippetLegacyCleanup: vi.fn() }));
+const api = vi.hoisted(() => ({ snippetSyncSettings: vi.fn(), saveSnippetSyncId: vi.fn(), initializeSnippetSyncId: vi.fn(), snippetSyncUpload: vi.fn(), snippetSyncDownload: vi.fn(), retrySnippetLegacyCleanup: vi.fn() }));
 
 vi.mock("@/components/editor/CloudSyncSelectionDialog.vue", () => ({
   default: {
@@ -64,6 +64,18 @@ async function withSettings(test: (host: HTMLElement, checkbox: HTMLInputElement
   }
 }
 
+it("keeps another window's saved target when importing an older local ID", async () => {
+  localStorage.setItem("dbx-snippet-id-github", "41");
+  api.snippetSyncSettings.mockResolvedValueOnce({});
+  api.initializeSnippetSyncId.mockResolvedValueOnce(false);
+  await withSettings(async (host) => {
+    expect(api.initializeSnippetSyncId).toHaveBeenCalledWith("github", "41");
+    expect(api.saveSnippetSyncId).not.toHaveBeenCalled();
+    expect(host.querySelector<HTMLInputElement>("#snippet-sync-id")?.value).toBe("42");
+    expect(localStorage.getItem("dbx-snippet-id-github")).toBeNull();
+  });
+});
+
 it("tracks protection and automatic upload changes made in another window", async () => {
   await withSettings(async (host, checkbox) => {
     markSnippetAutoUploadProtected(...target, "v1");
@@ -112,6 +124,11 @@ function mockSavedTarget() {
   api.saveSnippetSyncId.mockImplementation(async (_provider: string, value?: string) => {
     settings.snippetId = value;
   });
+  api.initializeSnippetSyncId.mockImplementation(async (_provider: string, value: string) => {
+    if (settings.snippetId) return false;
+    settings.snippetId = value;
+    return true;
+  });
   return settings;
 }
 
@@ -138,6 +155,36 @@ it("keeps a newly created ID visible without persisting it over another window's
     expect(settings.snippetId).toBe("44");
     expect(id.value).toBe("");
     expect(api.saveSnippetSyncId).not.toHaveBeenCalledWith("github", "43", undefined);
+  });
+});
+
+it.each(["empty", "changed", "unavailable"])("keeps the upload receipt and only adopts a new ID if the target is still empty (%s)", async (state) => {
+  await withSettings(async (host) => {
+    const id = host.querySelector<HTMLInputElement>("#snippet-sync-id")!;
+    id.value = "";
+    id.dispatchEvent(new Event("input"));
+    await nextTick();
+    const settings = mockSavedTarget();
+    const confirm = await beginSelection(host);
+    expect(settings.snippetId).toBeUndefined();
+    api.snippetSyncSettings.mockImplementationOnce(async () => {
+      const snapshot = { ...settings };
+      // Another window saves after the backend has read the old selection.
+      if (state === "changed") settings.snippetId = "44";
+      return snapshot;
+    });
+    if (state === "unavailable") api.initializeSnippetSyncId.mockRejectedValueOnce(new Error("offline"));
+    api.snippetSyncUpload.mockResolvedValue({ provider: "github", snippetId: "43", bytes: 1, remoteContentHash: "v2", encryptedSecretsPresent: false });
+    confirm.click();
+    await vi.waitFor(() => expect(host.textContent?.includes("Uploaded to 43")).toBe(true));
+    expect(api.initializeSnippetSyncId).toHaveBeenCalledWith("github", "43", undefined);
+    expect(api.saveSnippetSyncId).not.toHaveBeenCalledWith("github", "43", undefined);
+    const adopted = state === "empty";
+    expect(settings.snippetId).toBe(adopted ? "43" : state === "changed" ? "44" : undefined);
+    expect(id.value).toBe(adopted ? "43" : "");
+    expect(readSnippetAutoUploadSelection("github")).toEqual(adopted ? { includeSecrets: false } : undefined);
+    expect(!!readSnippetLastSuccessfulUpload("github", undefined, "43")).toBe(adopted);
+    expect(localStorage.getItem(snippetRemoteContentHashKey("github", undefined, "43"))).toBe(adopted ? "v2" : null);
   });
 });
 

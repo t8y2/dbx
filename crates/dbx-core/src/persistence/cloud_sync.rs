@@ -1855,6 +1855,17 @@ pub async fn save_snippet_sync_id_for_instance(
     storage.save_snippet_sync_id(&key, snippet_id).await
 }
 
+pub async fn initialize_snippet_sync_id_for_instance(
+    storage: &Storage,
+    provider: SnippetProvider,
+    instance_url: Option<&str>,
+    snippet_id: &str,
+) -> Result<bool, String> {
+    validate_snippet_id(provider, snippet_id.trim())?;
+    let key = snippet_provider_storage_key(provider, instance_url)?;
+    storage.initialize_snippet_sync_id(&key, snippet_id).await
+}
+
 pub async fn finalize_snippet_migration(
     storage: &Storage,
     client: &SnippetSyncClient,
@@ -5080,6 +5091,38 @@ mod tests {
         assert_eq!(migration.upload_secrets_passphrase(Some("unused"), false, true).unwrap(), None);
         assert_eq!(migration.upload_secrets_passphrase(Some("  "), false, false).unwrap(), None);
         assert_eq!(migration.upload_secrets_passphrase(Some(" verify "), false, false).unwrap(), Some("verify"));
+    }
+
+    #[tokio::test]
+    async fn first_snippet_upload_only_fills_an_empty_target_for_its_instance() {
+        let db = temp_db_path("first-snippet-upload");
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let provider = SnippetProvider::GitLab;
+        let first = Some("https://first.example");
+        let second = Some("https://second.example");
+        let key = snippet_provider_storage_key(provider, first).unwrap();
+        assert!(storage.load_snippet_sync_id(&key).await.unwrap().is_none());
+        // The upload started with no ID. Another window completes a migration before the receipt arrives.
+        storage.save_snippet_migration_state(&key, "44", "42", "hash", None).await.unwrap();
+        let migrated = storage.load_snippet_sync_state(&key).await.unwrap();
+        assert!(!super::initialize_snippet_sync_id_for_instance(&storage, provider, first, "43").await.unwrap());
+        assert_eq!(storage.load_snippet_sync_state(&key).await.unwrap(), migrated);
+        assert!(super::initialize_snippet_sync_id_for_instance(&storage, provider, second, "invalid").await.is_err());
+        assert!(super::initialize_snippet_sync_id_for_instance(&storage, provider, second, "43").await.unwrap());
+        assert_eq!(
+            snippet_sync_settings_for_instance(&storage, provider, second).await.unwrap().snippet_id.as_deref(),
+            Some("43")
+        );
+        // Explicit edits still replace or clear an existing selection.
+        save_snippet_sync_id_for_instance(&storage, provider, first, Some("45")).await.unwrap();
+        assert_eq!(storage.load_snippet_sync_id(&key).await.unwrap().as_deref(), Some("45"));
+        save_snippet_sync_id_for_instance(&storage, provider, first, None).await.unwrap();
+        assert!(super::initialize_snippet_sync_id_for_instance(&storage, provider, first, "46").await.unwrap());
+        let current = storage.load_snippet_sync_state(&key).await.unwrap();
+        assert_eq!(current.snippet_id.as_deref(), Some("46"));
+        assert_eq!(current.pending_cleanup, migrated.pending_cleanup);
+        drop(storage);
+        std::fs::remove_file(db).ok();
     }
 
     #[tokio::test]

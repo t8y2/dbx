@@ -513,6 +513,22 @@ pub async fn save_snippet_sync_id(
     Ok(Json(()))
 }
 
+pub async fn initialize_snippet_sync_id(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<SaveSnippetSyncIdRequest>,
+) -> Result<Json<bool>, AppError> {
+    let id = req.snippet_id.as_deref().ok_or_else(|| AppError::from("Missing snippet ID"))?;
+    dbx_core::cloud_sync::initialize_snippet_sync_id_for_instance(
+        &state.app.storage,
+        req.provider,
+        req.instance_url.as_deref(),
+        id,
+    )
+    .await
+    .map(Json)
+    .map_err(AppError::from)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetrySnippetCleanupRequest {

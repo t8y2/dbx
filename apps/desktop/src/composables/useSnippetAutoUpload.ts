@@ -1,7 +1,7 @@
 import { onMounted, onUnmounted } from "vue";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { appendDebugLog } from "@/lib/backend/debugLog";
-import { snippetPassphraseStatus, snippetSyncSettings, snippetSyncUpload, snippetTokenStatus, type SnippetSyncConfig, type SnippetSyncSummary } from "@/lib/backend/api";
+import { initializeSnippetSyncId, snippetPassphraseStatus, snippetSyncSettings, snippetSyncUpload, snippetTokenStatus, type SnippetSyncConfig, type SnippetSyncSummary } from "@/lib/backend/api";
 import {
   isSnippetAutoUploadProtected,
   markSnippetAutoUploadProtected,
@@ -9,6 +9,7 @@ import {
   readSnippetAutoUploadSelection,
   readSnippetRemoteContentHash,
   SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT,
+  type SnippetAutoUploadConfig,
   withSnippetSyncLock,
   writeSnippetAutoUploadFields,
   writeSnippetLastSuccessfulUpload,
@@ -33,17 +34,24 @@ export function prepareManualSnippetSync({ provider, instanceUrl, snippetId, rep
     // Only migration has already persisted its new ID at this point.
     const saved = await snippetSyncSettings(provider, instanceUrl).catch(() => undefined);
     const expectedSavedId = replaceLegacySnippet ? id : snippetId;
-    const current = currentAccount();
-    const active = readSnippetAutoUploadConfig();
-    const sameAccount = current.provider === provider && current.instanceUrl === instanceUrl && active.provider === provider && active.instanceUrl === instanceUrl;
-    const savedIdMatches = saved ? (saved.snippetId?.trim() || undefined) === expectedSavedId : !!replaceLegacySnippet;
-    const selected = sameAccount && current.snippetId === snippetId && savedIdMatches;
     const readHash = () => readSnippetRemoteContentHash(provider, instanceUrl, id);
+    const isCurrent = (active: SnippetAutoUploadConfig) => {
+      const current = currentAccount();
+      return current.provider === provider && current.instanceUrl === instanceUrl && current.snippetId === snippetId && active.provider === provider && active.instanceUrl === instanceUrl;
+    };
+    let savedIdMatches = saved ? (saved.snippetId?.trim() || undefined) === expectedSavedId : !!replaceLegacySnippet;
+    if (!snippetId && savedIdMatches) {
+      // Another window can fill the empty slot after the settings read.
+      // Only the winner may adopt the new ID and authorize its export selection.
+      savedIdMatches = isCurrent(readSnippetAutoUploadConfig()) && !readHash() && (await initializeSnippetSyncId(provider, id, instanceUrl).catch(() => false));
+    }
+    const active = readSnippetAutoUploadConfig();
+    const selected = savedIdMatches && isCurrent(active);
     if (readSourceHash() !== baseline || (id !== snippetId && readHash())) return false;
     // A new baseline authorizes the next timer run. If the saved target cannot
     // be verified, it might use an old export selection. Protected versions are
     // still recorded because their marker blocks automatic uploads.
-    if (!hasSecrets && (!saved || (replaceLegacySnippet && !selected))) return selected;
+    if (!hasSecrets && (!saved || (id !== snippetId && !selected))) return selected;
     writeSnippetRemoteContentHash(provider, instanceUrl, id, summary.remoteContentHash);
     const protectedHash = hasSecrets && readHash() === summary.remoteContentHash ? summary.remoteContentHash : undefined;
     if (protectedHash) markSnippetAutoUploadProtected(provider, instanceUrl, id, protectedHash);

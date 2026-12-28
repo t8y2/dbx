@@ -536,6 +536,7 @@ export const forgetSnippetSavedPassphrase = forward("forgetSnippetSavedPassphras
 export const snippetSyncSettings = forward("snippetSyncSettings");
 export const snippetSyncInspect = forward("snippetSyncInspect");
 export const saveSnippetSyncId = forward("saveSnippetSyncId");
+export const initializeSnippetSyncId = forward("initializeSnippetSyncId");
 export const retrySnippetLegacyCleanup = forward("retrySnippetLegacyCleanup");
 export const snippetSyncUpload = forward("snippetSyncUpload");
 export const snippetSyncDownload = forward("snippetSyncDownload");

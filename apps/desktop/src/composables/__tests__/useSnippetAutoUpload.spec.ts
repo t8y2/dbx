@@ -4,7 +4,7 @@ import { appendDebugLog } from "@/lib/backend/debugLog";
 import { isSnippetAutoUploadProtected, markSnippetAutoUploadProtected, readSnippetAutoUploadConfig, readSnippetRemoteContentHash, writeSnippetAutoUploadFields, writeSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import { prepareManualSnippetSync, useSnippetAutoUpload } from "../useSnippetAutoUpload";
 
-const api = vi.hoisted(() => ({ snippetSyncSettings: vi.fn(), snippetTokenStatus: vi.fn(), snippetSyncUpload: vi.fn() }));
+const api = vi.hoisted(() => ({ snippetSyncSettings: vi.fn(), initializeSnippetSyncId: vi.fn(), snippetTokenStatus: vi.fn(), snippetSyncUpload: vi.fn() }));
 vi.mock("vue", () => ({ onMounted: () => {}, onUnmounted: () => {} }));
 vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: {} }) }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn() }));
@@ -237,10 +237,12 @@ it("keeps a manually refreshed snapshot protected until a credential-free versio
 
 it("recognizes a protected first upload when the service assigns the ID", async () => {
   const create = { ...account, snippetId: undefined };
-  api.snippetSyncSettings.mockResolvedValue({}); // The dialog saves the first ID after accepting the response.
+  api.snippetSyncSettings.mockResolvedValue({});
+  api.initializeSnippetSyncId.mockResolvedValueOnce(true);
   writeSnippetAutoUploadFields("gitlab", instance, { enabled: false, intervalMinutes: 5 });
   const record = prepareManualSnippetSync(create, () => create);
   expect(await record({ ...manualResult, snippetId: "43" }, true)).toBe(true);
+  expect(api.initializeSnippetSyncId).toHaveBeenCalledWith("gitlab", "43", instance);
   expect(isSnippetAutoUploadProtected("gitlab", instance, "43")).toBe(true);
   expect(isSnippetAutoUploadProtected(...target)).toBe(false);
 });

@@ -220,6 +220,7 @@ import {
   saveSnippetSavedToken,
   saveSnippetSavedPassphrase,
   saveSnippetSyncId,
+  initializeSnippetSyncId,
   retrySnippetLegacyCleanup,
   snippetSyncDownload,
   snippetSyncInspect,
@@ -6377,8 +6378,16 @@ async function refreshSnippetSyncSettings(provider = snippetProvider.value, inst
     }
     const legacyId = provider === "gitlab" ? undefined : localStorage.getItem(`dbx-snippet-id-${provider}`)?.trim();
     if (legacyId) {
-      await saveSnippetSyncId(provider, legacyId);
+      const initialized = await initializeSnippetSyncId(provider, legacyId);
       localStorage.removeItem(`dbx-snippet-id-${provider}`);
+      if (!initialized) {
+        const current = await snippetSyncSettings(provider);
+        if (isCurrent()) {
+          snippetId.value = current.snippetId || "";
+          pendingLegacyCleanupId.value = current.legacyCleanupRequiredId || "";
+        }
+        return;
+      }
     }
     if (!isCurrent()) return;
     snippetId.value = legacyId || "";
@@ -7133,7 +7142,6 @@ async function confirmSyncSelection(selection: SyncSelection) {
           snippetId.value = summary.snippetId;
           writeSnippetAutoUploadSelection(config.provider, config.instanceUrl, selection);
           writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
-          if (!config.snippetId) await persistSnippetSyncId();
           return message;
         },
         false,

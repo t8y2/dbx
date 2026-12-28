@@ -6,7 +6,7 @@
 //! of hard-coding `if locale.starts_with("zh")` branches at every call site.
 //!
 //! Coverage follows the existing native-UI precedent (`tray_menu_labels_for_locale`
-//! in `lib.rs`): Simplified Chinese, Traditional Chinese and English are
+//! in `lib.rs`): Simplified Chinese, Traditional Chinese, French and English are
 //! translated; every other locale falls back to English. The frontend locales
 //! remain the authoritative translation source for in-app text.
 //!
@@ -79,6 +79,16 @@ const ZH_TW: StartupMessages = StartupMessages {
     recovery_disabled: "【DBX 無法啟動】\n主視窗沒有顯示，且目前環境沒有繼續自動嘗試相容啟動方式。\n\n請把啟動日誌寄給維護者排查，點「是」開啟日誌所在資料夾：\n{{log}}",
 };
 
+const FR: StartupMessages = StartupMessages {
+    title: "DBX n'a pas pu démarrer",
+    download_page_url: "https://dbxio.com/en",
+    missing_runtime: "【DBX n'a pas pu démarrer】\nWebView2 est manquant, DBX ne peut donc pas afficher sa fenêtre.\n\nTéléchargez le paquet hors ligne Windows 10 depuis le site de DBX et installez-le (le paquet hors ligne inclut WebView2, aucune connexion Internet requise). Cliquez sur Oui pour ouvrir la page de téléchargement :\n{{url}}\n\nSi le problème persiste, envoyez ce journal au mainteneur :\n{{log}}",
+    damaged_runtime: "【DBX n'a pas pu démarrer】\nLe runtime WebView2 est endommagé, DBX ne peut donc pas afficher sa fenêtre.\n\nTéléchargez le paquet hors ligne Windows 10 depuis le site de DBX et installez-le (il inclut WebView2 et le répare pendant l'installation). Cliquez sur Oui pour ouvrir la page de téléchargement :\n{{url}}\n\nSi le problème persiste, envoyez ce journal au mainteneur :\n{{log}}",
+    outdated_runtime: "Votre version de WebView2 Runtime est trop ancienne pour démarrer DBX.\n\nVersion détectée : {{version}}\nVersion requise : {{minimum}} ou ultérieure\n\nOuvrez le site de DBX et choisissez l'installeur intranet Windows 10. Il inclut WebView2, vous n'avez donc pas besoin d'un installeur séparé. Sous Windows 7, choisissez l'installeur dédié Windows 7. Cliquez sur Oui pour ouvrir la page de téléchargement.\n{{url}}\n\nSi DBX ne démarre toujours pas, envoyez ce journal au mainteneur.\n{{log}}",
+    compatibility_failed: "DBX a essayé plusieurs méthodes de compatibilité au démarrage, mais la fenêtre principale ne s'est toujours pas affichée.\n\nSi le WebView2 Runtime du système ne peut pas démarrer, par exemple parce qu'un logiciel de sécurité le bloque, essayez l'installeur dédié Windows 7 pour x64 depuis le site de DBX. Il fonctionne avec le WebView2 Runtime inclus.\n{{url}}\n\nCliquez sur Oui pour trouver le journal de démarrage et l'envoyer au mainteneur.\n{{log}}",
+    recovery_disabled: "【DBX n'a pas pu démarrer】\nLa fenêtre principale ne s'est pas affichée et les nouvelles tentatives automatiques de compatibilité sont désactivées dans cet environnement.\n\nEnvoyez ce journal au mainteneur pour diagnostic. Cliquez sur Oui pour ouvrir le dossier du journal :\n{{log}}",
+};
+
 /// Normalize a BCP-47-ish locale tag and pick a catalog. Unknown locales fall
 /// back to English, matching the existing native-UI behaviour.
 pub(crate) fn messages_for_locale(locale: &str) -> &'static StartupMessages {
@@ -94,6 +104,9 @@ pub(crate) fn messages_for_locale(locale: &str) -> &'static StartupMessages {
             return &ZH_TW;
         }
         return &ZH_CN;
+    }
+    if normalized == "fr" || normalized.starts_with("fr-") {
+        return &FR;
     }
     &EN
 }
@@ -115,6 +128,13 @@ mod tests {
         assert_eq!(messages_for_locale("zh-TW").title, "DBX 無法啟動");
         assert_eq!(messages_for_locale("zh-HK").title, "DBX 無法啟動");
         assert_eq!(messages_for_locale("zh-Hant").title, "DBX 無法啟動");
+    }
+
+    #[test]
+    fn french_locales_are_translated() {
+        assert_eq!(messages_for_locale("fr-FR").title, "DBX n'a pas pu démarrer");
+        assert_eq!(messages_for_locale("fr_FR").title, "DBX n'a pas pu démarrer");
+        assert_eq!(messages_for_locale("fr").title, "DBX n'a pas pu démarrer");
     }
 
     #[test]
@@ -140,6 +160,7 @@ mod tests {
         for (locale, offline_package, win7_package) in [
             ("zh-CN", "Windows10内网环境安装包", "Win7 专用包"),
             ("zh-TW", "Windows 10 離線安裝套件", "Win7 專用套件"),
+            ("fr-FR", "installeur intranet Windows 10", "installeur dédié Windows 7"),
             ("en-US", "Windows 10 intranet installer", "Windows 7 dedicated installer"),
         ] {
             let messages = messages_for_locale(locale);
@@ -155,9 +176,12 @@ mod tests {
 
     #[test]
     fn compatibility_failure_shows_dbx_download_and_keeps_log_instructions() {
-        for (locale, package) in
-            [("zh-CN", "Win7 专用包"), ("zh-TW", "Win7 專用套件"), ("en-US", "dedicated Windows 7 installer")]
-        {
+        for (locale, package) in [
+            ("zh-CN", "Win7 专用包"),
+            ("zh-TW", "Win7 專用套件"),
+            ("fr-FR", "installeur dédié Windows 7"),
+            ("en-US", "dedicated Windows 7 installer"),
+        ] {
             let messages = messages_for_locale(locale);
             let log_path = r"C:\logs\startup.log";
             let rendered = messages.render(messages.compatibility_failed, log_path, messages.download_page_url);
@@ -172,13 +196,14 @@ mod tests {
     fn download_page_follows_the_message_language() {
         assert_eq!(messages_for_locale("zh-CN").download_page_url, "https://dbxio.com/cn");
         assert_eq!(messages_for_locale("zh-TW").download_page_url, "https://dbxio.com/cn");
+        assert_eq!(messages_for_locale("fr-FR").download_page_url, "https://dbxio.com/en");
         assert_eq!(messages_for_locale("en-US").download_page_url, "https://dbxio.com/en");
         assert_eq!(messages_for_locale("").download_page_url, "https://dbxio.com/en");
     }
 
     #[test]
     fn every_catalog_has_no_untranslated_placeholders_missing() {
-        for messages in [&super::EN, &super::ZH_CN, &super::ZH_TW] {
+        for messages in [&super::EN, &super::ZH_CN, &super::ZH_TW, &super::FR] {
             for template in [
                 messages.missing_runtime,
                 messages.damaged_runtime,

@@ -2,12 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Compartment, EditorState, Prec } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, keymap } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import * as langSql from "@codemirror/lang-sql";
+import { syntaxTree } from "@codemirror/language";
 import { Loader2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import { createSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { createPlDebugEditorExtension, refreshPlDebugEditorEffect } from "@/lib/editor/codemirrorPlDebugEditor";
 import { createPlDebugStepKeyBindings, type PlDebugStepCommand } from "@/lib/editor/plDebugStepShortcut";
 import { editorFontTheme, loadEditorTheme } from "@/lib/editor/editorThemes";
@@ -213,6 +215,9 @@ async function mountEditor() {
   editorView = null;
   const settings = settingsStore.editorSettings;
   const databaseType = sessionDatabaseType();
+  // Built synchronously: this editor is remounted on every debug step, and the
+  // mount must not wait on another lazy import.
+  const sqlFunctionHighlight = createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree });
   const theme = await loadEditorTheme(settings.theme, isDark.value ? "dark" : "light", currentCustomThemeColors(), themePalette.value);
   if (generation !== mountGeneration || host.value !== element) return;
   const state = EditorState.create({
@@ -222,6 +227,7 @@ async function mountEditor() {
       basicSetup,
       EditorState.readOnly.of(true),
       langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType) }),
+      sqlFunctionHighlight,
       theme,
       editorFontTheme(EditorView, settings.fontSize, settings.fontFamily, { fixedHeight: true, scrollable: true }),
       // 断点/当前行装饰放在主题之后，确保断点圆点与整行高亮不被编辑器主题覆盖。

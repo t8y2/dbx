@@ -127,6 +127,30 @@ describe("openTabsPersistence originalSql round-trip", () => {
     expect(restored.ddlViewer).toEqual(ddlViewer);
   });
 
+  it("persists DDL viewer displayMode while stripping transient raw/formatted caches (#16751)", () => {
+    const [restored] = roundTrip([
+      queryTab({
+        sourceView: true,
+        ddlViewer: {
+          schema: "public",
+          tableName: "users",
+          formatDialect: "postgres",
+          displayMode: "original",
+          originalSource: "CREATE TABLE users (id INT);",
+          formattedSource: "CREATE TABLE users (\n  id INT\n);",
+        },
+        sql: "CREATE TABLE users (id INT);",
+      }),
+    ]);
+
+    expect(restored.ddlViewer).toEqual({
+      schema: "public",
+      tableName: "users",
+      formatDialect: "postgres",
+      displayMode: "original",
+    });
+  });
+
   it("does not persist a pending object-source tab without its in-flight request", () => {
     const pending = queryTab({
       id: "pending-source",

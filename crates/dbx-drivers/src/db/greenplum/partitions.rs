@@ -758,43 +758,24 @@ pub(super) fn gp6_table_roots_page_sql(
 pub(super) fn gp6_partition_descendants_sql(table_objects_only: bool, has_relstorage: bool) -> String {
     let relation_kinds = if table_objects_only { "'r','f'" } else { "'r','v','m','f'" };
     let type_case = gp6_table_type_case_sql(has_relstorage);
+    // Classic catalogs store the root OID at every partition level, including on servers without recursive CTEs.
     format!(
-        "WITH RECURSIVE partition_tree AS ( \
-           SELECT i.inhrelid AS oid, \
-                  i.inhparent AS parent_oid, \
-                  COALESCE(pr.parruleord, 0) AS rule_ord, \
-                  ARRAY[i.inhparent, i.inhrelid]::oid[] AS path \
-           FROM pg_catalog.pg_inherits i \
-           JOIN pg_catalog.pg_partition_rule pr ON pr.parchildrelid = i.inhrelid \
-           JOIN pg_catalog.pg_partition pp ON pp.oid = pr.paroid AND NOT pp.paristemplate \
-           JOIN pg_catalog.pg_class child ON child.oid = i.inhrelid \
-           JOIN pg_catalog.pg_namespace child_n ON child_n.oid = child.relnamespace \
-           WHERE i.inhparent = ANY($2::oid[]) AND child_n.nspname = $1 \
-           UNION ALL \
-           SELECT i.inhrelid, \
-                  i.inhparent, \
-                  COALESCE(pr.parruleord, 0), \
-                  tree.path || i.inhrelid \
-           FROM partition_tree tree \
-           JOIN pg_catalog.pg_inherits i ON i.inhparent = tree.oid \
-           JOIN pg_catalog.pg_partition_rule pr ON pr.parchildrelid = i.inhrelid \
-           JOIN pg_catalog.pg_partition pp ON pp.oid = pr.paroid AND NOT pp.paristemplate \
-           JOIN pg_catalog.pg_class child ON child.oid = i.inhrelid \
-           JOIN pg_catalog.pg_namespace child_n ON child_n.oid = child.relnamespace \
-           WHERE child_n.nspname = $1 AND NOT i.inhrelid = ANY(tree.path) \
-         ) \
-         SELECT c.relname::text AS table_name, \
+        "SELECT c.relname::text AS table_name, \
                 {type_case} AS table_type, \
                 obj_description(c.oid) AS table_comment, \
                 pn.nspname::text AS parent_schema, \
                 pc.relname::text AS parent_name \
-         FROM partition_tree tree \
-         JOIN pg_catalog.pg_class c ON c.oid = tree.oid \
+         FROM pg_catalog.pg_partition pp \
+         JOIN pg_catalog.pg_partition_rule pr ON pr.paroid = pp.oid \
+         JOIN pg_catalog.pg_class c ON c.oid = pr.parchildrelid \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         JOIN pg_catalog.pg_class pc ON pc.oid = tree.parent_oid \
+         JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid AND i.inhseqno = 1 \
+         JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
          JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
-         WHERE n.nspname = $1 AND c.relkind IN ({relation_kinds}) \
-         ORDER BY tree.rule_ord, c.relname"
+         WHERE pp.parrelid = ANY($2::oid[]) AND NOT pp.paristemplate \
+           AND n.nspname = $1 AND pn.nspname = n.nspname \
+           AND c.relkind IN ({relation_kinds}) \
+         ORDER BY COALESCE(pr.parruleord, 0), c.relname"
     )
 }
 

@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
+import { getActivePinia } from "pinia";
 import { useI18n } from "vue-i18n";
-import { mqttGetBrokerInfo, mqttListTopics, mqttListSavedTopicConfigs, mqttGetMessages, mqttSubscribe, mqttUnsubscribe, mqttSaveTopicConfig, mqttDeleteTopicConfig, mqttClearMessages, mqttDeleteMessage } from "@/lib/backend/api";
+import { useConnectionStore } from "@/stores/connectionStore";
+import LightDropdown from "@/components/ui/LightDropdown.vue";
+import { mqttGetBrokerInfo, mqttListTopics, mqttListSavedTopicConfigs, mqttGetMessages, mqttSubscribe, mqttUnsubscribe, mqttSaveTopicConfig, mqttDeleteTopicConfig, mqttClearMessages, mqttDeleteMessage, mqttMessageRetentionMinutes } from "@/lib/backend/api";
 import type { MqttBrokerInfo, MqttSavedTopic, MqttTopicNode, MqttMessage, MqttMessageDirection, MqttQoS } from "@/types/mqtt";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import TopicTreeNode from "./TopicTreeNode.vue";
 import MqttPublishPanel from "./MqttPublishDialog.vue";
 import { decodePayload, PAYLOAD_ENCODINGS, PAYLOAD_ENCODING_LABELS, type PayloadEncoding } from "@/lib/mqtt/mqttPayloadCodec";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
-import { ChevronDown, ChevronUp, Copy, Pause, Play, Trash2 } from "@lucide/vue";
+import { ChevronDown, ChevronUp, Clock, Copy, ListFilter, Pause, Play, Trash2 } from "@lucide/vue";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
 
@@ -23,6 +26,7 @@ const { t } = useI18n();
 
 interface MqttTabUiState {
   selectedTopic?: string;
+  selectedMessageTopics?: string[];
   messagesPaused?: boolean;
   displayEncoding?: PayloadEncoding;
   topicSearch?: string;
@@ -42,6 +46,7 @@ interface MqttTabUiState {
 interface MqttMessagePreview extends MqttMessage {
   previewKey: string;
   payloadElementId: string;
+  collapseByDefault: boolean;
 }
 
 type MqttMessageDirectionFilter = "all" | MqttMessageDirection;
@@ -53,16 +58,29 @@ const MQTT_POLLING_INTERVAL_OPTIONS = [
   { value: 3000, label: "3s" },
   { value: 5000, label: "5s" },
 ] as const;
+const pollingIntervalItems = MQTT_POLLING_INTERVAL_OPTIONS.map((option) => ({ value: String(option.value), label: option.label }));
 
 const { initialState: restoredUiState, track: trackUiState } = useTabUiState<MqttTabUiState>({}, "MqttAdminConsole");
+const connectionStore = getActivePinia() ? useConnectionStore() : undefined;
+const connectionConnected = computed(() => (connectionStore ? connectionStore.connectedIds.has(props.connectionId) : null));
+const isConnectionDisconnected = () => connectionConnected.value === false;
+let refreshRevision = 0;
 
 const brokerInfo = ref<MqttBrokerInfo | null>(null);
 const savedTopics = ref<MqttSavedTopic[]>([]);
 const subscribedTopics = ref<[string, string][]>([]);
 const messages = ref<MqttMessage[]>([]);
-const collapsedMessageKeys = ref<Set<string>>(new Set());
+const unfilteredMessageTopics = ref<string[]>([]);
+const payloadCollapseOverrides = ref(new Map<string, boolean>());
 const noLocalSubscribe = ref(false);
-const selectedTopic = ref<string>(restoredUiState.selectedTopic ?? props.initialTopic ?? "");
+const initialTopic = restoredUiState.selectedTopic ?? props.initialTopic;
+const selectedMessageTopics = ref(restoredUiState.selectedMessageTopics ?? (initialTopic ? [initialTopic] : []));
+const selectedTopic = computed({
+  get: () => (selectedMessageTopics.value.length === 1 ? selectedMessageTopics.value[0]! : ""),
+  set: (topic: string) => {
+    selectedMessageTopics.value = topic ? [topic] : [];
+  },
+});
 const publishInitialTopic = ref(selectedTopic.value);
 const publishTopic = ref(selectedTopic.value);
 const loading = ref(true);
@@ -73,6 +91,7 @@ const messageListRef = ref<HTMLElement | null>(null);
 const contextMenuMessage = ref<MqttMessagePreview | null>(null);
 const messagesPaused = ref(restoredUiState.messagesPaused ?? false);
 const displayEncoding = ref<PayloadEncoding>(restoredUiState.displayEncoding ?? "plaintext");
+const encodingOptions = PAYLOAD_ENCODINGS.map((value) => ({ value, label: PAYLOAD_ENCODING_LABELS[value], role: "menuitemradio" as const }));
 const topicSearch = ref(restoredUiState.topicSearch ?? "");
 const payloadSearch = ref(restoredUiState.payloadSearch ?? "");
 const messageDirectionFilter = ref<MqttMessageDirectionFilter>(restoredUiState.messageDirectionFilter ?? "all");
@@ -85,7 +104,21 @@ const formNoLocal = ref(restoredUiState.formNoLocal ?? false);
 const formEnabled = ref(restoredUiState.formEnabled ?? true);
 const editingTopic = ref<string | null>(restoredUiState.editingTopic ?? null);
 const MQTT_PUBLISH_PANEL_COLLAPSED_STORAGE_KEY = "dbx-mqtt-publish-panel-collapsed";
-const MQTT_MESSAGE_HISTORY_LIMIT = 400;
+const MQTT_MESSAGE_HISTORY_LIMIT = 1000;
+const MAX_RETENTION_MINUTES = 10_080;
+const showRetentionDialog = ref(false);
+const retentionDraft = ref<number | string>("");
+const loadingRetention = ref(false);
+const savingRetention = ref(false);
+const retentionError = ref<string | null>(null);
+const validRetentionMinutes = computed(() => {
+  const value = retentionDraft.value;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_RETENTION_MINUTES) return null;
+  return value;
+});
+const MQTT_INLINE_PAYLOAD_LIMIT = 600;
+const MQTT_INLINE_PAYLOAD_LINE_LIMIT = 8;
+let pollingMessages = false;
 const publishPanelCollapsed = ref(restoredUiState.publishPanelCollapsed ?? safeLocalStorageGet(MQTT_PUBLISH_PANEL_COLLAPSED_STORAGE_KEY) === "true");
 
 const subscriptionDialogDragOffset = ref({ x: 0, y: 0 });
@@ -107,6 +140,7 @@ const subscriptionDialogContentStyle = computed(() => {
 
 trackUiState(() => ({
   selectedTopic: selectedTopic.value,
+  selectedMessageTopics: selectedMessageTopics.value,
   messagesPaused: messagesPaused.value,
   displayEncoding: displayEncoding.value,
   topicSearch: topicSearch.value,
@@ -131,6 +165,10 @@ function suggestPublishTopic(topic: string, force = false) {
 
 const connected = computed(() => brokerInfo.value?.connected ?? false);
 const mqtt5 = computed(() => brokerInfo.value?.protocolVersion?.includes("5") ?? false);
+const hasPendingEnabledSubscriptions = computed(() => {
+  const active = new Set(subscribedTopics.value.map(([topic]) => topic));
+  return savedTopics.value.some((config) => config.enabled !== false && !active.has(config.topic));
+});
 
 function buildTopicTree(topics: MqttSavedTopic[]): MqttTopicNode {
   const root: MqttTopicNode = { name: "root", fullPath: "", children: [], isLeaf: false };
@@ -182,7 +220,8 @@ const messagePreviews = computed<MqttMessagePreview[]>(() => {
     const occurrence = identityOccurrences.get(identity) ?? 0;
     identityOccurrences.set(identity, occurrence + 1);
     const previewKey = `${identity}-${occurrence}`;
-    return { ...msg, previewKey, payloadElementId: `mqtt-message-payload-${previewKey}` };
+    const collapseByDefault = msg.payloadText == null ? msg.payloadBase64.length > Math.ceil(MQTT_INLINE_PAYLOAD_LIMIT / 3) * 4 : msg.payloadText.length > MQTT_INLINE_PAYLOAD_LIMIT || msg.payloadText.split("\n", MQTT_INLINE_PAYLOAD_LINE_LIMIT + 1).length > MQTT_INLINE_PAYLOAD_LINE_LIMIT;
+    return { ...msg, previewKey, payloadElementId: `mqtt-message-payload-${previewKey}`, collapseByDefault };
   });
 });
 
@@ -197,26 +236,63 @@ const filteredMessages = computed(() => {
   return directionFilteredMessages.value.filter((msg) => messagePayloadText(msg).toLowerCase().includes(query));
 });
 
+const messageTopicOptions = computed(() => {
+  const topics = new Set([...subscribedTopics.value.map(([topic]) => topic), ...selectedMessageTopics.value, ...unfilteredMessageTopics.value, ...messages.value.map((message) => message.topic)]);
+  const aliases = new Map(savedTopics.value.filter((config) => config.alias).map((config) => [config.topic, config.alias]));
+  return [
+    { value: "", label: t("connection.mqttAllMessages"), role: "menuitemradio" as const },
+    ...Array.from(topics, (topic) => ({
+      value: topic,
+      label: aliases.has(topic) ? `${aliases.get(topic)} (${topic})` : topic,
+      role: "menuitemcheckbox" as const,
+    })),
+  ];
+});
+
+const messageScopeLabel = computed(() => (selectedMessageTopics.value.length ? t("connection.mqttMessagesForTopic", { topic: selectedMessageTopics.value.join(", ") }) : t("connection.mqttAllMessages")));
+
+function toggleMessageTopic(topic: string) {
+  const current = selectedMessageTopics.value;
+  selectedMessageTopics.value = !topic ? [] : current.includes(topic) ? current.filter((item) => item !== topic) : [...current, topic];
+  void refreshData();
+}
+
+function getMessagesForTopics(topics: string[]) {
+  return mqttGetMessages(props.connectionId, topics.length > 1 ? topics : topics[0], MQTT_MESSAGE_HISTORY_LIMIT) as Promise<MqttMessage[]>;
+}
+
+function updateMessages(nextMessages: MqttMessage[], topicFiltered: boolean) {
+  messages.value = nextMessages;
+  if (!topicFiltered) {
+    unfilteredMessageTopics.value = [...new Set(nextMessages.map((message) => message.topic))];
+  }
+}
+
 async function refreshData() {
+  const revision = ++refreshRevision;
+  const topics = selectedMessageTopics.value;
   try {
     const [info, active, configs, msgs] = await Promise.all([
       mqttGetBrokerInfo(props.connectionId) as Promise<MqttBrokerInfo>,
       mqttListTopics(props.connectionId) as Promise<[string, string][]>,
       mqttListSavedTopicConfigs(props.connectionId) as Promise<MqttSavedTopic[]>,
-      mqttGetMessages(props.connectionId, selectedTopic.value || undefined, MQTT_MESSAGE_HISTORY_LIMIT) as Promise<MqttMessage[]>,
+      getMessagesForTopics(topics),
     ]);
+    if (revision !== refreshRevision || selectedMessageTopics.value !== topics) return;
     brokerInfo.value = info;
     subscribedTopics.value = active;
-    savedTopics.value = configs.map((config) => ({ ...config, enabled: config.enabled !== false, noLocal: config.noLocal === true }));
-    messages.value = msgs;
+    const normalizedSavedTopics = configs.map((config) => ({ ...config, enabled: config.enabled !== false, noLocal: config.noLocal === true }));
+    savedTopics.value = normalizedSavedTopics;
+    connectionStore?.syncMqttSavedTopics(props.connectionId, normalizedSavedTopics);
+    updateMessages(msgs, topics.length > 0);
     error.value = null;
     void nextTick(() => {
       if (messageListRef.value) messageListRef.value.scrollTop = 0;
     });
   } catch (e) {
-    error.value = String(e);
+    if (revision === refreshRevision && selectedMessageTopics.value === topics) error.value = String(e);
   } finally {
-    loading.value = false;
+    if (revision === refreshRevision && selectedMessageTopics.value === topics) loading.value = false;
   }
 }
 
@@ -253,6 +329,8 @@ async function handleDelete(config: MqttSavedTopic) {
     if (selectedTopic.value === config.topic) {
       selectedTopic.value = "";
       suggestPublishTopic("");
+    } else if (selectedMessageTopics.value.includes(config.topic)) {
+      selectedMessageTopics.value = selectedMessageTopics.value.filter((topic) => topic !== config.topic);
     }
     await refreshData();
   } catch (e) {
@@ -391,11 +469,6 @@ function handleTopicClick(topic: string) {
   void refreshData();
 }
 
-function handleMessageClick(topic: string) {
-  if (messagesPaused.value) return;
-  handleTopicClick(topic);
-}
-
 function handleMessagePublished() {
   void refreshData();
 }
@@ -405,11 +478,41 @@ function togglePublishPanel() {
   safeLocalStorageSet(MQTT_PUBLISH_PANEL_COLLAPSED_STORAGE_KEY, String(publishPanelCollapsed.value));
 }
 
+async function openRetentionDialog() {
+  showRetentionDialog.value = true;
+  loadingRetention.value = true;
+  retentionError.value = null;
+  retentionDraft.value = "";
+  try {
+    retentionDraft.value = await mqttMessageRetentionMinutes(props.connectionId);
+  } catch (e) {
+    retentionError.value = String(e);
+  } finally {
+    loadingRetention.value = false;
+  }
+}
+
+async function saveMessageRetention() {
+  const minutes = validRetentionMinutes.value;
+  if (minutes === null || savingRetention.value) return;
+  savingRetention.value = true;
+  retentionError.value = null;
+  try {
+    await mqttMessageRetentionMinutes(props.connectionId, minutes);
+    showRetentionDialog.value = false;
+    if (!messagesPaused.value) await refreshData();
+  } catch (e) {
+    retentionError.value = String(e);
+  } finally {
+    savingRetention.value = false;
+  }
+}
+
 async function handleClearMessages() {
   try {
     await mqttClearMessages(props.connectionId);
-    messages.value = [];
-    collapsedMessageKeys.value = new Set();
+    updateMessages([], false);
+    payloadCollapseOverrides.value.clear();
   } catch (e) {
     error.value = String(e);
   }
@@ -427,10 +530,13 @@ async function deleteMessage(msg: MqttMessagePreview) {
   try {
     await mqttDeleteMessage(props.connectionId, msg);
     const index = messagePreviews.value.findIndex((candidate) => candidate.previewKey === msg.previewKey);
-    if (index !== -1) messages.value.splice(index, 1);
-    const nextCollapsedMessageKeys = new Set(collapsedMessageKeys.value);
-    nextCollapsedMessageKeys.delete(msg.previewKey);
-    collapsedMessageKeys.value = nextCollapsedMessageKeys;
+    if (index !== -1) {
+      updateMessages(
+        messages.value.filter((_, messageIndex) => messageIndex !== index),
+        selectedMessageTopics.value.length > 0,
+      );
+    }
+    payloadCollapseOverrides.value.delete(msg.previewKey);
   } catch (e) {
     error.value = String(e);
   }
@@ -454,17 +560,37 @@ function openMessageContextMenu(event: MouseEvent, msg: MqttMessagePreview, open
 function startPolling() {
   stopPolling();
   pollingTimer.value = setInterval(async () => {
-    if (messagesPaused.value) return;
+    const refreshPendingSubscriptions = hasPendingEnabledSubscriptions.value && !isConnectionDisconnected();
+    if (pollingMessages || savingRetention.value || (messagesPaused.value && !refreshPendingSubscriptions)) return;
+    pollingMessages = true;
+    const topics = selectedMessageTopics.value;
+    const revision = refreshRevision;
     try {
-      const nextMessages = (await mqttGetMessages(props.connectionId, selectedTopic.value || undefined, MQTT_MESSAGE_HISTORY_LIMIT)) as MqttMessage[];
-      if (!messagesPaused.value) messages.value = nextMessages;
+      if (refreshPendingSubscriptions) {
+        const [info, active] = await Promise.all([mqttGetBrokerInfo(props.connectionId) as Promise<MqttBrokerInfo>, mqttListTopics(props.connectionId) as Promise<[string, string][]>]);
+        if (revision === refreshRevision && !isConnectionDisconnected()) {
+          brokerInfo.value = info;
+          subscribedTopics.value = active;
+        }
+      }
+      if (!messagesPaused.value) {
+        const nextMessages = await getMessagesForTopics(topics);
+        if (revision === refreshRevision && !messagesPaused.value && selectedMessageTopics.value === topics) {
+          updateMessages(nextMessages, topics.length > 0);
+        }
+      }
     } catch {
       /* ignore polling errors */
+    } finally {
+      pollingMessages = false;
     }
   }, pollingIntervalMs.value);
 }
 
-function handlePollingIntervalChange() {
+function handlePollingIntervalChange(value: string) {
+  const option = MQTT_POLLING_INTERVAL_OPTIONS.find((option) => String(option.value) === value);
+  if (!option) return;
+  pollingIntervalMs.value = option.value;
   startPolling();
 }
 
@@ -479,31 +605,22 @@ function toggleMessagesPaused() {
   messagesPaused.value = !messagesPaused.value;
 }
 
-function isMessagePayloadCollapsed(messageKey: string): boolean {
-  return collapsedMessageKeys.value.has(messageKey);
+function isMessagePayloadCollapsed(msg: MqttMessagePreview): boolean {
+  return payloadCollapseOverrides.value.get(msg.previewKey) ?? msg.collapseByDefault;
 }
 
-function toggleMessagePayload(messageKey: string) {
-  const nextCollapsedMessageKeys = new Set(collapsedMessageKeys.value);
-  if (nextCollapsedMessageKeys.has(messageKey)) nextCollapsedMessageKeys.delete(messageKey);
-  else nextCollapsedMessageKeys.add(messageKey);
-  collapsedMessageKeys.value = nextCollapsedMessageKeys;
-}
-
-function collapseAllMessagePayloads() {
-  const nextCollapsedMessageKeys = new Set(collapsedMessageKeys.value);
-  for (const msg of filteredMessages.value) nextCollapsedMessageKeys.add(msg.previewKey);
-  collapsedMessageKeys.value = nextCollapsedMessageKeys;
-}
-
-function expandAllMessagePayloads() {
-  if (filteredMessages.value.length === 0) {
-    collapsedMessageKeys.value = new Set();
-    return;
+function setMessagePayloadsCollapsed(items: MqttMessagePreview[], collapsed: boolean) {
+  for (const msg of items) {
+    if (msg.collapseByDefault === collapsed) payloadCollapseOverrides.value.delete(msg.previewKey);
+    else payloadCollapseOverrides.value.set(msg.previewKey, collapsed);
   }
-  const keysToExpand = new Set(filteredMessages.value.map((msg) => msg.previewKey));
-  const nextCollapsedMessageKeys = new Set([...collapsedMessageKeys.value].filter((key) => !keysToExpand.has(key)));
-  collapsedMessageKeys.value = nextCollapsedMessageKeys;
+}
+
+function collapseMessageOnEscape(event: KeyboardEvent, msg: MqttMessagePreview) {
+  if (isMessagePayloadCollapsed(msg)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  setMessagePayloadsCollapsed([msg], true);
 }
 
 function formatMessagePayload(msg: MqttMessage): string {
@@ -521,13 +638,25 @@ function formatMessageTimestamp(timestamp: number): string {
 watch(
   () => props.initialTopic,
   (topic) => {
-    if (topic !== undefined && topic !== selectedTopic.value) {
+    if (topic !== undefined && (topic !== selectedTopic.value || selectedMessageTopics.value.length > 1)) {
       selectedTopic.value = topic;
       suggestPublishTopic(topic, true);
       void refreshData();
     }
   },
 );
+
+watch(connectionConnected, (isConnected, wasConnected) => {
+  if (isConnected === false && wasConnected === true) {
+    refreshRevision += 1;
+    if (brokerInfo.value) {
+      brokerInfo.value = { ...brokerInfo.value, connected: false, subscriptionCount: 0 };
+    }
+    subscribedTopics.value = [];
+  } else if (isConnected === true && wasConnected === false) {
+    void refreshData();
+  }
+});
 
 onMounted(async () => {
   await refreshData();
@@ -548,6 +677,10 @@ onUnmounted(stopPolling);
         </span>
       </div>
       <div class="flex items-center gap-2">
+        <Button type="button" size="sm" variant="outline" :disabled="loadingRetention || savingRetention" data-testid="mqtt-message-retention" @click="openRetentionDialog">
+          <Clock class="h-3.5 w-3.5" />
+          {{ t("connection.mqttMessageRetention") }}
+        </Button>
         <Button size="sm" variant="outline" @click="refreshData">{{ t("connection.mqttRefresh") }}</Button>
         <Button size="sm" variant="outline" @click="handleClearMessages">{{ t("connection.mqttClearMessages") }}</Button>
       </div>
@@ -600,9 +733,21 @@ onUnmounted(stopPolling);
       <div class="flex min-w-0 flex-1 flex-col">
         <div class="flex min-h-0 flex-1 flex-col">
           <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-2 text-xs font-semibold uppercase text-muted-foreground">
-            <span v-if="selectedTopic" class="min-w-0 truncate">{{ t("connection.mqttMessagesForTopic", { topic: selectedTopic }) }}</span>
-            <span v-else class="min-w-0 truncate">{{ t("connection.mqttAllMessages") }}</span>
+            <span class="min-w-0 truncate" :title="messageScopeLabel">{{ messageScopeLabel }}</span>
             <div class="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+              <LightDropdown
+                model-value=""
+                :items="messageTopicOptions"
+                :selected-values="selectedMessageTopics.length ? selectedMessageTopics : ['']"
+                :aria-label="t('connection.mqttTopicFilter')"
+                :trigger-label="t('connection.mqttTopicFilter')"
+                :trigger-icon="ListFilter"
+                trigger-class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 text-[10px] font-normal normal-case hover:bg-muted"
+                :match-trigger-width="false"
+                :close-on-select="false"
+                :disabled="messageTopicOptions.length < 2"
+                @update:model-value="toggleMessageTopic"
+              />
               <div class="inline-flex h-6 shrink-0 items-center rounded-md border p-0.5" role="group" :aria-label="t('connection.mqttMessageDirectionFilterLabel')">
                 <button
                   type="button"
@@ -646,31 +791,51 @@ onUnmounted(stopPolling);
                 <template v-if="payloadSearch.trim() || messageDirectionFilter !== 'all'">{{ filteredMessages.length }} / {{ messages.length }}</template>
                 <template v-else>{{ messages.length }}</template>
               </span>
-              <select v-model="displayEncoding" class="h-6 rounded border bg-transparent px-1.5 text-[11px] text-muted-foreground outline-none">
-                <option v-for="enc in PAYLOAD_ENCODINGS" :key="enc" :value="enc">{{ PAYLOAD_ENCODING_LABELS[enc] }}</option>
-              </select>
-              <select
-                v-model.number="pollingIntervalMs"
-                data-testid="mqtt-refresh-interval"
-                class="h-6 rounded border bg-transparent px-1.5 text-[11px] text-muted-foreground outline-none"
+              <LightDropdown
+                :model-value="displayEncoding"
+                :items="encodingOptions"
+                :aria-label="t('connection.mqttPayloadEncoding')"
+                trigger-class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-normal normal-case text-muted-foreground hover:bg-muted"
+                :match-trigger-width="false"
+                @update:model-value="displayEncoding = $event as PayloadEncoding"
+              />
+              <LightDropdown
+                :model-value="String(pollingIntervalMs)"
+                :items="pollingIntervalItems"
+                trigger-class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-normal normal-case text-muted-foreground outline-none hover:bg-muted"
                 :aria-label="t('connection.mqttRefreshInterval')"
-                :title="t('connection.mqttRefreshInterval')"
-                @change="handlePollingIntervalChange"
-              >
-                <option v-for="option in MQTT_POLLING_INTERVAL_OPTIONS" :key="option.value" :value="option.value">
-                  {{ option.label }}
-                </option>
-              </select>
+                :trigger-title="t('connection.mqttRefreshInterval')"
+                :match-trigger-width="false"
+                @update:model-value="handlePollingIntervalChange"
+              />
               <Button size="sm" variant="ghost" class="h-6 gap-1 px-2 text-[11px] font-normal normal-case" :title="messagesPaused ? t('connection.mqttResumeMessages') : t('connection.mqttPauseMessages')" @click="toggleMessagesPaused">
                 <Play v-if="messagesPaused" class="h-3.5 w-3.5" />
                 <Pause v-else class="h-3.5 w-3.5" />
                 <span>{{ messagesPaused ? t("connection.mqttResumeMessages") : t("connection.mqttPauseMessages") }}</span>
               </Button>
-              <Button type="button" size="sm" variant="ghost" data-testid="mqtt-message-payload-collapse-all" class="h-6 gap-1 px-2 text-[11px] font-normal normal-case" :disabled="filteredMessages.length === 0" :title="t('connection.mqttCollapseAllPayloads')" @click="collapseAllMessagePayloads">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="mqtt-message-payload-collapse-all"
+                class="h-6 gap-1 px-2 text-[11px] font-normal normal-case"
+                :disabled="filteredMessages.length === 0"
+                :title="t('connection.mqttCollapseAllPayloads')"
+                @click="setMessagePayloadsCollapsed(filteredMessages, true)"
+              >
                 <ChevronUp class="h-3.5 w-3.5" />
                 <span>{{ t("connection.mqttCollapseAllPayloads") }}</span>
               </Button>
-              <Button type="button" size="sm" variant="ghost" data-testid="mqtt-message-payload-expand-all" class="h-6 gap-1 px-2 text-[11px] font-normal normal-case" :disabled="filteredMessages.length === 0" :title="t('connection.mqttExpandAllPayloads')" @click="expandAllMessagePayloads">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="mqtt-message-payload-expand-all"
+                class="h-6 gap-1 px-2 text-[11px] font-normal normal-case"
+                :disabled="filteredMessages.length === 0"
+                :title="t('connection.mqttExpandAllPayloads')"
+                @click="setMessagePayloadsCollapsed(filteredMessages, false)"
+              >
                 <ChevronDown class="h-3.5 w-3.5" />
                 <span>{{ t("connection.mqttExpandAllPayloads") }}</span>
               </Button>
@@ -697,40 +862,45 @@ onUnmounted(stopPolling);
                 v-for="msg in filteredMessages"
                 :key="msg.previewKey"
                 data-testid="mqtt-message"
-                class="w-full cursor-pointer border px-3 py-2 text-xs"
+                class="w-full border px-3 py-2 text-xs"
                 :class="
                   msg.direction === 'sent'
                     ? 'ml-auto max-w-[85%] rounded-l-md border-r-2 border-emerald-400 bg-emerald-50/70 hover:bg-emerald-100/70 dark:border-emerald-500 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50'
                     : 'mr-auto max-w-[85%] rounded-r-md border-l-2 border-blue-400 bg-blue-50/70 hover:bg-blue-100/70 dark:border-blue-500 dark:bg-blue-950/30 dark:hover:bg-blue-950/50'
                 "
-                @click="handleMessageClick(msg.topic)"
                 @contextmenu="openMessageContextMenu($event, msg, onContextMenu)"
               >
                 <div class="mb-0.5 flex items-center gap-2">
                   <span v-if="msg.direction === 'sent'" class="shrink-0 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">{{ t("connection.mqttSent") }}</span>
                   <span v-else class="shrink-0 text-[10px] font-bold text-blue-600 dark:text-blue-400">{{ t("connection.mqttReceived") }}</span>
-                  <span class="truncate font-mono font-medium text-blue-700 dark:text-blue-300">{{ msg.topic }}</span>
+                  <button type="button" class="truncate font-mono font-medium text-blue-700 enabled:hover:underline dark:text-blue-300" :disabled="messagesPaused" @click="handleTopicClick(msg.topic)">
+                    {{ msg.topic }}
+                  </button>
                   <span class="shrink-0 text-muted-foreground">QoS{{ msg.qos }}</span>
                   <span v-if="msg.retain" class="shrink-0 text-[10px] font-medium text-amber-600 dark:text-amber-400">{{ t("connection.mqttRetained") }}</span>
+                  <Button type="button" size="icon-xs" variant="ghost" data-testid="mqtt-message-copy-payload" class="ml-auto size-5 shrink-0" :aria-label="t('connection.mqttCopyPayload')" :title="t('connection.mqttCopyPayload')" @click="copyMessageValue(formatMessagePayload(msg))">
+                    <Copy class="size-3" />
+                  </Button>
                   <Button
                     type="button"
                     size="xs"
                     variant="ghost"
                     data-testid="mqtt-message-payload-toggle"
-                    class="ml-auto h-5 gap-0.5 px-1.5 text-[10px] font-normal"
-                    :title="isMessagePayloadCollapsed(msg.previewKey) ? t('connection.mqttExpandPayload') : t('connection.mqttCollapsePayload')"
-                    :aria-expanded="!isMessagePayloadCollapsed(msg.previewKey)"
+                    class="h-5 shrink-0 gap-0.5 px-1.5 text-[10px] font-normal"
+                    :title="isMessagePayloadCollapsed(msg) ? t('connection.mqttExpandPayload') : t('connection.mqttCollapsePayload')"
+                    :aria-expanded="!isMessagePayloadCollapsed(msg)"
                     :aria-controls="msg.payloadElementId"
-                    @click.stop="toggleMessagePayload(msg.previewKey)"
+                    @click.stop="setMessagePayloadsCollapsed([msg], !isMessagePayloadCollapsed(msg))"
+                    @keydown.esc="collapseMessageOnEscape($event, msg)"
                   >
-                    <ChevronDown v-if="isMessagePayloadCollapsed(msg.previewKey)" class="h-3 w-3" />
+                    <ChevronDown v-if="isMessagePayloadCollapsed(msg)" class="h-3 w-3" />
                     <ChevronUp v-else class="h-3 w-3" />
-                    <span>{{ isMessagePayloadCollapsed(msg.previewKey) ? t("connection.mqttExpandPayload") : t("connection.mqttCollapsePayload") }}</span>
+                    <span>{{ isMessagePayloadCollapsed(msg) ? t("connection.mqttExpandPayload") : t("connection.mqttCollapsePayload") }}</span>
                     <span class="sr-only">: {{ msg.topic }}</span>
                   </Button>
                 </div>
-                <div :id="msg.payloadElementId" data-testid="mqtt-message-payload" class="break-all whitespace-pre-wrap font-mono text-muted-foreground" :hidden="isMessagePayloadCollapsed(msg.previewKey)">
-                  <template v-if="!isMessagePayloadCollapsed(msg.previewKey)">{{ formatMessagePayload(msg) }}</template>
+                <div :id="msg.payloadElementId" data-testid="mqtt-message-payload" class="break-all whitespace-pre-wrap font-mono text-muted-foreground" :hidden="isMessagePayloadCollapsed(msg)">
+                  <template v-if="!isMessagePayloadCollapsed(msg)">{{ formatMessagePayload(msg) }}</template>
                 </div>
                 <time class="mt-1 block text-[10px] tabular-nums text-muted-foreground/70">{{ formatMessageTimestamp(msg.receivedAtMs) }}</time>
               </div>
@@ -740,6 +910,26 @@ onUnmounted(stopPolling);
         <MqttPublishPanel v-if="connected" v-show="!publishPanelCollapsed" :connection-id="connectionId" :initial-topic="publishInitialTopic" @topic-changed="publishTopic = $event" @published="handleMessagePublished" />
       </div>
     </div>
+
+    <Dialog v-model:open="showRetentionDialog">
+      <DialogContent class="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{{ t("connection.mqttMessageRetention") }}</DialogTitle>
+          <DialogDescription>{{ t("connection.mqttMessageRetentionHint") }}</DialogDescription>
+        </DialogHeader>
+        <form class="grid gap-4" @submit.prevent="saveMessageRetention">
+          <label class="grid gap-1.5 text-xs font-medium">
+            <span>{{ t("connection.mqttMessageRetentionMinutes") }}</span>
+            <input v-model.number="retentionDraft" data-testid="mqtt-message-retention-minutes" type="number" min="0" :max="MAX_RETENTION_MINUTES" step="1" class="h-8 rounded border bg-transparent px-2 text-xs" :disabled="loadingRetention || savingRetention" />
+          </label>
+          <p v-if="retentionError" role="alert" class="text-xs text-destructive">{{ retentionError }}</p>
+          <DialogFooter>
+            <Button type="button" variant="ghost" :disabled="savingRetention" @click="showRetentionDialog = false">{{ t("common.cancel") }}</Button>
+            <Button type="submit" :disabled="loadingRetention || savingRetention || validRetentionMinutes === null">{{ t("common.save") }}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
 
     <Dialog v-model:open="showSubscriptionDialog">
       <DialogContent :style="subscriptionDialogContentStyle" class="sm:max-w-md">

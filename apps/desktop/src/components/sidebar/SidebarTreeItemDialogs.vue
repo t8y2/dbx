@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
+import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import OracleViewRenamePreview from "@/components/objects/OracleViewRenamePreview.vue";
 import OracleRoutineRenamePreview from "@/components/objects/OracleRoutineRenamePreview.vue";
 import OracleTableRenamePreview from "@/components/objects/OracleTableRenamePreview.vue";
 import OraclePackageSaveAsDialog from "@/components/objects/OraclePackageSaveAsDialog.vue";
-import { structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
+import { structurePreviewDdlPreferences, structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
 import { computed, toRefs, watch } from "vue";
 import { AlertTriangle, Check, Loader2, Clipboard, Plus, Trash2, Upload } from "@lucide/vue";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -17,6 +18,14 @@ import { SidebarMongoIndexManagerDialog } from "./sidebarAsyncDialogs";
 
 const props = defineProps<{ controller: Record<string, any> }>();
 const emit = defineEmits<{ closed: [] }>();
+
+// #16698: the preview body and these switches now share one local source, so flipping
+// a switch re-renders this preview without rewriting the editor defaults every other
+// DDL surface reads.
+const previewDdlPreferences = structurePreviewDdlPreferences;
+function updatePreviewDdlPreferences(preferences: DdlTextPreferences) {
+  structurePreviewDdlPreferences.value = preferences;
+}
 const {
   node,
   t,
@@ -590,7 +599,7 @@ watch(
         <pre v-else class="max-h-[56vh] min-h-64 overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(structurePreviewSql)"></pre>
       </div>
       <DialogFooter>
-        <DdlStorageToggle :database-type="structurePreviewDdlStorageType" :disabled="isLoadingStructurePreview" class="mr-auto" />
+        <DdlStorageToggle :database-type="structurePreviewDdlStorageType" :disabled="isLoadingStructurePreview" :preferences="previewDdlPreferences" @update:preferences="updatePreviewDdlPreferences" class="mr-auto" />
         <Button variant="outline" @click="showStructurePreviewDialog = false">{{ t("dangerDialog.cancel") }}</Button>
         <Button variant="outline" :disabled="isLoadingStructurePreview || !structurePreviewSql" @click="copyStructurePreview">
           <Clipboard class="h-4 w-4" />

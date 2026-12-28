@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import ObjectIcon from "@/components/icons/ObjectIcon.vue";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
@@ -11,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import SearchableSelect from "@/components/ui/searchable-select/SearchableSelect.vue";
-import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import ConnectionPickerIcon from "@/components/icons/ConnectionPickerIcon.vue";
 import ConnectionGroupBadge from "@/components/connection/ConnectionGroupBadge.vue";
 import { useToast } from "@/composables/useToast";
 import FailureDetailsList from "@/components/sql-file/FailureDetailsList.vue";
@@ -23,6 +24,7 @@ import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { connectionIsEffectivelyReadOnly, ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { isSchemaAware, supportsDatabaseCreation, supportsSqlFileExecution, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
 import { buildCreateDatabaseSql } from "@/lib/database/createDatabaseSql";
+import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { formatError, isManualTransactionSessionExpired } from "@/lib/backend/errorUtils";
 import { fetchSqlFileTargetOptions, namespaceOptionsAreSchemas } from "@/composables/useDatabaseOptions";
@@ -46,6 +48,7 @@ import {
 } from "@/lib/backend/api";
 import { activeTabExternalSqlFileTarget, rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, unassociatedExternalSqlFileTarget, type ExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import type { SqlFileEncoding } from "@/lib/backend/tauri";
+import type { FileInfo } from "@tauri-apps/plugin-fs";
 import { TABLE_IMPORT_ENCODING_OPTIONS } from "@/lib/table/tableImport";
 import { isSqlFilePath } from "@/lib/sql/sqlFileOpen";
 import { isScrolledToBottom } from "./sqlFileProgressScroll";
@@ -56,7 +59,7 @@ import SqlFileProgressIndicator from "./SqlFileProgressIndicator.vue";
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 import { readSqlFileCloseOnSuccess, writeSqlFileCloseOnSuccess } from "@/lib/sql/sqlFileExecutionOptions";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Check, CheckSquare, FileCode, FolderOpen, Loader2, Play, Square, X } from "@lucide/vue";
+import { Check, FileCode, FolderOpen, Loader2, Play, X } from "@lucide/vue";
 
 const { t } = useI18n();
 const { toast } = useToast();
@@ -164,13 +167,17 @@ const schemaOptions = ref<string[]>([]);
 const loadingSchemas = ref(false);
 const targetSchema = ref("");
 const preferredTarget = ref<ExternalSqlFileTarget>();
-const continueOnError = ref(false);
+const continueOnError = ref(true);
 const skipRelationalConstraints = ref(false);
 const closeOnSuccess = ref(readSqlFileCloseOnSuccess());
 watch(closeOnSuccess, (enabled) => {
   writeSqlFileCloseOnSuccess(enabled);
 });
 const manualTransaction = ref(false);
+const manualTransactionHintId = useId();
+const mysqlDisableAutocommitHintId = useId();
+const resolveIncludesHintId = useId();
+const mysqlDisableAutocommit = ref(true);
 const txnSessionId = ref<string>();
 const commitUncertain = ref(false);
 const resolvingTransaction = ref(false);
@@ -289,7 +296,14 @@ const supportsRelationalConstraintBypass = computed(() => {
 
 const selectedConnection = computed(() => sqlConnections.value.find((c) => c.id === connectionId.value));
 const canUseManualTransaction = computed(() => supportsTransaction(selectedConnection.value?.db_type));
-const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value);
+const canDisableMysqlAutocommit = computed(() => {
+  const connection = selectedConnection.value;
+  const profile = connection?.driver_profile?.trim().toLowerCase();
+  return connection?.db_type === "mysql" && (!profile || profile === "mysql");
+});
+const creatingSqliteTarget = ref(false);
+let pendingSqliteTarget: { id: string; path: string; file: FileInfo | undefined } | undefined;
+const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value || creatingSqliteTarget.value);
 
 async function finishTransaction(commit: boolean) {
   const sessionId = txnSessionId.value;
@@ -340,7 +354,6 @@ async function finishTransaction(commit: boolean) {
 
 watch(manualTransaction, (enabled) => {
   if (enabled) {
-    continueOnError.value = false;
     skipRelationalConstraints.value = false;
   }
 });
@@ -463,11 +476,6 @@ function previewLineSummary(item: SqlFilePreview) {
   return previewIsTruncated(item) ? t("sqlFile.previewingFirstLines", { count }) : t("sqlFile.previewingLines", { count });
 }
 
-function connectionIconType(id: string) {
-  const config = store.getConfig(id);
-  return config?.driver_profile || config?.db_type || "mysql";
-}
-
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
   const units = ["KB", "MB", "GB"];
@@ -482,10 +490,11 @@ function formatBytes(bytes: number) {
 
 function formatElapsed(ms: number) {
   if (ms < 1000) return `${ms} ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)} s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m ${Math.round(seconds % 60)}s`;
+  // Round before picking the unit, so 59.96 s reads "1m 0s" and 119.6 s "2m 0s", never "60.0 s" or "1m 60s".
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)} s`;
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
 function statusLabel(status: SqlFileStatus | "idle") {
@@ -659,9 +668,10 @@ function resetState() {
   applyTarget(initialTarget);
   databaseOptions.value = [];
   loadingDatabases.value = false;
-  continueOnError.value = false;
+  continueOnError.value = true;
   skipRelationalConstraints.value = false;
   manualTransaction.value = false;
+  mysqlDisableAutocommit.value = true;
   closeOnSuccess.value = readSqlFileCloseOnSuccess();
   restoreSelectedTables.value = false;
   resetExecution();
@@ -717,6 +727,48 @@ async function createTargetDatabase() {
     toast(t("sqlFile.newDatabaseFailed", { message: formatError(error) }), { persistent: true });
   } finally {
     creatingDatabase.value = false;
+  }
+}
+
+async function createSqliteTarget() {
+  if (!isDesktopRuntime || executionLocked.value) return;
+  creatingSqliteTarget.value = true;
+  let savingConnectionId: string | undefined;
+  try {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const path = await save({
+      title: t("connection.createSqliteFile"),
+      defaultPath: pendingSqliteTarget?.path ?? "database.db",
+      filters: [{ name: "SQLite", extensions: SQLITE_DATABASE_FILE_EXTENSIONS }],
+    });
+    if (!path || !open.value) return;
+    const { stat, writeFile } = await import("@tauri-apps/plugin-fs");
+    const retry = pendingSqliteTarget?.path === path ? pendingSqliteTarget : undefined;
+    const original = retry?.file;
+    let file = original ? await stat(path).catch(() => undefined) : undefined;
+    // Retry only the empty file created by this dialog. All other paths still require exclusive creation.
+    const sameEmptyFile =
+      original && file?.isFile && file.size === 0 && (original.ino != null || original.birthtime != null) && file.dev === original.dev && file.ino === original.ino && file.birthtime?.getTime() === original.birthtime?.getTime() && file.mtime?.getTime() === original.mtime?.getTime();
+    if (!sameEmptyFile) {
+      await writeFile(path, new Uint8Array(), { createNew: true });
+      file = await stat(path).catch(() => undefined);
+    }
+    const id = retry?.id ?? uuid();
+    const name = path.split(/[/\\]/).pop() || "database.db";
+    pendingSqliteTarget = { id, path, file };
+    savingConnectionId = id;
+    await store.addConnection({ id, name, db_type: "sqlite", host: path, port: 0, username: "", password: "", database: "main" }, null);
+    pendingSqliteTarget = undefined;
+    savingConnectionId = undefined;
+    if (!open.value) return;
+    applyTarget({ connectionId: id, database: "main" });
+    console.debug("[DBX][sql-file:sqlite-target-created]", { connectionId: id });
+    toast(t("sqlFile.newDatabaseCreated", { name }), 3000);
+  } catch (error) {
+    if (savingConnectionId) console.warn("[DBX][sql-file:sqlite-target-save-failed]", { connectionId: savingConnectionId });
+    toast(t("sqlFile.newDatabaseFailed", { message: formatError(error) }), { persistent: true });
+  } finally {
+    creatingSqliteTarget.value = false;
   }
 }
 
@@ -1048,8 +1100,9 @@ async function startExecution() {
           filePath: executionPaths[0]!,
           encoding: encoding.value,
           resolveIncludes: canResolveIncludes.value && resolveIncludes.value,
-          continueOnError: continueOnError.value,
+          continueOnError: !manualTransaction.value && continueOnError.value,
           ...(txnSessionId.value ? { txnSessionId: txnSessionId.value } : {}),
+          ...(canDisableMysqlAutocommit.value && !manualTransaction.value && mysqlDisableAutocommit.value ? { mysqlDisableAutocommit: true } : {}),
           ...(restoreSelectedTables.value ? { selectedTables: selectedTables.value.map((table) => ({ ...table })) } : {}),
           partCooldownMs: previews.value.some((item) => item.packageFilePaths) ? 500 : 0,
           skipRelationalConstraints: skipRelationalConstraints.value,
@@ -1146,7 +1199,7 @@ async function cancelExecution() {
 }
 
 async function handleOpenChange(nextOpen: boolean) {
-  if (!nextOpen && (resolvingTransaction.value || (running.value && manualTransaction.value))) return;
+  if (!nextOpen && (creatingSqliteTarget.value || resolvingTransaction.value || (running.value && manualTransaction.value))) return;
   if (!nextOpen && txnSessionId.value) {
     if (!window.confirm(t("sqlFile.rollbackBeforeClose"))) return;
     if (!(await finishTransaction(false))) return;
@@ -1281,11 +1334,16 @@ watch(
 
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div class="space-y-1.5">
-              <Label class="text-xs">{{ t("sqlFile.connection") }}</Label>
+              <div class="flex items-center justify-between gap-2">
+                <Label class="text-xs">{{ t("sqlFile.connection") }}</Label>
+                <Button v-if="isDesktopRuntime" variant="ghost" size="sm" class="h-5 px-1.5 text-[11px]" data-sql-file-new-sqlite :disabled="executionLocked || selectingFile" @click="createSqliteTarget">
+                  {{ t("connection.createSqliteFile") }}
+                </Button>
+              </div>
               <Select v-model="connectionId" :disabled="executionLocked" data-sql-file-connection>
                 <SelectTrigger class="h-8 text-xs">
                   <div v-if="connectionId" class="flex items-center gap-1.5 min-w-0">
-                    <DatabaseIcon :db-type="connectionIconType(connectionId)" class="w-3.5 h-3.5 shrink-0" />
+                    <ConnectionPickerIcon :connection="selectedConnection" class="w-3.5 h-3.5 shrink-0" />
                     <span class="truncate">{{ selectedConnection?.name ?? connectionId }}</span>
                   </div>
                   <SelectValue v-else :placeholder="t('sqlFile.selectConnection')" />
@@ -1293,7 +1351,7 @@ watch(
                 <SelectContent position="popper">
                   <SelectItem v-for="c in sqlConnections" :key="c.id" :value="c.id">
                     <div class="flex min-w-0 items-center gap-1.5">
-                      <DatabaseIcon :db-type="c.driver_profile || c.db_type" class="w-3.5 h-3.5 shrink-0" />
+                      <ConnectionPickerIcon :connection="c" class="w-3.5 h-3.5 shrink-0" />
                       <ConnectionGroupBadge :connection-id="c.id" />
                       <span class="min-w-0 flex-1 truncate">{{ c.name }}</span>
                     </div>
@@ -1310,6 +1368,7 @@ watch(
                 </Button>
               </div>
               <SearchableSelect
+                :object-kind="namespacePickerListsSchemas ? 'SCHEMA' : 'DATABASE'"
                 v-if="databaseOptions.length"
                 v-model="targetNamespace"
                 :options="databaseOptions"
@@ -1372,7 +1431,7 @@ watch(
               <div class="max-h-44 overflow-y-auto border rounded-md p-2 text-xs">
                 <label v-for="table in filteredBackupTables" :key="tableKey(table)" class="flex min-w-0 items-center gap-2 py-1">
                   <input type="checkbox" :checked="selectedTableKeys.has(tableKey(table))" :disabled="executionLocked" @change="toggleTable(table)" />
-                  <span class="min-w-0 break-all">{{ tableLabel(table) }}</span>
+                  <ObjectIcon kind="TABLE" /><span class="min-w-0 break-all">{{ tableLabel(table) }}</span>
                 </label>
                 <p v-if="filteredBackupTables.length === 0" class="text-muted-foreground">{{ t("sqlFile.noBackupTables") }}</p>
               </div>
@@ -1385,31 +1444,39 @@ watch(
             {{ t("sqlFile.options") }}
           </div>
 
-          <label v-if="canUseManualTransaction" class="flex items-center gap-2 text-xs">
-            <input v-model="manualTransaction" type="checkbox" :disabled="executionLocked" />
-            {{ t("toolbar.manualTransaction") }}
+          <div v-if="canUseManualTransaction" class="space-y-1">
+            <label class="flex items-center gap-2 text-xs">
+              <input v-model="manualTransaction" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked" :aria-describedby="manualTransaction ? manualTransactionHintId : undefined" />
+              <span>{{ t("toolbar.manualTransaction") }}</span>
+            </label>
+            <p v-if="manualTransaction" :id="manualTransactionHintId" class="ps-5.5 text-xs text-muted-foreground">{{ t("sqlFile.manualTransactionHint") }}</p>
+          </div>
+          <div v-if="canDisableMysqlAutocommit && !manualTransaction" class="space-y-1">
+            <label class="flex items-center gap-2 text-xs">
+              <input v-model="mysqlDisableAutocommit" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked" :aria-describedby="mysqlDisableAutocommit ? mysqlDisableAutocommitHintId : undefined" />
+              <span>{{ t("sqlFile.mysqlDisableAutocommit") }}</span>
+            </label>
+            <p v-if="mysqlDisableAutocommit" :id="mysqlDisableAutocommitHintId" class="ps-5.5 text-xs text-muted-foreground">{{ t("sqlFile.mysqlDisableAutocommitHint") }}</p>
+          </div>
+          <div v-if="isDesktopRuntime" class="space-y-1">
+            <label class="flex items-center gap-2 text-xs">
+              <input v-model="resolveIncludes" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked || !canResolveIncludes" :aria-describedby="resolveIncludes ? resolveIncludesHintId : undefined" />
+              <span>{{ t("sqlFile.resolveIncludes") }}</span>
+            </label>
+            <p v-if="resolveIncludes" :id="resolveIncludesHintId" class="ps-5.5 text-xs text-muted-foreground">{{ t("sqlFile.resolveIncludesHint") }}</p>
+          </div>
+          <label class="flex items-center gap-2 text-xs">
+            <input :checked="!manualTransaction && continueOnError" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked || manualTransaction" @change="continueOnError = ($event.target as HTMLInputElement).checked" />
+            <span>{{ t("sqlFile.continueOnError") }}</span>
           </label>
-          <p v-if="manualTransaction" class="text-xs text-muted-foreground">{{ t("sqlFile.manualTransactionHint") }}</p>
-          <label v-if="isDesktopRuntime" class="flex items-center gap-2 text-xs">
-            <input v-model="resolveIncludes" type="checkbox" :disabled="executionLocked || !canResolveIncludes" />
-            {{ t("sqlFile.resolveIncludes") }}
+          <label v-if="supportsRelationalConstraintBypass" class="flex items-center gap-2 text-xs">
+            <input v-model="skipRelationalConstraints" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked || manualTransaction" />
+            <span>{{ t("sqlFile.skipRelationalConstraints") }}</span>
           </label>
-          <p v-if="resolveIncludes" class="text-xs text-muted-foreground">{{ t("sqlFile.resolveIncludesHint") }}</p>
-          <button type="button" class="flex items-center gap-2 text-xs text-left" :disabled="executionLocked || manualTransaction" @click="continueOnError = !continueOnError">
-            <CheckSquare v-if="continueOnError" class="w-3.5 h-3.5 text-primary shrink-0" />
-            <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-            {{ t("sqlFile.continueOnError") }}
-          </button>
-          <button v-if="supportsRelationalConstraintBypass" type="button" class="flex items-center gap-2 text-xs text-left" :disabled="executionLocked || manualTransaction" @click="skipRelationalConstraints = !skipRelationalConstraints">
-            <CheckSquare v-if="skipRelationalConstraints" class="w-3.5 h-3.5 text-primary shrink-0" />
-            <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-            {{ t("sqlFile.skipRelationalConstraints") }}
-          </button>
-          <button type="button" class="flex items-center gap-2 text-xs text-left" :disabled="executionLocked" @click="closeOnSuccess = !closeOnSuccess">
-            <CheckSquare v-if="closeOnSuccess" class="w-3.5 h-3.5 text-primary shrink-0" />
-            <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-            {{ t("sqlFile.closeOnSuccess") }}
-          </button>
+          <label class="flex items-center gap-2 text-xs">
+            <input v-model="closeOnSuccess" type="checkbox" class="size-3.5 shrink-0 accent-primary" :disabled="executionLocked" />
+            <span>{{ t("sqlFile.closeOnSuccess") }}</span>
+          </label>
         </div>
 
         <div v-if="running || terminalStatus !== 'idle' || progress" class="min-w-0 space-y-3">

@@ -14,6 +14,7 @@ export interface DocumentBrowserDataSnapshot {
   documents: Record<string, unknown>[];
   copyDocuments: Record<string, unknown>[];
   copyDocumentsAvailable: boolean;
+  pageSourceIndexes?: number[];
   gridColumns: string[];
   gridColumnTypes: string[];
   total?: number;

@@ -20,7 +20,15 @@ export interface DataGridFilterColumnsOptions {
 }
 
 export function dataGridFilterColumns(options: DataGridFilterColumnsOptions): DataGridFilterColumn[] {
-  const physicalColumns = options.tableColumns.map((columnInfo) => ({ name: columnInfo.name, columnInfo }));
+  const physicalColumns = options.tableColumns.map((columnInfo) => {
+    if (columnInfo.data_type.trim()) return { name: columnInfo.name, columnInfo };
+    const resultIndex = options.resultColumns.indexOf(columnInfo.name);
+    const resultType = resultIndex >= 0 ? options.resultColumnTypes?.[resultIndex]?.trim() : undefined;
+    return {
+      name: columnInfo.name,
+      columnInfo: resultType ? { ...columnInfo, data_type: resultType } : columnInfo,
+    };
+  });
   if (!usesImplicitIoTDBTreeTime(options)) return physicalColumns;
   return [{ name: "Time" }, ...physicalColumns];
 }

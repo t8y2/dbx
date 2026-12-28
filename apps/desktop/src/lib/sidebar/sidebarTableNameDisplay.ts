@@ -13,7 +13,12 @@ export function normalizeSidebarHiddenTablePrefixes(value: unknown): string[] {
   return prefixes.sort((a, b) => b.length - a.length);
 }
 
-export function sidebarDisplayTableName(name: string, prefixes: readonly string[]): string {
+export function sidebarHiddenTablePrefixLength(name: string, prefixes: readonly string[]): number {
   const prefix = [...prefixes].sort((a, b) => b.length - a.length).find((item) => name.startsWith(item) && name.length > item.length);
-  return prefix ? `...${name.slice(prefix.length)}` : name;
+  return prefix ? prefix.length : 0;
+}
+
+export function sidebarDisplayTableName(name: string, prefixes: readonly string[]): string {
+  const hiddenLength = sidebarHiddenTablePrefixLength(name, prefixes);
+  return hiddenLength > 0 ? `...${name.slice(hiddenLength)}` : name;
 }

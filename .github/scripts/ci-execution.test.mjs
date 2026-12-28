@@ -14,6 +14,7 @@ const environmentKeys = [
   "GOOS",
   "GOARCH",
   "GONOSUMDB",
+  "GOPROXY",
   "DBX_ZOOKEEPER_TEST_CONNECT_STRING",
   "DBX_ZOOKEEPER_TEST_AUTH_SCHEME",
   "DBX_ZOOKEEPER_TEST_USERNAME",
@@ -43,14 +44,14 @@ const tool = path.basename(process.argv[1]);
 const args = process.argv.slice(2);
 const env = Object.fromEntries(${JSON.stringify(environmentKeys)}.filter(name => process.env[name] !== undefined).map(name => [name, process.env[name]]));
 fs.appendFileSync(process.env.CI_STUB_LOG, JSON.stringify({tool,args,cwd:process.cwd(),env})+'\\n');
-if (process.env.CI_STUB_FAIL === tool) process.exit(23);
+if (process.env.CI_STUB_FAIL === tool) process.exit(Number(process.env.CI_STUB_STATUS || 23));
 if (tool === 'docker' && args.includes('taos')) console.log('| ready |');
 `,
     { mode: 0o755 },
   );
   for (const name of ["docker", "go", "cargo", "timeout", "curl", "sleep", "bash"]) symlinkSync(stub, path.join(binaries, name));
   try {
-    const env = { ...process.env, ...extraEnv, TMPDIR: directory, CI_STUB_LOG: log, PATH: `${binaries}${path.delimiter}${process.env.PATH}` };
+    const env = { ...process.env, CNB_BUILD_ID: "", ...extraEnv, TMPDIR: directory, CI_STUB_LOG: log, PATH: `${binaries}${path.delimiter}${process.env.PATH}` };
     return run(env, () =>
       readFileSync(log, "utf8")
         .trim()
@@ -86,6 +87,26 @@ for (const agent of goAgents) {
       if (agent.driver === "xugu") assert.ok(invocations.every((entry) => entry.env.GONOSUMDB === "gitee.com/XuguDB/go-xugu-driver"));
     }));
 }
+
+test("RocketMQ prefetch switches proxies only on timeout and runs the race tests once", () => {
+  const proxy = "https://goproxy.io|https://goproxy.cn,direct";
+  for (const status of [0, 124, 23]) {
+    withToolStubs((env, commands) => {
+      const result = spawnSync("/bin/bash", [".github/scripts/ci-agent-go.sh", "rocketmq", "rocketmq", "true"], { cwd: root, env, encoding: "utf8" });
+      const [prefetch, ...rest] = commands();
+      assert.equal(prefetch.tool, "timeout");
+      assert.equal(prefetch.env.GOPROXY, proxy);
+      assert.equal(result.status, status === 23 ? 23 : 0, result.stderr);
+      if (status === 23) assert.deepEqual(rest, []);
+      else {
+        assert.equal(rest.length, 2);
+        assert.deepEqual(rest[0].args, ["test", "-race", "./..."]);
+        assert.equal(rest[1].args[0], "build");
+        for (const call of rest) assert.equal(call.env.GOPROXY, status === 124 ? "https://goproxy.cn|https://goproxy.io,direct" : proxy);
+      }
+    }, { CNB_BUILD_ID: "fixture", GOPROXY: proxy, CI_STUB_FAIL: "timeout", CI_STUB_STATUS: String(status) });
+  }
+});
 
 for (const entry of integrationCases) {
   test(`live matrix retains ${entry.scenario}/${entry.version} commands without starting any container`, () =>

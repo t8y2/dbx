@@ -435,3 +435,42 @@ test("ignores transpose field scrolling when there is nothing to scroll", () => 
     0,
   );
 });
+
+test("transpose projects only the current record window, once per visible record", () => {
+  const reads: number[] = [];
+  const rows = buildVisibleTransposeRows<number>({
+    columns: ["first", "last"],
+    recordIndexes: [123, 99999],
+    records: (index) => {
+      reads.push(index);
+      return [index, -1, index + 2];
+    },
+    valueIndexes: [0, 2],
+    displayValue: String,
+  });
+  assert.deepEqual(reads, [123, 99999]);
+  assert.deepEqual(
+    rows[1].values.map((v) => [v.recordIndex, v.value]),
+    [
+      [123, 125],
+      [99999, 100001],
+    ],
+  );
+});
+
+test("variable width transpose uses bounded offset lookups even near the end of a large result", () => {
+  const n = 100000;
+  let reads = 0;
+  const offsets = new Proxy(
+    Array.from({ length: n + 1 }, (_, index) => 100 * index),
+    {
+      get(target, key, receiver) {
+        if (key !== "length") reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    },
+  );
+  const window = visibleTransposeRecordWindow({ totalRecords: n, scrollLeft: 9999500, viewportWidth: 450, pinnedWidth: 150, recordWidth: 100, recordOffsets: offsets, overscan: 0 });
+  assert.deepEqual(window, { start: 99995, end: 99998, beforeWidth: 9999500, afterWidth: 200 });
+  assert.ok(reads < 45);
+});

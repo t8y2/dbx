@@ -47,12 +47,12 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Commit refreshed snapshot
         run: |
-          if git diff --quiet -- docs/data/contributors.json; then
+          if git diff --quiet -- docs/data/contributors.json docs/data/stars.json; then
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/data/contributors.json
+          git add docs/data/contributors.json docs/data/stars.json
           git commit -m "chore(docs): refresh contributor activity"
           # 抓取快照要跑十几分钟，期间 main 被其它合并推进时直推会被拒（fetch first）。
           # 先 rebase 到最新 main 再重试，避免每天定时任务留下一个红 run。

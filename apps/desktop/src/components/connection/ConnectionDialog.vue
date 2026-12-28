@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import ConnectionWatermarkSettings from "./ConnectionWatermarkSettings.vue";
 import type { ObjectDirective } from "vue";
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import VisibleNameTransfer from "@/components/common/VisibleNameTransfer.vue";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
@@ -65,7 +66,7 @@ import { REDIS_SCAN_PAGE_SIZE_DEFAULT, REDIS_SCAN_PAGE_SIZE_MIN, REDIS_SCAN_PAGE
 import { normalizeRedisKeyTemplates, redisKeyTemplatesToTextarea } from "@/lib/redis/redisKeyTemplates";
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
 import { REDIS_VALUE_PREVIEW_LIMIT_KIB_MAX, REDIS_VALUE_PREVIEW_LIMIT_KIB_MIN, normalizeRedisValuePreviewLimitKiB } from "@/lib/redis/redisValuePreviewLimit";
-import { normalizeGlobalConnectTimeoutSecs, normalizeGlobalQueryTimeoutSecs, useSettingsStore } from "@/stores/settingsStore";
+import { normalizeGlobalConnectTimeoutSecs, normalizeGlobalIdleDisconnectSecs, normalizeGlobalKeepaliveIntervalSecs, normalizeGlobalQueryTimeoutSecs, normalizeGlobalWriteTimeoutSecs, useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
 import PluginConnectionFields from "@/components/plugins/PluginConnectionFields.vue";
@@ -83,6 +84,7 @@ import {
 } from "@/lib/plugins/frontendPlugin";
 import type { PluginCenterFocus } from "@/lib/plugins/pluginCenterNavigation";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { getSqlFileDefaultSaveDirectory, saveSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
 import { isWindows } from "@/lib/backend/platform";
 import { applyCnosdbTenantToExternalConfig, CNOSDB_DEFAULT_TENANT, cnosdbTenantFromExternalConfig } from "@/lib/connection/cnosdbTenant";
 import { applyMeilisearchBasePathToExternalConfig, applyParsedConnectionUrl, externalBasePath, normalizeBasePath, normalizeMongoConnectionString, parseConnectionUrl } from "@/lib/connection/connectionUrl";
@@ -92,12 +94,13 @@ import { loadVisibleDatabasesPickerNames } from "@/lib/connection/visibleDatabas
 import { hasXuguConnectionDatabase } from "@/lib/connection/xuguDatabase";
 import { DEFAULT_WRITE_TIMEOUT_SECS, normalizeWriteTimeoutSecs } from "@/lib/sql/queryTimeout";
 import {
-  DEFAULT_IDLE_DISCONNECT_ENABLED_SECS,
+  DEFAULT_KEEPALIVE_INTERVAL_SECS,
   DEFAULT_MANUAL_TRANSACTION_TIMEOUT_SECS,
   DEFAULT_QUERY_TIMEOUT_SECS,
   MAX_CONNECT_TIMEOUT_SECS,
   MAX_IDLE_DISCONNECT_SECS,
   MAX_IDLE_TIMEOUT_SECS,
+  MAX_KEEPALIVE_INTERVAL_SECS,
   MAX_MANUAL_TRANSACTION_TIMEOUT_SECS,
   MAX_QUERY_TIMEOUT_SECS,
   MIN_MANUAL_TRANSACTION_TIMEOUT_SECS,
@@ -138,6 +141,9 @@ import { doltSystemTablesVisible, isDoltDriverProfile, setDoltSystemTablesVisibl
 import { SUNDB_DEFAULT_JDBC_DRIVER_CLASS, sundbJdbcDriverClass } from "@/lib/database/sundbDriverOptions";
 import { DamengJvmSystemPropertyError, damengJvmSystemPropertiesText, parseDamengJvmSystemProperties } from "@/lib/database/damengJvmOptions";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
+import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
+import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
 import { agentDriverInstallKey, appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, showAgentDriverInstallHint, type AgentDriverInstallState, type DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
 import { prestoSqlBuiltinDriverPaths } from "@/lib/database/prestoSqlBuiltinDriver";
@@ -146,21 +152,38 @@ import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEven
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { consulAgentAddressesMatch } from "@/lib/consul/agentTarget";
-import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError, isMysqlPasswordExpiredFailure } from "@/lib/connection/connectionErrorHints";
+import { isSameConnectionPasswordTarget } from "@/lib/connection/connectionPassword";
+import { transportLayerDefaultName as sharedTransportLayerDefaultName, transportRouteSegments } from "@/lib/connection/transportRoute";
 import { buildCassandraExternalConfig, cassandraTlsConfigFromExternalConfig, type CassandraTlsConfig } from "@/lib/connection/cassandraTlsOptions";
-import { savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupported, supportsMysqlTlsTab } from "@/lib/connection/mysqlTlsCapabilities";
+import { mysqlTlsServerName, savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupported, supportsMysqlTlsTab } from "@/lib/connection/mysqlTlsCapabilities";
 import { copyDialogPasswordFieldValue, preventDialogDocumentSelectAll } from "@/lib/connection/dialogTextSelection";
 import { postgresLegacyTlsEnabled, postgresTlsModeForForm, setPostgresLegacyTlsEnabled } from "@/lib/connection/postgresTlsMode";
 import { buildMqKafkaConnectionExtra, mqKafkaConnectionTarget, resolveMqKafkaConnectionSource, type MqKafkaConnectionSource } from "@/lib/connection/mqKafkaConnection";
 import { buildKafkaTlsSection, kafkaTlsFromExternalConfig, type KafkaTlsConfig } from "@/lib/connection/kafkaTlsOptions";
 import { assertCompleteDatabaseCategories, databaseSelectionForCategory } from "@/lib/connection/databaseCategoryOptions";
 import { loadConnectionPickerView, saveConnectionPickerView, type DbPickerView } from "@/lib/connection/connectionPickerViewPreference";
+import { loadConnectionPickerFavorites, saveConnectionPickerFavorites, toggleConnectionPickerFavorite } from "@/lib/connection/connectionPickerFavorites";
 import { buildRocketMqConfig, hydrateRocketMqConfig, isRocketMqConfigValid, rocketMqConnectionTarget } from "@/lib/connection/rocketmqConfig";
 import { normalizeRabbitmqAddresses, parseRabbitmqAddress } from "@/lib/connection/rabbitmqAddresses";
 import { pluginFieldHasValue as pluginFieldHasValueOf, pluginFieldIsRequired, pluginFieldIsVisible } from "@/lib/plugins/pluginFieldConditions";
-import { detectMqUiAuthKind, isMqAuthKindAllowedForSystem, type MqUiAuthKind } from "@/lib/connection/mqAuth";
+import { buildRabbitMqManagementAuth, detectMqUiAuthKind, isMqAuthKindAllowedForSystem, rabbitMqTestResults, type MqUiAuthKind } from "@/lib/connection/mqAuth";
 import { driverInstallProgressChannel, driverInstallProgressPercent, isDriverInstallProgressForOperation, requestAgentInstallCancellation, resolveAgentInstallOutcome, type DriverInstallProgress } from "@/lib/connection/driverInstallProgressUi";
 import { requiresSqlServerLegacyCompatibilityComponent, setSqlServerLegacyCompatibilityConfig, sqlServerUsesLegacyCompatibility, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
+import {
+  isValidSqlServerCertificateHostName,
+  setSqlServerAuthentication,
+  setSqlServerCaCertPath,
+  setSqlServerCertificateHostName,
+  setSqlServerTrustServerCertificate,
+  sqlServerAuthentication,
+  sqlServerCaCertPath,
+  sqlServerCertificateHostName,
+  sqlServerTrustServerCertificate,
+  sqlServerUsesWindowsAuthentication,
+  sqlServerWindowsTlsEncryptionDisabled,
+  type SqlServerAuthentication,
+} from "@/lib/connection/sqlServerAuthentication";
 import { parseSqlServerHostPort, resolveSqlServerPortSubmission } from "@/lib/sqlserver/sqlServerHostPort";
 import { normalizeNacosConsoleUrl, normalizeNacosEndpoint, normalizeNacosMetricsUrl, parseNacosManagedNamespaces } from "@/lib/nacos/nacosAdmin";
 import { loadReadableNacosNamespaces, nacosNamespaceIdentity, normalizeNacosNamespaceSelection } from "@/lib/nacos/nacosNamespaceVisibility";
@@ -194,7 +217,9 @@ import {
   ShieldAlert,
   ShieldCheck,
   Square,
+  Star,
   Trash2,
+  X,
 } from "@lucide/vue";
 import { buildDraftVisibleDatabasesConnectionId, connectionCanChooseVisibleDatabases, visibleObjectFiltersNeedReset } from "@/lib/connection/connectionVisibleDatabases";
 import { initialVisibleDatabaseDialogSelection, resolveVisibleDatabaseSaveAction, visibleDatabaseFilterShowsNothing, visibleDatabasePatternMatches, visibleDatabasePatternsWithoutMatchAll } from "@/components/sidebar/visibleDatabasesDialogState";
@@ -273,8 +298,12 @@ import {
 type DbOption = Omit<ConnectionPickerOption, "category"> & { category?: DbCategoryKey; plugin?: boolean; pluginId?: string; pluginIcon?: string };
 type DbCategoryKey = ConnectionProfileCategory | "plugins";
 type DbCategory = { key: DbCategoryKey; title: string; options: DbOption[] };
+// "favorites" is a virtual view derived from the real categories; it must never
+// enter dbCategoryMetadata or the category completeness assertion.
+type DbPickerCategoryKey = DbCategoryKey | "favorites";
+type DbPickerCategory = Omit<DbCategory, "key"> & { key: DbPickerCategoryKey };
 type DialogStep = "select" | "config";
-export type ConfigTab = "connection" | "advanced" | "tls" | "transport";
+export type ConfigTab = "connection" | "advanced" | "tls" | "transport" | "parameters";
 type ProductionScope = "connection" | "databases";
 type MqTokenSigningMode = "none" | "hs256" | "rs256";
 type NacosAuthKind = NacosAuthConfig["kind"];
@@ -311,13 +340,11 @@ const IGNITE_CONNECTION_PROFILES: ReadonlyArray<{ value: IgniteConnectionProfile
   { value: "ignite3", title: "Ignite 3.x" },
 ];
 
-// The picker merges the Ignite 2.x/3.x cards into a single "Apache Ignite"
-// entry; the version is picked inside the connection form instead.
-const MERGED_PICKER_OPTION_FOR_TYPE: Record<string, string> = { ignite3: "ignite" };
+// These products expose one picker entry and select the profile inside the form.
+const MERGED_PICKER_OPTION_FOR_TYPE: Record<string, string> = { ignite3: "ignite", "polardb-postgres": "polardb" };
 const PICKER_SEARCH_ALIASES: Record<string, string[]> = {
   ignite: ["ignite3", "ignite 3"],
-  polardb: ["polar db"],
-  postgres: ["polardb for postgresql", "polardb postgresql", "polardb pg", "polar db"],
+  polardb: ["polar db", "polardb mysql", "polardb for mysql", "polardb for postgresql", "polardb postgresql", "polardb pg"],
 };
 
 type LegacyTransportFields = {
@@ -340,7 +367,7 @@ type LegacyTransportFields = {
 };
 type LegacyConnectionConfig = ConnectionConfig & LegacyTransportFields;
 type ConnectionForm = Omit<ConnectionConfig, "id">;
-type ConnectionTestState = ConnectionTestResult & { ok: boolean; scope?: "connection" | "ssh" };
+type ConnectionTestState = ConnectionTestResult & { ok: boolean; scope?: "connection" | "ssh"; rabbitmqEndpoints?: ReturnType<typeof rabbitMqTestResults> };
 type PluginActionStatus = { ok: boolean; message: string };
 type SaveConnectionOptions = { connectAfterSave?: boolean; closeOnSuccess?: boolean };
 
@@ -354,9 +381,14 @@ const showConnectionNotesInSidebar = computed({
 });
 const editGlobalConnectTimeoutSecs = ref(settingsStore.editorSettings.globalConnectTimeoutSecs);
 const editGlobalQueryTimeoutSecs = ref(settingsStore.editorSettings.globalQueryTimeoutSecs);
+const editGlobalWriteTimeoutSecs = ref(settingsStore.editorSettings.globalWriteTimeoutSecs);
+const editGlobalIdleDisconnectSecs = ref(settingsStore.editorSettings.globalIdleDisconnectSecs);
+const editGlobalKeepaliveIntervalSecs = ref(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
 const editRedisValuePreviewLimitKiB = ref(settingsStore.editorSettings.redisValuePreviewLimitKiB);
 const open = defineModel<boolean>("open", { default: false });
 const isDesktop = isTauriRuntime();
+const sqlSaveDirectory = ref("");
+let initialSqlSaveDirectory = "";
 
 const props = defineProps<{
   editConfig?: ConnectionConfig;
@@ -425,9 +457,10 @@ const pluginActionStatus = ref<PluginActionStatus | null>(null);
 const draftTestConnectionId = ref(uuid());
 const showVisibleDatabasesDialog = ref(false);
 const isLoadingVisibleDatabases = ref(false);
-const visibleDatabaseNames = ref<string[]>([]);
-const visibleDatabaseSelection = ref<Set<string>>(new Set());
-const visibleDatabaseSearchText = ref("");
+// Replaced wholesale, never mutated: shallow refs keep tens of thousands of
+// names (ProxySQL) out of deep reactivity.
+const visibleDatabaseNames = shallowRef<string[]>([]);
+const visibleDatabaseSelection = shallowRef<Set<string>>(new Set());
 const visibleDatabaseError = ref("");
 const visibleDatabaseShowSystem = ref(false);
 const showVisibleNacosNamespacesDialog = ref(false);
@@ -458,7 +491,7 @@ let testRunId = 0;
 let unlistenAgentInstallProgress: (() => void) | null = null;
 
 function initialConfigTab(): ConfigTab {
-  return props.initialTab ?? "connection";
+  return props.initialTab === "parameters" ? "connection" : (props.initialTab ?? "connection");
 }
 
 const defaultForm = (): ConnectionForm => ({
@@ -480,12 +513,16 @@ const defaultForm = (): ConnectionForm => ({
   connect_timeout_inherit: true,
   query_timeout_secs: settingsStore.editorSettings.globalQueryTimeoutSecs,
   query_timeout_inherit: true,
-  write_timeout_secs: DEFAULT_WRITE_TIMEOUT_SECS,
+  write_timeout_secs: settingsStore.editorSettings.globalWriteTimeoutSecs,
+  write_timeout_inherit: true,
+  mysql_connection_limit: 0,
   idle_timeout_secs: 60,
   manual_transaction_timeout_secs: DEFAULT_MANUAL_TRANSACTION_TIMEOUT_SECS,
   // 空闲自动断开默认不启用（0）。
-  idle_disconnect_secs: 0,
-  keepalive_interval_secs: 30,
+  idle_disconnect_secs: settingsStore.editorSettings.globalIdleDisconnectSecs,
+  idle_disconnect_inherit: true,
+  keepalive_interval_secs: settingsStore.editorSettings.globalKeepaliveIntervalSecs,
+  keepalive_interval_inherit: true,
   ssl: false,
   ca_cert_path: "",
   client_cert_path: "",
@@ -791,34 +828,32 @@ const gaussdbCountQueryDopComputed = computed<GaussdbCountQueryDop>({
   },
 });
 
-const gaussdbHostEntries = ref<GaussdbHostEntry[]>(parseGaussdbHosts(form.value.host, form.value.port));
+const showMultiHostList = computed(() => form.value.db_type === "gaussdb" || form.value.db_type === "opengauss");
+const multiHostEntries = ref<GaussdbHostEntry[]>(parseGaussdbHosts(form.value.host, form.value.port));
+const formWithCurrentEndpoints = computed(() => (showMultiHostList.value ? { ...form.value, ...serializeGaussdbHosts(multiHostEntries.value) } : form.value));
 
 watch(
-  () => form.value.db_type,
-  (dbType) => {
-    if (dbType === "gaussdb") {
-      gaussdbHostEntries.value = parseGaussdbHosts(form.value.host, form.value.port);
+  () => [form.value.db_type, form.value.host, form.value.port] as const,
+  ([, host, port]) => {
+    if (showMultiHostList.value) {
+      multiHostEntries.value = parseGaussdbHosts(host, port);
     }
   },
+  // Testing or saving can submit immediately after applying a pasted URL.
+  { flush: "sync" },
 );
 
-watch(
-  () => [form.value.host, form.value.port] as const,
-  ([host, port]) => {
-    if (form.value.db_type === "gaussdb") {
-      gaussdbHostEntries.value = parseGaussdbHosts(host, port);
-    }
-  },
-);
-
-function addGaussdbHostEntry() {
-  const lastPort = gaussdbHostEntries.value.length > 0 ? gaussdbHostEntries.value[gaussdbHostEntries.value.length - 1].port : 5432;
-  gaussdbHostEntries.value.push({ host: "", port: lastPort });
+function addMultiHostEntry() {
+  const entries = multiHostEntries.value;
+  const lastPort = entries[entries.length - 1]?.port ?? 5432;
+  entries.push({ host: "", port: lastPort });
+  resetTestState();
 }
 
-function removeGaussdbHostEntry(idx: number) {
-  if (gaussdbHostEntries.value.length <= 1) return;
-  gaussdbHostEntries.value.splice(idx, 1);
+function removeMultiHostEntry(idx: number) {
+  if (multiHostEntries.value.length <= 1) return;
+  multiHostEntries.value.splice(idx, 1);
+  resetTestState();
 }
 
 function resizeNoteTextarea() {
@@ -926,38 +961,14 @@ function handleHostPaste(event: ClipboardEvent) {
   }
 }
 
-const keepaliveEnabled = computed({
-  get: () => Number(form.value.keepalive_interval_secs) > 0,
-  set: (enabled: boolean) => {
-    if (enabled) {
-      const current = Number(form.value.keepalive_interval_secs);
-      form.value.keepalive_interval_secs = Number.isFinite(current) && current > 0 ? current : 30;
-    } else {
-      form.value.keepalive_interval_secs = 0;
-    }
-  },
-});
-
-const idleDisconnectEnabled = computed({
-  get: () => Number(form.value.idle_disconnect_secs) > 0,
-  set: (enabled: boolean) => {
-    if (enabled) {
-      const current = Number(form.value.idle_disconnect_secs);
-      form.value.idle_disconnect_secs = Number.isFinite(current) && current > 0 ? current : DEFAULT_IDLE_DISCONNECT_ENABLED_SECS;
-    } else {
-      form.value.idle_disconnect_secs = 0;
-    }
-  },
-});
-
 /**
  * 「空闲自动断开」的软校验：开启后阈值若不大于「保持连接间隔」，保活探测还没来得及跑一次，
  * 连接就已经被关掉了，等于保活白开。这里只提示、不阻止保存——两者相等或更短的组合仍有
  * 合理场景（例如用户只是不想要保活），不该把配置挡在门外。
  */
 const idleDisconnectKeepaliveWarning = computed(() => {
-  const idle = Number(form.value.idle_disconnect_secs);
-  const keepalive = Number(form.value.keepalive_interval_secs);
+  const idle = form.value.idle_disconnect_inherit === true ? Number(editGlobalIdleDisconnectSecs.value) : Number(form.value.idle_disconnect_secs);
+  const keepalive = form.value.keepalive_interval_inherit === true ? Number(editGlobalKeepaliveIntervalSecs.value) : Number(form.value.keepalive_interval_secs);
   return idle > 0 && keepalive > 0 && idle <= keepalive;
 });
 
@@ -983,9 +994,16 @@ const selectedJdbcDriverPath = ref("");
 const jdbcManualClasspathOpen = ref(false);
 const connectionUrlInput = ref("");
 const appliedConnectionUrlInput = ref("");
+const showConnectionUrlCopyConfirm = ref(false);
 const meilisearchHostInput = ref("");
 const appliedMeilisearchHostInput = ref("");
 const oracleTnsAdminPath = ref("");
+const oracleMode = computed(() => {
+  const mode = form.value.oracle_connection_type;
+  if (mode === "tns") return "tns";
+  if (mode === "sid" || mode === "descriptor_sid") return "sid";
+  return "service_name";
+});
 /** 每次进入 OCI 模式只提醒一次 Instant Client 目录，避免反复点“测试”时刷屏。 */
 const oracleOciClientPathReminded = ref(false);
 const oceanbaseSubMode = ref<"mysql" | "oracle">("mysql");
@@ -1012,7 +1030,10 @@ const damengJvmOptions = ref("");
 const dialogStep = ref<DialogStep>("select");
 const dbPickerView = ref<DbPickerView>(loadConnectionPickerView());
 const dbSearchQuery = ref("");
-const selectedDbCategory = ref<DbCategoryKey>("sql");
+const selectedDbCategory = ref<DbPickerCategoryKey>("sql");
+// Set by user interaction with the picker so a plugin-list load that finishes
+// later cannot move the category (and selection) away from what the user picked.
+const dbPickerTouchedSinceOpen = ref(false);
 const configTab = ref<ConfigTab>("connection");
 
 // 对话框拖动功能
@@ -1104,7 +1125,11 @@ const rocketMqFormFields = () => ({
 });
 const mqRabbitmqAddresses = ref("127.0.0.1:5672");
 const mqRabbitmqVirtualHost = ref("/");
+const mqRabbitmqSeparateManagement = ref(false);
+const mqRabbitmqManagementUsername = ref("");
+const mqRabbitmqManagementPassword = ref("");
 const mqKafkaBootstrapServers = ref("127.0.0.1:9092");
+const mqKafkaUseBootstrapForBrokers = ref(false);
 const mqKafkaZooKeeperServers = ref("");
 const mqKafkaSecurityProtocol = ref(MQ_KAFKA_SECURITY_PROTOCOL_AUTO);
 const mqKafkaSaslMechanism = ref("PLAIN");
@@ -1208,6 +1233,7 @@ const nacosTlsSkipVerify = ref(false);
 const nacosMetricsMode = ref<NacosMetricsMode>("auto");
 const nacosMetricsUrl = ref("");
 const nacosPageSize = ref(20);
+const nacosDefaultConfigGroup = ref("");
 let nacosScopeFingerprintBaseline = "";
 
 function currentNacosScopeFingerprint(): string {
@@ -1500,6 +1526,7 @@ function resetMqFields(config?: Partial<MqAdminConfig>) {
   mqAdminUrl.value = storedAdminUrl || (systemKind === "kafka" || systemKind === "rocketmq" || systemKind === "rabbitmq" ? "" : "http://127.0.0.1:8080");
   mqKafkaConnectionSource.value = resolveMqKafkaConnectionSource(extra);
   mqKafkaBootstrapServers.value = mqExtraString(extra, "bootstrapServers") || "127.0.0.1:9092";
+  mqKafkaUseBootstrapForBrokers.value = extra.useBootstrapForBrokers === true;
   mqKafkaZooKeeperServers.value = mqExtraString(extra, "zookeeperServers");
   const rocketmq = hydrateRocketMqConfig(config);
   mqRocketmqNamesrvAddr.value = rocketmq.namesrvAddr;
@@ -1510,6 +1537,10 @@ function resetMqFields(config?: Partial<MqAdminConfig>) {
   mqRocketmqManagementEnabled.value = rocketmq.managementEnabled;
   mqRabbitmqAddresses.value = mqExtraString(extra, "addresses") || "127.0.0.1:5672";
   mqRabbitmqVirtualHost.value = mqExtraString(extra, "virtualHost") || "/";
+  const managementAuth = systemKind === "rabbitmq" ? config?.managementAuth : undefined;
+  mqRabbitmqSeparateManagement.value = !!managementAuth;
+  mqRabbitmqManagementUsername.value = managementAuth?.username ?? "";
+  mqRabbitmqManagementPassword.value = managementAuth?.password ?? "";
   mqKafkaSecurityProtocol.value = mqExtraString(extra, "securityProtocol") || MQ_KAFKA_SECURITY_PROTOCOL_AUTO;
   mqKafkaSaslMechanism.value = mqExtraString(extra, "saslMechanism") || "PLAIN";
   mqKafkaKerberosPrincipal.value = parseJaasStringProperty(jaasConfig, "principal");
@@ -1633,6 +1664,7 @@ function resetNacosFields(config?: Partial<NacosAdminConfig>) {
   nacosMetricsMode.value = config?.metricsMode || "auto";
   nacosMetricsUrl.value = config?.metricsUrl || "";
   nacosPageSize.value = Number(config?.pageSize) > 0 ? Number(config?.pageSize) : 20;
+  nacosDefaultConfigGroup.value = typeof config?.defaultConfigGroup === "string" ? config.defaultConfigGroup : "";
   const auth = (config?.auth || { kind: "none" }) as NacosAuthConfig;
   nacosAuthKind.value = auth.kind || "none";
   nacosUsername.value = auth.username || "nacos";
@@ -2285,6 +2317,7 @@ function buildMqAdminConfig(): MqAdminConfig {
       bootstrapServers: mqKafkaBootstrapServers.value,
       zookeeperServers: mqKafkaZooKeeperServers.value,
       securityProtocol: configuredSecurityProtocol,
+      useBootstrapForBrokers: mqKafkaUseBootstrapForBrokers.value,
     });
     const securityProtocol = mqExtraString(extra, "securityProtocol");
     const saslMechanism = mqAuthKind.value === "kerberos" ? "GSSAPI" : mqKafkaSaslMechanism.value.trim();
@@ -2334,6 +2367,7 @@ function buildMqAdminConfig(): MqAdminConfig {
       systemKind: "rabbitmq",
       adminUrl: mqAdminUrl.value.trim(),
       auth: buildMqAuth(),
+      managementAuth: buildRabbitMqManagementAuth(mqRabbitmqSeparateManagement.value, mqRabbitmqManagementUsername.value, mqRabbitmqManagementPassword.value, t("connection.mqRabbitmqManagementRequired")),
       tlsSkipVerify: mqTlsSkipVerify.value || undefined,
       extra,
     };
@@ -2422,6 +2456,7 @@ function buildNacosAdminConfig(): NacosAdminConfig {
     metricsMode: nacosMetricsMode.value,
     metricsUrl,
     pageSize: Number(nacosPageSize.value) > 0 ? Number(nacosPageSize.value) : 20,
+    defaultConfigGroup: nacosDefaultConfigGroup.value.trim() || undefined,
   };
 }
 
@@ -2710,6 +2745,7 @@ async function installSqlServerLegacyCompatibilityComponentIfNeeded(): Promise<b
 
 async function setSqlServerDriverMode(mode: "auto" | "legacy") {
   if (form.value.db_type !== "sqlserver") return;
+  if (mode === "legacy" && sqlServerUsesWindowsAuthentication(form.value)) return;
   // The connection test may still be using the previous compatibility mode.
   resetTestState();
   if (mode === "auto") {
@@ -2765,7 +2801,7 @@ function applySavedDatabaseInfo(config: ConnectionConfig) {
 }
 
 function applySuccessfulConnectionTest(result: ConnectionTestResult, config: ConnectionConfig, sourceName: string) {
-  testResult.value = { ok: true, ...result };
+  testResult.value = { ok: true, ...result, rabbitmqEndpoints: rabbitMqTestResults(config.external_config as MqAdminConfig | undefined) };
   testedConfigFingerprint.value = connectionConfigFingerprint(config, sourceName);
   testedConfigId.value = config.id;
   testedGeneratedName.value = config.name;
@@ -3305,6 +3341,23 @@ function switchOceanbaseMode(mode: "mysql" | "oracle") {
   resetTestState();
 }
 
+function switchPolarDbProfile(profile: "polardb" | "polardb-postgres") {
+  if (selectedType.value === profile) return;
+  const previous = selectedProfile();
+  const next = driverProfiles[profile];
+  // Keep custom endpoints and credentials, but don't pass driver-specific options to the other protocol.
+  applyProfile(profile, true);
+  if (form.value.port === previous.port) form.value.port = next.port;
+  if (form.value.username === previous.user) form.value.username = next.user;
+  form.value.url_params = next.urlParams || "";
+  form.value.connection_string = undefined;
+  form.value.default_schema = undefined;
+  connectionUrlInput.value = "";
+  appliedConnectionUrlInput.value = "";
+  resetTestState();
+  resetVisibleSchemasState();
+}
+
 const gbaseFormProfile = computed(() => gbaseProfileFromConfig(form.value));
 
 function switchGbaseProfile(profile: GbaseProfile) {
@@ -3340,9 +3393,14 @@ function connectionUpdateExternalConfigPreserved(config: Pick<ConnectionConfig, 
 
 watch(
   [() => props.editConfig, open],
-  ([savedConfig, isOpen]) => {
+  ([savedConfig, isOpen], [, wasOpen]) => {
     const syncAction = connectionEditDraftSyncAction(savedConfig?.id ?? null, isOpen, editingId.value);
+    if (isDesktop && isOpen && (!wasOpen || syncAction !== "preserve")) {
+      initialSqlSaveDirectory = getSqlFileDefaultSaveDirectory(savedConfig?.id) ?? "";
+      sqlSaveDirectory.value = initialSqlSaveDirectory;
+    }
     if (syncAction === "preserve") return;
+    showConnectionUrlCopyConfirm.value = false;
     // Hydrate a detached edit draft before form watchers observe it. Do not
     // mutate the saved record or apply create defaults to an ID update. Only
     // flag the update as applied when the prefill really targeted this
@@ -3352,6 +3410,9 @@ watch(
     resetConnectionNoteVisibilityDraft(connectionNoteVisibilityDraft, settingsStore.editorSettings.sidebarShowConnectionNotes);
     editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
     editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
     editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
     if (syncAction === "hydrate" && config) {
       appliedConnectionUpdate = connectionUpdate;
@@ -3363,6 +3424,8 @@ watch(
       const oceanbasePatch = profile === "oceanbase" ? oceanbaseModeConnectionPatch(oceanbaseMode) : null;
       editingId.value = config.id;
       const profileConfig = driverProfiles[profile];
+      // Only the legacy MySQL-backed TDengine profile treated 6030 as a migration default.
+      const useTdengineDefaultPort = profile === "tdengine" && (config.port === 0 || (config.db_type === "mysql" && config.port === 6030));
       form.value = {
         name: config.name,
         note: config.note || "",
@@ -3372,7 +3435,7 @@ watch(
         ...savedMysqlTlsFormFields(config),
         agent_java_options: config.agent_java_options || [],
         host: config.db_type === "sqlserver" ? parseSqlServerHostPort(config.host, config.port).host : config.db_type === "h2" && h2FilePathFromJdbcUrl(config.connection_string) ? h2FilePathFromJdbcUrl(config.connection_string) : config.host,
-        port: config.db_type === "sqlserver" ? (parseSqlServerHostPort(config.host, config.port).port ?? config.port) : profile === "tdengine" && (config.port === 0 || config.port === 6030) ? 6041 : config.port,
+        port: config.db_type === "sqlserver" ? (parseSqlServerHostPort(config.host, config.port).port ?? config.port) : useTdengineDefaultPort ? CONNECTION_PROFILES.tdengine.port : config.port,
         username: config.username,
         password: config.password,
         // Show the index the backend actually connects with; legacy dirty values
@@ -3385,11 +3448,15 @@ watch(
         connect_timeout_inherit: config.connect_timeout_inherit === true,
         query_timeout_secs: config.query_timeout_inherit === true ? settingsStore.editorSettings.globalQueryTimeoutSecs : (config.query_timeout_secs ?? DEFAULT_QUERY_TIMEOUT_SECS),
         query_timeout_inherit: config.query_timeout_inherit === true,
-        write_timeout_secs: config.write_timeout_secs ?? DEFAULT_WRITE_TIMEOUT_SECS,
+        write_timeout_secs: config.write_timeout_inherit === true ? settingsStore.editorSettings.globalWriteTimeoutSecs : (config.write_timeout_secs ?? DEFAULT_WRITE_TIMEOUT_SECS),
+        write_timeout_inherit: config.write_timeout_inherit === true,
+        mysql_connection_limit: config.mysql_connection_limit ?? 0,
         idle_timeout_secs: config.idle_timeout_secs ?? 60,
         manual_transaction_timeout_secs: normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs),
-        idle_disconnect_secs: config.idle_disconnect_secs ?? 0,
-        keepalive_interval_secs: config.keepalive_interval_secs ?? 30,
+        idle_disconnect_secs: config.idle_disconnect_inherit === true ? settingsStore.editorSettings.globalIdleDisconnectSecs : (config.idle_disconnect_secs ?? 0),
+        idle_disconnect_inherit: config.idle_disconnect_inherit === true,
+        keepalive_interval_secs: config.keepalive_interval_inherit === true ? settingsStore.editorSettings.globalKeepaliveIntervalSecs : (config.keepalive_interval_secs ?? DEFAULT_KEEPALIVE_INTERVAL_SECS),
+        keepalive_interval_inherit: config.keepalive_interval_inherit === true,
         sysdba: config.sysdba || isOracleSysUser(config),
         oracle_oci_nls_lang: config.oracle_oci_nls_lang || "",
         oracle_oci_tns_admin: config.oracle_oci_tns_admin || "",
@@ -3519,6 +3586,7 @@ watch(
       customDriverName.value = isCustomCompatibleProfile() ? config.driver_label || "" : "";
       dialogStep.value = "config";
       configTab.value = initialConfigTab();
+      parameterEditorOpen.value = isOpen && props.initialTab === "parameters";
       if (connectionUpdate) {
         finishApplyingConnectionUpdate();
         if (connectionUpdate.source !== "plugin") submitUpdateIfAutoConfirmed(connectionUpdate);
@@ -3656,9 +3724,7 @@ function applyTunnelProfileSelection(value: unknown) {
 }
 
 function transportLayerDefaultName(layer: TransportLayerConfig, index: number): string {
-  if (layer.type === "proxy") return `Proxy ${index + 1}`;
-  if (layer.type === "http_tunnel") return t("connection.httpTunnelDefaultName", { index: index + 1 });
-  return t("connection.sshHopDefaultName", { index: index + 1 });
+  return sharedTransportLayerDefaultName(layer, index, t);
 }
 
 function transportLayerDisplayName(layer: TransportLayerConfig, index: number): string {
@@ -3671,10 +3737,7 @@ function transportLayerDisplayName(layer: TransportLayerConfig, index: number): 
   return layer.name?.trim() || target || transportLayerDefaultName(layer, index);
 }
 
-const transportPathSegments = computed(() => {
-  const layers = transportLayers.value.filter((layer) => layer.enabled !== false);
-  return ["DBX", ...layers.map(transportLayerDisplayName), form.value.host || "Database"];
-});
+const transportPathSegments = computed(() => transportRouteSegments({ transport_layers: transportLayers.value, host: formWithCurrentEndpoints.value.host }, t, transportLayerDisplayName));
 
 function defaultDatabaseForProfile() {
   if (form.value.db_type === "redshift") return "dev";
@@ -3693,13 +3756,27 @@ function defaultDatabaseForProfile() {
   return "";
 }
 
+function selectDbTypeFromPicker(value: string) {
+  dbPickerTouchedSinceOpen.value = true;
+  onDbTypeChange(value);
+}
+
 function onDbTypeChange(val: string) {
+  if (val === "polardb") {
+    // An edition-specific search opens that mode directly. Returning to the same card keeps any edits.
+    const query = dbSearchQuery.value;
+    const profile = /\b(?:pg|postgres(?:ql)?)\b/i.test(query) ? "polardb-postgres" : "polardb";
+    if (isPickerOptionSelected("polardb")) {
+      if (profile === "polardb-postgres" || /\bmysql\b/i.test(query)) switchPolarDbProfile(profile);
+      return;
+    }
+    val = profile;
+  }
   if (!editingId.value && val === selectedType.value) return;
   if (!editingId.value) {
     resetForm({ preservePickerState: true });
   }
-  const category = dbCategoryForOption(val);
-  if (category) selectedDbCategory.value = category;
+  syncSelectedDbCategoryForOption(val);
   // Keep in sync with PLUGIN_CONNECTION_PROVIDER_OPTION_PREFIX in lib/plugins/frontendPlugin.
   if (val.startsWith("plugin-provider:")) {
     onPluginProviderOptionChange(val);
@@ -3723,8 +3800,7 @@ function onPluginProviderOptionChange(val: string) {
 
 function selectIgniteConnectionProfile(profile: IgniteConnectionProfile) {
   if (form.value.db_type === profile) return;
-  const category = dbCategoryForOption(profile);
-  if (category) selectedDbCategory.value = category;
+  syncSelectedDbCategoryForOption(profile);
   customDriverName.value = "";
   applyProfile(profile, true);
   resetTestState();
@@ -3743,6 +3819,11 @@ function switchH2ConnectionMode(mode: H2ConnectionMode) {
       form.value.connection_string = undefined;
     }
   }
+  resetTestState();
+}
+
+function switchDuckDbEngine(profile: "duckdb" | "duckdb-2") {
+  form.value.driver_profile = profile;
   resetTestState();
 }
 
@@ -4008,6 +4089,26 @@ const dbCategories = computed<DbCategory[]>(() => {
   return categories;
 });
 
+const favoriteDbValues = ref<string[]>(loadConnectionPickerFavorites());
+
+// Derived from the visible categories: an option whose plugin is uninstalled just
+// disappears from the list, while its stored id survives so reinstalling restores it.
+const favoriteDbOptions = computed<DbOption[]>(() => {
+  const optionsByValue = new Map<string, DbOption>();
+  for (const category of dbCategories.value) {
+    for (const option of category.options) optionsByValue.set(option.value, option);
+  }
+  return favoriteDbValues.value.map((value) => optionsByValue.get(value)).filter((option): option is DbOption => option !== undefined);
+});
+
+const favoritesCategory = computed<DbPickerCategory>(() => ({
+  key: "favorites",
+  title: t("connection.databaseCategoryFavorites"),
+  options: favoriteDbOptions.value,
+}));
+
+const pickerCategories = computed<DbPickerCategory[]>(() => [favoritesCategory.value, ...dbCategories.value]);
+
 function matchesDbOption(option: DbOption, keyword: string, categoryTitle = "") {
   const profile = driverProfiles[option.value];
   return [option.label, option.value, profile?.label, profile?.type, categoryTitle, ...(PICKER_SEARCH_ALIASES[option.value] ?? [])].some((value) =>
@@ -4031,29 +4132,78 @@ const filteredDbCategories = computed<DbCategory[]>(() => {
     .filter((category) => category.options.length > 0);
 });
 
-const visibleDbCategories = computed<DbCategory[]>(() => {
+const visibleDbCategories = computed<DbPickerCategory[]>(() => {
+  // Search keeps matching the real categories only; otherwise a favorited option
+  // would surface twice (under "favorites" and under its real category).
   if (isDbSearchActive.value) return filteredDbCategories.value;
-  return filteredDbCategories.value.filter((category) => category.key === selectedDbCategory.value);
+  return pickerCategories.value.filter((category) => category.key === selectedDbCategory.value);
 });
 const hasDbPickerResults = computed(() => visibleDbCategories.value.some((category) => category.options.length > 0));
+const isFavoritesCategorySelected = computed(() => !isDbSearchActive.value && selectedDbCategory.value === "favorites");
 function isPickerOptionSelected(optionValue: string): boolean {
   return selectedType.value === optionValue || MERGED_PICKER_OPTION_FOR_TYPE[selectedType.value] === optionValue;
 }
 
 const selectedDbOptionIsVisible = computed(() => visibleDbCategories.value.some((category) => category.options.some((option) => isPickerOptionSelected(option.value))));
-const selectedDatabaseTypeLabel = computed(() => (selectedType.value === "polardb" ? (dbOptions.find((option) => option.value === "polardb")?.label ?? selectedProfile().label) : selectedProfile().label));
+const selectedDatabaseTypeLabel = computed(() => (isPickerOptionSelected("polardb") ? driverProfiles.polardb.label : selectedProfile().label));
 const showPolarDbPickerHint = computed(() => {
-  if (selectedType.value === "polardb" && selectedDbOptionIsVisible.value) return true;
-  if (!/\bpolar/i.test(dbSearchQuery.value)) return false;
-  return visibleDbCategories.value.some((category) => category.options.some((option) => option.value === "polardb" || option.value === "postgres"));
+  if (isPickerOptionSelected("polardb") && selectedDbOptionIsVisible.value) return true;
+  return /\bpolar/i.test(dbSearchQuery.value) && visibleDbCategories.value.some((category) => category.options.some((option) => option.value === "polardb"));
 });
 
-function selectDbCategory(category: DbCategoryKey) {
+function selectDbCategory(category: DbPickerCategoryKey) {
+  dbPickerTouchedSinceOpen.value = true;
   selectedDbCategory.value = category;
   dbSearchQuery.value = "";
-  const categoryOptions = dbCategories.value.find((definition) => definition.key === category)?.options.map((option) => option.value) ?? [];
+  const categoryOptions = pickerCategories.value.find((definition) => definition.key === category)?.options.map((option) => option.value) ?? [];
   const nextSelection = databaseSelectionForCategory(selectedType.value, categoryOptions);
   if (nextSelection && nextSelection !== selectedType.value) onDbTypeChange(nextSelection);
+}
+
+// Keep the active category when it already shows the option: switching away from
+// "favorites" on a single click would make the list vanish under the cursor.
+function syncSelectedDbCategoryForOption(value: string) {
+  const pickerValue = MERGED_PICKER_OPTION_FOR_TYPE[value] ?? value;
+  const current = pickerCategories.value.find((category) => category.key === selectedDbCategory.value);
+  if (current?.options.some((option) => option.value === pickerValue)) return;
+  const category = dbCategoryForOption(value);
+  if (category) selectedDbCategory.value = category;
+}
+
+function isFavoriteDb(value: string): boolean {
+  return favoriteDbValues.value.includes(value);
+}
+
+function favoriteDbActionLabel(option: DbOption): string {
+  return t(isFavoriteDb(option.value) ? "connection.removeFromFavorites" : "connection.addToFavorites", { database: option.label });
+}
+
+function toggleFavoriteDb(value: string) {
+  const next = toggleConnectionPickerFavorite(favoriteDbValues.value, value);
+  favoriteDbValues.value = next;
+  saveConnectionPickerFavorites(next);
+  if (next.includes(value)) return;
+  // Unfavoriting the selected card while browsing "favorites" falls back to the
+  // next favorite; with none left the selection stays but "Next" is disabled and
+  // the empty state explains why. Search results are a global view, so keep the
+  // selection there untouched.
+  if (isDbSearchActive.value || selectedDbCategory.value !== "favorites" || !isPickerOptionSelected(value)) return;
+  const fallback = favoriteDbOptions.value[0];
+  if (fallback) onDbTypeChange(fallback.value);
+}
+
+// Prefer "favorites" on open when it has visible entries. Plugin favorites only
+// become visible after the installed plugin list loads, hence the second call.
+function applyFavoritesCategoryDefault() {
+  if (!open.value || dialogStep.value !== "select") return;
+  if (dbPickerTouchedSinceOpen.value) return;
+  if (props.editConfig || props.prefillConfig || props.updatePrefill || props.pluginProvider) return;
+  if (selectedDbCategory.value !== "sql") return;
+  const favorites = favoriteDbOptions.value;
+  if (favorites.length === 0) return;
+  selectedDbCategory.value = "favorites";
+  // Keep "Next" usable right away: the reset default (mysql) may not be favorited.
+  if (!favorites.some((option) => isPickerOptionSelected(option.value))) onDbTypeChange(favorites[0]!.value);
 }
 
 function selectDbPickerView(view: DbPickerView) {
@@ -4108,6 +4258,8 @@ const filePathPlaceholder = computed(() => {
   return "/path/to/database.db or :memory:";
 });
 const supportsMemoryDatabasePath = computed(() => form.value.db_type === "sqlite" || form.value.db_type === "duckdb");
+const defaultDuckdbEngineVersion = "1.5.6";
+const duckdbUsesPreviewEngine = computed(() => form.value.db_type === "duckdb" && form.value.driver_profile === "duckdb-2");
 const sqliteExtensionPaths = computed({
   get: () => sqliteExtensionPathsFromParams(form.value.url_params),
   set: (value: string) => {
@@ -4194,8 +4346,9 @@ const damengSslProtocol = computed({
     form.value.url_params = applyDamengSslUrlParams(form.value.url_params, true, current.sslFilesPath, current.sslKeystorePassword, value);
   },
 });
+const mysqlServerName = computed(() => mysqlTlsServerName(form.value.url_params));
 const mysqlTlsMode = computed({
-  get: () => mysqlTlsModeFromParams(form.value.url_params, form.value.ssl),
+  get: () => (mysqlServerName.value ? "verify_identity" : mysqlTlsModeFromParams(form.value.url_params, form.value.ssl)),
   set: (value: string) => {
     form.value.ssl = value !== "preferred" && value !== "disabled";
     form.value.url_params = applyMysqlTlsMode(form.value.url_params, value);
@@ -4416,17 +4569,7 @@ const defaultListedVisibleDatabaseNames = computed(() => {
   return filterDatabaseNamesForVisiblePicker(visibleDatabaseNames.value, connection);
 });
 const listedVisibleDatabaseNames = computed(() => (visibleDatabaseShowSystem.value ? visibleDatabaseNames.value : defaultListedVisibleDatabaseNames.value));
-const filteredVisibleDatabaseNames = computed(() => {
-  const query = visibleDatabaseSearchText.value.trim().toLowerCase();
-  if (!query) return listedVisibleDatabaseNames.value;
-  return listedVisibleDatabaseNames.value.filter((name) => name.toLowerCase().includes(query));
-});
 const visibleDatabasePatternMatchedNames = computed(() => visibleDatabasePatternMatches(visibleDatabaseNames.value, visibleDatabaseUserPatterns.value));
-const visibleDatabaseSelectedCount = computed(() => {
-  if (visibleDatabaseUserPatterns.value.length === 0) return visibleDatabaseSelection.value.size;
-  return listedVisibleDatabaseNames.value.filter((name) => visibleDatabaseSelection.value.has(name) || visibleDatabasePatternMatchedNames.value.has(name)).length;
-});
-const visibleDatabaseTotalCount = computed(() => listedVisibleDatabaseNames.value.length);
 const visibleDatabaseCanSave = computed(() => canSaveVisibleDatabaseSelection([...visibleDatabaseSelection.value], visibleDatabaseUserPatterns.value));
 const visibleDatabaseShowsNothing = computed(() => visibleDatabaseFilterShowsNothing(visibleDatabaseSelection.value, visibleDatabaseUserPatterns.value, visibleDatabasePatternMatchedNames.value));
 const visibleDatabaseHasSystemObjects = computed(() => defaultListedVisibleDatabaseNames.value.length < visibleDatabaseNames.value.length);
@@ -4522,8 +4665,7 @@ const visibleObjectSummary = computed(() => {
 });
 const visibleObjectTitleKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.title" : "visibleDatabases.title"));
 const visibleObjectDescriptionKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.description" : "visibleDatabases.description"));
-const visibleObjectSearchPlaceholderKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.searchPlaceholder" : "visibleDatabases.searchPlaceholder"));
-const visibleObjectSelectedCountKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.selectedCount" : "visibleDatabases.selectedCount"));
+const visibleObjectSearchHintKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.searchWildcardHint" : "visibleDatabases.searchWildcardHint"));
 const visibleObjectEmptySelectionKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.emptySelection" : "visibleDatabases.emptySelection"));
 const visibleObjectLoadFailedKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.loadFailed" : "visibleDatabases.loadFailed"));
 const visibleObjectSaveKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.save" : "visibleDatabases.save"));
@@ -4614,6 +4756,62 @@ const agentInstallProgressLabel = computed(() => {
 });
 const canCloseAgentInstallDialog = computed(() => !agentInstallRunning.value || !!agentInstallError.value);
 const sqlServerDriverMode = computed<"auto" | "legacy">(() => (sqlServerUsesLegacyCompatibility(form.value) ? "legacy" : "auto"));
+const sqlServerAuthMode = computed(() => sqlServerAuthentication(form.value.url_params));
+const sqlServerWindowsAuthSelected = computed(() => sqlServerUsesWindowsAuthentication(form.value));
+const sqlServerWindowsAuthAvailable = isDesktop && isWindows();
+const sqlServerWindowsTrustServerCertState = computed(() => sqlServerTrustServerCertificate(form.value.url_params));
+const sqlServerWindowsTrustServerCert = computed<boolean>({
+  get: () => sqlServerWindowsTrustServerCertState.value === "trust",
+  set: (trust) => {
+    form.value.url_params = setSqlServerTrustServerCertificate(form.value.url_params, trust);
+    resetTestState();
+  },
+});
+const sqlServerWindowsCaCertPath = computed<string>({
+  get: () => sqlServerCaCertPath(form.value.url_params),
+  set: (path) => {
+    form.value.url_params = setSqlServerCaCertPath(form.value.url_params, path);
+    resetTestState();
+  },
+});
+const sqlServerWindowsCertHostName = computed<string>({
+  get: () => sqlServerCertificateHostName(form.value.url_params),
+  set: (hostName) => {
+    form.value.url_params = setSqlServerCertificateHostName(form.value.url_params, hostName);
+    resetTestState();
+  },
+});
+const sqlServerAuthError = computed(() => {
+  if (form.value.db_type !== "sqlserver") return "";
+  if (sqlServerAuthMode.value === "invalid") return t("connection.sqlServerAuthInvalid");
+  if (!sqlServerWindowsAuthSelected.value) return "";
+  if (!sqlServerWindowsAuthAvailable) return t("connection.sqlServerWindowsAuthUnsupported");
+  if (sqlServerDriverMode.value === "legacy") return t("connection.sqlServerWindowsAuthNativeOnly");
+  if (sqlServerWindowsTlsEncryptionDisabled(form.value.url_params)) return t("connection.sqlServerWindowsAuthTlsRequired");
+  if (sqlServerWindowsTrustServerCertState.value === "invalid") return t("connection.sqlServerAuthInvalid");
+  if (!sqlServerWindowsTrustServerCert.value && !isValidSqlServerCertificateHostName(sqlServerWindowsCertHostName.value)) return t("connection.sqlServerAuthInvalid");
+  return "";
+});
+function setSqlServerAuthMode(mode: SqlServerAuthentication) {
+  if (mode === "windows" && (!sqlServerWindowsAuthAvailable || sqlServerDriverMode.value === "legacy")) return;
+  form.value.url_params = setSqlServerAuthentication(form.value.url_params, mode);
+  resetTestState();
+}
+async function browseSqlServerCaCert() {
+  if (!isTauriRuntime()) return;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    title: t("connection.sqlServerWindowsAuthCaCert"),
+    multiple: false,
+    filters: [
+      { name: "Certificate", extensions: ["pem", "crt", "der"] },
+      { name: "All Files", extensions: ["*"] },
+    ],
+  });
+  if (selected && typeof selected === "string") {
+    sqlServerWindowsCaCertPath.value = selected;
+  }
+}
 const connectionDialogContentClass = computed(() => {
   if (dialogStep.value === "select") return "connection-dialog-content--picker sm:h-[720px] sm:max-w-[880px]";
   const scrollableAdvancedNacos = form.value.db_type === "nacos" && configTab.value === "advanced";
@@ -4715,7 +4913,7 @@ const hasRequiredConnectionTarget = computed(() => {
   // Cloud Spanner has no host to fall back on: the resource path is the target.
   if (isSpannerConnection(form.value)) return hasSpannerResourcePath(form.value);
   if (isH2FileMode.value) return !!(form.value.host.trim() || h2FilePathFromJdbcUrl(form.value.connection_string));
-  return !!(form.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || connectionUrlInput.value.trim());
+  return !!(formWithCurrentEndpoints.value.host || (mongoUseUrl.value && form.value.connection_string) || (form.value.db_type === "jdbc" && form.value.connection_string) || connectionUrlInput.value.trim());
 });
 const mongoAuthDatabase = computed({
   get: () => mongoUrlParam(form.value.url_params, "authSource"),
@@ -4776,8 +4974,7 @@ function goToConnectionStep(value = selectedType.value) {
 }
 
 function backToDatabasePicker() {
-  const category = dbCategoryForOption(selectedType.value);
-  if (category) selectedDbCategory.value = category;
+  syncSelectedDbCategoryForOption(selectedType.value);
   dialogStep.value = "select";
   resetTestState();
 }
@@ -4828,14 +5025,60 @@ async function testConnection() {
     clearEditedConnectionErrorAfterSuccessfulTest();
   } catch (e: any) {
     if (runId !== testRunId) return;
-    const rawMessage = mongodbAuthFailureHint(errorMessage(e));
+    const initialRawMessage = mongodbAuthFailureHint(translateBackendError(t, errorMessage(e)));
+    if (config && isMysqlPasswordExpiredFailure(config, initialRawMessage)) {
+      const expiredConfig = config;
+      const { useExpiredPasswordPromptStore } = await import("@/stores/expiredPasswordPromptStore");
+      const prompted = await useExpiredPasswordPromptStore().requestPasswordReset({
+        connectionId: expiredConfig.id,
+        connectionName: submittedSourceName || expiredConfig.name || expiredConfig.host,
+        username: expiredConfig.username || undefined,
+        defaultUpdateSavedPassword: form.value.save_password !== false,
+        onSubmit: (newPassword) => api.changeExpiredPassword(expiredConfig, newPassword),
+      });
+      if (runId !== testRunId) return;
+      if (prompted) {
+        form.value.password = prompted.newPassword;
+        if (prompted.updateSavedPassword) {
+          form.value.save_password = true;
+          const existing = editingId.value ? store.getConfig(editingId.value) : undefined;
+          // Only sync immediately into the saved entry when the tested draft still targets
+          // the same account; otherwise leave the new password in the draft until explicit save.
+          if (existing && isSameConnectionPasswordTarget(existing, expiredConfig)) {
+            try {
+              await store.updateConnection({ ...existing, password: prompted.newPassword, save_password: true });
+            } catch {
+              // Keep the new password in the dialog form and continue retrying the connection test.
+            }
+          }
+        }
+        const refreshedConfig: ConnectionConfig = { ...expiredConfig, password: prompted.newPassword };
+        try {
+          const retryResult = await testConnectionWithTimeout(refreshedConfig, runId);
+          if (runId !== testRunId) return;
+          applySuccessfulConnectionTest(retryResult, refreshedConfig, submittedSourceName);
+          void persistSuccessfulConnectionTest(retryResult, refreshedConfig, submittedSourceName, runId);
+          clearEditedConnectionErrorAfterSuccessfulTest();
+          return;
+        } catch (retryError: any) {
+          if (runId !== testRunId) return;
+          const retryRaw = mongodbAuthFailureHint(translateBackendError(t, errorMessage(retryError)));
+          const retryMessage = connectionErrorWithDriverUpdateHint(refreshedConfig, retryRaw);
+          clearTestedConnectionInfo();
+          testResult.value = { ok: false, message: retryMessage };
+          showConnectionError(retryMessage);
+          return;
+        }
+      }
+    }
+    const rawMessage = initialRawMessage;
     const message = config ? connectionErrorWithDriverUpdateHint(config, rawMessage) : rawMessage;
-    const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && isSqlServerTlsHandshakeFailure(message);
+    const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && !sqlServerUsesWindowsAuthentication(config) && isSqlServerTlsHandshakeFailure(message);
     if (shouldShowSqlServerLegacyMode) {
       configTab.value = "advanced";
     }
     clearTestedConnectionInfo();
-    testResult.value = { ok: false, message };
+    testResult.value = { ok: false, message, rabbitmqEndpoints: rabbitMqTestResults(config?.external_config as MqAdminConfig | undefined, initialRawMessage) };
     showConnectionError(message);
   } finally {
     if (runId === testRunId) {
@@ -4984,6 +5227,24 @@ function hasPendingConnectionUrlInput(): boolean {
   return !!url && url !== appliedConnectionUrlInput.value;
 }
 
+const generatedConnectionUrl = computed(() => {
+  if (hasPendingConnectionUrlInput()) return null;
+  const config = formWithCurrentEndpoints.value;
+  // Oracle's JDBC form distinguishes a SID from a service name.
+  const standardUrl = config.db_type === "oracle" ? null : buildConnectionUrlCopy(config, "url");
+  const text = standardUrl ?? buildConnectionUrlCopy(config, "jdbcUrl");
+  if (!text) return null;
+
+  const secretFormat = standardUrl ? "urlWithPassword" : "jdbcUrlWithCredentials";
+  const canCopySecret = passwordViewerEnabled.value && !isSavedCredential(config.password) && connectionUrlCopyFormats(config).includes(secretFormat);
+  return {
+    text,
+    label: standardUrl ? "contextMenu.copyConnectionUrl" : "contextMenu.copyJdbcUrl",
+    secretFormat: canCopySecret ? secretFormat : null,
+    secretLabel: standardUrl ? "contextMenu.copyConnectionUrlWithPassword" : "contextMenu.copyJdbcUrlWithCredentials",
+  } as const;
+});
+
 function hasPendingMeilisearchHostInput(): boolean {
   const url = meilisearchHostInput.value.trim();
   return url !== appliedMeilisearchHostInput.value;
@@ -5009,7 +5270,7 @@ function ensureConnectionHostResolvedFromUrl(): boolean {
 }
 
 function formValueForSubmit(): Omit<ConnectionConfig, "id"> {
-  const config = { ...form.value, write_timeout_secs: normalizeWriteTimeoutSecs(form.value.write_timeout_secs) };
+  const config = { ...formWithCurrentEndpoints.value, write_timeout_secs: normalizeWriteTimeoutSecs(form.value.write_timeout_secs) };
   const url = connectionUrlInput.value.trim();
   if (url && url !== appliedConnectionUrlInput.value) {
     const update = parseConnectionDeepLinkUpdate(url);
@@ -5180,10 +5441,13 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.query_timeout_secs = form.value.query_timeout_secs;
     config.query_timeout_inherit = form.value.query_timeout_inherit;
     config.write_timeout_secs = normalizeWriteTimeoutSecs(form.value.write_timeout_secs);
+    config.write_timeout_inherit = form.value.write_timeout_inherit;
     config.idle_timeout_secs = form.value.idle_timeout_secs;
     config.manual_transaction_timeout_secs = normalizeManualTransactionTimeoutSecs(form.value.manual_transaction_timeout_secs);
     config.idle_disconnect_secs = form.value.idle_disconnect_secs;
+    config.idle_disconnect_inherit = form.value.idle_disconnect_inherit;
     config.keepalive_interval_secs = form.value.keepalive_interval_secs;
+    config.keepalive_interval_inherit = form.value.keepalive_interval_inherit;
     config.read_only = form.value.read_only;
     config.save_password = form.value.save_password;
     config.one_time = form.value.one_time;
@@ -5235,11 +5499,6 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
       throw new Error(t("connection.dynamodbCredentialsRequired"));
     }
   }
-  if (config.db_type === "gaussdb") {
-    const serialized = serializeGaussdbHosts(gaussdbHostEntries.value);
-    config.host = serialized.host;
-    config.port = serialized.port;
-  }
   // Hostnames and usernames cannot contain leading/trailing whitespace, so a
   // stray space (typically from copy-pasting) can only be a mistake — but it
   // still reaches the driver and fails in a way the error message does not
@@ -5287,7 +5546,7 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     oracleOciClientPathReminded.value = true;
     toast(t("connection.oracleOciClientPathMissing"), 5000);
   }
-  normalizeConnectionTimeouts(config, editGlobalConnectTimeoutSecs.value, editGlobalQueryTimeoutSecs.value);
+  normalizeConnectionTimeouts(config, editGlobalConnectTimeoutSecs.value, editGlobalQueryTimeoutSecs.value, editGlobalWriteTimeoutSecs.value, editGlobalIdleDisconnectSecs.value, editGlobalKeepaliveIntervalSecs.value);
   if (config.db_type === "manticoresearch") {
     config.url_params = "";
   }
@@ -5477,6 +5736,12 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.password = config.password.trim();
     config.database = undefined;
   } else if (config.db_type === "sqlserver") {
+    if (sqlServerAuthError.value) throw new Error(sqlServerAuthError.value);
+    if (sqlServerUsesWindowsAuthentication(config)) {
+      config.username = "";
+      config.password = "";
+      config.save_password = false;
+    }
     const parsed = parseSqlServerHostPort(config.host, config.port);
     config.host = parsed.host;
     // A cleared port field stays the empty string and cannot deserialize as the
@@ -6030,7 +6295,6 @@ function resetVisibleDatabaseDraftState() {
   isLoadingVisibleDatabases.value = false;
   visibleDatabaseNames.value = [];
   visibleDatabaseSelection.value = new Set();
-  visibleDatabaseSearchText.value = "";
   visibleDatabaseError.value = "";
   visibleDatabaseShowSystem.value = false;
 }
@@ -6089,7 +6353,6 @@ async function openVisibleDatabasesPicker() {
 
   isLoadingVisibleDatabases.value = true;
   visibleDatabaseError.value = "";
-  visibleDatabaseSearchText.value = "";
   const draftId = buildDraftVisibleDatabasesConnectionId(uuid());
 
   try {
@@ -6404,22 +6667,6 @@ function saveProductionDatabaseSelection() {
   showProductionDatabasesDialog.value = false;
 }
 
-function toggleVisibleDatabase(database: string) {
-  if (visibleDatabasePatternMatchedNames.value.has(database)) return;
-  const next = new Set(visibleDatabaseSelection.value);
-  if (next.has(database)) next.delete(database);
-  else next.add(database);
-  visibleDatabaseSelection.value = next;
-}
-
-function selectAllVisibleDatabases() {
-  visibleDatabaseSelection.value = new Set(listedVisibleDatabaseNames.value);
-}
-
-function clearVisibleDatabaseSelection() {
-  visibleDatabaseSelection.value = new Set();
-}
-
 function showAllVisibleDatabases() {
   if (visibleFilterUsesSchemas.value) {
     handleDraftSchemasShowAll();
@@ -6524,6 +6771,19 @@ function applyConnectionUrl() {
   }
 }
 
+async function copyGeneratedConnectionUrl(includePassword = false) {
+  const preview = generatedConnectionUrl.value;
+  if (!preview) return;
+  const text = includePassword ? (preview.secretFormat ? buildConnectionUrlCopy(formWithCurrentEndpoints.value, preview.secretFormat) : null) : preview.text;
+  if (!text) return;
+  try {
+    await copyToClipboard(text);
+    toast(t("connection.copied"), 2000);
+  } catch (error: unknown) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
 async function copyTestResult() {
   if (!testResultMessage.value) return;
   try {
@@ -6584,6 +6844,9 @@ function resetForm(options: { preservePickerState?: boolean } = {}) {
   resetConnectionNoteVisibilityDraft(connectionNoteVisibilityDraft, settingsStore.editorSettings.sidebarShowConnectionNotes);
   editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
   editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+  editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+  editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+  editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
   editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
   selectedTransportLayerId.value = null;
   draggedTransportLayerId.value = null;
@@ -6767,6 +7030,7 @@ function applyConnectionPrefill(draft: ConnectionDeepLinkDraft) {
 watch(
   open,
   (value) => {
+    dbPickerTouchedSinceOpen.value = false;
     if (!value) {
       const draftId = editingId.value ? null : draftTestConnectionId.value;
       submittedAutoCreatePrefillKey.value = null;
@@ -6781,6 +7045,7 @@ watch(
       resetForm();
       if (props.prefillConfig) applyConnectionPrefill(props.prefillConfig);
     }
+    applyFavoritesCategoryDefault();
     void loadInstalledPlugins().then(() => {
       if (!open.value) return;
       if (props.editConfig?.db_type === "plugin" && props.editConfig.plugin_id && props.editConfig.plugin_connection_provider) {
@@ -6795,6 +7060,7 @@ watch(
       } else if (!props.prefillConfig) {
         applyRequestedPluginProvider(props.pluginProvider);
       }
+      applyFavoritesCategoryDefault();
     });
     if (!props.prefillConfig?.oneTime) {
       void loadJdbcDrivers();
@@ -7086,13 +7352,14 @@ function validateTransportLayers(config: LegacyConnectionConfig) {
   });
 }
 
-function clampWriteTimeoutInput(event: Event) {
+function clampWriteTimeoutInput(event: Event, target: "global" | "connection") {
   const input = event.target as HTMLInputElement;
   if (input.value === "") return;
   const value = Number(input.value);
   if (!Number.isFinite(value) || value <= MAX_QUERY_TIMEOUT_SECS) return;
   input.value = String(MAX_QUERY_TIMEOUT_SECS);
-  form.value.write_timeout_secs = MAX_QUERY_TIMEOUT_SECS;
+  if (target === "global") editGlobalWriteTimeoutSecs.value = MAX_QUERY_TIMEOUT_SECS;
+  else form.value.write_timeout_secs = MAX_QUERY_TIMEOUT_SECS;
 }
 
 function clampQueryTimeoutInput(event: Event, target: "global" | "connection") {
@@ -7124,31 +7391,57 @@ function clampIdleTimeoutInput(event: Event) {
   form.value.idle_timeout_secs = MAX_IDLE_TIMEOUT_SECS;
 }
 
-function clampIdleDisconnectInput(event: Event) {
+function clampIdleDisconnectInput(event: Event, target: "global" | "connection") {
   const input = event.target as HTMLInputElement;
   if (input.value === "") return;
   const value = Number(input.value);
   if (!Number.isFinite(value) || value <= MAX_IDLE_DISCONNECT_SECS) return;
   input.value = String(MAX_IDLE_DISCONNECT_SECS);
-  form.value.idle_disconnect_secs = MAX_IDLE_DISCONNECT_SECS;
+  if (target === "global") editGlobalIdleDisconnectSecs.value = MAX_IDLE_DISCONNECT_SECS;
+  else form.value.idle_disconnect_secs = MAX_IDLE_DISCONNECT_SECS;
+}
+
+function clampKeepaliveIntervalInput(event: Event, target: "global" | "connection") {
+  const input = event.target as HTMLInputElement;
+  if (input.value === "") return;
+  const value = Number(input.value);
+  if (!Number.isFinite(value) || value <= MAX_KEEPALIVE_INTERVAL_SECS) return;
+  input.value = String(MAX_KEEPALIVE_INTERVAL_SECS);
+  if (target === "global") editGlobalKeepaliveIntervalSecs.value = MAX_KEEPALIVE_INTERVAL_SECS;
+  else form.value.keepalive_interval_secs = MAX_KEEPALIVE_INTERVAL_SECS;
 }
 
 async function persistGlobalTimeoutDrafts() {
   const nextConnect = normalizeGlobalConnectTimeoutSecs(editGlobalConnectTimeoutSecs.value);
   const nextQuery = normalizeGlobalQueryTimeoutSecs(editGlobalQueryTimeoutSecs.value);
+  const nextWrite = normalizeGlobalWriteTimeoutSecs(editGlobalWriteTimeoutSecs.value);
+  const nextIdleDisconnect = normalizeGlobalIdleDisconnectSecs(editGlobalIdleDisconnectSecs.value);
+  const nextKeepalive = normalizeGlobalKeepaliveIntervalSecs(editGlobalKeepaliveIntervalSecs.value);
   editGlobalConnectTimeoutSecs.value = nextConnect;
   editGlobalQueryTimeoutSecs.value = nextQuery;
-  const connectChanged = nextConnect !== settingsStore.editorSettings.globalConnectTimeoutSecs;
-  const queryChanged = nextQuery !== settingsStore.editorSettings.globalQueryTimeoutSecs;
-  if (!connectChanged && !queryChanged) return;
+  editGlobalWriteTimeoutSecs.value = nextWrite;
+  editGlobalIdleDisconnectSecs.value = nextIdleDisconnect;
+  editGlobalKeepaliveIntervalSecs.value = nextKeepalive;
+  const connectChanged = nextConnect !== normalizeGlobalConnectTimeoutSecs(settingsStore.editorSettings.globalConnectTimeoutSecs);
+  const queryChanged = nextQuery !== normalizeGlobalQueryTimeoutSecs(settingsStore.editorSettings.globalQueryTimeoutSecs);
+  const writeChanged = nextWrite !== normalizeGlobalWriteTimeoutSecs(settingsStore.editorSettings.globalWriteTimeoutSecs);
+  const idleDisconnectChanged = nextIdleDisconnect !== normalizeGlobalIdleDisconnectSecs(settingsStore.editorSettings.globalIdleDisconnectSecs);
+  const keepaliveChanged = nextKeepalive !== normalizeGlobalKeepaliveIntervalSecs(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
+  if (!connectChanged && !queryChanged && !writeChanged && !idleDisconnectChanged && !keepaliveChanged) return;
   settingsStore.updateEditorSettings({
     globalConnectTimeoutSecs: nextConnect,
     globalQueryTimeoutSecs: nextQuery,
+    globalWriteTimeoutSecs: nextWrite,
+    globalIdleDisconnectSecs: nextIdleDisconnect,
+    globalKeepaliveIntervalSecs: nextKeepalive,
   });
   await settingsStore.persistEditorSettings();
   await store.applyGlobalTimeouts({
     connectTimeoutSecs: connectChanged ? nextConnect : undefined,
     queryTimeoutSecs: queryChanged ? nextQuery : undefined,
+    writeTimeoutSecs: writeChanged ? nextWrite : undefined,
+    idleDisconnectSecs: idleDisconnectChanged ? nextIdleDisconnect : undefined,
+    keepaliveIntervalSecs: keepaliveChanged ? nextKeepalive : undefined,
   });
 }
 
@@ -7177,7 +7470,7 @@ function startSavedConnection(config: ConnectionConfig) {
         void queryStore.openPluginConnection(config.id).catch((e: any) => {
           const message = String(e?.message || e);
           if (message.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
-          toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+          toast(t("connection.connectFailed", { message: appendConnectionErrorHints(config, translateBackendError(t, e), t) }), 5000);
         });
       }
     })
@@ -7186,7 +7479,7 @@ function startSavedConnection(config: ConnectionConfig) {
       if (message.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
       // Keep failed one-time connections available for retry and error inspection.
       // They are still removed by connectionStore.disconnect after a successful session.
-      emit("connectFailed", appendConnectionErrorHints(config, mongodbAuthFailureHint(message), t));
+      emit("connectFailed", appendConnectionErrorHints(config, mongodbAuthFailureHint(translateBackendError(t, message)), t));
     });
 }
 
@@ -7207,6 +7500,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
     return false;
   }
   const wasEditing = !!editingId.value;
+  const changedSqlSaveDirectory = isDesktop && sqlSaveDirectory.value !== initialSqlSaveDirectory ? sqlSaveDirectory.value : undefined;
   const connectAfterSave = options.connectAfterSave ?? (!wasEditing && !isJdbcConnection.value);
   const closeOnSuccess = options.closeOnSuccess ?? true;
   const databaseInfoForSave = visibleTestDatabaseInfo.value ?? visibleSavedDatabaseInfo.value;
@@ -7225,6 +7519,10 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       await store.updateConnection(updated);
       savedConfig = updated;
       connectionSaved = true;
+      if (changedSqlSaveDirectory !== undefined) {
+        saveSqlFileDefaultSaveDirectory(updated.id, changedSqlSaveDirectory);
+        initialSqlSaveDirectory = changedSqlSaveDirectory;
+      }
       await persistConnectionNoteVisibilityDraft();
     } else {
       const config = withSavedDatabaseInfo(connectionConfigForSubmit(draftTestConnectionId.value), databaseInfoForSave);
@@ -7268,6 +7566,14 @@ const sshConfigHostAliases = computed(() => sshConfigHosts.value.map((entry) => 
 
 function applySshConfigHostAliasPrefill(target: SshTunnelConfig) {
   prefillSshConfigHostAlias(target, sshConfigHosts.value);
+}
+
+async function chooseSqlSaveDirectory() {
+  const connectionId = editingId.value;
+  if (!isDesktop || !connectionId) return;
+  const { open: selectDirectory } = await import("@tauri-apps/plugin-dialog");
+  const directory = await selectDirectory({ title: t("connection.chooseSqlSaveDirectory"), directory: true, multiple: false, defaultPath: sqlSaveDirectory.value || undefined });
+  if (typeof directory === "string" && open.value && editingId.value === connectionId) sqlSaveDirectory.value = directory;
 }
 
 async function browseSshKeyPath(target?: SshTunnelConfig | null) {
@@ -7805,7 +8111,7 @@ function openExternalUrl(url: string) {
           <div class="connection-db-picker-body min-h-0 flex flex-1 flex-col gap-3 overflow-hidden sm:flex-row sm:gap-4">
             <nav data-connection-category-nav class="flex shrink-0 gap-1 overflow-x-auto border-b px-0.5 pt-0.5 pb-2.5 sm:w-40 sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-0.5 sm:pr-3.5" :aria-label="t('connection.databaseCategories')">
               <button
-                v-for="category in dbCategories"
+                v-for="category in pickerCategories"
                 :key="category.key"
                 type="button"
                 class="connection-db-category-option shrink-0 whitespace-nowrap rounded-[4px] px-3 py-2 text-left text-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-full"
@@ -7824,47 +8130,79 @@ function openExternalUrl(url: string) {
                 <h3 v-if="isDbSearchActive" class="text-sm font-medium">{{ category.title }}</h3>
 
                 <div v-if="dbPickerView === 'icon'" class="connection-db-picker-grid grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
-                  <button
-                    v-for="opt in category.options"
-                    :key="opt.value"
-                    type="button"
-                    :title="opt.label"
-                    class="connection-db-picker-option group flex min-h-24 flex-col items-center justify-center gap-2 rounded-[4px] border bg-background/70 p-3 text-center transition hover:border-primary/40 hover:bg-muted/40 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    :class="isPickerOptionSelected(opt.value) ? 'dbx-tile-selected shadow-sm' : 'border-border'"
-                    :aria-pressed="isPickerOptionSelected(opt.value)"
-                    @click="onDbTypeChange(opt.value)"
-                    @dblclick="goToConnectionStep(opt.value)"
-                  >
-                    <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-muted/60 transition group-hover:bg-background">
-                      <PluginIcon v-if="opt.plugin" :plugin-id="opt.pluginId || ''" :icon="opt.pluginIcon" class="h-6 w-6" />
-                      <DatabaseIcon v-else :db-type="iconTypeMap[opt.value] || opt.value" class="h-6 w-6" />
-                    </span>
-                    <span class="flex min-h-8 max-w-full items-center justify-center">
-                      <span class="line-clamp-2 text-sm leading-4 font-medium">{{ opt.label }}</span>
-                    </span>
-                  </button>
+                  <div v-for="opt in category.options" :key="opt.value" class="group relative">
+                    <button
+                      type="button"
+                      :title="opt.label"
+                      class="connection-db-picker-option group/card flex h-full min-h-24 w-full flex-col items-center justify-center gap-2 rounded-[4px] border bg-background/70 p-3 text-center transition hover:border-primary/40 hover:bg-muted/40 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :data-db-option="opt.value"
+                      :class="isPickerOptionSelected(opt.value) ? 'dbx-tile-selected shadow-sm' : 'border-border'"
+                      :aria-pressed="isPickerOptionSelected(opt.value)"
+                      @click="selectDbTypeFromPicker(opt.value)"
+                      @dblclick="goToConnectionStep(opt.value)"
+                    >
+                      <span class="flex h-10 w-10 items-center justify-center rounded-xl bg-muted/60 transition group-hover/card:bg-background">
+                        <PluginIcon v-if="opt.plugin" :plugin-id="opt.pluginId || ''" :icon="opt.pluginIcon" class="h-6 w-6" />
+                        <DatabaseIcon v-else :db-type="iconTypeMap[opt.value] || opt.value" class="h-6 w-6" />
+                      </span>
+                      <span class="flex min-h-8 max-w-full items-center justify-center">
+                        <span class="line-clamp-2 text-sm leading-4 font-medium">{{ opt.label }}</span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="connection-db-favorite-toggle absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full text-muted-foreground/70 transition hover:bg-muted hover:text-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :class="isFavoriteDb(opt.value) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100'"
+                      :data-favorite-db="opt.value"
+                      :aria-pressed="isFavoriteDb(opt.value)"
+                      :aria-label="favoriteDbActionLabel(opt)"
+                      :title="favoriteDbActionLabel(opt)"
+                      @click.stop="toggleFavoriteDb(opt.value)"
+                      @dblclick.stop
+                    >
+                      <Star class="h-4 w-4" :class="isFavoriteDb(opt.value) ? 'fill-amber-400 text-amber-400' : undefined" />
+                    </button>
+                  </div>
                 </div>
 
                 <div v-else class="grid gap-2">
-                  <button
-                    v-for="opt in category.options"
-                    :key="opt.value"
-                    type="button"
-                    class="connection-db-picker-option flex items-center gap-3 rounded-[4px] border bg-background px-3 py-2 text-left transition hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    :class="isPickerOptionSelected(opt.value) ? 'dbx-tile-selected' : 'border-border'"
-                    :aria-pressed="isPickerOptionSelected(opt.value)"
-                    @click="onDbTypeChange(opt.value)"
-                    @dblclick="goToConnectionStep(opt.value)"
-                  >
-                    <PluginIcon v-if="opt.plugin" :plugin-id="opt.pluginId || ''" :icon="opt.pluginIcon" class="h-5 w-5 shrink-0" />
-                    <DatabaseIcon v-else :db-type="iconTypeMap[opt.value] || opt.value" class="h-5 w-5 shrink-0" />
-                    <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ opt.label }}</span>
-                    <span v-if="isDbSearchActive" class="text-xs text-muted-foreground">{{ category.title }}</span>
-                  </button>
+                  <div v-for="opt in category.options" :key="opt.value" class="group relative">
+                    <button
+                      type="button"
+                      class="connection-db-picker-option flex w-full items-center gap-3 rounded-[4px] border bg-background px-3 py-2 pr-12 text-left transition hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :data-db-option="opt.value"
+                      :class="isPickerOptionSelected(opt.value) ? 'dbx-tile-selected' : 'border-border'"
+                      :aria-pressed="isPickerOptionSelected(opt.value)"
+                      @click="selectDbTypeFromPicker(opt.value)"
+                      @dblclick="goToConnectionStep(opt.value)"
+                    >
+                      <PluginIcon v-if="opt.plugin" :plugin-id="opt.pluginId || ''" :icon="opt.pluginIcon" class="h-5 w-5 shrink-0" />
+                      <DatabaseIcon v-else :db-type="iconTypeMap[opt.value] || opt.value" class="h-5 w-5 shrink-0" />
+                      <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ opt.label }}</span>
+                      <span v-if="isDbSearchActive" class="text-xs text-muted-foreground">{{ category.title }}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="connection-db-favorite-toggle absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground/70 transition hover:bg-muted hover:text-amber-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      :class="isFavoriteDb(opt.value) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100'"
+                      :data-favorite-db="opt.value"
+                      :aria-pressed="isFavoriteDb(opt.value)"
+                      :aria-label="favoriteDbActionLabel(opt)"
+                      :title="favoriteDbActionLabel(opt)"
+                      @click.stop="toggleFavoriteDb(opt.value)"
+                      @dblclick.stop
+                    >
+                      <Star class="h-4 w-4" :class="isFavoriteDb(opt.value) ? 'fill-amber-400 text-amber-400' : undefined" />
+                    </button>
+                  </div>
                 </div>
               </section>
 
-              <div v-if="!hasDbPickerResults" class="rounded-xl border border-dashed py-12 text-center text-sm text-muted-foreground">
+              <div v-if="!hasDbPickerResults && isFavoritesCategorySelected" class="rounded-xl border border-dashed py-12 text-center text-sm text-muted-foreground">
+                <p>{{ t("connection.noFavoriteDatabases") }}</p>
+                <p class="mt-1 px-6 text-xs">{{ t("connection.favoriteDatabasesHint") }}</p>
+              </div>
+              <div v-if="!hasDbPickerResults && !isFavoritesCategorySelected" class="rounded-xl border border-dashed py-12 text-center text-sm text-muted-foreground">
                 {{ t("connection.noDatabaseMatches") }}
               </div>
             </div>
@@ -7911,6 +8249,28 @@ function openExternalUrl(url: string) {
                       <TooltipContent>{{ t("connection.parseConnectionUrl") }}</TooltipContent>
                     </Tooltip>
                   </div>
+                  <template v-if="generatedConnectionUrl">
+                    <Label :class="connectionLabelClass">{{ t("connection.generatedConnectionUrl") }}</Label>
+                    <div class="col-span-3 flex min-w-0 items-center gap-1">
+                      <Input :model-value="generatedConnectionUrl.text" class="min-w-0 flex-1" :aria-label="t('connection.generatedConnectionUrl')" data-connection-url-preview readonly />
+                      <Tooltip>
+                        <TooltipTrigger as-child>
+                          <Button type="button" variant="outline" size="icon" class="h-9 w-9 shrink-0" :aria-label="t(generatedConnectionUrl.label)" @click="copyGeneratedConnectionUrl()">
+                            <Copy class="h-4 w-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>{{ t(generatedConnectionUrl.label) }}</TooltipContent>
+                      </Tooltip>
+                      <Tooltip v-if="generatedConnectionUrl.secretFormat">
+                        <TooltipTrigger as-child>
+                          <Button type="button" variant="outline" size="icon" class="h-9 w-9 shrink-0" :aria-label="t(generatedConnectionUrl.secretLabel)" @click="showConnectionUrlCopyConfirm = true">
+                            <KeyRound class="h-4 w-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>{{ t(generatedConnectionUrl.secretLabel) }}</TooltipContent>
+                      </Tooltip>
+                    </div>
+                  </template>
                 </div>
                 <div v-if="form.db_type === 'zookeeper'" class="grid grid-cols-4 items-start gap-4">
                   <span />
@@ -7959,6 +8319,14 @@ function openExternalUrl(url: string) {
                   </div>
                 </div>
 
+                <div v-if="isPickerOptionSelected('polardb')" class="grid grid-cols-4 items-center gap-4">
+                  <Label :class="connectionLabelSmallClass">{{ t("connection.mode") }}</Label>
+                  <div class="col-span-3 flex flex-wrap gap-2" role="group" :aria-label="t('connection.mode')">
+                    <Button size="sm" :variant="selectedType === 'polardb' ? 'default' : 'outline'" :aria-pressed="selectedType === 'polardb'" @click="switchPolarDbProfile('polardb')">MySQL</Button>
+                    <Button size="sm" :variant="selectedType === 'polardb-postgres' ? 'default' : 'outline'" :aria-pressed="selectedType === 'polardb-postgres'" @click="switchPolarDbProfile('polardb-postgres')">PostgreSQL</Button>
+                  </div>
+                </div>
+
                 <div v-if="selectedType === 'gbase'" class="grid grid-cols-4 items-center gap-4">
                   <Label :class="connectionLabelSmallClass">{{ t("connection.version") }}</Label>
                   <div class="col-span-3 flex gap-2">
@@ -7975,8 +8343,8 @@ function openExternalUrl(url: string) {
 
                 <div class="grid grid-cols-4 items-center gap-4">
                   <Label :class="connectionLabelClass">{{ t("connection.color") }}</Label>
-                  <div class="col-span-3 flex min-w-0 items-center">
-                    <div class="flex shrink-0 items-center gap-1.5">
+                  <div class="col-span-3 flex min-w-0 flex-wrap items-center gap-y-2">
+                    <div class="flex max-w-full flex-wrap items-center gap-1.5">
                       <button
                         v-for="color in colorOptions"
                         :key="color.value || 'none'"
@@ -8272,6 +8640,18 @@ function openExternalUrl(url: string) {
                         </p>
                       </div>
                     </div>
+                    <div v-if="form.db_type === 'duckdb'" class="grid grid-cols-4 items-start gap-4">
+                      <Label :class="connectionLabelTopClass">{{ t("connection.duckdbEngine") }}</Label>
+                      <div class="col-span-3 space-y-1.5">
+                        <div class="flex flex-wrap gap-2">
+                          <Button size="sm" :variant="duckdbUsesPreviewEngine ? 'outline' : 'default'" @click="switchDuckDbEngine('duckdb')">DuckDB {{ defaultDuckdbEngineVersion }}</Button>
+                          <Button size="sm" :variant="duckdbUsesPreviewEngine ? 'default' : 'outline'" @click="switchDuckDbEngine('duckdb-2')">DuckDB 2.0.1</Button>
+                        </div>
+                        <p v-if="duckdbUsesPreviewEngine" class="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-400">
+                          {{ t("connection.duckdbEnginePreviewHint", { defaultVersion: defaultDuckdbEngineVersion }) }}
+                        </p>
+                      </div>
+                    </div>
                     <div v-if="form.db_type === 'sqlite' && sqliteUsesSsh" class="grid grid-cols-4 items-start gap-4">
                       <Label :class="connectionLabelTopClass">{{ t("connection.sqliteWorkerPlacement") }}</Label>
                       <div class="col-span-3 space-y-2">
@@ -8380,6 +8760,13 @@ function openExternalUrl(url: string) {
                         <Label :class="connectionLabelClass">{{ t("connection.mqKafkaZooKeeperServers") }}</Label>
                         <Input v-model="mqKafkaZooKeeperServers" class="col-span-3" :placeholder="t('connection.mqKafkaZooKeeperServersPlaceholder')" />
                       </div>
+                      <div v-if="mqKafkaConnectionSource === 'bootstrap'" class="grid grid-cols-4 items-start gap-4">
+                        <Label for="kafka-use-bootstrap-for-brokers" :class="connectionLabelClass">{{ t("connection.mqKafkaUseBootstrapForBrokers") }}</Label>
+                        <div class="col-span-3 space-y-1">
+                          <Switch id="kafka-use-bootstrap-for-brokers" v-model="mqKafkaUseBootstrapForBrokers" aria-describedby="kafka-use-bootstrap-for-brokers-hint" @update:model-value="resetTestState" />
+                          <p id="kafka-use-bootstrap-for-brokers-hint" class="text-xs text-muted-foreground">{{ t("connection.mqKafkaUseBootstrapForBrokersHint") }}</p>
+                        </div>
+                      </div>
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.mqSecurity") }}</Label>
                         <Select v-model="mqKafkaSecurityProtocol">
@@ -8445,8 +8832,22 @@ function openExternalUrl(url: string) {
                           <p class="text-xs text-muted-foreground">
                             {{ t("connection.mqRabbitmqAdminUrlHint") }}
                           </p>
+                          <label class="flex items-center gap-2 pt-1 text-sm">
+                            <input v-model="mqRabbitmqSeparateManagement" type="checkbox" />
+                            {{ t("connection.mqRabbitmqSeparateManagement") }}
+                          </label>
                         </div>
                       </div>
+                      <template v-if="mqRabbitmqSeparateManagement">
+                        <div class="grid grid-cols-4 items-center gap-4">
+                          <Label for="rabbitmq-management-username" :class="connectionLabelClass">{{ t("connection.mqRabbitmqManagementUsername") }}</Label>
+                          <Input id="rabbitmq-management-username" v-model="mqRabbitmqManagementUsername" class="col-span-3" autocomplete="off" />
+                        </div>
+                        <div class="grid grid-cols-4 items-center gap-4">
+                          <Label for="rabbitmq-management-password" :class="connectionLabelClass">{{ t("connection.mqRabbitmqManagementPassword") }}</Label>
+                          <PasswordInput id="rabbitmq-management-password" v-model="mqRabbitmqManagementPassword" class="col-span-3" />
+                        </div>
+                      </template>
                     </template>
                     <template v-else>
                       <div class="grid grid-cols-4 items-center gap-4">
@@ -8455,7 +8856,7 @@ function openExternalUrl(url: string) {
                       </div>
                     </template>
                     <div class="grid grid-cols-4 items-center gap-4">
-                      <Label :class="connectionLabelClass">{{ t("connection.mqAuth") }}</Label>
+                      <Label :class="connectionLabelClass">{{ mqSystemKind === "rabbitmq" && mqRabbitmqSeparateManagement ? "AMQP " : "" }}{{ t("connection.mqAuth") }}</Label>
                       <div class="col-span-3 flex flex-wrap gap-2">
                         <Button size="sm" :variant="mqAuthKind === 'none' ? 'default' : 'outline'" @click="mqAuthKind = 'none'">{{ t("connection.mqAuthNone") }}</Button>
                         <Button v-if="mqSystemKind === 'pulsar'" size="sm" :variant="mqAuthKind === 'token' ? 'default' : 'outline'" @click="mqAuthKind = 'token'">{{ t("connection.mqAuthToken") }}</Button>
@@ -9778,7 +10179,7 @@ function openExternalUrl(url: string) {
                       <Label :class="connectionLabelSmallClass">{{ t("connection.driverMode") }}</Label>
                       <div class="col-span-3 flex items-center gap-2">
                         <Button size="sm" :variant="sqlServerDriverMode === 'legacy' ? 'outline' : 'default'" :disabled="agentInstallRunning" @click="setSqlServerDriverMode('auto')">{{ t("connection.mongoDriverAuto") }}</Button>
-                        <Button size="sm" :variant="sqlServerDriverMode === 'legacy' ? 'default' : 'outline'" :disabled="agentInstallRunning" @click="setSqlServerDriverMode('legacy')">{{ t("connection.mongoDriverLegacy") }}</Button>
+                        <Button size="sm" :variant="sqlServerDriverMode === 'legacy' ? 'default' : 'outline'" :disabled="agentInstallRunning || sqlServerWindowsAuthSelected" @click="setSqlServerDriverMode('legacy')">{{ t("connection.mongoDriverLegacy") }}</Button>
                         <Tooltip>
                           <TooltipTrigger as-child>
                             <CircleHelp class="h-3.5 w-3.5 cursor-help text-muted-foreground hover:text-foreground" />
@@ -9810,19 +10211,18 @@ function openExternalUrl(url: string) {
                       </div>
                     </div>
 
-                    <!-- GaussDB: multi-host dynamic list -->
-                    <template v-if="form.db_type === 'gaussdb'">
+                    <template v-if="showMultiHostList">
                       <div class="grid grid-cols-4 items-start gap-4">
                         <Label :class="connectionLabelTopClass">{{ t("connection.host") }}</Label>
                         <div class="col-span-3 space-y-2">
-                          <div v-for="(entry, idx) in gaussdbHostEntries" :key="idx" class="flex items-start gap-2">
-                            <Input v-model="entry.host" class="flex-1 min-w-0 break-all" placeholder="127.0.0.1" />
-                            <Input v-model.number="entry.port" type="number" class="w-24 shrink-0" />
-                            <Button type="button" variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="gaussdbHostEntries.length <= 1" @click="removeGaussdbHostEntry(idx)">
+                          <div v-for="(entry, idx) in multiHostEntries" :key="idx" class="flex items-start gap-2">
+                            <Input v-model="entry.host" class="flex-1 min-w-0 break-all" placeholder="127.0.0.1" @update:model-value="resetTestState" />
+                            <Input v-model.number="entry.port" type="number" class="w-24 shrink-0" @update:model-value="resetTestState" />
+                            <Button type="button" variant="outline" size="icon" class="h-8 w-8 shrink-0" :disabled="multiHostEntries.length <= 1" @click="removeMultiHostEntry(idx)">
                               <Trash2 class="h-4 w-4" />
                             </Button>
                           </div>
-                          <Button type="button" variant="outline" size="sm" class="mt-1" @click="addGaussdbHostEntry">
+                          <Button type="button" variant="outline" size="sm" class="mt-1" @click="addMultiHostEntry">
                             <Plus class="mr-1 h-3.5 w-3.5" />
                             {{ t("connection.addHost") }}
                           </Button>
@@ -9833,7 +10233,7 @@ function openExternalUrl(url: string) {
                       <Label :class="connectionLabelClass">{{ t("connection.host") }}</Label>
                       <Input v-model="meilisearchHostInput" class="col-span-3" :placeholder="connectionUrlPlaceholder" @input="resetTestState" />
                     </div>
-                    <div v-else-if="form.db_type !== 'oracle' || form.oracle_connection_type !== 'tns'" class="grid grid-cols-4 items-center gap-4">
+                    <div v-else-if="form.db_type !== 'oracle' || form.oracle_connection_type !== 'tns'" class="connection-host-row grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ form.db_type === "elasticsearch" && elasticsearchConnectionMode === "kibana" ? t("connection.elasticsearchKibanaHost") : t("connection.host") }}</Label>
                       <Input v-model="form.host" class="col-span-2" @blur="handleHostBlur" @paste="handleHostPaste" />
                       <Input v-model.number="form.port" type="number" class="col-span-1" @input="markSqlServerPortExplicit" />
@@ -9890,17 +10290,66 @@ function openExternalUrl(url: string) {
                       </div>
                     </div>
 
-                    <div v-if="form.db_type !== 'meilisearch' && form.db_type !== 'spanner' && !(form.db_type === 'elasticsearch' && elasticsearchAuthType === 'apiKey')" class="grid grid-cols-4 items-center gap-4">
+                    <div v-if="form.db_type === 'sqlserver'" class="grid grid-cols-4 items-start gap-4">
+                      <Label :class="connectionLabelClass">{{ t("connection.sqlServerAuthentication") }}</Label>
+                      <div class="col-span-3 space-y-2">
+                        <div class="flex flex-wrap gap-2" role="group" :aria-label="t('connection.sqlServerAuthentication')">
+                          <Button type="button" size="sm" :variant="sqlServerAuthMode === 'sql' ? 'default' : 'outline'" :aria-pressed="sqlServerAuthMode === 'sql'" @click="setSqlServerAuthMode('sql')">{{ t("connection.sqlServerAuthSql") }}</Button>
+                          <Button type="button" size="sm" :variant="sqlServerAuthMode === 'windows' ? 'default' : 'outline'" :aria-pressed="sqlServerAuthMode === 'windows'" :disabled="!sqlServerWindowsAuthAvailable || sqlServerDriverMode === 'legacy'" @click="setSqlServerAuthMode('windows')">{{
+                            t("connection.sqlServerAuthWindows")
+                          }}</Button>
+                        </div>
+                        <p v-if="sqlServerWindowsAuthSelected" class="text-xs text-muted-foreground">{{ t("connection.sqlServerWindowsAuthHint") }}</p>
+                        <p v-if="sqlServerAuthError" role="alert" class="text-xs text-destructive">{{ sqlServerAuthError }}</p>
+                        <p v-else-if="!sqlServerWindowsAuthAvailable" class="text-xs text-muted-foreground">{{ t("connection.sqlServerWindowsAuthUnsupported") }}</p>
+                        <p v-else-if="sqlServerDriverMode === 'legacy'" class="text-xs text-muted-foreground">{{ t("connection.sqlServerWindowsAuthNativeOnly") }}</p>
+                      </div>
+                    </div>
+
+                    <template v-if="form.db_type === 'sqlserver' && sqlServerWindowsAuthSelected">
+                      <div class="grid grid-cols-4 items-center gap-4">
+                        <Label :class="connectionLabelSmallClass">{{ t("connection.sqlServerWindowsAuthCaCert") }}</Label>
+                        <div class="col-span-3 flex items-center gap-1">
+                          <Input v-model="sqlServerWindowsCaCertPath" class="flex-1" :placeholder="t('connection.sqlServerWindowsAuthCaCertPlaceholder')" :disabled="sqlServerWindowsTrustServerCert" />
+                          <Tooltip v-if="isDesktop">
+                            <TooltipTrigger as-child>
+                              <Button type="button" variant="outline" size="icon" class="h-9 w-9 shrink-0" :disabled="sqlServerWindowsTrustServerCert" @click="browseSqlServerCaCert">
+                                <FolderOpen class="h-4 w-4" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>{{ t("connection.sqlServerWindowsAuthCaCert") }}</TooltipContent>
+                          </Tooltip>
+                        </div>
+                      </div>
+
+                      <div class="grid grid-cols-4 items-center gap-4">
+                        <Label :class="connectionLabelSmallClass">{{ t("connection.sqlServerWindowsAuthCertHostName") }}</Label>
+                        <Input v-model="sqlServerWindowsCertHostName" class="col-span-3" :placeholder="t('connection.sqlServerWindowsAuthCertHostNamePlaceholder')" :disabled="sqlServerWindowsTrustServerCert" />
+                      </div>
+
+                      <div class="grid grid-cols-4 items-start gap-4">
+                        <span />
+                        <div class="col-span-3 space-y-1">
+                          <label class="flex items-center gap-2 text-xs text-foreground">
+                            <input v-model="sqlServerWindowsTrustServerCert" type="checkbox" class="h-3.5 w-3.5 rounded border-input accent-primary" :aria-label="t('connection.sqlServerWindowsAuthTrustServerCert')" />
+                            <span>{{ t("connection.sqlServerWindowsAuthTrustServerCert") }}</span>
+                          </label>
+                          <p v-if="sqlServerWindowsTrustServerCert" class="text-xs text-amber-600 dark:text-amber-400">{{ t("connection.sqlServerWindowsAuthTrustServerCertWarning") }}</p>
+                        </div>
+                      </div>
+                    </template>
+
+                    <div v-if="form.db_type !== 'meilisearch' && form.db_type !== 'spanner' && !(form.db_type === 'elasticsearch' && elasticsearchAuthType === 'apiKey') && !sqlServerWindowsAuthSelected" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ t("connection.user") }}</Label>
                       <Input v-model="form.username" class="col-span-3" />
                     </div>
 
-                    <div v-if="form.db_type !== 'spanner'" class="grid grid-cols-4 items-center gap-4">
+                    <div v-if="form.db_type !== 'spanner' && !sqlServerWindowsAuthSelected" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ form.db_type === "meilisearch" || (form.db_type === "elasticsearch" && elasticsearchAuthType === "apiKey") ? t("connection.mqAuthApiKey") : t("connection.password") }}</Label>
                       <PasswordInput v-model="form.password" class="col-span-3" :placeholder="form.db_type === 'elasticsearch' && elasticsearchAuthType === 'apiKey' ? 'Base64(id:api_key)' : undefined" />
                     </div>
 
-                    <SavePasswordCheckbox v-if="form.db_type !== 'spanner'" v-model="form.save_password" />
+                    <SavePasswordCheckbox v-if="form.db_type !== 'spanner' && !sqlServerWindowsAuthSelected" v-model="form.save_password" />
 
                     <div v-if="form.db_type !== 'hbase' && form.db_type !== 'meilisearch' && form.db_type !== 'solr' && form.db_type !== 'spanner'" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ databaseLabel }}</Label>
@@ -10108,8 +10557,8 @@ function openExternalUrl(url: string) {
                         <button
                           type="button"
                           class="h-7 rounded-sm px-3 text-sm transition-colors"
-                          :class="form.oracle_connection_type === 'service_name' || !form.oracle_connection_type ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-                          :aria-pressed="form.oracle_connection_type === 'service_name' || !form.oracle_connection_type"
+                          :class="oracleMode === 'service_name' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                          :aria-pressed="oracleMode === 'service_name'"
                           @click="form.oracle_connection_type = 'service_name'"
                         >
                           {{ t("connection.serviceNameOnly") }}
@@ -10117,8 +10566,8 @@ function openExternalUrl(url: string) {
                         <button
                           type="button"
                           class="h-7 rounded-sm px-3 text-sm transition-colors"
-                          :class="form.oracle_connection_type === 'sid' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-                          :aria-pressed="form.oracle_connection_type === 'sid'"
+                          :class="oracleMode === 'sid' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                          :aria-pressed="oracleMode === 'sid'"
                           @click="form.oracle_connection_type = 'sid'"
                         >
                           SID
@@ -10575,7 +11024,7 @@ function openExternalUrl(url: string) {
 
                   <div class="grid grid-cols-4 items-center gap-4">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.mysqlTlsMode") }}</Label>
-                    <Select v-model="mysqlTlsMode">
+                    <Select v-model="mysqlTlsMode" :disabled="!!mysqlServerName">
                       <SelectTrigger class="col-span-3 h-9">
                         <SelectValue />
                       </SelectTrigger>
@@ -10587,6 +11036,7 @@ function openExternalUrl(url: string) {
                         <SelectItem value="verify_identity">{{ t("connection.mysqlTlsModeVerifyIdentity") }}</SelectItem>
                       </SelectContent>
                     </Select>
+                    <p v-if="mysqlServerName" class="col-span-3 col-start-2 break-all font-mono text-xs text-muted-foreground">tlsServerName={{ mysqlServerName }}</p>
                   </div>
 
                   <div class="grid grid-cols-4 items-start gap-4">
@@ -10759,6 +11209,16 @@ function openExternalUrl(url: string) {
 
             <TabsContent value="advanced" class="m-0 flex min-h-0 flex-1 flex-col overflow-hidden">
               <div class="connection-form-body grid min-h-0 flex-1 scroll-pb-6 gap-4 overflow-y-auto pt-4 pr-2 pb-6" :class="{ 'connection-form-body--nacos': form.db_type === 'nacos' }">
+                <div v-if="isDesktop && editingId" class="grid grid-cols-4 items-center gap-4">
+                  <Label for="connection-default-sql-save-directory" :class="connectionLabelSmallClass">{{ t("connection.defaultSqlSaveDirectory") }}</Label>
+                  <div class="col-span-3 flex min-w-0 items-center gap-2">
+                    <Input id="connection-default-sql-save-directory" :model-value="sqlSaveDirectory" class="min-w-0 flex-1" :title="sqlSaveDirectory" readonly />
+                    <Button variant="outline" type="button" @click="chooseSqlSaveDirectory">{{ t("connection.chooseSqlSaveDirectory") }}</Button>
+                    <Button v-if="sqlSaveDirectory" variant="ghost" type="button" size="icon" :aria-label="t('connection.clearSqlSaveDirectory')" :title="t('connection.clearSqlSaveDirectory')" @click="sqlSaveDirectory = ''">
+                      <X class="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
                 <div v-if="form.db_type === 'elasticsearch'" class="grid grid-cols-4 items-center gap-4">
                   <div class="flex items-center gap-1">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.elasticsearchConnectivityCheckDisabled") }}</Label>
@@ -10797,6 +11257,12 @@ function openExternalUrl(url: string) {
                       <Label for="nacos-page-size">{{ t("connection.nacosPageSize") }}</Label>
                       <Input id="nacos-page-size" v-model.number="nacosPageSize" type="number" min="1" max="500" />
                       <p class="text-[11px] leading-4 text-muted-foreground">{{ t("nacos.nacosPageSizeHint") }}</p>
+                    </div>
+
+                    <div class="grid gap-1.5">
+                      <Label for="nacos-default-config-group">{{ t("nacos.defaultConfigGroup") }}</Label>
+                      <Input id="nacos-default-config-group" v-model="nacosDefaultConfigGroup" />
+                      <p class="text-[11px] leading-4 text-muted-foreground">{{ t("nacos.defaultConfigGroupHint") }}</p>
                     </div>
 
                     <div v-if="isNacosV3AdminPlane" class="grid gap-1.5 border-t pt-4">
@@ -11049,16 +11515,42 @@ function openExternalUrl(url: string) {
                       </div>
                     </div>
                   </div>
-                  <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
-                    <Label for="connection-write-timeout" :class="connectionLabelSmallClass">{{ t("connection.writeTimeout") }}</Label>
-                    <div class="col-span-3 space-y-1">
-                      <Input id="connection-write-timeout" v-model.number="form.write_timeout_secs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="w-full" @input="clampWriteTimeoutInput($event)" />
-                      <p class="text-xs leading-5 text-muted-foreground">{{ t("connection.writeTimeoutHint") }}</p>
+                  <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-4">
+                    <Label :class="connectionLabelSmallClass">
+                      <span class="inline-flex items-center gap-1">{{ t("connection.writeTimeout") }} <HelpTooltip :label="t('connection.writeTimeoutHint')" content-class="max-w-[280px]" /></span>
+                    </Label>
+                    <div class="connection-timeout-options col-span-3 grid gap-2">
+                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.write_timeout_inherit === true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
+                        <div class="flex min-w-0 flex-auto items-center gap-2">
+                          <input id="write-timeout-global" v-model="form.write_timeout_inherit" type="radio" name="write-timeout-scope" :value="true" class="h-3.5 w-3.5 shrink-0 accent-primary" />
+                          <div class="flex min-w-0 flex-1 items-center gap-1">
+                            <label for="write-timeout-global" class="min-w-0 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useGlobalQueryTimeout')">{{ t("connection.useGlobalQueryTimeout") }}</label>
+                            <HelpTooltip :label="t('connection.globalWriteTimeoutHint')" content-class="max-w-[280px]">
+                              {{ t("connection.globalWriteTimeoutHint") }}
+                            </HelpTooltip>
+                          </div>
+                        </div>
+                        <Input v-model.number="editGlobalWriteTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.write_timeout_inherit !== true" @input="clampWriteTimeoutInput($event, 'global')" />
+                      </div>
+                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.write_timeout_inherit !== true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
+                        <div class="flex min-w-0 flex-auto items-center gap-2">
+                          <input id="write-timeout-connection" v-model="form.write_timeout_inherit" type="radio" name="write-timeout-scope" :value="false" class="h-3.5 w-3.5 shrink-0 accent-primary" />
+                          <label for="write-timeout-connection" class="min-w-0 flex-1 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useConnectionQueryTimeout')">{{ t("connection.useConnectionQueryTimeout") }}</label>
+                        </div>
+                        <Input v-model.number="form.write_timeout_secs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.write_timeout_inherit === true" @input="clampWriteTimeoutInput($event, 'connection')" />
+                      </div>
                     </div>
                   </div>
                   <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.schemaChangeTimeout") }}</Label>
                     <p class="col-span-3 text-xs leading-5 text-muted-foreground">{{ t("connection.schemaChangeTimeoutHint") }}</p>
+                  </div>
+                  <div v-if="form.db_type === 'mysql' && !['doris', 'selectdb', 'starrocks'].includes(selectedType)" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                    <Label for="connection-mysql-limit" :class="connectionLabelSmallClass"
+                      ><span class="inline-flex items-center gap-1">{{ t("connection.mysqlConnectionLimit") }} <HelpTooltip :label="t('connection.mysqlConnectionLimitHint')" content-class="max-w-[320px]" /></span
+                    ></Label>
+                    <Input id="connection-mysql-limit" v-model.number="form.mysql_connection_limit" type="number" min="0" max="100" step="1" class="col-span-3" />
+                    <p class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ t("connection.mysqlConnectionLimitShort") }}</p>
                   </div>
                   <div v-show="supportsIdleTimeoutSetting" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                     <Label for="connection-idle-timeout" :class="connectionLabelSmallClass">{{ t("connection.idleTimeout") }}</Label>
@@ -11072,23 +11564,57 @@ function openExternalUrl(url: string) {
                   </div>
                   <!-- 空闲自动断开由后端在连接池层面实现，所有方言均适用，故不做方言门控：
                      即使上面的「空闲超时」被 v-show 隐藏，这里也要展示。 -->
-                  <div class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
-                    <Label for="connection-idle-disconnect" :class="connectionLabelSmallClass">
+                  <div class="grid grid-cols-4 items-center gap-4">
+                    <Label :class="connectionLabelSmallClass">
                       <span class="inline-flex items-center gap-1">{{ t("connection.idleDisconnect") }} <HelpTooltip :label="t('connection.idleDisconnectHint')" content-class="max-w-[280px]" /></span>
                     </Label>
-                    <div class="col-span-3 flex items-center gap-2">
-                      <Switch v-model="idleDisconnectEnabled" :aria-label="t('connection.idleDisconnect')" />
-                      <Input id="connection-idle-disconnect" v-model.number="form.idle_disconnect_secs" type="number" min="1" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="flex-1" :disabled="!idleDisconnectEnabled" @input="clampIdleDisconnectInput($event)" />
+                    <div class="connection-timeout-options col-span-3 grid gap-2">
+                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.idle_disconnect_inherit === true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
+                        <div class="flex min-w-0 flex-auto items-center gap-2">
+                          <input id="idle-disconnect-global" v-model="form.idle_disconnect_inherit" type="radio" name="idle-disconnect-scope" :value="true" class="h-3.5 w-3.5 shrink-0 accent-primary" />
+                          <div class="flex min-w-0 flex-1 items-center gap-1">
+                            <label for="idle-disconnect-global" class="min-w-0 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useGlobalQueryTimeout')">{{ t("connection.useGlobalQueryTimeout") }}</label>
+                            <HelpTooltip :label="t('connection.globalIdleDisconnectHint')" content-class="max-w-[280px]">
+                              {{ t("connection.globalIdleDisconnectHint") }}
+                            </HelpTooltip>
+                          </div>
+                        </div>
+                        <Input v-model.number="editGlobalIdleDisconnectSecs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.idle_disconnect_inherit !== true" @input="clampIdleDisconnectInput($event, 'global')" />
+                      </div>
+                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.idle_disconnect_inherit !== true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
+                        <div class="flex min-w-0 flex-auto items-center gap-2">
+                          <input id="idle-disconnect-connection" v-model="form.idle_disconnect_inherit" type="radio" name="idle-disconnect-scope" :value="false" class="h-3.5 w-3.5 shrink-0 accent-primary" />
+                          <label for="idle-disconnect-connection" class="min-w-0 flex-1 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useConnectionQueryTimeout')">{{ t("connection.useConnectionQueryTimeout") }}</label>
+                        </div>
+                        <Input v-model.number="form.idle_disconnect_secs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.idle_disconnect_inherit === true" @input="clampIdleDisconnectInput($event, 'connection')" />
+                      </div>
+                      <p v-if="idleDisconnectKeepaliveWarning" class="rounded-md border border-amber-500/30 bg-amber-500/5 px-2 py-1 text-xs leading-5 text-amber-700 dark:text-amber-400">
+                        {{ t("connection.idleDisconnectKeepaliveWarning") }}
+                      </p>
                     </div>
-                    <p v-if="idleDisconnectKeepaliveWarning" class="col-span-3 col-start-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-2 py-1 text-xs leading-5 text-amber-700 dark:text-amber-400">
-                      {{ t("connection.idleDisconnectKeepaliveWarning") }}
-                    </p>
                   </div>
                   <div class="grid grid-cols-4 items-center gap-4">
-                    <Label for="connection-keepalive-interval" :class="connectionLabelSmallClass">{{ t("connection.keepaliveInterval") }}</Label>
-                    <div class="col-span-3 flex items-center gap-2">
-                      <Switch v-model="keepaliveEnabled" :aria-label="t('connection.keepaliveInterval')" />
-                      <Input id="connection-keepalive-interval" v-model.number="form.keepalive_interval_secs" type="number" min="1" max="3600" step="1" class="flex-1" :disabled="!keepaliveEnabled" />
+                    <Label :class="connectionLabelSmallClass">{{ t("connection.keepaliveInterval") }}</Label>
+                    <div class="connection-timeout-options col-span-3 grid gap-2">
+                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.keepalive_interval_inherit === true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
+                        <div class="flex min-w-0 flex-auto items-center gap-2">
+                          <input id="keepalive-interval-global" v-model="form.keepalive_interval_inherit" type="radio" name="keepalive-interval-scope" :value="true" class="h-3.5 w-3.5 shrink-0 accent-primary" />
+                          <div class="flex min-w-0 flex-1 items-center gap-1">
+                            <label for="keepalive-interval-global" class="min-w-0 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useGlobalQueryTimeout')">{{ t("connection.useGlobalQueryTimeout") }}</label>
+                            <HelpTooltip :label="t('connection.globalKeepaliveIntervalHint')" content-class="max-w-[280px]">
+                              {{ t("connection.globalKeepaliveIntervalHint") }}
+                            </HelpTooltip>
+                          </div>
+                        </div>
+                        <Input v-model.number="editGlobalKeepaliveIntervalSecs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.keepalive_interval_inherit !== true" @input="clampKeepaliveIntervalInput($event, 'global')" />
+                      </div>
+                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.keepalive_interval_inherit !== true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
+                        <div class="flex min-w-0 flex-auto items-center gap-2">
+                          <input id="keepalive-interval-connection" v-model="form.keepalive_interval_inherit" type="radio" name="keepalive-interval-scope" :value="false" class="h-3.5 w-3.5 shrink-0 accent-primary" />
+                          <label for="keepalive-interval-connection" class="min-w-0 flex-1 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useConnectionQueryTimeout')">{{ t("connection.useConnectionQueryTimeout") }}</label>
+                        </div>
+                        <Input v-model.number="form.keepalive_interval_secs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.keepalive_interval_inherit === true" @input="clampKeepaliveIntervalInput($event, 'connection')" />
+                      </div>
                     </div>
                   </div>
                   <div v-if="form.db_type === 'etcd'" class="grid grid-cols-4 items-center gap-x-4 gap-y-1 border-t pt-4">
@@ -11102,7 +11628,7 @@ function openExternalUrl(url: string) {
                   <h3 class="text-base font-bold">{{ t("connection.advancedOperationProtection") }}</h3>
                   <div class="grid grid-cols-4 items-center gap-4">
                     <Label :class="connectionLabelSmallClass">
-                      <span class="inline-flex items-center gap-1">{{ t("connection.readOnly") }} <HelpTooltip :label="t('connection.readOnlyExplanation')" /></span>
+                      <span class="inline-flex items-center gap-1">{{ t("connection.readOnly") }} <HelpTooltip :label="t(form.db_type === 'duckdb' ? 'connection.duckdbReadOnly' : 'connection.readOnlyExplanation')" /></span>
                     </Label>
                     <label class="col-span-3 flex items-center gap-2 cursor-pointer">
                       <input type="checkbox" v-model="form.read_only" class="mr-0" />
@@ -11600,7 +12126,10 @@ function openExternalUrl(url: string) {
               </span>
             </template>
             <template v-else-if="testResult">
-              <span class="block min-w-0 flex-1 basis-0 truncate text-xs" :class="testResult.ok ? 'text-green-600' : 'text-red-600'" :title="testResultMessage" role="status" aria-live="polite">
+              <div v-if="testResult.rabbitmqEndpoints" class="grid min-w-0 text-xs" role="status" aria-live="polite" :title="testResultMessage">
+                <span v-for="endpoint in testResult.rabbitmqEndpoints" :key="endpoint.name" class="truncate" :class="endpoint.ok ? 'text-green-600' : 'text-red-600'"> {{ endpoint.name }} · {{ t(endpoint.ok ? "connection.testSuccess" : "connection.connectFailedTitle") }} </span>
+              </div>
+              <span v-else class="block min-w-0 flex-1 basis-0 truncate text-xs" :class="testResult.ok ? 'text-green-600' : 'text-red-600'" :title="testResultMessage" role="status" aria-live="polite">
                 {{ testResultMessage }}
               </span>
               <Button v-if="!testResult.ok" variant="ghost" size="icon-xs" class="h-5 w-5 shrink-0" :title="testResultCopied ? t('grid.copied') : t('connection.copyTestResult')" :aria-label="testResultCopied ? t('grid.copied') : t('connection.copyTestResult')" @click="copyTestResult">
@@ -11631,10 +12160,10 @@ function openExternalUrl(url: string) {
               <ListFilter v-else class="mr-1.5 h-4 w-4" />
               {{ visibleSchemaSummary }}
             </Button>
-            <Button variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving" @click="testConnection">
+            <Button variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || !!sqlServerAuthError" @click="testConnection">
               {{ isTesting ? t("connection.testing") : t("connection.test") }}
             </Button>
-            <Button class="shrink-0" @click="save()" :disabled="isSaving || isTestingSshTunnel || !hasRequiredConnectionTarget">
+            <Button class="shrink-0" @click="save()" :disabled="isSaving || isTestingSshTunnel || !hasRequiredConnectionTarget || !!sqlServerAuthError">
               {{ isSaving ? t("common.loading") : editingId || isJdbcConnection ? t("connection.save") : t("connection.saveAndConnect") }}
             </Button>
           </template>
@@ -11687,8 +12216,27 @@ function openExternalUrl(url: string) {
     </DialogContent>
   </Dialog>
 
-  <ConnectionParametersDialog v-if="open" v-model:open="parameterEditorOpen" :model-value="form.url_params" :context="form" :definitions="parameterDriverDefinitions" :loading="parameterMetadataLoading" :metadata-error="parameterMetadataError" @apply="applyConnectionParameters" />
+  <ConnectionParametersDialog
+    v-if="open"
+    v-model:open="parameterEditorOpen"
+    :initial-parameter="initialTab === 'parameters' ? 'charset' : undefined"
+    :model-value="form.url_params"
+    :context="form"
+    :definitions="parameterDriverDefinitions"
+    :loading="parameterMetadataLoading"
+    :metadata-error="parameterMetadataError"
+    @apply="applyConnectionParameters"
+  />
 
+  <DangerConfirmDialog
+    v-if="open && showConnectionUrlCopyConfirm"
+    v-model:open="showConnectionUrlCopyConfirm"
+    :title="t('contextMenu.copyPasswordConfirmTitle')"
+    :message="t('contextMenu.copyPasswordConfirmMessage')"
+    :confirm-label="t('contextMenu.copyPasswordConfirmAction')"
+    initial-focus="cancel"
+    @confirm="copyGeneratedConnectionUrl(true)"
+  />
   <Dialog v-model:open="showConnectionErrorDialog">
     <DialogContent class="min-w-0 sm:max-w-[680px]">
       <DialogHeader>
@@ -11806,7 +12354,7 @@ function openExternalUrl(url: string) {
   </Dialog>
 
   <Dialog v-model:open="showVisibleDatabasesDialog">
-    <DialogContent class="sm:max-w-[520px]" @keydown="preventDialogDocumentSelectAll">
+    <DialogContent class="overflow-y-auto sm:max-w-[720px]" @keydown="preventDialogDocumentSelectAll">
       <DialogHeader>
         <DialogTitle>{{ t(visibleObjectTitleKey) }}</DialogTitle>
         <p class="text-sm text-muted-foreground">
@@ -11814,37 +12362,11 @@ function openExternalUrl(url: string) {
         </p>
       </DialogHeader>
 
-      <div class="flex items-center gap-2 rounded-md border bg-background px-2">
-        <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
-        <Input v-model="visibleDatabaseSearchText" :placeholder="t(visibleObjectSearchPlaceholderKey)" class="h-8 border-0 px-0 shadow-none focus-visible:ring-0" :disabled="isLoadingVisibleDatabases || !!visibleDatabaseError" />
-      </div>
-
       <p v-if="visibleDatabaseUserPatterns.length > 0" class="flex min-w-0 items-center gap-1 px-1 text-xs text-muted-foreground" :title="t('visibleDatabases.patternsHint')" data-visible-database-configured-patterns>
         <Asterisk class="h-3.5 w-3.5 shrink-0" />
         <span class="truncate">{{ visibleDatabaseUserPatterns.join(", ") }} · {{ t("visibleDatabases.patternsMatchCount", { count: visibleDatabasePatternMatchedNames.size }) }}</span>
       </p>
 
-      <div class="flex items-center justify-between text-xs text-muted-foreground">
-        <span>
-          {{
-            t(visibleObjectSelectedCountKey, {
-              selected: visibleDatabaseSelectedCount,
-              total: visibleDatabaseTotalCount,
-            })
-          }}
-        </span>
-        <div class="flex items-center gap-2">
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="selectAllVisibleDatabases">
-            {{ t("visibleDatabases.selectAll") }}
-          </button>
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="clearVisibleDatabaseSelection">
-            {{ t("visibleDatabases.clear") }}
-          </button>
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="showAllVisibleDatabases">
-            {{ t("visibleDatabases.showAll") }}
-          </button>
-        </div>
-      </div>
       <p v-if="!isLoadingVisibleDatabases && !visibleDatabaseError && !visibleDatabaseCanSave" class="text-xs text-destructive">
         {{ t(visibleObjectEmptySelectionKey) }}
       </p>
@@ -11857,35 +12379,17 @@ function openExternalUrl(url: string) {
         <span>{{ t(visibleSystemObjectsLabelKey) }}</span>
       </label>
 
-      <div class="h-72 overflow-y-auto rounded-md border bg-background/50 p-1">
+      <div v-if="isLoadingVisibleDatabases || visibleDatabaseError" class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
         <div v-if="isLoadingVisibleDatabases" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           {{ t("common.loading") }}
         </div>
         <textarea v-else-if="visibleDatabaseError" class="h-full w-full resize-none overflow-auto border-0 bg-transparent p-3 text-sm leading-5 text-destructive outline-none" :value="t(visibleObjectLoadFailedKey, { message: visibleDatabaseError })" readonly />
-        <div v-else-if="!filteredVisibleDatabaseNames.length" class="p-3 text-sm text-muted-foreground">
-          {{ t("grid.noSearchResults") }}
-        </div>
-        <template v-else>
-          <button
-            v-for="database in filteredVisibleDatabaseNames"
-            :key="database"
-            type="button"
-            class="flex h-8 w-full min-w-0 items-center gap-2 rounded-sm px-2 text-left text-sm hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none aria-disabled:cursor-default"
-            :aria-disabled="visibleDatabasePatternMatchedNames.has(database) || undefined"
-            :title="visibleDatabasePatternMatchedNames.has(database) ? t('visibleDatabases.patternsHint') : undefined"
-            @click="toggleVisibleDatabase(database)"
-          >
-            <CheckSquare v-if="visibleDatabasePatternMatchedNames.has(database)" class="h-4 w-4 shrink-0 text-muted-foreground" />
-            <CheckSquare v-else-if="visibleDatabaseSelection.has(database)" class="h-4 w-4 shrink-0 text-primary" />
-            <Square v-else class="h-4 w-4 shrink-0 text-muted-foreground" />
-            <span class="truncate">{{ database }}</span>
-            <Asterisk v-if="visibleDatabasePatternMatchedNames.has(database)" class="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          </button>
-        </template>
       </div>
+      <VisibleNameTransfer v-else v-model="visibleDatabaseSelection" :names="listedVisibleDatabaseNames" :pattern-matches="visibleFilterUsesSchemas ? undefined : visibleDatabasePatternMatchedNames" :search-hint="t(visibleObjectSearchHintKey)" />
 
       <DialogFooter>
+        <Button variant="ghost" class="sm:mr-auto" :disabled="isLoadingVisibleDatabases" @click="showAllVisibleDatabases">{{ t("visibleDatabases.showAll") }}</Button>
         <Button variant="outline" @click="showVisibleDatabasesDialog = false">{{ t("dangerDialog.cancel") }}</Button>
         <Button :disabled="isLoadingVisibleDatabases || !!visibleDatabaseError || !visibleDatabaseCanSave" @click="saveVisibleDatabaseSelection">
           {{ t(visibleObjectSaveKey) }}
@@ -12137,6 +12641,11 @@ html.dbx-legacy-webview.dark .connection-transport-layer-option--selected:hover 
 
 .connection-dialog-content--config .grid.grid-cols-4 {
   grid-template-columns: minmax(5.5rem, 0.7fr) repeat(3, minmax(0, 1fr));
+}
+
+/* Keep all five port digits visible alongside the number input controls. */
+.connection-dialog-content--config .grid.grid-cols-4.connection-host-row {
+  grid-template-columns: minmax(5.5rem, 0.7fr) repeat(2, minmax(0, 1fr)) minmax(5.5rem, 1fr);
 }
 
 /* Group padding reduces the label space; keep short labels on one line. */

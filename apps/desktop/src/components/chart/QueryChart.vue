@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import type { QueryResult } from "@/types/database";
 import { useTheme } from "@/composables/useTheme";
-import { axisColumnLabel, chartableColumnIndexes, buildQueryChartOption, toChartTimestamp, type ChartType, type TimestampUnit, type XAxisType, type YAxisType } from "@/lib/dataGrid/chartData";
+import { axisColumnLabel, chartableColumnIndexes, buildQueryChartOption, queryChartGroups, MAX_GROUPED_CHART_SERIES, toChartTimestamp, type ChartType, type TimestampUnit, type XAxisType, type YAxisType } from "@/lib/dataGrid/chartData";
 
 use([CanvasRenderer, LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent]);
 
@@ -75,6 +75,7 @@ const smoothOverride = ref<boolean | null>(null);
 const settingsOpen = ref(false);
 const xColumnIndex = ref(0);
 const yColumnIndexes = ref<number[]>([]);
+const groupColumnValue = ref("none");
 const columnsAsXAxis = ref(false);
 const showLabels = ref(readShowLabelsPreference());
 const showSymbol = ref(readShowSymbolPreference());
@@ -118,6 +119,16 @@ const canPlotColumns = computed(() => chartType.value === "line" && props.result
 const plotColumns = computed(() => canPlotColumns.value && columnsAsXAxis.value);
 
 const allColumnOptions = computed(() => props.result.columns.map((_, index) => ({ index, label: axisColumnLabel(props.result.columns, index) })));
+const groupColumnOptions = computed(() => allColumnOptions.value.filter(({ index }) => index !== xColumnIndex.value && !yColumnIndexes.value.includes(index)));
+const canGroup = computed(() => chartType.value !== "pie" && !plotColumns.value && props.result.rows.length > 1 && groupColumnOptions.value.length > 0);
+const groups = computed(() => {
+  if (!canGroup.value || groupColumnValue.value === "none") return undefined;
+  return queryChartGroups(props.result, Number(groupColumnValue.value), yColumnIndexes.value.length);
+});
+watch(groupColumnOptions, (options) => {
+  if (!options.some(({ index }) => String(index) === groupColumnValue.value)) groupColumnValue.value = "none";
+});
+
 const numericColumnOptions = computed(() => numericColumnIndexes.value.map((index) => ({ index, label: axisColumnLabel(props.result.columns, index) })));
 const xColumnValue = computed({
   get: () => String(xColumnIndex.value),
@@ -190,6 +201,7 @@ watch(
   () => props.result,
   () => {
     columnsAsXAxis.value = false;
+    groupColumnValue.value = "none";
     const cols = props.result.columns;
     const numCols = numericColumnIndexes.value;
     xColumnIndex.value = cols.findIndex((_, index) => !numCols.includes(index));
@@ -209,10 +221,12 @@ function toggleYColumn(index: number) {
 }
 
 const chartOption = computed(() => {
+  if (groups.value === null) return null;
   const config = {
     chartType: chartType.value,
     xColumnIndex: xColumnIndex.value,
     yColumnIndexes: yColumnIndexes.value,
+    groups: groups.value,
     showLabels: showLabels.value,
     isDark: isDark.value,
     xAxisType: effectiveXAxisType.value,
@@ -249,7 +263,7 @@ const hasData = computed(() => props.result.rows.length > 0 && numericColumnInde
       <span>{{ t("chart.noNumericData") }}</span>
     </div>
     <template v-else>
-      <div class="shrink-0 border-b bg-muted/20 px-3 flex items-center gap-x-3 text-xs" :class="canPlotColumns ? 'min-h-9 flex-wrap gap-y-1 py-1' : 'h-9'">
+      <div class="shrink-0 border-b bg-muted/20 px-3 flex items-center gap-x-3 text-xs" :class="canPlotColumns || canGroup ? 'min-h-9 flex-wrap gap-y-1 py-1' : 'h-9'">
         <div class="flex items-center gap-1.5">
           <span class="text-muted-foreground">{{ t("chart.type") }}</span>
           <div class="flex gap-0.5">
@@ -298,6 +312,18 @@ const hasData = computed(() => props.result.rows.length > 0 && numericColumnInde
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+        <div v-if="canGroup" class="flex items-center gap-1.5 border-l pl-3">
+          <span class="text-muted-foreground">{{ t("chart.groupBy") }}</span>
+          <Select v-model="groupColumnValue">
+            <SelectTrigger class="h-6 w-auto max-w-40 border-0 bg-transparent px-1 text-xs shadow-none focus:ring-0" :aria-label="t('chart.groupBy')">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">{{ t("chart.noGrouping") }}</SelectItem>
+              <SelectItem v-for="col in groupColumnOptions" :key="col.index" :value="String(col.index)">{{ col.label }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
         <span class="h-4 w-px bg-border" />
         <Button v-if="canPlotColumns" size="sm" :variant="plotColumns ? 'secondary' : 'ghost'" :aria-pressed="plotColumns" class="h-6 px-2 text-xs" @click="columnsAsXAxis = !columnsAsXAxis">
           {{ t("chart.columnsAsXAxis") }}
@@ -313,6 +339,9 @@ const hasData = computed(() => props.result.rows.length > 0 && numericColumnInde
         <div v-if="timeAxisHasNoData" class="flex h-full flex-col items-center justify-center gap-3 text-center" data-testid="query-chart-time-axis-empty">
           <p class="text-sm text-muted-foreground">{{ t("chart.timeAxisNoData") }}</p>
           <Button size="sm" variant="secondary" data-testid="query-chart-time-axis-empty-back" @click="xAxisType = 'category'">{{ t("chart.timeAxisNoDataBack") }}</Button>
+        </div>
+        <div v-else-if="groups === null" class="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+          {{ t("chart.groupLimit", { max: MAX_GROUPED_CHART_SERIES }) }}
         </div>
         <VChart v-else-if="chartOption" :option="chartOption" autoresize class="h-full w-full" />
       </div>

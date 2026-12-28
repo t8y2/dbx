@@ -139,7 +139,10 @@ pub(crate) fn restore_main_window_state<R: Runtime>(app: &AppHandle<R>) {
     let primary = window.primary_monitor().ok().flatten().map(|monitor| MonitorRect::from(&monitor));
 
     if let Some(state) = &state {
-        let _ = window.set_decorations(state.decorated);
+        let decorated = crate::native_window_decorations_override(std::env::consts::OS).unwrap_or(state.decorated);
+        if window.is_decorated().ok() != Some(decorated) {
+            let _ = window.set_decorations(decorated);
+        }
     }
     // Only macOS has one logical frame for all displays (AppKit points), which
     // is the setup issue #13168 is about. Elsewhere displays have separate pixel

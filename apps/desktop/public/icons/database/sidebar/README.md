@@ -1,6 +1,6 @@
 # Sidebar connection marks
 
-Connection-tree badges are resolved through `connectionBadge.ts` and rendered in white by `ConnectionBadgeIcon.vue` with a CSS mask. The shared original-artwork index (`databaseIconAssets.ts`) currently contains 127 database/provider aliases representing 97 distinct assets. All native entries and profiles in the 88-entry driver manifest are covered; plugin connections retain their plugin icon behavior. Connected tile colors are DBX presentation choices. With the optional Color-coded badges style, every native disconnected connection uses the same neutral gray (`#737373`) with the same white mark.
+Connection-tree badges are resolved through `connectionBadge.ts` and rendered in white by `ConnectionBadgeIcon.vue` with a CSS mask. The shared original-artwork index (`databaseIconAssets.ts`) currently contains 128 database/provider aliases representing 98 distinct assets. All native entries and profiles in the 88-entry driver manifest are covered; plugin connections retain their plugin icon behavior. Connected tile colors are DBX presentation choices. With the optional Color-coded badges style, every native disconnected connection uses the same neutral gray (`#737373`) with the same white mark.
 
 ## Previously selected presentation
 
@@ -37,6 +37,7 @@ The additional vector files retain geometry from the same-named asset in the par
 - `postgres.svg`: filled white adaptation of the existing solid elephant paths in `../postgres.svg`, with original path geometry and facial cutouts retained and the viewBox centered. Replaces the previous thin white outline. [Official logo identity reference](https://wiki.postgresql.org/wiki/Logo).
 - `sqlite.svg`: original feather path from `../sqlite.svg`, page background removed and viewBox cropped. Identity reference: [SQLite official banner](https://sqlite.org/images/sqlite370_banner.svg).
 - `mariadb.svg`: monochrome version of the existing seal mark; Foundation / historical identity, not claimed to be the latest enterprise logo. [MariaDB Foundation](https://mariadb.org/about/).
+- `valkey.svg`: basic adaptation of the official Valkey logomark in `../valkey.svg`, unmodified single-path geometry. [valkey.io website repository](https://github.com/valkey-io/valkey-io.github.io). The complete upstream BSD-3-Clause notice is retained inside each vendored Valkey SVG and in the repository `NOTICE`; its condition 3 names Django verbatim from upstream.
 - `mongodb.svg`: solid leaf adapted from the original mark, with a broader silhouette and a transparent vein cut directly into the path. [MongoDB brand resources](https://www.mongodb.com/company/newsroom/brand-resources).
 - `clickhouse.svg`: straight bars and a separate dot based on the original mark, with spacing adjusted for the sidebar.
 - `snowflake.svg`: monochrome version of the existing snowflake mark, viewBox cropped to normalize visual size. [Snowflake brand guidelines](https://www.snowflake.com/brand-guidelines/).

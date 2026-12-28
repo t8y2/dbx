@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Translate } from "../docsWarnings";
 import type { ColumnInfo, ColumnNote, DocsEdit } from "../types";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import NoteEditor from "./NoteEditor.vue";
 
 const props = defineProps<{
@@ -9,6 +10,8 @@ const props = defineProps<{
   columnNotes: Record<string, ColumnNote>;
   /** Qualified key of the table these columns belong to, for emitted edits. */
   tableKey: string;
+  /** Snapshot engine; enables PostgreSQL udt-name type labels. */
+  databaseType?: string;
   readonly: boolean;
   translate: Translate;
 }>();
@@ -19,7 +22,7 @@ const emit = defineEmits<{
 
 /** Rebuild bare types from the parts the snapshot reports separately. */
 function typeLabel(column: ColumnInfo): string {
-  const base = column.data_type.trim();
+  const base = displayColumnDataType(props.databaseType, column.data_type).trim();
   // MySQL's COLUMN_TYPE and PostgreSQL's format_type already include type
   // modifiers. The snapshot still carries the raw precision fields for
   // engines that report a bare type, so only synthesize them in that case.

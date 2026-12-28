@@ -19,6 +19,17 @@ export function rememberFocusedQueryEditorView(view: EditorView | null | undefin
   if (view) lastFocusedQueryEditorView = view;
 }
 
+/**
+ * The query editor that held focus last, even when focus has since moved to a
+ * non-focusable surface (a click on structure-peek cell text moves focus to the
+ * document body so the browser can select the text). Returns null once that
+ * editor is gone.
+ */
+export function rememberedQueryEditorView(): EditorView | null {
+  const view = lastFocusedQueryEditorView;
+  return view?.dom.isConnected ? view : null;
+}
+
 /** Clear the remembered view when it is destroyed (or clear unconditionally). */
 export function clearRememberedFocusedQueryEditorView(view?: EditorView | null): void {
   if (view == null || lastFocusedQueryEditorView === view) {
@@ -62,10 +73,4 @@ export function focusedQueryEditorView(active: Element | null = typeof document 
   }
 
   return null;
-}
-
-/** Keep editor focus when interacting with non-editable peek chrome (palette-style). */
-export function shouldPreserveEditorFocusOnPeekPointerDown(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  return !target.closest("input, textarea, button, select, a, [contenteditable='true']");
 }

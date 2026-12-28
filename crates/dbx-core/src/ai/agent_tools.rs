@@ -1218,27 +1218,60 @@ async fn execute_execute_query_with_result(
 
     // Execute query using existing infrastructure. Timeout resolves as
     // per-call `timeout_secs` > connection effective timeout (see
-    // `agent_query_timeout_secs`); MCP injects the policy value as
+    // `agent_query_timeout_secs`); MCP injects the per-call or policy value as
     // `timeout_secs` in the arguments.
+    let resolved_timeout_secs = agent_query_timeout_secs(
+        tool_call.arguments.get("timeout_secs").and_then(Value::as_u64),
+        connection_config.as_ref(),
+    );
+    let execution_id = format!("agent-query-{}", uuid::Uuid::new_v4());
+    let registered = state.running_queries.register_task(
+        execution_id.clone(),
+        crate::query_cancel::RunningTaskMetadata::query(connection_id, database, client_session_id.map(str::to_string)),
+    );
+    let cancel_token = registered.token();
+    struct CancelOnDrop {
+        running_queries: crate::query_cancel::RunningQueries,
+        execution_id: Option<String>,
+    }
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            if let Some(execution_id) = self.execution_id.take() {
+                let _ = self.running_queries.cancel(&execution_id);
+            }
+        }
+    }
+    let mut cancel_guard = CancelOnDrop {
+        running_queries: state.running_queries.clone(),
+        execution_id: (risk == SqlRisk::ReadOnly).then(|| execution_id.clone()),
+    };
     let options = QueryExecutionOptions {
         max_rows: Some(limit),
-        timeout_secs: Some(agent_query_timeout_secs(
-            tool_call.arguments.get("timeout_secs").and_then(Value::as_u64),
-            connection_config.as_ref(),
-        )),
+        timeout_secs: Some(resolved_timeout_secs),
         client_session_id: client_session_id.map(str::to_string),
+        execution_id: Some(execution_id.clone()),
         ..Default::default()
     };
-    let result = crate::query::execute_sql_statement_with_options(
+    let executed = crate::query::execute_sql_statement_with_options(
         state,
         connection_id,
         database,
         sql,
         default_schema,
-        None,
+        Some(cancel_token),
         options,
     )
-    .await?;
+    .await;
+    if risk == SqlRisk::ReadOnly {
+        if let Err(ref error) = executed {
+            if crate::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {
+                let _ = state.running_queries.cancel(&execution_id);
+            }
+        }
+    }
+    cancel_guard.execution_id = None;
+    drop(registered);
+    let result = executed?;
 
     let text = format_query_result_as_text(&result, limit, cell_window)?;
     Ok((text, Some(result)))
@@ -1651,8 +1684,17 @@ async fn execute_get_sample_data(
 
     // Reuse the table-data builder so identifier quoting and row limiting follow
     // the active database instead of assuming PostgreSQL syntax.
-    let server_version = connection_server_version(state, connection_id).await;
-    let sql = build_sample_data_sql(db_type, server_version.as_deref(), schema.as_deref(), table, limit);
+    let sql = {
+        let configs = state.configs.read().await;
+        let config = configs.get(connection_id);
+        let server_version = config.and_then(|c| c.database_info.as_ref()?.product_version.as_deref());
+        let dialect = if *db_type == DatabaseType::Jdbc {
+            config.map(crate::data::table_read_dialect).unwrap_or(*db_type)
+        } else {
+            *db_type
+        };
+        build_sample_data_sql(&dialect, server_version, &database, schema.as_deref(), table, limit)
+    };
 
     // Delegate to execute_execute_query with a synthetic tool call
     let synthetic_call = ToolCall {
@@ -1675,19 +1717,10 @@ async fn execute_get_sample_data(
 
 /// The sample-data statement is produced by the shared dialect code, so it has to match the
 /// connected server too: Neo4j below 5 only accepts `id()` where 5+ uses `elementId()`.
-async fn connection_server_version(state: &Arc<AppState>, connection_id: &str) -> Option<String> {
-    state
-        .configs
-        .read()
-        .await
-        .get(connection_id)
-        .and_then(|config| config.database_info.as_ref())
-        .and_then(|info| info.product_version.clone())
-}
-
 fn build_sample_data_sql(
     db_type: &DatabaseType,
     server_version: Option<&str>,
+    database: &str,
     schema: Option<&str>,
     table: &str,
     limit: usize,
@@ -1695,6 +1728,7 @@ fn build_sample_data_sql(
     build_table_data_select_sql(TableDataSelectSqlOptions {
         database_type: Some(*db_type),
         server_version: server_version.map(str::to_owned),
+        database: (*db_type == DatabaseType::Tdengine).then(|| database.to_string()),
         schema: schema.map(str::to_owned),
         table_name: table.to_string(),
         limit: Some(limit),
@@ -2168,6 +2202,7 @@ for line in sys.stdin:
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 30,
             ssl: false,
@@ -2830,19 +2865,23 @@ for line in sys.stdin:
     #[test]
     fn sample_data_sql_uses_database_identifier_and_limit_syntax() {
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Mysql, None, Some("app"), "sys_tenant", 20),
+            build_sample_data_sql(&DatabaseType::Tdengine, None, "metrics", None, "meters", 20),
+            "SELECT * FROM `metrics`.`meters` LIMIT 20;"
+        );
+        assert_eq!(
+            build_sample_data_sql(&DatabaseType::Mysql, None, "", Some("app"), "sys_tenant", 20),
             "SELECT * FROM `app`.`sys_tenant` LIMIT 20;"
         );
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Postgres, None, Some("public"), "sys_tenant", 20),
+            build_sample_data_sql(&DatabaseType::Postgres, None, "", Some("public"), "sys_tenant", 20),
             "SELECT * FROM \"public\".\"sys_tenant\" LIMIT 20;"
         );
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::SqlServer, None, Some("dbo"), "sys_tenant", 20),
-            "SELECT TOP (20) * FROM [dbo].[sys_tenant]"
+            build_sample_data_sql(&DatabaseType::SqlServer, None, "", Some("dbo"), "sys_tenant", 20),
+            "SELECT TOP 20 * FROM [dbo].[sys_tenant]"
         );
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Oracle, None, Some("APP"), "SYS_TENANT", 20),
+            build_sample_data_sql(&DatabaseType::Oracle, None, "", Some("APP"), "SYS_TENANT", 20),
             "SELECT * FROM (SELECT * FROM \"APP\".\"SYS_TENANT\") WHERE ROWNUM <= 20"
         );
     }
@@ -2850,11 +2889,11 @@ for line in sys.stdin:
     #[test]
     fn sample_data_sql_follows_the_connected_neo4j_identifier_function() {
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Neo4j, Some("Neo4j/4.4.44"), None, "Person", 20),
+            build_sample_data_sql(&DatabaseType::Neo4j, Some("Neo4j/4.4.44"), "", None, "Person", 20),
             "MATCH (n:`Person`) RETURN id(n) AS `__DBX_ELEMENT_ID`, n LIMIT 20;"
         );
         assert_eq!(
-            build_sample_data_sql(&DatabaseType::Neo4j, Some("Neo4j/5.26.0"), None, "Person", 20),
+            build_sample_data_sql(&DatabaseType::Neo4j, Some("Neo4j/5.26.0"), "", None, "Person", 20),
             "MATCH (n:`Person`) RETURN elementId(n) AS `__DBX_ELEMENT_ID`, n LIMIT 20;"
         );
     }

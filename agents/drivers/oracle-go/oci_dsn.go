@@ -3,7 +3,9 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
+	"time"
 )
 
 // OCI（thick）连接的 DSN 构造。
@@ -29,9 +31,16 @@ func buildOCIDSN(params connectParams) (string, error) {
 	if _, _, err := oracleLegacyOptions(check); err != nil {
 		return "", err
 	}
-	target := ociConnectTarget(params)
+	target, timeoutApplies := ociConnectTarget(params)
 	if target == "" {
 		return "", errors.New("OCI connection requires a host with a service name, or a TNS alias")
+	}
+	if timeoutApplies {
+		// godror 的 Ping/Open 只认连接串里的超时，不认 context deadline，
+		// 因此（没有自带 Oracle Net 超时的）描述符必须带上用户配置的预算。
+		if secs := int(params.effectiveConnectTimeout(0) / time.Second); secs > 0 {
+			target = withOCIDescriptorConnectTimeout(target, secs)
+		}
 	}
 	fields := []string{
 		"connectString=" + ociLogfmtValue(target),
@@ -49,31 +58,57 @@ func buildOCIDSN(params connectParams) (string, error) {
 
 // ociConnectTarget 返回 OCI 连接目标：完整连接描述符或 TNS 别名。
 //
+// 第二个返回值表示目标是否可以追加 CONNECT_TIMEOUT。TNS 别名做不到
+// （别名不能携带 Easy Connect 参数，其超时由 tnsnames.ora/Oracle Net 决定），
+// 其余形式：DBX 自建的描述符，以及用户提供的单个 (DESCRIPTION=...) 描述符，
+// 都可以在未显式声明 CONNECT_TIMEOUT 时补上用户配置的预算；
+// (DESCRIPTION_LIST=...)、带 Easy Connect 参数或已声明超时的描述符保持原样。
+//
 // 优先使用 DBX 下发的连接串（oci8 或 thin 形式，两种都按同一套规则解析），
 // 没有连接串时退回 host + port + 服务名，保证手工构造的连接也能用。
-func ociConnectTarget(params connectParams) string {
+func ociConnectTarget(params connectParams) (string, bool) {
 	info := parseOracleJDBCURL(params.ConnectionString)
 	switch info.Kind {
 	case "descriptor":
-		return info.Descriptor
+		return info.Descriptor, true
 	case "tns":
-		return info.Database
+		return info.Database, false
 	case "service":
-		return ociDescriptor(info.Host, info.Port, "SERVICE_NAME", info.Database)
+		return ociDescriptor(info.Host, info.Port, "SERVICE_NAME", info.Database), true
 	case "sid":
-		return ociDescriptor(info.Host, info.Port, "SID", info.Database)
+		return ociDescriptor(info.Host, info.Port, "SID", info.Database), true
 	}
 	host := strings.TrimSpace(params.Host)
 	database := strings.TrimSpace(params.Database)
 	if host == "" || database == "" {
-		return ""
+		return "", false
 	}
 	port := params.Port
 	if port <= 0 {
 		port = 1521
 	}
-	return ociDescriptor(host, port, "SERVICE_NAME", database)
+	return ociDescriptor(host, port, "SERVICE_NAME", database), true
 }
+
+// withOCIDescriptorConnectTimeout 在 DESCRIPTION 层追加 CONNECT_TIMEOUT，
+// 等价于 Easy Connect 的 connect_timeout；只处理单个 DESCRIPTION 描述符，
+// 已声明该参数或带 Easy Connect 参数的目标保持原样。Oracle Net 允许在
+// 参数名与等号周围加空白，因此按语法而非固定字符串识别。
+func withOCIDescriptorConnectTimeout(descriptor string, secs int) string {
+	trimmed := strings.TrimSpace(descriptor)
+	if secs <= 0 || !strings.HasSuffix(trimmed, ")") || !oracleOCIDescriptionPrefixRegexp.MatchString(trimmed) {
+		return descriptor
+	}
+	if oracleOCIConnectTimeoutRegexp.MatchString(trimmed) {
+		return descriptor
+	}
+	return trimmed[:len(trimmed)-1] + fmt.Sprintf("(CONNECT_TIMEOUT=%d)", secs) + ")"
+}
+
+var (
+	oracleOCIDescriptionPrefixRegexp = regexp.MustCompile(`(?i)^\(\s*DESCRIPTION\s*=`)
+	oracleOCIConnectTimeoutRegexp    = regexp.MustCompile(`(?i)\(\s*CONNECT_TIMEOUT\s*=`)
+)
 
 func ociDescriptor(host string, port int, key, value string) string {
 	return fmt.Sprintf(

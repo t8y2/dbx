@@ -112,8 +112,9 @@ pub(crate) fn retain_known_assistant_models(provider: &AiProvider, models: &mut 
     models.retain(|model| model_is_assistant_compatible(provider, &model.id));
     if matches!(provider, AiProvider::MiniMax) {
         // Only constrain discovery; saved and manually entered model IDs remain valid.
-        models.retain(|model| matches!(model.id.as_str(), "MiniMax-M3.1-Flash" | "MiniMax-M3"));
-        models.sort_by_key(|model| if model.id == "MiniMax-M3.1-Flash" { 0 } else { 1 });
+        const ASSISTANT_MODELS: &[&str] = &["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"];
+        models.retain(|model| ASSISTANT_MODELS.contains(&model.id.as_str()));
+        models.sort_by_key(|model| ASSISTANT_MODELS.iter().position(|id| *id == model.id));
     }
 }
 

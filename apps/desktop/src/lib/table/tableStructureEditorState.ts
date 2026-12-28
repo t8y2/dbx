@@ -138,6 +138,10 @@ function applyIdentifierCase(value: string, identifierCase: NonNullable<Database
   return value;
 }
 
+export function foldUnquotedTableIdentifier(name: string, databaseType?: DatabaseType, databaseInfo?: TableStructureIdentifierCaseInfo): string {
+  return applyIdentifierCase(name, databaseInfo?.unquotedIdentifierCase ?? defaultTableStructureIdentifierCaseInfo(databaseType).unquotedIdentifierCase);
+}
+
 export function tableStructureIdentifierComparisonKey(name: string, databaseType?: DatabaseType, databaseInfo?: TableStructureIdentifierCaseInfo): string {
   const value = name.trim();
   const defaults = defaultTableStructureIdentifierCaseInfo(databaseType);
@@ -195,6 +199,7 @@ function withPostgresArrayTypes(types: readonly string[]): string[] {
 }
 
 export const DATA_TYPE_OPTIONS: Record<string, string[]> = {
+  spark: ["STRING", "BOOLEAN", "TINYINT", "SMALLINT", "INT", "BIGINT", "FLOAT", "DOUBLE", "DECIMAL(10,2)", "DATE", "TIMESTAMP", "TIMESTAMP_NTZ", "BINARY"],
   // Use complete nested declarations so selecting a complex type produces valid SQL.
   starrocks: STARROCKS_DATA_TYPES,
   mysql: [
@@ -634,7 +639,11 @@ const DATA_TYPE_OPTION_ALIASES: Partial<Record<DatabaseType, string>> = {
 
 export function getDataTypeOptions(dbType: DatabaseType | undefined, dynamicOptions: readonly string[] = [], productVersion?: string): string[] {
   const key = dbType ? (DATA_TYPE_OPTION_ALIASES[dbType] ?? dbType) : "";
-  const fallback = DATA_TYPE_OPTIONS[key] ?? [];
+  const baseTypes = DATA_TYPE_OPTIONS[key] ?? [];
+  // VERSION() reports TiDB's release after the MySQL compatibility version.
+  const tidbVersion = dbType === "mysql" ? /(?:^|-)tidb-v(\d+)\.(\d+)\b/i.exec(productVersion?.trim() ?? "") : null;
+  const supportsTiDbVector = tidbVersion && (Number(tidbVersion[1]) > 8 || (tidbVersion[1] === "8" && Number(tidbVersion[2]) >= 4));
+  const fallback = supportsTiDbVector ? [...baseTypes, "vector"] : baseTypes;
   // MySQL-protocol/JDBC metadata may advertise MySQL types for StarRocks.
   // Keep its editor choices native instead of reintroducing UNSIGNED/TIMESTAMP.
   if (dbType === "starrocks") return getStarRocksCapabilities(productVersion).dataTypes;
@@ -1104,7 +1113,7 @@ function columnDefaultForEditor(column: Pick<ColumnInfo, "column_default" | "dat
   return defaultValue;
 }
 
-const CHARACTER_LENGTH_METADATA_TYPES = new Set(["binary", "bpchar", "char", "character", "character varying", "nchar", "nvarchar", "nvarchar2", "varbinary", "varchar", "varchar2"]);
+const CHARACTER_LENGTH_METADATA_TYPES = new Set(["binary", "bpchar", "char", "character", "character varying", "lvarchar", "nchar", "nvarchar", "nvarchar2", "varbinary", "varchar", "varchar2"]);
 const NUMERIC_PRECISION_METADATA_TYPES = new Set(["decimal", "number", "numeric"]);
 const XUGU_SINGLE_PRECISION_METADATA_TYPES = new Set(["bit", "time", "time with time zone", "timestamp", "timestamp with time zone", "varbit"]);
 
@@ -1142,7 +1151,9 @@ function columnDataTypeForEditor(column: ColumnInfo, databaseType?: DatabaseType
   if (databaseType === "dameng" && (normalized === "timestamp" || normalized === "time") && Number.isInteger(column.numeric_scale)) {
     return combineDataTypeForDatabase(databaseType, baseType, String(column.numeric_scale));
   }
-  if (NUMERIC_PRECISION_METADATA_TYPES.has(normalized) && Number.isInteger(column.numeric_precision) && Number(column.numeric_precision) > 0) {
+  // MONEY takes a precision and scale only in Informix and GBase 8s.
+  const hasPrecision = NUMERIC_PRECISION_METADATA_TYPES.has(normalized) || ((databaseType === "informix" || databaseType === "gbase8s") && normalized === "money");
+  if (hasPrecision && Number.isInteger(column.numeric_precision) && Number(column.numeric_precision) > 0) {
     const scale = Number.isInteger(column.numeric_scale) && Number(column.numeric_scale) >= 0 ? `,${column.numeric_scale}` : "";
     return combineDataTypeForDatabase(databaseType, baseType, `${column.numeric_precision}${scale}`);
   }
@@ -1844,6 +1855,7 @@ export interface DataTypeDefaultOptions {
 
 export function getDefaultLengthForType(_dbType: DatabaseType | undefined, baseType: string, options: DataTypeDefaultOptions = {}): string {
   const key = baseType.trim().toLowerCase();
+  if (_dbType === "spark" && isDataTypeLengthDisabled(_dbType, baseType)) return "";
   if (_dbType === "starrocks" && isDataTypeLengthDisabled(_dbType, baseType)) return "";
   if ((_dbType === "oracle" || _dbType === "oceanbase-oracle") && key === "float") return "";
   if (_dbType === "duckdb" && (key === "float" || isDataTypeLengthDisabled(_dbType, baseType))) return "";
@@ -1924,6 +1936,7 @@ function isMysqlDeprecatedDefaultParameterType(baseType: string): boolean {
 
 export function isDataTypeLengthDisabled(_dbType: DatabaseType | undefined, baseType: string): boolean {
   const key = baseType.trim().toLowerCase();
+  if (_dbType === "spark") return !["char", "varchar", "decimal", "numeric"].includes(key);
   if (_dbType === "starrocks") {
     return !["tinyint", "smallint", "int", "integer", "bigint", "largeint", "char", "varchar", "binary", "varbinary", "decimal", "decimal32", "decimal64", "decimal128", "decimal256"].includes(key);
   }

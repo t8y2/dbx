@@ -9,6 +9,7 @@ import { schemaIndexIsSameOwner, schemaIndexNodeIdentity } from "@/lib/table/sch
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 
 interface SidebarTreeToolRuntimeOptions {
   activeNode: ShallowRef<TreeNode>;
@@ -188,9 +189,18 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     connectionStore.damengDumpSource = { connectionId: node.connectionId, database: schema, mode };
   }
 
+  function openOracleDatapump(mode: "export" | "import") {
+    const node = activeNode.value;
+    if ((node.type !== "database" && node.type !== "schema") || !node.connectionId || !node.database) return;
+    // Oracle：选中的 schema（库节点则是当前连接用户）作为数据泵
+    // 对话框里导出 schema 的默认值。
+    const schema = node.type === "schema" && node.schema ? node.schema : node.database;
+    connectionStore.oracleDatapumpSource = { connectionId: node.connectionId, database: schema, mode };
+  }
+
   function openStructureEditor() {
     const node = activeNode.value;
-    if (!node.connectionId || !node.database) return;
+    if (!node.connectionId || !hasTableStructureDatabaseContext(connectionStore.getConfig(node.connectionId)?.db_type, node.database, node.schema)) return;
     if (node.type === "index" && node.objectScope === "schema") {
       const target = schemaIndexNodeIdentity(node);
       const config = connectionStore.getConfig(node.connectionId);
@@ -204,6 +214,10 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
     }
     if (node.type === "table") {
       queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.label, undefined, undefined, node.catalog);
+      return;
+    }
+    if (node.type === "constraint" && node.tableName) {
+      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "constraints", undefined, node.catalog);
       return;
     }
     if (node.type === "column" && node.tableName) {
@@ -236,6 +250,7 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
   return {
     openAllDatabasesExport,
     openDamengDump,
+    openOracleDatapump,
     openDataCompare,
     openDatabaseExport,
     openDatabaseSearch,

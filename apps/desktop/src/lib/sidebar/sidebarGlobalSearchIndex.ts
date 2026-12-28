@@ -28,7 +28,7 @@ export async function collectSidebarGlobalSearchIndexes(
 ): Promise<SidebarRegexIndexScope[]> {
   const cached = await loader.loadCachedScopes();
   if (shouldCancel()) return [];
-  const scopedCache = cached.filter((scope) => scope.connectionId === connectionId && (!databaseScope || scope.path?.every((node) => !isSidebarSearchPrunedDatabaseNode(node as TreeNode, databaseScope))));
+  const scopedCache = cached.filter((scope) => scope.connectionId === connectionId && (!databaseScope || (!!scope.path?.length && scope.path.every((node) => !isSidebarSearchPrunedDatabaseNode(node as TreeNode, databaseScope)))));
   const results: SidebarRegexIndexScope[] = [...scopedCache];
   if (results.length) onProgress?.([...results]);
   const upsert = (scope: SidebarRegexIndexScope) => {
@@ -64,6 +64,7 @@ export async function collectSidebarGlobalSearchIndexes(
         return;
       }
       const children = node.type === "connection" || containerTypes.has(node.type) ? await loader.discover(node) : (node.children ?? []);
+      if (shouldCancel()) return;
       for (const child of children) {
         if (child.type === "connection-group" || child.type === "connection" || (child.type === "table-vgroup" && child.vgroupKind === "databases") || containerTypes.has(child.type) || linkedContainerTypes.has(child.type) || sidebarIndexedObjectGroupTypes.has(child.type)) await visit(child, path);
       }

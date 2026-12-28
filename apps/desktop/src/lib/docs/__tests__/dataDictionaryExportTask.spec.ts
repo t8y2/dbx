@@ -113,6 +113,23 @@ describe("background dictionary export", () => {
     expect(saveDataDictionaryFile).toHaveBeenCalledTimes(1);
   });
 
+  it("renders PostgreSQL column types with udt spellings without changing the collected snapshot", async () => {
+    const raw = {
+      project: { database: "shop" },
+      tables: [{ name: "a", schema: null, kind: "TABLE", columns: [{ name: "id", data_type: "bigint" }] }],
+      warnings: [],
+    };
+    vi.mocked(api.collectDocsSnapshotForExport).mockResolvedValue(raw as never);
+    const input = request();
+    input.databaseType = "postgres";
+    startDataDictionaryExport(input);
+    await vi.waitFor(() => expect(renderDataDictionaryPdf).toHaveBeenCalledOnce());
+
+    const [tables] = vi.mocked(renderDataDictionaryPdf).mock.calls[0]!;
+    expect(tables[0]!.columns[0]!.data_type).toBe("int8");
+    expect((raw.tables[0]!.columns[0] as { data_type: string }).data_type).toBe("bigint");
+  });
+
   it("does not silently export a partial PDF when a selected object disappears", async () => {
     vi.mocked(api.collectDocsSnapshotForExport).mockResolvedValue(snapshot("shop", ["a"]) as never);
     const input = request(["shop"], ["a", "b"]);

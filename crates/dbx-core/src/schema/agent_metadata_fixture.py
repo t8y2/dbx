@@ -53,10 +53,17 @@ def handle(request):
             error = rpc_error(category)
         else:
             result = [{'name': sessions[session].get('sessionRole', 'workload')}]
+    elif method == 'list_schemas':
+        result = ['Sales', 'sales', 'empty', 'blank', 'plain']
+        if params.get('show_system_schemas'):
+            result.append('sys_catalog')
     elif method == 'list_objects':
         failure = root / 'objects-error'
         if failure.exists():
             error = rpc_error(failure.read_text())
+        elif (root / 'sundb-export').exists():
+            types = params.get('object_types') or params.get('objectTypes') or []
+            result = [{'name': 'EVENT_SEQ', 'schema': 'APP', 'object_type': 'SEQUENCE'}] if types == ['SEQUENCE'] else []
         elif (root / 'objects.json').exists():
             result = json.loads((root / 'objects.json').read_text())
         else:
@@ -77,7 +84,9 @@ def handle(request):
         # Mimics an agent that ignores the hierarchy scope (parent_name unknown):
         # a scoped request still gets an unrelated root row back.
         parent = params.get('parent_name')
-        if parent and not (root / 'ignores-scope').exists():
+        if (root / 'sundb-export').exists():
+            result = [{'name': 'EVENTS', 'table_type': 'TABLE'}]
+        elif parent and not (root / 'ignores-scope').exists():
             result = [{'name': 'child_%d' % i, 'table_type': 'TABLE', 'parent_name': parent} for i in range(3)]
         elif parent:
             result = [{'name': 'root_table', 'table_type': 'STABLE'},
@@ -86,7 +95,11 @@ def handle(request):
         else:
             result = [{'name': 'root_table', 'table_type': 'STABLE'}]
     elif method == 'get_object_source':
-        result = {'name': params['name'], 'object_type': 'VIEW', 'source': 'SELECT 1 AS id;'}
+        if (root / 'sundb-export').exists():
+            result = {'name': params['name'], 'object_type': 'SEQUENCE', 'schema': 'APP',
+                      'source': 'CREATE SEQUENCE "APP"."EVENT_SEQ" START WITH 10;'}
+        else:
+            result = {'name': params['name'], 'object_type': 'VIEW', 'source': 'SELECT 1 AS id;'}
     elif method == 'get_table_comment':
         failure = root / 'comment-error'
         error = rpc_error(failure.read_text()) if failure.exists() else None
@@ -98,7 +111,10 @@ def handle(request):
     elif method in ('execute_query', 'get_table_ddl'):
         with session_locks[session]:
             if method == 'get_table_ddl':
-                result = 'CREATE TABLE APP.EVENTS (ID INTEGER);'
+                if (root / 'sundb-export').exists():
+                    result = 'CREATE TABLE "APP"."EVENTS" (ID NUMBER DEFAULT APP.EVENT_SEQ.NEXTVAL NOT NULL);'
+                else:
+                    result = 'CREATE TABLE APP.EVENTS (ID INTEGER);'
             else:
                 control = root / 'statistics'
                 mode = control.read_text() if control.exists() else 'success'
@@ -111,7 +127,20 @@ def handle(request):
                     if not failed.exists():
                         failed.write_text(session)
                     mode = 'connection' if failed.read_text() == session else 'success'
-                if 'ALL_TAB_COMMENTS' in params['sql'] and (root / 'comments.json').exists():
+                if '_namespace' in params['sql'] and (root / 'schema-comments').exists():
+                    catalog = (root / 'schema-comments').read_text()
+                    if catalog == 'pg' and 'sys_catalog.sys_namespace' in params['sql']:
+                        # KingbaseES V9 in PG mode can expose an empty sys catalog join.
+                        result = {'columns': ['nspname', 'description'], 'rows': [],
+                                  'affected_rows': 0, 'execution_time_ms': 0}
+                    elif catalog + '_catalog.' + catalog + '_namespace' not in params['sql']:
+                        error = rpc_error('sql')
+                    else:
+                        result = {'columns': ['nspname', 'description'],
+                                  'rows': [['outside', 'hidden'], ['sales', None], ['blank', '  '],
+                                           ['Sales', '销售数据'], ['empty', '']],
+                                  'affected_rows': 0, 'execution_time_ms': 0}
+                elif 'ALL_TAB_COMMENTS' in params['sql'] and (root / 'comments.json').exists():
                     result = {'columns': ['TABLE_NAME', 'COMMENTS'], 'rows': json.loads((root / 'comments.json').read_text()),
                               'affected_rows': 0, 'execution_time_ms': 0}
                 elif mode in ('sql', 'timeout', 'connection'):
@@ -142,6 +171,10 @@ def handle(request):
                         rows = [['ORDERS', 'Customer orders table']]
                     result = {'columns': ['TABLE_NAME', 'COMMENTS'],
                               'rows': rows,
+                              'affected_rows': 0, 'execution_time_ms': 0}
+                elif (root / 'statistics-rows.json').exists():
+                    result = {'columns': ['relname', 'nspname', 'estimated_rows', 'total_bytes'],
+                              'rows': json.loads((root / 'statistics-rows.json').read_text()),
                               'affected_rows': 0, 'execution_time_ms': 0}
                 else:
                     result = {'columns': ['TABLE_NAME', 'OWNER', 'NUM_ROWS', 'TOTAL_BYTES'],

@@ -3,7 +3,7 @@ import { useExportTracker } from "@/composables/useExportTracker";
 import { emptyAnnotations } from "@/docs/annotationEdits";
 import type { SchemaSnapshot, SnapshotWarning } from "@/docs/types";
 import { uuid } from "@/lib/common/utils";
-import { exportBlockedBySkippedTables, objectKey, orderDictionaryTables, warningsForSelection, type DictionaryExportFormat, type DictionaryLayout, type DictionaryObjectRef, type DictionaryTable } from "./dataDictionary";
+import { exportBlockedBySkippedTables, displayDictionaryTables, objectKey, orderDictionaryTables, warningsForSelection, type DictionaryExportFormat, type DictionaryLayout, type DictionaryObjectRef, type DictionaryTable } from "./dataDictionary";
 import { renderDataDictionaryPdf } from "./renderDataDictionaryPdf";
 import type { DictionaryTabularLabels } from "./renderDataDictionaryTabular";
 import { saveDataDictionaryFile } from "./saveDataDictionaryFile";
@@ -17,6 +17,8 @@ export interface DictionaryExportRequest {
   layout: DictionaryLayout;
   labels: DictionaryTabularLabels;
   format?: DictionaryExportFormat;
+  /** Connection engine; drives display-only type spelling (PostgreSQL udt names). */
+  databaseType?: string;
   outputPath: string;
   overwrite: boolean;
   continueOnError: boolean;
@@ -107,7 +109,7 @@ export function startDataDictionaryExport(request: DictionaryExportRequest): boo
       if (!tables.length) throw new Error("No selected objects could be collected");
       tracker.updateDataDictionaryTask(id, { dictionaryPhase: "generating", dictionaryCurrent: "" });
       // Worker messages cannot clone Vue proxies; capture only serializable metadata.
-      const ordered = JSON.parse(JSON.stringify(orderDictionaryTables(tables, order))) as DictionaryTable[];
+      const ordered = displayDictionaryTables(JSON.parse(JSON.stringify(orderDictionaryTables(tables, order))) as DictionaryTable[], request.databaseType);
       const format = request.format ?? "pdf";
       const includedWarnings = request.continueOnError ? warnings : [];
       const bytes =

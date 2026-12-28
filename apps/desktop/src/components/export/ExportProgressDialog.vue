@@ -33,6 +33,7 @@ const props = defineProps<{
   rowsExported: number;
   totalRows: number | null;
   status: string;
+  runningMessage?: string;
   errorMessage: string | null;
   filePath?: string | null;
   startedAt?: number;
@@ -152,8 +153,8 @@ watch(
             <span>{{ t("exportProgress.preparingSnapshot") }}</span>
           </template>
           <template v-else-if="status === 'Running'">
-            <Loader2 class="h-4 w-4 animate-spin text-primary" />
-            <span>{{ t("exportProgress.fetching") }}</span>
+            <Loader2 class="h-4 w-4 shrink-0 animate-spin text-primary" />
+            <span>{{ runningMessage && rowsExported === 0 ? runningMessage : t("exportProgress.fetching") }}</span>
           </template>
           <template v-else-if="status === 'Writing'">
             <Loader2 class="h-4 w-4 animate-spin text-primary" />

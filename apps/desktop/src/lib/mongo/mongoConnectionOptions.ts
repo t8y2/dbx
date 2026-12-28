@@ -1,6 +1,6 @@
 export function mongoUrlParam(urlParams: string | undefined, key: string): string {
-  const params = parseMongoUrlParams(urlParams);
-  return params.get(key) || "";
+  // MongoDB connection option keys are case-insensitive; read them the same way.
+  return mongoUrlParamCaseInsensitive(urlParams, key);
 }
 
 export function mongoConnectionUsesOidc(urlParams: string | undefined, connectionString?: string): boolean {
@@ -20,10 +20,14 @@ export function mongoConnectionUsesOidc(urlParams: string | undefined, connectio
 export function setMongoUrlParam(urlParams: string | undefined, key: string, value: string): string {
   const params = parseMongoUrlParams(urlParams);
   const normalized = value.trim();
+  // Replace every case variant of the key: the Rust/Java drivers reject a
+  // connection string that repeats an option, even when only the case differs.
+  const target = key.toLowerCase();
+  for (const name of Array.from(params.keys())) {
+    if (name.toLowerCase() === target) params.delete(name);
+  }
   if (normalized) {
     params.set(key, normalized);
-  } else {
-    params.delete(key);
   }
   return params.toString();
 }
@@ -71,7 +75,8 @@ export function mongoSrvConnectionString(form: { host: string; username?: string
   const droppedKeys = Array.from(params.keys()).filter((key) => ["directconnection", "tls", "ssl"].includes(key.toLowerCase()));
   for (const key of droppedKeys) params.delete(key);
   const caCertPath = form.ca_cert_path?.trim();
-  if (caCertPath && !params.has("tlsCAFile")) params.set("tlsCAFile", caCertPath);
+  const hasTlsCaFile = Array.from(params.keys()).some((key) => key.toLowerCase() === "tlscafile");
+  if (caCertPath && !hasTlsCaFile) params.set("tlsCAFile", caCertPath);
 
   const username = form.username?.trim() ?? "";
   const usesOidc = mongoUrlParamCaseInsensitive(params.toString(), "authMechanism").toUpperCase() === "MONGODB-OIDC";

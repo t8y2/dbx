@@ -31,6 +31,7 @@ var capabilities = []string{
 	"mq_connect", "mq_test_connection", "mq_topics",
 	"mq_messages", "mq_config", "mq_monitoring", "mq_exchanges",
 	"mq_client_connections", "mq_user_permissions", "mq_policies",
+	"mq_management_auth",
 }
 
 var allVhostsUnsupportedMethods = map[string]struct{}{
@@ -150,6 +151,9 @@ func (s *server) dispatch(method string, params jsonObject) (any, bool, error) {
 		return result, false, err
 	case "test_connection":
 		result, err := s.testConnection(params)
+		return result, false, err
+	case "mq_test_endpoints":
+		result, err := s.testEndpoints(params)
 		return result, false, err
 	case "disconnect":
 		s.closeClients()
@@ -299,6 +303,59 @@ func (s *server) testConnection(params jsonObject) (any, error) {
 	}, nil
 }
 
+// Test the draft before connect: an AMQP rejection must not hide whether the
+// management account can read queues in the selected virtual host (or vice versa).
+func (s *server) testEndpoints(params jsonObject) (any, error) {
+	config := connectionObject(params)
+	timeout := durationMilliseconds(config, "connect_timeout_ms", defaultHandshakeTimeout)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	type probe struct {
+		management bool
+		info       any
+		err        error
+	}
+	// Both probes can finish even if the transient agent's deadline has passed.
+	results := make(chan probe, 2)
+	go func() {
+		info, err := s.testConnection(params)
+		results <- probe{info: info, err: err}
+	}()
+	go func() {
+		_, err := managementGetPage(config, managementListPath(nil, config, "queues"), managementPageRequest{Page: 1, PageSize: 1})
+		results <- probe{management: true, err: err}
+	}()
+
+	timedOut := fmt.Errorf("connection timed out after %s", timeout)
+	amqpProbe := probe{err: timedOut}
+	managementErr := timedOut
+wait:
+	for pending := 2; pending > 0; pending-- {
+		select {
+		case result := <-results:
+			if result.management {
+				managementErr = result.err
+			} else {
+				amqpProbe = result
+			}
+		case <-timer.C:
+			break wait
+		}
+	}
+	if amqpProbe.err != nil || managementErr != nil {
+		return nil, fmt.Errorf("AMQP: %s\nManagement API: %s", probeStatus(amqpProbe.err), probeStatus(managementErr))
+	}
+	return amqpProbe.info, nil
+}
+
+func probeStatus(err error) string {
+	if err == nil {
+		return "OK"
+	}
+	return normalizeErrorMessage(err)
+}
+
 func (s *server) closeClients() {
 	for key, client := range s.vhostClients {
 		client.close()
@@ -444,6 +501,70 @@ func (s *server) channelFor(params jsonObject) (*amqp.Channel, error) {
 	}
 	s.vhostClients[vhost] = &vhostClient{connection: connection, channel: channel}
 	return channel, nil
+}
+
+// ephemeralChannelFor opens a dedicated AMQP channel for operations like peek
+// that hold temporary unacknowledged deliveries. Closing the returned channel
+// guarantees the broker requeues any unacked messages on early exit without
+// disrupting the shared channel used by other operations.
+func (s *server) ephemeralChannelFor(params jsonObject) (*amqp.Channel, *amqp.Connection, error) {
+	if s.cachedConnection == nil {
+		config := deepCopyObject(connectionObject(params))
+		if vhost := stringOrNull(params, "virtual_host"); vhost != nil && strings.TrimSpace(*vhost) != "" {
+			config["virtual_host"] = *vhost
+		}
+		ownedConnection, err := openConnection(config)
+		if err != nil {
+			return nil, nil, err
+		}
+		channel, err := ownedConnection.Channel()
+		if err != nil {
+			closeConnection(ownedConnection)
+			return nil, nil, err
+		}
+		return channel, ownedConnection, nil
+	}
+	defaultVhost := stringOrDefault(s.cachedConnection, "virtual_host", "/")
+	vhost := effectiveVhost(params, s.cachedConnection)
+	var connection *amqp.Connection
+	if vhost == defaultVhost {
+		if s.connection == nil || s.connection.IsClosed() {
+			closeConnection(s.connection)
+			reconnected, err := openConnection(s.cachedConnection)
+			if err != nil {
+				return nil, nil, err
+			}
+			s.connection = reconnected
+		}
+		connection = s.connection
+	} else {
+		client := s.vhostClients[vhost]
+		if client == nil || client.connection == nil || client.connection.IsClosed() {
+			if client != nil {
+				client.close()
+				delete(s.vhostClients, vhost)
+			}
+			config := deepCopyObject(s.cachedConnection)
+			config["virtual_host"] = vhost
+			opened, err := openConnection(config)
+			if err != nil {
+				return nil, nil, err
+			}
+			sharedChannel, err := opened.Channel()
+			if err != nil {
+				closeConnection(opened)
+				return nil, nil, err
+			}
+			client = &vhostClient{connection: opened, channel: sharedChannel}
+			s.vhostClients[vhost] = client
+		}
+		connection = client.connection
+	}
+	channel, err := connection.Channel()
+	if err != nil {
+		return nil, nil, err
+	}
+	return channel, nil, nil
 }
 
 func (s *server) primaryChannel() (*amqp.Channel, error) {

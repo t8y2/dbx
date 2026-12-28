@@ -1426,3 +1426,75 @@ async fn invalidation_cancels_an_inflight_read_without_recording_a_late_baseline
     state.invalidate_connection_lifecycle("connection");
     assert!(matches!(read.await, Err("native_job_context_changed")));
 }
+
+#[tokio::test]
+async fn unavailable_dba_views_are_cached_per_context_and_reprobed_on_context_refresh() {
+    let (_directory, state) = state("oracle").await;
+    let ctx = context(&state).await;
+    let job_a = NativeJobRef::Scheduler { scope: ctx.scope.clone(), owner: "Owner".into(), name: "JobA".into() };
+    let job_b = NativeJobRef::Scheduler { scope: ctx.scope.clone(), owner: "Owner".into(), name: "JobB".into() };
+
+    let run_read = |target: &NativeJobRef| {
+        let mut called_sources = Vec::new();
+        let target = target.clone();
+        let state_ref = &state;
+        async move {
+            let read = native_job_read_with(state_ref, &target, |query| {
+                called_sources.push(query.source);
+                std::future::ready(if query.source.starts_with("SYS.DBA_") {
+                    Err(NativeJobCatalogFailure::sql(
+                        dbx_sql::native_jobs::NativeJobCatalogDialect::Oracle,
+                        Some(942),
+                        None,
+                    ))
+                } else if query.source == "SYS.ALL_OBJECTS" {
+                    Ok(result(&["DBX_JOB_ID", "DBX_CREATED_AT"], json!([["101", "2026-01-01 00:00:00"]])))
+                } else if query.source == "SYS.ALL_SCHEDULER_JOBS" {
+                    let name = match &target {
+                        NativeJobRef::Scheduler { name, .. } => name.as_str(),
+                        _ => unreachable!(),
+                    };
+                    Ok(result(
+                        &["OWNER", "JOB_NAME", "JOB_ACTION", "NUMBER_OF_ARGUMENTS"],
+                        json!([["Owner", name, "BEGIN NULL; END;", 0]]),
+                    ))
+                } else {
+                    Ok(result(&["JOB_NAME"], json!([])))
+                })
+            })
+            .await
+            .unwrap();
+            (read, called_sources)
+        }
+    };
+
+    // First read discovers DBA_* views are unavailable; even the second Generation check in the same
+    // read skips SYS.DBA_OBJECTS immediately.
+    let (first_read, first_calls) = run_read(&job_a).await;
+    assert!(matches!(first_read.consistency, NativeJobMetadata::Available { .. }));
+    assert_eq!(first_calls.iter().filter(|source| **source == "SYS.DBA_OBJECTS").count(), 1);
+    assert_eq!(first_calls.iter().filter(|source| **source == "SYS.ALL_OBJECTS").count(), 2);
+    assert_eq!(first_calls.iter().filter(|source| source.starts_with("SYS.DBA_")).count(), 5);
+
+    // Second read in the same context skips all five unavailable DBA_* views completely.
+    let (second_read, second_calls) = run_read(&job_b).await;
+    assert!(matches!(second_read.consistency, NativeJobMetadata::Available { .. }));
+    assert_eq!(second_calls.iter().filter(|source| source.starts_with("SYS.DBA_")).count(), 0);
+    assert_eq!(
+        second_calls,
+        [
+            "SYS.ALL_OBJECTS",
+            "SYS.ALL_SCHEDULER_JOBS",
+            "SYS.ALL_SCHEDULER_JOB_ARGS",
+            "SYS.ALL_SCHEDULER_RUNNING_JOBS",
+            "SYS.ALL_SCHEDULER_JOB_RUN_DETAILS",
+            "SYS.ALL_OBJECTS",
+        ]
+    );
+
+    // Explicit context reopen clears the cached unavailable sources so newly granted DBA views are re-probed.
+    let refreshed = context(&state).await;
+    assert_eq!(refreshed.scope, ctx.scope);
+    let (_, after_refresh_calls) = run_read(&job_a).await;
+    assert_eq!(after_refresh_calls.iter().filter(|source| source.starts_with("SYS.DBA_")).count(), 5);
+}

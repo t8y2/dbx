@@ -2,15 +2,16 @@ use std::ops::ControlFlow;
 
 use serde::{Deserialize, Serialize};
 use sqlparser::ast::{
-    visit_expressions, BinaryOperator, Expr, FromTable, OnConflictAction, OnInsert, Query, SetExpr, SqliteOnConflict,
-    Statement, TableFactor, UnaryOperator, Value, Visit, Visitor,
+    visit_expressions, BinaryOperator, DuplicateTreatment, Expr, FromTable, Function, FunctionArg, FunctionArgExpr,
+    FunctionArgumentClause, FunctionArguments, OnConflictAction, OnInsert, Query, SetExpr, SqliteOnConflict, Statement,
+    TableFactor, UnaryOperator, Value, Visit, Visitor,
 };
 use sqlparser::dialect::{
     ClickHouseDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect, PostgreSqlDialect,
     SQLiteDialect,
 };
 use sqlparser::parser::Parser;
-use sqlparser::tokenizer::{Token, Tokenizer};
+use sqlparser::tokenizer::{Location, Token, Tokenizer};
 
 use crate::models::connection::DatabaseType;
 
@@ -962,6 +963,7 @@ const MYSQL_PROOF_SAFE_FUNCTIONS: &[&str] = &[
     "current_date",
     "current_time",
     "current_timestamp",
+    "date",
     "date_format",
     "datediff",
     "dayname",
@@ -971,7 +973,9 @@ const MYSQL_PROOF_SAFE_FUNCTIONS: &[&str] = &[
     "exp",
     "floor",
     "format",
+    "from_unixtime",
     "greatest",
+    "group_concat",
     "hex",
     "hour",
     "if",
@@ -1031,6 +1035,7 @@ const MYSQL_PROOF_SAFE_FUNCTIONS: &[&str] = &[
     "str_to_date",
     "substring",
     "substr",
+    "sum",
     "time_format",
     "timediff",
     "timestampadd",
@@ -1216,23 +1221,25 @@ const ORACLE_PROOF_SAFE_FUNCTIONS: &[&str] = &[
 
 /// Prove that a single SQL statement is, by DBX's strict heuristic, an
 /// ordinary read. MySQL, the PostgreSQL family (PostgreSQL, GaussDB, openGauss,
-/// Kingbase) and Oracle/OceanBase-Oracle take part in this proof; every other
-/// database type is Unproven so its manual-transaction toolbar keeps the legacy
-/// behavior.
+/// Kingbase) and the Oracle-like family (Oracle, OceanBase Oracle, Dameng) take
+/// part in this proof; every other database type is Unproven so its
+/// manual-transaction toolbar keeps the legacy behavior.
 ///
 /// Oracle used to keep a purely lexical classifier in `query_execution_sql`
 /// that rejected *any* `(` after comment/literal stripping, which is why
 /// `SELECT LENGTH(1) FROM dual` showed commit/rollback buttons (#11788). It now
 /// shares this proof's mechanism, keeping the Oracle-specific lexical guard
-/// rails in `prove_oracle_read_only_statement` — see the comment there for why
-/// those guards are load-bearing and cannot be replaced by the AST walk.
+/// rails in `prove_oracle_like_read_only_statement` — see the comment there for
+/// why those guards are load-bearing and cannot be replaced by the AST walk.
 pub fn prove_read_only_for_database(sql: &str, database_type: DatabaseType) -> ReadProof {
     match database_type {
         DatabaseType::Mysql => prove_read_only_statement(sql, "mysql", MYSQL_PROOF_SAFE_FUNCTIONS),
         DatabaseType::Postgres | DatabaseType::Gaussdb | DatabaseType::OpenGauss | DatabaseType::Kingbase => {
             prove_read_only_statement(sql, "postgres", POSTGRES_PROOF_SAFE_FUNCTIONS)
         }
-        DatabaseType::Oracle | DatabaseType::OceanbaseOracle => prove_oracle_read_only_statement(sql),
+        DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng => {
+            prove_oracle_like_read_only_statement(sql, database_type)
+        }
         _ => ReadProof::Unproven,
     }
 }
@@ -1289,10 +1296,23 @@ const ORACLE_PROOF_FORBIDDEN_WORDS: &[&str] = &[
     "into",
 ];
 
-/// Oracle has no keyword fallback either: the lexical guard rails below must
-/// hold *and* the statement must parse as exactly one `Statement::Query` under
-/// `OracleDialect`, with no disallowed function call. A statement that does not
-/// parse at all is judged by the guard rails alone (see the parse-failure branch).
+/// True when the statement references an Oracle database link (`table@link`).
+///
+/// Conservative lexical heuristic, not a parser that proves a remote object
+/// reference: any `@` left after stripping literals, quoted identifiers, and
+/// comments counts. Reuses the cross-dialect stripper with the Oracle comment
+/// rules (`#` stays code), matching the guard rail in
+/// `prove_oracle_like_read_only_statement`.
+pub fn oracle_sql_references_database_link(sql: &str) -> bool {
+    crate::query_execution_sql::strip_sql_comments_and_literals_keeping_hash(sql).contains('@')
+}
+
+/// Oracle and the Oracle-like family (OceanBase Oracle, Dameng) have no keyword
+/// fallback either: the lexical guard rails below must hold *and* the statement
+/// must parse as exactly one `Statement::Query` under `OracleDialect`, with no
+/// disallowed function call. A statement that does not parse at all is judged by
+/// the guard rails alone for Oracle (see the parse-failure branch); Dameng fails
+/// closed there because it has no pre-#11788 verdicts to preserve.
 ///
 /// The guard rails are load-bearing, not belt-and-braces: sqlparser happily
 /// parses `SELECT * FROM t@dblink` and `SELECT seq.NEXTVAL FROM dual` as plain
@@ -1305,7 +1325,7 @@ const ORACLE_PROOF_FORBIDDEN_WORDS: &[&str] = &[
 /// dialect there would move Oracle's risk tiers — out of scope for a
 /// toolbar-metadata fix. `OracleDialect` (not `GenericDialect`, today's fallback)
 /// is what parses `(+)` outer joins and the rest of the Oracle corpus.
-fn prove_oracle_read_only_statement(sql: &str) -> ReadProof {
+fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType) -> ReadProof {
     use crate::query_execution_sql::{
         contains_word, starts_with_keyword, strip_sql_comments_and_literals_keeping_hash,
     };
@@ -1332,7 +1352,14 @@ fn prove_oracle_read_only_statement(sql: &str) -> ReadProof {
     // line comment (the MySQL rule) while Oracle allows `#` inside identifiers,
     // so a `#` would hide a following statement from it. The splitter models that
     // per dialect (`sql::SqlDialectProfile::supports_hash_line_comments`).
-    if crate::sql::split_sql_statements_for_database(sql, DatabaseType::Oracle).len() != 1 {
+    // Oracle and Dameng share the same `oracle_like` splitting profile; OceanBase
+    // Oracle keeps the Oracle profile it has always been classified with so no
+    // existing verdict moves.
+    let split_database_type = match database_type {
+        DatabaseType::OceanbaseOracle => DatabaseType::Oracle,
+        database_type => database_type,
+    };
+    if crate::sql::split_sql_statements_for_database(sql, split_database_type).len() != 1 {
         return ReadProof::Unproven;
     }
     let lower = cleaned.to_lowercase();
@@ -1353,12 +1380,20 @@ fn prove_oracle_read_only_statement(sql: &str) -> ReadProof {
         // nothing call-shaped is visible at all. This never proves more than the
         // old classifier did, and it is the only reason a statement without an
         // AST can still be proven.
-        return if lower.contains('(') { ReadProof::Unproven } else { ReadProof::ProvenReadOnly };
+        //
+        // Dameng has no such history — this proof is its first read-only
+        // classifier — so an unparseable Dameng statement stays Unproven (fail
+        // closed) instead of inheriting Oracle's legacy fallback.
+        return if database_type == DatabaseType::Dameng || lower.contains('(') {
+            ReadProof::Unproven
+        } else {
+            ReadProof::ProvenReadOnly
+        };
     };
     let [statement] = statements.as_slice() else {
         return ReadProof::Unproven;
     };
-    prove_statement(statement, ORACLE_PROOF_SAFE_FUNCTIONS)
+    prove_statement(statement, ORACLE_PROOF_SAFE_FUNCTIONS, None)
 }
 
 fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str]) -> ReadProof {
@@ -1389,10 +1424,10 @@ fn prove_read_only_statement(sql: &str, dialect: &str, allowed_functions: &[&str
     let [statement] = statements.as_slice() else {
         return ReadProof::Unproven;
     };
-    prove_statement(statement, allowed_functions)
+    prove_statement(statement, allowed_functions, (dialect == "mysql").then_some(sql))
 }
 
-fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadProof {
+fn prove_statement(statement: &Statement, allowed_functions: &[&str], mysql_source_sql: Option<&str>) -> ReadProof {
     match statement {
         Statement::Query(query) => {
             // Reuses the risk engine's structural walk: writable CTEs, DML set
@@ -1402,7 +1437,7 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadPro
             if query_is_write_capable(query, true) {
                 return ReadProof::Unproven;
             }
-            let mut visitor = ProofFunctionVisitor { allowed_functions, rejected: false };
+            let mut visitor = ProofFunctionVisitor { allowed_functions, mysql_source_sql, rejected: false };
             let _ = query.visit(&mut visitor);
             if visitor.rejected {
                 ReadProof::Unproven
@@ -1411,12 +1446,71 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadPro
             }
         }
         // Plain EXPLAIN never executes the statement; EXPLAIN ANALYZE does.
-        Statement::Explain { analyze: false, statement, .. } => prove_statement(statement, allowed_functions),
+        Statement::Explain { analyze: false, statement, .. } => {
+            prove_statement(statement, allowed_functions, mysql_source_sql)
+        }
         Statement::Explain { .. } => ReadProof::Unproven,
         // MySQL `DESC t` / `DESCRIBE t`.
         Statement::ExplainTable { .. } => ReadProof::ProvenReadOnly,
         statement if is_show_read_only_statement(statement) => ReadProof::ProvenReadOnly,
         _ => ReadProof::Unproven,
+    }
+}
+
+/// Returns the character at a 1-based `(line, column)` `sqlparser` location.
+fn sql_char_at(sql: &str, location: Location) -> Option<char> {
+    if location.line == 0 || location.column == 0 {
+        return None;
+    }
+    let line = sql.split('\n').nth((location.line - 1) as usize)?;
+    line.chars().nth((location.column - 1) as usize)
+}
+
+/// Positively identifies MySQL's built-in `SUM` / `GROUP_CONCAT` aggregates
+/// (parsed via dedicated `SUM_SYM` / `GROUP_CONCAT_SYM` tokens in `sql_yacc.yy`)
+/// rather than a general routine call that could resolve to a stored function.
+///
+/// Rejects quoted identifiers (e.g. `` `sum`(x) ``), whitespace or comments
+/// between the name and `(` (which bypass `SUM_SYM` / `GROUP_CONCAT_SYM` under
+/// MySQL's default `sql_mode` without `IGNORE_SPACE`), ODBC syntax, window or
+/// filter clauses, and unexpected argument shapes.
+fn is_positive_mysql_builtin_aggregate(sql: &str, function: &Function, canonical_name: &str) -> bool {
+    let Some(ident) = function.name.0.first().and_then(|part| part.as_ident()) else {
+        return false;
+    };
+    if ident.quote_style.is_some()
+        || function.uses_odbc_syntax
+        || function.parameters != FunctionArguments::None
+        || function.over.is_some()
+        || function.filter.is_some()
+        || function.null_treatment.is_some()
+        || !function.within_group.is_empty()
+        || sql_char_at(sql, ident.span.end) != Some('(')
+    {
+        return false;
+    }
+    let FunctionArguments::List(list) = &function.args else {
+        return false;
+    };
+    match canonical_name {
+        "sum" => {
+            list.args.len() == 1
+                && list.clauses.is_empty()
+                && matches!(
+                    list.duplicate_treatment,
+                    None | Some(DuplicateTreatment::All | DuplicateTreatment::Distinct)
+                )
+                && matches!(list.args.first(), Some(FunctionArg::Unnamed(FunctionArgExpr::Expr(_))))
+        }
+        "group_concat" => {
+            !list.args.is_empty()
+                && matches!(list.duplicate_treatment, None | Some(DuplicateTreatment::Distinct))
+                && list.args.iter().all(|arg| matches!(arg, FunctionArg::Unnamed(FunctionArgExpr::Expr(_))))
+                && list.clauses.iter().all(|clause| {
+                    matches!(clause, FunctionArgumentClause::OrderBy(_) | FunctionArgumentClause::Separator(_))
+                })
+        }
+        _ => false,
     }
 }
 
@@ -1427,6 +1521,7 @@ fn prove_statement(statement: &Statement, allowed_functions: &[&str]) -> ReadPro
 /// rejected outright in v1 — fail-closed, relaxed only by review.
 struct ProofFunctionVisitor<'a> {
     allowed_functions: &'a [&'a str],
+    mysql_source_sql: Option<&'a str>,
     rejected: bool,
 }
 
@@ -1442,7 +1537,16 @@ impl Visitor for ProofFunctionVisitor<'_> {
             let parts = &function.name.0;
             let allowed = parts.len() == 1
                 && parts.last().and_then(|part| part.as_ident()).is_some_and(|ident| {
-                    self.allowed_functions.iter().any(|candidate| ident.value.eq_ignore_ascii_case(candidate))
+                    let matched =
+                        self.allowed_functions.iter().find(|candidate| ident.value.eq_ignore_ascii_case(candidate));
+                    match (matched, self.mysql_source_sql) {
+                        (Some(&("sum" | "group_concat")), Some(sql)) => {
+                            let canonical = matched.copied().unwrap_or_default();
+                            is_positive_mysql_builtin_aggregate(sql, function, canonical)
+                        }
+                        (Some(_), _) => true,
+                        (None, _) => false,
+                    }
                 });
             if !allowed {
                 self.rejected = true;
@@ -1477,6 +1581,10 @@ mod tests {
             "SELECT a FROM t UNION ALL SELECT b FROM u",
             "WITH totals AS (SELECT COUNT(*) AS n FROM orders) SELECT n FROM totals",
             "SELECT CONCAT(first_name, ' ', last_name) AS full_name FROM users",
+            "SELECT ticket_num, SUM(IF(clsc_min > 240, 1, 0)), GROUP_CONCAT(DISTINCT IF(clsc_min > 240, advisor_name, NULL) ORDER BY advisor_name SEPARATOR ',') FROM zx_log GROUP BY ticket_num",
+            "SELECT '中文标签', SUM(DISTINCT amount), GROUP_CONCAT(name, '-', code ORDER BY id DESC SEPARATOR ';') FROM t",
+            "SELECT SUM(ALL amount) FROM t",
+            "SELECT DATE(FROM_UNIXTIME(ts)) FROM events WHERE ts >= @start_time UNION ALL SELECT DATE(FROM_UNIXTIME(ts)) FROM archived_events WHERE ts >= @start_time",
             "SELECT id FROM users ORDER BY rand() LIMIT 1",
             "SHOW TABLES",
             "SHOW CREATE TABLE users",
@@ -1507,6 +1615,17 @@ mod tests {
             "SELECT SLEEP(10)",
             "SELECT GET_LOCK('x', 1)",
             "SELECT LAST_INSERT_ID()",
+            "SELECT `sum`(1) FROM t",
+            "SELECT `group_concat`(name) FROM t",
+            "SELECT SUM (amount) FROM t",
+            "SELECT GROUP_CONCAT (name) FROM t",
+            "SELECT SUM/* */(amount) FROM t",
+            "SELECT GROUP_CONCAT/* */(name) FROM t",
+            "SELECT SUM(a, b) FROM t",
+            "SELECT SUM(*) FROM t",
+            "SELECT SUM(amount) OVER () FROM t",
+            "SELECT GROUP_CONCAT(ALL name) FROM t",
+            "SELECT GROUP_CONCAT(name) OVER () FROM t",
             "SELECT my_custom_udf(1)",
             "SELECT secret_schema.fn(1) FROM t",
             "SELECT id FROM users WHERE EXISTS (SELECT SLEEP(1))",
@@ -1626,7 +1745,7 @@ mod tests {
     #[test]
     fn proof_only_applies_to_enabled_dialects() {
         // Oracle/OceanBase-Oracle share this proof since #11788; their
-        // Oracle-specific guard rails live in `prove_oracle_read_only_statement`.
+        // Oracle-specific guard rails live in `prove_oracle_like_read_only_statement`.
         assert_eq!(prove_read_only_for_database("SELECT 1", DatabaseType::Oracle), ReadProof::ProvenReadOnly);
         assert_eq!(
             prove_read_only_for_database("SELECT LENGTH(1) FROM dual", DatabaseType::OceanbaseOracle),
@@ -1773,6 +1892,92 @@ mod tests {
             prove_read_only_for_database("SELECT COUNT(*) FROM emp#1", DatabaseType::Oracle),
             ReadProof::ProvenReadOnly
         );
+    }
+
+    /// #16638: Oracle pagination uses this helper to refuse the ROWNUM wrapper
+    /// for database-link statements. `#` is an identifier character in Oracle,
+    /// so a link behind one must still be detected, while an `@` inside a
+    /// literal, quoted identifier, or comment is not a link.
+    #[test]
+    fn oracle_database_link_detection_uses_oracle_lexical_rules() {
+        for sql in [
+            "SELECT a#b FROM t@dblink",
+            "SELECT id FROM users@remote_db",
+            "SELECT id FROM users @remote_db",
+            "SELECT id FROM \"app\".\"users\"@remote_db",
+        ] {
+            assert!(oracle_sql_references_database_link(sql), "expected a database link: {sql}");
+        }
+        for sql in [
+            "SELECT 'a@b.com' FROM dual",
+            "SELECT 'it''s an @ sign' FROM dual",
+            "SELECT id FROM users -- @comment",
+            "SELECT id FROM users -- @comment\r\n",
+            "SELECT id FROM users /* @comment */",
+            "SELECT q'[@not a comment]' FROM dual",
+            "SELECT 1 AS \"a@b\" FROM dual",
+            "SELECT 1 AS \"a\"\"@b\" FROM dual",
+            "SELECT a#b FROM t WHERE c = 1",
+        ] {
+            assert!(!oracle_sql_references_database_link(sql), "expected no database link: {sql}");
+        }
+    }
+
+    /// #15251: Dameng joins the Oracle-like proof so its manual-transaction
+    /// toolbar hides Commit/Rollback for ordinary reads.
+    #[test]
+    fn dameng_proof_accepts_reviewed_builtins_only() {
+        for sql in [
+            "SELECT * FROM users",
+            "SELECT COUNT(*) FROM users",
+            "SELECT LENGTH(name) FROM users",
+            "SELECT SUM(amount) FROM orders",
+            "SELECT UPPER(name), NVL(name, 'x') FROM users",
+            "SELECT * FROM t WHERE id IN (1, 2, 3)",
+            "SELECT * FROM (SELECT * FROM users)",
+            "SELECT SYSDATE, ROWNUM, USER FROM dual",
+            // DM8's SQL Server compatible row limiter is still a plain read and
+            // the shared parser models it as a query.
+            "SELECT TOP 5 * FROM t",
+            // DM8's Oracle-compatible hierarchical query.
+            "SELECT LEVEL, id FROM t START WITH parent_id IS NULL CONNECT BY PRIOR id = parent_id",
+        ] {
+            assert_eq!(
+                prove_read_only_for_database(sql, DatabaseType::Dameng),
+                ReadProof::ProvenReadOnly,
+                "expected proven: {sql}"
+            );
+        }
+    }
+
+    /// Dameng has no pre-#11788 verdicts to preserve, so it fails closed where
+    /// Oracle keeps the lexical-only fallback (e.g. `AS OF TIMESTAMP`).
+    #[test]
+    fn dameng_proof_rejects_writes_sequences_links_and_unknown_calls() {
+        for sql in [
+            "SELECT * FROM t FOR UPDATE",
+            "SELECT seq.NEXTVAL FROM dual",
+            "SELECT seq.CURRVAL FROM dual",
+            "SELECT * FROM t@dblink",
+            "SELECT my_udf(a) FROM t",
+            "SELECT my_pkg.fn(a) FROM t",
+            "SELECT COUNT(*) INTO v FROM t",
+            "SELECT 1; SELECT 2",
+            "SELECT 1 FROM dual UNION SELECT 2 FROM dual",
+            "WITH cte AS (SELECT 1 FROM dual) SELECT * FROM cte",
+            "UPDATE users SET age = 20",
+            "DELETE FROM users",
+            "CALL p()",
+            // Flashback syntax parses only through Oracle's legacy fallback; a
+            // Dameng statement without an AST must stay Unproven.
+            "SELECT * FROM t AS OF TIMESTAMP SYSTIMESTAMP - INTERVAL '1' HOUR",
+        ] {
+            assert_eq!(
+                prove_read_only_for_database(sql, DatabaseType::Dameng),
+                ReadProof::Unproven,
+                "expected unproven: {sql}"
+            );
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/beltran/gohive/v2/hiveserver"
+	"github.com/beltran/gohive/hiveserver"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -414,4 +414,3 @@ func TestConnectConfigurationIdentifierQuote(t *testing.T) {
 		t.Fatalf("expected default quote %q, got %q", "`", q)
 	}
 }
-

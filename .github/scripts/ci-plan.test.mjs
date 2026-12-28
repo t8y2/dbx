@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { goAgents, integrationCases, rustAgents, rustGroups } from "./ci-config.mjs";
-import { cargoMetadata, changedPaths, planCi } from "./ci-plan.mjs";
+import { cargoMetadata, changedPaths, changedWorkflowJobs, planCi } from "./ci-plan.mjs";
 import { rustCommand } from "./ci-rust.mjs";
 import { gateFailures } from "./ci-gate.mjs";
 import { assertCoverage, parseCoverage } from "./ci-rust-coverage.mjs";
@@ -90,7 +90,7 @@ test("foundation changes select transitive consumers and standalone DuckDB", () 
   for (const name of ["dbx-types", "dbx-sql", "dbx-drivers", "dbx-core", "dbx-web", "dbx-cli", "dbx-mcp", "dbx"]) {
     assert.ok(result.affected_packages.includes(name), name);
   }
-  assert.deepEqual(result.agent_rust.include, [{ driver: "duckdb" }]);
+  assert.deepEqual(result.agent_rust.include, [{ driver: "duckdb" }, { driver: "duckdb-2" }]);
   assert.equal(result.duckdb_changed, true);
   assert.equal(result.duckdb_windows, false);
   assert.equal(result.rust_groups_known, true);
@@ -109,6 +109,14 @@ test("Win7 candidate follows the desktop package dependency graph", () => {
   assert.equal(plan(["crates/dbx-core/src/query/mod.rs"]).windows_win7_candidate, true);
   assert.equal(plan(["crates/dbx-drivers/src/lib.rs"]).windows_win7_candidate, true);
   assert.equal(plan(["crates/dbx-cli/src/main.rs"]).windows_win7_candidate, false);
+});
+
+test("CMD installer changes exercise Windows without the Win7 bundle", () => {
+  for (const file of ["docs/public/install-mcp.cmd", ".github/scripts/install-mcp-cmd.test.mjs"]) {
+    const result = plan([file]);
+    assert.equal(result.windows_standard, true, file);
+    assert.equal(result.windows_win7_bundle, false, file);
+  }
 });
 
 test("ordinary desktop Rust changes keep Windows compilation without full Win7 packaging", () => {
@@ -148,8 +156,6 @@ test("Win7 infrastructure changes remain candidates outside the Cargo graph", ()
     ".github/scripts/assert-webview2-win7-runtime.ps1",
     ".github/scripts/prepare-webview2-win7-loader.ps1",
     ".github/scripts/prepare-webview2-win7-runtime.ps1",
-    ".github/workflows/ci.yml",
-    ".github/workflows/release.yml",
     "src-tauri/tauri.webview2-win7-fixed.conf.json",
     "src-tauri/build.rs",
     "src-tauri/windows/nsis/installer.nsi",
@@ -172,6 +178,40 @@ test("Win7 infrastructure changes remain candidates outside the Cargo graph", ()
     assert.equal(result.windows_standard, true, file);
     assert.equal(result.windows_win7_bundle, true, file);
   }
+});
+
+test("unrelated CI jobs do not trigger the Win7 bundle", () => {
+  const frontend = plan([".github/workflows/ci.yml"], { workflowChangedJobs: new Set(["frontend-test"]) });
+  assert.equal(frontend.windows_win7_bundle, false);
+
+  const changes = plan([".github/workflows/ci.yml"], { workflowChangedJobs: new Set(["changes"]) });
+  assert.equal(changes.windows_win7_bundle, true);
+
+  const win7 = plan([".github/workflows/ci.yml"], { workflowChangedJobs: new Set(["windows-win7-bundle"]) });
+  assert.equal(win7.windows_win7_bundle, true);
+
+  assert.equal(plan([".github/workflows/release.yml"]).windows_win7_bundle, false);
+});
+
+test("changedWorkflowJobs compares only the CI jobs that can affect Win7 routing", (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ci-plan-workflow-"));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const previous = `name: CI\n\njobs:\n  changes:\n    steps: []\n  frontend-test:\n    steps:\n      - run: old\n  windows-win7-bundle:\n    steps:\n      - run: build\n`;
+  const current = previous.replace("run: old", "run: new");
+  const git = (...args) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
+  git("init", "-q");
+  git("config", "user.name", "test");
+  git("config", "user.email", "test@example.com");
+  mkdirSync(path.join(rootDir, ".github/workflows"), { recursive: true });
+  writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), previous);
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").trim();
+  writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), current);
+  assert.deepEqual([...changedWorkflowJobs(base, rootDir)], []);
+
+  writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), current.replace("run: build", "run: changed"));
+  assert.deepEqual([...changedWorkflowJobs(base, rootDir)], ["windows-win7-bundle"]);
 });
 
 test("Windows stack test changes run the standard Windows checks", () => {
@@ -370,7 +410,7 @@ test("Rust groups cover the actual workspace metadata, including extracted Tauri
   assert.equal(result.rust_groups_known, true);
   assert.equal(result.rust_full, false);
   assert.deepEqual(groups(result), ["application"]);
-  assert.deepEqual(result.agent_rust.include, [{ driver: "duckdb" }]);
+  assert.deepEqual(result.agent_rust.include, [{ driver: "duckdb" }, { driver: "duckdb-2" }]);
   assert.equal(result.agent_java, false);
   assert.equal(result.agent_go.include.length, 0);
   assert.equal(result.agent_integration.include.length, 0);
@@ -561,4 +601,27 @@ test("coverage audit rejects lost features, omitted packages, and overlapping gr
   overlap.foundation["dbx-core"] = ["fixture"];
   assert.throws(() => assertCoverage(overlap), /wrong packages/);
   assert.deepEqual(parseCoverage("dbx-core v0.1.0 (/fixture)|default,openapi\n"), { "dbx-core": ["default", "openapi"] });
+});
+
+test("GitHub-native gate rejects missing or invalid Windows routing and skipped selected jobs", () => {
+  const needs = results(["docs/README.md"]);
+  const windowsJobs = ["windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver"];
+  for (const job of windowsJobs) {
+    needs[job] = { result: "skipped" };
+    needs.changes.outputs[routedJobs[job]] = "false";
+  }
+  assert.deepEqual(gateFailures(needs, "github-native"), []);
+  for (const job of windowsJobs) {
+    const output = routedJobs[job];
+    delete needs.changes.outputs[output];
+    assert.ok(gateFailures(needs, "github-native").length);
+    for (const value of ["", "invalid", "true"]) {
+      needs.changes.outputs[output] = value;
+      assert.ok(gateFailures(needs, "github-native").length);
+    }
+    needs[job].result = "success";
+    assert.deepEqual(gateFailures(needs, "github-native"), []);
+    needs[job].result = "skipped";
+    needs.changes.outputs[output] = "false";
+  }
 });

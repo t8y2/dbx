@@ -6,6 +6,8 @@ import {
   areCellValuesEqual,
   filterColumnVisibilityOptions,
   hiddenColumnIndexesAfterHiding,
+  hiddenColumnIndexesAfterInverting,
+  hiddenColumnIndexesAfterShowing,
   hiddenColumnIndexesForKeys,
   hiddenColumnIndexesWithAllNullColumns,
   hiddenColumnKeysForIndexes,
@@ -158,6 +160,65 @@ test("keeps one column visible when inverting all visible columns", () => {
   const hidden = invertedHiddenColumnIndexes([0, 1, 2], new Set());
 
   assert.deepEqual([...hidden].sort(), [1, 2]);
+});
+
+test("batch showing unhides only the requested available columns", () => {
+  const hidden = hiddenColumnIndexesAfterShowing({
+    columnIndexes: [1, 2, 9],
+    hiddenIndexes: new Set([1, 2, 3]),
+    availableIndexes: [0, 1, 2, 3],
+  });
+
+  assert.deepEqual([...hidden], [3]);
+});
+
+test("batch showing is idempotent for duplicates and already visible columns", () => {
+  const duplicate = hiddenColumnIndexesAfterShowing({ columnIndexes: [0, 0], hiddenIndexes: new Set([2]), availableIndexes: [0, 1, 2] });
+  assert.deepEqual([...duplicate], [2]);
+
+  const empty = hiddenColumnIndexesAfterShowing({ columnIndexes: [], hiddenIndexes: new Set([1]), availableIndexes: [0, 1] });
+  assert.deepEqual([...empty], [1]);
+});
+
+test("scoped inversion flips only the target columns", () => {
+  const hidden = hiddenColumnIndexesAfterInverting({
+    columnIndexes: [1, 2],
+    hiddenIndexes: new Set([1, 3]),
+    availableIndexes: [0, 1, 2, 3],
+  });
+
+  assert.deepEqual([...hidden].sort(), [2, 3]);
+});
+
+test("scoped inversion ignores unavailable and duplicate indexes", () => {
+  const hidden = hiddenColumnIndexesAfterInverting({
+    columnIndexes: [2, 2, 9],
+    hiddenIndexes: new Set(),
+    availableIndexes: [0, 1, 2],
+  });
+
+  assert.deepEqual([...hidden], [2]);
+});
+
+test("scoped inversion keeps one column visible", () => {
+  const hidden = hiddenColumnIndexesAfterInverting({
+    columnIndexes: [1],
+    hiddenIndexes: new Set([0, 2]),
+    availableIndexes: [0, 1, 2],
+  });
+
+  assert.deepEqual([...hidden].sort(), [0, 2]);
+});
+
+test("scoped inversion leaves non-target columns untouched", () => {
+  const hidden = hiddenColumnIndexesAfterInverting({
+    columnIndexes: [0, 2],
+    hiddenIndexes: new Set([1, 2]),
+    availableIndexes: [0, 1, 2, 3],
+  });
+
+  assert.deepEqual([...hidden].sort(), [0, 1]);
+  assert.equal(hidden.has(3), false);
 });
 
 test("finds columns where every row is NULL", () => {

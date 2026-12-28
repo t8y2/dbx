@@ -1,3 +1,4 @@
+import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { nextTick } from "vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -8,7 +9,7 @@ import type { TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
-import { getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewOracleTable, createTablePreview, type TablePreviewMetadata, getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, dataTabMetadataNeedsRefresh, findExistingDataTabCandidate, isDataTabMetadataLifecycleStale, type DataTabOpenMode, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -16,7 +17,7 @@ import { buildTableSelectSql, requiresEagerTableMetadataForDataOpen } from "@/li
 import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, shouldRetryWithoutTableDataQueryDefaults } from "@/lib/table/tableDataQueryDefaults";
 import { resolveTableDefaultSort, applyTableDefaultSortResult } from "@/lib/table/tableDefaultSort";
 import { physicalTablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
-import { markRowIdLocatorUnsupported, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { tableDataLargeValuePreviewOptions } from "@/lib/dataGrid/dataGridLargeValues";
 import { canActivateExistingDataTableTab } from "@/lib/tabs/dataTabActivation";
@@ -122,7 +123,7 @@ export function useSidebarDataOpenRuntime() {
         dataTabTarget,
         request?.signal,
       );
-    const refreshTableMetaInBackground = async (targetTabId: string, ensureConnected = false) => {
+    const refreshTableMetaInBackground = async (targetTabId: string, ensureConnected = false, onColumnsReady?: TableMetadataRequest["onColumnsReady"]) => {
       if (!config) return;
       const metadataStartedAt = performance.now();
       openDataLog("info", "metadata:start", {
@@ -146,6 +147,13 @@ export function useSidebarDataOpenRuntime() {
           driverProfile: config.driver_profile || config.db_type,
           catalog: node.catalog,
           traceLogger: isDebugLoggingEnabled() ? (event) => openDataLog("debug", "metadata:trace", { sourceTraceId: traceId, ...event }) : undefined,
+          ...(onColumnsReady
+            ? {
+                onColumnsReady: (columns) => {
+                  if (connectionStore.metadataGenerationFor(node.connectionId, node.database) === metadataGenerationAtStart && canApplyTableMetadata(targetTabId)) onColumnsReady(columns);
+                },
+              }
+            : {}),
         });
         if (connectionStore.metadataGenerationFor(node.connectionId, node.database) !== metadataGenerationAtStart) {
           openDataLog("info", "metadata:superseded-by-connection-generation", {
@@ -196,11 +204,7 @@ export function useSidebarDataOpenRuntime() {
       tab.resultSortColumnIndex = undefined;
       tab.resultSortDirection = undefined;
       tab.resultSortMode = undefined;
-      tab.resultLocalSortOriginalRows = undefined;
-      tab.resultLocalSortOriginalLargeValueCells = undefined;
-      tab.resultLocalSortOriginalRawKeyCells = undefined;
-      tab.resultLocalSortOriginalMongoDocuments = undefined;
-      tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+      clearLegacySortBaseline(tab);
       tab.resultSortedSql = undefined;
       tab.resultPageSql = undefined;
       tab.resultPageLimit = undefined;
@@ -409,11 +413,19 @@ export function useSidebarDataOpenRuntime() {
         logPhase("metadata-started", { tabId });
       }
 
-      const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh && !isMysqlHttpTunnel ? refreshTableMetaInBackground(tabId) : undefined;
+      const oracleDefaults = config?.db_type === "oracle" ? loadTableDataQueryDefaults(dataTabTarget) : undefined;
+      const mysqlPreview = config?.db_type === "mysql" && effectiveDbType === "mysql" && tableType === "TABLE" && !isMysqlHttpTunnel && defaultSortMode === "none";
+      const oraclePreview = canPreviewOracleTable(config, effectiveDbType, tableType, defaultSortMode, oracleDefaults?.whereInput, oracleDefaults?.orderBy);
+      const preview = shouldRefreshTableMeta && (mysqlPreview || oraclePreview) ? createTablePreview(effectiveDbType, isActive) : undefined;
+      const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh && !isMysqlHttpTunnel ? refreshTableMetaInBackground(tabId, false, preview?.onColumnsReady) : undefined;
+      let firstPageMetadata: TablePreviewMetadata | undefined;
       if (!cachedTableMeta && (requiresEagerTableMetadataForDataOpen(effectiveDbType) || defaultSortMode !== "none")) {
         // No query is in flight yet, so deferred drivers can safely load metadata serially.
         if (deferTableMetaRefresh) await refreshTableMetaInBackground(tabId);
-        await metadataRefresh;
+        if (preview && metadataRefresh) {
+          firstPageMetadata = await Promise.race([preview.ready, metadataRefresh.then(() => undefined)]);
+          if (firstPageMetadata) logPhase("preview-ready", { tabId, columnCount: firstPageMetadata.columns.length });
+        } else await metadataRefresh;
       }
 
       // Check if superseded by a newer openData call
@@ -423,15 +435,17 @@ export function useSidebarDataOpenRuntime() {
       }
 
       const loadedTableMeta = cachedTableMeta ?? queryStore.tabs.find((item) => item.id === tabId)?.tableMeta;
-      const columns = loadedTableMeta?.columns ?? [];
-      const primaryKeys = loadedTableMeta?.primaryKeys ?? [];
+      const columns = firstPageMetadata?.columns ?? loadedTableMeta?.columns ?? [];
+      const primaryKeys = firstPageMetadata?.primaryKeys ?? loadedTableMeta?.primaryKeys ?? [];
       const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, loadedTableMeta?.physicalPrimaryKeys ?? physicalTablePrimaryKeys(columns, undefined, effectiveDbType), connectionStore.connectionIdentifierQuote?.(node.connectionId));
-      const savedQuery = loadTableDataQueryDefaults(dataTabTarget);
+      const savedQuery = config?.db_type === "oracle" ? oracleDefaults : loadTableDataQueryDefaults(dataTabTarget);
       const savedOrderBy = settingsStore.editorSettings.dataGridOrderByVisible === false ? undefined : savedQuery?.orderBy;
       const initialOrderBy = savedOrderBy ?? defaultSort.orderBy;
       // #12647：首开路径同样尊重"该连接的行定位器已被引擎拒绝"的记忆，否则
       // 被降级过的连接每次重新单击表都会再发一次注定失败的定位器查询。
-      const includeRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableType) && !rowIdLocatorUnsupported(node.connectionId) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(node.connectionId));
+      const locatorTableKey = rowIdLocatorTableKey(node.connectionId, node.database, tableSchema, node.catalog, node.label);
+      const resolvedTableType = effectiveDbType === "postgres" ? (loadedTableMeta?.tableType ?? tableType) : tableType;
+      const includeRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, resolvedTableType, loadedTableMeta?.accessMethod) && !rowIdLocatorUnsupported(node.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(node.connectionId));
       const buildOpenSql = (withRowId: boolean, withSavedDefaults = true) =>
         buildTableSelectSql({
           databaseType: effectiveDbType,
@@ -441,7 +455,7 @@ export function useSidebarDataOpenRuntime() {
           schema: connectionTableSqlSchema(config, tableSchema),
           database: node.database,
           tableName: node.label,
-          tableType,
+          tableType: resolvedTableType,
           catalog: node.catalog,
           columns: columns.map((column) => column.name),
           primaryKeys,
@@ -478,7 +492,7 @@ export function useSidebarDataOpenRuntime() {
       logPhase("sql-updated", { tabId });
 
       openDataLog("info", "execute:start", { traceId, tabId, elapsed: elapsed() });
-      const executeOptions = { sourceTraceId: traceId, skipEnsureConnected: true, pagination: { limit, offset: 0 } };
+      const executeOptions = { sourceTraceId: traceId, skipEnsureConnected: true, pagination: { limit, offset: 0 }, ...(firstPageMetadata ? { tablePreviewMetadata: firstPageMetadata } : {}) };
       let openExecuteError: unknown = undefined;
       let openExecutePublished: boolean | undefined;
       let landedOpenExecuteError = false;
@@ -520,7 +534,7 @@ export function useSidebarDataOpenRuntime() {
             return;
           }
           finalExecutedSql = fallbackSql;
-          if (shouldKeepRowIdLocatorDisabled(retryTab.result)) markRowIdLocatorUnsupported(node.connectionId);
+          if (shouldKeepRowIdLocatorDisabled(retryTab.result)) markRowIdLocatorUnsupportedForError(node.connectionId, locatorTableKey, queryResultErrorText(publishedResult));
         } catch {
           // Fallback execution keeps its own error result visible and must not
           // change the connection capability memory.

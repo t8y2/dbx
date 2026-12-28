@@ -93,6 +93,45 @@ export function hiddenColumnIndexesAfterHiding(options: { columnIndexes: Iterabl
   return next;
 }
 
+/**
+ * Batch counterpart of {@link nextHiddenColumnIndexes} for showing columns:
+ * unhides every requested available column in one step. Duplicate or
+ * already-visible indexes are ignored, and an empty batch is a no-op. The
+ * input set is never mutated.
+ */
+export function hiddenColumnIndexesAfterShowing(options: { columnIndexes: Iterable<number>; hiddenIndexes: ReadonlySet<number>; availableIndexes: readonly number[] }): Set<number> {
+  const next = new Set(options.hiddenIndexes);
+  const available = new Set(options.availableIndexes);
+  for (const index of new Set(options.columnIndexes)) {
+    if (available.has(index)) next.delete(index);
+  }
+  return next;
+}
+
+/**
+ * Batch counterpart of {@link invertedHiddenColumnIndexes} restricted to a
+ * target set (e.g. the fields matching the column search): only the requested
+ * available columns flip visibility, everything else keeps its state.
+ * Keeps at least one column visible: when the flip would hide every column,
+ * the first target that was visible before the flip stays visible.
+ */
+export function hiddenColumnIndexesAfterInverting(options: { columnIndexes: Iterable<number>; hiddenIndexes: ReadonlySet<number>; availableIndexes: readonly number[] }): Set<number> {
+  const available = new Set(options.availableIndexes);
+  const targets = new Set([...options.columnIndexes].filter((index) => available.has(index)));
+  const next = new Set(options.hiddenIndexes);
+  for (const index of targets) {
+    if (next.has(index)) next.delete(index);
+    else next.add(index);
+  }
+
+  // 只有 targets 会由可见变为隐藏，所以“全部隐藏”时可从原本可见的 targets 中保留一列。
+  if (options.availableIndexes.length > 0 && options.availableIndexes.every((index) => next.has(index))) {
+    const retainedIndex = options.availableIndexes.find((index) => targets.has(index) && !options.hiddenIndexes.has(index));
+    if (retainedIndex !== undefined) next.delete(retainedIndex);
+  }
+  return next;
+}
+
 export function invertedHiddenColumnIndexes(availableIndexes: number[], hiddenIndexes: ReadonlySet<number>): Set<number> {
   const next = new Set(availableIndexes.filter((index) => !hiddenIndexes.has(index)));
   if (next.size === availableIndexes.length && availableIndexes.length > 0) {

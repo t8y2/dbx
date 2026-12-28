@@ -331,6 +331,11 @@ pub struct TableStructureSqlOptions {
     /// `StructureDialect::Mysql` so that DDL is generated with MySQL syntax.
     #[serde(default)]
     pub is_gaussdb_m_mode: bool,
+    /// Connection-reported identifier quote (for example `` "`" `` on KingbaseES,
+    /// GaussDB, or openGauss in MySQL compatibility mode, where `"` is parsed as
+    /// a string literal). Omitted or `None` preserves the dialect's static quote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier_quote: Option<String>,
     /// Optional constraint name for a **newly created** primary key. Empty or
     /// `None` keeps the anonymous `PRIMARY KEY (...)` form and lets the server
     /// auto-name the constraint. Only applied when the draft adds a primary key
@@ -493,6 +498,8 @@ pub struct TablePartitionSqlOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier_quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
     /// The edited table; also the default parent of every operation.
     pub table_name: String,
@@ -500,8 +507,33 @@ pub struct TablePartitionSqlOptions {
     pub operations: Vec<TablePartitionOperation>,
 }
 
+/// MySQL / GoldenDB table partitioning method used when creating a partitioned
+/// table (`PARTITION BY <METHOD> (...)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MySqlPartitionMethod {
+    Hash,
+    Key,
+    Range,
+    RangeColumns,
+    List,
+    ListColumns,
+}
+
+/// One inline partition definition for MySQL / GoldenDB `RANGE` or `LIST`
+/// `CREATE TABLE ... PARTITION BY ... (PARTITION ...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MySqlInitialPartitionDraft {
+    pub name: String,
+    /// Bound value(s): e.g. `100`, `'2026-01-01'`, `MAXVALUE` for RANGE, or
+    /// `1, 2`, `'a', 'b'` for LIST.
+    pub bound_expression: String,
+}
+
 /// Declarative partitioning for a table being created (`CREATE TABLE ...
-/// PARTITION BY ...`). PostgreSQL only.
+/// PARTITION BY ...`). Used by PostgreSQL/Kingbase and MySQL-family engines
+/// such as GoldenDB.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TablePartitionDefinition {
@@ -513,6 +545,17 @@ pub struct TablePartitionDefinition {
     /// instead of `columns` when non-empty.
     #[serde(default)]
     pub expression: String,
+    /// Optional explicit MySQL/GoldenDB partition method (e.g. `key`,
+    /// `range_columns`, `list_columns`). When omitted on GoldenDB, falls back
+    /// to `kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mysql_method: Option<MySqlPartitionMethod>,
+    /// Number of partitions for `HASH` / `KEY` (`PARTITIONS N`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_count: Option<u32>,
+    /// Inline partition definitions for MySQL/GoldenDB `RANGE` / `LIST` tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_partitions: Vec<MySqlInitialPartitionDraft>,
 }
 
 /// One partition maintenance operation. The parent is the edited table unless
@@ -533,13 +576,18 @@ pub struct TablePartitionOperation {
     /// Schema of the partition relation; empty falls back to the parent's schema.
     #[serde(default)]
     pub schema: String,
+    #[serde(default)]
     pub name: String,
-    /// Required for `create`/`attach`; must be absent for `detach`/`drop`.
+    /// Required for `create`/`attach`; must be absent for `detach`/`drop`/`truncate`/`coalesce`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound: Option<TablePartitionBoundDraft>,
     /// Emit `DETACH PARTITION ... CONCURRENTLY` (PostgreSQL 14+).
     #[serde(default)]
     pub concurrently: bool,
+    /// Partition count for MySQL/GoldenDB `ADD PARTITION PARTITIONS N` or
+    /// `COALESCE PARTITION N` on HASH/KEY tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,15 +597,18 @@ pub enum TablePartitionOperationKind {
     Attach,
     Detach,
     Drop,
+    Truncate,
+    Coalesce,
 }
 
 /// Partition bound as entered in the UI. Values are SQL literal text; the
-/// builder only wraps them in the PostgreSQL `FOR VALUES` grammar, so `1`,
-/// `'2024-01-01'`, `MINVALUE`, and `MAXVALUE` all round-trip unchanged.
+/// builder wraps them in the target dialect's grammar, so `1`, `'2024-01-01'`,
+/// `MINVALUE`, and `MAXVALUE` all round-trip unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum TablePartitionBoundDraft {
     Range { from: Vec<String>, to: Vec<String> },
+    LessThan { value: String },
     List { values: Vec<String> },
     Hash { modulus: i32, remainder: i32 },
     Default,
@@ -593,6 +644,8 @@ pub struct TableOwnerChangeSqlOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_type: Option<DatabaseType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier_quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
     pub table_name: String,
     #[serde(default)]
@@ -616,6 +669,8 @@ pub struct SingleColumnAlterSqlOptions {
     pub database_type: Option<DatabaseType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier_quote: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
     pub table_name: String,

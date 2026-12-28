@@ -69,6 +69,8 @@ export interface MqAdminConfig {
   systemKind: MqSystemKind;
   adminUrl: string;
   auth?: MqAuth;
+  /** RabbitMQ only. Omit to share AMQP credentials with the management API. */
+  managementAuth?: { username: string; password: string };
   tlsSkipVerify?: boolean;
   tls?: KafkaTlsConfig;
   pinnedVersion?: string;
@@ -145,12 +147,16 @@ export interface TopicRef {
   topic: string;
   persistent: boolean;
   partitioned?: boolean;
+  /** Kafka replication factor for topic creation. */
+  replicationFactor?: number;
   /** RocketMQ create hint: NORMAL / DELAY / FIFO / TRANSACTION */
   messageType?: string;
   brokerName?: string;
   readQueueNums?: number;
   writeQueueNums?: number;
   perm?: number;
+  /** Optional Kafka topic configuration overrides at creation time. */
+  kafkaConfigs?: Record<string, string>;
 }
 
 export type RocketMqTopicMessageType = "NORMAL" | "DELAY" | "FIFO" | "TRANSACTION" | "UNSPECIFIED" | "RETRY" | "DLQ" | "SYSTEM";
@@ -254,6 +260,8 @@ export interface SubscriptionInfo {
 export interface KafkaConsumerGroupPartitionLag {
   topic: string;
   partition: number;
+  leaderHost?: string | null;
+  consumerHost?: string | null;
   currentOffset?: number;
   endOffset?: number;
   lag?: number;
@@ -360,6 +368,8 @@ export interface PeekedMessage {
   key?: string;
   publishTime?: string;
   eventTime?: string;
+  exchange?: string;
+  redelivered?: boolean;
   properties: Record<string, string>;
   headers: Record<string, string>;
   payloadBase64: string;
@@ -370,6 +380,8 @@ export interface PeekMessagesResult {
   messages: PeekedMessage[];
   /** True when the broker could not finish the requested snapshot before its limit. */
   incomplete: boolean;
+  /** Number of broker records scanned to produce this result, when reported by the adapter. */
+  scannedCount?: number;
 }
 
 export interface PeekMessagesOptions {
@@ -381,6 +393,8 @@ export interface PeekMessagesOptions {
   endTimestamp?: number;
   /** 仅 timestamp 窗口模式生效：newest 让 agent 从截止时间一侧倒序回扫读取。 */
   sortOrder?: string;
+  /** Kafka only. Case-insensitive substring filter applied server-side across key, payload, and headers. */
+  keyword?: string;
   partition?: number;
   offset?: number;
 }

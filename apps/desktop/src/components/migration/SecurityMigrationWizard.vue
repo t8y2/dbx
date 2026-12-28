@@ -3,6 +3,9 @@ import { computed, ref, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { isMacOS } from "@/lib/backend/platform";
+import { copyToClipboard } from "@/lib/common/clipboard";
+import { buildMacKeychainAgentPrompt } from "./macKeychainAgentPrompt";
 import { setLocale, type Locale } from "@/i18n";
 import { LOCALE_OPTIONS } from "@/lib/app/localeOptions";
 import { saveTextFile } from "@/lib/export/saveTextFile";
@@ -14,7 +17,22 @@ const status = computed(() => props.store.state.status);
 const confirmingCleanup = ref(false);
 const resetConfirmed = ref(false);
 const cancelResetButton = ref<HTMLButtonElement | null>(null);
-const recoveryView = computed(() => status.value?.state === "succeeded" && !status.value.needsMigration && status.value.keyRecoveryRequired);
+const recoveryView = props.store.recovery;
+const temporaryBusy = ref(false);
+const temporaryFailed = ref(false);
+const recordFailure = computed(() => ["SECRET_RECORD_UNREADABLE", "SECRET_STORE_READ_FAILED"].includes(status.value?.errorCode ?? ""));
+async function openTemporaryWorkspace() {
+  if (temporaryBusy.value || !recoveryView.value || !isTauriRuntime()) return;
+  temporaryBusy.value = true;
+  temporaryFailed.value = false;
+  try {
+    await api.openTemporaryWorkspace();
+  } catch {
+    temporaryFailed.value = true;
+  } finally {
+    temporaryBusy.value = false;
+  }
+}
 const resetView = computed(() => recoveryView.value || Boolean(props.store.state.resetReport) || Boolean(props.store.state.resetFailure));
 async function prepareReset() {
   resetConfirmed.value = false;
@@ -26,6 +44,8 @@ const diagnosticText = computed(() => (props.store.state.error ? JSON.stringify(
 const exportingDiagnostic = ref(false);
 const canRevealPaths = computed(() => isTauriRuntime());
 const errorCode = computed(() => props.store.state.errorCode);
+// Keychain ACL/signature failures cannot be fixed from inside DBX, so give macOS users the manual recovery path.
+const showMacKeychainAdvice = computed(() => errorCode.value === "KEYRING_ACCESS_FAILED" && isMacOS());
 const errorMessage = computed(() => props.store.state.errorMessage);
 const keyRecoveryRequired = computed(() => props.store.state.status?.keyRecoveryRequired === true);
 const errorAdviceKey = computed(() => {
@@ -76,6 +96,15 @@ async function revealPath(path: string | null | undefined) {
     /* the path stays visible so it can still be copied manually */
   }
 }
+const agentPromptCopied = ref(false);
+async function copyAgentPrompt() {
+  try {
+    await copyToClipboard(buildMacKeychainAgentPrompt({ errorCode: errorCode.value, errorDetail: status.value?.errorDetail, keySource: status.value?.keySource }));
+    agentPromptCopied.value = true;
+  } catch {
+    agentPromptCopied.value = false;
+  }
+}
 async function diagnostic() {
   if (exportingDiagnostic.value) return;
   exportingDiagnostic.value = true;
@@ -99,7 +128,7 @@ async function diagnostic() {
         <label class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
           <span class="sr-only">{{ t("migration.language") }}</span>
           <select class="h-8 rounded-md border bg-card px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-primary" :value="locale" :aria-label="t('migration.language')" @change="changeLocale">
-            <option v-for="option in LOCALE_OPTIONS" :key="option.value" :value="option.value">{{ option.flag }} {{ option.label }}</option>
+            <option v-for="option in LOCALE_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
         </label>
       </div>
@@ -112,7 +141,7 @@ async function diagnostic() {
       <div v-if="props.store.state.loading" class="py-10 text-center text-sm text-muted-foreground">{{ t("migration.checking") }}</div>
       <template v-else>
         <div v-if="props.store.state.step === 1" class="space-y-5">
-          <p class="text-sm text-muted-foreground">{{ recoveryView ? t("migration.recoveryIntro") : keyRecoveryRequired ? t("migration.keyUnavailable") : t("migration.intro") }}</p>
+          <p class="text-sm text-muted-foreground">{{ recoveryView ? t("migration.recoveryIntro") : t("migration.intro") }}</p>
           <div v-if="!keyRecoveryRequired" class="rounded-lg border border-primary/20 bg-primary/5 p-4 text-sm">
             <h2 class="font-medium">{{ t("migration.whyTitle") }}</h2>
             <p class="mt-2 text-muted-foreground">{{ t("migration.whyBody") }}</p>
@@ -138,7 +167,7 @@ async function diagnostic() {
           </div>
           <div v-if="recoveryView" class="space-y-3 text-sm">
             <p class="text-xs text-muted-foreground">{{ t("migration.encryptedRecordHint") }}</p>
-            <ol class="list-decimal space-y-2 pl-5">
+            <ol v-if="!recordFailure" class="list-decimal space-y-2 pl-5">
               <li>{{ t("migration.recoveryAccount") }}</li>
               <li>{{ t("migration.recoveryExternal") }}</li>
               <li>{{ t("migration.recoveryAccess") }}</li>
@@ -161,20 +190,18 @@ async function diagnostic() {
           <p v-else-if="status?.keyStatus === 'will_create'" class="rounded-lg bg-primary/5 p-3 text-sm text-muted-foreground">{{ t("migration.keyWillCreateHint") }}</p>
           <p v-if="!recoveryView && status?.keyFileConfigured === false && status?.persistentKeyConfigured === false && status?.keyCreationAllowed === false" class="text-xs text-muted-foreground">{{ t("migration.keyRecoveryHint") }}</p>
           <div v-if="props.store.state.error" class="space-y-1 rounded-lg bg-destructive/10 p-4 text-sm text-destructive">
-            <p>
-              {{
-                props.store.state.error === "resetFailed"
-                  ? t("migration.resetFailed")
-                  : recoveryView
-                    ? t("migration.recoveryIntro")
-                    : keyRecoveryRequired
-                      ? t("migration.keyUnavailable")
-                      : t(`migration.${props.store.state.error === "statusFailed" ? "statusFailed" : props.store.state.error === "cleanupFailed" ? "cleanupFailed" : "failed"}`)
-              }}
-            </p>
+            <p v-if="props.store.state.error === 'resetFailed'">{{ t("migration.resetFailed") }}</p>
+            <p v-else-if="props.store.state.error === 'statusFailed'">{{ t("migration.statusFailed") }}</p>
+            <p v-else-if="!recoveryView">{{ t(props.store.state.error === "cleanupFailed" ? "migration.cleanupFailed" : "migration.failed") }}</p>
             <p v-if="errorCode">{{ t("migration.errorCode", { code: errorCode }) }}</p>
             <p v-if="errorMessage">{{ errorMessage }}</p>
+            <p v-if="status?.errorDetail" class="break-all text-xs opacity-80">{{ status.errorDetail }}</p>
             <p v-if="!recoveryView">{{ t(errorAdviceKey) }}</p>
+            <p v-if="showMacKeychainAdvice" class="break-words text-xs">{{ t("migration.errors.macKeychainAdvice") }}</p>
+            <div v-if="showMacKeychainAdvice" class="flex flex-wrap items-center gap-2 pt-1">
+              <button class="rounded-md border border-destructive/40 px-3 py-1 text-xs" @click="copyAgentPrompt">{{ t("migration.copyAgentPrompt") }}</button>
+              <span v-if="agentPromptCopied" role="status" class="text-xs">{{ t("migration.agentPromptCopied") }}</span>
+            </div>
             <p v-if="props.store.state.resetFailure">{{ props.store.state.resetFailure.code }} ({{ props.store.state.resetFailure.stage }})</p>
             <p v-if="props.store.state.resetFailure?.backupPath" class="break-all">{{ t("migration.backupPath") }} {{ props.store.state.resetFailure.backupPath }}</p>
           </div>
@@ -185,7 +212,7 @@ async function diagnostic() {
               :disabled="props.store.state.busy"
               @click="props.store.retryStatus"
             >
-              {{ t(recoveryView ? "migration.recheckKey" : "migration.retryStatus") }}</button
+              {{ t(recoveryView && !recordFailure ? "migration.recheckKey" : "migration.retryStatus") }}</button
             ><button
               v-else
               class="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50"
@@ -196,6 +223,11 @@ async function diagnostic() {
             ><button v-if="props.store.state.error" class="rounded-md border px-4 py-2" @click="diagnostic">{{ t("migration.exportDiagnostic") }}</button
             ><button v-if="props.store.state.error && status?.dataDir && canRevealPaths" class="rounded-md border px-4 py-2" @click="revealPath(status.dataDir)">{{ t("migration.openDataDir") }}</button
             ><button v-if="props.store.state.error" class="rounded-md border px-4 py-2" @click="exitApp">{{ t("migration.exit") }}</button>
+          </div>
+          <div v-if="recoveryView && canRevealPaths && !status?.temporaryWorkspace && !props.store.state.resetPreparation" class="space-y-2 rounded-lg border p-3 text-sm">
+            <p class="text-muted-foreground">{{ t("migration.temporaryHint") }}</p>
+            <button type="button" class="rounded-md border px-3 py-2 font-medium hover:bg-muted disabled:opacity-50" :disabled="temporaryBusy || props.store.state.busy" @click="openTemporaryWorkspace">{{ t("migration.openTemporary") }}</button>
+            <p v-if="temporaryFailed" role="alert" class="text-destructive">{{ t("migration.temporaryFailed") }}</p>
           </div>
           <button v-if="recoveryView && status?.credentialResetAllowed && canRevealPaths" class="text-sm underline underline-offset-2 disabled:opacity-50" :disabled="props.store.state.busy" @click="prepareReset">{{ t("migration.resetEntry") }}</button>
           <section v-if="props.store.state.resetPreparation" role="alertdialog" aria-modal="true" :aria-label="t('migration.resetTitle')" class="space-y-3 rounded-lg border border-destructive/40 p-4" @keydown.esc="props.store.cancelCredentialReset()">

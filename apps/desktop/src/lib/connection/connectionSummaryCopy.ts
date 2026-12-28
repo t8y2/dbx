@@ -1,6 +1,7 @@
+import { connectionParameterSyntax } from "@/lib/connection/connectionParameterCatalog";
+import { parameterIsSecret, parseConnectionParameters } from "@/lib/connection/connectionParameterDocument";
 import { redactConnectionStringSecrets } from "@/lib/connection/connectionStringRedaction";
 import { elasticsearchAuthTypeFromConfig } from "@/lib/connection/elasticsearchKibanaProxy";
-import { isSecretConnectionProperty } from "@/lib/connection/jdbcProperties";
 import { databaseManifestEntry } from "@/lib/database/databaseDriverManifest";
 import { effectiveRedisDatabaseIndex } from "@/lib/redis/redisDatabaseIndex";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
@@ -69,20 +70,22 @@ function usesElasticsearchApiKey(config: ConnectionSummaryCopyConfig): boolean {
   return config.db_type === "elasticsearch" && elasticsearchAuthTypeFromConfig(config.external_config) === "apiKey";
 }
 
-function redactUrlParams(raw: string): string {
+function redactUrlParams(raw: string, config: ConnectionSummaryCopyConfig): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  const leading = /^[?&]+/.exec(trimmed)?.[0] ?? "";
-  const body = trimmed.slice(leading.length);
-  const separator = body.includes("&") || !body.includes(";") ? "&" : ";";
-  const parts = body.split(separator).map((segment) => {
-    const eqIndex = segment.indexOf("=");
-    if (eqIndex <= 0) return segment;
-    const key = segment.slice(0, eqIndex).trim();
-    if (!key || !isSecretConnectionProperty(key)) return segment;
-    return `${segment.slice(0, eqIndex)}=***`;
-  });
-  return `${leading}${parts.join(separator)}`;
+  const document = parseConnectionParameters(trimmed, connectionParameterSyntax(config));
+  let body = "";
+  for (let index = 0; index < document.tokens.length; index++) {
+    const token = document.tokens[index];
+    const separator = index === 0 ? "" : token.separator;
+    const entry = token.original;
+    if (entry && entry.hasEquals && (parameterIsSecret(entry.key) || parameterIsSecret(token.rawKey))) {
+      body += `${separator}${token.rawKey}=***`;
+    } else {
+      body += `${separator}${token.raw}`;
+    }
+  }
+  return `${document.prefix}${body}`;
 }
 
 function enabledSshLayers(config: ConnectionSummaryCopyConfig): SshTunnelConfig[] {
@@ -101,7 +104,7 @@ export function connectionSummaryHasSecret(config: ConnectionSummaryCopyConfig |
   const explicit = config.connection_string?.trim() ?? "";
   if (explicit && redactConnectionStringSecrets(explicit) !== explicit) return true;
   const rawParams = config.url_params?.trim() ?? "";
-  if (rawParams && redactUrlParams(rawParams) !== rawParams) return true;
+  if (rawParams && redactUrlParams(rawParams, config) !== rawParams) return true;
   return enabledSshLayers(config).some((layer) => Boolean(usablePlainPassword(layer.password)));
 }
 
@@ -160,7 +163,7 @@ export function buildConnectionSummaryCopy(config: ConnectionSummaryCopyConfig |
 
   const rawParams = config.url_params?.trim() ?? "";
   if (rawParams) {
-    push("urlParams", includePassword ? rawParams : redactUrlParams(rawParams));
+    push("urlParams", includePassword ? rawParams : redactUrlParams(rawParams, config));
   }
 
   if (config.ssl) {

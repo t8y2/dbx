@@ -136,4 +136,26 @@ describe("connectionSummaryCopy", () => {
     expect(text).not.toContain("stale-user");
     expect(text).not.toContain("api-key-value");
   });
+
+  it("redacts dialect-specific url_params syntax across Teradata, SQL Server, and DB2/Informix", () => {
+    const teradata = config({ db_type: "teradata", password: "", url_params: "TMODE=TERA,password=td_secret,CHARSET=UTF8" });
+    expect(connectionSummaryHasSecret(teradata)).toBe(true);
+    expect(connectionSummaryCopyFormats(teradata)).toEqual(["details", "detailsWithPassword"]);
+    expect(buildConnectionSummaryCopy(teradata, { labels: LABELS })).toContain("URL Parameters: TMODE=TERA,password=***,CHARSET=UTF8");
+    expect(buildConnectionSummaryCopy(teradata, { labels: LABELS, includePassword: true })).toContain("URL Parameters: TMODE=TERA,password=td_secret,CHARSET=UTF8");
+
+    const sqlServer = config({ db_type: "sqlserver", password: "", url_params: "encrypt=true;password={a;b&c}&trustServerCertificate=true" });
+    expect(connectionSummaryHasSecret(sqlServer)).toBe(true);
+    expect(buildConnectionSummaryCopy(sqlServer, { labels: LABELS })).toContain("URL Parameters: encrypt=true;password=***&trustServerCertificate=true");
+    expect(buildConnectionSummaryCopy(sqlServer, { labels: LABELS, includePassword: true })).toContain("URL Parameters: encrypt=true;password={a;b&c}&trustServerCertificate=true");
+
+    const db2 = config({ db_type: "db2", password: "", url_params: ":currentSchema=APP;password=db2_secret;sslConnection=true" });
+    expect(connectionSummaryHasSecret(db2)).toBe(true);
+    expect(buildConnectionSummaryCopy(db2, { labels: LABELS })).toContain("URL Parameters: :currentSchema=APP;password=***;sslConnection=true");
+    expect(buildConnectionSummaryCopy(db2, { labels: LABELS, includePassword: true })).toContain("URL Parameters: :currentSchema=APP;password=db2_secret;sslConnection=true");
+
+    const unclosedSqlServer = config({ db_type: "sqlserver", password: "", url_params: "encrypt=true;password={unclosed;still_secret" });
+    expect(connectionSummaryHasSecret(unclosedSqlServer)).toBe(true);
+    expect(buildConnectionSummaryCopy(unclosedSqlServer, { labels: LABELS })).toContain("URL Parameters: encrypt=true;password=***");
+  });
 });

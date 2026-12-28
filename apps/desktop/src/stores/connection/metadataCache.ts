@@ -1,6 +1,6 @@
 import { ref, reactive, type Ref } from "vue";
 import { pagesTablePartitionsWithRootPage } from "@/lib/database/databaseFeatureSupport";
-import type { ConnectionConfig, ObjectInfo, TableInfo, TreeNode } from "@/types/database";
+import type { ConnectionConfig, ObjectInfo, TableInfo, TreeNode, SchemaInfo } from "@/types/database";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { createMetadataLoadTrace, logMetadataLoadTrace, MetadataLoadCoordinator, type MetadataLoadTraceLogger } from "@/lib/metadata/metadataLoadCoordinator";
 import { metadataScopeKey, metadataScopeParts, type MetadataScopeInput } from "@/lib/metadata/metadataLoadScope";
@@ -13,13 +13,15 @@ import type { LoadTreeOptions } from "./treeLoads";
 const METADATA_LIST_PAGE_CACHE_TTL_MS = 30_000;
 const METADATA_LIST_PAGE_CACHE_MAX_ENTRIES = 160;
 
-type MetadataListPageResult = TableInfo[] | ObjectInfo[];
+type MetadataListPageResult = TableInfo[] | ObjectInfo[] | SchemaInfo[];
 
 export function metadataDriverProfile(config?: ConnectionConfig): string | undefined {
   return config?.driver_profile || config?.db_type;
 }
 
 interface MetadataCacheOptions {
+  clearOracleSchemaReads?: (connectionId: string) => void;
+  invalidateNavigationDirectories?: (match: MetadataCacheInvalidation) => void;
   connectionErrorRevision: (id?: string | null) => number;
   getConfig: (id: string) => ConnectionConfig | undefined;
   connectionStateRevision: (id: string) => number;
@@ -27,7 +29,7 @@ interface MetadataCacheOptions {
   connections: Ref<ConnectionConfig[]>;
 }
 
-export function createMetadataCache({ connectionErrorRevision, getConfig, connectionStateRevision, clearConnectionErrorIfUnchanged, connections }: MetadataCacheOptions) {
+export function createMetadataCache({ clearOracleSchemaReads, invalidateNavigationDirectories, connectionErrorRevision, getConfig, connectionStateRevision, clearConnectionErrorIfUnchanged, connections }: MetadataCacheOptions) {
   const metadataLoadCoordinator = new MetadataLoadCoordinator((event) => {
     console.debug("[DBX][metadata-load:coordinator]", event);
   });
@@ -75,7 +77,8 @@ export function createMetadataCache({ connectionErrorRevision, getConfig, connec
 
     logMetadataLoadTrace(metadataTraceLogger, trace, "cache-miss", { cacheStatus: options?.force ? "refresh" : "miss", force: options?.force === true });
     const errorRevision = connectionErrorRevision(scope.connectionId);
-    const exactConfig = scope.extra?.exactIdentity === true && scope.connectionId ? getConfig(scope.connectionId) : undefined;
+    const guarded = scope.extra?.exactIdentity === true || scope.kind === "relational-directory-page" || scope.kind === "database-schema-infos";
+    const exactConfig = guarded && scope.connectionId ? getConfig(scope.connectionId) : undefined;
     const exactFingerprint = exactConfig ? connectionConfigFingerprint(exactConfig) : undefined;
     const key = metadataScopeKey(scope);
     const owner = metadataScopeParts(scope);
@@ -83,11 +86,11 @@ export function createMetadataCache({ connectionErrorRevision, getConfig, connec
     try {
       const result = await load();
       if (pendingPages.get(key) !== owner) return result;
-      if (scope.extra?.exactIdentity === true && scope.connectionId) {
+      if (guarded && scope.connectionId) {
         const currentConfig = getConfig(scope.connectionId);
         if (
-          scope.extra.connectionRevision !== connectionStateRevision(scope.connectionId) ||
-          scope.extra.metadataGeneration !== metadataGenerationFor(scope.connectionId, scope.database ?? undefined) ||
+          scope.extra?.connectionRevision !== connectionStateRevision(scope.connectionId) ||
+          scope.extra?.metadataGeneration !== metadataGenerationFor(scope.connectionId, scope.database ?? undefined) ||
           !currentConfig ||
           exactFingerprint !== connectionConfigFingerprint(currentConfig) ||
           options?.isCurrent?.() === false
@@ -157,6 +160,7 @@ export function createMetadataCache({ connectionErrorRevision, getConfig, connec
    * queryStore 循环依赖；generation 已变时 freshness 稍晚清除也安全。
    */
   function invalidateConnectionMetadataLifetime(connectionId: string, database?: string) {
+    clearOracleSchemaReads?.(connectionId);
     invalidateMetadataCaches({ connectionId, database });
     bumpMetadataGeneration(connectionId, database);
     // 该 import 是「稍后清理 freshness」的尽力而为路径：断开连接后数据标签页的
@@ -182,8 +186,8 @@ export function createMetadataCache({ connectionErrorRevision, getConfig, connec
     }
   }
 
-  function cachedMetadataPage(scope: MetadataScopeInput) {
-    return metadataListPageCache.get(scope, { allowStale: true });
+  function cachedMetadataPage(scope: MetadataScopeInput, allowStale = true) {
+    return metadataListPageCache.get(scope, { allowStale });
   }
 
   function invalidateMetadataPage(match: MetadataCacheInvalidation) {
@@ -203,6 +207,7 @@ export function createMetadataCache({ connectionErrorRevision, getConfig, connec
   }
 
   function invalidateMetadataCaches(match: MetadataCacheInvalidation): number {
+    invalidateNavigationDirectories?.(match);
     const { tableName: _tableName, ...searchMatch } = match;
     const invalidatedSearchPages = invalidateMetadataPage({ ...searchMatch, kind: "sidebar-object-search-page" });
     if (sidebarObjectSearchRevisionBatchDepth > 0) sidebarObjectSearchRevisionBumpPending = true;

@@ -137,6 +137,41 @@ pub struct SnippetSyncConfig {
     pub replace_legacy_snippet: bool,
 }
 
+impl SnippetSyncConfig {
+    /// Capture the saved target before any network or snapshot work. Direct
+    /// callers may legitimately migrate without a previously saved ID.
+    pub async fn migration_source(&self, storage: &Storage) -> Result<Option<String>, String> {
+        if !self.replace_legacy_snippet {
+            return Ok(None);
+        }
+        let id = normalized_snippet_id(self.snippet_id.as_deref())
+            .ok_or_else(|| "A legacy snippet ID is required for migration.".to_string())?;
+        let key = snippet_provider_storage_key(self.provider, self.instance_url.as_deref())?;
+        let saved = storage.load_snippet_sync_id(&key).await?;
+        if saved.as_deref().is_some_and(|current| current != id) {
+            return Err("The saved snippet changed. Select the legacy snippet again before migrating.".to_string());
+        }
+        Ok(saved)
+    }
+
+    /// A migration can require verification of the remote credentials even
+    /// when local credentials were excluded from the export.
+    pub fn upload_secrets_passphrase<'a>(
+        &self,
+        explicit: Option<&'a str>,
+        include_secrets: bool,
+        automatic: bool,
+    ) -> Result<Option<&'a str>, String> {
+        let passphrase = normalized_passphrase(explicit);
+        if include_secrets && passphrase.is_none() {
+            return Err("A sync password is required when including synced secrets.".to_string());
+        }
+        let migrating =
+            self.replace_legacy_snippet && !automatic && normalized_snippet_id(self.snippet_id.as_deref()).is_some();
+        Ok(if include_secrets || migrating { passphrase } else { None })
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnippetTokenStatus {
@@ -807,6 +842,9 @@ pub struct SnippetSyncSummary {
     /// automatic uploaders to detect changes from another device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_content_hash: Option<String>,
+    /// Migration preserves the remote snapshot, which can differ from the local export selection.
+    #[serde(default)]
+    pub encrypted_secrets_present: bool,
     #[serde(default)]
     pub unchanged: bool,
     /// A new encrypted snippet was created, but the old plaintext snippet
@@ -1817,10 +1855,22 @@ pub async fn save_snippet_sync_id_for_instance(
     storage.save_snippet_sync_id(&key, snippet_id).await
 }
 
+pub async fn initialize_snippet_sync_id_for_instance(
+    storage: &Storage,
+    provider: SnippetProvider,
+    instance_url: Option<&str>,
+    snippet_id: &str,
+) -> Result<bool, String> {
+    validate_snippet_id(provider, snippet_id.trim())?;
+    let key = snippet_provider_storage_key(provider, instance_url)?;
+    storage.initialize_snippet_sync_id(&key, snippet_id).await
+}
+
 pub async fn finalize_snippet_migration(
     storage: &Storage,
     client: &SnippetSyncClient,
     summary: &mut SnippetSyncSummary,
+    expected_saved_id: Option<&str>,
 ) -> Result<(), String> {
     let Some(pending_cleanup) = snippet_pending_cleanup(summary)? else {
         return Ok(());
@@ -1832,6 +1882,7 @@ pub async fn finalize_snippet_migration(
             &summary.snippet_id,
             &pending_cleanup.snippet_id,
             &pending_cleanup.expected_content_hash,
+            expected_saved_id,
         )
         .await?;
     if client.delete_legacy_snippet_if_unchanged(&pending_cleanup).await.unwrap_or(false)
@@ -1847,13 +1898,26 @@ pub async fn retry_pending_snippet_cleanup(
     storage: &Storage,
     provider: SnippetProvider,
     client: &SnippetSyncClient,
+    expected_legacy_id: Option<&str>,
 ) -> Result<SnippetSyncSettings, String> {
     if provider != client.config.provider {
         return Err("Snippet provider mismatch".to_string());
     }
     let provider_key = client.storage_key()?;
     let state = storage.load_snippet_sync_state(&provider_key).await?;
+    // The settings dialog can become stale while the command is in flight.
+    // Only the exact cleanup the user saw may be sent to the provider.
+    if let Some(expected) = expected_legacy_id {
+        if state.snippet_id.as_deref() != normalized_snippet_id(client.config.snippet_id.as_deref())
+            || state.pending_cleanup.as_ref().map(|job| job.snippet_id.as_str()) != Some(expected)
+        {
+            return Err("The saved snippet or pending cleanup changed. Refresh before retrying.".into());
+        }
+    }
     if let Some(pending_cleanup) = state.pending_cleanup {
+        if let Some(selected) = state.snippet_id.as_deref() {
+            validate_snippet_replacement(provider, &pending_cleanup.snippet_id, selected)?;
+        }
         if client.delete_legacy_snippet_if_unchanged(&pending_cleanup).await? {
             storage.clear_snippet_pending_cleanup_if_matches(&provider_key, &pending_cleanup).await?;
         }
@@ -2244,6 +2308,7 @@ impl SnippetSyncClient {
                             exported_at: Some(existing_snapshot.exported_at),
                             app_version: Some(existing_snapshot.app_version),
                             remote_content_hash: Some(content_hash(&existing_content)),
+                            encrypted_secrets_present: existing_snapshot.encrypted_secrets.is_some(),
                             unchanged: true,
                             legacy_cleanup_required_id: None,
                             legacy_cleanup_expected_content_hash: None,
@@ -2318,6 +2383,7 @@ impl SnippetSyncClient {
             exported_at,
             app_version,
             remote_content_hash: Some(remote_content_hash),
+            encrypted_secrets_present: snapshot_to_upload.encrypted_secrets.is_some(),
             unchanged: false,
             legacy_cleanup_required_id,
             legacy_cleanup_expected_content_hash: legacy_snapshot.map(|(_, _, hash)| hash),
@@ -2340,6 +2406,7 @@ impl SnippetSyncClient {
             exported_at: Some(snapshot.exported_at.clone()),
             app_version: Some(snapshot.app_version.clone()),
             remote_content_hash: Some(content_hash(&content)),
+            encrypted_secrets_present: snapshot.encrypted_secrets.is_some(),
             unchanged: false,
             legacy_cleanup_required_id: None,
             legacy_cleanup_expected_content_hash: None,
@@ -3325,13 +3392,32 @@ fn sync_snapshot_content_eq(left: &SyncSnapshot, right: &SyncSnapshot) -> bool {
     }
 }
 
+// A successful POST alone does not establish that a replacement exists.
+// Reject an echoed legacy ID before saving a cleanup job or deleting anything.
+fn validate_snippet_replacement(provider: SnippetProvider, old: &str, new: &str) -> Result<(), String> {
+    let replacement = normalized_snippet_id(Some(new)).ok_or("Missing replacement snippet ID")?;
+    validate_snippet_id(provider, replacement)?;
+    let same = if provider == SnippetProvider::GitLab {
+        old.trim().trim_start_matches('0') == replacement.trim_start_matches('0')
+    } else {
+        old.trim().eq_ignore_ascii_case(replacement)
+    };
+    if same {
+        return Err("The replacement snippet ID matches the legacy snippet. Cleanup was skipped.".into());
+    }
+    Ok(())
+}
+
 fn snippet_pending_cleanup(summary: &SnippetSyncSummary) -> Result<Option<SnippetPendingCleanup>, String> {
     match (summary.legacy_cleanup_required_id.as_deref(), summary.legacy_cleanup_expected_content_hash.as_deref()) {
         (None, None) => Ok(None),
-        (Some(snippet_id), Some(expected_content_hash)) => Ok(Some(SnippetPendingCleanup {
-            snippet_id: snippet_id.to_string(),
-            expected_content_hash: expected_content_hash.to_string(),
-        })),
+        (Some(snippet_id), Some(expected_content_hash)) => {
+            validate_snippet_replacement(summary.provider, snippet_id, &summary.snippet_id)?;
+            Ok(Some(SnippetPendingCleanup {
+                snippet_id: snippet_id.to_string(),
+                expected_content_hash: expected_content_hash.to_string(),
+            }))
+        }
         _ => Err("Legacy snippet cleanup is missing its persisted verification state.".to_string()),
     }
 }
@@ -3837,10 +3923,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -3976,10 +4064,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -4345,10 +4435,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: Some("CREATE SECRET (TYPE quack, TOKEN 'token-value');".to_string()),
@@ -4758,6 +4850,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_migration_reports_secrets_in_the_remote_snapshot_not_the_local_selection() {
+        let storage = crate::persistence::test_storage::open(&temp_db_path("legacy-snippet-summary")).await.unwrap();
+        let plain = build_sync_snapshot(&storage, "plain", None, None).await.unwrap();
+        let protected = build_sync_snapshot(&storage, "protected", None, Some("secret-pass")).await.unwrap();
+        for (remote, local, expected) in [(&plain, &protected, false), (&protected, &plain, true)] {
+            let (base, server) = spawn_snippet_server(vec![
+                github_snippet_response(&serde_json::to_string(remote).unwrap()),
+                serde_json::json!({ "id": "new-id" }).to_string(),
+            ])
+            .await;
+            let client = SnippetSyncClient::with_api_base(
+                SnippetSyncConfig {
+                    provider: SnippetProvider::GitHub,
+                    instance_url: None,
+                    token: Some("test-token".to_string()),
+                    snippet_id: Some("legacy-id".to_string()),
+                    replace_legacy_snippet: true,
+                },
+                base,
+            );
+            let passphrase = client
+                .config
+                .upload_secrets_passphrase(Some("secret-pass"), local.encrypted_secrets.is_some(), false)
+                .unwrap();
+            let summary = client.put_snapshot(local, Some("snippet-pass"), passphrase).await.unwrap();
+            assert_eq!(serde_json::to_value(summary).unwrap()["encryptedSecretsPresent"], expected);
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_migration_keeps_new_or_cleared_selection_and_skips_cleanup() {
+        let storage = crate::persistence::test_storage::open(&temp_db_path("legacy-snippet-id-guard")).await.unwrap();
+        let snapshot = build_sync_snapshot(&storage, "old", None, None).await.unwrap();
+        let (base, server) = spawn_snippet_server(vec![
+            github_snippet_response(&serde_json::to_string(&snapshot).unwrap()),
+            serde_json::json!({ "id": "new-id" }).to_string(),
+        ])
+        .await;
+        let client = SnippetSyncClient::with_api_base(
+            SnippetSyncConfig {
+                provider: SnippetProvider::GitHub,
+                instance_url: None,
+                token: Some("test-token".to_string()),
+                snippet_id: Some("legacy-id".to_string()),
+                replace_legacy_snippet: true,
+            },
+            base,
+        );
+        let empty = client.config.migration_source(&storage).await.unwrap();
+        assert_eq!(empty, None);
+        storage.save_snippet_sync_id("github", Some("legacy-id")).await.unwrap();
+        let selected = client.config.migration_source(&storage).await.unwrap();
+        assert_eq!(selected.as_deref(), Some("legacy-id"));
+        let uploaded = client.put_snapshot(&snapshot, Some("password"), None).await.unwrap();
+        let mut echoed = uploaded.clone();
+        echoed.snippet_id = "legacy-id".into();
+        assert!(finalize_snippet_migration(&storage, &client, &mut echoed, selected.as_deref()).await.is_err());
+        let saved = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(saved.snippet_id, selected);
+        assert!(saved.pending_cleanup.is_none());
+        for (before, current) in
+            [(empty.as_deref(), Some("other")), (selected.as_deref(), Some("other")), (selected.as_deref(), None)]
+        {
+            storage.save_snippet_sync_id("github", current).await.unwrap();
+            if current.is_some() {
+                assert!(client.config.migration_source(&storage).await.is_err());
+            }
+            let mut summary = uploaded.clone();
+            let error = finalize_snippet_migration(&storage, &client, &mut summary, before).await.unwrap_err();
+            assert!(error.contains("new-id") && error.contains("legacy-id"));
+            let saved = storage.load_snippet_sync_state("github").await.unwrap();
+            assert_eq!(saved.snippet_id.as_deref(), current);
+            assert!(saved.pending_cleanup.is_none());
+        }
+        assert_eq!(server.await.unwrap(), vec!["GET /gists/legacy-id HTTP/1.1", "POST /gists HTTP/1.1"]);
+    }
+
+    #[tokio::test]
     async fn legacy_migration_skips_delete_when_remote_content_changes() {
         let storage =
             crate::persistence::test_storage::open(&temp_db_path("legacy-snippet-change-guard")).await.unwrap();
@@ -4782,10 +4953,12 @@ mod tests {
             base,
         );
 
+        storage.save_snippet_sync_id("github", Some("legacy-id")).await.unwrap();
+        let source = client.config.migration_source(&storage).await.unwrap();
         let mut summary = client.put_snapshot(&snapshot, Some("snippet-password"), None).await.unwrap();
         assert_eq!(summary.snippet_id, "new-id");
         assert_eq!(summary.legacy_cleanup_required_id.as_deref(), Some("legacy-id"));
-        finalize_snippet_migration(&storage, &client, &mut summary).await.unwrap();
+        finalize_snippet_migration(&storage, &client, &mut summary, source.as_deref()).await.unwrap();
         assert_eq!(summary.legacy_cleanup_required_id.as_deref(), Some("legacy-id"));
         let settings = snippet_sync_settings(&storage, SnippetProvider::GitHub).await.unwrap();
         assert_eq!(settings.snippet_id.as_deref(), Some("new-id"));
@@ -4819,7 +4992,7 @@ mod tests {
         );
         let mut summary = client.put_snapshot(&snapshot, Some("snippet-password"), None).await.unwrap();
 
-        finalize_snippet_migration(&storage, &client, &mut summary).await.unwrap();
+        finalize_snippet_migration(&storage, &client, &mut summary, None).await.unwrap();
         assert_eq!(summary.legacy_cleanup_required_id.as_deref(), Some("legacy-id"));
         assert_eq!(server.await.unwrap(), vec!["GET /gists/legacy-id HTTP/1.1", "POST /gists HTTP/1.1"]);
         drop(storage);
@@ -4841,7 +5014,15 @@ mod tests {
             },
             retry_base,
         );
-        let settings = retry_pending_snippet_cleanup(&storage, SnippetProvider::GitHub, &retry_client).await.unwrap();
+        // A stale dialog must not clean up a newer migration, even if its
+        // remote content is still unchanged. Neither rejection sends a GET.
+        let retry =
+            |expected| retry_pending_snippet_cleanup(&storage, SnippetProvider::GitHub, &retry_client, Some(expected));
+        assert!(retry("older-id").await.is_err());
+        storage.save_snippet_sync_id("github", Some("other-id")).await.unwrap();
+        assert!(retry("legacy-id").await.is_err());
+        storage.save_snippet_sync_id("github", Some("new-id")).await.unwrap();
+        let settings = retry("legacy-id").await.unwrap();
         assert_eq!(settings.snippet_id.as_deref(), Some("new-id"));
         assert_eq!(settings.legacy_cleanup_required_id, None);
         assert_eq!(
@@ -4882,6 +5063,7 @@ mod tests {
         let content = serde_json::to_string(&remote_snapshot).unwrap();
 
         let legacy = parse_legacy_dbx_snapshot(&content).unwrap();
+        assert!(prepare_legacy_snippet_snapshot(legacy.clone(), None).is_err());
         assert!(prepare_legacy_snippet_snapshot(legacy.clone(), Some("wrong-pass")).is_err());
         let prepared = prepare_legacy_snippet_snapshot(legacy, Some("remote-pass")).unwrap();
         let secrets = decrypt_sensitive_payload(prepared.encrypted_secrets.as_ref().unwrap(), "remote-pass").unwrap();
@@ -4898,6 +5080,55 @@ mod tests {
         .unwrap();
 
         assert!(!config.replace_legacy_snippet);
+    }
+
+    #[test]
+    fn only_manual_legacy_migration_uses_explicit_password_without_local_secrets() {
+        let config = SnippetSyncConfig {
+            provider: SnippetProvider::GitHub,
+            instance_url: None,
+            token: None,
+            snippet_id: Some("legacy-id".to_owned()),
+            replace_legacy_snippet: false,
+        };
+        assert_eq!(config.upload_secrets_passphrase(Some("unused"), false, false).unwrap(), None);
+        assert!(config.upload_secrets_passphrase(None, true, false).is_err());
+        let migration = SnippetSyncConfig { replace_legacy_snippet: true, ..config };
+        assert_eq!(migration.upload_secrets_passphrase(Some("unused"), false, true).unwrap(), None);
+        assert_eq!(migration.upload_secrets_passphrase(Some("  "), false, false).unwrap(), None);
+        assert_eq!(migration.upload_secrets_passphrase(Some(" verify "), false, false).unwrap(), Some("verify"));
+    }
+
+    #[tokio::test]
+    async fn first_snippet_upload_only_fills_an_empty_target_for_its_instance() {
+        let db = temp_db_path("first-snippet-upload");
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let provider = SnippetProvider::GitLab;
+        let first = Some("https://first.example");
+        let second = Some("https://second.example");
+        let key = snippet_provider_storage_key(provider, first).unwrap();
+        assert!(storage.load_snippet_sync_id(&key).await.unwrap().is_none());
+        // The upload started with no ID. Another window completes a migration before the receipt arrives.
+        storage.save_snippet_migration_state(&key, "44", "42", "hash", None).await.unwrap();
+        let migrated = storage.load_snippet_sync_state(&key).await.unwrap();
+        assert!(!super::initialize_snippet_sync_id_for_instance(&storage, provider, first, "43").await.unwrap());
+        assert_eq!(storage.load_snippet_sync_state(&key).await.unwrap(), migrated);
+        assert!(super::initialize_snippet_sync_id_for_instance(&storage, provider, second, "invalid").await.is_err());
+        assert!(super::initialize_snippet_sync_id_for_instance(&storage, provider, second, "43").await.unwrap());
+        assert_eq!(
+            snippet_sync_settings_for_instance(&storage, provider, second).await.unwrap().snippet_id.as_deref(),
+            Some("43")
+        );
+        // Explicit edits still replace or clear an existing selection.
+        save_snippet_sync_id_for_instance(&storage, provider, first, Some("45")).await.unwrap();
+        assert_eq!(storage.load_snippet_sync_id(&key).await.unwrap().as_deref(), Some("45"));
+        save_snippet_sync_id_for_instance(&storage, provider, first, None).await.unwrap();
+        assert!(super::initialize_snippet_sync_id_for_instance(&storage, provider, first, "46").await.unwrap());
+        let current = storage.load_snippet_sync_state(&key).await.unwrap();
+        assert_eq!(current.snippet_id.as_deref(), Some("46"));
+        assert_eq!(current.pending_cleanup, migrated.pending_cleanup);
+        drop(storage);
+        std::fs::remove_file(db).ok();
     }
 
     #[tokio::test]
@@ -4970,7 +5201,7 @@ mod tests {
         save_snippet_token(&storage, &config(first), "first-secret").await.unwrap();
         save_snippet_sync_id_for_instance(&storage, SnippetProvider::GitLab, Some(first), Some("42")).await.unwrap();
         let first_key = snippet_provider_storage_key(SnippetProvider::GitLab, Some(first)).unwrap();
-        storage.save_snippet_migration_state(&first_key, "43", "42", "hash").await.unwrap();
+        storage.save_snippet_migration_state(&first_key, "43", "42", "hash", Some("42")).await.unwrap();
         assert!(!snippet_saved_token_status(&storage, &config(second)).await.unwrap().has_saved_token);
         assert!(snippet_sync_settings_for_instance(&storage, SnippetProvider::GitLab, Some(second))
             .await
@@ -5242,7 +5473,7 @@ mod tests {
         );
         let mut summary = client.put_snapshot(&snapshot, Some("password"), None).await.unwrap();
         assert_eq!(summary.snippet_id, "43");
-        finalize_snippet_migration(&storage, &client, &mut summary).await.unwrap();
+        finalize_snippet_migration(&storage, &client, &mut summary, None).await.unwrap();
         assert!(summary.legacy_cleanup_required_id.is_none());
         assert_eq!(
             snippet_sync_settings_for_instance(
@@ -5259,6 +5490,15 @@ mod tests {
         let requests = server.await.unwrap();
         assert!(requests[2].starts_with("POST /api/v4/snippets HTTP/1.1"));
         assert!(requests[5].starts_with("DELETE /api/v4/snippets/42 HTTP/1.1"));
+    }
+
+    #[test]
+    fn migration_requires_a_distinct_valid_replacement() {
+        for invalid in ["42", "0042", "0", "abc", " "] {
+            assert!(super::validate_snippet_replacement(SnippetProvider::GitLab, "042", invalid).is_err());
+        }
+        assert!(super::validate_snippet_replacement(SnippetProvider::GitLab, "042", "43").is_ok());
+        assert!(super::validate_snippet_replacement(SnippetProvider::GitHub, "abc", " ABC ").is_err());
     }
 
     #[test]

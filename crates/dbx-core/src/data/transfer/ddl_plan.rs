@@ -510,6 +510,17 @@ mod tests {
         assert!(oceanbase_indexes::index_query(&req, "child", &mysql, None, &mysql, None, false).is_none());
     }
 
+    #[test]
+    fn index_identifiers_cannot_hide_or_fake_oceanbase_options() {
+        let mysql = "CREATE TABLE `child` (`id` int, KEY `REPLICA_NUM=2` (`id`)) ENGINE=InnoDB";
+        let oceanbase = "CREATE TABLE `child` (`id` int, KEY `by#id` (`id`)) REPLICA_NUM = 3";
+        assert!(!contains_oceanbase_mysql_table_options(mysql));
+        assert!(!contains_oceanbase_mysql_table_options(
+            "CREATE TABLE `t` (`id` int) PARTITION BY LIST(`id`) (PARTITION `PCTFREE=1` VALUES IN (1))"
+        ));
+        assert!(contains_oceanbase_mysql_table_options(oceanbase));
+    }
+
     #[tokio::test]
     async fn explicit_oceanbase_cannot_silently_drop_indexes_if_the_source_query_fails() {
         let (state, _directory) = state_fixture().await;

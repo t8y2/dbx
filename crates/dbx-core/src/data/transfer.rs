@@ -8026,8 +8026,20 @@ fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize
 }
 
 fn contains_oceanbase_mysql_table_options(sql: &str) -> bool {
-    let (sql_without_literals_or_comments, _) = protect_sql_literals(sql, true);
-    OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&sql_without_literals_or_comments)
+    // Engine options follow the table body. An index name can itself
+    // contain an option, a quote or a MySQL comment marker such as '#'.
+    let Some(body) = split_create_table_definition_items(sql, &DatabaseType::Mysql) else {
+        return false;
+    };
+    let options = &sql[body.close_paren + 1..];
+    let mut previous = 0;
+    for (start, end) in sql_non_code_spans_with_mysql_identifiers(options, true, true) {
+        if OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&options[previous..start]) {
+            return true;
+        }
+        previous = end;
+    }
+    OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&options[previous..])
 }
 
 fn mysql_ddl_collation_names(sql: &str) -> Vec<String> {

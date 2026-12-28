@@ -71,6 +71,7 @@ pub(super) fn append_to_ddl(
     let expression = result.columns.iter().position(|name| name.eq_ignore_ascii_case("Expression"));
     let visible = result.columns.iter().position(|name| name.eq_ignore_ascii_case("Visible"));
     let columns: HashMap<_, _> = target_columns.iter().map(|column| (column.name.as_str(), column)).collect();
+    let mut key_columns = std::collections::HashSet::new();
     let mut indexes = BTreeMap::new();
     for row in &result.rows {
         let key = row.get(name).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).ok_or("Missing index name")?;
@@ -108,6 +109,7 @@ pub(super) fn append_to_ddl(
         if is_mysql_generated_column_extra(target_column.extra.as_deref()) {
             return Err(format!("Cannot recreate index '{key}' on generated column '{source}'"));
         }
+        key_columns.insert(target_column.name.as_str());
         let mut part = quote_identifier(&target, &DatabaseType::Mysql);
         let sub_part = row.get(prefix).ok_or_else(invalid)?;
         if !sub_part.is_null() {
@@ -141,14 +143,61 @@ pub(super) fn append_to_ddl(
         let quoted = quote_identifier(name, &DatabaseType::Mysql);
         keys.push(format!("{unique}KEY {quoted} ({})", parts.join(", ")));
     }
-    if !keys.is_empty() {
+    let has_text_primary_key = target_columns
+        .iter()
+        .any(|column| column.is_primary_key && (column.character_set.is_some() || column.collation.is_some()));
+    if !keys.is_empty() || has_text_primary_key {
         // A table comment, quoted identifier or column default may contain a closing parenthesis.
         let body = split_create_table_definition_items(ddl, &DatabaseType::Mysql)
             .ok_or("Cannot locate the generated table definition")?;
-        let end = ddl[..body.close_paren].trim_end().len();
-        ddl.insert_str(end, &format!(",\n  {}", keys.join(",\n  ")));
+        // A different target default can merge distinct values (e.g. 'A' and
+        // 'a' under a case-insensitive UNIQUE key) during an upsert. Only
+        // touch the generated column definitions, never comments or defaults.
+        let mut insertions = Vec::new();
+        for (ordinal, column) in target_columns.iter().enumerate() {
+            if !column.is_primary_key && !key_columns.contains(column.name.as_str()) {
+                continue;
+            }
+            let options = key_text_options(column)?;
+            if options.is_empty() {
+                continue;
+            }
+            let prefix = format!("{} {}", quote_identifier(&column.name, &DatabaseType::Mysql), column.data_type);
+            let offset = body.items.get(ordinal).and_then(|&(start, end)| {
+                let tail = ddl[start..end].trim_start().strip_prefix(&prefix)?;
+                (tail.is_empty() || tail.starts_with(char::is_whitespace)).then_some(end - tail.len())
+            });
+            insertions.push((offset.ok_or_else(|| format!("Cannot locate key column '{}'", column.name))?, options));
+        }
+        if !keys.is_empty() {
+            let end = ddl[..body.close_paren].trim_end().len();
+            ddl.insert_str(end, &format!(",\n  {}", keys.join(",\n  ")));
+        }
+        for (offset, options) in insertions.into_iter().rev() {
+            ddl.insert_str(offset, &options);
+        }
+        // Let the executor detect a racing CREATE and validate that table
+        // before overwriting it. IF NOT EXISTS would report a successful no-op.
+        if ddl.starts_with("CREATE TABLE IF NOT EXISTS ") {
+            ddl.replace_range(.."CREATE TABLE IF NOT EXISTS ".len(), "CREATE TABLE ");
+        }
     }
     Ok(())
+}
+
+fn key_text_options(column: &db::ColumnInfo) -> Result<String, String> {
+    let base = column.data_type.trim().split(['(', ' ']).next().unwrap_or_default().to_ascii_lowercase();
+    let mut options = String::new();
+    if matches!(base.as_str(), "char" | "varchar" | "tinytext" | "text" | "mediumtext" | "longtext" | "enum" | "set") {
+        for (clause, value) in [("CHARACTER SET", &column.character_set), ("COLLATE", &column.collation)] {
+            let Some(name) = value else { continue };
+            if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return Err(format!("Invalid {clause} for key column '{}'", column.name));
+            }
+            options.push_str(&format!(" {clause} {name}"));
+        }
+    }
+    Ok(options)
 }
 
 #[cfg(test)]
@@ -217,6 +266,100 @@ mod tests {
         assert_eq!(ddl.matches("PRIMARY KEY").count(), 1);
         assert!(ddl.contains("KEY `i``x` (`A``B`)"), "{ddl}");
         assert!(ddl.ends_with("UNIQUE KEY `uk` (`A``B`(12), `ID` DESC)\n) COMMENT='a ) comment'"), "{ddl}");
+    }
+
+    #[test]
+    fn preserves_text_key_comparisons_across_target_defaults() {
+        // "A" and "a" are distinct with utf8mb4_bin. A case-insensitive
+        // target default would turn the second INSERT into an upsert.
+        let columns = [
+            db::ColumnInfo {
+                name: "ID".into(),
+                data_type: "char(8)".into(),
+                is_primary_key: true,
+                character_set: Some("utf8mb4".into()),
+                collation: Some("utf8mb4_bin".into()),
+                comment: Some("`CO``DE` varchar(64), )".into()),
+                ..Default::default()
+            },
+            db::ColumnInfo {
+                name: "CO`DE".into(),
+                data_type: "varchar(64)".into(),
+                character_set: Some("utf8mb4".into()),
+                collation: Some("utf8mb4_bin".into()),
+                ..Default::default()
+            },
+        ];
+        let mysql = DatabaseType::Mysql;
+        let mut ddl = generate_create_table_ddl_with_source_profile(
+            &columns,
+            "renamed",
+            "",
+            "",
+            &mysql,
+            &mysql,
+            Some("oceanbase"),
+            None,
+            None,
+            true,
+            false,
+        );
+        let result =
+            metadata(json!([["uk", "co`de", 1, 0, "BTREE", 12, "A"], ["ix", "co`de", 1, 1, "BTREE", null, "A"]]));
+        append_to_ddl(&mut ddl, &result, &columns, TransferColumnNameCase::Upper).unwrap();
+        // Silently accepting a concurrent CREATE would skip validation of
+        // the other table's columns before an overwrite.
+        assert!(ddl.starts_with("CREATE TABLE `renamed` ("), "{ddl}");
+        assert!(ddl.contains("`CO``DE` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"), "{ddl}");
+        assert!(ddl.contains("`ID` char(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"), "{ddl}");
+        assert!(ddl.contains("COMMENT '`CO``DE` varchar(64), )'"), "{ddl}");
+        assert_eq!(ddl.matches(" COLLATE ").count(), 2);
+        assert!(ddl.contains("UNIQUE KEY `uk` (`CO``DE`(12))"), "{ddl}");
+    }
+
+    #[test]
+    fn preserves_text_primary_key_comparisons_without_secondary_keys() {
+        let columns = [db::ColumnInfo {
+            name: "id".into(),
+            data_type: "char(8)".into(),
+            is_primary_key: true,
+            character_set: Some("utf8mb4".into()),
+            collation: Some("utf8mb4_bin".into()),
+            ..Default::default()
+        }];
+        let mut ddl = "CREATE TABLE `t` (`id` char(8), PRIMARY KEY (`id`))".to_owned();
+        let result = metadata(json!([["PRIMARY", "id", 1, 0, "BTREE", null, "A"]]));
+        append_to_ddl(&mut ddl, &result, &columns, TransferColumnNameCase::Preserve).unwrap();
+        assert_eq!(
+            ddl,
+            "CREATE TABLE `t` (`id` char(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, PRIMARY KEY (`id`))"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_key_collations_without_partial_changes() {
+        let columns = [
+            db::ColumnInfo {
+                name: "id".into(),
+                data_type: "char(8)".into(),
+                is_primary_key: true,
+                character_set: Some("utf8mb4".into()),
+                collation: Some("utf8mb4_bin".into()),
+                ..Default::default()
+            },
+            db::ColumnInfo {
+                name: "code".into(),
+                data_type: "char(8)".into(),
+                character_set: Some("utf8mb4".into()),
+                collation: Some("utf8mb4_bin, extra int".into()),
+                ..Default::default()
+            },
+        ];
+        let initial = "CREATE TABLE `t` (`id` char(8), `code` char(8), PRIMARY KEY (`id`))";
+        let mut ddl = initial.to_owned();
+        let result = metadata(json!([["uk", "code", 1, 0, "BTREE", null, "A"]]));
+        assert!(append_to_ddl(&mut ddl, &result, &columns, TransferColumnNameCase::Preserve).is_err());
+        assert_eq!(ddl, initial);
     }
 
     #[test]

@@ -7,13 +7,25 @@ import PasswordInput from "@/components/ui/PasswordInput.vue";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Loader2, Plus, Trash2, FolderOpen, RefreshCw } from "@lucide/vue";
+import { Loader2, Plus, Trash2, FolderOpen, RefreshCw, GripVertical, FolderPlus, Pencil, ChevronDown, ChevronRight } from "@lucide/vue";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useToast } from "@/composables/useToast";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { loadStartupSshForwardIds, setStartupSshForward, startupSshForwardPort } from "@/lib/connection/sshStartupForwarding";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { createTunnelProfile, createTunnelProfileTestGuard, tunnelProfileSummary, type TunnelProfileType } from "@/lib/connection/tunnelProfiles";
+import {
+  addTunnelProfileGroup,
+  assignTunnelProfileGroup,
+  deleteTunnelProfileGroup,
+  groupTunnelProfiles,
+  loadTunnelProfileGroupState,
+  pruneTunnelProfileGroupAssignments,
+  renameTunnelProfileGroup,
+  reorderTunnelProfiles,
+  saveTunnelProfileGroupState,
+  type TunnelProfileGroupState,
+} from "@/lib/connection/tunnelProfileGroups";
 import { applySshConfigHostAliasPrefill as prefillSshConfigHostAlias } from "@/lib/connection/sshConfigHosts";
 import { applySshAuthMethod } from "@/lib/connection/sshAuthMethod";
 import { stripInvisibleCharactersFromLayer } from "@/lib/connection/credentialSanitizer";
@@ -67,6 +79,13 @@ async function updateStartupForward(connectionId: string, event: Event) {
 
 const draft = ref<TunnelProfile[]>([]);
 const selectedId = ref<string | null>(null);
+const groupState = ref<TunnelProfileGroupState>(loadTunnelProfileGroupState());
+const collapsedGroups = ref<Set<string>>(new Set());
+const newGroupName = ref("");
+const renamingGroupName = ref<string | null>(null);
+const renamingGroupDraft = ref("");
+const draggingProfileId = ref<string | null>(null);
+const dragOverTarget = ref<{ kind: "profile"; id: string; position: "before" | "after" } | { kind: "group"; name: string } | null>(null);
 const isSaving = ref(false);
 const hasInitializedDraft = ref(false);
 const isTesting = ref(false);
@@ -80,12 +99,115 @@ function cloneProfiles(profiles: TunnelProfile[]): TunnelProfile[] {
 
 function resetDraft() {
   draft.value = cloneProfiles(store.profiles);
+  groupState.value = pruneTunnelProfileGroupAssignments(loadTunnelProfileGroupState(), draft.value);
   if (!draft.value.some((profile) => profile.id === selectedId.value)) {
     selectedId.value = draft.value[0]?.id || null;
   }
 }
 
 const isDirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(store.profiles));
+const groupedProfiles = computed(() => groupTunnelProfiles(draft.value, groupState.value));
+const UNGROUPED_SELECT_VALUE = "__ungrouped__";
+const selectedProfileGroup = computed({
+  get: () => (selected.value ? groupState.value.assignments[selected.value.id] || UNGROUPED_SELECT_VALUE : UNGROUPED_SELECT_VALUE),
+  set: (value: string) => {
+    if (!selected.value) return;
+    const next = assignTunnelProfileGroup(groupState.value, selected.value.id, value === UNGROUPED_SELECT_VALUE ? "" : value);
+    groupState.value = next;
+    saveTunnelProfileGroupState(next);
+  },
+});
+
+function toggleGroupCollapsed(name: string) {
+  const next = new Set(collapsedGroups.value);
+  if (next.has(name)) next.delete(name);
+  else next.add(name);
+  collapsedGroups.value = next;
+}
+
+function handleCreateGroup() {
+  const trimmed = newGroupName.value.trim();
+  if (!trimmed) return;
+  const next = addTunnelProfileGroup(groupState.value, trimmed);
+  groupState.value = next;
+  saveTunnelProfileGroupState(next);
+  newGroupName.value = "";
+}
+
+function startRenameGroup(name: string) {
+  renamingGroupName.value = name;
+  renamingGroupDraft.value = name;
+}
+
+function commitRenameGroup() {
+  if (!renamingGroupName.value) return;
+  const next = renameTunnelProfileGroup(groupState.value, renamingGroupName.value, renamingGroupDraft.value);
+  groupState.value = next;
+  saveTunnelProfileGroupState(next);
+  renamingGroupName.value = null;
+  renamingGroupDraft.value = "";
+}
+
+function handleDeleteGroup(name: string) {
+  const next = deleteTunnelProfileGroup(groupState.value, name);
+  groupState.value = next;
+  saveTunnelProfileGroupState(next);
+}
+
+function onProfileDragStart(event: DragEvent, profileId: string) {
+  draggingProfileId.value = profileId;
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", profileId);
+  }
+}
+
+function onProfileDragOver(event: DragEvent, targetId: string) {
+  if (!draggingProfileId.value || draggingProfileId.value === targetId) return;
+  event.preventDefault();
+  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+  const position: "before" | "after" = rect && event.clientY > rect.top + rect.height / 2 ? "after" : "before";
+  dragOverTarget.value = { kind: "profile", id: targetId, position };
+}
+
+function onProfileDrop(event: DragEvent, targetId: string, targetGroupName: string) {
+  event.preventDefault();
+  const draggedId = draggingProfileId.value;
+  if (!draggedId || draggedId === targetId) {
+    onProfileDragEnd();
+    return;
+  }
+  const position = dragOverTarget.value?.kind === "profile" && dragOverTarget.value.id === targetId ? dragOverTarget.value.position : "before";
+  draft.value = reorderTunnelProfiles(draft.value, draggedId, targetId, position);
+  const nextGroups = assignTunnelProfileGroup(groupState.value, draggedId, targetGroupName);
+  groupState.value = nextGroups;
+  saveTunnelProfileGroupState(nextGroups);
+  onProfileDragEnd();
+}
+
+function onGroupDragOver(event: DragEvent, groupName: string) {
+  if (!draggingProfileId.value) return;
+  event.preventDefault();
+  dragOverTarget.value = { kind: "group", name: groupName };
+}
+
+function onGroupDrop(event: DragEvent, groupName: string) {
+  event.preventDefault();
+  const draggedId = draggingProfileId.value;
+  if (!draggedId) {
+    onProfileDragEnd();
+    return;
+  }
+  const nextGroups = assignTunnelProfileGroup(groupState.value, draggedId, groupName);
+  groupState.value = nextGroups;
+  saveTunnelProfileGroupState(nextGroups);
+  onProfileDragEnd();
+}
+
+function onProfileDragEnd() {
+  draggingProfileId.value = null;
+  dragOverTarget.value = null;
+}
 
 void store.init();
 watch(
@@ -211,6 +333,9 @@ function removeSelected() {
   const current = selected.value;
   if (!current) return;
   draft.value = draft.value.filter((profile) => profile.id !== current.id);
+  const nextGroups = pruneTunnelProfileGroupAssignments(groupState.value, draft.value);
+  groupState.value = nextGroups;
+  saveTunnelProfileGroupState(nextGroups);
   selectedId.value = draft.value[0]?.id || null;
 }
 
@@ -318,22 +443,75 @@ async function testSelected() {
       <p v-if="startupForwardError" role="alert" class="text-xs text-destructive">{{ startupForwardError }}</p>
     </section>
 
+    <div class="flex items-center gap-2">
+      <Input v-model="newGroupName" class="h-8 flex-1 text-xs" :placeholder="t('settings.tunnelsGroupNamePlaceholder')" @keydown.enter.prevent="handleCreateGroup" />
+      <Button type="button" variant="outline" size="sm" :disabled="!newGroupName.trim()" @click="handleCreateGroup">
+        <FolderPlus class="mr-1.5 h-3.5 w-3.5" />
+        {{ t("settings.tunnelsAddGroup") }}
+      </Button>
+    </div>
+
     <div class="grid min-w-0 gap-2">
-      <p v-if="!draft.length" class="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+      <p v-if="!draft.length && !groupState.groups.length" class="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
         {{ t("settings.tunnelsEmpty") }}
       </p>
-      <button
-        v-for="profile in draft"
-        :key="profile.id"
-        type="button"
-        class="flex min-h-10 items-center gap-2 rounded-md border px-3 text-left text-xs transition-colors"
-        :class="profile.id === selectedId ? 'tunnel-profile-option--selected border-primary bg-primary/5' : 'hover:bg-muted/50'"
-        @click="selectedId = profile.id"
+      <div
+        v-for="section in groupedProfiles"
+        v-else
+        :key="section.name || '__ungrouped__'"
+        class="rounded-md border bg-muted/10 p-2 space-y-1.5 transition-colors"
+        :class="dragOverTarget?.kind === 'group' && dragOverTarget.name === section.name ? 'border-primary bg-primary/5' : ''"
+        @dragover="onGroupDragOver($event, section.name)"
+        @drop="onGroupDrop($event, section.name)"
       >
-        <span class="shrink-0 rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{{ profileTypeLabel(profile) }}</span>
-        <span class="min-w-0 flex-1 truncate">{{ profileDisplayName(profile) }}</span>
-        <span class="min-w-0 truncate text-muted-foreground">{{ tunnelProfileSummary(profile) }}</span>
-      </button>
+        <div class="flex items-center gap-1.5 px-1 text-xs">
+          <button type="button" class="flex min-w-0 flex-1 items-center gap-1 text-left font-medium text-muted-foreground hover:text-foreground" @click="toggleGroupCollapsed(section.name)">
+            <ChevronRight v-if="collapsedGroups.has(section.name)" class="h-3.5 w-3.5 shrink-0" />
+            <ChevronDown v-else class="h-3.5 w-3.5 shrink-0" />
+            <template v-if="section.name && renamingGroupName === section.name">
+              <Input v-model="renamingGroupDraft" class="h-6 max-w-44 text-xs" @click.stop @keydown.enter.prevent="commitRenameGroup" @keydown.esc.stop="renamingGroupName = null" @blur="commitRenameGroup" />
+            </template>
+            <span v-else class="truncate">{{ section.name || t("settings.tunnelsUngrouped") }}</span>
+            <span class="shrink-0 text-[11px] tabular-nums text-muted-foreground/80">({{ section.profiles.length }})</span>
+          </button>
+          <template v-if="section.name">
+            <Button type="button" variant="ghost" size="icon-sm" class="h-6 w-6 text-muted-foreground" :title="t('settings.tunnelsRenameGroup')" @click="startRenameGroup(section.name)">
+              <Pencil class="h-3 w-3" />
+            </Button>
+            <Button type="button" variant="ghost" size="icon-sm" class="h-6 w-6 text-muted-foreground hover:text-destructive" :title="t('settings.tunnelsDeleteGroup')" @click="handleDeleteGroup(section.name)">
+              <Trash2 class="h-3 w-3" />
+            </Button>
+          </template>
+        </div>
+        <div v-if="!collapsedGroups.has(section.name)" class="grid min-w-0 gap-1.5">
+          <p v-if="!section.profiles.length" class="rounded border border-dashed px-3 py-2 text-center text-[11px] text-muted-foreground">
+            {{ t("settings.tunnelsGroupDropHint") }}
+          </p>
+          <button
+            v-for="profile in section.profiles"
+            :key="profile.id"
+            type="button"
+            draggable="true"
+            class="flex min-h-10 items-center gap-2 rounded-md border bg-background px-2.5 text-left text-xs transition-colors"
+            :class="[
+              profile.id === selectedId ? 'tunnel-profile-option--selected border-primary bg-primary/5' : 'hover:bg-muted/50',
+              draggingProfileId === profile.id ? 'opacity-50' : '',
+              dragOverTarget?.kind === 'profile' && dragOverTarget.id === profile.id && dragOverTarget.position === 'before' ? 'border-t-2 border-t-primary' : '',
+              dragOverTarget?.kind === 'profile' && dragOverTarget.id === profile.id && dragOverTarget.position === 'after' ? 'border-b-2 border-b-primary' : '',
+            ]"
+            @click="selectedId = profile.id"
+            @dragstart="onProfileDragStart($event, profile.id)"
+            @dragover="onProfileDragOver($event, profile.id)"
+            @drop.stop="onProfileDrop($event, profile.id, section.name)"
+            @dragend="onProfileDragEnd"
+          >
+            <GripVertical class="h-3.5 w-3.5 shrink-0 cursor-grab text-muted-foreground/70" />
+            <span class="shrink-0 rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{{ profileTypeLabel(profile) }}</span>
+            <span class="min-w-0 flex-1 truncate">{{ profileDisplayName(profile) }}</span>
+            <span class="min-w-0 truncate text-muted-foreground">{{ tunnelProfileSummary(profile) }}</span>
+          </button>
+        </div>
+      </div>
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
@@ -359,6 +537,20 @@ async function testSelected() {
       <div class="grid grid-cols-4 items-center gap-4">
         <Label class="text-xs">{{ t("settings.tunnelsProfileName") }}</Label>
         <Input v-model="selected.name" class="col-span-3" :placeholder="t('settings.tunnelsProfileNamePlaceholder')" />
+      </div>
+      <div class="grid grid-cols-4 items-center gap-4">
+        <Label class="text-xs">{{ t("settings.tunnelsProfileGroup") }}</Label>
+        <div class="col-span-3 min-w-0">
+          <Select v-model="selectedProfileGroup">
+            <SelectTrigger class="h-9 w-full min-w-0">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="UNGROUPED_SELECT_VALUE">{{ t("settings.tunnelsUngrouped") }}</SelectItem>
+              <SelectItem v-for="groupName in groupState.groups" :key="groupName" :value="groupName">{{ groupName }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
       <template v-if="selectedSsh">

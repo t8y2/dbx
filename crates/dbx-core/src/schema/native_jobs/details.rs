@@ -1,4 +1,5 @@
 use super::*;
+use dbx_sql::native_jobs::NATIVE_JOB_CATEGORY_MATCH;
 use dbx_types::native_jobs::{
     NativeJobArgument, NativeJobArgumentValue, NativeJobCatalogSource, NativeJobDetails, NativeJobEngine,
     NativeJobReferenceKind, NativeJobReferenceListRequest, NativeJobRow, NativeJobSnapshot,
@@ -64,12 +65,14 @@ where
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
 {
     let mut unavailable_sources = HashSet::new();
-    read_native_job_details_with_hints(dialect, target, &mut unavailable_sources, query).await
+    read_native_job_details_in_page_with(dialect, target, None, true, &mut unavailable_sources, query).await
 }
 
-pub(super) async fn read_native_job_details_with_hints<Q, F>(
+pub async fn read_native_job_details_in_page_with<Q, F>(
     dialect: NativeJobCatalogDialect,
     target: &NativeJobRef,
+    page: Option<&dbx_types::native_jobs::NativeJobPageScope>,
+    include_current_user: bool,
     unavailable_sources: &mut HashSet<&'static str>,
     mut query: Q,
 ) -> Result<NativeJobDetails, &'static str>
@@ -78,10 +81,25 @@ where
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
 {
     target.validate()?;
-    let before = read_native_job_catalog_part_with_hints(
+    if let Some(page) = page {
+        page.validate()?;
+        let matches = match target {
+            NativeJobRef::Scheduler { owner, .. } => {
+                page.kind == dbx_types::native_jobs::NativeJobKind::Scheduler && owner == &page.schema
+            }
+            NativeJobRef::Legacy { .. } => page.kind == dbx_types::native_jobs::NativeJobKind::Legacy,
+            NativeJobRef::DamengNative { .. } => false,
+        };
+        if !matches {
+            return Err("native_job_page_scope_mismatch");
+        }
+    }
+    let before = read_native_job_catalog_part_in_scope_with(
         dialect,
         target,
         NativeJobCatalogPart::Generation,
+        include_current_user,
+        None,
         unavailable_sources,
         &mut query,
     )
@@ -96,8 +114,49 @@ where
         ("running", NativeJobCatalogPart::Running),
         ("history", NativeJobCatalogPart::History),
     ] {
-        let section =
-            read_native_job_catalog_part_with_hints(dialect, target, part, unavailable_sources, &mut query).await?;
+        let mut section = read_native_job_catalog_part_in_scope_with(
+            dialect,
+            target,
+            part,
+            include_current_user,
+            page.and_then(|page| page.scheduler_category),
+            unavailable_sources,
+            &mut query,
+        )
+        .await?;
+        if key == "definition" {
+            if let Some(page) = page {
+                let row = match &mut section.data {
+                    NativeJobMetadata::Available { value } => value.first_mut(),
+                    NativeJobMetadata::Denied { .. } => return Err("native_job_scope_read_denied"),
+                    NativeJobMetadata::Unsupported { .. } => return Err("native_job_scope_read_unsupported"),
+                    NativeJobMetadata::Error { .. } => return Err("native_job_scope_read_failed"),
+                    NativeJobMetadata::Empty => return Err("native_job_scope_target_empty"),
+                    _ => None,
+                }
+                .ok_or("native_job_scope_resolution_unavailable")?;
+                let enforced = if page.scheduler_category.is_some() {
+                    // Admission evidence is scoped to the catalog query, not part of the native definition.
+                    match row.remove(NATIVE_JOB_CATEGORY_MATCH).as_ref().and_then(Value::as_str) {
+                        Some("Y") => true,
+                        Some("N") => false,
+                        _ => return Err("native_job_scope_resolution_unavailable"),
+                    }
+                } else if matches!(target, NativeJobRef::Legacy { .. }) {
+                    let owner = row
+                        .get("SCHEMA_USER")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.is_empty())
+                        .ok_or("native_job_scope_resolution_unavailable")?;
+                    owner == page.schema
+                } else {
+                    true
+                };
+                if !enforced {
+                    return Err("native_job_page_scope_mismatch");
+                }
+            }
+        }
         sources.insert(
             key.into(),
             NativeJobCatalogSource { source: section.source.map(str::to_string), coverage: section.coverage },
@@ -107,10 +166,12 @@ where
     let mut definition =
         map_metadata(partitions.remove("definition").unwrap(), |rows| rows.into_iter().next().unwrap_or_default());
     if dialect == NativeJobCatalogDialect::OceanbaseOracle && matches!(target, NativeJobRef::Scheduler { .. }) {
-        let native = read_native_job_catalog_part_with_hints(
+        let native = read_native_job_catalog_part_in_scope_with(
             dialect,
             target,
             NativeJobCatalogPart::NativeAttributes,
+            include_current_user,
+            None,
             unavailable_sources,
             &mut query,
         )
@@ -138,10 +199,12 @@ where
     }
     let legacy_definition =
         if dialect == NativeJobCatalogDialect::Dameng && matches!(target, NativeJobRef::Legacy { .. }) {
-            let legacy = read_native_job_catalog_part_with_hints(
+            let legacy = read_native_job_catalog_part_in_scope_with(
                 dialect,
                 target,
                 NativeJobCatalogPart::NativeAttributes,
+                include_current_user,
+                None,
                 unavailable_sources,
                 &mut query,
             )
@@ -204,10 +267,12 @@ where
     } else {
         (None, None)
     };
-    let after = read_native_job_catalog_part_with_hints(
+    let after = read_native_job_catalog_part_in_scope_with(
         dialect,
         target,
         NativeJobCatalogPart::Generation,
+        include_current_user,
+        None,
         unavailable_sources,
         &mut query,
     )

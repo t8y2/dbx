@@ -80,4 +80,17 @@ describe("matchesResultClientFilter (#13237)", () => {
     expect(matchesResultClientFilter(["1.0"], f("equals", "1"), "numeric(10,2)")).toBe(true);
     expect(matchesResultClientFilter(["1e3"], f("equals", "1000"), "float8")).toBe(true);
   });
+
+  it("tells apart numbers that round to the same double", () => {
+    // Snowflake-style ids: both parse to the double 1391198305898897400.
+    const id = "1391198305898897409";
+    const next = "1391198305898897410";
+    expect(matchesResultClientFilter([next], f("equals", id), "bigint")).toBe(false);
+    expect(matchesResultClientFilter([id], f("equals", id), "bigint")).toBe(true);
+    expect(matchesResultClientFilter([next], f("not-equals", id), "bigint")).toBe(true);
+    expect(matchesResultClientFilter([next], f("greater-than", id), "bigint")).toBe(true);
+    expect(matchesResultClientFilter([id], f("less-than", next), "bigint")).toBe(true);
+    expect(matchesResultClientFilter([id], f("less-than", id), "bigint")).toBe(false);
+    expect(matchesResultClientFilter(["0.12345678901234567891"], f("equals", "0.12345678901234567892"), "decimal(30,20)")).toBe(false);
+  });
 });

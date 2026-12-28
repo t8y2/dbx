@@ -2,6 +2,7 @@ import type { QueryResultSourceLabelKind, QueryTab, TabOutputView } from "@/type
 import { sanitizeTabUiState } from "@/lib/tabs/tabUiState";
 import { restoreOracleTypeManagementDraft } from "@/lib/table/oracleTypeManagement";
 import { normalizePersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
+import { nativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
 import { restoreSavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
 
 export const OPEN_TABS_STORAGE_KEY = "dbx-open-tabs";
@@ -83,6 +84,8 @@ export interface SavedOpenTab {
   whereInput?: string;
   pinned?: boolean;
   mode?: QueryTab["mode"];
+  nativeJobPage?: QueryTab["nativeJobPage"];
+  nativeJobAdmin?: QueryTab["nativeJobAdmin"];
   pluginWorkbench?: QueryTab["pluginWorkbench"];
   pluginFilesystem?: QueryTab["pluginFilesystem"];
   autoCommit?: boolean;
@@ -147,11 +150,13 @@ function shouldPersistTabSql(tab: QueryTab) {
   return tab.originalSql !== undefined && tab.sql !== tab.originalSql;
 }
 
-// Pending object-source tabs are transient work surfaces. Persisting one while
-// its request is in flight would restore an empty source tab after restart,
-// because the request itself is intentionally not durable.
-function shouldPersistOpenTab(tab: QueryTab): boolean {
-  return !tab.sourceLoad || !!tab.typeManagementDraft;
+// Restart and window transfers both require a self-contained tab. Pending
+// creation targets, routine sessions and source loads belong to the original window.
+export function canSerializeOpenTab(tab: Partial<Pick<QueryTab, "mode" | "sourceLoad" | "typeManagementDraft" | "structureCreationTargets" | "structureCreationTargetIndex" | "queryCreation" | "nativeJobCreationTargets">>): boolean {
+  if (tab.nativeJobCreationTargets) return false;
+  if (tab.structureCreationTargets && tab.structureCreationTargetIndex === undefined) return false;
+  if (tab.queryCreation && tab.queryCreation.selected === undefined) return false;
+  return tab.mode !== "pl-routine" && (!tab.sourceLoad || !!tab.typeManagementDraft);
 }
 
 function restoredOriginalSql(tab: SavedOpenTab, mode: QueryTab["mode"], sql: string) {
@@ -241,10 +246,13 @@ function persistedTabSql(tab: QueryTab): Pick<SavedOpenTab, "sql" | "sqlTruncate
 }
 
 export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
-  return tabs.filter(shouldPersistOpenTab).map((tab) => {
+  return tabs.filter(canSerializeOpenTab).map((tab) => {
     const persistedSql = persistedTabSql(tab);
-    const activeResultRunId = tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId;
+    const viewingWorker = tab.parallelResultRuns?.some((run) => run.id === tab.activeResultRunId);
+    const activeResultRunId = viewingWorker ? (tab.pendingResultRun?.previousRunId ?? tab.resultRuns?.[tab.resultRuns.length - 1]?.id) : (tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId);
     return {
+      ...(tab.mode === "database-jobs" && tab.nativeJobPage ? { nativeJobPage: { schema: tab.nativeJobPage.schema, kind: tab.nativeJobPage.kind, ...(tab.nativeJobPage.schedulerCategory ? { schedulerCategory: tab.nativeJobPage.schedulerCategory } : {}) } } : {}),
+      ...((tab.mode === "database-jobs" || tab.mode === "dameng-jobs") && tab.nativeJobAdmin ? { nativeJobAdmin: nativeJobAdminSelection(tab.nativeJobAdmin) } : {}),
       id: tab.id,
       ...(typeof tab.createdAt === "number" ? { createdAt: tab.createdAt } : {}),
       title: tab.title,
@@ -357,6 +365,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
       const mode = tab.mode ?? "query";
       const recovery = restoreOracleTypeManagementDraft(tab.typeManagementDraft);
       const unfinishedTypeChange = !!recovery && recovery.state !== "complete";
+      if (mode === "pl-routine") return false;
       if (options.queryOnly && mode !== "query") return false;
       if (options.filter === "pinned" && !tab.pinned && !unfinishedTypeChange) return false;
       if (options.filter === "recovery" && !unfinishedTypeChange) return false;
@@ -388,6 +397,8 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
           : undefined;
       return {
         ...tab,
+        nativeJobWorkspace: undefined,
+        nativeJobCreateRequest: undefined,
         mode,
         mongoQueryLanguage: tab.mongoQueryLanguage === "sql" ? "sql" : undefined,
         sql,
@@ -403,6 +414,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         typeSourceEditing: false,
         executingResultRunId: undefined,
         pendingResultRun: undefined,
+        parallelResultRuns: undefined,
         editorViewport: restoredEditorViewport(tab),
         editorSelection: restoredEditorSelection(tab, sql.length),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),
@@ -465,7 +477,7 @@ export interface PlannedOpenTabs {
 export function planOpenTabSqlSpill(tabs: QueryTab[]): PlannedOpenTabs {
   const spills: OpenTabSqlSpill[] = [];
   for (const tab of tabs) {
-    if (!shouldPersistOpenTab(tab) || !shouldPersistTabSql(tab)) continue;
+    if (!canSerializeOpenTab(tab) || !shouldPersistTabSql(tab)) continue;
     if (tab.sql.length > MAX_PERSISTED_TAB_SQL_CHARS) spills.push({ tabId: tab.id, sql: tab.sql });
   }
   return { savedTabs: serializeOpenTabs(tabs), spills };

@@ -2515,6 +2515,9 @@ export default withEnglishFallback({
     suffixDuplicateUseAnyway: "Yenə də istifadə et",
     settingsSaveFailed: "Vərəq parametrlərini yadda saxlamaq mümkün olmadı: {message}",
     recentTabsTitle: "Son tablar",
+    compareSelectedResults: "Seçilmiş nəticələri müqayisə et",
+    compareResultsTitle: "Nəticə dəsti müqayisəsi",
+    compareResultsLoadedOnly: "Yalnız yüklənmiş sətirlər göstərilir.",
     batchIncompleteResult: "Tam yüklənməyib",
   },
   databaseBrowser: {

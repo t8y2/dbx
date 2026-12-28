@@ -144,6 +144,7 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   dataGridRowNumberMode: "data",
   dataGridCopyExtractor: "data",
   dataGridSmartSingleColumnFormat: "data",
+  dataGridSmartMultiColumnFormat: "data",
   dataGridExtractorOptions: "data",
   dataGridExtractorOptionsMigrationVersion: "data",
   resultRunDisplayMode: "data",

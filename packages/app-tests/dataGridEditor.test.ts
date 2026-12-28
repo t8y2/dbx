@@ -202,7 +202,7 @@ function createQuickEntryEditor(options: {
 function createPeopleGridEditor(
   result = computed(() => ({ columns: ["id", "name"], rows: [[1, "Ada"] as CellValue[]] })),
   connectionId?: string,
-  hooks: Pick<UseDataGridEditorOptions, "prepareSaveBaseline" | "refreshSavedRows"> & Partial<Pick<UseDataGridEditorOptions, "onExecuteSql" | "emit">> = {},
+  hooks: Pick<UseDataGridEditorOptions, "prepareSaveBaseline" | "refreshSavedRows"> & Partial<Pick<UseDataGridEditorOptions, "onExecuteSql" | "emit" | "databaseType" | "connectionId">> = {},
 ) {
   const rowStatusFilter = ref<RowStatusFilter>("all");
   let editor: ReturnType<typeof useDataGridEditor>;
@@ -262,6 +262,32 @@ function createPeopleGridEditor(
 
   return editor;
 }
+
+test("save preview uses the Kingbase mode of the grid's current connection", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  for (const mode of ["sqlserver", "pg"]) {
+    useConnectionStore().addEphemeralConnection({ id: `kes-${mode}`, name: mode, db_type: "kingbase", host: "localhost", port: 54321, username: "test", password: "", database_info: { compatibilityMode: mode } });
+  }
+  const requests: DataGridSaveStatementOptions[] = [];
+  globalThis.fetch = (async (input, init) => {
+    if (String(input) !== "/api/query/prepare-data-grid-save") return new Response("unexpected request", { status: 500 });
+    requests.push(JSON.parse(String(init?.body ?? "{}")).options);
+    return Response.json({ statements: [], rollbackStatements: [] });
+  }) as typeof fetch;
+  const connectionId = ref("kes-sqlserver");
+  const editor = createPeopleGridEditor(undefined, undefined, { databaseType: computed(() => "kingbase"), connectionId: computed(() => connectionId.value) });
+  editor.applyCellValue(0, 1, "Grace");
+  await editor.previewChanges();
+  connectionId.value = "kes-pg";
+  await nextTick();
+  editor.applyCellValue(0, 1, "Lin");
+  await editor.previewChanges();
+  assert.deepEqual(
+    requests.map((options) => options.compatibilityMode),
+    ["sqlserver", "pg"],
+  );
+});
 
 test("data grid save forwards the GBase 8s driver profile", async () => {
   setActivePinia(createPinia());

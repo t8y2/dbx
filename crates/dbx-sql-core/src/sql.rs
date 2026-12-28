@@ -515,16 +515,6 @@ impl SqlDialectProfile {
         }
     }
 
-    /// The `;` split inside one SQL Server batch for "run statement at cursor".
-    /// It keeps the generic rules, but T-SQL strings have no backslash escapes.
-    fn sql_server_batch_statements() -> Self {
-        Self {
-            supports_backslash_escaped_quotes: Self::sql_server().supports_backslash_escaped_quotes,
-            supports_bracket_identifiers: true,
-            ..Self::default()
-        }
-    }
-
     fn sap_hana() -> Self {
         Self { supports_hana_script_blocks: true, ..Self::default() }
     }
@@ -1419,7 +1409,7 @@ impl SqlStatementSplitter {
                         }
                     } else if self.sqlserver_declare_batch || keeps_sqlserver_declare_batch(self.options, &self.buffer)
                     {
-                        // T-SQL variables/temp tables declared in a batch stay in
+                        // T-SQL variables and table variables stay in
                         // scope until the batch ends (GO/end of script), never at
                         // an inner semicolon. Keep the declaration and every
                         // following statement in the same executable unit (#13824).
@@ -1494,12 +1484,6 @@ impl SqlStatementSplitter {
                     if self.options.profile.supports_go_batch_separator && last_line.eq_ignore_ascii_case("go") {
                         self.buffer.truncate(last_line_start);
                         self.push_current_statement(&mut statements);
-                        self.buffer_has_executable_sql = false;
-                        self.buffer_checked_len = 0;
-                        self.oracle_block.reset();
-                        self.db2_block.reset();
-                        self.postgres_dollar_quoted_routine = false;
-                        self.previous = None;
                         self.line_has_content = false;
                         i += 1;
                         continue;
@@ -2964,11 +2948,7 @@ fn sqlserver_top_level_tokens(sql: &str) -> Vec<SqlServerTopLevelToken<'_>> {
                 }
             }
             b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index += 2;
-                while index < bytes.len() && !(bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/')) {
-                    index += 1;
-                }
-                index = (index + 2).min(bytes.len());
+                index = find_block_comment_close(bytes, index + 2, true).map_or(bytes.len(), |close| close + 2);
             }
             b'(' => {
                 paren_depth += 1;
@@ -3184,6 +3164,14 @@ fn sqlserver_control_flow_statement_at(sql: &str, cursor: Option<usize>) -> Opti
         Some(cursor) => blocks.iter().find(|block| cursor >= block.start && cursor <= block.end),
         None => blocks.last(),
     }?;
+    // A bare BEGIN block may reference variables declared before it. Let
+    // the range splitter keep that declaration and the block in one batch.
+    if keeps_sqlserver_declare_batch(
+        SqlParsingOptions::from_profile(SqlDialectProfile::sql_server()),
+        &sql[..block.start],
+    ) {
+        return None;
+    }
     // A branch body alone is invalid T-SQL, so its whole control statement is
     // the unit; the whole batch keeps the leading statements too.
     if block.control_statement || cursor.is_none() {
@@ -10778,6 +10766,12 @@ END CATCH;";
 
     #[test]
     fn sqlserver_statement_splitter_does_not_treat_prefixed_identifiers_as_declare() {
+        let sql = "SELECT 1 /* outer /* inner */ DECLARE @x int */; SELECT 2;";
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["SELECT 1 /* outer /* inner */ DECLARE @x int */", "SELECT 2"]
+        );
+
         let sql = "SELECT @declare FROM t; SELECT #declare FROM t2;";
         let statements = split_sql_statements_for_database(sql, DatabaseType::SqlServer);
         assert_eq!(statements, vec!["SELECT @declare FROM t", "SELECT #declare FROM t2"]);
@@ -10787,6 +10781,29 @@ END CATCH;";
             split_sql_statements_for_database(sql, DatabaseType::SqlServer),
             vec!["SELECT @declare FROM t", "SELECT 2"]
         );
+    }
+
+    #[test]
+    fn sqlserver_streamed_declare_scope_respects_bracket_identifiers_and_chunked_go() {
+        let first = "DECLARE @x int = 1;\nSELECT @x AS [a\nGO\nb];";
+        let sql = format!("{first}\nGO\nSELECT 2;");
+        let options = SqlParsingOptions::for_database_type(DatabaseType::SqlServer);
+        let ranges = split_sql_statement_ranges_with_options(&sql, options);
+        assert_eq!(ranges.iter().map(|range| range.text.as_str()).collect::<Vec<_>>(), [first, "SELECT 2"]);
+
+        let mut splitter = SqlStatementSplitter::with_options(options);
+        assert!(splitter.push_chunk(&format!("{first}\nG")).is_empty());
+        let mut streamed = splitter.push_chunk("O\nSELECT 2;");
+        streamed.extend(splitter.finish());
+        assert_eq!(streamed, [first, "SELECT 2"]);
+    }
+
+    #[test]
+    fn sqlserver_cursor_keeps_declarations_before_plain_blocks() {
+        let sql = "SET NOCOUNT ON;\nDECLARE @x int=1;\nBEGIN SELECT @x; END;\nGO\nSELECT 2;";
+        let cursor = sql[..sql.find("SELECT @x").unwrap()].encode_utf16().count();
+        let statement = find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer);
+        assert_eq!(statement, "DECLARE @x int=1;\nBEGIN SELECT @x; END;");
     }
 
     #[test]

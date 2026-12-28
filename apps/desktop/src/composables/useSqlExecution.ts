@@ -452,7 +452,7 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(editorViewportRequestId);
       return notStarted("no-tab", context.tabId);
     }
-    if (tab.isExecuting) {
+    if (tab.isExecuting && (!options.openInNewResultTab || !queryStore.canStartParallelRead(tab, sql))) {
       cancelEditorViewportRequest(editorViewportRequestId);
       return notStarted("busy", context.tabId);
     }
@@ -785,11 +785,14 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("busy", executionTabId);
     }
-    const currentTab = resolveExecutionTab(executionTabId) ?? tab;
-    const executionTabStillActive = deps.activeTab.value?.id === executionTabId;
+    // A parallel read may finish in the background. Record its own result
+    // in history and leave the selected result's view alone.
+    const displayed = resolveExecutionTab(executionTabId) ?? tab;
+    const currentTab = typeof producedResult === "object" ? producedResult : displayed;
+    const executionTabStillActive = deps.activeTab.value?.id === executionTabId && currentTab.result === displayed.result;
     const sqlServerMessageResultIndex = executionDatabaseType === "sqlserver" ? currentTab.results?.findIndex((result) => result.server_message === true) : undefined;
     if (sqlServerMessageResultIndex !== undefined && sqlServerMessageResultIndex >= 0) {
-      focusSqlServerDataResult(currentTab.id, executionDatabaseType, currentTab);
+      if (currentTab.result === displayed.result) focusSqlServerDataResult(displayed.id, executionDatabaseType, displayed);
       if (executionTabStillActive) {
         deps.activeOutputView.value = currentTab.result?.server_message === true ? "messages" : "result";
       }

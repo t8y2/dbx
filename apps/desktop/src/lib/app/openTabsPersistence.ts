@@ -249,7 +249,8 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
   const persistableTabs = tabs.filter((tab) => !tab.nativeJobCreationTargets && shouldPersistOpenTab(tab));
   return persistableTabs.map((tab) => {
     const persistedSql = persistedTabSql(tab);
-    const activeResultRunId = tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId;
+    const viewingWorker = tab.parallelResultRuns?.some((run) => run.id === tab.activeResultRunId);
+    const activeResultRunId = viewingWorker ? (tab.pendingResultRun?.previousRunId ?? tab.resultRuns?.[tab.resultRuns.length - 1]?.id) : (tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId);
     return {
       ...(tab.mode === "database-jobs" && tab.nativeJobPage ? { nativeJobPage: { schema: tab.nativeJobPage.schema, kind: tab.nativeJobPage.kind, ...(tab.nativeJobPage.schedulerCategory ? { schedulerCategory: tab.nativeJobPage.schedulerCategory } : {}) } } : {}),
       ...((tab.mode === "database-jobs" || tab.mode === "dameng-jobs") && tab.nativeJobAdmin ? { nativeJobAdmin: nativeJobAdminSelection(tab.nativeJobAdmin) } : {}),
@@ -413,6 +414,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         typeSourceEditing: false,
         executingResultRunId: undefined,
         pendingResultRun: undefined,
+        parallelResultRuns: undefined,
         editorViewport: restoredEditorViewport(tab),
         editorSelection: restoredEditorSelection(tab, sql.length),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),

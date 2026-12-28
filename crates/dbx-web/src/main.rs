@@ -1,3 +1,8 @@
+// The web binary proves Send for the same nested driver futures as dbx-core
+// and dbx-mcp. Crate limits are not inherited. A shallower limit forces the
+// nightly solver to repeatedly rebuild overflowing proofs during codegen.
+#![recursion_limit = "256"]
+
 mod auth;
 mod captcha;
 mod credentials;

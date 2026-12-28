@@ -72,7 +72,7 @@ import { usePanelResize } from "@/composables/usePanelResize";
 import { loadUiTuning } from "@/lib/app/uiTuning";
 import { useDatabaseOptions } from "@/composables/useDatabaseOptions";
 import { useSqlExecution } from "@/composables/useSqlExecution";
-import MultiDbExecuteDialog from "@/components/editor/MultiDbExecuteDialog.vue";
+import { useMountedOnce } from "@/composables/useMountedOnce";
 import { useDialogSources } from "@/composables/useDialogSources";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useDataGridActions } from "@/composables/useDataGridActions";
@@ -280,6 +280,7 @@ import { FLOATING_OPEN_FILESYSTEM_EVENT, FLOATING_OPEN_WORKBENCH_EVENT, type Flo
 import { OPEN_PLUGIN_AI_CONVERSATION, type AiPluginConversationRequest } from "@/lib/ai/aiPluginConversation";
 import type { PluginAiRecommendationHostUpdate } from "@/lib/plugins/pluginHostBridge";
 
+const MultiDbExecuteDialog = defineAsyncComponent(() => import("@/components/editor/MultiDbExecuteDialog.vue"));
 const AiAssistant = defineAsyncComponent(() => import("@/components/editor/AiAssistant.vue"));
 const PluginWorkbenchTab = defineAsyncComponent(() => import("@/components/plugins/PluginWorkbenchTab.vue"));
 const QueryHistory = defineAsyncComponent(() => import("@/components/editor/QueryHistory.vue"));
@@ -805,6 +806,8 @@ const sqlLibraryFlyAnimation = ref<{
 } | null>(null);
 let sqlLibraryFlyAnimationTimer = 0;
 const showMultiDbExecuteDialog = ref(false);
+// Keep the execution owner alive when an active batch is minimized.
+const multiDbExecuteMounted = useMountedOnce(() => showMultiDbExecuteDialog.value);
 const multiExecuteSql = ref("");
 const multiExecuteSourceTabId = ref("");
 const saveSqlName = ref("");
@@ -4121,12 +4124,13 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
   }
   const action = resolveTableClickAction(sourceKind, navigationTarget === "sidebar" ? "data" : navigationTarget);
   if (action.kind === "dialog") {
-    // Definition navigation for routines, sequences and synonyms; views only open their
-    // definition while the navigation setting is "ddl". A view falls back to its data view
-    // when the user explicitly disabled that setting, instead of running the (possibly
-    // expensive) view query behind their back.
+    // Views and materialized views open their definition for both "structure" and "ddl".
     queryEditorDdlTarget.value = { ...target, objectType: action.objectType };
     showQueryEditorDdlDialog.value = true;
+    return;
+  }
+  if (navigationTarget === "structure") {
+    queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, "columns", undefined, target.catalog);
     return;
   }
   if (navigationTarget === "ddl") {
@@ -5715,7 +5719,7 @@ async function handleKeydown(e: KeyboardEvent) {
   if (activeTab.value?.mode === "query" && isExecuteSqlInNewResultTabShortcut(e, shortcuts) && e.target instanceof Element && e.target.closest("[data-query-editor-root]")) {
     e.preventDefault();
     e.stopPropagation();
-    if (!e.repeat && !activeTab.value.isExecuting && !contentAreaRef.value?.shouldBlockQueryEditorExecutionShortcut?.(e)) requestActiveEditorExecuteInNewResultTab();
+    if (!e.repeat && !contentAreaRef.value?.shouldBlockQueryEditorExecutionShortcut?.(e)) requestActiveEditorExecuteInNewResultTab();
     return;
   }
   if (activeTab.value?.mode === "query" && isExecuteAllSqlShortcut(e, shortcuts) && e.target instanceof Element && e.target.closest("[data-query-editor-root]")) {
@@ -6799,6 +6803,7 @@ onUnmounted(() => {
         />
         <TableCopyProgressDialog v-if="tableCopyTasks.open" />
         <MultiDbExecuteDialog
+          v-if="multiDbExecuteMounted"
           v-model:open="showMultiDbExecuteDialog"
           :sql="multiExecuteSql"
           :source-tab-id="multiExecuteSourceTabId"

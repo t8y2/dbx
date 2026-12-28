@@ -216,7 +216,7 @@ export function createSqlCompletion({
   function invalidateCompletionCache(connectionId: string, database?: string, options: { preservePersisted?: boolean } = {}) {
     bumpCompletionCacheRevision(connectionId, database);
     invalidateMetadataCaches({ connectionId, database });
-    if (database == null) delete completionDatabasesCache.value[connectionId];
+    if (database == null) clearCompletionDatabases(connectionId);
     // The editor's schema picker caches the same names the completion schema list
     // does, so the two must drop together: every caller of this function is a
     // metadata freshness boundary (disconnect, edit, visible-database change,
@@ -236,9 +236,7 @@ export function createSqlCompletion({
     for (const key of Object.keys(completionForeignKeysCache.value)) {
       if (key === exactCacheKey || key.startsWith(cachePrefix)) delete completionForeignKeysCache.value[key];
     }
-    for (const key of Object.keys(schemaListCache.value)) {
-      if (key === exactCacheKey || key.startsWith(cachePrefix)) delete schemaListCache.value[key];
-    }
+    clearSchemaNames(connectionId, database);
     for (const key of Object.keys(sqlServerCompletionContextCache.value)) {
       if (key === exactCacheKey || key.startsWith(cachePrefix)) delete sqlServerCompletionContextCache.value[key];
     }
@@ -1523,13 +1521,15 @@ export function createSqlCompletion({
       `${connectionId}:completion-databases`,
       async (track) => {
         await ensureConnected(connectionId);
+        const revision = completionCacheRevision(connectionId);
         const config = getConfig(connectionId);
         const fingerprint = config ? connectionConfigFingerprint(config) : undefined;
-        const revision = connectionStateRevision(connectionId);
+        const connectionRevision = connectionStateRevision(connectionId);
         const generation = metadataGenerationFor(connectionId);
         const databases = await track(api.listDatabases(connectionId));
         const current = getConfig(connectionId);
-        if (!current || !connectedIds.value.has(connectionId) || revision !== connectionStateRevision(connectionId) || generation !== metadataGenerationFor(connectionId) || fingerprint !== connectionConfigFingerprint(current)) return [];
+        if (!current || !connectedIds.value.has(connectionId) || revision !== completionCacheRevision(connectionId) || connectionRevision !== connectionStateRevision(connectionId) || generation !== metadataGenerationFor(connectionId) || fingerprint !== connectionConfigFingerprint(current))
+          return [];
         setDatabaseCompatibilityModesFromDatabases(connectionId, databases);
         completionDatabasesCache.value[connectionId] = filterDatabaseNamesForConnection(
           databases.map((database) => database.name),

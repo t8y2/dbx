@@ -636,7 +636,7 @@ pub fn sql_file_parsing_dialect(
             .collect()
     });
     let identity = [config.driver_profile.as_deref(), config.driver_label.as_deref(), Some(product)];
-    let fields = [config.driver_profile.as_deref(), config.driver_label.as_deref(), Some(url), Some(class)]
+    let metadata = [config.driver_profile.as_deref(), config.driver_label.as_deref(), Some(class)]
         .into_iter()
         .flatten()
         .chain(config.jdbc_driver_paths.iter().map(String::as_str))
@@ -652,7 +652,23 @@ pub fn sql_file_parsing_dialect(
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    let dialect = RULES.iter().find(|(pattern, _)| pattern.is_match(&fields)).map(|(_, db)| *db);
+    let match_dialect = |url: &str| {
+        let fields = format!("{metadata}\n{url}");
+        RULES.iter().find(|(pattern, _)| pattern.is_match(&fields)).map(|(_, db)| *db)
+    };
+    let mut dialect = match_dialect(url);
+    if dialect == Some(Dameng) && !hidden_url {
+        // A database named "dameng" does not identify the driver. Retain the
+        // subprotocol and all independent driver evidence, as in the editor.
+        let subprotocol = url.split_once(':').and_then(|(scheme, rest)| {
+            if !scheme.eq_ignore_ascii_case("jdbc") {
+                return None;
+            }
+            let (driver, _) = rest.split_once(':')?;
+            Some(&url[..scheme.len() + driver.len() + 2])
+        });
+        dialect = match_dialect(subprotocol.unwrap_or_default());
+    }
     if let Some(db) = dialect.filter(|db| *db != Jdbc) {
         return db;
     }
@@ -7084,6 +7100,25 @@ END PKG1;"#;
         config.connection_string = Some("jdbc:postgresql://localhost/db".into());
         config.jdbc_driver_class = Some("org.mariadb.jdbc.Driver".into());
         assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Mysql);
+    }
+
+    #[test]
+    fn jdbc_file_dameng_uses_driver_evidence_not_database_names() {
+        use DatabaseType::*;
+        for (url, profile, class, expected) in [
+            ("jdbc:h2:mem:dameng", "dm", "", H2),
+            ("jdbc:proxy:test", "dameng", "", Dameng),
+            ("jdbc:proxy:test", "custom", "dm.jdbc.driver.DmDriver", Dameng),
+            ("jdbc:DM8://localhost:5236", "custom", "", Dameng),
+        ] {
+            let config = serde_json::from_value(serde_json::json!({
+                "id": "c", "name": "test", "db_type": "jdbc", "host": "localhost", "port": 0,
+                "username": "", "password": "", "driver_profile": profile, "connection_string": url,
+                "jdbc_driver_class": class,
+            }))
+            .unwrap();
+            assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected, "{url} / {profile}");
+        }
     }
 
     #[test]

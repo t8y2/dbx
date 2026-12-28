@@ -1,3 +1,4 @@
+import { buildExecutionCandidates } from "@/lib/sql/sqlStatementRanges";
 import { ChangeSet, Text } from "@codemirror/state";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -11,6 +12,21 @@ import {
 } from "@/lib/sql/executableStatementRangeCache";
 
 describe("executableStatementRangeCacheForDoc", () => {
+  it.each(["SELECT 1\n  SELECT 2;\n\n SELECT 3;", "SELECT * FROM (SELECT 1) t;", "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;\nSELECT 2;"])("reuses soft boundaries without changing cursor ownership for %s", (sql) => {
+    const doc = Text.of(sql.split("\n"));
+    const cache = executableStatementRangeCacheForDoc(null, doc, "mysql");
+    const hit = vi.spyOn(cache.softRanges!, "get");
+    for (let pos = 0; pos <= sql.length; pos++) {
+      for (const nested of [false, true]) {
+        expect(buildExecutionCandidates(sql, pos, "mysql", undefined, cache.statements, nested, cache.softRanges)).toEqual(buildExecutionCandidates(sql, pos, "mysql", undefined, undefined, nested));
+      }
+    }
+    expect(hit).toHaveBeenCalled();
+    const changed = executableStatementRangeCacheForDoc(cache, Text.of(["SELECT 3"]), "mysql");
+    expect(changed.softRanges).not.toBe(cache.softRanges);
+    expect(executableStatementRangeCacheForDoc(cache, doc, "postgres").softRanges).not.toBe(cache.softRanges);
+  });
+
   it("tracks MongoDB commands for current-statement framing", () => {
     const sql = 'db.users.find({})\n\ndb.getCollection("audit.logs").countDocuments({})';
     const doc = Text.of(sql.split("\n"));

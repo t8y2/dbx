@@ -61,12 +61,21 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
   if (!connection || connection.db_type !== "jdbc") return undefined;
   if (isGbase8sProfile(connection.driver_profile)) return undefined;
   const connectionString = connection.connection_string?.trim() ?? "";
-  if (isSavedCredential(connectionString)) {
+  const savedUrl = isSavedCredential(connectionString);
+  if (savedUrl) {
     if (connection.jdbc_dialect === "oceanbase-oracle") return "oceanbase-oracle";
     if (connection.jdbc_dialect === "oracle") return "oracle";
+    if (connection.jdbc_dialect === "redshift") return "redshift";
   }
   if (/^jdbc:oceanbase:oracle:\/\//i.test(connectionString)) return "oceanbase-oracle";
   if (/^jdbc:oracle:/i.test(connectionString)) return "oracle";
+  if (/^jdbc:redshift:/i.test(connectionString)) return "redshift";
+  // Saved connections from older servers may only expose the driver or product metadata.
+  if (!connectionString || savedUrl) {
+    if (/^(?:Amazon\s+)?Redshift$/i.test(connection.database_info?.productName?.trim() ?? "")) return "redshift";
+    if (/^com\.amazon\.redshift(?:\.jdbc(?:4[012])?)?\.Driver$/i.test(connection.jdbc_driver_class?.trim() ?? "")) return "redshift";
+    if (!connection.jdbc_driver_class?.trim() && connection.jdbc_driver_paths?.some((path) => /(?:^|[\\/])redshift-?jdbc(?:4[012])?(?:-[\w.-]+)?\.jar$/i.test(path))) return "redshift";
+  }
   const haystack = [connection.driver_profile, connection.driver_label, connection.connection_string, connection.jdbc_driver_class, ...(connection.jdbc_driver_paths ?? []), connection.database_info?.productName, connection.database_info?.serverComment, connection.database_info?.driverName]
     .filter(Boolean)
     .join("\n");

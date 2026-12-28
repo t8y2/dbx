@@ -254,6 +254,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "queryResultsOnRight",
     "crossWindowTabDragPreviewEnabled",
     "tabGroupMode",
+    "colorizeConnectionSidebar",
     "colorizeConnectionTabs",
     "colorizeConnectionTabsScope",
     "tabSortMode",
@@ -321,6 +322,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "showIndexIndicatorsInHeader",
     "compactColumnHeaderActions",
     "queryResultHeaderClickOpensFilter",
+    "hideColumnHeaderActions",
     "dataGridQuickEntry",
     "dataGridFilterEditorView",
     "dataGridKeepFilterEditorExpanded",
@@ -392,7 +394,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
   ],
   shortcuts: ["shortcuts", "sqlShortcuts"],
   snippets: ["snippets", "snippetTriggerKey"],
-  other: ["updateDownloadSource", "updateChannel", "updateNotificationsEnabled", "autoDownloadUpdates", "autoUpdateApp", "autoUpdateDrivers", "autoUpdateJdbc", "autoUpdateMcp", "autoUpdatePlugins"],
+  other: ["updateDownloadSource", "updateChannel", "updateNotificationsEnabled", "autoDownloadUpdates", "autoUpdateApp", "driverUpdateNotificationsEnabled", "autoUpdateDrivers", "autoUpdateJdbc", "autoUpdateMcp", "autoUpdatePlugins"],
 };
 
 const KEY_TO_CATEGORY = new Map<string, SettingsTransferCategoryId>();
@@ -492,6 +494,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "showIndexIndicatorsInHeader",
   "compactColumnHeaderActions",
   "queryResultHeaderClickOpensFilter",
+  "hideColumnHeaderActions",
   "dataGridQuickEntry",
   "dataGridConnectionColors",
   "dataGridStripedRows",

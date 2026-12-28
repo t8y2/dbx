@@ -903,9 +903,10 @@ watch(sourceDatabase, async (db) => {
       // A saved task loaded meanwhile owns the schema; this chain must not apply its default over it.
       const previousSchema = sourceSchema.value;
       const isCancelled = taskLoadTracker.watchGuard();
-      await loadSchemas(sourceConnectionId.value, database, "source", pendingSourceSchemaPrefill.value, isCancelled);
-      if (isCancelled() || sourceDatabase.value !== db) return;
+      const preferredSchema = pendingSourceSchemaPrefill.value;
       pendingSourceSchemaPrefill.value = "";
+      await loadSchemas(sourceConnectionId.value, database, "source", preferredSchema, isCancelled);
+      if (isCancelled() || sourceDatabase.value !== db) return;
       // Switching between two public schemas does not trigger the schema watcher.
       if (sourceSchema.value === previousSchema) await loadObjects(isCancelled);
     } else {

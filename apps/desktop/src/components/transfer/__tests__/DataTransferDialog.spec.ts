@@ -2,6 +2,7 @@
 
 import { createApp, h, nextTick, ref, type App } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { listSchemas, listTables } from "@/lib/backend/api";
 import DataTransferDialog from "../DataTransferDialog.vue";
 
 const { startDataTransferTask, toast } = vi.hoisted(() => ({ startDataTransferTask: vi.fn(() => ({ status: "Running", errorMessage: "" })), toast: vi.fn() }));
@@ -17,8 +18,8 @@ vi.mock("@/stores/connectionStore", () => {
 });
 vi.mock("@/composables/useDatabaseOptions", () => ({ fetchNamespaceOptionsForConnection: async (id: string) => (id === "pg" ? ["db", "archive"] : ["db"]), namespaceOptionsAreSchemas: () => false }));
 vi.mock("@/lib/backend/api", () => ({
-  listSchemas: async () => ["public"],
-  listTables: async (_id: string, database: string) => [{ name: database === "archive" ? "history" : "orders", table_type: "TABLE" }],
+  listSchemas: vi.fn(async () => ["public"]),
+  listTables: vi.fn(async (_id: string, database: string) => [{ name: database === "archive" ? "history" : "orders", table_type: "TABLE" }]),
   listObjects: async () => [],
   previewTransferOwnership: async () => ({ missingOwners: [], targetOwner: "" }),
 }));
@@ -47,13 +48,14 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 let app: App;
-function mountDialog(source = "source") {
+function mountDialog(source = "source", prefillSchema?: string) {
   const open = ref(true);
   app = createApp(() =>
     h(DataTransferDialog, {
       open: open.value,
       "onUpdate:open": (value: boolean) => (open.value = value),
       prefillConnectionId: source,
+      prefillSchema,
       prefillDatabase: source === "pg" ? "db" : undefined,
       prefillTargetConnectionId: "target",
       prefillTables: ["orders"],
@@ -89,6 +91,20 @@ it("reloads tables and clears the selection when two PostgreSQL databases share 
   document.querySelector<HTMLButtonElement>("#switch-db")!.click();
   await vi.waitFor(() => expect(tree()?.textContent).toBe("history"));
   expect(tree()?.dataset.selected).toBe("");
+});
+
+it("does not reuse a pending schema prefill when switching source databases", async () => {
+  let resolveFirst!: (schemas: string[]) => void;
+  const first = new Promise<string[]>((resolve) => (resolveFirst = resolve));
+  vi.mocked(listSchemas).mockReturnValueOnce(first).mockResolvedValueOnce(["sales", "public"]);
+  mountDialog("pg", "sales");
+  await vi.waitFor(() => expect(listSchemas).toHaveBeenCalledWith("pg", "db"));
+  document.querySelector<HTMLButtonElement>("#switch-db")!.click();
+  await vi.waitFor(() => expect(document.querySelector("output")?.textContent).toBe("history"));
+  resolveFirst(["sales", "public"]);
+  await first;
+  await nextTick();
+  expect(vi.mocked(listTables).mock.calls.map((args) => args.slice(0, 3))).toEqual([["pg", "archive", "public"]]);
 });
 
 describe("data transfer window preference", () => {

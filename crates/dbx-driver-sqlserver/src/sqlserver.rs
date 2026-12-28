@@ -2223,9 +2223,15 @@ fn quote_sqlserver_identifier(identifier: &str) -> String {
 struct SqlServerToken {
     text: String,
     start: usize,
+    depth: usize,
 }
 
 fn top_level_sqlserver_tokens(sql: &str) -> Vec<SqlServerToken> {
+    sqlserver_tokens(sql, 0)
+}
+
+/// Words outside comments, literals and delimited identifiers, down to `max_depth` parentheses.
+fn sqlserver_tokens(sql: &str, max_depth: usize) -> Vec<SqlServerToken> {
     let mut tokens = Vec::new();
     let mut i = 0;
     let mut depth = 0usize;
@@ -2277,13 +2283,13 @@ fn top_level_sqlserver_tokens(sql: &str) -> Vec<SqlServerToken> {
             i += ch.len_utf8();
             continue;
         }
-        if depth == 0 && is_sqlserver_token_start(ch) {
+        if depth <= max_depth && is_sqlserver_token_start(ch) {
             let start = i;
             i += ch.len_utf8();
             while i < sql.len() && is_sqlserver_token_part(next_char(sql, i)) {
                 i += next_char(sql, i).len_utf8();
             }
-            tokens.push(SqlServerToken { text: sql[start..i].to_ascii_uppercase(), start });
+            tokens.push(SqlServerToken { text: sql[start..i].to_ascii_uppercase(), start, depth });
             continue;
         }
         i += ch.len_utf8();
@@ -5202,7 +5208,8 @@ fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
         let tokens = top_level_sqlserver_tokens(statement);
         let starts_with_dml = starts_with_executable_sql_keyword(statement, &["INSERT", "UPDATE", "DELETE", "MERGE"]);
         if starts_with_dml {
-            return sqlserver_dml_precedes_result_set(&tokens);
+            return tokens.iter().any(|token| matches!(token.text.as_str(), "SELECT" | "EXEC" | "EXECUTE"))
+                && sqlserver_dml_precedes_result_set(statement);
         }
         let starts_with_cte_dml = tokens.first().is_some_and(|token| token.text == "WITH")
             && tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"));
@@ -5217,17 +5224,23 @@ fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
 /// T-SQL does not need a semicolon between statements, so text that starts with a write may
 /// still end with a query, as in `UPDATE ... SELECT ...`. A top-level SELECT or EXEC belongs
 /// to the write only when it supplies the rows of an INSERT.
-fn sqlserver_dml_precedes_result_set(tokens: &[SqlServerToken]) -> bool {
+fn sqlserver_dml_precedes_result_set(sql: &str) -> bool {
     let mut insert_needs_source = false;
-    let mut previous = "";
-    for token in tokens {
-        let text = token.text.as_str();
-        match text {
-            "INSERT" => insert_needs_source = true,
-            "VALUES" => insert_needs_source = false,
-            "SELECT" if matches!(previous, "UNION" | "ALL" | "EXCEPT" | "INTERSECT") => {}
-            "SELECT" | "EXEC" | "EXECUTE" if insert_needs_source => insert_needs_source = false,
-            "SELECT" | "EXEC" | "EXECUTE" => return true,
+    let mut previous = String::new();
+    for SqlServerToken { text, start, depth } in sqlserver_tokens(sql, usize::MAX) {
+        // `@select` and `#select` are names, not keywords.
+        if sql[..start].ends_with(['@', '#']) {
+            previous.clear();
+            continue;
+        }
+        match (depth, text.as_str()) {
+            (0, "INSERT") => insert_needs_source = true,
+            (0, "VALUES") => insert_needs_source = false,
+            (0, "SELECT") if matches!(previous.as_str(), "UNION" | "ALL" | "EXCEPT" | "INTERSECT") => {}
+            // The source may be parenthesized: `INSERT INTO t (id) (SELECT ...)`.
+            (_, "SELECT") if insert_needs_source && previous != "TOP" => insert_needs_source = false,
+            (0, "EXEC" | "EXECUTE") if insert_needs_source => insert_needs_source = false,
+            (0, "SELECT" | "EXEC" | "EXECUTE") => return true,
             _ => {}
         }
         previous = text;
@@ -7204,6 +7217,12 @@ mod tests {
             "INSERT INTO dbo.users EXEC dbo.list_users\nSELECT id FROM dbo.users",
             "UPDATE dbo.users SET active = 0\nINSERT INTO dbo.audit SELECT 1\nSELECT id FROM dbo.audit",
             "UPDATE dbo.users SET active = 0\nEXEC dbo.list_users",
+            "UPDATE dbo.users SET active = 0 WHERE id >= ALL (SELECT id FROM dbo.source)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users(id) SELECT 1 UNION ALL (SELECT 2)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users(id) (SELECT id FROM dbo.source)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users ((SELECT 1))\nEXEC dbo.list_users",
+            "INSERT INTO dbo.users SELECT id FROM #insert\nSELECT id FROM dbo.users",
+            "UPDATE dbo.users SET active = @all\nSELECT id FROM dbo.users",
         ] {
             assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
         }
@@ -7217,6 +7236,10 @@ mod tests {
             "INSERT INTO dbo.users EXECUTE dbo.list_users",
             "UPDATE dbo.users SET note = 'SELECT 1', [select] = 1 WHERE id IN (SELECT id FROM dbo.source)",
             "UPDATE dbo.users SET active = 0\nINSERT INTO dbo.audit SELECT 1\nDELETE dbo.source",
+            "INSERT INTO dbo.users(id) (SELECT 1) UNION ALL (SELECT 2)",
+            "INSERT TOP ((SELECT 5)) INTO dbo.users SELECT id FROM dbo.source",
+            "INSERT INTO #select SELECT id FROM dbo.source",
+            "UPDATE #select SET active = @exec",
             "MERGE dbo.users AS t USING (SELECT 1 AS id) AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET active = 0 WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);",
         ] {
             assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
@@ -9374,6 +9397,8 @@ mod tests {
             ("INSERT INTO #writes VALUES (13)", 1, vec![11, 13]),
             ("INSERT INTO #writes SELECT 14 UNION ALL SELECT 15", 2, vec![11, 13, 14, 15]),
             ("INSERT INTO #writes EXEC (N'SELECT 16')", 1, vec![11, 13, 14, 15, 16]),
+            ("INSERT INTO #writes (id) (SELECT 17)", 1, vec![11, 13, 14, 15, 16, 17]),
+            ("DELETE #writes WHERE id >= ALL (SELECT id FROM #writes)", 1, vec![11, 13, 14, 15, 16]),
         ] {
             let batch = format!("{write}\nSELECT id FROM #writes ORDER BY id");
             let results = super::execute_batch_with_max_rows(&mut client, &batch, Some(200)).await.unwrap();

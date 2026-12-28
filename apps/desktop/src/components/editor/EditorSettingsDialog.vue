@@ -220,6 +220,7 @@ import {
   saveSnippetSavedToken,
   saveSnippetSavedPassphrase,
   saveSnippetSyncId,
+  initializeSnippetSyncId,
   retrySnippetLegacyCleanup,
   snippetSyncDownload,
   snippetSyncInspect,
@@ -269,13 +270,15 @@ import {
   type S3Config,
 } from "@/lib/backend/api";
 import type { DesktopSettings } from "@/lib/backend/tauri";
+import { prepareManualSnippetSync } from "@/composables/useSnippetAutoUpload";
 import {
   MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES,
+  isSnippetAutoUploadProtected,
   normalizedSnippetAutoUploadInterval,
   readSnippetAutoUploadConfig,
   readSnippetLastSuccessfulUpload,
   readSnippetRemoteContentHash,
-  snippetRemoteContentHashKey,
+  SNIPPET_VERSION_CHANGED_EVENT,
   SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT,
   SNIPPET_LAST_UPLOAD_CHANGED_EVENT,
   writeSnippetAutoUploadFields,
@@ -283,7 +286,6 @@ import {
   writeSnippetSyncSecretPreferences,
   writeSnippetLastSuccessfulUpload,
   writeSnippetAutoUploadSelection,
-  writeSnippetRemoteContentHash,
   withSnippetSyncLock,
 } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import { createModifierDoubleTapShortcutController } from "@/lib/editor/modifierDoubleTapShortcut";
@@ -6222,7 +6224,7 @@ const snippetHasSavedToken = ref(false);
 const snippetPassphrase = ref("");
 const snippetRememberPassphrase = ref(localStorage.getItem(snippetPassphrasePreferenceKey()) === "true");
 const snippetHasSavedPassphrase = ref(false);
-const snippetRemoteContentHashCache = ref(new Map<string, string | null>());
+const snippetRemoteContentHash = ref<string>();
 const initialSnippetAutoUploadConfig = readSnippetAutoUploadConfig();
 const snippetAutoUploadEnabled = ref(initialSnippetAutoUploadConfig.enabled);
 const snippetAutoUploadIntervalMinutes = ref(initialSnippetAutoUploadConfig.intervalMinutes);
@@ -6262,6 +6264,9 @@ const snippetLastUploadDisplay = computed(() => {
   return t("settings.syncSnippetLastSuccessfulUpload", { time });
 });
 const legacySnippetId = ref("");
+watch(snippetId, (id) => {
+  if (id.trim() !== legacySnippetId.value) legacySnippetId.value = "";
+});
 const pendingLegacyCleanupId = ref("");
 const snippetSyncSettingsLoading = ref(true);
 
@@ -6304,20 +6309,29 @@ const snippetAutoUploadRequirements = computed(() => {
   if (!snippetHasSavedPassphrase.value) requirements.push(t("settings.syncSnippetAutoUploadMissingPassphrase"));
 
   const id = snippetId.value.trim();
-  if (!id) {
-    requirements.push(t("settings.syncSnippetAutoUploadMissingSnippet"));
-  } else {
-    const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-    const hashKey = snippetRemoteContentHashKey(snippetProvider.value, instanceUrl, id);
-    const hashCache = snippetRemoteContentHashCache.value;
-    const remoteContentHash = hashCache.has(hashKey) ? hashCache.get(hashKey) : readSnippetRemoteContentHash(snippetProvider.value, instanceUrl, id);
-    if (!remoteContentHash) requirements.push(t("settings.syncSnippetAutoUploadMissingBaseline"));
-  }
+  if (!id) requirements.push(t("settings.syncSnippetAutoUploadMissingSnippet"));
+  else if (!snippetRemoteContentHash.value) requirements.push(t("settings.syncSnippetAutoUploadMissingBaseline"));
   return requirements;
 });
-const snippetAutoUploadReady = computed(() => !snippetSyncSettingsLoading.value && snippetAutoUploadRequirements.value.length === 0);
+const snippetAutoUploadProtected = ref(false);
+function refreshSnippetProtection() {
+  const id = snippetId.value.trim();
+  snippetRemoteContentHash.value = id ? readSnippetRemoteContentHash(snippetProvider.value, activeSnippetInstanceUrl.value, id) : undefined;
+  snippetAutoUploadProtected.value = !!id && isSnippetAutoUploadProtected(snippetProvider.value, activeSnippetInstanceUrl.value, id);
+}
+watch([snippetProvider, activeSnippetInstanceUrl, snippetId], refreshSnippetProtection);
+// The instance switch may still belong to another snippet. Show the effective
+// state for this ID without writing to the switch on a failed ID recheck.
+const snippetAutoUploadChecked = computed({
+  get: () => snippetAutoUploadEnabled.value && !snippetAutoUploadProtected.value,
+  set: (value: boolean) => {
+    snippetAutoUploadEnabled.value = value;
+  },
+});
+const snippetAutoUploadReady = computed(() => !snippetSyncSettingsLoading.value && !snippetAutoUploadProtected.value && snippetAutoUploadRequirements.value.length === 0);
 const snippetAutoUploadSetupHint = computed(() => {
   if (snippetSyncSettingsLoading.value) return t("settings.syncSnippetAutoUploadChecking");
+  if (snippetAutoUploadProtected.value) return t("settings.syncSnippetAutoUploadProtected");
   return t("settings.syncSnippetAutoUploadNeedsSetup", {
     requirements: snippetAutoUploadRequirements.value.join(t("settings.syncSnippetAutoUploadRequirementSeparator")),
   });
@@ -6339,15 +6353,6 @@ function currentSnippetConfig(replaceLegacySnippet = false): SnippetSyncConfig {
 
 function currentSnippetAccountConfig(): SnippetSyncConfig {
   return { ...currentSnippetConfig(), token: undefined };
-}
-
-function persistSnippetRemoteContentHash(snippetId: string, remoteContentHash: string | undefined) {
-  const provider = snippetProvider.value;
-  const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-  writeSnippetRemoteContentHash(provider, instanceUrl, snippetId, remoteContentHash);
-  const cache = new Map(snippetRemoteContentHashCache.value);
-  cache.set(snippetRemoteContentHashKey(provider, instanceUrl, snippetId), remoteContentHash || null);
-  snippetRemoteContentHashCache.value = cache;
 }
 
 async function refreshSnippetTokenStatus() {
@@ -6386,8 +6391,16 @@ async function refreshSnippetSyncSettings(provider = snippetProvider.value, inst
     }
     const legacyId = provider === "gitlab" ? undefined : localStorage.getItem(`dbx-snippet-id-${provider}`)?.trim();
     if (legacyId) {
-      await saveSnippetSyncId(provider, legacyId);
+      const initialized = await initializeSnippetSyncId(provider, legacyId);
       localStorage.removeItem(`dbx-snippet-id-${provider}`);
+      if (!initialized) {
+        const current = await snippetSyncSettings(provider);
+        if (isCurrent()) {
+          snippetId.value = current.snippetId || "";
+          pendingLegacyCleanupId.value = current.legacyCleanupRequiredId || "";
+        }
+        return;
+      }
     }
     if (!isCurrent()) return;
     snippetId.value = legacyId || "";
@@ -6403,9 +6416,11 @@ async function refreshSnippetSyncSettings(provider = snippetProvider.value, inst
 
 async function persistSnippetSyncId() {
   const id = snippetId.value.trim();
-  const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-  await saveSnippetSyncId(snippetProvider.value, id || undefined, instanceUrl);
-  if (!id || !readSnippetRemoteContentHash(snippetProvider.value, instanceUrl, id)) snippetAutoUploadEnabled.value = false;
+  const provider = snippetProvider.value;
+  const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
+  await saveSnippetSyncId(provider, id || undefined, instanceUrl);
+  if (provider !== snippetProvider.value || (provider === "gitlab" && instanceUrl !== activeSnippetInstanceUrl.value) || id !== snippetId.value.trim()) return;
+  if (!id || !readSnippetRemoteContentHash(provider, instanceUrl, id) || isSnippetAutoUploadProtected(provider, instanceUrl, id)) snippetAutoUploadEnabled.value = false;
 }
 
 function commitSnippetInstance() {
@@ -6505,33 +6520,70 @@ async function clearSnippetSavedPassphrase() {
   }
 }
 
-function syncSnippetPreferences() {
+function syncSnippetAutoUploadState() {
+  refreshSnippetProtection();
   const config = readSnippetAutoUploadConfig();
+  const target = currentSnippetAccountConfig();
+  if (config.provider !== target.provider || config.instanceUrl !== target.instanceUrl) return;
   snippetAutoUploadEnabled.value = config.enabled;
   snippetAutoUploadIntervalMinutes.value = config.intervalMinutes;
+}
+
+function onSnippetAutoUploadStorage(event: StorageEvent) {
+  if (event.key !== null && !event.key.startsWith("dbx-snippet-auto-upload-")) return;
+  // Other windows update storage without emitting this window's config event.
+  syncSnippetAutoUploadState();
+}
+
+function syncSnippetPreferences() {
+  syncSnippetAutoUploadState();
   const secretPreferences = readSnippetSyncSecretPreferences(snippetProvider.value, activeSnippetInstanceUrl.value);
   snippetIncludeSecrets.value = secretPreferences.includeSecrets;
   snippetRestoreSecrets.value = secretPreferences.restoreSecrets;
 }
 
-async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate" | "cleanup", action: () => Promise<string>, persistCurrentSnippetId = true) {
+function isCurrentSnippetTarget(target: SnippetSyncConfig) {
+  const current = currentSnippetAccountConfig();
+  return current.provider === target.provider && current.instanceUrl === target.instanceUrl && current.snippetId === target.snippetId;
+}
+
+function requireActiveSnippetAccount(target: SnippetSyncConfig) {
+  const active = readSnippetAutoUploadConfig();
+  if (active.provider !== target.provider || active.instanceUrl !== target.instanceUrl) {
+    throw new Error(t("settings.syncSnippetTargetChanged"));
+  }
+}
+
+async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate" | "cleanup", action: () => Promise<string>, persistCurrentTarget = true) {
+  const target = currentSnippetAccountConfig();
+  const isCurrentTarget = () => isCurrentSnippetTarget(target);
   snippetBusy.value = kind;
   snippetMessage.value = "";
   snippetError.value = false;
   try {
     await withSnippetSyncLock(async () => {
-      localStorage.setItem("dbx-snippet-provider", snippetProvider.value);
+      if (!isCurrentTarget()) return;
+      if (kind === "migrate" || kind === "cleanup") requireActiveSnippetAccount(target);
       localStorage.setItem(snippetPreferenceKey(), String(snippetRememberToken.value));
-      if (persistCurrentSnippetId) await persistSnippetSyncId();
+      if (persistCurrentTarget) {
+        localStorage.setItem("dbx-snippet-provider", snippetProvider.value);
+        await persistSnippetSyncId();
+      }
+      if (!isCurrentTarget()) return;
       await applySnippetTokenPreference();
+      if (!isCurrentTarget()) return;
       await applySnippetPassphrasePreference();
+      if (!isCurrentTarget()) return;
       snippetMessage.value = await action();
     });
   } catch (e: any) {
-    snippetMessage.value = e?.message || String(e);
-    if (kind === "upload" && snippetMessage.value.includes("legacy unencrypted DBX snapshot")) {
-      legacySnippetId.value = snippetId.value.trim();
+    const message = e?.message || String(e);
+    if (kind === "upload" && message.includes("legacy unencrypted DBX snapshot")) {
+      // A late legacy error must never offer migration for another snippet.
+      if (!isCurrentTarget()) return;
+      legacySnippetId.value = target.snippetId || "";
     }
+    snippetMessage.value = message;
     snippetError.value = true;
   } finally {
     snippetBusy.value = "";
@@ -6559,20 +6611,42 @@ async function uploadSnippetSnapshot() {
   });
 }
 
+// The dialog has already saved the source ID. If another window changed or
+// cleared it, refresh the displayed target instead of submitting an old action.
+async function verifyLegacySnippetTarget(config: SnippetSyncConfig, cleanupId?: string) {
+  const saved = await snippetSyncSettings(config.provider, config.instanceUrl);
+  if (!isCurrentSnippetTarget(config)) return false;
+  requireActiveSnippetAccount(config);
+  const savedId = saved.snippetId?.trim() || "";
+  if (savedId === (config.snippetId ?? "") && (cleanupId ? saved.legacyCleanupRequiredId === cleanupId : !!savedId)) return true;
+  snippetId.value = savedId;
+  legacySnippetId.value = "";
+  pendingLegacyCleanupId.value = saved.legacyCleanupRequiredId || "";
+  throw new Error(t("settings.syncSnippetTargetChanged"));
+}
+
 async function migrateLegacySnippet() {
   const id = legacySnippetId.value;
-  if (!id || !window.confirm(t("settings.syncSnippetMigrateLegacyConfirm", { id }))) return;
+  if (!id || id !== snippetId.value.trim() || !window.confirm(t("settings.syncSnippetMigrateLegacyConfirm", { id }))) return;
   await runSnippetAction(
     "migrate",
     async () => {
       const config = currentSnippetConfig(true);
-      config.snippetId = id;
-      const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, snippetIncludeSecrets.value, snippetSecretsPassphrase.value || undefined);
+      if (!(await verifyLegacySnippetTarget(config)) || legacySnippetId.value !== id) return "";
+      const recordUpload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+      const includeSecrets = snippetIncludeSecrets.value;
+      const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, includeSecrets, snippetSecretsPassphrase.value || undefined);
+      if (!(await recordUpload(summary, includeSecrets))) {
+        // The server may have already created a replacement and removed the
+        // original. Preserve the receipt without changing the current selection.
+        if (!isCurrentSnippetTarget(config)) return "";
+        const created = summary.provider === config.provider && summary.snippetId && summary.snippetId !== config.snippetId;
+        const receipt = created ? t("settings.syncSnippetMigrateLegacyCreated", { id: summary.snippetId }) : "";
+        const cleanup = created && summary.legacyCleanupRequiredId === id ? t("settings.syncSnippetMigrateLegacyCleanupRequired", { id }) : "";
+        throw new Error([receipt, cleanup, t("settings.syncSnippetTargetChanged")].filter(Boolean).join(" "));
+      }
       snippetId.value = summary.snippetId;
-      await persistSnippetSyncId();
-      persistSnippetRemoteContentHash(summary.snippetId, summary.remoteContentHash);
-      const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-      writeSnippetLastSuccessfulUpload(snippetProvider.value, instanceUrl, summary.snippetId);
+      writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
       legacySnippetId.value = "";
       pendingLegacyCleanupId.value = summary.legacyCleanupRequiredId || "";
       if (!summary.legacyCleanupRequiredId) {
@@ -6587,15 +6661,25 @@ async function migrateLegacySnippet() {
 async function retryLegacySnippetCleanup() {
   const id = pendingLegacyCleanupId.value;
   if (!id) return;
-  await runSnippetAction("cleanup", async () => {
-    const settings = await retrySnippetLegacyCleanup(currentSnippetConfig());
-    if (settings.snippetId) snippetId.value = settings.snippetId;
-    pendingLegacyCleanupId.value = settings.legacyCleanupRequiredId || "";
-    if (settings.legacyCleanupRequiredId) {
-      throw new Error(t("settings.syncSnippetMigrateLegacyCleanupRequired", { id: settings.legacyCleanupRequiredId }));
-    }
-    return t("settings.syncSnippetLegacyCleanupSuccess", { id });
-  });
+  await runSnippetAction(
+    "cleanup",
+    async () => {
+      const config = currentSnippetConfig();
+      if (!(await verifyLegacySnippetTarget(config, id)) || pendingLegacyCleanupId.value !== id) return "";
+      const settings = await retrySnippetLegacyCleanup(config, id);
+      if (!isCurrentSnippetTarget(config)) return "";
+      requireActiveSnippetAccount(config);
+      if ((settings.snippetId?.trim() || undefined) !== config.snippetId || (settings.legacyCleanupRequiredId && settings.legacyCleanupRequiredId !== id)) {
+        throw new Error(t("settings.syncSnippetTargetChanged"));
+      }
+      pendingLegacyCleanupId.value = settings.legacyCleanupRequiredId || "";
+      if (settings.legacyCleanupRequiredId) {
+        throw new Error(t("settings.syncSnippetMigrateLegacyCleanupRequired", { id: settings.legacyCleanupRequiredId }));
+      }
+      return t("settings.syncSnippetLegacyCleanupSuccess", { id });
+    },
+    false,
+  );
 }
 
 async function downloadSnippetSnapshot() {
@@ -7050,35 +7134,57 @@ async function confirmSyncSelection(selection: SyncSelection) {
   }
 
   if (syncMethodTab.value === "snippet") {
+    // Opening the selection dialog already persisted this target. Repeating
+    // that write on confirmation would overwrite a newer choice in another window.
     if (syncSelectionMode.value === "upload") {
       snippetIncludeSecrets.value = selection.includeSecrets;
-      await runSnippetAction("upload", async () => {
-        const summary = await snippetSyncUpload(currentSnippetConfig(), settingsStore.editorSettings, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
-        snippetId.value = summary.snippetId;
-        await persistSnippetSyncId();
-        const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-        writeSnippetAutoUploadSelection(snippetProvider.value, instanceUrl, selection);
-        persistSnippetRemoteContentHash(summary.snippetId, summary.remoteContentHash);
-        writeSnippetLastSuccessfulUpload(snippetProvider.value, instanceUrl, summary.snippetId);
-        return t("settings.syncSnippetUploadSuccess", { bytes: summary.bytes, id: summary.snippetId });
-      });
+      await runSnippetAction(
+        "upload",
+        async () => {
+          const config = currentSnippetConfig();
+          const recordUpload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+          const includeSecrets = selection.includeSecrets;
+          const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, includeSecrets, includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
+          const message = t("settings.syncSnippetUploadSuccess", { bytes: summary.bytes, id: summary.snippetId });
+          // The upload completed even if we could not verify the saved target.
+          // Keep the receipt (including a newly created ID) in the original dialog.
+          if (!(await recordUpload(summary, includeSecrets))) {
+            const sameUpload = summary.provider === config.provider && summary.snippetId && (!config.snippetId || config.snippetId === summary.snippetId);
+            return sameUpload && isCurrentSnippetTarget(config) ? message : "";
+          }
+          snippetId.value = summary.snippetId;
+          writeSnippetAutoUploadSelection(config.provider, config.instanceUrl, selection);
+          writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
+          return message;
+        },
+        false,
+      );
       return;
     }
     snippetRestoreSecrets.value = selection.includeSecrets;
-    await runSnippetAction("download", async () => {
-      const result = await snippetSyncDownload(currentSnippetConfig(), snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
-      persistSnippetRemoteContentHash(result.summary.snippetId, result.summary.remoteContentHash);
-      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
-      await applySyncedDesktopSettings(result.desktopSettings);
-      await connectionStore.initFromDisk();
-      await savedSqlStore.reloadFromStorage();
-      await tunnelProfileStore.refresh();
-      await settingsStore.reloadAiConfigs();
-      let message = t("settings.syncSnippetDownloadSuccess", { bytes: result.summary.bytes, id: result.summary.snippetId });
-      if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsSkipped")}`;
-      if (result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsApplied")}`;
-      return message;
-    });
+    await runSnippetAction(
+      "download",
+      async () => {
+        const config = currentSnippetConfig();
+        const recordDownload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+        const result = await snippetSyncDownload(config, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
+        const current = await recordDownload(result.summary, result.applySummary.encryptedSecretsPresent);
+        await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
+        await applySyncedDesktopSettings(result.desktopSettings);
+        await connectionStore.initFromDisk();
+        await savedSqlStore.reloadFromStorage();
+        await tunnelProfileStore.refresh();
+        await settingsStore.reloadAiConfigs();
+        // The data is already applied. Keep the receipt and the secrets
+        // outcome in the original dialog even if the active account changed.
+        if (!current && (!isCurrentSnippetTarget(config) || result.summary.provider !== config.provider || result.summary.snippetId !== config.snippetId)) return "";
+        let message = t("settings.syncSnippetDownloadSuccess", { bytes: result.summary.bytes, id: result.summary.snippetId });
+        if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsSkipped")}`;
+        if (result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsApplied")}`;
+        return message;
+      },
+      false,
+    );
     return;
   }
 
@@ -7429,6 +7535,8 @@ watch(
 onMounted(() => {
   syncSnippetPreferences();
   window.addEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetPreferences);
+  window.addEventListener(SNIPPET_VERSION_CHANGED_EVENT, refreshSnippetProtection);
+  window.addEventListener("storage", onSnippetAutoUploadStorage);
   window.addEventListener("blur", modifierDoubleTapRecorder.reset);
   document.addEventListener("visibilitychange", modifierDoubleTapRecorder.reset);
   window.addEventListener("pointerdown", modifierDoubleTapRecorder.cancel, true);
@@ -7453,6 +7561,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetPreferences);
+  window.removeEventListener(SNIPPET_VERSION_CHANGED_EVENT, refreshSnippetProtection);
+  window.removeEventListener("storage", onSnippetAutoUploadStorage);
   window.removeEventListener("blur", modifierDoubleTapRecorder.reset);
   document.removeEventListener("visibilitychange", modifierDoubleTapRecorder.reset);
   window.removeEventListener("pointerdown", modifierDoubleTapRecorder.cancel, true);
@@ -13644,15 +13754,15 @@ LIMIT 100;</pre>
                     </div>
                     <div class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
                       <label class="flex items-center gap-2 text-xs">
-                        <input v-model="snippetAutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadEnabled" />
+                        <input v-model="snippetAutoUploadChecked" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadChecked" />
                         <span class="font-medium">{{ t("settings.syncSnippetAutoUpload") }}</span>
                       </label>
                       <div class="flex items-center gap-2">
                         <Label for="snippet-auto-upload-interval" class="text-xs text-muted-foreground">{{ t("settings.syncSnippetAutoUploadInterval") }}</Label>
-                        <Input id="snippet-auto-upload-interval" v-model.number="snippetAutoUploadIntervalMinutes" type="number" min="1" :max="MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!snippetAutoUploadEnabled" />
+                        <Input id="snippet-auto-upload-interval" v-model.number="snippetAutoUploadIntervalMinutes" type="number" min="1" :max="MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!snippetAutoUploadChecked" />
                         <span class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadMinutes") }}</span>
                       </div>
-                      <p class="text-xs text-muted-foreground" aria-live="polite">
+                      <p v-if="!snippetAutoUploadProtected" class="text-xs text-muted-foreground" aria-live="polite">
                         {{ snippetAutoUploadIntervalHint }}
                       </p>
                       <p class="text-xs text-muted-foreground">

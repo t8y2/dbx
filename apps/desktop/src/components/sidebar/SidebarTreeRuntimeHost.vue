@@ -309,7 +309,7 @@ import { batchTableEmptyFeedback, runBatchTableEmpty } from "@/lib/sidebar/batch
 import { runBatchTableTruncate } from "@/lib/table/batchTableTruncate";
 import { runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { FOREIGN_KEY_CHECKS_MODES, foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
-import type { SidebarDangerDialogSelect } from "@/lib/sidebar/sidebarDangerDialog";
+import type { SidebarDangerDialogOption, SidebarDangerDialogSelect } from "@/lib/sidebar/sidebarDangerDialog";
 import { buildSidebarDdlTemplateSql, formatSidebarDdlTemplateForDisplay } from "@/lib/sidebar/sidebarDdlTemplate";
 import { resolveSidebarDdlTargets } from "@/lib/sidebar/sidebarDdlTargets";
 import { sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
@@ -893,7 +893,7 @@ function batchForeignKeyChecksSelect(targets: readonly TreeNode[]): SidebarDange
 }
 
 /** Run one statement per target with the chosen FOREIGN_KEY_CHECKS on one session. */
-async function runSidebarForeignKeyChecksBatch<T>(scope: { connectionId: string; database: string }, plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void) {
+async function runSidebarForeignKeyChecksBatch<T>(scope: { connectionId: string; database: string }, plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void, batchOptions?: { continueOnError: boolean }) {
   const mode = batchForeignKeyChecks.value;
   if (mode === "default") throw new Error("Foreign key checks override is not selected");
   const clientSessionId = `foreign-key-checks:${uuid()}`;
@@ -908,6 +908,7 @@ async function runSidebarForeignKeyChecksBatch<T>(scope: { connectionId: string;
       },
     },
     (progress) => onProgress?.(progress.completed),
+    batchOptions,
   );
   return foreignKeyChecksTargetResults(plan, results);
 }
@@ -5610,9 +5611,14 @@ async function confirmBatchDrop() {
         source: t("production.sourceSidebar"),
         execute: async () => {
           if (foreignKeyScope) {
-            const outcome = await runSidebarForeignKeyChecksBatch(foreignKeyScope, plan, (completed) => {
-              batchDropProgress.value = { completed, total: targets.length };
-            });
+            const outcome = await runSidebarForeignKeyChecksBatch(
+              foreignKeyScope,
+              plan,
+              (completed) => {
+                batchDropProgress.value = { completed, total: targets.length };
+              },
+              { continueOnError: batchDropContinueOnError.value },
+            );
             return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
           }
           return runBatchTableDrop({

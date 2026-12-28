@@ -818,7 +818,7 @@ const batchTruncateDisplaySql = computed(() => foreignKeyChecksPreview(batchTrun
 const batchEmptyDisplaySql = computed(() => foreignKeyChecksPreview(batchEmptyPreviewSql.value, batchForeignKeyChecks.value, effectiveDatabaseType.value));
 
 /** Run one statement per row with the chosen FOREIGN_KEY_CHECKS on a single session. */
-async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void) {
+async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void, batchOptions?: { continueOnError: boolean }) {
   const mode = batchForeignKeyChecks.value;
   if (mode === "default") throw new Error("Foreign key checks override is not selected");
   const clientSessionId = `foreign-key-checks:${uuid()}`;
@@ -833,6 +833,7 @@ async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target:
       },
     },
     (progress) => onProgress?.(progress.completed),
+    batchOptions,
   );
   return foreignKeyChecksTargetResults(plan, results);
 }
@@ -4199,9 +4200,13 @@ async function confirmBatchDropTables() {
     batchSql = useForeignKeyChecks ? foreignKeyChecksPreview(plan.map(({ sql }) => sql).join("\n"), batchForeignKeyChecks.value, effectiveDatabaseType.value) : plan.map(({ sql }) => sql).join(";\n");
     const result = await executeObjectBrowserSqlWithProductionGuard(batchSql, async () => {
       if (useForeignKeyChecks) {
-        const outcome = await runObjectBrowserForeignKeyChecksBatch(plan, (completed) => {
-          batchDropProgress.value = { completed, total: targets.length };
-        });
+        const outcome = await runObjectBrowserForeignKeyChecksBatch(
+          plan,
+          (completed) => {
+            batchDropProgress.value = { completed, total: targets.length };
+          },
+          hasSelectedTablesOnly.value ? { continueOnError: batchDropContinueOnError.value } : undefined,
+        );
         return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
       }
       return runBatchTableDrop({
@@ -8748,7 +8753,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           <span class="text-xs leading-5 text-muted-foreground">{{ t("contextMenu.dropTableCascadeHint") }}</span>
         </span>
       </label>
-      <label v-if="selectedTableRows.length > 1 && !batchTriggerDropRequested" class="mb-3 flex items-start gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
+      <label v-if="selectedTableRows.length > 1 && hasSelectedTablesOnly && !batchTriggerDropRequested" class="mb-3 flex items-start gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
         <input v-model="batchDropContinueOnError" type="checkbox" class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-primary" :disabled="batchDropExecuting" />
         <span class="grid gap-0.5">
           <span class="font-medium text-foreground">{{ t("contextMenu.batchDropContinueOnError") }}</span>

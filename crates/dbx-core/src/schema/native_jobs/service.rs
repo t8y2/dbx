@@ -4,7 +4,7 @@ use crate::models::connection::{
     database_info_from_protocol_value, ConnectionConfig, DatabaseConnectionInfo, DatabaseType,
 };
 use crate::session_credentials::current_credential_owner;
-use dbx_sql::native_jobs::native_job_list_queries;
+use dbx_sql::native_jobs::native_job_list_queries_in_category;
 use dbx_types::native_jobs::{
     NativeJobCatalogSource, NativeJobContext, NativeJobEngine, NativeJobKind, NativeJobList, NativeJobListRequest,
     NativeJobScope, NativeJobSummary,
@@ -226,6 +226,12 @@ impl NativeJobRegistry {
         let mut partitions = BTreeMap::new();
         if let NativeJobMetadata::Available { value } = &details.snapshot.definition {
             let mut stable = value.clone();
+            // USER_SCHEDULER_JOBS reports the verified owner as DBX_OWNER; ALL/DBA use OWNER.
+            if engine == NativeJobEngine::Oracle && matches!(details.snapshot.job_ref, NativeJobRef::Scheduler { .. }) {
+                if let Some(owner) = stable.remove("DBX_OWNER") {
+                    stable.insert("OWNER".into(), owner);
+                }
+            }
             stable.retain(|name, _| {
                 !super::details::generated_definition_column(engine, &details.snapshot.job_ref, value, name)
             });
@@ -717,8 +723,22 @@ where
 {
     let (scope, kind, offset, limit) = (&request.scope, request.kind, request.offset, request.limit);
     let bound = state.native_jobs.context(state, scope)?;
-    let candidates =
-        native_job_list_queries(bound.context.engine, kind, request.schema.as_deref(), &request.filter, offset, limit)?;
+    let mut candidates = native_job_list_queries_in_category(
+        bound.context.engine,
+        kind,
+        request.schema.as_deref(),
+        &request.filter,
+        offset,
+        limit,
+        request.scheduler_category,
+    )?;
+    if !native_job_current_user_catalog_matches_scope(
+        bound.context.engine,
+        request.schema.as_deref(),
+        &bound.context.session_user,
+    ) {
+        candidates.retain(|candidate| candidate.coverage != NativeJobCatalogCoverage::CurrentUser);
+    }
     let mut unavailable_sources = state.native_jobs.unavailable_sources(scope);
     let section = tokio::select! {
         biased;
@@ -820,6 +840,7 @@ fn summaries(
             },
             enabled,
             job_type: text("JOB_TYPE"),
+            job_style: text("JOB_STYLE"),
             state: text("STATE"),
             next_run: row.get(if scheduler { "NEXT_RUN_DATE" } else { "NEXT_DATE" }).cloned(),
             comments: text(if engine == NativeJobEngine::Dameng && !scheduler { "DESCRIBE" } else { "COMMENTS" }),
@@ -852,19 +873,29 @@ pub async fn native_job_read_core(
     state: &AppState,
     target: &NativeJobRef,
 ) -> Result<dbx_types::native_jobs::NativeJobDetails, String> {
-    native_job_read_core_inner(state, target, true).await
+    native_job_read_in_page_core(state, target, None).await
+}
+
+pub async fn native_job_read_in_page_core(
+    state: &AppState,
+    target: &NativeJobRef,
+    page: Option<&dbx_types::native_jobs::NativeJobPageScope>,
+) -> Result<dbx_types::native_jobs::NativeJobDetails, String> {
+    native_job_read_core_inner(state, target, page, true).await
 }
 
 pub(super) async fn native_job_read_internal_core(
     state: &AppState,
     target: &NativeJobRef,
+    page: Option<&dbx_types::native_jobs::NativeJobPageScope>,
 ) -> Result<dbx_types::native_jobs::NativeJobDetails, String> {
-    native_job_read_core_inner(state, target, false).await
+    native_job_read_core_inner(state, target, page, false).await
 }
 
 async fn native_job_read_core_inner(
     state: &AppState,
     target: &NativeJobRef,
+    page: Option<&dbx_types::native_jobs::NativeJobPageScope>,
     interactive: bool,
 ) -> Result<dbx_types::native_jobs::NativeJobDetails, String> {
     target.validate().map_err(str::to_string)?;
@@ -882,7 +913,7 @@ async fn native_job_read_core_inner(
     } else {
         ensure_verified_read_pool(state, &bound, &pool_key, &pool).await.map_err(str::to_string)?;
     }
-    native_job_read_with_cancel(state, target, cancel.as_ref(), |query| {
+    native_job_read_with_cancel(state, target, page, cancel.as_ref(), |query| {
         execute_catalog_query(bound.context.engine, &pool, &target.scope().database, query, timeout)
     })
     .await
@@ -934,12 +965,26 @@ where
     Q: FnMut(NativeJobCatalogQuery) -> F,
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
 {
-    native_job_read_with_cancel(state, target, None, query).await
+    native_job_read_in_page_with(state, target, None, query).await
+}
+
+pub async fn native_job_read_in_page_with<Q, F>(
+    state: &AppState,
+    target: &NativeJobRef,
+    page: Option<&dbx_types::native_jobs::NativeJobPageScope>,
+    query: Q,
+) -> Result<dbx_types::native_jobs::NativeJobDetails, &'static str>
+where
+    Q: FnMut(NativeJobCatalogQuery) -> F,
+    F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
+{
+    native_job_read_with_cancel(state, target, page, None, query).await
 }
 
 async fn native_job_read_with_cancel<Q, F>(
     state: &AppState,
     target: &NativeJobRef,
+    page: Option<&dbx_types::native_jobs::NativeJobPageScope>,
     cancel: Option<&CancellationToken>,
     query: Q,
 ) -> Result<dbx_types::native_jobs::NativeJobDetails, &'static str>
@@ -949,18 +994,23 @@ where
 {
     target.validate()?;
     let bound = state.native_jobs.context(state, target.scope())?;
+    let include_current_user = native_job_current_user_catalog_matches_scope(
+        bound.context.engine,
+        page.map(|page| page.schema.as_str()),
+        &bound.context.session_user,
+    );
     let mut unavailable_sources = state.native_jobs.unavailable_sources(target.scope());
     let mut result = match cancel {
         Some(cancel) => tokio::select! {
             biased;
             _ = bound.lifecycle.cancellation().cancelled() => return Err("native_job_context_changed"),
             _ = cancel.cancelled() => return Err("native_job_read_canceled"),
-            result = super::details::read_native_job_details_with_hints(bound.context.engine, target, &mut unavailable_sources, query) => result?,
+            result = super::details::read_native_job_details_in_page_with(bound.context.engine, target, page, include_current_user, &mut unavailable_sources, query) => result?,
         },
         None => tokio::select! {
             biased;
             _ = bound.lifecycle.cancellation().cancelled() => return Err("native_job_context_changed"),
-            result = super::details::read_native_job_details_with_hints(bound.context.engine, target, &mut unavailable_sources, query) => result?,
+            result = super::details::read_native_job_details_in_page_with(bound.context.engine, target, page, include_current_user, &mut unavailable_sources, query) => result?,
         },
     };
     state.native_jobs.context(state, target.scope())?;

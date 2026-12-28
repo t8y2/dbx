@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { QueryResult } from "@/types/database";
-import { captureOracleDiagnosticTarget, collectOracleSessionDiagnostics, oracleLongOperationProgress, parseOracleCachedPlan } from "../oracleSessionDiagnostics";
-import type { SessionDiagnosticsSnapshot } from "../sessionDiagnostics";
+import { captureOracleDiagnosticTarget, collectOracleSessionDiagnostics, oracleLongOperationProgress, OracleDiagnosticSessionChangedError, parseOracleCachedPlan } from "../oracleSessionDiagnostics";
+import { emptySessionDiagnostics, mergeSessionDiagnostics, type SessionDiagnosticsSnapshot } from "../sessionDiagnostics";
 
 const sqlId = "0123456789abc";
 const session = { id: "17", serial: "8", instance: "2", container: "3", user: "APP'X", auditSession: "9007199254740993", logonTime: "2026-10-21 10:00:00" };
@@ -49,12 +49,39 @@ function result(rows: Record<string, unknown>[], extra: Partial<QueryResult> = {
   const columns = rows.length ? Object.keys(rows[0]) : [];
   return { columns, rows: rows.map((row) => columns.map((column) => row[column] as string | null)), affected_rows: 0, execution_time_ms: 1, ...extra };
 }
-function fixture(options: { rowError?: string; cursorError?: string; planError?: string; changedCursor?: boolean; sqlLength?: string; notCollected?: boolean; idle?: boolean; sqlSwitched?: boolean } = {}) {
+type SessionRow = Record<string, unknown>;
+function fixture(
+  options: {
+    rowError?: string;
+    cursorError?: string;
+    planError?: string;
+    changedCursor?: boolean;
+    sqlLength?: string;
+    notCollected?: boolean;
+    idle?: boolean;
+    sqlSwitched?: boolean;
+    liveSqlId?: string;
+    sessionMissing?: boolean;
+    sessionError?: string;
+    sessionRow?: (read: number) => SessionRow | null;
+    actualAfter?: SessionRow;
+    longOpsRow?: (read: number) => SessionRow | null;
+  } = {},
+) {
   let sessionReads = 0,
-    cursorReads = 0;
+    cursorReads = 0,
+    longOpsReads = 0;
+  const activeSqlId = options.liveSqlId ?? sqlId;
   const query = vi.fn(async (sql: string) => {
     if (sql.includes("PRODUCT_COMPONENT_VERSION")) return result([{ VERSION: "11.2.0.4.0" }]);
-    if (sql.includes("FROM GV$SESSION_LONGOPS")) return result([longop]);
+    if (sql.includes("FROM GV$SESSION_LONGOPS")) {
+      longOpsReads++;
+      if (options.longOpsRow) {
+        const row = options.longOpsRow(longOpsReads);
+        return result(row ? [row] : []);
+      }
+      return result([longop]);
+    }
     if (sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL")) {
       if (options.rowError) throw new Error(options.rowError);
       return result([{ STARTS: options.notCollected ? "0" : "2", OUTPUT_ROWS: "9" }]);
@@ -65,25 +92,129 @@ function fixture(options: { rowError?: string; cursorError?: string; planError?:
     }
     if (sql.includes("FROM GV$SESSION s")) {
       sessionReads++;
-      return result([{ ...live, ...(options.idle ? { SQL_ID: null, CHILD_NUMBER: null, SQL_EXEC_ID: null, SQL_EXEC_START: null } : {}), ...(options.sqlSwitched && sessionReads > 1 ? { SQL_ID: "fedcba9876543" } : {}) }]);
+      if (options.sessionError) throw new Error(options.sessionError);
+      if (options.sessionRow) {
+        const row = options.sessionRow(sessionReads);
+        return result(row ? [row] : []);
+      }
+      if (options.sessionMissing) return result([]);
+      if (options.actualAfter && sessionReads > 1) {
+        const actual = { ...session, ...live, SQL_ID: activeSqlId, ...options.actualAfter };
+        const matches =
+          sql.includes(`s.SID=${actual.id}`) &&
+          sql.includes(`s.SERIAL#=${actual.serial}`) &&
+          sql.includes(`s.INST_ID=${actual.instance}`) &&
+          sql.includes(`s.CON_ID=${actual.container}`) &&
+          sql.includes(`s.USERNAME='${String(actual.user).replaceAll("'", "''")}'`) &&
+          sql.includes(`s.AUDSID=${actual.auditSession}`) &&
+          sql.includes(`TO_CHAR(s.LOGON_TIME,'YYYY-MM-DD HH24:MI:SS')='${String(actual.logonTime)}'`);
+        if (!matches) return result([]);
+        return result([
+          {
+            SQL_ID: actual.SQL_ID ?? null,
+            CHILD_NUMBER: actual.CHILD_NUMBER ?? null,
+            SQL_EXEC_ID: actual.SQL_EXEC_ID ?? null,
+            SQL_EXEC_START: actual.SQL_EXEC_START ?? null,
+            EVENT: live.EVENT,
+            WAIT_CLASS: live.WAIT_CLASS,
+            STATE: live.STATE,
+            SECONDS_IN_WAIT: live.SECONDS_IN_WAIT,
+            BLOCKING_INSTANCE: live.BLOCKING_INSTANCE,
+            BLOCKING_SESSION: live.BLOCKING_SESSION,
+          },
+        ]);
+      }
+      return result([{ ...live, SQL_ID: activeSqlId, ...(options.idle ? { SQL_ID: null, CHILD_NUMBER: null, SQL_EXEC_ID: null, SQL_EXEC_START: null } : {}), ...(options.sqlSwitched && sessionReads > 1 ? { SQL_ID: "fedcba9876543" } : {}) }]);
     }
     if (sql.includes("FROM GV$SQL s")) {
       cursorReads++;
       if (options.cursorError) throw new Error(options.cursorError);
-      return result([{ ...cursor, ...(options.changedCursor && cursorReads > 2 ? { FIRST_LOAD_TIME: "new-generation" } : {}), ...(options.sqlLength ? { SOURCE_LENGTH: options.sqlLength } : {}) }]);
+      const queriedSqlId = sql.match(/SQL_ID='([a-z0-9]+)'/)?.[1] ?? activeSqlId;
+      return result([{ ...cursor, SQL_ID: queriedSqlId, ...(options.changedCursor && cursorReads > 2 ? { FIRST_LOAD_TIME: "new-generation" } : {}), ...(options.sqlLength ? { SOURCE_LENGTH: options.sqlLength } : {}) }]);
     }
     throw new Error(`Unexpected diagnostic query: ${sql}`);
   });
   const reader = { query, readCell: vi.fn(async (value: QueryResult, row: number, column: number) => String(value.rows[row]?.[column] ?? "")), stop: vi.fn(), close: vi.fn(), closed: Promise.resolve(), cleanupError: undefined };
-  const snapshot: Partial<SessionDiagnosticsSnapshot> = {};
-  return { reader, query, snapshot, publish: (patch: Partial<SessionDiagnosticsSnapshot>) => Object.assign(snapshot, patch) };
+  const state = { value: emptySessionDiagnostics("oracle") as SessionDiagnosticsSnapshot };
+  return {
+    reader,
+    query,
+    get snapshot() {
+      return state.value;
+    },
+    publish: (patch: Partial<SessionDiagnosticsSnapshot>) => {
+      state.value = mergeSessionDiagnostics(state.value, patch);
+    },
+  };
 }
 
 describe("Oracle session-linked diagnostics", () => {
   it("does not attach a new SQL to an idle row selected before that SQL began", async () => {
     const f = fixture();
-    await expect(captureOracleDiagnosticTarget({ ...session, sqlId: "" }, 19, f.reader)).rejects.toThrow("Selected session SQL changed");
+    const target = await captureOracleDiagnosticTarget({ ...session, sqlId: "" }, 19, f.reader);
+    expect(target).toMatchObject({ sqlId: "", sqlSnapshotChanged: true });
     expect(f.query).toHaveBeenCalledOnce();
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot.stale).toBe(true);
+    expect(f.snapshot.sqlChanged).toBe(true);
+    expect(f.snapshot.waits).toMatchObject({ state: "ready" });
+    expect(f.snapshot.waits?.data?.rows[0]?.[0]).toBe("current_wait");
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.plan).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.metrics).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.longOperations?.data?.rows[0]?.[0]).toBe("session_sample");
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL s"))).toBe(false);
+  });
+
+  it("keeps session-level diagnostics when another SQL replaced the selected row SQL", async () => {
+    const nextSqlId = "fedcba9876543";
+    const f = fixture({ liveSqlId: nextSqlId });
+    const target = await captureOracleDiagnosticTarget({ ...session, sqlId }, 19, f.reader);
+    expect(target).toMatchObject({ sqlId, sqlSnapshotChanged: true, childNumber: "", sqlExecId: "" });
+    expect(target.cursor).toBeUndefined();
+    expect(f.query).toHaveBeenCalledOnce();
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot.stale).toBe(true);
+    expect(f.snapshot.sqlChanged).toBe(true);
+    expect(f.snapshot.identity).toMatchObject({ sqlId });
+    expect(f.snapshot.waits).toMatchObject({ state: "ready" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.plan).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.metrics).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.longOperations?.data?.rows[0]?.[0]).toBe("session_sample");
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL s") || sql.includes("FROM GV$SQL_PLAN"))).toBe(false);
+  });
+
+  it("does not return SQL data for a selected SQL when the session is now idle", async () => {
+    const f = fixture({ idle: true });
+    const target = await captureOracleDiagnosticTarget({ ...session, sqlId }, 19, f.reader);
+    expect(target).toMatchObject({ sqlId, sqlSnapshotChanged: true });
+    expect(f.query).toHaveBeenCalledOnce();
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot.sqlChanged).toBe(true);
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.plan).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.metrics).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL s"))).toBe(false);
+  });
+
+  it("rejects the diagnosis with a session-changed error when the selected session identity no longer matches", async () => {
+    const f = fixture({ sessionMissing: true });
+    await expect(captureOracleDiagnosticTarget({ ...session, sqlId }, 19, f.reader)).rejects.toBeInstanceOf(OracleDiagnosticSessionChangedError);
+    expect(f.query).toHaveBeenCalledOnce();
+  });
+
+  it("explicitly captures the latest SQL when asked to diagnose it", async () => {
+    const nextSqlId = "fedcba9876543";
+    const f = fixture({ liveSqlId: nextSqlId });
+    const target = await captureOracleDiagnosticTarget({ ...session, sqlId }, 19, f.reader, "latest");
+    expect(target).toMatchObject({ sqlId: nextSqlId, sqlSnapshotChanged: false, childNumber: live.CHILD_NUMBER, sqlExecId: live.SQL_EXEC_ID });
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot.sqlChanged).toBe(false);
+    expect(f.snapshot.stale).toBe(false);
+    expect(f.snapshot.identity).toMatchObject({ sqlId: nextSqlId });
+    expect(f.snapshot.sql).toMatchObject({ state: "ready", data: { text: sqlText } });
+    expect(f.query.mock.calls.some(([sql]) => sql.includes(nextSqlId))).toBe(true);
   });
 
   it("keeps RAC/container/child identity and separates estimated rows from real cumulative counters", async () => {
@@ -91,6 +222,8 @@ describe("Oracle session-linked diagnostics", () => {
     const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
     await collectOracleSessionDiagnostics(target, f.reader, f.publish);
     expect(f.snapshot.sql).toMatchObject({ state: "ready", data: { text: sqlText, completeness: "complete" } });
+    expect(f.snapshot.sqlChanged).toBe(false);
+    expect(f.snapshot.stale).toBe(false);
     expect(f.snapshot.identity).toMatchObject({ instance: "2", container: "3", childNumber: "1", sqlExecId: live.SQL_EXEC_ID });
     expect(f.snapshot.plan?.data?.plan.nodes[0]?.rows).toBe("100");
     expect(f.snapshot.metrics?.data).toContainEqual(expect.objectContaining({ name: "executions", value: cursor.EXECUTIONS, scope: "cursor_cumulative" }));
@@ -156,15 +289,212 @@ describe("Oracle session-linked diagnostics", () => {
     expect(f.snapshot.waits?.state).toBe("ready");
   });
 
-  it("keeps the original cursor readable after the session moves to another SQL", async () => {
+  it("keeps session-level diagnostics and invalidates the SQL snapshot when the session moves to another SQL", async () => {
     const f = fixture({ sqlSwitched: true });
     const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    expect(target.cursor).toBeDefined();
+    const captureCursorReads = f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length;
     await collectOracleSessionDiagnostics(target, f.reader, f.publish);
     expect(f.snapshot.stale).toBe(true);
-    expect(f.snapshot.sql?.data?.text).toBe(sqlText);
+    expect(f.snapshot.sqlChanged).toBe(true);
+    expect(f.snapshot.sessionChanged).toBe(false);
+    expect(f.snapshot.waits).toMatchObject({ state: "ready" });
+    expect(f.snapshot.waits?.data?.rows[0]?.[0]).toBe("current_wait");
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.sql?.data).toBeUndefined();
+    expect(f.snapshot.plan).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.plan?.data).toBeUndefined();
+    expect(f.snapshot.metrics).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.metrics?.data).toBeUndefined();
+    expect(f.snapshot.longOperations?.data?.rows[0]?.[0]).toBe("session_sample");
+    expect(f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length).toBe(captureCursorReads);
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL_PLAN") || sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL"))).toBe(false);
+  });
+
+  it.each([
+    ["CHILD_NUMBER", { CHILD_NUMBER: "2" }],
+    ["SQL_EXEC_ID", { SQL_EXEC_ID: "9007199254740999" }],
+    ["SQL_EXEC_START", { SQL_EXEC_START: "2026-10-21T20:00:01" }],
+  ] as const)("invalidates the SQL snapshot when only %s changes after capture", async (_field, change) => {
+    const f = fixture({ actualAfter: change });
+    const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    expect(target.cursor).toBeDefined();
+    const captureCursorReads = f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length;
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot).toMatchObject({ stale: true, sqlChanged: true, sessionChanged: false });
+    expect(f.snapshot.waits).toMatchObject({ state: "ready" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.plan).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.metrics).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.longOperations?.data?.rows[0]?.[0]).toBe("session_sample");
+    expect(f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length).toBe(captureCursorReads);
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL_PLAN") || sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL"))).toBe(false);
+  });
+
+  it("does not bind a new execution of the same SQL_ID after capture", async () => {
+    const f = fixture({ actualAfter: { SQL_EXEC_ID: "9007199254740999", SQL_EXEC_START: "2026-10-21T20:00:01" } });
+    const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(target).toMatchObject({ sqlId, childNumber: "1", sqlExecId: live.SQL_EXEC_ID });
+    expect(f.snapshot).toMatchObject({ stale: true, sqlChanged: true });
+    expect(f.snapshot.waits).toMatchObject({ state: "ready" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.longOperations?.data?.rows[0]?.[0]).toBe("session_sample");
+  });
+
+  it("does not return SQL data after a captured SQL becomes empty", async () => {
+    const f = fixture({ actualAfter: { SQL_ID: null, CHILD_NUMBER: null, SQL_EXEC_ID: null, SQL_EXEC_START: null } });
+    const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    const captureCursorReads = f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length;
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot).toMatchObject({ stale: true, sqlChanged: true, sessionChanged: false });
+    expect(f.snapshot.waits).toMatchObject({ state: "ready" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.plan).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.metrics).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length).toBe(captureCursorReads);
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL_PLAN") || sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL"))).toBe(false);
+  });
+
+  it("discards previously displayed SQL-level data when a later refresh detects a SQL change", async () => {
+    const f = fixture({
+      sessionRow: (read) => (read <= 3 ? live : { ...live, SQL_ID: "fedcba9876543" }),
+    });
+    const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot.sql).toMatchObject({ state: "ready", data: { text: sqlText } });
     expect(f.snapshot.plan?.data?.binding).toBe("cursor");
-    expect(f.snapshot.waits?.reason).toBe("target_changed");
-    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SESSION_LONGOPS"))).toBe(false);
+    expect(f.snapshot.metrics?.data?.length).toBeGreaterThan(0);
+    expect(f.snapshot.waits?.state).toBe("ready");
+    const cursorReads = f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length;
+    const planReads = f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL_PLAN")).length;
+    const rowReads = f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL")).length;
+
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot).toMatchObject({ stale: true, sqlChanged: true, sessionChanged: false });
+    expect(f.snapshot.waits).toMatchObject({ state: "ready" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.sql?.data).toBeUndefined();
+    expect(f.snapshot.sql?.dataSampledAt).toBeUndefined();
+    expect(f.snapshot.plan).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.plan?.data).toBeUndefined();
+    expect(f.snapshot.metrics).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.metrics?.data).toBeUndefined();
+    expect(f.snapshot.longOperations?.data?.rows[0]?.[0]).toBe("session_sample");
+    expect(f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length).toBe(cursorReads);
+    expect(f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL_PLAN")).length).toBe(planReads);
+    expect(f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL")).length).toBe(rowReads);
+  });
+
+  it("does not issue SQL-level queries on repeated refresh after a SQL change", async () => {
+    const f = fixture({ actualAfter: { SQL_ID: "fedcba9876543", CHILD_NUMBER: "", SQL_EXEC_ID: "", SQL_EXEC_START: "" } });
+    const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    const sqlLevel = () => f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s") || sql.includes("FROM GV$SQL_PLAN") || sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL")).length;
+    const afterFirst = sqlLevel();
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(sqlLevel()).toBe(afterFirst);
+    expect(f.snapshot).toMatchObject({ stale: true, sqlChanged: true });
+    expect(f.snapshot.waits).toMatchObject({ state: "ready" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+  });
+
+  it("invalidates the SQL snapshot when the session switches SQL while long operations are sampled", async () => {
+    const f = fixture({
+      sessionRow: (read) => (read === 1 || read === 2 ? live : { ...live, SQL_ID: "fedcba9876543", SQL_EXEC_ID: "9007199254740999" }),
+    });
+    const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SESSION_LONGOPS"))).toBe(true);
+    expect(f.snapshot).toMatchObject({ stale: true, sqlChanged: true, sessionChanged: false });
+    expect(f.snapshot.waits).toMatchObject({ state: "ready" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.longOperations).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.longOperations?.data).toBeUndefined();
+  });
+
+  it("stops the diagnosis without reading cached cursors when the captured session disappears", async () => {
+    const f = fixture({ sessionRow: (read) => (read === 1 ? live : null) });
+    const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    expect(target.cursor).toBeDefined();
+    const captureCursorReads = f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length;
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot).toMatchObject({ stale: true, sessionChanged: true, sqlChanged: false });
+    expect(f.snapshot.waits).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.plan).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.metrics).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.longOperations).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length).toBe(captureCursorReads);
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL_PLAN") || sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL") || sql.includes("FROM GV$SESSION_LONGOPS"))).toBe(false);
+  });
+
+  it.each([
+    ["SERIAL#", { serial: "9" }],
+    ["AUDSID", { auditSession: "9007199254740994" }],
+    ["LOGON_TIME", { logonTime: "2026-10-21 10:00:01" }],
+    ["USERNAME", { user: "OTHER'X" }],
+  ] as const)("rejects a captured session whose %s changed while its cursor remains cached", async (_field, change) => {
+    const f = fixture({ actualAfter: change });
+    const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    expect(target.cursor).toBeDefined();
+    const captureCursorReads = f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length;
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot).toMatchObject({ stale: true, sessionChanged: true, sqlChanged: false });
+    expect(f.snapshot.waits).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.longOperations).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length).toBe(captureCursorReads);
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL_PLAN") || sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL") || sql.includes("FROM GV$SESSION_LONGOPS"))).toBe(false);
+  });
+
+  it("prioritizes a lost session identity over an earlier SQL snapshot change", async () => {
+    const f = fixture({
+      liveSqlId: "fedcba9876543",
+      sessionRow: (read) => (read === 1 ? { ...live, SQL_ID: "fedcba9876543" } : null),
+    });
+    const target = await captureOracleDiagnosticTarget({ ...session, sqlId }, 19, f.reader);
+    expect(target.sqlSnapshotChanged).toBe(true);
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot).toMatchObject({ stale: true, sessionChanged: true, sqlChanged: false });
+    expect(f.snapshot.waits).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.snapshot.longOperations).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL s") || sql.includes("FROM GV$SQL_PLAN") || sql.includes("FROM GV$SESSION_LONGOPS"))).toBe(false);
+  });
+
+  it("clears an earlier SQL snapshot change flag when the session read fails", async () => {
+    const f = fixture({ liveSqlId: "fedcba9876543" });
+    const target = await captureOracleDiagnosticTarget({ ...session, sqlId }, 19, f.reader);
+    expect(target.sqlSnapshotChanged).toBe(true);
+    const original = f.query.getMockImplementation()!;
+    f.query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM GV$SESSION s")) throw new Error("ORA-01031: insufficient privileges");
+      return original(sql);
+    });
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot).toMatchObject({ stale: true, sqlChanged: false, sessionChanged: false });
+    expect(f.snapshot.waits).toMatchObject({ state: "unavailable", reason: "permission_denied" });
+  });
+
+  it("reports an unreadable session as a read failure instead of a confirmed SQL switch", async () => {
+    const f = fixture({ sessionRow: (read) => (read === 1 ? live : null) });
+    const target = await captureOracleDiagnosticTarget(session, 19, f.reader);
+    const captureCursorReads = f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length;
+    const original = f.query.getMockImplementation()!;
+    f.query.mockImplementation(async (sql: string) => {
+      if (sql.includes("FROM GV$SESSION s")) throw new Error("ORA-01031: insufficient privileges");
+      return original(sql);
+    });
+    await collectOracleSessionDiagnostics(target, f.reader, f.publish);
+    expect(f.snapshot).toMatchObject({ stale: true, sqlChanged: false, sessionChanged: false });
+    expect(f.snapshot.waits).toMatchObject({ state: "unavailable", reason: "permission_denied" });
+    expect(f.snapshot.sql).toMatchObject({ state: "unavailable", reason: "permission_denied" });
+    expect(f.snapshot.plan).toMatchObject({ state: "unavailable", reason: "permission_denied" });
+    expect(f.snapshot.metrics).toMatchObject({ state: "unavailable", reason: "permission_denied" });
+    expect(f.snapshot.longOperations).toMatchObject({ state: "unavailable", reason: "permission_denied" });
+    expect(f.query.mock.calls.filter(([sql]) => sql.includes("FROM GV$SQL s")).length).toBe(captureCursorReads);
+    expect(f.query.mock.calls.some(([sql]) => sql.includes("FROM GV$SQL_PLAN") || sql.includes("FROM GV$SQL_PLAN_STATISTICS_ALL") || sql.includes("FROM GV$SESSION_LONGOPS"))).toBe(false);
   });
 
   it("labels long operations as execution-bound only with the complete execution identity", async () => {

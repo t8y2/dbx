@@ -1023,8 +1023,8 @@ const HIGH_FREQUENCY_KEYWORDS = new Set([
 
 // `apply` is intentionally absent: a bare `apply` is a perfectly valid table name
 // (issue #13829); only CROSS/OUTER APPLY is the table-source operator — see isApplyOperatorTrigger.
-const TABLE_TRIGGER_KEYWORDS = new Set(["from", "join", "update", "into", "table", "describe", "explain"]);
-const EXCLUSIVE_TABLE_TRIGGER_KEYWORDS = new Set(["from", "join", "update", "into"]);
+const TABLE_TRIGGER_KEYWORDS = new Set(["from", "join", "straight_join", "update", "into", "table", "describe", "explain"]);
+const EXCLUSIVE_TABLE_TRIGGER_KEYWORDS = new Set(["from", "join", "straight_join", "update", "into"]);
 const JOIN_MODIFIERS = new Set(["left", "right", "inner", "outer", "cross", "full", "natural"]);
 const JOIN_MODIFIER_KEYWORD_PHRASES = ["LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "FULL JOIN", "CROSS JOIN", "NATURAL JOIN", "LEFT OUTER JOIN", "RIGHT OUTER JOIN", "FULL OUTER JOIN"];
 const PAIRED_KEYWORD_PREFIXES_BY_FOLLOWING: Readonly<Record<string, ReadonlySet<string>>> = {
@@ -1861,6 +1861,7 @@ export interface SqlCompletionTable {
   target?: { schema?: string; name: string; type?: SqlObjectNavigationType };
   tableType?: string;
   detail?: string;
+  oraclePopupDetail?: string;
   applyName?: string;
   boost?: number;
   comment?: string | null;
@@ -1887,6 +1888,8 @@ export interface SqlCompletionColumn {
   sourceQualifierSql?: string;
   schema?: string;
   dataType?: string;
+  displayDataType?: string;
+  isPrimaryKey?: boolean;
   isNullable?: boolean;
   comment?: string | null;
 }
@@ -1906,6 +1909,8 @@ export interface SqlCompletionItem {
   filterText?: string;
   type: "keyword" | "table" | "column" | "snippet" | "function" | "schema" | "variable" | "sequence" | "text";
   detail?: string;
+  singleSourceColumnExpansion?: boolean;
+  popupSource?: { key: string; name: string; detail?: string; schema?: string; databaseScope?: string };
   info?: string | ((completion: Completion) => CompletionInfo | Promise<CompletionInfo>);
   apply?: string;
   sqlServerExecProcedure?: { name: string; schema?: string };
@@ -1959,6 +1964,10 @@ export interface SqlCompletionReferencedTable {
   database?: string;
   schema?: string;
   schemaQuoted?: boolean;
+  /** Physical PostgreSQL relation name, including SQL identifier folding. */
+  metadataName?: string;
+  /** Exact PostgreSQL catalog schema, or null for an unresolved same-name JOIN side. */
+  metadataSchema?: string | null;
   alias?: string;
   aliasSql?: string;
   columns?: string[];
@@ -2223,6 +2232,18 @@ export function buildSqlCompletionItems(
 }
 
 export function buildSqlCompletionItemsFromContext(context: SqlCompletionContext, input: SqlCompletionProviderInput): SqlCompletionItem[] {
+  if (input.databaseType === "postgres") {
+    const qualifiedNames = new Set(context.referencedTables.filter((table) => table.schema).map(postgresCompletionTableName));
+    const referencedTables = context.referencedTables.map((table) => {
+      if (table.columns || table.kind === "cte") return table;
+      // A synchronous request can have one resolved JOIN side and one pending
+      // search_path lookup. Never lend the pending alias the other side's columns.
+      const metadataName = postgresCompletionTableName(table);
+      const metadataSchema = postgresCompletionSchema(table, input.currentSchema) ?? input.columnsByTable.get(postgresCompletionCacheKey(table))?.[0]?.schema;
+      return { ...table, metadataName, metadataSchema: metadataSchema ?? (qualifiedNames.has(metadataName) ? null : undefined) };
+    });
+    context = { ...context, referencedTables };
+  }
   return new SqlCompletionProvider(context, input).build();
 }
 
@@ -2385,10 +2406,10 @@ class SqlCompletionProvider {
     }
 
     if (!context.exclusiveTableSuggestions && context.suggestColumns) {
-      this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables));
+      this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables, this.input.foreignKeysByTable));
       this.items.push(...buildSelectAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode));
-      this.items.push(...buildInsertAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.input.keywordCase, this.matchMode));
-      if ((this.input.sequenceCompletionEnabled ?? true) && (isOracleLikeDatabase(this.databaseType) || isSequenceCompletionDatabase(this.databaseType)) && context.qualifier && !completionQualifierIsReferencedTable(context)) {
+      this.items.push(...buildInsertAllColumnItems(context, this.columnsByTable, this.databaseType, this.t, this.dialect, this.input.keywordCase, this.matchMode));
+      if ((this.input.sequenceCompletionEnabled ?? true) && (isOracleLikeDatabase(this.databaseType) || isSequenceCompletionDatabase(this.databaseType)) && context.qualifier && !completionQualifierIsReferencedTable(context, this.databaseType)) {
         const profileObjects = driverProfileCompletionObjects(this.input.driverProfile, context);
         const allObjects = [...(this.input.objects ?? []), ...profileObjects];
         const hasKnownSequence = allObjects.some((object) => sequenceMatchesQualifier(object, context));
@@ -2521,6 +2542,7 @@ export function shouldAutoOpenSqlCompletion(sql: string, cursor: number, options
   if (context.suppressSqlServerTableAliasCompletion || context.showCreateTableTarget === "complete") return false;
   if (context.joinContinuation || context.updateContinuation) return true;
   if (previousChar === "(" && (context.insertTable || context.preferredValueKeywords?.length)) return true;
+  if (previousChar === "," && context.exclusiveTableSuggestions && /^\s*(?:[;)]|$)/.test(sql.slice(cursor, statementSpan.end))) return true;
   if (/[,;()[\]]/.test(previousChar)) return false;
   if (context.exclusiveTableSuggestions || context.exclusiveRoutineSuggestions || context.suggestTables) {
     return true;
@@ -2627,7 +2649,8 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
 
   const lastWord = last.kind === "word" ? last.normalized : "";
   const previousWord = tokens[tokens.length - 2]?.normalized;
-  const afterFrom = lastWord === "from" && active.from && (active.select || active.delete || active.update) && previousWord !== "distinct";
+  const nextTable = lastWord === "join" || lastWord === "straight_join" || (last.text === "," && isInTableListContext(statementPrefix, options.databaseType, options.parameterOptions));
+  const afterFrom = active.from && (active.select || active.delete || active.update) && ((lastWord === "from" && previousWord !== "distinct") || nextTable);
   const afterWhere = lastWord === "where" && ((active.from && (active.select || active.delete)) || active.update);
   if (afterFrom || afterWhere) {
     // A space inserted inside a gap before an existing token is a layout edit.
@@ -3783,7 +3806,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     referencedTables = normalizeUpdateReferencedTables(referencedTables, resolveSqlDialectId(options) === "sqlserver");
   }
   const tableAliasAfterCursor = hasTableAliasAfterCursor(sql, cursor);
-  const autoAliasTableCompletions = (lastWord === "from" || lastWord === "join" || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext) && !tableAliasAfterCursor;
+  const autoAliasTableCompletions = (lastWord === "from" || lastWord === "join" || lastWord === "straight_join" || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext) && !tableAliasAfterCursor;
   const sqlServerExecName = options.databaseType === "sqlserver" && /(?:^|[\s;)]|\*\/)exec(?:ute)?(?:\s+@[\p{ID_Start}_#][\p{ID_Continue}#$@]*\s*=)?$/iu.test(beforeToken);
   const exclusiveColumnSuggestions = !!qualifier && !exclusiveTableSuggestions && !insertInfo && !sqlServerExecName;
   const activePrefixIsCte = cteDefs.some((cte) => normalizeIdentifierPart(cte.name) === normalizeIdentifierPart(prefix));
@@ -4605,7 +4628,7 @@ function detectUpdateCompletionContext(beforeCursor: string, databaseType?: Data
   while (index < tokens.length) {
     const token = tokens[index];
     if (!token || token.depth !== 0 || (token.kind !== "word" && token.kind !== "quoted_identifier")) break;
-    parts.push(unquoteIdentifier(token.text));
+    parts.push(databaseType === "postgres" && token.kind === "word" ? token.text.toLowerCase() : unquoteIdentifier(token.text));
     index += 1;
     if (tokens[index]?.depth === 0 && tokens[index]?.text === ".") {
       index += 1;
@@ -6612,12 +6635,12 @@ function applySqlIdentifierCaseToName(name: string, identifierCase?: SqlKeywordC
  * bare table name is ambiguous across schemas. Shared by buildTableItems and
  * buildForeignKeyRelatedTableItems so both apply the same ambiguity signal.
  */
-function collectSchemasByTableName(tables: SqlCompletionTable[]): Map<string, Set<string>> {
+function collectSchemasByTableName(tables: SqlCompletionTable[], databaseType?: DatabaseType): Map<string, Set<string>> {
   const schemasByTableName = new Map<string, Set<string>>();
   for (const table of tables) {
-    const tableName = normalizeIdentifierPart(table.name);
+    const tableName = databaseType === "postgres" ? table.name : normalizeIdentifierPart(table.name);
     const schemas = schemasByTableName.get(tableName) ?? new Set<string>();
-    schemas.add(normalizeIdentifierPart(table.schema ?? ""));
+    schemas.add(databaseType === "postgres" ? (table.schema ?? "") : normalizeIdentifierPart(table.schema ?? ""));
     schemasByTableName.set(tableName, schemas);
   }
   return schemasByTableName;
@@ -6648,8 +6671,9 @@ function resolveTableSchemaQualification(
   // A bare table name is ambiguous when metadata contains the same name in multiple schemas.
   // Collision mode keeps Oracle's current-schema behavior and qualifies the
   // generic/PostgreSQL/SQL Server paths only when metadata is ambiguous.
-  const ambiguousTableName = !isOracleCompletionDatabase(databaseType) && (schemasByTableName.get(normalizeIdentifierPart(table.name))?.size ?? 0) > 1;
-  const schemaQualification = !!table.schema && (schemaQualificationMode === "always" || (schemaQualificationMode === "collision" && (oracleSchemaQualification || ambiguousTableName)));
+  const ambiguousTableName = !isOracleCompletionDatabase(databaseType) && (schemasByTableName.get(databaseType === "postgres" ? table.name : normalizeIdentifierPart(table.name))?.size ?? 0) > 1;
+  const publicOracleSynonym = isOracleCompletionDatabase(databaseType) && table.schema === "PUBLIC" && (table.type === "synonym" || table.tableType === "SYNONYM");
+  const schemaQualification = !!table.schema && !publicOracleSynonym && (schemaQualificationMode === "always" || (schemaQualificationMode === "collision" && (oracleSchemaQualification || ambiguousTableName)));
   const tableName = applySqlIdentifierCase(table.name, identifierCase, identifierDialect ?? dialect);
   const quotedTable = quoteCasedIdentifier(table.name, tableName, dialect);
   const defaultApplyName = schemaQualification && table.schema ? `${quoteCasedIdentifier(table.schema, applySqlIdentifierCase(table.schema, identifierCase, identifierDialect ?? dialect), dialect)}.${quotedTable}` : quotedTable;
@@ -6753,7 +6777,7 @@ function buildTableItems(
   const qualifierSchema = context.qualifierParts?.[context.qualifierParts.length - 1] ?? context.qualifier?.split(".").filter(Boolean).pop();
   const matchingTables = tables.filter((table) => matchesTableSearch(table, prefix, matchMode));
   // Ambiguity is decided among matching tables only.
-  const schemasByTableName = collectSchemasByTableName(matchingTables);
+  const schemasByTableName = collectSchemasByTableName(matchingTables, databaseType);
   return matchingTables
     .map((table) => {
       const qualifiedByContext = !!qualifierSchema && !!table.schema && normalizeIdentifierPart(qualifierSchema) === normalizeIdentifierPart(table.schema);
@@ -6777,13 +6801,27 @@ function buildTableItems(
       const comment = tableCompletionComment(table);
       const commentDetail = comment ? `→ ${comment}` : undefined;
       const tableDetail = table.detail ?? commentDetail;
-      const detail = tableDetail && schemaDetail ? `${schemaDetail}  ${tableDetail}` : (tableDetail ?? schemaDetail ?? (table.type === "table" ? undefined : table.type));
+      const tableKind = table.type === "table" ? undefined : table.type;
+      const sourceParts = [table.catalog, table.database, table.schema];
+      const sourceName = sourceParts.filter(Boolean).join(".");
+      const detail = tableDetail && schemaDetail ? `${schemaDetail}  ${tableDetail}` : (tableDetail ?? schemaDetail ?? tableKind);
       const nameMatches = matchesPrefix(table.name, prefix, matchMode);
       return {
         label: tableName,
         filterText: nameMatches ? undefined : comment || prefix,
         type: "table" as const,
         detail,
+        ...(sourceName
+          ? {
+              popupSource: {
+                key: JSON.stringify(sourceParts),
+                name: sourceName,
+                schema: table.schema,
+                databaseScope: JSON.stringify([table.catalog, table.database]),
+                detail: table.oraclePopupDetail ?? tableDetail ?? tableKind,
+              },
+            }
+          : {}),
         apply: formatTableAliasApply(applyName, alias),
         boost: computeTableBoost(table, prefix, matchMode) + 1000 + (table.boost ?? 0),
         comment,
@@ -6814,19 +6852,21 @@ function buildForeignKeyRelatedTableItems(
 ): SqlCompletionItem[] {
   if (!foreignKeysByTable || context.referencedTables.length === 0) return [];
   const candidates = new Map<string, { table: SqlCompletionTable; detail: string }>();
+  const candidateKey = (table: SqlCompletionTable) => (databaseType === "postgres" || isOracleCompletionDatabase(databaseType) ? JSON.stringify([table.schema, table.name]) : (table.schema?.toLowerCase() ?? "") + "." + table.name.toLowerCase());
   for (const ref of context.referencedTables) {
     for (const [ownerKey, foreignKeys] of foreignKeysByTable.entries()) {
-      const owner = foreignKeyOwnerFromKey(ownerKey);
+      const owner = foreignKeyOwnerFromKey(ownerKey, databaseType, currentSchema);
+      if (!owner) continue;
       for (const foreignKey of foreignKeys) {
-        if (referencedTableMatchesName(ref, owner.name, owner.schema)) {
-          const target = findCompletionTable(tables, foreignKey.ref_table, foreignKey.ref_schema);
+        if (referencedTableMatchesName(ref, owner.name, owner.schema, databaseType, currentSchema)) {
+          const target = findCompletionTable(tables, foreignKey.ref_table, foreignKey.ref_schema, databaseType);
           if (target && matchesTableSearch(target, context.prefix, matchMode)) {
-            candidates.set(`${target.schema ?? ""}.${target.name}`.toLowerCase(), { table: target, detail: `related by ${foreignKey.column} → ${qualifiedCompletionName(foreignKey.ref_table, foreignKey.ref_schema)}.${foreignKey.ref_column}` });
+            candidates.set(candidateKey(target), { table: target, detail: `related by ${foreignKey.column} → ${qualifiedCompletionName(foreignKey.ref_table, foreignKey.ref_schema)}.${foreignKey.ref_column}` });
           }
-        } else if (referencedTableMatchesName(ref, foreignKey.ref_table, foreignKey.ref_schema)) {
-          const target = findCompletionTable(tables, owner.name, owner.schema);
+        } else if (referencedTableMatchesName(ref, foreignKey.ref_table, foreignKey.ref_schema, databaseType, currentSchema)) {
+          const target = findCompletionTable(tables, owner.name, owner.schema, databaseType);
           if (target && matchesTableSearch(target, context.prefix, matchMode)) {
-            candidates.set(`${target.schema ?? ""}.${target.name}`.toLowerCase(), { table: target, detail: `related by ${qualifiedCompletionName(owner.name, owner.schema)}.${foreignKey.column} → ${foreignKey.ref_column}` });
+            candidates.set(candidateKey(target), { table: target, detail: `related by ${qualifiedCompletionName(owner.name, owner.schema)}.${foreignKey.column} → ${foreignKey.ref_column}` });
           }
         }
       }
@@ -6836,7 +6876,10 @@ function buildForeignKeyRelatedTableItems(
   // Reuse buildTableItems' ambiguity signal so FK candidates qualify with
   // `schema.table` exactly when regular candidates would. Built from the same
   // prefix-matching table set buildTableItems uses, keeping the two in lockstep.
-  const schemasByTableName = collectSchemasByTableName(tables.filter((table) => matchesTableSearch(table, context.prefix, matchMode)));
+  const schemasByTableName = collectSchemasByTableName(
+    tables.filter((table) => matchesTableSearch(table, context.prefix, matchMode)),
+    databaseType,
+  );
   const qualifierSchema = context.qualifierParts?.[context.qualifierParts.length - 1] ?? context.qualifier?.split(".").filter(Boolean).pop();
 
   return [...candidates.values()]
@@ -6870,8 +6913,29 @@ function buildForeignKeyRelatedTableItems(
     .sort(compareCompletionItems);
 }
 
-function foreignKeyOwnerFromKey(ownerKey: string): { name: string; schema?: string } {
-  const parts = ownerKey.split(".").filter(Boolean);
+function foreignKeyOwnerFromKey(ownerKey: string, databaseType?: DatabaseType, currentSchema?: string): { name: string; schema?: string } | null {
+  if (ownerKey.startsWith("oracle:[") || ownerKey.startsWith("oceanbase-oracle:[")) {
+    if (!isOracleCompletionDatabase(databaseType) || !ownerKey.startsWith(`${databaseType}:`)) return null;
+    // The reference is a JSON array followed by the session owner. Match the
+    // suffix first so dots and delimiters inside quoted identifiers stay intact.
+    const explicitOracleOwner = databaseType === "oracle" && ownerKey.endsWith(":null");
+    const suffix = explicitOracleOwner ? ":null" : `:${JSON.stringify(currentSchema ?? null)}`;
+    if (!ownerKey.endsWith(suffix)) return null;
+    try {
+      const reference = JSON.parse(ownerKey.slice(databaseType.length + 1, -suffix.length));
+      if (!Array.isArray(reference)) return null;
+      const [schema, name] = reference;
+      if (typeof name !== "string" || (schema !== null && typeof schema !== "string")) return null;
+      if (!schema && (explicitOracleOwner || !currentSchema)) return null;
+      return { name, schema: schema ?? currentSchema };
+    } catch {
+      return null;
+    }
+  }
+  const parts = ownerKey
+    .replace(/:quoted:s=[01]:t=[01]$/, "")
+    .split(".")
+    .filter(Boolean);
   const name = parts.pop() ?? ownerKey;
   const schema = parts.pop();
   return { name, schema };
@@ -6881,8 +6945,14 @@ function qualifiedCompletionName(name: string, schema?: string | null): string {
   return schema ? `${schema}.${name}` : name;
 }
 
-function findCompletionTable(tables: SqlCompletionTable[], name: string, schema?: string | null): SqlCompletionTable | undefined {
+function findCompletionTable(tables: SqlCompletionTable[], name: string, schema?: string | null, databaseType?: DatabaseType): SqlCompletionTable | undefined {
+  if (isOracleCompletionDatabase(databaseType)) {
+    if (schema) return tables.find((table) => table.name === name && table.schema === schema);
+    const matches = tables.filter((table) => table.name === name);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
   const normalizedName = normalizeIdentifierPart(name);
+  if (databaseType === "postgres") return tables.find((table) => table.name === name && (!schema || table.schema === schema));
   const normalizedSchema = schema ? normalizeIdentifierPart(schema) : undefined;
   return tables.find((table) => normalizeIdentifierPart(table.name) === normalizedName && (!normalizedSchema || !table.schema || normalizeIdentifierPart(table.schema) === normalizedSchema));
 }
@@ -6910,7 +6980,7 @@ function buildObjectItems(
   sequenceCompletionEnabled = true,
   matchMode: SqlCompletionMatchMode = "fuzzy",
 ): SqlCompletionItem[] {
-  if (completionQualifierIsReferencedTable(context)) return [];
+  if (completionQualifierIsReferencedTable(context, databaseType)) return [];
   const onlyProcedures = context.contextKind === "exec";
   const sqlServerExec = databaseType === "sqlserver" && onlyProcedures;
   const execQualifiers = sqlServerExec ? (context.qualifierParts ?? context.qualifier?.split(".") ?? []) : [];
@@ -7019,12 +7089,8 @@ function routineTypeBoost(type: SqlCompletionObject["type"], prioritizeFunctions
   return prioritizeFunctions ? 900 : 1800;
 }
 
-function completionQualifierIsReferencedTable(context: SqlCompletionContext): boolean {
-  if (!context.qualifier) return false;
-  const qualifier = context.qualifier;
-  const qualifierLower = qualifier.toLowerCase();
-  const qualifiedTarget = qualifiedTableTargetFromContext(context);
-  return context.referencedTables.some((table) => referencedTableMatchesColumnQualifier(table, qualifier, qualifierLower, qualifiedTarget));
+function completionQualifierIsReferencedTable(context: SqlCompletionContext, databaseType?: DatabaseType): boolean {
+  return !!context.qualifier && referencedTablesForColumns(context, databaseType).length > 0;
 }
 
 function sequenceMatchesQualifier(object: SqlCompletionObject, context: SqlCompletionContext): boolean {
@@ -7245,8 +7311,8 @@ function buildLocalVariableItems(context: SqlCompletionContext, matchMode: SqlCo
     }));
 }
 
-function selectStarExpansionColumns(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>): SqlCompletionColumn[] {
-  const references = referencedTablesForSelectAllColumns(context);
+function selectStarExpansionColumns(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, databaseType?: DatabaseType): SqlCompletionColumn[] {
+  const references = referencedTablesForColumns(context, databaseType);
   if (context.qualifier || references.length > 1) {
     return references.flatMap((reference) => uniqueColumnsByName(columnsForSelectAllReferencedTable(reference, columnsByTable)));
   }
@@ -7277,12 +7343,12 @@ export function selectStarResultColumnsMatch(options: { currentSql: string; targ
 }
 
 export function buildSelectStarExpansion(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect, qualifierSql = context.qualifier, databaseType?: DatabaseType, options?: SqlSelectStarExpansionOptions): string | null {
-  const columns = selectStarExpansionColumns(context, columnsByTable);
+  const columns = selectStarExpansionColumns(context, columnsByTable, databaseType);
   if (columns.length === 0) return null;
   // `alias.*` replaces only the `*`, so the first column must continue the already typed `alias.`.
   if (qualifierSql) return buildSelectAllColumnExpansion(columns, qualifierSql, true, dialect, databaseType, options?.quoteIdentifiers);
 
-  const references = referencedTablesForSelectAllColumns(context);
+  const references = referencedTablesForColumns(context, databaseType);
   if (references.length <= 1) {
     const singleReference = references.length === 1 ? references[0] : undefined;
     const shouldQualifySingleAlias = !!singleReference?.alias && !!options?.autoAliasTables && options?.qualifyColumnCompletions !== false;
@@ -7304,7 +7370,7 @@ export function buildSelectStarExpansion(context: SqlCompletionContext, columnsB
 function buildStarExpansionItem(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, t?: SqlCompletionTranslations, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, options?: SqlSelectStarExpansionOptions): SqlCompletionItem | null {
   const expansion = buildSelectStarExpansion(context, columnsByTable, dialect, context.qualifier, databaseType, options);
   if (!expansion) return null;
-  const columnCount = selectStarExpansionColumns(context, columnsByTable).length;
+  const columnCount = selectStarExpansionColumns(context, columnsByTable, databaseType).length;
   return {
     label: "* → columns",
     type: "snippet" as const,
@@ -7329,12 +7395,12 @@ function buildSelectAllColumnItems(
 
   const items: SqlCompletionItem[] = [];
   const emittedRefs = new Set<string>();
-  const targetRefs = referencedTablesForSelectAllColumns(context);
+  const targetRefs = referencedTablesForColumns(context, databaseType);
   const shouldQualify = !!context.qualifier || context.referencedTables.length > 1;
 
   for (const ref of targetRefs) {
     const displayRef = context.qualifier || ref.alias || ref.name;
-    const refKey = `${displayRef}.${ref.schema ?? ""}.${ref.name}`.toLowerCase();
+    const refKey = ref.metadataName !== undefined ? JSON.stringify([displayRef, ref.metadataSchema, ref.metadataName]) : `${displayRef}.${ref.schema ?? ""}.${ref.name}`.toLowerCase();
     if (emittedRefs.has(refKey)) continue;
     emittedRefs.add(refKey);
 
@@ -7351,6 +7417,7 @@ function buildSelectAllColumnItems(
       label,
       type: "snippet" as const,
       detail: `${countText}: ${expansion.length > 60 ? expansion.slice(0, 57) + "..." : expansion}`,
+      singleSourceColumnExpansion: targetRefs.length === 1 && ref.kind !== "cte",
       apply: expansion,
       boost: 2400 + selectAllColumnItemPrefixBoost(label, ref, columns, context.prefix, matchMode) - items.length,
     });
@@ -7359,11 +7426,19 @@ function buildSelectAllColumnItems(
   return items;
 }
 
-function buildInsertAllColumnItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, t?: SqlCompletionTranslations, dialect?: SqlCompletionApplyDialect, keywordCase?: SqlKeywordCase, matchMode: SqlCompletionMatchMode = "fuzzy"): SqlCompletionItem[] {
+function buildInsertAllColumnItems(
+  context: SqlCompletionContext,
+  columnsByTable: Map<string, SqlCompletionColumn[]>,
+  databaseType?: DatabaseType,
+  t?: SqlCompletionTranslations,
+  dialect?: SqlCompletionApplyDialect,
+  keywordCase?: SqlKeywordCase,
+  matchMode: SqlCompletionMatchMode = "fuzzy",
+): SqlCompletionItem[] {
   if (!context.insertTable) return [];
   // The INSERT column prefix controls the replacement/filter range, but the
   // all-column snippet must always expand the complete target table.
-  const columns = uniqueColumnsByName(columnsForInsertTarget(context, columnsByTable));
+  const columns = uniqueColumnsByName(columnsForInsertTarget(context, columnsByTable, databaseType));
   if (columns.length === 0) return [];
 
   const label = `${context.insertTable}.*`;
@@ -7382,16 +7457,21 @@ function buildInsertAllColumnItems(context: SqlCompletionContext, columnsByTable
       detail: `${countText}: ${preview.length > 60 ? preview.slice(0, 57) + "..." : preview}`,
       apply: expansion,
       boost: 2450 + selectAllColumnItemPrefixBoost(label, { name: context.insertTable, schema: context.insertSchema }, columns, context.prefix, matchMode),
+      singleSourceColumnExpansion: true,
     },
   ];
 }
 
-function referencedTablesForSelectAllColumns(context: SqlCompletionContext): SqlCompletionReferencedTable[] {
+function referencedTablesForColumns(context: SqlCompletionContext, databaseType?: DatabaseType, qualifiedTarget = qualifiedTableTargetFromContext(context)): SqlCompletionReferencedTable[] {
   if (!context.qualifier) return context.referencedTables;
   const qualifier = context.qualifier;
   const qualifierLower = qualifier.toLowerCase();
-  const qualifiedTarget = qualifiedTableTargetFromContext(context);
-  return context.referencedTables.filter((table) => referencedTableMatchesColumnQualifier(table, qualifier, qualifierLower, qualifiedTarget));
+  if (qualifiedTarget && isOracleCompletionDatabase(databaseType)) {
+    // Semantic star qualifiers already use the stored spelling.
+    const target = { ...qualifiedTarget, name: qualifiedTarget.table, nameQuoted: qualifiedTarget.nameQuoted ?? context.onStar, schemaQuoted: qualifiedTarget.schemaQuoted ?? context.onStar };
+    return context.referencedTables.filter((table) => oracleCompletionTablesMatch(table, target));
+  }
+  return context.referencedTables.filter((table) => referencedTableMatchesColumnQualifier(table, qualifier, qualifierLower, qualifiedTarget, context.qualifierQuoted));
 }
 
 function buildSelectAllColumnExpansion(columns: SqlCompletionColumn[], qualifier: string | undefined, qualifierAlreadyTyped: boolean, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, quoteIdentifiers?: boolean): string {
@@ -7415,7 +7495,7 @@ function uniqueColumnsByName(columns: SqlCompletionColumn[]): SqlCompletionColum
   const seen = new Set<string>();
   const unique: SqlCompletionColumn[] = [];
   for (const column of columns) {
-    const key = normalizeIdentifierPart(column.name);
+    const key = column.name;
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(column);
@@ -7703,6 +7783,7 @@ function activeQueryBlockSql(sql: string): string {
       continue;
     }
     if (ch === ")") {
+      selectIndexes.delete(depth);
       depth = Math.max(0, depth - 1);
       continue;
     }
@@ -7712,8 +7793,9 @@ function activeQueryBlockSql(sql: string): string {
     }
   }
 
-  const activeDepth = Math.max(...[...selectIndexes.keys()].filter((selectDepth) => selectDepth <= depth), -1);
-  const activeSelectIndex = activeDepth >= 0 ? selectIndexes.get(activeDepth) : undefined;
+  // 函数参数的逗号不属于外层 FROM 列表，子查询只使用当前括号层级的 SELECT
+  if (depth > 0 && !selectIndexes.has(depth)) return "";
+  const activeSelectIndex = selectIndexes.get(depth);
   return activeSelectIndex == null ? sql : sql.slice(activeSelectIndex);
 }
 
@@ -7770,25 +7852,29 @@ function completionColumnPrefixCandidates(columns: readonly SqlCompletionColumn[
   return candidates;
 }
 
-function collectCompletionColumns(columnsByTable: Map<string, SqlCompletionColumn[]>, prefix = "", matchMode: SqlCompletionMatchMode = "fuzzy"): Array<SqlCompletionColumn & { key: string }> {
+function collectCompletionColumns(columnsByTable: Map<string, SqlCompletionColumn[]>, prefix?: string, matchMode: SqlCompletionMatchMode = "fuzzy"): Array<SqlCompletionColumn & { key: string }> {
   const allColumns: Array<SqlCompletionColumn & { key: string }> = [];
   for (const [key, cols] of columnsByTable.entries()) {
-    for (const col of completionColumnPrefixCandidates(cols, prefix, 256, matchMode)) {
+    for (const col of prefix === undefined ? cols : completionColumnPrefixCandidates(cols, prefix, 256, matchMode)) {
       allColumns.push({ ...col, key });
     }
   }
   return allColumns;
 }
 
-function columnsForInsertTarget(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>): Array<SqlCompletionColumn & { key: string }> {
+function columnsForInsertTarget(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, databaseType?: DatabaseType, prefix?: string, matchMode?: SqlCompletionMatchMode): Array<SqlCompletionColumn & { key: string }> {
   if (!context.insertTable) return [];
   const tableKey = normalizeIdentifierPart(context.insertTable);
   const schemaKey = context.insertSchema ? normalizeIdentifierPart(context.insertSchema) : undefined;
   const databaseKey = context.insertDatabase ? normalizeIdentifierPart(context.insertDatabase) : undefined;
   const qualifiedKey = schemaKey ? normalizeCompletionKey(`${context.insertDatabase ? `${context.insertDatabase}.` : ""}${context.insertSchema}.${context.insertTable}`) : undefined;
   const reference = { name: context.insertTable, schema: context.insertSchema, nameQuoted: context.insertTableQuoted, schemaQuoted: context.insertSchemaQuoted };
-  return collectCompletionColumns(columnsByTable).filter((column) => {
-    const scopedMatch = matchesOceanBaseCompletionCacheKey(column.key, reference);
+  if (databaseType === "postgres") {
+    const target = { ...reference, metadataName: postgresCompletionTableName(reference), metadataSchema: postgresCompletionSchema(reference) };
+    return collectCompletionColumns(columnsByTable, prefix, matchMode).filter((column) => columnMatchesReferencedTable(column, target));
+  }
+  return collectCompletionColumns(columnsByTable, prefix, matchMode).filter((column) => {
+    const scopedMatch = matchesOracleFamilyCompletionCacheKey(column.key, reference);
     if (scopedMatch !== undefined) return scopedMatch;
     if (normalizeIdentifierPart(column.table) !== tableKey) return false;
     if (!schemaKey) return true;
@@ -7831,9 +7917,13 @@ export function normalizeUpdateReferencedTables(referencedTables: SqlCompletionR
   return matchesFromSource ? rest : referencedTables;
 }
 
-function columnsForUpdateTarget(context: SqlCompletionContext, allColumns: Array<SqlCompletionColumn & { key: string }>): Array<SqlCompletionColumn & { key: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> {
+function columnsForUpdateTarget(context: SqlCompletionContext, allColumns: Array<SqlCompletionColumn & { key: string }>, databaseType?: DatabaseType): Array<SqlCompletionColumn & { key: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> {
   const target = context.updateTarget;
   if (!target) return [];
+  if (databaseType === "postgres") {
+    const ref = context.referencedTables.find((table) => table.metadataName === target.table && (!target.schema || table.metadataSchema === target.schema));
+    return completionColumnsForReferencedTable(ref ?? { name: target.table, schema: target.schema, metadataName: target.table, metadataSchema: target.schema }, allColumns);
+  }
   const targetTableKey = normalizeIdentifierPart(target.table);
   const targetSchemaKey = target.schema ? normalizeIdentifierPart(target.schema) : undefined;
   const targetRef = context.referencedTables.find((ref) => normalizeIdentifierPart(ref.name) === targetTableKey && (!targetSchemaKey || !ref.schema || normalizeIdentifierPart(ref.schema) === targetSchemaKey));
@@ -7857,6 +7947,7 @@ function buildColumnItems(
   matchMode: SqlCompletionMatchMode = "fuzzy",
   qualifyColumns = true,
   autoAliasTables = false,
+  foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>,
 ): SqlCompletionItem[] {
   // Build a bounded candidate pool before doing duplicate detection, ranking,
   // and completion object materialization. Canonical column arrays remain the
@@ -7866,24 +7957,50 @@ function buildColumnItems(
 
   // Handle INSERT column list and dialect-restricted UPDATE SET targets: filter to only the target table
   let relevantCols = allColumns;
+  let sourceDatabase: string | undefined;
+  let hasColumnSource = false;
   if (context.insertTable) {
-    relevantCols = columnsForInsertTarget(context, columnsByTable);
+    hasColumnSource = true;
+    sourceDatabase = context.insertDatabase;
+    relevantCols = columnsForInsertTarget(context, columnsByTable, databaseType, context.prefix, matchMode);
   } else if (unqualifiedUpdateSetTarget && context.updateTarget) {
-    relevantCols = columnsForUpdateTarget(context, allColumns);
+    relevantCols = columnsForUpdateTarget(context, allColumns, databaseType);
   } else if (context.qualifier) {
-    const q = context.qualifier;
-    const qLower = q.toLowerCase();
     const qualifiedTarget = qualifiedTableTargetFromContext(context);
-    const relatedTables = context.referencedTables.filter((table) => referencedTableMatchesColumnQualifier(table, q, qLower, qualifiedTarget));
+    const relatedTables = referencedTablesForColumns(context, databaseType, qualifiedTarget);
     relevantCols = relatedTables.flatMap((table) => completionColumnsForReferencedTable(table, allColumns));
-    if (relatedTables.length === 0 && qualifiedTarget) relevantCols = allColumns.filter((column) => columnMatchesQualifiedTable(column, qualifiedTarget));
+    if (relatedTables.length === 1 && relatedTables[0]?.kind !== "cte") {
+      hasColumnSource = true;
+      sourceDatabase = relatedTables[0]?.database;
+    } else if (relatedTables.length === 0 && qualifiedTarget) {
+      if (databaseType === "postgres") {
+        if (!context.qualifierQuoted?.[context.qualifierQuoted.length - 2]) qualifiedTarget.schema = qualifiedTarget.schema.toLowerCase();
+        if (!context.qualifierQuoted?.[context.qualifierQuoted.length - 1]) qualifiedTarget.table = qualifiedTarget.table.toLowerCase();
+      }
+      relevantCols = allColumns.filter((column) => {
+        if (databaseType === "postgres") return column.table === qualifiedTarget.table && (column.schema ?? foreignKeyOwnerFromKey(column.key)?.schema) === qualifiedTarget.schema;
+        return columnMatchesQualifiedTable(column, qualifiedTarget);
+      });
+      hasColumnSource = true;
+      sourceDatabase = qualifiedTarget.database;
+    }
   } else if (context.referencedTables.length > 0) {
     relevantCols = context.referencedTables.flatMap((table) => completionColumnsForReferencedTable(table, allColumns));
+    if (context.referencedTables.length === 1 && context.referencedTables[0]?.kind !== "cte") {
+      hasColumnSource = true;
+      sourceDatabase = context.referencedTables[0]?.database;
+    }
   }
 
-  // Count name frequencies to detect duplicates across tables
+  // The same source can be indexed under both a qualified and a bare cache key.
+  // Collapse those rows before testing for ambiguity across different sources.
+  const sourceColumns = new Map<string, (typeof relevantCols)[number]>();
+  for (const column of relevantCols) {
+    const key = JSON.stringify([column.sourceQualifierSql ?? column.sourceAlias, column.schema, column.table, column.name]);
+    if (!sourceColumns.has(key)) sourceColumns.set(key, column);
+  }
   const nameCount = new Map<string, number>();
-  for (const c of relevantCols) {
+  for (const c of sourceColumns.values()) {
     const nameKey = normalizeIdentifierPart(c.name);
     nameCount.set(nameKey, (nameCount.get(nameKey) || 0) + 1);
   }
@@ -7891,13 +8008,13 @@ function buildColumnItems(
   // Keep ambiguous names qualified even when optional table prefixes are disabled.
   const qualifyAllColumns = !unqualifiedUpdateSetTarget && shouldQualifyAllCompletionColumns(context, qualifyColumns, autoAliasTables);
   const seen = new Set<string>();
-  const uniqueColumns: Array<SqlCompletionColumn & { key: string; displayLabel: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> = [];
-  for (const c of relevantCols) {
+  const uniqueColumns: Array<SqlCompletionColumn & { key: string; displayLabel: string; sourceColumnName?: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> = [];
+  for (const c of sourceColumns.values()) {
     const count = nameCount.get(normalizeIdentifierPart(c.name)) || 0;
     if (!unqualifiedUpdateSetTarget && (count > 1 || qualifyAllColumns)) {
       const qualifier = c.sourceQualifierSql ?? c.sourceAlias ?? c.table;
       const qualifiedKey = `${qualifier}.${c.name}`;
-      const normalizedQualifiedKey = normalizeCompletionKey(qualifiedKey);
+      const normalizedQualifiedKey = databaseType === "postgres" || isOracleCompletionDatabase(databaseType) ? qualifiedKey : normalizeCompletionKey(qualifiedKey);
       if (seen.has(normalizedQualifiedKey)) continue;
       seen.add(normalizedQualifiedKey);
       uniqueColumns.push({ ...c, key: c.key, displayLabel: `${qualifier}.${c.name}` });
@@ -7934,12 +8051,19 @@ function buildColumnItems(
   return rankedColumns.flatMap(({ column, boost }): SqlCompletionItem[] => {
     const nameMatches = matchesIdentifierSearch(column.name, context.prefix, matchMode) || matchesIdentifierSearch(column.displayLabel, context.prefix, matchMode);
     const filterText = column.displayLabel !== column.name ? column.name : nameMatches ? undefined : column.comment?.trim() || context.prefix;
+    const isForeignKey = foreignKeysByTable?.get(column.key)?.some((key) => key.column === (column.sourceColumnName ?? column.name)) ?? false;
+    const tableInfo = column.schema ? `${column.schema}.${column.table}` : column.table;
+    const columnDetail = buildColumnDetail(column, isForeignKey);
+    const qualifier = context.qualifier;
+    const qualifiedTable = [sourceDatabase, tableInfo].filter(Boolean).join(".");
+    const popupSource = hasColumnSource && tableInfo && column.key ? { key: column.key, name: qualifier && qualifier !== qualifiedTable ? `${qualifier} → ${qualifiedTable}` : qualifiedTable, detail: columnDetail || undefined } : undefined;
     const item: SqlCompletionItem = {
       label: column.displayLabel,
       filterText,
       type: "column" as const,
-      detail: buildColumnDetail(column),
-      info: buildColumnInfo(column),
+      detail: [tableInfo, columnDetail].filter(Boolean).join("  "),
+      ...(popupSource ? { popupSource } : {}),
+      info: buildColumnInfo(column, isForeignKey),
       apply: buildColumnApply(column, context, dialect),
       boost,
       batchSelectionMode,
@@ -7955,12 +8079,16 @@ function buildColumnItems(
   });
 }
 
-function completionColumnsForReferencedTable<T extends SqlCompletionColumn & { key: string }>(table: SqlCompletionReferencedTable, columns: readonly T[]): Array<T & { sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> {
+function completionColumnsForReferencedTable<T extends SqlCompletionColumn & { key: string }>(table: SqlCompletionReferencedTable, columns: readonly T[]): Array<T & { sourceColumnName?: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> {
   const matched = columns.filter((column) => columnMatchesReferencedTable(column, table));
   const aliasedColumns = applyReferencedColumnAliases(table, matched);
   const sourceTableRef = { name: table.name, nameQuoted: table.nameQuoted, alias: table.alias, aliasSql: table.aliasSql };
-  if (!table.alias) return aliasedColumns.map((column) => ({ ...column, sourceTableRef }));
-  return aliasedColumns.map((column) => ({ ...column, sourceAlias: table.alias, sourceQualifierSql: table.aliasSql, sourceTableRef }));
+  return aliasedColumns.map((column, index) => ({
+    ...column,
+    ...(table.alias ? { sourceAlias: table.alias, sourceQualifierSql: table.aliasSql } : {}),
+    sourceColumnName: matched[index]?.name,
+    sourceTableRef,
+  }));
 }
 
 function applyReferencedColumnAliases<T extends SqlCompletionColumn>(table: SqlCompletionReferencedTable, columns: readonly T[]): T[] {
@@ -7976,17 +8104,25 @@ function hasMatchingReferencedColumnPrefix(context: SqlCompletionContext, column
   return context.referencedTables.some((table) => completionColumnPrefixCandidates(columnsForReferencedTable(table, columnsByTable), context.prefix, 1, matchMode).length > 0);
 }
 
-function qualifiedTableTargetFromContext(context: SqlCompletionContext): { database?: string; schema: string; table: string } | null {
+type QualifiedCompletionTable = { database?: string; schema: string; table: string; nameQuoted?: boolean; schemaQuoted?: boolean };
+
+function qualifiedTableTargetFromContext(context: SqlCompletionContext): QualifiedCompletionTable | null {
   const parts = context.qualifierParts ?? context.qualifier?.split(".").filter(Boolean) ?? [];
   if (parts.length < 2) return null;
   const table = parts[parts.length - 1];
   const schema = parts[parts.length - 2];
   if (!schema || !table) return null;
   const database = parts.length >= 3 ? parts[parts.length - 3] : undefined;
-  return { database, schema, table };
+  return { database, schema, table, nameQuoted: context.qualifierQuoted?.[parts.length - 1], schemaQuoted: context.qualifierQuoted?.[parts.length - 2] };
 }
 
-function referencedTableMatchesColumnQualifier(table: SqlCompletionReferencedTable, qualifier: string, qualifierLower: string, qualifiedTarget: { database?: string; schema: string; table: string } | null): boolean {
+function referencedTableMatchesColumnQualifier(table: SqlCompletionReferencedTable, qualifier: string, qualifierLower: string, qualifiedTarget: { database?: string; schema: string; table: string } | null, quoted?: boolean[]): boolean {
+  if (table.metadataName !== undefined) {
+    if (!qualifiedTarget) return postgresCompletionQualifierMatches(table, qualifier, quoted?.[0]);
+    const name = quoted?.[quoted.length - 1] ? qualifiedTarget.table : qualifiedTarget.table.toLowerCase();
+    const schema = quoted?.[quoted.length - 2] ? qualifiedTarget.schema : qualifiedTarget.schema.toLowerCase();
+    return table.metadataName === name && table.metadataSchema === schema;
+  }
   if (table.alias === qualifier || table.alias?.toLowerCase() === qualifierLower) return true;
   if (table.name === qualifier || table.name.toLowerCase() === qualifierLower) return true;
   if (!qualifiedTarget) return false;
@@ -7996,14 +8132,21 @@ function referencedTableMatchesColumnQualifier(table: SqlCompletionReferencedTab
 }
 
 function columnMatchesReferencedTable(column: SqlCompletionColumn & { key: string }, table: SqlCompletionReferencedTable): boolean {
-  const scopedMatch = matchesOceanBaseCompletionCacheKey(column.key, table);
+  const scopedMatch = matchesOracleFamilyCompletionCacheKey(column.key, table);
   if (scopedMatch !== undefined) return scopedMatch;
-  if (normalizeIdentifierPart(column.table) !== normalizeIdentifierPart(table.name)) return false;
+  if (table.metadataName !== undefined ? column.table !== table.metadataName : normalizeIdentifierPart(column.table) !== normalizeIdentifierPart(table.name)) return false;
+  if (table.metadataSchema === null) return column.key === postgresCompletionCacheKey(table);
+  if (table.metadataSchema) {
+    const schema = column.schema ?? foreignKeyOwnerFromKey(column.key)?.schema;
+    return schema ? schema === table.metadataSchema : !table.schema;
+  }
   if (!table.schema) return true;
   return columnMatchesQualifiedTable(column, { database: table.database, schema: table.schema, table: table.name });
 }
 
-function columnMatchesQualifiedTable(column: SqlCompletionColumn & { key: string }, target: { database?: string; schema: string; table: string }): boolean {
+function columnMatchesQualifiedTable(column: SqlCompletionColumn & { key: string }, target: QualifiedCompletionTable): boolean {
+  const scopedMatch = matchesOracleFamilyCompletionCacheKey(column.key, { name: target.table, schema: target.schema, nameQuoted: target.nameQuoted, schemaQuoted: target.schemaQuoted });
+  if (scopedMatch !== undefined) return scopedMatch;
   if (normalizeIdentifierPart(column.table) !== normalizeIdentifierPart(target.table)) return false;
   if (!target.database && column.schema && normalizeIdentifierPart(column.schema) === normalizeIdentifierPart(target.schema)) return true;
   const key = `${target.database ? `${target.database}.` : ""}${target.schema}.${target.table}`;
@@ -8040,27 +8183,27 @@ function isKeyColumn(name: string): boolean {
   return lower === "id" || lower.endsWith("_id");
 }
 
-function buildColumnDetail(column: SqlCompletionColumn): string {
-  const tableInfo = column.schema ? `${column.schema}.${column.table}` : column.table;
-  let detail = column.dataType ? `${tableInfo}  [${column.dataType}]` : tableInfo;
-  if (column.isNullable === false) {
-    detail += "  NOT NULL";
-  }
+function buildColumnDetail(column: SqlCompletionColumn, isForeignKey: boolean): string {
+  const dataType = column.displayDataType ?? column.dataType;
   // Surface the column comment inline in the completion row (e.g. Chinese
   // field notes) so it shows without opening the side info panel. This was
   // dropped when qualified completion queries were optimized; keep it here.
   const comment = column.comment?.trim();
-  if (comment) {
-    detail += `  -- ${comment}`;
-  }
-  return detail;
+  return [dataType ? `[${dataType}]` : undefined, column.isPrimaryKey ? "PK" : undefined, isForeignKey ? "FK" : undefined, column.isNullable === false ? "NOT NULL" : undefined, comment ? `-- ${comment}` : undefined].filter(Boolean).join("  ");
 }
 
-function buildColumnInfo(column: SqlCompletionColumn): string | undefined {
-  const hasDetails = !!column.dataType || column.isNullable !== undefined || !!column.comment?.trim();
+function buildColumnInfo(column: SqlCompletionColumn, isForeignKey = false): string | undefined {
+  const dataType = column.displayDataType ?? column.dataType;
+  const hasDetails = !!dataType || column.isPrimaryKey || isForeignKey || column.isNullable !== undefined || !!column.comment?.trim();
   if (!hasDetails) return undefined;
   const title = column.schema ? `${column.schema}.${column.table}.${column.name}` : `${column.table}.${column.name}`;
-  const details = [column.dataType ? `Type: ${column.dataType}` : undefined, column.isNullable === false ? "Nullable: no" : column.isNullable === true ? "Nullable: yes" : undefined, column.comment?.trim() ? `Comment: ${column.comment.trim()}` : undefined].filter((part): part is string => !!part);
+  const details = [
+    dataType ? `Type: ${dataType}` : undefined,
+    column.isPrimaryKey ? "PK" : undefined,
+    isForeignKey ? "FK" : undefined,
+    column.isNullable === false ? "Nullable: no" : column.isNullable === true ? "Nullable: yes" : undefined,
+    column.comment?.trim() ? `Comment: ${column.comment.trim()}` : undefined,
+  ].filter((part): part is string => !!part);
   return [title, ...details].join("\n");
 }
 
@@ -8071,7 +8214,7 @@ const JOIN_SHARED_KEY_BOOST = 2700;
 const JOIN_NAMED_KEY_BOOST = 2800;
 
 function buildJoinConditionItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, input: SqlCompletionProviderInput, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
-  const { foreignKeysByTable, keywordCase, currentSchema, completionMatchMode: matchMode = "fuzzy" } = input;
+  const { keywordCase, currentSchema, completionMatchMode: matchMode = "fuzzy" } = input;
   const refs = context.referencedTables;
   if (refs.length < 2) return [];
 
@@ -8089,7 +8232,7 @@ function buildJoinConditionItems(context: SqlCompletionContext, columnsByTable: 
   const latestColumns = columnsForReferencedTable(latest, columnsByTable, currentSchema);
   for (const previous of previousRefs) {
     const previousColumns = columnsForReferencedTable(previous, columnsByTable, currentSchema);
-    const foreignKeys = buildForeignKeyJoinConditionItemsForPair(previous, latest, foreignKeysByTable, prefix, dialect, keywordCase, currentSchema, matchMode);
+    const foreignKeys = buildForeignKeyJoinConditionItemsForPair(previous, latest, input, prefix, dialect);
     const catalogPredicates = foreignKeys.length ? new Set(foreignKeys.map((item) => item.apply)) : undefined;
     const inferred = buildJoinConditionItemsForPair(previous, previousColumns, latest, latestColumns, prefix, dialect, keywordCase, matchMode, catalogPredicates);
     items.push(...foreignKeys, ...(catalogPredicates ? inferred.filter((item) => item.boost >= JOIN_SHARED_KEY_BOOST || item.boost === JOIN_SHARED_COLUMN_BOOST) : inferred));
@@ -8102,48 +8245,93 @@ function buildJoinConditionItems(context: SqlCompletionContext, columnsByTable: 
 
 type CompletionCacheTableReference = { name: string; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean };
 
-export function oracleCompletionCacheKey(table: CompletionCacheTableReference, currentSchema?: string | null): string {
-  // The selected schema is a catalog name. Only identifiers written in SQL fold to uppercase.
-  const schema = table.schema ? (table.schemaQuoted ? table.schema : table.schema.toUpperCase()) : currentSchema;
-  const name = table.nameQuoted ? table.name : table.name.toUpperCase();
-  const keyPart = (identifier: string) => (/^[A-Z0-9_$#]+$/.test(identifier) ? identifier : JSON.stringify(identifier));
-  return schema ? `${keyPart(schema)}.${keyPart(name)}` : keyPart(name);
+// SQL references explicitly carry nameQuoted=false for bare identifiers.
+// Catalog entries have no quote flag and already contain the stored spelling.
+export function postgresCompletionTableName(table: { name: string; nameQuoted?: boolean }): string {
+  return table.nameQuoted === false ? table.name.toLowerCase() : table.name;
 }
 
-function oceanBaseCompletionReferenceKey(table: CompletionCacheTableReference): string {
-  const schema = table.schema ? (table.schemaQuoted ? table.schema : table.schema.toUpperCase()) : null;
+export function postgresCompletionQualifierMatches(table: SqlCompletionReferencedTable, qualifier: string, quoted?: boolean): boolean {
+  const alias = table.aliasSql?.startsWith('"') ? table.alias : table.alias?.toLowerCase();
+  return (alias ?? postgresCompletionTableName(table)) === (quoted ? qualifier : qualifier.toLowerCase());
+}
+
+export function postgresCompletionSchema(table: { schema?: string | null; schemaQuoted?: boolean }, currentSchema?: string | null) {
+  // Only unquoted SQL identifiers fold. Selected and resolved schemas are physical names.
+  return table.schema && table.schemaQuoted === false ? table.schema.toLowerCase() : (table.schema ?? currentSchema ?? undefined);
+}
+
+export function postgresCompletionCacheKey(table: CompletionCacheTableReference, currentSchema?: string | null): string {
+  const schema = postgresCompletionSchema(table, currentSchema);
+  const name = postgresCompletionTableName(table);
+  const key = schema ? schema + "." + name : name;
+  const schemaQuoted = table.schemaQuoted || (schema && schema !== schema.toLowerCase());
+  const tableQuoted = table.nameQuoted ?? name !== name.toLowerCase();
+  return schemaQuoted || tableQuoted ? key + ":quoted:s=" + (schemaQuoted ? "1" : "0") + ":t=" + (tableQuoted ? "1" : "0") : key;
+}
+
+export function oracleCompletionCacheKey(table: CompletionCacheTableReference, currentSchema?: string | null): string {
+  return oracleFamilyCompletionCacheKey("oracle", table, currentSchema);
+}
+
+export function oracleCompletionReference(table: CompletionCacheTableReference, currentSchema?: string) {
+  const schema = table.schema ? (table.schemaQuoted ? table.schema : table.schema.toUpperCase()) : currentSchema;
   const name = table.nameQuoted ? table.name : table.name.toUpperCase();
-  return `oceanbase-oracle:${JSON.stringify([schema, name, !!table.schemaQuoted, !!table.nameQuoted])}:`;
+  return { schema, name };
+}
+
+export function oracleCompletionTablesMatch(left: CompletionCacheTableReference, right: CompletionCacheTableReference): boolean {
+  const source = oracleCompletionReference(left);
+  const target = oracleCompletionReference(right);
+  return source.name === target.name && source.schema === target.schema;
+}
+
+function oracleFamilyCompletionReferenceKey(databaseType: "oracle" | "oceanbase-oracle", table: CompletionCacheTableReference): string {
+  const { schema, name } = oracleCompletionReference(table);
+  const reference = databaseType === "oceanbase-oracle" ? [schema, name, !!table.schemaQuoted, !!table.nameQuoted] : [schema, name];
+  return `${databaseType}:${JSON.stringify(reference)}:`;
 }
 
 export function oceanBaseCompletionCacheKey(table: CompletionCacheTableReference, currentSchema?: string | null): string {
-  return `${oceanBaseCompletionReferenceKey(table)}${JSON.stringify(currentSchema ?? null)}`;
+  return oracleFamilyCompletionCacheKey("oceanbase-oracle", table, currentSchema);
 }
 
-export function matchesOceanBaseCompletionCacheKey(key: string, table: CompletionCacheTableReference, currentSchema?: string): boolean | undefined {
-  if (!key.startsWith("oceanbase-oracle:[")) return undefined;
-  return currentSchema === undefined ? key.startsWith(oceanBaseCompletionReferenceKey(table)) : key === oceanBaseCompletionCacheKey(table, currentSchema);
+function oracleFamilyCompletionCacheKey(databaseType: "oracle" | "oceanbase-oracle", table: CompletionCacheTableReference, currentSchema?: string | null): string {
+  const owner = databaseType === "oracle" && table.schema ? null : (currentSchema ?? null);
+  return `${oracleFamilyCompletionReferenceKey(databaseType, table)}${JSON.stringify(owner)}`;
+}
+
+export function matchesOracleFamilyCompletionCacheKey(key: string, table: CompletionCacheTableReference, currentSchema?: string): boolean | undefined {
+  const engine = key.startsWith("oracle:[") ? "oracle" : key.startsWith("oceanbase-oracle:[") ? "oceanbase-oracle" : undefined;
+  if (!engine) return undefined;
+  return currentSchema === undefined ? key.startsWith(oracleFamilyCompletionReferenceKey(engine, table)) : key === oracleFamilyCompletionCacheKey(engine, table, currentSchema);
 }
 
 function columnsForReferencedTable(table: SqlCompletionReferencedTable, columnsByTable: Map<string, SqlCompletionColumn[]>, currentSchema?: string): SqlCompletionColumn[] {
-  const scopedColumns = [...columnsByTable].filter(([key]) => matchesOceanBaseCompletionCacheKey(key, table));
+  const scopedColumns = [...columnsByTable].filter(([key]) => matchesOracleFamilyCompletionCacheKey(key, table, currentSchema));
   if (scopedColumns.length > 0) return scopedColumns.length === 1 ? applyReferencedColumnAliases(table, scopedColumns[0]![1]) : [];
   for (const key of referencedTableMetadataKeys(table, currentSchema)) {
     const columns = columnsByTable.get(key);
+    if (table.metadataSchema && key === table.metadataName && columns?.some((column) => column.schema && column.schema !== table.metadataSchema)) continue;
     if (columns) return applyReferencedColumnAliases(table, columns);
   }
+  if (table.metadataSchema === null) return [];
   const columns = lookupUnambiguousTableMetadata(table, columnsByTable);
   return columns ? applyReferencedColumnAliases(table, columns) : [];
 }
 
-function foreignKeysForReferencedTable(table: SqlCompletionReferencedTable, foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>, currentSchema?: string): SqlCompletionForeignKey[] {
+function foreignKeysForReferencedTable(table: SqlCompletionReferencedTable, input: SqlCompletionProviderInput): SqlCompletionForeignKey[] {
+  const { foreignKeysByTable, currentSchema, databaseType } = input;
   if (!foreignKeysByTable) return [];
-  const scopedKeys = [...foreignKeysByTable].filter(([key]) => matchesOceanBaseCompletionCacheKey(key, table));
-  if (scopedKeys.length > 0) return scopedKeys.length === 1 ? scopedKeys[0]![1] : [];
+  if (isOracleCompletionDatabase(databaseType)) {
+    const scopedKeys = foreignKeysByTable.get(oracleFamilyCompletionCacheKey(databaseType, table, currentSchema));
+    if (scopedKeys) return scopedKeys;
+  }
   for (const key of referencedTableMetadataKeys(table, currentSchema)) {
     const foreignKeys = foreignKeysByTable.get(key);
     if (foreignKeys) return foreignKeys;
   }
+  if (table.metadataSchema === null) return [];
   return lookupUnambiguousTableMetadata(table, foreignKeysByTable) ?? [];
 }
 
@@ -8151,6 +8339,11 @@ function foreignKeysForReferencedTable(table: SqlCompletionReferencedTable, fore
 // the editor scope, so an unqualified `users` is cached as `public.users`. Resolve it the way the
 // database would: the current schema first, before falling back to the bare name.
 function referencedTableMetadataKeys(table: SqlCompletionReferencedTable, currentSchema?: string): string[] {
+  if (table.metadataName !== undefined) {
+    const key = postgresCompletionCacheKey(table, table.metadataSchema);
+    const plain = table.metadataSchema ? table.metadataSchema + "." + table.metadataName : table.metadataName;
+    return [...new Set([key, plain, ...(!table.schema ? [table.metadataName] : [])])];
+  }
   const schema = table.schema ?? currentSchema;
   if (!schema) return [table.name];
   const keys = [table.database ? `${table.database}.${schema}.${table.name}` : undefined, `${schema}.${table.name}`, table.name];
@@ -8161,13 +8354,15 @@ function referencedTableMetadataKeys(table: SqlCompletionReferencedTable, curren
 // it is unambiguous, so same-named tables in two schemas never lend each other columns or foreign keys.
 function lookupUnambiguousTableMetadata<T>(table: SqlCompletionReferencedTable, metadataByTable: Map<string, T>): T | undefined {
   const targetName = normalizeTableName(table.name);
-  const tableSchema = table.schema ? normalizeIdentifierPart(table.schema) : undefined;
+  const tableSchema = table.metadataName !== undefined ? table.metadataSchema : table.schema ? normalizeIdentifierPart(table.schema) : undefined;
   let match: T | undefined;
   let matchSchema: string | undefined;
   for (const [key, value] of metadataByTable.entries()) {
     const owner = foreignKeyOwnerFromKey(key);
-    if (normalizeIdentifierPart(owner.name) !== targetName) continue;
-    const ownerSchema = owner.schema ? normalizeIdentifierPart(owner.schema) : undefined;
+    if (!owner) continue;
+    if (table.metadataName !== undefined ? owner.name !== table.metadataName : normalizeIdentifierPart(owner.name) !== targetName) continue;
+    if (table.metadataSchema && owner.schema !== table.metadataSchema) continue;
+    const ownerSchema = table.metadataName !== undefined ? owner.schema : owner.schema ? normalizeIdentifierPart(owner.schema) : undefined;
     if (tableSchema && ownerSchema && ownerSchema !== tableSchema) continue;
     if (match === undefined) {
       match = value;
@@ -8179,33 +8374,15 @@ function lookupUnambiguousTableMetadata<T>(table: SqlCompletionReferencedTable, 
   return match;
 }
 
-function buildForeignKeyJoinConditionItemsForPair(
-  left: SqlCompletionReferencedTable,
-  right: SqlCompletionReferencedTable,
-  foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>,
-  prefix = "",
-  dialect?: SqlCompletionApplyDialect,
-  keywordCase?: SqlKeywordCase,
-  currentSchema?: string,
-  matchMode: SqlCompletionMatchMode = "fuzzy",
-): SqlCompletionItem[] {
-  if (!foreignKeysByTable) return [];
-  return [
-    ...buildDirectionalForeignKeyJoinConditionItems(left, right, foreignKeysForReferencedTable(left, foreignKeysByTable, currentSchema), prefix, dialect, keywordCase, matchMode),
-    ...buildDirectionalForeignKeyJoinConditionItems(right, left, foreignKeysForReferencedTable(right, foreignKeysByTable, currentSchema), prefix, dialect, keywordCase, matchMode),
-  ];
+function buildForeignKeyJoinConditionItemsForPair(left: SqlCompletionReferencedTable, right: SqlCompletionReferencedTable, input: SqlCompletionProviderInput, prefix: string, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
+  const fromLeft = buildDirectionalForeignKeyJoinConditionItems(left, right, foreignKeysForReferencedTable(left, input), input, prefix, dialect);
+  const fromRight = buildDirectionalForeignKeyJoinConditionItems(right, left, foreignKeysForReferencedTable(right, input), input, prefix, dialect);
+  return [...fromLeft, ...fromRight];
 }
 
-function buildDirectionalForeignKeyJoinConditionItems(
-  owner: SqlCompletionReferencedTable,
-  referenced: SqlCompletionReferencedTable,
-  foreignKeys: SqlCompletionForeignKey[],
-  prefix: string,
-  dialect?: SqlCompletionApplyDialect,
-  keywordCase?: SqlKeywordCase,
-  matchMode: SqlCompletionMatchMode = "fuzzy",
-): SqlCompletionItem[] {
-  const matchingForeignKeys = foreignKeys.filter((foreignKey) => referencedTableMatchesName(referenced, foreignKey.ref_table, foreignKey.ref_schema));
+function buildDirectionalForeignKeyJoinConditionItems(owner: SqlCompletionReferencedTable, referenced: SqlCompletionReferencedTable, foreignKeys: SqlCompletionForeignKey[], input: SqlCompletionProviderInput, prefix: string, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
+  const { databaseType, currentSchema, keywordCase, completionMatchMode: matchMode = "fuzzy" } = input;
+  const matchingForeignKeys = foreignKeys.filter((foreignKey) => referencedTableMatchesName(referenced, foreignKey.ref_table, foreignKey.ref_schema, databaseType, currentSchema));
   const groups = groupForeignKeysByConstraint(matchingForeignKeys);
   const items: SqlCompletionItem[] = [];
 
@@ -8248,9 +8425,13 @@ function groupForeignKeysByConstraint(foreignKeys: SqlCompletionForeignKey[]): S
   return [...groups.values()];
 }
 
-function referencedTableMatchesName(table: SqlCompletionReferencedTable, candidate: string, candidateSchema?: string | null): boolean {
-  const normalizedCandidate = normalizeTableName(candidate);
-  if (normalizeTableName(table.name) !== normalizedCandidate) return false;
+function referencedTableMatchesName(table: SqlCompletionReferencedTable, candidate: string, candidateSchema?: string | null, databaseType?: DatabaseType, currentSchema?: string): boolean {
+  if (isOracleCompletionDatabase(databaseType)) {
+    const { name, schema } = oracleCompletionReference(table, currentSchema);
+    return name === candidate && (!candidateSchema || schema === candidateSchema);
+  }
+  if (table.metadataName !== undefined ? table.metadataName !== candidate : normalizeTableName(table.name) !== normalizeTableName(candidate)) return false;
+  if (candidateSchema && table.metadataSchema !== undefined) return table.metadataSchema === candidateSchema;
   if (!candidateSchema || !table.schema) return true;
   return normalizeIdentifierPart(table.schema) === normalizeIdentifierPart(candidateSchema);
 }
@@ -8738,6 +8919,7 @@ function buildGroupByAllSelectAliasItem(
 }
 
 function buildNonAggregatedColumnItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, dialect?: SqlCompletionApplyDialect, matchMode: SqlCompletionMatchMode = "fuzzy", qualifyColumns = true, autoAliasTables = false): SqlCompletionItem[] {
+  const exactTableNames = context.referencedTables.some((ref) => ref.metadataName !== undefined);
   const nonAggSet = new Set(context.nonAggregatedSelectColumns.map((c) => c.toLowerCase()));
   const allColumns = collectCompletionColumns(columnsByTable, context.prefix, matchMode);
   const relevantCols: Array<SqlCompletionColumn & { key: string; sourceTableRef?: Pick<SqlCompletionReferencedTable, "name" | "nameQuoted" | "alias" | "aliasSql"> }> =
@@ -8760,7 +8942,7 @@ function buildNonAggregatedColumnItems(context: SqlCompletionContext, columnsByT
     const qualify = count > 1 || qualifyAllColumns;
     const qualifier = qualify ? (col.sourceQualifierSql ?? col.sourceAlias ?? col.table) : undefined;
     const displayLabel = qualifier ? `${qualifier}.${col.name}` : col.name;
-    const dedupeKey = qualifier ? normalizeCompletionKey(displayLabel) : normalizeIdentifierPart(col.name);
+    const dedupeKey = qualifier ? (exactTableNames ? displayLabel : normalizeCompletionKey(displayLabel)) : normalizeIdentifierPart(col.name);
     if (seen.has(dedupeKey)) continue;
     if (context.prefix && !matchesColumnSearch(col, context.prefix, matchMode) && !matchesIdentifierSearch(displayLabel, context.prefix, matchMode)) continue;
     seen.add(dedupeKey);

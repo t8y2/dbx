@@ -117,8 +117,8 @@ test("mongo sidebar mutations share the production-gated runMongoSidebarMutation
   assert.ok(!dropDatabaseBody.includes("api.mongoDropDatabase"), "host drop-database confirm should not call mongo APIs directly");
   const mongoSpecialMenuBody = functionBody(hostSource, "buildSpecialSidebarMenu");
   const mongoIndexGroupMenuBody = functionBody(hostSource, "buildObjectGroupSidebarMenu");
-  assert.match(mongoSpecialMenuBody, /items\.push\(\{\s*label: t\("contextMenu\.dropDatabase"\),\s*action: dropDatabase/, "MongoDB database deletion must be a top-level menu action");
-  assert.doesNotMatch(mongoSpecialMenuBody, /moreActionsSubmenu\(\[\s*\{\s*label: t\("contextMenu\.dropDatabase"\)/, "MongoDB database deletion must not be nested under More");
+  assert.match(mongoSpecialMenuBody, /items\.push\(\{\s*sidebarActionId: "contextMenu\.dropDatabase",\s*label: t\("contextMenu\.dropDatabase"\),\s*action: dropDatabase/, "MongoDB database deletion must be a top-level menu action");
+  assert.doesNotMatch(mongoSpecialMenuBody, /moreActionsSubmenu\(\[\s*\{\s*sidebarActionId: "contextMenu\.dropDatabase"/, "MongoDB database deletion must not be nested under More");
   assert.doesNotMatch(mongoSpecialMenuBody, /action:\s*openCreateMongoIndexDialog/, "collection context menu must not expose index creation");
   assert.doesNotMatch(mongoSpecialMenuBody, /action:\s*dropAllMongoIndexes/, "collection context menu must not expose the drop-all-indexes entrypoint");
   assert.match(mongoIndexGroupMenuBody, /action:\s*openCreateMongoIndexDialog/, "Indexes group context menu must expose index creation");

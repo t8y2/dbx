@@ -81,9 +81,10 @@ type modeDetectionConn struct {
 }
 
 type metadataDriverState struct {
-	mu      sync.Mutex
-	queries []string
-	query   func(string) (driver.Rows, error)
+	sysBitOID uint32
+	mu        sync.Mutex
+	queries   []string
+	query     func(string) (driver.Rows, error)
 }
 
 type metadataDriver struct{}

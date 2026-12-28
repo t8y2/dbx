@@ -21,15 +21,21 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
   const cleanupFailed = ref(false);
   const selection = shallowRef<DiagnosticSelection>({});
   let target: OracleDiagnosticTarget | OceanbaseDiagnosticTarget | undefined;
-  let activeReader: SessionDiagnosticReader | undefined;
+  let activeSample: { reader: SessionDiagnosticReader; previousSnapshot?: SessionDiagnosticsSnapshot } | undefined;
   let generation = 0;
   let disposed = false;
 
   function stop() {
+    const sample = activeSample;
+    if (!sample) return;
     generation++;
-    activeReader?.stop();
-    activeReader = undefined;
+    activeSample = undefined;
+    sample.reader.stop();
     busy.value = false;
+    if (sample.previousSnapshot) {
+      snapshot.value = mergeSessionDiagnostics(sample.previousSnapshot, { interrupted: "cancelled" });
+      return;
+    }
     const patch: Partial<SessionDiagnosticsSnapshot> = { finishedAt: new Date().toISOString(), interrupted: "cancelled" };
     for (const section of DIAGNOSTIC_SECTIONS) {
       if (snapshot.value[section].state === "loading") Object.assign(patch, { [section]: { ...snapshot.value[section], state: "cancelled" } });
@@ -54,13 +60,13 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
       Object.assign(loading, { [section]: options.latest ? { state: "loading" as const, source: "", sampledAt: "" } : { ...snapshot.value[section], state: "loading" as const } });
     }
     const previousSnapshot = options.latest ? snapshot.value : undefined;
-    let replaced = false;
     let preserveSnapshotTime = false;
     busy.value = true;
     error.value = "";
     if (!options.latest) snapshot.value = mergeSessionDiagnostics(snapshot.value, loading);
     const reader = createSessionDiagnosticReader({ connectionId: frozen.connection.id, database: frozen.database });
-    activeReader = reader;
+    const sample = { reader, previousSnapshot };
+    activeSample = sample;
     const publish = (patch: Partial<SessionDiagnosticsSnapshot>) => {
       if (current()) snapshot.value = mergeSessionDiagnostics(snapshot.value, patch);
     };
@@ -71,7 +77,7 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
         const captured = await captureOracleDiagnosticTarget({ ...frozen.row }, frozen.versionMajor, reader, "latest");
         if (!current()) return;
         target = captured;
-        replaced = true;
+        sample.previousSnapshot = undefined;
         selection.value = {};
         cleanupFailed.value = false;
         snapshot.value = mergeSessionDiagnostics(emptySessionDiagnostics(frozen.engine), loading);
@@ -87,12 +93,12 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
       else if (target) await collectOceanbaseSessionDiagnostics(target, reader, publish, selection.value);
     } catch (cause) {
       if (!current()) return;
-      if (options.latest && cause instanceof OracleDiagnosticSessionChangedError) {
-        // The recapture confirmed that the original session identity is gone; the old snapshot is no longer valid.
-        snapshot.value = mergeSessionDiagnostics(emptySessionDiagnostics(frozen.engine), invalidatedOracleSessionDiagnostics());
-      } else if (previousSnapshot && !replaced) {
+      if (cause instanceof OracleDiagnosticSessionChangedError) {
+        // Both initial capture and recapture can confirm that the selected session is gone.
+        snapshot.value = mergeSessionDiagnostics(emptySessionDiagnostics(frozen.engine), { startedAt: loading.startedAt, ...invalidatedOracleSessionDiagnostics() });
+      } else if (sample.previousSnapshot) {
         // Preserve the previously confirmed diagnostics when an explicit latest-SQL recapture fails.
-        snapshot.value = cause instanceof DiagnosticReadStopped ? mergeSessionDiagnostics(previousSnapshot, { interrupted: cause.reason }) : previousSnapshot;
+        snapshot.value = cause instanceof DiagnosticReadStopped ? mergeSessionDiagnostics(sample.previousSnapshot, { interrupted: cause.reason }) : sample.previousSnapshot;
         preserveSnapshotTime = true;
       } else {
         const patch: Partial<SessionDiagnosticsSnapshot> = {};
@@ -112,7 +118,7 @@ export function useSessionDiagnostics(context: Readonly<Ref<SessionDiagnosticsCo
       });
       if (current()) {
         busy.value = false;
-        activeReader = undefined;
+        activeSample = undefined;
         if (!preserveSnapshotTime) publish({ finishedAt: new Date().toISOString() });
       }
     }

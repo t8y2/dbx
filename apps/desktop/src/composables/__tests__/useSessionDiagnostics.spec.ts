@@ -321,12 +321,16 @@ describe("session diagnostic sampling lifecycle", () => {
     await diagnostics.diagnoseLatestSql();
     expect(diagnostics.snapshot.value.identity.sqlId).toBe("fedcba9876543");
 
+    const { startedAt, finishedAt } = diagnostics.snapshot.value;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 60_000);
     live.gateCapture = true;
     const pending = diagnostics.diagnoseLatestSql();
     await vi.waitFor(() => expect(diagnostics.busy.value).toBe(true));
     diagnostics.stop();
     release();
     await pending;
+    expect(diagnostics.snapshot.value).toMatchObject({ startedAt, finishedAt });
     expect(diagnostics.snapshot.value.interrupted).toBe("cancelled");
     expect(diagnostics.snapshot.value.identity.sqlId).toBe("fedcba9876543");
     expect(diagnostics.snapshot.value.sql.data?.text).toBe("latest sql");
@@ -336,6 +340,15 @@ describe("session diagnostic sampling lifecycle", () => {
     expect(diagnostics.snapshot.value.identity.sqlId).toBe("fedcba9876543");
     expect(diagnostics.snapshot.value.sqlChanged).toBe(false);
     expect(diagnostics.snapshot.value.sql.data?.text).toBe("latest sql");
+  });
+
+  it("shows session loss when the selected session is gone before initial capture", async () => {
+    api.executeQuery.mockResolvedValueOnce({ columns: ["SQL_ID"], rows: [], affected_rows: 0, execution_time_ms: 1 });
+    const { diagnostics } = start();
+    await vi.waitFor(() => expect(diagnostics.busy.value).toBe(false));
+    expect(diagnostics.snapshot.value).toMatchObject({ stale: true, sessionChanged: true, sqlChanged: false });
+    expect(diagnostics.snapshot.value.sql).toMatchObject({ state: "unavailable", reason: "target_changed" });
+    expect(api.executeQuery).toHaveBeenCalledOnce();
   });
 
   it("invalidates the displayed snapshot when latest-SQL recapture confirms the session is gone", async () => {

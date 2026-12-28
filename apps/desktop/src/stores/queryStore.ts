@@ -1,3 +1,4 @@
+import { hasParallelReads, isCompletedParallelResult } from "@/lib/sql/queryExecutionState";
 import { cloneBatchSqlExecution, touchResult, clearResultRuns, activeResultRunOwnsDisplayedResult, projectResultRun, nextResultRunSequence } from "@/lib/query/results/resultRun";
 import { clearResultNavigationState, publishResultGeneration, applyLocalSortView, type ResultPublicationOrigin } from "@/lib/query/results/resultViewState";
 import { markNormalizedRowsRaw, markQueryResultRowsRaw, markQueryResultsRowsRaw, assignDisplayedResult, releaseTabResultObjectPayloads } from "@/lib/query/results/resultPayload";
@@ -6831,7 +6832,7 @@ export const useQueryStore = defineStore("query", () => {
   function cancelParallelReads(tab: QueryTab) {
     // The first read still owns the editor session after the last worker
     // finishes. A target change must cancel it too, but leave standalone runs alone.
-    if (tab.pendingResultRun?.parallel || tab.parallelResultRuns?.length) cancelEditorExecutions(tab);
+    if (hasParallelReads(tab)) cancelEditorExecutions(tab);
   }
 
   function cancelEditorExecutions(tab: QueryTab) {
@@ -6848,7 +6849,7 @@ export const useQueryStore = defineStore("query", () => {
     const tab = findExecutionTab(id);
     const selected = tab?.parallelResultRuns?.find((run) => run.id === tab.activeResultRunId);
     if (selected) return cancelExecution(selected.id);
-    if (!tab?.executionId && tab?.parallelResultRuns?.length) return cancelExecution(tab.parallelResultRuns[tab.parallelResultRuns.length - 1]!.id);
+    if (tab && isCompletedParallelResult(tab)) return Promise.resolve(false);
     return cancelExecution(id);
   }
 
@@ -8147,7 +8148,7 @@ export const useQueryStore = defineStore("query", () => {
     if (!tab || !sql.trim()) return;
     // A grid reload or sort must not take over the editor's execution slot
     // while another result is still being published on this tab.
-    if (tab.parallelResultRuns?.length || tab.pendingResultRun?.parallel) return false;
+    if (hasParallelReads(tab)) return false;
     const paginationResult = (options?.preservePageOnFailure || options?.appendResult) && tab.result && !isQueryExecutionErrorResult(tab.result) ? tab.result : undefined;
     if (paginationResult && resultPaginationFailures.get(paginationResult)?.kind === "session-lost") return false;
     const previousPaginationCursor = options?.pagination?.sessionId ?? tab.resultSessionId ?? paginationResult?.session_id;

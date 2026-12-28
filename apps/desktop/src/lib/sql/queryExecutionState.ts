@@ -2,6 +2,7 @@ export interface QueryExecutionStateLike {
   isExecuting: boolean;
   isCancelling?: boolean;
   executionId?: string;
+  pendingResultRun?: { id: string; parallel?: boolean };
   parallelResultRuns?: { id: string }[];
 }
 
@@ -13,6 +14,16 @@ export interface QueryResultLoadingStateLike extends QueryExecutionStateLike {
   activeResultRunId?: string;
   /** The result run being updated; null means the execution will create a new run. */
   executingResultRunId?: string | null;
+}
+
+// A completed sibling stays readable while the primary or a worker still
+// owns the execution slot. Local grid actions do not need this slot.
+export function hasParallelReads(state: QueryExecutionStateLike): boolean {
+  return !!state.parallelResultRuns?.length || state.pendingResultRun?.parallel === true;
+}
+
+export function isCompletedParallelResult(state: QueryResultLoadingStateLike): boolean {
+  return hasParallelReads(state) && !!state.activeResultRunId && !state.parallelResultRuns?.some((run) => run.id === state.activeResultRunId);
 }
 
 export function isActiveResultLoading(state: QueryResultLoadingStateLike): boolean {

@@ -298,6 +298,21 @@ describe("query execution ownership", () => {
     expect(tab.result?.rows).toEqual([[2]]);
   });
 
+  it.each(["first", "worker"])("does not cancel an unrelated execution from a completed %s result", async (completed) => {
+    const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(true);
+    const primary = completed === "first";
+    (primary ? a : b).resolve([result(1)]);
+    await (primary ? first : second);
+    expect(await store.setActiveResultRun(id, primary ? one.id : two.id)).toBe(true);
+    expect(tab.isExecuting).toBe(true);
+    expect(await store.cancelTabExecution(id)).toBe(false);
+    expect(api.cancelQuery).not.toHaveBeenCalled();
+    (primary ? b : a).resolve([result(2)]);
+    await Promise.all([first, second]);
+    expect(tab.resultRuns).toHaveLength(2);
+    expect(tab.result?.rows).toEqual([[1]]);
+  });
+
   it.each([false, true])("cancels only the selected parallel query and ignores its late result (first %s)", async (cancelFirst) => {
     const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(true);
     const target = cancelFirst ? tab.executionId : store.getExecutionTab(two.id)?.executionId;

@@ -716,6 +716,8 @@ interface DataGridProps {
   sortDirection?: DataGridSortDirection;
   sortMode?: DataGridSortMode;
   databaseSortEnabled?: boolean;
+  /** A sibling result owns the query slot, but this grid is still interactive. */
+  databaseActionsDisabled?: boolean;
   tableMeta?: {
     catalog?: string;
     database?: string;
@@ -883,7 +885,7 @@ const emit = defineEmits<{
 }>();
 
 const autoRefresh = useDataGridAutoRefresh({
-  canRefresh: computed(() => !isSaving.value && !props.loading && !hasPendingChanges.value && !hasPendingDataEditorDraft.value),
+  canRefresh: computed(() => !props.databaseActionsDisabled && !isSaving.value && !props.loading && !hasPendingChanges.value && !hasPendingDataEditorDraft.value),
   refresh: () => reloadTableData("auto-refresh"),
 });
 const autoRefreshIntervalSeconds = autoRefresh.intervalSeconds;
@@ -1112,7 +1114,7 @@ watch(
 const configuredQueryResultMaxRows = computed(() => effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
 const queryResultMaxRows = computed(() => resolveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows, localQueryResultMaxRowsOverride.value));
 const paginationFailure = computed(() => resultPaginationFailures.get(props.result));
-const paginationBlocked = computed(() => paginationFailure.value?.kind === "session-lost");
+const paginationBlocked = computed(() => props.databaseActionsDisabled || paginationFailure.value?.kind === "session-lost");
 const paginationErrorMessage = computed(() => {
   const failure = paginationFailure.value;
   if (!failure) return "";
@@ -1227,7 +1229,7 @@ function sortMenuItems(column: string, columnIndex: number) {
     column,
     columnIndex,
     state: currentColumnSortState(),
-    databaseSortEnabled: props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
+    databaseSortEnabled: !props.databaseActionsDisabled && props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
     labels: sortMenuLabels.value,
     icons: {
       database: Database,
@@ -5120,7 +5122,7 @@ function loadAllRowsAndGoToLast() {
 }
 
 function startLoadAllRows(segment: { offset: number; limit: number }, reloadFromFirstRow = false) {
-  if (reloadFromFirstRow && loadAllWouldDiscardEdits.value) return;
+  if (paginationBlocked.value || (reloadFromFirstRow && loadAllWouldDiscardEdits.value)) return;
   loadAllRowsActive.value = true;
   loadAllRowsLoopActive = !reloadFromFirstRow;
   loadAllRowsReloadPending = reloadFromFirstRow;
@@ -5205,7 +5207,7 @@ function checkInfiniteScroll(scroller: HTMLElement) {
   requestAnimationFrame(() => {
     infiniteScrollCheckScheduled = false;
     // Only trigger when near bottom AND page has changed since last trigger
-    if (isDataGridNearScrollBottom(scroller) && currentPage.value !== lastInfiniteScrollPage) {
+    if (!paginationBlocked.value && isDataGridNearScrollBottom(scroller) && currentPage.value !== lastInfiniteScrollPage) {
       lastInfiniteScrollPage = currentPage.value;
       infiniteScrollNextPage();
     }
@@ -6244,6 +6246,7 @@ function prepareFullReload() {
 }
 
 async function onToolbarRefresh() {
+  if (props.databaseActionsDisabled) return;
   if (typedWhereDraft.value) {
     beginStructuredFilterApply();
     commitTypedWhereDraft();
@@ -6252,6 +6255,7 @@ async function onToolbarRefresh() {
 }
 
 async function reloadTableData(intent: DataGridReloadIntent) {
+  if (props.databaseActionsDisabled) return;
   const currentResultTab = props.context === "results" && props.tabId ? queryStore.tabs.find((candidate) => candidate.id === props.tabId) : undefined;
   const groupPendingState = currentResultTab?.mode === "query" ? tabResultGroupPendingChangesState(currentResultTab) : undefined;
   if (intent === "auto-refresh" && (isSaving.value || props.loading || hasPendingChanges.value || hasPendingDataEditorDraft.value || groupPendingState !== undefined)) {
@@ -6291,6 +6295,7 @@ async function onToolbarCommit() {
 }
 
 function onToolbarRollback() {
+  if (props.databaseActionsDisabled) return;
   discardChanges();
   prepareFullReload();
   emit("reload", props.sql, searchText.value, currentWhereInput(), effectiveOrderBy(), pageSize.value, (currentPage.value - 1) * pageSize.value);
@@ -6304,7 +6309,7 @@ function addRow() {
 const refreshToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t("grid.refresh"),
   tooltip: `${t("grid.refresh")} (${shortcutMod}+R)`,
-  disabled: isSaving.value,
+  disabled: isSaving.value || !!props.databaseActionsDisabled,
   loading: props.loading,
   onTrigger: onToolbarRefresh,
 }));
@@ -6853,7 +6858,7 @@ const bulkSaveStatus = computed(() => {
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),
   visible: saveToolbarState.value.showActions,
-  disabled: saveToolbarState.value.actionsDisabled,
+  disabled: saveToolbarState.value.actionsDisabled || (useTransaction.value && !!props.databaseActionsDisabled),
   onTrigger: useTransaction.value ? onToolbarRollback : discardChanges,
 }));
 
@@ -9107,7 +9112,7 @@ function toggleCellDetailMetadataCollapsed() {
 }
 
 function applyColumnSort(column: string, columnIndex: number, direction: "asc" | "desc" | null, mode: DataGridSortMode = "database") {
-  if (getIsResizing()) return;
+  if (getIsResizing() || (mode === "database" && props.databaseActionsDisabled)) return;
   if (mode === "local" && direction && props.result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
     toast(t("grid.largeValueLocalSortUnavailable"), 5000);
     return;
@@ -17187,7 +17192,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canFilter: canUseWhereSearch.value || canClientFilterResult.value,
       hasSort: !!sortCol.value,
       sortMode: localSortMode.value,
-      databaseSortEnabled: props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
+      databaseSortEnabled: !props.databaseActionsDisabled && props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
       frozenColumnCount: frozenColumnCount.value,
       contextVisibleColIdx: contextHeaderVisibleColIdx.value ?? undefined,
       hasColumnSelection: hasColumnSelection.value,
@@ -17457,7 +17462,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         action: () => void onToolbarRefresh(),
         icon: RefreshCw,
         shortcut: "Mod+R",
-        disabled: () => isSaving.value,
+        disabled: () => isSaving.value || !!props.databaseActionsDisabled,
       },
     ],
   );

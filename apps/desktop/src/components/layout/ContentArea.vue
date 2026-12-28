@@ -195,7 +195,7 @@ import { TABLE_FONT_SIZE_MAX, TABLE_FONT_SIZE_MIN, useSettingsStore, type DataGr
 import { applySqlKeywordCase, loadSqlKeywordSpans } from "@/lib/sql/sqlKeywordCase";
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
-import { canCancelQueryExecution, isActiveResultLoading, queryExecutionLabelKey, shouldShowCancelAction } from "@/lib/sql/queryExecutionState";
+import { canCancelQueryExecution, hasParallelReads, isActiveResultLoading, isCompletedParallelResult, queryExecutionLabelKey, shouldShowCancelAction } from "@/lib/sql/queryExecutionState";
 import { sqlErrorDisplayPosition, sqlErrorEditorOffset, logSqlErrorPosition } from "@/lib/sql/errorPosition";
 import {
   databaseDisplayNameForTab,
@@ -3559,6 +3559,7 @@ defineExpose({
                 :sort-direction="hasNeo4jNodes ? activeGridSort?.direction : activeTab.resultSortDirection"
                 :sort-mode="hasNeo4jNodes ? 'local' : activeTab.resultSortMode"
                 :database-sort-enabled="!hasNeo4jNodes"
+                :database-actions-disabled="hasParallelReads(activeTab)"
                 :initial-order-by-input="activeTab.orderByInput"
                 :sql="activeResultSql"
                 :export-sql="activeResultExportSql"
@@ -3629,7 +3630,7 @@ defineExpose({
                 "
                 :all-export-results="allResultExportSheets"
                 :export-file-base-name="activeQueryResultExportBaseName"
-                :show-cancel="shouldShowCancelAction(activeTab)"
+                :show-cancel="shouldShowCancelAction(activeTab) && !isCompletedParallelResult(activeTab)"
                 :cancelling="activeResultExecution.isCancelling"
                 :cancel-disabled="!canCancelQueryExecution(activeResultExecution)"
                 @cancel="emit('cancel', activeTab.id)"

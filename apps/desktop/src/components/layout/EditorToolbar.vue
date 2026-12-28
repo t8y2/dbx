@@ -47,6 +47,7 @@ import ConnectionGroupPath from "@/components/connection/ConnectionGroupPath.vue
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { isCompletedParallelResult } from "@/lib/sql/queryExecutionState";
 import { useQueryStore } from "@/stores/queryStore";
 import { sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -690,7 +691,7 @@ defineExpose({
             size="icon"
             class="h-6 w-6"
             :class="executeButtonClass"
-            :disabled="activeTab.isCancelling || activeTab.isExplaining || (!activeTab.isExecuting && !hasExecutableSql)"
+            :disabled="activeTab.isCancelling || activeTab.isExplaining || isCompletedParallelResult(activeTab) || (!activeTab.isExecuting && !hasExecutableSql)"
             @mousedown.prevent="onExecutePointerDown"
             @click="onExecuteClick"
           >

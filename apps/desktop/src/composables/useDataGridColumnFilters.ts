@@ -58,6 +58,7 @@ export interface UseDataGridColumnFiltersOptions {
   whereFilterInput: Ref<string>;
   getConnectionConfig: () => Pick<ConnectionConfig, "driver_profile" | "query_timeout_secs" | "query_timeout_inherit"> | undefined;
   getIdentifierQuote: () => string | undefined;
+  getCompatibilityMode: () => string | undefined;
   getGlobalQueryTimeoutSecs: () => number | undefined;
   /**
    * #13237: in-memory value filters for grids that cannot re-query (query
@@ -371,6 +372,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     const condition = await buildColumnValuesFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
+      compatibilityMode: options.getCompatibilityMode(),
       columnName,
       columnInfo: resolveFilterColumnInfo(draft.columnIndex, columnName),
       values,
@@ -398,6 +400,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     const condition = await buildColumnValueFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
+      compatibilityMode: options.getCompatibilityMode(),
       columnName,
       columnInfo,
       rawValue: localFilterTypedValue.value,

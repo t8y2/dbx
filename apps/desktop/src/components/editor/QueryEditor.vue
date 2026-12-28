@@ -46,7 +46,7 @@ import { search as cmSearch } from "@codemirror/search";
 import { useQueryEditorBatchSelection } from "./useQueryEditorBatchSelection";
 import { useQueryEditorDiagnostics } from "./useQueryEditorDiagnostics";
 import { useQueryEditorDocumentState } from "./useQueryEditorDocumentState";
-import type { QueryEditorProps } from "./queryEditorTypes";
+import type { CompletionMetadataScope, QueryEditorProps } from "./queryEditorTypes";
 import { useQueryEditorLayout } from "./useQueryEditorLayout";
 import { useQueryEditorExecution } from "./useQueryEditorExecution";
 import { useQueryEditorTextActions } from "./useQueryEditorTextActions";
@@ -103,6 +103,7 @@ import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "@/stores/settingsStor
 import { useTheme } from "@/composables/useTheme";
 import { useToast } from "@/composables/useToast";
 import { buildSelectStarExpansion, selectStarResultColumnsMatch } from "@/lib/sql/sqlCompletion";
+import { isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
 
 import { sqlCompletionContextFromSemantic, sqlSemanticSelectStarIsOnlyProjection, sqlSemanticSelectStarQualifierSql, sqlSemanticSelectStarTableSources } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
@@ -118,6 +119,8 @@ import { createQueryEditorReplaceShortcutBindings, createQueryEditorReplaceShort
 import { createQueryEditorEscapeHandler } from "@/lib/editor/queryEditorEscape";
 import { buildQueryEditorLineNumbersExtension, createQueryEditorLineNumberAlignmentExtension } from "@/lib/editor/queryEditorLineNumbers";
 import { createQueryEditorBookmarks, type QueryEditorBookmarks } from "@/lib/editor/codemirrorBookmarks";
+import { createObjectSourceDiffExtension, type ObjectSourceDiffExtensionHandle } from "@/lib/editor/codemirrorObjectSourceDiff";
+import { computeObjectSourceLineDiff } from "@/lib/editor/objectSourceDiff";
 import { createQueryEditorLastEditLocations, type QueryEditorLastEditLocations } from "@/lib/editor/codemirrorLastEditLocation";
 import { keepGuttersAttachedDuringSync } from "@/lib/editor/codemirrorGutterSync";
 import { searchKeymapWithoutModD } from "@/lib/editor/codemirrorSearchKeymap";
@@ -130,7 +133,7 @@ import { SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight
 import { buildSqlShortcutExecutionSql, enabledSqlShortcutActions, resolveSqlShortcutForDatabase, uniqueSqlShortcutBindings } from "@/lib/sql/sqlShortcutActions";
 import { resolveSqlShortcutTableToken } from "@/lib/sql/sqlShortcutTableTarget";
 import { normalizeShortcutSettings, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
-import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { isExecuteSqlInNewResultTabShortcut, matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { createCapsLockShiftShortcutHandler, needsCapsLockGuard, type CapsLockShiftShortcutBinding } from "@/lib/editor/capsLockShiftShortcut";
 import { trimmedSelectionLayer } from "@/lib/editor/codemirrorTrimmedSelectionLayer";
 import { highlightActiveCursorLineGutter } from "@/lib/editor/codemirrorActiveLineGutter";
@@ -172,7 +175,7 @@ import { createQueryEditorExecutionShortcutBindings, createQueryEditorExecutionS
 import { createQueryEditorImeSyllableSpaceGuard } from "@/lib/editor/queryEditorImeSyllableSpaceGuard";
 import { isSchemaAware, isSingleDatabase, supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste, supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
-import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { effectiveDatabaseTypeForConnection, jdbcStatementRangeDialect } from "@/lib/database/jdbcDialect";
 import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
 import {
   extractQualifiedIdentifierPartsAt,
@@ -219,8 +222,8 @@ function statementDatabaseType() {
   return queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage);
 }
 
-const COMPLETION_REMOTE_LATENCY_BUDGET_MS = 120;
 const COMPLETION_DEBOUNCE_DELAY_MS = 150;
+const COMPLETION_REMOTE_LATENCY_BUDGET_MS = 120;
 const COMPLETION_TRIGGER_DEFER_DELAY_MS = 50;
 const COMPLETION_TAB_RETRY_DELAY_MS = 16;
 const COMPLETION_TAB_MAX_WAIT_MS = COMPLETION_DEBOUNCE_DELAY_MS + COMPLETION_REMOTE_LATENCY_BUDGET_MS + 100;
@@ -319,6 +322,7 @@ function sqlStatementParameterOptions() {
     databaseType: kingbaseSqlType.value ?? props.databaseType,
     compatibilityMode,
     syntaxDialect: props.databaseType === "jdbc" ? sqlSyntaxDialect() : undefined,
+    rangeDialect: props.connectionId ? jdbcStatementRangeDialect(connectionStore.getConfig(props.connectionId)) : undefined,
     enabledSyntaxes: enabledSqlParameterSyntaxes(toggles),
   };
 }
@@ -1679,6 +1683,39 @@ function runSqlShortcutAction(action: ReturnType<typeof enabledSqlShortcutAction
 
 let bookmarkShortcuts: QueryEditorBookmarks | null = null;
 let lastEditLocations: QueryEditorLastEditLocations | null = null;
+let objectSourceDiffHandle: ObjectSourceDiffExtensionHandle | null = null;
+let objectSourceDiffTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearObjectSourceDiffTimer() {
+  if (objectSourceDiffTimer) {
+    clearTimeout(objectSourceDiffTimer);
+    objectSourceDiffTimer = undefined;
+  }
+}
+
+function applyObjectSourceDiffMarkersNow() {
+  clearObjectSourceDiffTimer();
+  const currentView = view.value;
+  if (!currentView || !objectSourceDiffHandle) return;
+  if (props.diffBaseline === undefined) {
+    objectSourceDiffHandle.setMarkers(currentView, undefined);
+    return;
+  }
+  const result = computeObjectSourceLineDiff(props.diffBaseline, sqlDocumentText(currentView.state.doc));
+  objectSourceDiffHandle.setMarkers(currentView, result.skipped ? new Map() : result.markers);
+}
+
+function scheduleObjectSourceDiffMarkers() {
+  clearObjectSourceDiffTimer();
+  if (props.diffBaseline === undefined) {
+    applyObjectSourceDiffMarkersNow();
+    return;
+  }
+  objectSourceDiffTimer = setTimeout(() => {
+    objectSourceDiffTimer = undefined;
+    applyObjectSourceDiffMarkersNow();
+  }, 120);
+}
 
 function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view"))["keymap"]) {
   const shortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
@@ -1715,14 +1752,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
         (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
         () => !props.isExecuting,
       );
-  const executeInNewResultTabBindings = props.hideExecutionControls
-    ? []
-    : createQueryEditorExecutionShortcutBindings(
-        shortcuts.executeSqlInNewResultTab,
-        requestExecuteInNewResultTab,
-        (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
-        () => !props.isExecuting,
-      );
+  const executeInNewResultTabBindings = props.hideExecutionControls ? [] : createQueryEditorExecutionShortcutBindings(shortcuts.executeSqlInNewResultTab, requestExecuteInNewResultTab, (currentView) => shouldBlockExecutionShortcut(undefined, currentView, true));
   const explainBindings = props.enableExplainShortcut
     ? createQueryEditorExecutionShortcutBindings(
         shortcuts.explainSql,
@@ -2034,7 +2064,7 @@ const vimDbxActionHandlers: Partial<Record<ShortcutActionId, (currentView: Edito
     return true;
   },
   executeSqlInNewResultTab: (currentView) => {
-    if (props.hideExecutionControls || shouldBlockExecutionShortcut(undefined, currentView)) return true;
+    if (props.hideExecutionControls || shouldBlockExecutionShortcut(undefined, currentView, true)) return true;
     requestExecuteInNewResultTab();
     return true;
   },
@@ -2139,31 +2169,40 @@ function resultColumnsForSelectStar(target: SelectStarExpansionTarget, sql: stri
 async function expandSelectStar(target = selectStarExpansionTarget.value) {
   const currentView = view.value;
   if (!currentView || props.readOnly) return;
-  if (!target) return;
+  const database = props.database;
+  if (!target || database == null) return;
 
-  const originalDocument = sqlDocumentText(currentView.state.doc);
-  // A wide join can exceed the shared cache capacity before all its
-  // references finish loading. Hold this operation's results directly.
+  const originalDocument = currentView.state.doc;
+  const contextKey = () => JSON.stringify([props.tabId, props.connectionId, props.database, props.schema, props.catalog, props.databaseType, props.clientSessionId, props.txnSessionId, props.autoCommit, props.completionContextVersion]);
+  const originalContext = contextKey();
+  const isCurrent = () => view.value === currentView && !props.readOnly && currentView.state.doc === originalDocument && contextKey() === originalContext;
   const generation = completionMetadata.generation;
   let loaded: SqlCompletionColumn[][];
+  let scope: CompletionMetadataScope | undefined;
   try {
-    loaded = await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference)));
+    if (isOracleCompletionDatabase(props.databaseType) && target.references.some((reference) => !reference.schema)) {
+      const schema = await completionMetadata.resolveOracleCompletionSchema();
+      if (!isCurrent()) return;
+      scope = { database, schema };
+    }
+    loaded = await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference, scope)));
   } catch (error) {
+    if (!isCurrent()) return;
     console.warn("expandSelectStar: failed to load columns", error);
     toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
     return;
   }
 
-  if (generation !== completionMetadata.generation || completionMetadata.invalidated || view.value !== currentView || sqlDocumentText(currentView.state.doc) !== originalDocument || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
+  if (generation !== completionMetadata.generation || completionMetadata.invalidated || !isCurrent() || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
   const columnsByReference = new Map<string, SqlCompletionColumn[]>();
   for (const [index, reference] of target.references.entries()) {
     const columns = loaded[index];
-    const expansionColumns = columns?.length ? columns : target.references.length === 1 ? resultColumnsForSelectStar(target, originalDocument) : [];
+    const expansionColumns = columns?.length ? columns : target.references.length === 1 ? resultColumnsForSelectStar(target, sqlDocumentText(originalDocument)) : [];
     if (expansionColumns.length === 0) {
       toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
       return;
     }
-    columnsByReference.set(completionCacheKey(reference), expansionColumns);
+    columnsByReference.set(completionCacheKey(reference, scope), expansionColumns);
   }
   const expansion = buildSelectStarExpansion(target.context, columnsByReference, props.dialect, target.qualifierSql, props.databaseType, {
     autoAliasTables: settingsStore.editorSettings.autoAliasTables,
@@ -2582,6 +2621,8 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
       toggleLabel: () => t("settings.shortcutToggleBookmark"),
     });
     bookmarkShortcuts = bookmarks;
+    const objectSourceDiff = createObjectSourceDiffExtension(modules);
+    objectSourceDiffHandle = objectSourceDiff;
     const lastEditLocationRuntime = createQueryEditorLastEditLocations({
       modules: { StateField: modules.StateField, StateEffect: modules.StateEffect },
     });
@@ -2647,6 +2688,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         createQueryEditorMultilineImeExtension({ EditorView, ViewPlugin, Prec, Transaction }),
         createQueryEditorImeSyllableSpaceGuard(ViewPlugin),
         initializedRuntime.runGutterComp.of(runStatementGutterExtension()),
+        objectSourceDiff.extension,
         bookmarks.extension,
         lastEditLocationRuntime.extension,
         initializedRuntime.lineNumbersComp.of(lineNumbersExtension(initialSettings.showLineNumbers)),
@@ -2760,7 +2802,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
               run: createQueryEditorEscapeHandler({
                 clearBatchSelection: clearBatchColumnSelectionSession,
                 cancelPendingAcceptance: () => {
-                  clearDeferredCompletionTrigger();
+                  completion.invalidateRequests();
                   clearPendingCompletionEnter();
                   clearPendingCompletionTab();
                 },
@@ -2850,6 +2892,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           // Clear activeCompletionOrigin when the completion session ends.
           if (initializedRuntime.codeMirrorCompletionStatus) {
             const status = initializedRuntime.codeMirrorCompletionStatus(update.state) ?? null;
+            completion.syncMetadataCompletion(status);
             if (status === null) {
               completion.activeOrigin = null;
               clearBatchColumnSelectionSession();
@@ -2886,7 +2929,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             return insertDroppedTableReference(currentView, event);
           },
           blur(_event, currentView) {
-            clearDeferredCompletionTrigger();
+            completion.invalidateRequests();
             imeCompositionActive = false;
             imeCompositionRecovered = false;
             // Focus moving to the sidebar or toolbar is when the tab's selection is read (locate at cursor).
@@ -3198,7 +3241,7 @@ watch(
 
 prefetchCompletionTablesIfEnabled();
 
-watch([() => props.clientSessionId, () => props.completionContextVersion, () => props.connectionId && connectionStore.getConfig(props.connectionId)?.username], () => {
+watch([() => props.clientSessionId, () => props.txnSessionId, () => props.autoCommit, () => props.completionContextVersion, () => props.connectionId && connectionStore.getConfig(props.connectionId)?.username], () => {
   completion.invalidateRequests();
   refreshCompletionCache();
   setSemanticDiagnostics([]);
@@ -3402,7 +3445,7 @@ function applyEditorCompletionExtension() {
 }
 
 watch(
-  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.completionAutoActivationDelayMs],
+  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.compactSqlCompletionSources, settingsStore.editorSettings.completionAutoActivationDelayMs],
   () => {
     applyEditorCompletionExtension();
   },
@@ -3482,7 +3525,23 @@ onMounted(() => {
   warmActiveTabConnection();
 });
 
+watch(
+  () => [view.value, props.diffBaseline] as const,
+  () => {
+    applyObjectSourceDiffMarkersNow();
+  },
+  { flush: "post" },
+);
+
+watch(
+  () => props.modelValue,
+  () => {
+    if (props.diffBaseline !== undefined) scheduleObjectSourceDiffMarkers();
+  },
+);
+
 onBeforeUnmount(() => {
+  clearObjectSourceDiffTimer();
   window.removeEventListener("keydown", wheelZoom.recordModifiers, true);
   window.removeEventListener("keyup", wheelZoom.recordModifiers, true);
   window.removeEventListener("blur", wheelZoom.reset);
@@ -3634,8 +3693,8 @@ function unfoldAll(): boolean {
   return codeMirrorRuntime.codeMirrorUnfoldAll?.(view.value) ?? false;
 }
 
-function shouldBlockExecutionShortcut(event?: KeyboardEvent, currentView: EditorViewType | null = view.value): boolean {
-  if (props.isExecuting) return true;
+function shouldBlockExecutionShortcut(event?: KeyboardEvent, currentView: EditorViewType | null = view.value, newResult = false): boolean {
+  if (props.isExecuting && !newResult && !(event && isExecuteSqlInNewResultTabShortcut(event, settingsStore.editorSettings.shortcuts))) return true;
   if (event?.repeat) return true;
   if (event && !event.isComposing && event.keyCode !== 229 && event.key !== "Process") {
     // A stalled IME can drop compositionend; a real key proves it is over.
@@ -3838,6 +3897,70 @@ defineExpose({
 
 :deep(.cm-run-statement-gutter) {
   min-width: 28px;
+}
+
+:deep(.cm-object-source-diff-gutter) {
+  min-width: 5px;
+}
+
+:deep(.cm-object-source-diff-gutter .cm-gutterElement) {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 0 1px;
+  min-width: 5px;
+}
+
+:deep(.cm-object-source-diff-marker) {
+  position: relative;
+  display: block;
+  width: 3px;
+  min-height: 100%;
+  border-radius: 1px;
+}
+
+:deep(.cm-object-source-diff-marker--added) {
+  background-color: rgb(34 197 94 / 0.85);
+}
+
+:deep(.cm-object-source-diff-marker--modified) {
+  background-color: rgb(217 119 6 / 0.9);
+}
+
+:deep(.cm-object-source-diff-marker--deleted-above)::before,
+:deep(.cm-object-source-diff-marker--deleted-below)::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  width: 0;
+  height: 0;
+  border-left: 5px solid rgb(239 68 68 / 0.9);
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
+}
+
+:deep(.cm-object-source-diff-marker--deleted-above)::before {
+  top: -2px;
+}
+
+:deep(.cm-object-source-diff-marker--deleted-below)::after {
+  bottom: -2px;
+}
+
+:deep(.cm-object-source-line-added) {
+  background-color: rgb(34 197 94 / 0.1);
+}
+
+:deep(.cm-object-source-line-modified) {
+  background-color: rgb(245 158 11 / 0.11);
+}
+
+:global(.dark) :deep(.cm-object-source-line-added) {
+  background-color: rgb(34 197 94 / 0.14);
+}
+
+:global(.dark) :deep(.cm-object-source-line-modified) {
+  background-color: rgb(245 158 11 / 0.15);
 }
 
 :deep(.cm-run-statement-gutter .cm-gutterElement) {

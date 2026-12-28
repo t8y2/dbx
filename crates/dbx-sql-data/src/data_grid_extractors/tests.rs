@@ -20,6 +20,7 @@ pub(super) fn request(extractor: DataGridExtractorId) -> DataGridExtractRequest 
         destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::Postgres),
         identifier_quote: None,
+        compatibility_mode: None,
         table_meta: None,
         source_table_name: None,
         columns: vec![column("id", 0), column("name", 1)],
@@ -1145,6 +1146,163 @@ fn sql_in_list_honors_kingbase_bit_literals() {
 }
 
 #[test]
+fn kingbase_sqlserver_mixed_native_bits_and_flags_keep_distinct_literals() {
+    let mut payload = json!({
+        "version": 1, "databaseType": "kingbase", "compatibilityMode": "sqlserver",
+        "selectionKind": "cells", "identifierQuote": "\"",
+        "columns": [
+            {"displayName":"native", "sourceName":"native", "sourceIndex":0, "dataType":"BIT"},
+            {"displayName":"flag", "sourceName":"flag", "sourceIndex":1, "dataType":"sys.bit"}
+        ],
+        "selectedColumnIndexes":[0,1], "rows":[["1", "1"]],
+        "tableMeta":{"tableName":"flags", "primaryKeys":["native"]}
+    });
+    for columns in [
+        json!([{"name":"native", "data_type":"pg_catalog.bit(1)"}, {"name":"flag", "data_type":"sys.bit"}]),
+        json!(null),
+        json!([]),
+    ] {
+        payload["tableMeta"]["columns"] = columns;
+        for (id, expected) in [
+            ("sql-inserts", "VALUES (b'1', 1)"),
+            ("sql-in-list", "((b'1', 1))"),
+            ("sql-updates", r#"SET "flag" = 1 WHERE "native" = b'1'"#),
+            ("sql-deletes", r#"WHERE "native" = b'1'"#),
+            ("sql-deletes-inserts", r#"WHERE "native" = b'1'"#),
+            ("where-clause", r#""native" = b'1' AND "flag" = 1"#),
+            ("sql-select", r#""native" = b'1' AND "flag" = 1"#),
+        ] {
+            payload["extractor"] = json!(id);
+            let sql = extract_data_grid_selection(serde_json::from_value(payload.clone()).unwrap()).unwrap().text;
+            assert!(sql.contains(expected), "{id}: {sql}");
+        }
+    }
+    payload["tableMeta"] = json!(null);
+    payload["extractor"] = json!("sql-in-list");
+    payload["rows"] = json!([[false, false], [null, null]]);
+    let sql = extract_data_grid_selection(serde_json::from_value(payload).unwrap()).unwrap().text;
+    assert_eq!(sql, "((b'0', 0), (NULL, NULL))");
+}
+
+#[test]
+fn kingbase_sqlserver_bit_extractors_use_numeric_flags_for_values_and_keys() {
+    let mut payload = json!({
+        "version": 1, "databaseType": "kingbase", "compatibilityMode": " SQLServer ",
+        "extractor": "sql-inserts", "selectionKind": "cells", "identifierQuote": "\"",
+        "columns": [
+            {"displayName": "a", "sourceName": "a", "sourceIndex": 0, "dataType": "sys.bit"},
+            {"displayName": "b", "sourceName": "b", "sourceIndex": 1, "dataType": "sys.bit"},
+            {"displayName": "c", "sourceName": "c", "sourceIndex": 2, "dataType": "sys.bit"}
+        ],
+        "selectedColumnIndexes": [0, 1, 2], "rows": [[false, "1", null]],
+        "tableMeta": {"tableName": "flags", "primaryKeys": ["a"], "columns": [
+            {"name": "a", "data_type": "sys.bit", "is_nullable": false, "is_primary_key": true},
+            {"name": "b", "data_type": "sys.bit", "is_nullable": true},
+            {"name": "c", "data_type": "sys.bit", "is_nullable": true}
+        ]}
+    });
+    for (extractor, expected) in [
+        ("sql-inserts", "VALUES (0, 1, NULL)"),
+        ("sql-updates", r#"SET "b" = 1, "c" = NULL WHERE "a" = 0"#),
+        ("sql-deletes", r#"WHERE "a" = 0"#),
+        ("sql-deletes-inserts", "VALUES (0, 1, NULL)"),
+        ("sql-in-list", "((0, 1, NULL))"),
+        ("where-clause", r#""b" = 1"#),
+        ("sql-select", r#""a" = 0"#),
+    ] {
+        payload["extractor"] = json!(extractor);
+        let request = serde_json::from_value(payload.clone()).unwrap();
+        let sql = extract_data_grid_selection(request).unwrap().text;
+        assert!(sql.contains(expected) && !sql.contains("b'"), "{extractor}: {sql}");
+    }
+    payload["extractor"] = json!("sql-inserts");
+    payload["tableMeta"]["columns"] = json!(null);
+    let request = serde_json::from_value(payload.clone()).unwrap();
+    assert!(extract_data_grid_selection(request).unwrap().text.contains("VALUES (0, 1, NULL)"));
+    // A projected cell and the unselected row key must use their own result types.
+    payload["selectedColumnIndexes"] = json!([1]);
+    payload["rows"] = json!([["0", "1", null]]);
+    let extract = |id: &str, request: &Value| {
+        let mut request = request.clone();
+        request["extractor"] = json!(id);
+        extract_data_grid_selection(serde_json::from_value(request).unwrap()).unwrap().text
+    };
+    let clause = extract("where-clause", &payload);
+    let cells = extract("sql-select", &payload);
+    payload["selectionKind"] = json!("rows");
+    let row = extract("sql-select", &payload);
+    assert_eq!(clause, r#""b" = 1"#);
+    assert_eq!(cells, r#"SELECT * FROM "flags" WHERE "b" = 1;"#);
+    assert_eq!(row, r#"SELECT * FROM "flags" WHERE "a" = 0;"#);
+    payload["tableMeta"] = json!(null);
+    payload["selectionKind"] = json!("cells");
+    assert_eq!(extract("where-clause", &payload), r#""b" = 1"#);
+    payload["selectionKind"] = json!("rows");
+    payload["tableMeta"] = json!({"tableName": "flags", "primaryKeys": ["a"]});
+    payload["tableMeta"]["columns"] = json!([{"name":"a", "data_type":"varchar"}]);
+    assert!(extract("sql-select", &payload).contains(r#""a" = '0'"#));
+    payload["tableMeta"]["columns"] = json!(null);
+    payload["compatibilityMode"] = json!("pg");
+    assert!(extract("sql-select", &payload).contains(r#""a" = '0'"#));
+    payload["compatibilityMod"] = json!("sqlserver");
+    assert!(serde_json::from_value::<DataGridExtractRequest>(payload).is_err());
+}
+
+#[test]
+fn kingbase_sqlserver_result_flags_cover_lists_assignments_and_unselected_keys() {
+    let mut payload = json!({
+        "version": 1, "databaseType": "kingbase", "compatibilityMode": "sqlserver",
+        "selectionKind": "cells", "identifierQuote": "\"",
+        "columns": [
+            {"displayName":"a", "sourceName":"a", "sourceIndex":0, "dataType":"sys.bit"},
+            {"displayName":"b", "sourceName":"b", "sourceIndex":1, "dataType":"sys.bit"},
+            {"displayName":"c", "sourceName":"c", "sourceIndex":2, "dataType":"sys.bit"}
+        ],
+        "tableMeta": {"tableName":"flags", "primaryKeys":["a"], "columns":null}
+    });
+    for row in [json!(["0", "1", null]), json!([false, true, null]), json!([0, 1, null])] {
+        payload["rows"] = json!([row]);
+        for (id, expected) in [
+            ("sql-in-list", "((0, 1, NULL))"),
+            ("sql-updates", r#"UPDATE "flags" SET "b" = 1, "c" = NULL WHERE "a" = 0;"#),
+            ("sql-deletes", r#"DELETE FROM "flags" WHERE "a" = 0;"#),
+            ("sql-deletes-inserts", "DELETE FROM \"flags\" WHERE \"a\" = 0;\nINSERT INTO \"flags\" (\"a\", \"b\", \"c\") VALUES (0, 1, NULL);"),
+        ] {
+            payload["extractor"] = json!(id);
+            payload["selectedColumnIndexes"] = if matches!(id, "sql-updates" | "sql-deletes") { json!([1, 2]) } else { json!([0, 1, 2]) };
+            let request = serde_json::from_value(payload.clone()).unwrap();
+            let sql = extract_data_grid_selection(request).unwrap().text;
+            assert_eq!(sql, expected, "{id}: {row}");
+        }
+    }
+
+    payload["rows"] = json!([["0", "1", null]]);
+    payload["extractor"] = json!("sql-updates");
+    payload["selectedColumnIndexes"] = json!([1]);
+    payload["columns"][0]["displayName"] = json!("key_alias");
+    payload["columns"][1]["displayName"] = json!("flag_alias");
+    let extract =
+        |request: &Value| extract_data_grid_selection(serde_json::from_value(request.clone()).unwrap()).unwrap().text;
+    payload["tableMeta"]["columns"] = json!([{"name":"a", "data_type":"varchar"}]);
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = 1 WHERE "a" = '0';"#);
+    payload["tableMeta"]["columns"] = json!([]);
+    payload["columns"][1]["dataType"] = json!("pg_catalog.bit");
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = b'1' WHERE "a" = 0;"#);
+    payload["compatibilityMode"] = json!("pg");
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = '0';"#);
+    payload["compatibilityMode"] = json!(null);
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = '0';"#);
+    payload["compatibilityMode"] = json!("sqlserver");
+    payload["columns"][2]["sourceName"] = json!("A");
+    payload["columns"][2]["dataType"] = json!("varchar");
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = b'1' WHERE "a" = '0';"#);
+    payload["tableMeta"] = json!(null);
+    payload["extractor"] = json!("sql-in-list");
+    payload["selectedColumnIndexes"] = json!([0]);
+    assert_eq!(extract(&payload), "(0)");
+}
+
+#[test]
 fn preserves_duplicate_json_columns_without_overwriting_values() {
     let mut request = request(DataGridExtractorId::Json);
     request.columns[1].display_name = "id".to_string();
@@ -1767,6 +1925,7 @@ fn build_data_grid_copy_update_statements_returns_empty_for_mongodb() {
     let options = DataGridCopyUpdateStatementOptions {
         database_type: Some(DatabaseType::MongoDb),
         identifier_quote: None,
+        compatibility_mode: None,
         table_meta: DataGridTableMeta {
             catalog: None,
             database: None,
@@ -1813,6 +1972,7 @@ fn sqlserver_spatial_extract_selection_replays_cell_srid() {
         destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
+        compatibility_mode: None,
         table_meta: Some(DataGridTableMeta {
             catalog: None,
             database: Some("test_db".to_string()),
@@ -1888,6 +2048,7 @@ fn sqlserver_spatial_extract_updates_replay_cell_srid() {
         destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
+        compatibility_mode: None,
         table_meta: Some(DataGridTableMeta {
             catalog: None,
             database: Some("test_db".to_string()),

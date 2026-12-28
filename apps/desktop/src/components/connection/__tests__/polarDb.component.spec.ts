@@ -6,6 +6,7 @@ import { createApp, h, nextTick } from "vue";
 import { createI18n } from "vue-i18n";
 import en from "@/i18n/locales/en";
 import { testConnectionWithInfo } from "@/lib/backend/api";
+import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { ConnectionConfig } from "@/types/database";
 import ConnectionDialog from "../ConnectionDialog.vue";
@@ -32,7 +33,7 @@ async function mountDialog(editConfig?: ConnectionConfig) {
   const store = useConnectionStore(pinia);
   if (editConfig) store.connections = [editConfig];
   const add = vi.spyOn(store, "addConnection").mockResolvedValue(undefined);
-  const update = vi.spyOn(store, "updateConnection").mockResolvedValue(undefined);
+  const update = vi.spyOn(store, "updateConnection").mockImplementation(async (config) => config);
   vi.spyOn(store, "connect").mockResolvedValue(undefined);
   const app = createApp({ render: () => h(TooltipProvider, {}, () => h(ConnectionDialog, { open: true, editConfig })) });
   app.use(pinia).use(createI18n({ legacy: false, locale: "en", messages: { en } }));
@@ -75,7 +76,8 @@ it("switches the single PolarDB preset between protocols and saves PostgreSQL de
 });
 
 it("restores a saved PolarDB PostgreSQL profile and retains it when parsing a URL from MySQL mode", async () => {
-  const { update } = await mountDialog({ ...postgres, id: "polar", name: "PolarDB", host: "localhost", port: 5432, username: "postgres", password: "" });
+  const saved = { ...postgres, id: "polar", name: "PolarDB", host: "localhost", port: 5432, username: "postgres", password: "" };
+  const { update } = await mountDialog(saved);
   expect(button("PostgreSQL").getAttribute("aria-pressed")).toBe("true");
   button("MySQL").click();
   await nextTick();
@@ -88,15 +90,20 @@ it("restores a saved PolarDB PostgreSQL profile and retains it when parsing a UR
   await nextTick();
   expect(button("PostgreSQL").getAttribute("aria-pressed")).toBe("true");
   button("Save").click();
-  await vi.waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ ...postgres, host: "pg.example.test", username: "analyst", port: 5544, database: "reports" })));
+  await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+  expect(update.mock.calls[0][0]).toMatchObject({ ...postgres, host: "pg.example.test", username: "analyst", port: 5544, database: "reports" });
+  expect(update.mock.calls[0][1]).toMatchObject({ expectedFingerprint: connectionConfigFingerprint(saved), preserveNavigationVisibility: expect.arrayContaining(["visible_schemas", "visible_databases"]) });
 });
 
 it("keeps custom credentials and endpoints but clears MySQL parameters when switching an existing connection", async () => {
   const custom = { host: "polar.example.test", port: 15432, username: "app-user", password: "secret", database: "orders" };
-  const { update } = await mountDialog({ id: "polar", name: "PolarDB", db_type: "mysql", driver_profile: "polardb", url_params: "charSet=utf8mb4", ...custom });
+  const saved: ConnectionConfig = { id: "polar", name: "PolarDB", db_type: "mysql", driver_profile: "polardb", url_params: "charSet=utf8mb4", ...custom };
+  const { update } = await mountDialog(saved);
   button("PostgreSQL").click();
   await nextTick();
   button("Save").click();
-  await vi.waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ ...postgres, ...custom })));
+  await vi.waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+  expect(update.mock.calls[0][0]).toMatchObject({ ...postgres, ...custom });
+  expect(update.mock.calls[0][1]).toMatchObject({ expectedFingerprint: connectionConfigFingerprint(saved), preserveNavigationVisibility: [] });
   expect(update.mock.calls[0][0].url_params || "").toBe("");
 });

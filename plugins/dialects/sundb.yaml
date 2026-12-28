@@ -90,6 +90,7 @@ structural_capabilities:
   max_foreign_key_name_length: 64
   supports_full_text_index: true
   supports_partitioning: true
+  supports_sequences: true
   supports_json_type: true
 
 identifier_rules:

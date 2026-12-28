@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { applyDdlStoragePreference, supportsDdlStoragePreference } from "../ddlStorage";
+import { shouldExportPortableDdl } from "../ddlPreferences";
+
+it("requests non-portable DDL only for Oracle tables with storage explicitly enabled (#17728)", () => {
+  expect(shouldExportPortableDdl("oracle", true, true)).toBe(false);
+  expect(shouldExportPortableDdl("oracle", true, false)).toBe(true);
+  expect(shouldExportPortableDdl("oracle", false, true)).toBe(true);
+  expect(shouldExportPortableDdl("oceanbase-oracle", true, true)).toBe(true);
+  expect(shouldExportPortableDdl("mysql", true, true)).toBe(true);
+});
 
 const raw = `CREATE TABLE "APP"."SALES" (
   "ID" NUMBER NOT NULL,

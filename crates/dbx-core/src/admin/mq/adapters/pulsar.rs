@@ -1168,6 +1168,7 @@ mod tests {
                 system_kind: MqSystemKind::Pulsar,
                 admin_url: self.base_url.clone(),
                 auth: MqAuth::None,
+                management_auth: None,
                 tls_skip_verify: false,
                 tls: None,
                 pinned_version: Some("3.1".to_string()),

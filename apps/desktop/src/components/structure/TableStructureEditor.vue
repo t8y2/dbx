@@ -2785,6 +2785,7 @@ const canEditExistingPrimaryKey = computed(() => !isCreateMode.value && (databas
 const hasExistingOraclePrimaryKey = computed(() => canQuickDropExistingPrimaryKey(canEditExistingPrimaryKey.value, columns.value));
 const isOracleConstraintEditor = canEditExistingPrimaryKey;
 const existingPrimaryKeyChanged = computed(() => !!existingPrimaryKeyDraft.value && JSON.stringify(existingPrimaryKeyDraft.value.columns) !== JSON.stringify(existingPrimaryKeyDraft.value.originalColumns));
+const canStartExistingPrimaryKeyEdit = computed(() => canEditExistingPrimaryKey.value && !loading.value && !secondaryMetadataLoading.value && !saving.value && !primaryKeyBusy.value && !ddlDirty.value && !hasPendingStructureChanges());
 const primaryKeyAvailableColumns = computed(() => columns.value.filter((column) => column.original && !column.markedForDrop && !existingPrimaryKeyDraft.value?.columns.includes(column.name)));
 const currentPrimaryKeyIndex = computed(() => {
   const plan = existingPrimaryKeyPlan.value;
@@ -2934,36 +2935,27 @@ function primaryKeyError(error: unknown): string {
   return error instanceof OceanbasePrimaryKeyValidationError ? t(`oceanbasePrimaryKey.${error.key}`, error.values) : error instanceof Error ? error.message : String(error);
 }
 
-async function editExistingPrimaryKey(constraint: ConstraintInfo, remove = false) {
-  if (!canEditExistingPrimaryKey.value || saving.value || primaryKeyBusy.value) return;
-  const target = JSON.stringify(primaryKeyTarget());
-  await loadStructure(true, { columns: true, indexes: true, constraints: true, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true });
-  if (primaryKeyUnmounted || target !== JSON.stringify(primaryKeyTarget())) return;
-  const current = constraints.value.find((item) => item.name === constraint.name && item.constraint_type === "PRIMARY KEY");
-  if (!current || !current.columns.length) {
-    errorMessage.value = t("oceanbasePrimaryKey.incompleteMetadata");
+async function editExistingPrimaryKey(constraint: ConstraintInfo | undefined, remove = false) {
+  if (!canStartExistingPrimaryKeyEdit.value) return;
+  const target = JSON.stringify(oracleConstraintTarget());
+  const requestId = structureLoadRequestId + 1;
+  // The Oracle index baseline also reads columns. Keep edits made while that request is in flight.
+  const refresh = await loadStructure(true, { columns: false, indexes: true, constraints: true, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true, preserveIndexEdits: true });
+  if (primaryKeyUnmounted || requestId !== structureLoadRequestId || target !== JSON.stringify(oracleConstraintTarget()) || !canStartExistingPrimaryKeyEdit.value || refresh?.error) return;
+  const current = findExistingPrimaryKeyConstraint(constraints.value);
+  if (secondaryMetadataErrors.value.constraints || !current?.columns.length || (constraint && current.name !== constraint.name)) {
+    errorMessage.value = secondaryMetadataErrors.value.constraints || t("oceanbasePrimaryKey.incompleteMetadata");
     return;
   }
+  activeTab.value = "constraints";
   existingPrimaryKeyDraft.value = { name: current.name, originalColumns: [...current.columns], columns: remove ? [] : [...current.columns] };
   if (databaseType.value === "oracle") existingPrimaryKeyDraft.value.oracleIndex = { policy: "keep", owner: metadataSchema.value, name: "" };
   primaryKeyNewColumn.value = "";
 }
 
 async function startDropExistingPrimaryKey() {
-  if (!hasExistingOraclePrimaryKey.value || loading.value || saving.value || primaryKeyBusy.value || hasPendingStructureChanges(false)) return;
-  let pkConstraint = findExistingPrimaryKeyConstraint(constraints.value);
-  if (!pkConstraint) {
-    const target = JSON.stringify(primaryKeyTarget());
-    await loadStructure(true, { columns: true, indexes: true, constraints: true, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true });
-    if (primaryKeyUnmounted || target !== JSON.stringify(primaryKeyTarget())) return;
-    pkConstraint = findExistingPrimaryKeyConstraint(constraints.value);
-  }
-  activeTab.value = "constraints";
-  if (!pkConstraint) {
-    errorMessage.value = t("oceanbasePrimaryKey.incompleteMetadata");
-    return;
-  }
-  await editExistingPrimaryKey(pkConstraint, true);
+  if (!hasExistingOraclePrimaryKey.value) return;
+  await editExistingPrimaryKey(findExistingPrimaryKeyConstraint(constraints.value), true);
 }
 
 function moveExistingPrimaryKeyColumn(index: number, direction: number) {
@@ -9532,7 +9524,7 @@ watch(
                 size="sm"
                 variant="outline"
                 :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary text-destructive hover:text-destructive']"
-                :disabled="loading || saving || primaryKeyBusy || hasPendingStructureChanges(false)"
+                :disabled="!canStartExistingPrimaryKeyEdit"
                 :title="t('structureEditor.dropPrimaryKey')"
                 :aria-label="t('structureEditor.dropPrimaryKey')"
                 data-test="structure-drop-primary-key"
@@ -10602,8 +10594,8 @@ watch(
                   <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.enabled === true ? "grid.tableInfoConstraintEnabled" : constraint.enabled === false ? "structureEditor.constraintDisabled" : "grid.tableInfoConstraintEnabledUnknown") }}</Badge>
                   <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.valid === true ? "grid.tableInfoConstraintValidated" : constraint.valid === false ? "structureEditor.constraintNotValidated" : "grid.tableInfoConstraintValidationUnknown") }}</Badge>
                   <template v-if="canEditExistingPrimaryKey && constraint.constraint_type === 'PRIMARY KEY'">
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || primaryKeyBusy" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || primaryKeyBusy" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
+                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
+                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
                   </template>
                   <template v-if="isOracleConstraintEditor && ['CHECK', 'UNIQUE'].includes(constraint.constraint_type)">
                     <Button variant="ghost" size="sm" :disabled="loading || saving || oracleConstraintBusy || !!oracleConstraintDraft" :aria-label="`Edit constraint ${constraint.name}`" :data-constraint-edit="constraint.name" @click="editOracleConstraint(constraint)">{{ t("common.edit") }}</Button>

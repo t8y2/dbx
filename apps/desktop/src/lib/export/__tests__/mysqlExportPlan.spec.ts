@@ -84,6 +84,16 @@ describe("MySQL export recommendation", () => {
       .mockResolvedValueOnce({ ...materialized(), mysql_source_session_token: token });
     expect(await recommendMysqlExport(request, second)).toBeUndefined();
   });
+  it("declines a transaction observed during either probe", async () => {
+    const first = vi.fn().mockResolvedValueOnce({ ...original(), auto_commit_open_transaction: true });
+    expect(await recommendMysqlExport(request, first)).toBeUndefined();
+    expect(first).toHaveBeenCalledTimes(1);
+    const second = vi
+      .fn()
+      .mockResolvedValueOnce(original())
+      .mockResolvedValueOnce({ ...materialized(), auto_commit_open_transaction: true });
+    expect(await recommendMysqlExport(request, second)).toBeUndefined();
+  });
   it("does not recommend when derived_merge is already off", async () => {
     const explain = vi.fn().mockResolvedValue(materialized());
     expect(await recommendMysqlExport(request, explain)).toBeUndefined();

@@ -1712,7 +1712,10 @@ for (const choice of ["optimized", "original", "cancel"] as const) {
       assert.equal(choosePlan.mock.calls.length, 1);
       assert.equal(source.sql, sql);
       assert.equal(apiMock.executeMulti.mock.calls.length, 2);
-      for (const call of apiMock.executeMulti.mock.calls) assert.equal(call[5].clientSessionId, source.sourceClientSessionId);
+      for (const call of apiMock.executeMulti.mock.calls) {
+        assert.equal(call[5].clientSessionId, source.sourceClientSessionId);
+        assert.equal(call[5].preserveExplicitTransaction, true);
+      }
       assert.equal(apiMock.startQueryResultExport.mock.calls.length, choice === "cancel" ? 0 : 1);
       if (choice !== "cancel") {
         const sent = apiMock.startQueryResultExport.mock.calls[0][0];

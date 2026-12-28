@@ -173,20 +173,23 @@ export function multiQueryExportFileNames(count: number, format: string, now: Da
   return Array.from({ length: count }, (_, index) => `query-result-${stamp}-${batchToken}-${pad(index + 1, width)}.${format}`);
 }
 
-let lastRevealedPath = "";
-let lastRevealedTime = 0;
+let lastReveal: { path: string; startedAt: number; request: Promise<void> } | undefined;
 
 export async function revealExportedPath(path: string): Promise<void> {
   const trimmed = path?.trim();
   if (!trimmed) return;
   const now = Date.now();
-  if (trimmed === lastRevealedPath && now - lastRevealedTime < 2000) {
-    return;
+  if (lastReveal?.path === trimmed && now - lastReveal.startedAt < 2000) {
+    return lastReveal.request;
   }
-  lastRevealedPath = trimmed;
-  lastRevealedTime = now;
-  const { revealPathInFileManager } = await import("@/lib/backend/api");
-  await revealPathInFileManager(trimmed);
+  const request = import("@/lib/backend/api").then(({ revealPathInFileManager }) => revealPathInFileManager(trimmed));
+  lastReveal = { path: trimmed, startedAt: now, request };
+  try {
+    await request;
+  } catch (error) {
+    if (lastReveal?.request === request) lastReveal = undefined;
+    throw error;
+  }
 }
 
 export async function autoRevealExportedPathIfConfigured(path: string | null | undefined): Promise<boolean> {

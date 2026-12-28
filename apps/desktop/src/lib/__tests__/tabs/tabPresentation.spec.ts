@@ -8,8 +8,10 @@ import {
   executionSummaryItems,
   formatConnectionDisplayName,
   middleEllipsis,
+  queryResultAmbiguousIncompleteForFullExport,
   queryResultBaseSql,
   queryResultExecutionSql,
+  queryResultHasAmbiguousSource,
   resultGridCacheKey,
   resultGridColumnWidthCacheKey,
   resultGridInstanceKey,
@@ -116,6 +118,30 @@ describe("query result SQL selection", () => {
 
     expect(queryResultBaseSql(tab)).toBe("SELECT * FROM users");
     expect(queryResultExecutionSql(tab)).toBe("SELECT * FROM users");
+  });
+
+  it("withholds replay SQL for an unattributed multi-statement batch result", () => {
+    const fullScript = "SELECT id, n FROM dbo.items;\nUPDATE dbo.items SET n = n + 1;\nGO\nSELECT * FROM dbo.missing_object;";
+    const tab = queryTab({
+      resultBaseSql: fullScript,
+      sql: fullScript,
+      result: { columns: ["id", "n"], rows: [[1, 2]], affected_rows: 0, execution_time_ms: 1, sourceStatementAmbiguous: true },
+    });
+
+    expect(queryResultHasAmbiguousSource(tab)).toBe(true);
+    expect(queryResultBaseSql(tab)).toBe("");
+    expect(queryResultExecutionSql(tab)).toBe("");
+  });
+
+  it("only treats incomplete ambiguous results as unsafe for full export", () => {
+    const base = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceStatementAmbiguous: true as const };
+    expect(queryResultAmbiguousIncompleteForFullExport(base)).toBe(false);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, truncated: true })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, has_more: true })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, page_has_more: true })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, large_value_cells: [{ row_index: 0, column_index: 0, original_bytes: 10 }] })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, large_value_refs: ["ref"] })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, sourceStatement: "SELECT 1", truncated: true })).toBe(false);
   });
 });
 
@@ -625,6 +651,51 @@ describe("tab group presentation", () => {
       expect(tabDisplayTitleParts(tabs, translate).get("tab-1")).toEqual({ base: "users", suffix: "prod-db" });
       expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "prod-db", translate)?.id).toBe("tab-1");
       expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "1", translate)).toBeUndefined();
+    });
+
+    it("omits automatic suffixes when the mode is none while preserving custom suffixes and stored numbers", () => {
+      const tabs = [dataTab("tab-1", "conn-prod"), dataTab("tab-2", "conn-stage"), dataTab("tab-3", "conn-prod", { titleSuffix: "custom" })];
+      syncTabTitleNumbers(tabs, translate);
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users 1");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users 2");
+
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "none";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users");
+      expect(tabDisplayTitles(tabs, translate).get("tab-3")).toBe("users custom");
+      expect(tabDisplayTitleParts(tabs, translate).get("tab-1")).toEqual({ base: "users", suffix: "" });
+
+      // Automatic numbers are hidden, so custom suffix collision checks do not match hidden numbers,
+      // while colliding with another explicit custom suffix is still detected.
+      expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "1", translate)).toBeUndefined();
+      expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "custom", translate)?.id).toBe("tab-3");
+
+      // Stored numbers survive switching to "none" and back.
+      expect(tabs[0]!.titleNumber).toBe(1);
+      expect(tabs[1]!.titleNumber).toBe(2);
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "connection";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users prod-db");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users staging-db");
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "ordinal";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users 1");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users 2");
+    });
+
+    it("keeps minting numbers in the background while mode is none so switching back distinguishes tabs", () => {
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "none";
+      const tabs = [dataTab("tab-1", "conn-prod"), dataTab("tab-2", "conn-stage")];
+      syncTabTitleNumbers(tabs, translate);
+
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users");
+
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "connection";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users prod-db");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users staging-db");
+
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "ordinal";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users 1");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users 2");
     });
   });
 

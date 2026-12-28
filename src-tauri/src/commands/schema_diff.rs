@@ -23,6 +23,7 @@ pub fn generate_schema_sync_sql(
     source_dialect: Option<dbx_core::sql_dialect::descriptor::DialectKind>,
     field_mappings: Option<Vec<dbx_core::schema_diff::FieldMapping>>,
     compare_charset: Option<bool>,
+    include_database_name: Option<bool>,
 ) -> Result<String, String> {
     Ok(dbx_core::schema_diff::generate_schema_sync_sql_plan_with_charset(
         &diffs,
@@ -39,6 +40,7 @@ pub fn generate_schema_sync_sql(
         false,
         None,
         compare_charset.unwrap_or(true),
+        include_database_name,
     )
     .sync_sql)
 }
@@ -63,6 +65,7 @@ pub async fn generate_schema_sync_plan(
     ignore_foreign_key_checks: Option<bool>,
     oracle_ddl: Option<dbx_core::schema_diff::OracleSchemaSyncDdlOptions>,
     compare_charset: Option<bool>,
+    include_database_name: Option<bool>,
 ) -> Result<dbx_core::schema_diff::SchemaSyncSqlPlan, String> {
     let oracle_ddl = if let Some(options) = oracle_ddl.as_ref().filter(|options| options.separate_indexes) {
         if options.target.as_ref().is_none_or(|target| Some(target.schema.as_str()) != target_schema.as_deref())
@@ -101,5 +104,6 @@ pub async fn generate_schema_sync_plan(
         ignore_foreign_key_checks.unwrap_or(false),
         oracle_ddl.as_ref(),
         compare_charset.unwrap_or(true),
+        include_database_name,
     ))
 }

@@ -7,6 +7,8 @@ const apiMock = vi.hoisted(() => ({
   listIndexes: vi.fn(),
   listForeignKeys: vi.fn(),
   listTriggers: vi.fn(),
+  listConstraints: vi.fn(),
+  executeQuery: vi.fn(),
   buildCreateTableSql: vi.fn(),
   buildDuplicateTableStructureSql: vi.fn(),
   buildMysqlAutoIncrementSql: vi.fn(),
@@ -391,6 +393,35 @@ describe("buildDuplicateTableStructurePlan", () => {
     apiMock.buildDuplicateTableStructureSql.mockResolvedValue('CREATE TABLE "APP"."COPY" AS SELECT * FROM "APP"."SOURCE" WHERE 1=0;');
     await expect(buildDuplicateTableStructurePlan({ connectionId: "ob-clone", database: "APP", databaseType: "oceanbase-oracle", schema: "APP", sourceName: "SOURCE", targetName: "COPY" })).rejects.toThrow("source columns inaccessible");
     expect(apiMock.buildDuplicateTableStructureSql).not.toHaveBeenCalled();
+  });
+
+  it("does not list confirmed system NOT NULL constraints as OceanBase clone exclusions", async () => {
+    apiMock.getColumns.mockResolvedValue([
+      { name: "ID", data_type: "NUMBER", is_nullable: false, column_default: null, is_primary_key: true },
+      { name: "CODE", data_type: "VARCHAR2", is_nullable: false, column_default: null, is_primary_key: false },
+    ]);
+    apiMock.listConstraints.mockResolvedValue([
+      { name: "PK_ORDERS", constraint_type: "PRIMARY KEY", columns: ["ID"], definition: "", ref_columns: [], enabled: true, valid: true, deferrable: false, initially_deferred: false },
+      { name: "SYS_C008648", constraint_type: "NOT NULL", columns: ["CODE"], definition: '"CODE" IS NOT NULL', ref_columns: [], enabled: true, valid: true, deferrable: false, initially_deferred: false },
+      { name: "UQ_ORDERS_CODE", constraint_type: "UNIQUE", columns: ["CODE"], definition: "", ref_columns: [], enabled: true, valid: true, deferrable: false, initially_deferred: false },
+    ]);
+    apiMock.listIndexes.mockResolvedValue([]);
+    apiMock.listTriggers.mockResolvedValue([]);
+    apiMock.buildCreateTableSql.mockResolvedValue({ statements: ['CREATE TABLE "APP"."COPY" ("ID" NUMBER, "CODE" VARCHAR2(100) NOT NULL);'], warnings: [] });
+    apiMock.executeQuery.mockImplementation(async (_connection: string, _database: string, sql: string) => {
+      if (sql.includes("SYS.ALL_TAB_COMMENTS")) return { rows: [[null]], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_IND_COLUMNS")) return { rows: [], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_OBJECTS")) return { rows: [], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_TAB_COLS")) return { rows: [], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_CONSTRAINTS")) return { rows: [["UQ_ORDERS_CODE", "U", "UQ_ORDERS_CODE"]], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_TABLES")) return { rows: [["NO", "N"]], execution_error: false } as never;
+      return { rows: [], execution_error: false } as never;
+    });
+
+    const plan = await buildDuplicateTableStructurePlan({ connectionId: "ob-clone", database: "APP", databaseType: "oceanbase-oracle", schema: "APP", sourceName: "ORDERS", targetName: "COPY" });
+    const names = plan.oceanbaseClone?.exclusions.filter((item) => item.kind === "constraint").map((item) => item.name);
+    expect(names).not.toContain("SYS_C008648");
+    expect(names).toContain("UQ_ORDERS_CODE");
   });
 
   it("loads Oracle metadata through the list APIs and builds a script", async () => {

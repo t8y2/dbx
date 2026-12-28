@@ -12306,6 +12306,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "ドライバーまたは JDBC コンポーネントの新しいバージョンがある場合に通知を表示します。オフにしても、手動で更新を確認およびインストールできます。",
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
+    shortcutGoToObjectDefinition: "オブジェクト定義へ移動",
     syncSnippetRememberTokenWeb: "現在の DBX サーバー側に暗号化して保存",
     syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
     syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",

@@ -11578,6 +11578,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "Wyświetlaj powiadomienie, gdy dostępna jest nowa wersja sterownika lub komponentu JDBC. Po wyłączeniu nadal możesz ręcznie sprawdzać i instalować aktualizacje.",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
+    shortcutGoToObjectDefinition: "Przejdź do definicji obiektu",
     syncSnippetRememberTokenWeb: "Zapisane w postaci zaszyfrowanej na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",

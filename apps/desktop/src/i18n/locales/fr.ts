@@ -12853,6 +12853,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "Afficher une notification lorsqu’une nouvelle version d’un pilote ou d’un composant JDBC est disponible. Une fois désactivé, vous pouvez toujours vérifier et installer les mises à jour manuellement.",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
+    shortcutGoToObjectDefinition: "Aller à la définition de l'objet",
     syncSnippetRememberTokenWeb: "Chiffré et enregistré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseWeb: "Enregistrer le mot de passe chiffré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseDescriptionWeb: "Le mot de passe sera chiffré et conservé sur le serveur ; il ne sera pas écrit dans l'instantané.",

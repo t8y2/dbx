@@ -11991,6 +11991,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "드라이버 또는 JDBC 구성 요소의 새 버전이 있을 때 알림을 표시합니다. 끄더라도 수동으로 업데이트를 확인하고 설치할 수 있습니다.",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
+    shortcutGoToObjectDefinition: "개체 정의로 이동",
     syncSnippetRememberTokenWeb: "현재 DBX 서버에 암호화되어 저장됩니다",
     syncSnippetRememberPassphraseWeb: "현재 DBX 서버에 암호화된 비밀번호 저장",
     syncSnippetRememberPassphraseDescriptionWeb: "비밀번호는 서버에 암호화되어 저장되며, 스냅샷에 기록되지 않습니다.",

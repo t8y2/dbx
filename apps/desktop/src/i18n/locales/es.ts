@@ -12168,6 +12168,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "Muestra un aviso cuando haya nuevas versiones de los controladores o de los componentes JDBC. Si se desactiva, aún podrá consultar e instalar actualizaciones manualmente.",
     queryResultsOnRight: "Mostrar los resultados de la consulta a la derecha",
     queryResultsOnRightDescription: "Muestra los resultados de la consulta a la derecha del editor SQL. Si se desactiva, se muestran debajo del editor.",
+    shortcutGoToObjectDefinition: "Ir a la definición del objeto",
     syncSnippetRememberTokenWeb: "Se guarda cifrado en el servidor DBX actual",
     syncSnippetRememberPassphraseWeb: "Guardar la contraseña cifrada en el servidor DBX actual",
     syncSnippetRememberPassphraseDescriptionWeb: "La contraseña se guarda cifrada en el servidor y no se incluye en la instantánea.",

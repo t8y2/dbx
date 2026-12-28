@@ -11514,6 +11514,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "Tampilkan pemberitahuan saat ada versi baru untuk driver atau komponen JDBC. Setelah dinonaktifkan, Anda tetap dapat melihat dan memasang pembaruan secara manual.",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
+    shortcutGoToObjectDefinition: "Lompat ke definisi objek",
     syncSnippetRememberTokenWeb: "Disimpan terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseWeb: "Simpan kata sandi terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseDescriptionWeb: "Kata sandi akan disimpan terenkripsi di server dan tidak akan ditulis ke snapshot.",

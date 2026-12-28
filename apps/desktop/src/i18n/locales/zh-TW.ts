@@ -10970,6 +10970,7 @@ export default withEnglishFallback({
     completionAutoActivationDelay: "補全自動啟用延遲（毫秒）",
     completionAutoActivationDelayDescription: "輸入後延遲多久彈出補全候選，預設 50 毫秒；調大可避免連續輸入時補全頻繁彈出干擾編輯，0 表示立即彈出。",
     shortcutGoToLastEditLocation: "跳轉到上次編輯位置",
+    shortcutGoToObjectDefinition: "跳轉到物件定義",
     mcpToolQuery: "執行唯讀 SQL 查詢",
     hideColumnHeaderActions: "將欄位標頭工具移至右鍵選單",
     hideColumnHeaderActionsDescription: "在欄位標頭上按右鍵可使用排序、格式化及依值篩選。標頭留出更多空間顯示欄位名稱。",

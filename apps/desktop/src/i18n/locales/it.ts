@@ -11883,6 +11883,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "Mostra un avviso quando sono disponibili nuove versioni del driver o dei componenti JDBC. Se disattivato, puoi comunque visualizzare e installare gli aggiornamenti manualmente.",
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",
+    shortcutGoToObjectDefinition: "Vai alla definizione dell'oggetto",
     syncSnippetRememberTokenWeb: "Salvato in modo cifrato sul server DBX corrente",
     syncSnippetRememberPassphraseWeb: "Salva la password cifrata sul server DBX corrente",
     syncSnippetRememberPassphraseDescriptionWeb: "La password verrà salvata in modo cifrato sul server e non verrà scritta nello snapshot.",

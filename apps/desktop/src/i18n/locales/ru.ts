@@ -13490,6 +13490,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "Показывать уведомление при появлении новых версий драйверов или компонентов JDBC. После отключения вы по-прежнему сможете вручную проверять и устанавливать обновления.",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
+    shortcutGoToObjectDefinition: "Перейти к определению объекта",
     syncSnippetRememberTokenWeb: "Шифруется и хранится на текущем сервере DBX",
     syncSnippetRememberPassphraseWeb: "Сохранять зашифрованный пароль на текущем сервере DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Пароль будет зашифрован и сохранён на сервере и не попадёт в снимок.",

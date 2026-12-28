@@ -13847,6 +13847,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "แสดงการแจ้งเตือนเมื่อมีไดรเวอร์หรือคอมโพเนนต์ JDBC เวอร์ชันใหม่ เมื่อปิดแล้วยังสามารถตรวจสอบและติดตั้งการอัปเดตด้วยตนเองได้",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
+    shortcutGoToObjectDefinition: "ไปยังคำจำกัดความของอ็อบเจ็กต์",
     syncSnippetRememberTokenWeb: "เข้ารหัสและบันทึกไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseWeb: "บันทึกรหัสผ่านที่เข้ารหัสไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseDescriptionWeb: "รหัสผ่านจะถูกเข้ารหัสและบันทึกไว้ที่เซิร์ฟเวอร์ และจะไม่ถูกเขียนลงในสแนปช็อต",

@@ -10580,6 +10580,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "Sürücü veya JDBC bileşenlerinin yeni sürümleri olduğunda bildirim gösterir. Kapatıldığında güncellemeleri yine de el ile görüntüleyip yükleyebilirsiniz.",
     queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",
     queryResultsOnRightDescription: "Sorgu sonuçlarını SQL düzenleyicisinin sağ tarafında gösterir. Kapatıldığında düzenleyicinin altında gösterilir.",
+    shortcutGoToObjectDefinition: "Nesne tanımına git",
     syncSnippetRememberTokenWeb: "Mevcut DBX sunucusunda şifrelenmiş olarak saklanır",
     syncSnippetRememberPassphraseWeb: "Şifrelenmiş parolayı mevcut DBX sunucusunda sakla",
     syncSnippetRememberPassphraseDescriptionWeb: "Parola sunucuda şifrelenerek saklanır ve anlık görüntüye yazılmaz.",

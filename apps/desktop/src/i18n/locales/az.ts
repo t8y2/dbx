@@ -10686,6 +10686,7 @@ export default withEnglishFallback({
     driverUpdateNotificationsDescription: "Sürücü və ya JDBC komponentinin yeni versiyası olduqda bildiriş göstər. Söndürüldükdən sonra yeniləmələrə əl ilə baxa və quraşdıra bilərsiniz.",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
+    shortcutGoToObjectDefinition: "Obyekt tərifinə keç",
     syncSnippetRememberTokenWeb: "Cari DBX serverində şifrələnərək saxlanılır",
     syncSnippetRememberPassphraseWeb: "Cari DBX serverində şifrələnmiş parolu saxlayın",
     syncSnippetRememberPassphraseDescriptionWeb: "Parol serverdə şifrələnərək saxlanılacaq və snapshot-a yazılmayacaq.",

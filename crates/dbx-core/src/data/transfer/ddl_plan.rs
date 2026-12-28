@@ -464,7 +464,7 @@ mod tests {
         .unwrap();
         assert!(!prepared.reused_source_ddl);
         assert!(prepared.deferred_fk_alters.is_empty());
-        assert!(prepared.ddl.starts_with("CREATE TABLE IF NOT EXISTS `renamed` ("));
+        assert!(prepared.ddl.starts_with("CREATE TABLE `renamed` ("));
         assert!(prepared.ddl.contains("`PARENT_ID` INT NOT NULL"));
         assert!(prepared.ddl.contains("ENGINE=OLAP\nUNIQUE KEY (`ID`)\nCOMMENT 'notes'"));
         assert!(prepared.ddl.ends_with("DISTRIBUTED BY HASH (`ID`) BUCKETS AUTO"));
@@ -495,6 +495,38 @@ mod tests {
         mysql_doris::validate_target(&req).unwrap();
         req.drop_target_before_create = true;
         assert_eq!(mysql_doris::validate_target(&req).unwrap_err(), mysql_doris::rebuild_error());
+    }
+
+    #[tokio::test]
+    async fn checks_doris_database_before_looking_up_an_existing_table() {
+        let (state, _directory) = state_fixture().await;
+        register_mysql_doris_pair(&state).await;
+        let mut req = request(false);
+        req.mode = TransferMode::Overwrite;
+        req.target_schema = "other".into();
+        let mysql = DatabaseType::Mysql;
+        let expected = mysql_doris::validate_target(&req).unwrap_err();
+        let preview = Box::pin(preview_transfer_ownership(&state, &req, &mysql, &mysql, "src", "dst")).await;
+        assert_eq!(preview.unwrap_err(), expected);
+        // Data-only writes never call the DDL planner.
+        req.create_table = false;
+        req.content = TransferContent::DataOnly;
+        let result = Box::pin(transfer_table(
+            &state,
+            &req,
+            "child",
+            0,
+            &mysql,
+            &mysql,
+            "src",
+            "dst",
+            &HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        ))
+        .await;
+        assert_eq!(result.unwrap_err(), expected);
     }
 
     #[tokio::test]

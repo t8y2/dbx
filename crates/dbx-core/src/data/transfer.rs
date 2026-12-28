@@ -14379,13 +14379,13 @@ fn rebuild_drop_table_sql(
     })
 }
 
-async fn check_mysql_doris_rebuild(
+async fn is_mysql_doris_transfer(
     state: &AppState,
     request: &TransferRequest,
     target: &DatabaseType,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if *target != DatabaseType::Mysql {
-        return Ok(());
+        return Ok(false);
     }
     let configs = state.configs.read().await;
     let Some(source) = configs.get(&request.source_connection_id) else {
@@ -14394,13 +14394,38 @@ async fn check_mysql_doris_rebuild(
     let Some(destination) = configs.get(&request.target_connection_id) else {
         return Err(format!("Connection config not found: {}", request.target_connection_id));
     };
-    if mysql_doris::is_pair(
+    Ok(mysql_doris::is_pair(
         &effective_transfer_database_type(source),
         target,
         source.driver_profile.as_deref(),
         destination.driver_profile.as_deref(),
-    ) {
+    ))
+}
+
+async fn check_mysql_doris_rebuild(
+    state: &AppState,
+    request: &TransferRequest,
+    target: &DatabaseType,
+) -> Result<(), String> {
+    if is_mysql_doris_transfer(state, request, target).await? {
         return Err(mysql_doris::rebuild_error());
+    }
+    Ok(())
+}
+
+// Existing tables and data-only writes never enter the DDL planner. Check
+// before table lookup or a linked-table overwrite can clear the wrong database.
+pub(super) async fn check_mysql_doris_target(
+    state: &AppState,
+    request: &TransferRequest,
+    target: &DatabaseType,
+) -> Result<(), String> {
+    if *target != DatabaseType::Mysql {
+        return Ok(());
+    }
+    let Err(error) = mysql_doris::validate_database(request) else { return Ok(()) };
+    if is_mysql_doris_transfer(state, request, target).await? {
+        return Err(error);
     }
     Ok(())
 }
@@ -14547,6 +14572,7 @@ pub async fn preview_transfer_ownership(
         validate_transfer_request(request)?;
     }
     validate_transfer_database_pair(request, source_db_type, target_db_type)?;
+    check_mysql_doris_target(state, request, target_db_type).await?;
     // PostgreSQL-compatible transfers report role ownership gaps for the confirmation flow.
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         mysql_xugu::preflight(state, request, source_pool_key, target_pool_key).await?;
@@ -18200,6 +18226,7 @@ where
 {
     check_data_charset_transfer(state, request).await?;
     validate_transfer_database_pair(request, source_db_type, target_db_type)?;
+    check_mysql_doris_target(state, request, target_db_type).await?;
     if request.transaction_per_table && source_pool_key == target_pool_key {
         return Err("Per-table transactions require separate source and target pools".into());
     }

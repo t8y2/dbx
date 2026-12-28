@@ -80,6 +80,9 @@ export function hasMultipleExecutionTargets(sql: string, databaseType?: Database
   if (databaseType === "redis") {
     return redisExecutableCommandCount(sql) > 1;
   }
+  if (mayDeclareSqlServerVariables(sql, statementParsingDatabaseType(databaseType, parameterOptions))) {
+    return executableStatementRanges(sql, databaseType, parameterOptions).length > 1;
+  }
   return splitSqlStatementRanges(sql, databaseType, parameterOptions).length > 1;
 }
 
@@ -902,6 +905,10 @@ export function statementRangeAtCursor(sql: string, cursorPos: number, databaseT
   if (isCursorOnBlankLine(sql, pos)) return null;
 
   const statements = parsed ?? splitSqlStatementRanges(sql, databaseType, parameterOptions);
+  if (!cachedSoftRanges && mayDeclareSqlServerVariables(sql, databaseType)) {
+    cachedSoftRanges = new Map();
+    executableRangesFromStatements(sql, statements, databaseType, parameterOptions, cachedSoftRanges);
+  }
   // Only the preceding statement and its successor can own a gap.
   const start = Math.max(0, firstStatementStartingAfter(statements, pos) - 1);
   for (let index = start; index < statements.length && index <= start + 1; index += 1) {
@@ -3747,11 +3754,87 @@ export function executableStatementRanges(sql: string, databaseType?: DatabaseTy
 }
 
 export function executableRangesFromStatements(sql: string, statements: RawStatement[], databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, cache?: SoftStatementRanges): SqlTextRange[] {
-  return statements.flatMap((statement) => {
+  const split = (statement: RawStatement) => {
     const ranges = splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions);
     cache?.set(statement, ranges);
-    return ranges.map((range) => rangeFor(range, sql));
-  });
+    return ranges;
+  };
+  if (!mayDeclareSqlServerVariables(sql, databaseType)) return statements.flatMap((statement) => split(statement).map((range) => rangeFor(range, sql)));
+  const soft = statements.flatMap(split);
+  const execution = mergeSqlServerVariableRanges(sql, soft, parameterOptions);
+  // A declaration and its uses can span several hard boundaries. The cached
+  // picker still indexes by the original statements used for result mapping.
+  if (cache && execution !== soft) {
+    let index = 0;
+    for (const statement of statements) {
+      while (index < execution.length && execution[index].to <= statement.from) index++;
+      let end = index;
+      while (end < execution.length && execution[end].from < statement.to) end++;
+      cache.set(statement, execution.slice(index, end));
+    }
+  }
+  return execution.map((range) => rangeFor(range, sql));
+}
+
+function mayDeclareSqlServerVariables(sql: string, databaseType?: DatabaseType): boolean {
+  return databaseType === "sqlserver" && /\bdeclare\b/i.test(sql);
+}
+
+// Execution needs a declaration through its final use, without selecting
+// unrelated statements after it. Keep the raw ranges for result attribution,
+// DDL checks and explicit selections. GO ends the scope, even between uses.
+function mergeSqlServerVariableRanges(sql: string, ranges: RawStatement[], parameterOptions?: SqlParameterOptions): RawStatement[] {
+  if (ranges.length < 2) return ranges;
+  const declarations = new Map<string, number>();
+  const lastUse = new Map<number, number>();
+  let index = 0;
+  let declaring = false;
+  let expectName = false;
+  for (const token of tokenizeSqlSemantic(sql, "sqlserver", { parameterOptions })) {
+    if (token.kind === "comment") continue;
+    const pos = token.span.start;
+    if (token.normalized === "go" && isAtLineStart(sql, pos) && isSqlServerGoLine(sql, pos)) {
+      declarations.clear();
+      continue;
+    }
+    while (index < ranges.length && ranges[index].to <= pos) {
+      index++;
+      declaring = expectName = false;
+    }
+    const range = ranges[index];
+    if (!range) break;
+    if (pos < range.from) continue;
+    if (token.depth === 0 && token.normalized === "declare") {
+      declaring = expectName = true;
+      continue;
+    }
+    if (token.text === ";") declaring = false;
+    if (declaring && token.depth === 0 && token.text === ",") {
+      expectName = true;
+      continue;
+    }
+    if (token.kind === "word" && /^@[^@]/.test(token.text)) {
+      if (expectName) declarations.set(token.normalized, index);
+      const owner = declarations.get(token.normalized);
+      if (owner !== undefined && owner < index) lastUse.set(owner, index);
+    }
+    expectName = false;
+  }
+  if (lastUse.size === 0) return ranges;
+
+  const merged: RawStatement[] = [];
+  for (let i = 0; i < ranges.length; i++) {
+    const first = ranges[i];
+    let end = lastUse.get(i) ?? i;
+    // Overlapping dependencies (DECLARE @y = @x) form a single execution.
+    while (i < end) {
+      i++;
+      end = Math.max(end, lastUse.get(i) ?? i);
+    }
+    const to = ranges[end].to;
+    merged.push(first.to === to ? first : { ...first, to, sql: sql.slice(first.from, to) });
+  }
+  return merged;
 }
 
 const SQLSERVER_RESULT_BATCH_KEYWORDS = ["SELECT", "PRINT", "SET", "USE"] as const;

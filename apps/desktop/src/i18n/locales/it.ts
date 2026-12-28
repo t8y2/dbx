@@ -11877,6 +11877,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "Mostra nella barra laterale il colore della configurazione della connessione. I colori delle schede e dei gruppi personalizzati vengono impostati separatamente.",
     sidebarPreloadSqlServerLinkedServersDescription: "Se disattivato, quando si espande una connessione SQL Server si salta l'enumerazione dei server collegati e li si carica quando si espande il gruppo «Server collegati».",
     searchFontStack: "Cerca o inserisci font, separati da virgola",
+    driverUpdateNotifications: "Avvisi aggiornamento driver",
+    driverUpdateNotificationsDescription: "Mostra un avviso quando sono disponibili nuove versioni del driver o dei componenti JDBC. Se disattivato, puoi comunque visualizzare e installare gli aggiornamenti manualmente.",
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",
     syncSnippetRememberTokenWeb: "Salvato in modo cifrato sul server DBX corrente",

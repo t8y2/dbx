@@ -11985,6 +11985,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "사이드바에 연결 구성의 색상을 표시합니다. 탭 색상과 사용자 지정 그룹 색상은 별도로 설정됩니다.",
     sidebarPreloadSqlServerLinkedServersDescription: "끄면 SQL Server 연결을 펼칠 때 연결된 서버 열거를 건너뛰고, '연결된 서버' 그룹을 펼칠 때 로드합니다.",
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
+    driverUpdateNotifications: "드라이버 업데이트 알림",
+    driverUpdateNotificationsDescription: "드라이버 또는 JDBC 구성 요소의 새 버전이 있을 때 알림을 표시합니다. 끄더라도 수동으로 업데이트를 확인하고 설치할 수 있습니다.",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
     syncSnippetRememberTokenWeb: "현재 DBX 서버에 암호화되어 저장됩니다",

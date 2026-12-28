@@ -10680,6 +10680,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "Yan paneldə bağlantı konfiqurasiyasının rəngini göstər. Tab rəngi və xüsusi qrup rəngi ayrıca təyin olunur.",
     sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
+    driverUpdateNotifications: "Sürücü yeniləmələrini xatırlat",
+    driverUpdateNotificationsDescription: "Sürücü və ya JDBC komponentinin yeni versiyası olduqda bildiriş göstər. Söndürüldükdən sonra yeniləmələrə əl ilə baxa və quraşdıra bilərsiniz.",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
     syncSnippetRememberTokenWeb: "Cari DBX serverində şifrələnərək saxlanılır",

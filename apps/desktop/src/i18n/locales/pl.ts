@@ -11572,6 +11572,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "Wyświetlaj w pasku bocznym kolor konfiguracji połączenia. Kolory kart i niestandardowych grup są ustawiane osobno.",
     sidebarPreloadSqlServerLinkedServersDescription: "Po wyłączeniu rozwijanie połączenia SQL Server pomija wyliczanie serwerów połączonych; ładuje je dopiero po rozwinięciu grupy „Serwery połączone”.",
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
+    driverUpdateNotifications: "Powiadomienia o aktualizacjach sterowników",
+    driverUpdateNotificationsDescription: "Wyświetlaj powiadomienie, gdy dostępna jest nowa wersja sterownika lub komponentu JDBC. Po wyłączeniu nadal możesz ręcznie sprawdzać i instalować aktualizacje.",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
     syncSnippetRememberTokenWeb: "Zapisane w postaci zaszyfrowanej na bieżącym serwerze DBX",

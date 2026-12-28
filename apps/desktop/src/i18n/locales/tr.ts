@@ -10574,6 +10574,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "Bağlantı yapılandırmasının rengini kenar çubuğunda göster. Sekme rengi ve özel grup rengi ayrı olarak ayarlanır.",
     sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
     searchFontStack: "Yazı tiplerini arayın veya girin, virgülle ayrılmış",
+    driverUpdateNotifications: "Sürücü güncellemelerini hatırlat",
+    driverUpdateNotificationsDescription: "Sürücü veya JDBC bileşenlerinin yeni sürümleri olduğunda bildirim gösterir. Kapatıldığında güncellemeleri yine de el ile görüntüleyip yükleyebilirsiniz.",
     queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",
     queryResultsOnRightDescription: "Sorgu sonuçlarını SQL düzenleyicisinin sağ tarafında gösterir. Kapatıldığında düzenleyicinin altında gösterilir.",
     syncSnippetRememberTokenWeb: "Mevcut DBX sunucusunda şifrelenmiş olarak saklanır",

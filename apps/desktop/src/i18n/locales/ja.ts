@@ -12300,6 +12300,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "サイドバーに接続設定の色を表示します。タブの色とカスタムグループの色は個別に設定されます。",
     sidebarPreloadSqlServerLinkedServersDescription: "オフにすると、SQL Server 接続を展開する際にリンク サーバーの列挙をスキップし、「リンク サーバー」グループを展開したときに読み込みます。",
     searchFontStack: "フォントを検索または入力、カンマ区切り",
+    driverUpdateNotifications: "ドライバーの更新を通知",
+    driverUpdateNotificationsDescription: "ドライバーまたは JDBC コンポーネントの新しいバージョンがある場合に通知を表示します。オフにしても、手動で更新を確認およびインストールできます。",
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
     syncSnippetRememberTokenWeb: "現在の DBX サーバー側に暗号化して保存",

@@ -13841,6 +13841,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "แสดงสีของการกำหนดค่าการเชื่อมต่อในแถบด้านข้าง สีแท็บและสีกลุ่มที่กำหนดเองจะตั้งค่าแยกกัน",
     sidebarPreloadSqlServerLinkedServersDescription: "เมื่อปิดใช้งาน การขยายการเชื่อมต่อ SQL Server จะข้ามการแจกแจงลิงก์เซิร์ฟเวอร์ และจะโหลดเมื่อขยายกลุ่ม “ลิงก์เซิร์ฟเวอร์” เท่านั้น",
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
+    driverUpdateNotifications: "แจ้งเตือนการอัปเดตไดรเวอร์",
+    driverUpdateNotificationsDescription: "แสดงการแจ้งเตือนเมื่อมีไดรเวอร์หรือคอมโพเนนต์ JDBC เวอร์ชันใหม่ เมื่อปิดแล้วยังสามารถตรวจสอบและติดตั้งการอัปเดตด้วยตนเองได้",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
     syncSnippetRememberTokenWeb: "เข้ารหัสและบันทึกไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",

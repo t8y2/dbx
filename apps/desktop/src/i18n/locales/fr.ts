@@ -12847,6 +12847,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "Afficher la couleur de la configuration de connexion dans la barre latérale. Les couleurs des onglets et des groupes personnalisés sont configurables indépendamment.",
     sidebarPreloadSqlServerLinkedServersDescription: "Une fois désactivé, l’énumération des serveurs liés est ignorée lors de l’expansion d’une connexion SQL Server ; les serveurs liés sont chargés à l’ouverture du groupe « Serveurs liés ».",
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
+    driverUpdateNotifications: "Notifications de mise à jour des pilotes",
+    driverUpdateNotificationsDescription: "Afficher une notification lorsqu’une nouvelle version d’un pilote ou d’un composant JDBC est disponible. Une fois désactivé, vous pouvez toujours vérifier et installer les mises à jour manuellement.",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
     syncSnippetRememberTokenWeb: "Chiffré et enregistré sur le serveur DBX actuel",

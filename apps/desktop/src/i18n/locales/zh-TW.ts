@@ -10973,6 +10973,8 @@ export default withEnglishFallback({
     mcpToolQuery: "執行唯讀 SQL 查詢",
     dataGridStructuralColumnColors: "結構欄背景色",
     dataGridStructuralColumnColorsDescription: "在資料表資料頁和已解析欄位中繼資料的查詢結果中，依欄位定義為整欄著色。同時符合兩條規則時，以主鍵顏色為準。",
+    driverUpdateNotifications: "提醒驅動程式更新",
+    driverUpdateNotificationsDescription: "在驅動程式或 JDBC 元件有新版本時顯示提示。關閉後仍可手動查看和安裝更新。",
     dataGridPrimaryKeyColumnColor: "主鍵欄",
     dataGridNotNullColumnColor: "非空（NOT NULL）欄",
     colorizeConnectionSidebar: "依連線顏色區分側邊欄背景",

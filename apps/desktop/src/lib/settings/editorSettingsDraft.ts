@@ -184,6 +184,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "updateNotificationsEnabled",
   "autoDownloadUpdates",
   "autoUpdateApp",
+  "driverUpdateNotificationsEnabled",
   "autoUpdateDrivers",
   "autoUpdateJdbc",
   "autoUpdateMcp",

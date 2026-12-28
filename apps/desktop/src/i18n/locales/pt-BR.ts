@@ -12278,6 +12278,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "Exibir a cor da configuração de conexão na barra lateral. As cores das abas e dos grupos personalizados são configuradas separadamente.",
     sidebarPreloadSqlServerLinkedServersDescription: 'Quando desativado, ao expandir uma conexão do SQL Server, a enumeração de servidores vinculados é ignorada; os servidores vinculados são carregados ao expandir o grupo "Servidores Vinculados".',
     searchFontStack: "Pesquise ou insira fontes, separadas por vírgulas",
+    driverUpdateNotifications: "Notificar atualizações de driver",
+    driverUpdateNotificationsDescription: "Exibir um aviso quando houver novas versões de drivers ou componentes JDBC. Mesmo se desativado, você ainda pode visualizar e instalar atualizações manualmente.",
     queryResultsOnRight: "Exibir resultados da consulta à direita",
     queryResultsOnRightDescription: "Exibir os resultados da consulta à direita do editor SQL. Quando desativado, exibir abaixo do editor.",
     syncSnippetRememberTokenWeb: "Armazenado criptografado no servidor DBX atual",

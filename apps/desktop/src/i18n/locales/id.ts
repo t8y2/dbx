@@ -11508,6 +11508,8 @@ export default withEnglishFallback({
     colorizeConnectionSidebarDescription: "Tampilkan warna konfigurasi koneksi di sidebar. Warna tab dan warna grup kustom diatur secara terpisah.",
     sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
+    driverUpdateNotifications: "Notifikasi pembaruan driver",
+    driverUpdateNotificationsDescription: "Tampilkan pemberitahuan saat ada versi baru untuk driver atau komponen JDBC. Setelah dinonaktifkan, Anda tetap dapat melihat dan memasang pembaruan secara manual.",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
     syncSnippetRememberTokenWeb: "Disimpan terenkripsi di server DBX saat ini",

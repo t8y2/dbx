@@ -55,6 +55,8 @@ export type ShortcutActionId =
   | "foldAll"
   | "unfoldAll"
   | "editCell"
+  | "openCellDetails"
+  | "openRowDetails"
   | "editTableStructure"
   | "copyCurrentRow"
   | "deleteCurrentRow"
@@ -70,6 +72,7 @@ export type ShortcutActionId =
   | "openSettings"
   | "closeTab"
   | "reopenClosedTab"
+  | "openRecentTabs"
   | "openRecentTables"
   | "closeOtherTabs"
   | "closeAllTabs"
@@ -519,6 +522,18 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     defaultShortcut: "F2",
   },
   {
+    id: "openCellDetails",
+    labelKey: "grid.openCellDetailsDialog",
+    scope: "grid",
+    defaultShortcut: "",
+  },
+  {
+    id: "openRowDetails",
+    labelKey: "grid.openRowDetailsDialog",
+    scope: "grid",
+    defaultShortcut: "",
+  },
+  {
     id: "editTableStructure",
     labelKey: "settings.shortcutEditTableStructure",
     scope: "grid",
@@ -607,6 +622,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutReopenClosedTab",
     scope: "global",
     defaultShortcut: "Shift+Mod+T",
+  },
+  {
+    id: "openRecentTabs",
+    labelKey: "tabs.recentTabsTitle",
+    scope: "global",
+    defaultShortcut: "",
   },
   {
     id: "openRecentTables",

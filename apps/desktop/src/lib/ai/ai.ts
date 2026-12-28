@@ -1,3 +1,4 @@
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import type { AiConfig } from "@/stores/settingsStore";
 import type { AiAssistantMode } from "@/types/ai";
 import { uuid } from "@/lib/common/utils";
@@ -970,7 +971,7 @@ export async function buildAiContext(
     schemaScope = "focused_table";
     const s = tab.tableMeta.schema ?? "";
     const tName = tab.tableMeta.tableName;
-    const [indexes, foreignKeys] = await Promise.all([api.listIndexes(tab.connectionId, database, s, tName).catch(() => [] as IndexInfo[]), api.listForeignKeys(tab.connectionId, database, s, tName).catch(() => [] as ForeignKeyInfo[])]);
+    const [indexes, foreignKeys] = await Promise.all([tableReads.listIndexes(tab.connectionId, database, s, tName).catch(() => [] as IndexInfo[]), tableReads.listForeignKeys(tab.connectionId, database, s, tName).catch(() => [] as ForeignKeyInfo[])]);
     const tableComment = await loadTableComment(tab.connectionId, database, s, tName).catch(() => undefined);
     tables.push(
       applySchemaNotes(
@@ -1058,18 +1059,20 @@ export async function buildAiContext(
 
         const metaResults = await Promise.all(
           candidates.map((table) =>
-            Promise.all([api.getColumns(tab.connectionId, database, schema, table.name), api.listIndexes(tab.connectionId, database, schema, table.name).catch(() => [] as IndexInfo[]), api.listForeignKeys(tab.connectionId, database, schema, table.name).catch(() => [] as ForeignKeyInfo[])]).then(
-              ([columns, indexes, foreignKeys]) => ({
-                schema: schema === database && !isSchemaAware(databaseType) ? undefined : schema,
-                name: table.name,
-                tableType: table.table_type,
-                comment: table.comment,
-                columns: columns.slice(0, maxColumnsPerTable),
-                indexes: indexes.slice(0, maxIndexesPerTable),
-                foreignKeys: foreignKeys.slice(0, maxFksPerTable),
-                _truncatedCols: columns.length > maxColumnsPerTable,
-              }),
-            ),
+            Promise.all([
+              tableReads.getColumns(tab.connectionId, database, schema, table.name),
+              tableReads.listIndexes(tab.connectionId, database, schema, table.name).catch(() => [] as IndexInfo[]),
+              tableReads.listForeignKeys(tab.connectionId, database, schema, table.name).catch(() => [] as ForeignKeyInfo[]),
+            ]).then(([columns, indexes, foreignKeys]) => ({
+              schema: schema === database && !isSchemaAware(databaseType) ? undefined : schema,
+              name: table.name,
+              tableType: table.table_type,
+              comment: table.comment,
+              columns: columns.slice(0, maxColumnsPerTable),
+              indexes: indexes.slice(0, maxIndexesPerTable),
+              foreignKeys: foreignKeys.slice(0, maxFksPerTable),
+              _truncatedCols: columns.length > maxColumnsPerTable,
+            })),
           ),
         );
 
@@ -1128,9 +1131,9 @@ async function loadMentionedTableContext(
   const database = aiMentionDatabaseNamespace(mention, connection, runDatabase);
   const schema = await resolveMentionedTableSchema(tab, connection, mention, database);
   const [columns, indexes, foreignKeys, tableComment] = await Promise.all([
-    api.getColumns(tab.connectionId, database, schema, mention.table),
-    api.listIndexes(tab.connectionId, database, schema, mention.table).catch(() => [] as IndexInfo[]),
-    api.listForeignKeys(tab.connectionId, database, schema, mention.table).catch(() => [] as ForeignKeyInfo[]),
+    tableReads.getColumns(tab.connectionId, database, schema, mention.table),
+    tableReads.listIndexes(tab.connectionId, database, schema, mention.table).catch(() => [] as IndexInfo[]),
+    tableReads.listForeignKeys(tab.connectionId, database, schema, mention.table).catch(() => [] as ForeignKeyInfo[]),
     loadTableComment(tab.connectionId, database, schema, mention.table).catch(() => undefined),
   ]);
   // Only named while several databases are in play, so the schema block of a

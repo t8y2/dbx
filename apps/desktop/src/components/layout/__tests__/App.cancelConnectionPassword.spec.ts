@@ -8,6 +8,8 @@ import DbxApp from "@/App.vue";
 import { useSchemaOptions } from "@/composables/useSchemaOptions";
 import { useToast } from "@/composables/useToast";
 import i18n from "@/i18n";
+import { completionTablesCacheKey, encodeCompletionTablesCache } from "@/lib/metadata/completionCachePersistence";
+import { quickOpenMetadataConnectionFingerprint } from "@/lib/quickOpen/quickOpenMetadataCache";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useConnectionPasswordPromptStore } from "@/stores/connectionPasswordPromptStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -26,14 +28,26 @@ afterEach(async () => {
 it("cancels a HighGo quick connection without starting a login or a metadata session (#17034)", async () => {
   const connection = { id: "highgo-1", name: "HighGo test", db_type: "highgo", driver_profile: "highgo", database: "app", username: "test", password: "", save_password: false, host: "127.0.0.1", port: 5866, transport_layers: [] };
   const databaseRequests: string[] = [];
+  const cacheReads: string[] = [];
   vi.stubGlobal(
     "EventSource",
     class extends EventTarget {
       close = vi.fn();
     },
   );
-  vi.stubGlobal("fetch", async (input: string) => {
-    const { pathname } = new URL(input, window.location.href);
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const { pathname, searchParams } = new URL(input, window.location.href);
+    // Only GET reads the local snapshot. Writes, deletes and all database
+    // metadata endpoints below must stay silent until the user logs in.
+    if (pathname === "/api/schema/cache" && (init?.method ?? "GET") === "GET") {
+      const key = searchParams.get("cache_key") ?? "";
+      cacheReads.push(key);
+      if (key === completionTablesCacheKey(connection.id, connection.database)) {
+        const fingerprint = quickOpenMetadataConnectionFingerprint(store.getConfig(connection.id)!);
+        return Response.json(encodeCompletionTablesCache(fingerprint, [{ name: "users" }], false));
+      }
+      return Response.json(null);
+    }
     if (pathname === "/api/connection/list") return Response.json([connection]);
     if (pathname === "/api/connection/is-open" || pathname === "/api/connection/session-credential-status") return Response.json(false);
     if (pathname === "/api/layout/sidebar") return Response.json(null);
@@ -85,6 +99,9 @@ it("cancels a HighGo quick connection without starting a login or a metadata ses
     expect(visible.value).toBe(false);
     if (attempt < 2) query.closeTab(query.tabs[0]!.id, { force: true });
   }
+
+  expect(cacheReads).toContain(completionTablesCacheKey(connection.id, connection.database));
+  expect(store.lookupLocalCompletionTables(connection.id, connection.database, "us")).toMatchObject([{ name: "users" }]);
 
   // Typing in the tab left behind by cancellation requests table completion.
   // Wait for the real lookup so this cannot pass by beating the typing delay.

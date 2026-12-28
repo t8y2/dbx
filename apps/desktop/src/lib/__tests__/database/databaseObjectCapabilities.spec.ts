@@ -14,6 +14,11 @@ import {
 import { buildObjectGroupPlaceholderNodes } from "@/lib/table/tableTree";
 
 describe("databaseObjectCapabilities", () => {
+  it("advertises sequence source for SunDB without enabling it for generic JDBC", () => {
+    expect(databaseObjectCapabilities("sundb").sourceReadable).toContain("SEQUENCE");
+    expect(sidebarObjectKindsForDatabase("jdbc")).not.toContain("SEQUENCE");
+  });
+
   it.each(["oracle", "oceanbase-oracle", "dameng"] as const)("exposes the schema index group for %s without advertising index source", (dbType) => {
     const capabilities = databaseObjectCapabilities(dbType);
     expect(capabilities.sidebarObjects).toContain("INDEX");

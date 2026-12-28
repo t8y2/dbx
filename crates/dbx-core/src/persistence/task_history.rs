@@ -161,6 +161,7 @@ pub enum TransferRunMode {
     Append,
     Overwrite,
     Upsert,
+    SkipDuplicates,
 }
 
 impl TransferRunMode {
@@ -168,6 +169,7 @@ impl TransferRunMode {
         match value {
             TransferMode::Append => Self::Append,
             TransferMode::Overwrite => Self::Overwrite,
+            TransferMode::SkipDuplicates => Self::SkipDuplicates,
             TransferMode::Upsert => Self::Upsert,
         }
     }
@@ -176,6 +178,7 @@ impl TransferRunMode {
         match self {
             Self::Append => "append",
             Self::Overwrite => "overwrite",
+            Self::SkipDuplicates => "skip_duplicates",
             Self::Upsert => "upsert",
         }
     }
@@ -184,6 +187,7 @@ impl TransferRunMode {
         match value {
             "append" => Some(Self::Append),
             "overwrite" => Some(Self::Overwrite),
+            "skip_duplicates" => Some(Self::SkipDuplicates),
             "upsert" => Some(Self::Upsert),
             _ => None,
         }
@@ -981,6 +985,7 @@ mod tests {
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
             strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 500,
             table_filters: HashMap::from([

@@ -6,7 +6,6 @@ const LATEST_JSON_GITHUB_PATH: &str = "https://github.com/t8y2/dbx/releases/late
 const LATEST_JSON_R2_PATH: &str = "releases/latest/latest.json";
 const LATEST_JSON_STABLE_R2_PATH: &str = "releases/stable/latest.json";
 const LATEST_JSON_BETA_R2_PATH: &str = "releases/beta/latest.json";
-const LATEST_JSON_CNB_PATH: &str = "https://cnb.cool/dbxio.com/dbx/-/releases/latest/download/latest.json";
 const LATEST_EN_NOTES_R2_PATH: &str = "changelog/latest-en.json";
 const GITHUB_RELEASE_API_PREFIX: &str = "https://api.github.com/repos/t8y2/dbx/releases/tags/v";
 
@@ -83,12 +82,12 @@ pub enum UpdateChannel {
 
 pub async fn fetch_latest_release_for_channel(
     locale: &str,
-    source: crate::DownloadSource,
+    _source: crate::DownloadSource,
     channel: UpdateChannel,
 ) -> Result<TauriRelease, String> {
     let client = build_update_http_client()?;
 
-    let candidates = update_check_candidates(source, channel);
+    let candidates = update_check_candidates(channel);
     let mut release = fetch_first_accepted_release(&client, &candidates, channel).await?;
     let identity_version = release_identity_version(&release).to_string();
     if let Ok(github) = fetch_github_release_metadata(&client, &identity_version).await {
@@ -136,13 +135,16 @@ fn channel_accepts_release(channel: UpdateChannel, release: &TauriRelease) -> bo
 /// Fetch candidates in order and return the first manifest the requested
 /// channel accepts.
 ///
+/// Version checks use CDN-hosted manifests only. CNB release attachments are
+/// reserved for the actual package download because fetching a Release asset
+/// consumes the same rate-limited path as a user download.
+///
 /// The stable candidates fall back to channel-agnostic manifests
 /// (`releases/latest/latest.json` and GitHub's latest release) when
 /// `releases/stable/latest.json` cannot be fetched. Right after a beta is
 /// published those manifests point at the beta, so a stable check could hand a
 /// prerelease to someone who never opted in (#17058). The channel the manifest
-/// declares is authoritative; a mismatch is skipped so later candidates, such
-/// as the CNB mirror, are still tried. A manifest written before the `channel`
+/// declares is authoritative. A manifest written before the `channel`
 /// field existed would default to stable, so a prerelease `version` is skipped
 /// as well. `version` (not `release_tag`) is what matters: a promoted stable
 /// release keeps the beta tag while carrying its base version.
@@ -177,14 +179,8 @@ async fn fetch_release_candidate(client: &reqwest::Client, url: &str) -> Result<
     response.json::<TauriRelease>().await.map_err(|error| format!("Failed to parse update response: {error}"))
 }
 
-fn update_check_candidates(source: crate::DownloadSource, channel: UpdateChannel) -> Vec<String> {
-    let official = official_update_check_candidates(channel);
-    let cnb = cnb_update_check_candidates(channel);
-    // The selected source is always tried first; the other source stays as a fallback.
-    match source {
-        crate::DownloadSource::Official => official.into_iter().chain(cnb).collect(),
-        crate::DownloadSource::Cnb => cnb.into_iter().chain(official).collect(),
-    }
+fn update_check_candidates(channel: UpdateChannel) -> Vec<String> {
+    official_update_check_candidates(channel)
 }
 
 fn official_update_check_candidates(channel: UpdateChannel) -> Vec<String> {
@@ -200,15 +196,6 @@ fn official_update_check_candidates(channel: UpdateChannel) -> Vec<String> {
             format!("{}{LATEST_JSON_R2_PATH}", crate::R2_CDN_BASE),
             LATEST_JSON_GITHUB_PATH.to_string(),
         ]
-    }
-}
-
-fn cnb_update_check_candidates(channel: UpdateChannel) -> Vec<String> {
-    // CNB only mirrors stable releases; beta checks stay on the official R2 beta manifest.
-    if matches!(channel, UpdateChannel::Beta) {
-        Vec::new()
-    } else {
-        vec![LATEST_JSON_CNB_PATH.to_string()]
     }
 }
 
@@ -759,31 +746,17 @@ mod tests {
     }
 
     #[test]
-    fn update_check_candidates_follow_selected_source() {
+    fn update_check_candidates_use_cdn_for_both_download_sources() {
         assert_eq!(
-            super::update_check_candidates(crate::DownloadSource::Official, UpdateChannel::Stable),
+            super::update_check_candidates(UpdateChannel::Stable),
             vec![
-                "https://dl.dbxio.com/releases/stable/latest.json",
-                "https://dl.dbxio.com/releases/latest/latest.json",
-                "https://github.com/t8y2/dbx/releases/latest/download/latest.json",
-                "https://cnb.cool/dbxio.com/dbx/-/releases/latest/download/latest.json",
-            ]
-        );
-        assert_eq!(
-            super::update_check_candidates(crate::DownloadSource::Cnb, UpdateChannel::Stable),
-            vec![
-                "https://cnb.cool/dbxio.com/dbx/-/releases/latest/download/latest.json",
                 "https://dl.dbxio.com/releases/stable/latest.json",
                 "https://dl.dbxio.com/releases/latest/latest.json",
                 "https://github.com/t8y2/dbx/releases/latest/download/latest.json",
             ]
         );
         assert_eq!(
-            super::update_check_candidates(crate::DownloadSource::Official, UpdateChannel::Beta),
-            vec!["https://dl.dbxio.com/releases/beta/latest.json"]
-        );
-        assert_eq!(
-            super::update_check_candidates(crate::DownloadSource::Cnb, UpdateChannel::Beta),
+            super::update_check_candidates(UpdateChannel::Beta),
             vec!["https://dl.dbxio.com/releases/beta/latest.json"]
         );
     }

@@ -1,5 +1,6 @@
 import { StreamLanguage, language, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import type { EditorState, Text } from "@codemirror/state";
+import { getStyleTags, tags } from "@lezer/highlight";
 import { matchDollarQuoteTag } from "@/lib/sql/semantic/tokens";
 import type { TextRange } from "@/lib/sql/insertValueHints";
 import { isEditorStatePlausibleFor, registerEditorStatementWindowResolver, resolveSqlStatementWindow } from "@/lib/sql/sqlStatementWindow";
@@ -158,7 +159,7 @@ function statementNodeAt(state: EditorState, cursor: number): SyntaxNode | null 
  * resolved node looks like an error-recovery node, or when a dollar-quoted body or MyBatis
  * `SqlParameterLine` overlay might be hiding the true boundary -- the caller should fall back to
  * the scanner. */
-export function resolveStatementWindowFromSyntaxTree(state: EditorState, cursor: number): TextRange | null {
+export function resolveStatementWindowFromSyntaxTree(state: EditorState, cursor: number, maxLength = Infinity): TextRange | null {
   if (!hasLezerSqlGrammar(state) || !syntaxTreeAvailable(state, cursor)) return null;
 
   const statementNode = statementNodeAt(state, cursor);
@@ -166,6 +167,8 @@ export function resolveStatementWindowFromSyntaxTree(state: EditorState, cursor:
 
   const from = statementNode.from;
   const statementEnd = statementNode.to;
+  // An optional UI-thread budget bounds both the whitespace and placeholder scans.
+  if (Math.max(statementEnd, cursor) - from > maxLength) return null;
   if (cursor < from || (cursor > statementEnd && state.doc.sliceString(statementEnd, cursor).trim().length > 0)) return null;
 
   let to = statementEnd;
@@ -203,6 +206,12 @@ export function resolveLexicalLeafFromSyntaxTree(state: EditorState, cursor: num
     inBlockComment: node.name === "BlockComment",
     inStringLiteral: node.name === "String",
   };
+}
+
+export function isSqlStringOrCommentAt(state: EditorState, position: number): boolean {
+  const node = syntaxTree(state).resolveInner(position, 1);
+  // Both SQL parsers tag literals as string and quoted identifiers as special(string).
+  return getStyleTags(node)?.tags.some((tag) => tag === tags.string || tag.set.includes(tags.comment)) ?? false;
 }
 
 registerEditorStatementWindowResolver(resolveStatementWindowFromSyntaxTree);

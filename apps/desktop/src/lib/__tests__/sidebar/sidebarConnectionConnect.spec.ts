@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE } from "@/lib/connection/connectionAttemptCancellation";
 import { connectSidebarConnections } from "@/lib/sidebar/sidebarConnectionConnect";
 
 describe("sidebar connection connect", () => {
@@ -19,6 +20,14 @@ describe("sidebar connection connect", () => {
 
     expect(connect).toHaveBeenCalledTimes(3);
     expect(result).toEqual({ succeeded: 1, failed: 2, firstError });
+  });
+
+  it("excludes dismissed password prompts from both counts and preserves the real error", async () => {
+    const cancelled = new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+    const failed = new Error("offline");
+    const connect = vi.fn().mockRejectedValueOnce(cancelled).mockResolvedValueOnce(undefined).mockRejectedValueOnce(failed);
+    expect(await connectSidebarConnections(["cancel", "ok", "fail"], connect)).toEqual({ succeeded: 1, failed: 1, firstError: failed });
+    expect(await connectSidebarConnections(["cancel"], vi.fn().mockRejectedValue(cancelled))).toEqual({ succeeded: 0, failed: 0, firstError: undefined });
   });
 
   it("returns zero counts for empty connection list", async () => {

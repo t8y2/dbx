@@ -16,7 +16,8 @@ pub(super) fn is_candidate(
 ) -> bool {
     // A new table uses the source's native definitions. Existing targets can
     // have different types or triggers and keep the regular transfer path.
-    source == DatabaseType::Mysql
+    !request.transaction_per_table
+        && source == DatabaseType::Mysql
         && target == DatabaseType::Mysql
         && request.source_connection_id == request.target_connection_id
         && request.source_schema == request.source_database
@@ -196,7 +197,7 @@ async fn server_identity(conn: &mut Conn, timeout: Duration) -> Option<(String, 
     tokio::time::timeout(timeout, conn.query_first("SELECT @@server_uuid, CURRENT_USER()")).await.ok()?.ok().flatten()
 }
 
-async fn wait_for_interrupt(transfer_id: &str, timeout: Option<Duration>) -> String {
+pub(super) async fn wait_for_interrupt(transfer_id: &str, timeout: Option<Duration>) -> String {
     let wait_for_cancel = async {
         while !is_cancelled(transfer_id).await {
             tokio::time::sleep(Duration::from_millis(100)).await;

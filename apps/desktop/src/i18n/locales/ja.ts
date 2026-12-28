@@ -12310,6 +12310,8 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD は Windows x64 のみ対応であり、先に安定版バージョン番号を取得する必要があります。",
     mcpVersionMismatch: "MCP {target} を検証できません。{actual} が検出されました。更新してから再試行してください。",
     shortcutOpenPluginCenter: "プラグインセンターを開く",
+    sqlVariableSyntax_dollar: "ドル記号のセッション変数",
+    sqlVariableSyntax_dollarDescription: "DuckDB では、インライン変数宣言によって $name 参照を展開します。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

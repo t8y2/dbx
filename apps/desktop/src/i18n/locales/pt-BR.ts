@@ -12288,6 +12288,8 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "O CMD só é compatível com Windows x64; é necessário obter primeiro o número da versão estável.",
     mcpVersionMismatch: "Não foi possível verificar o MCP {target}; detectado {actual}. Atualize e tente novamente.",
     shortcutOpenPluginCenter: "Abrir Central de Plugins",
+    sqlVariableSyntax_dollar: "Variável de sessão com cifrão",
+    sqlVariableSyntax_dollarDescription: "No DuckDB, expande referências $name por meio de declarações de variáveis inline.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

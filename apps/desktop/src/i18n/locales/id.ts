@@ -11518,6 +11518,8 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD hanya mendukung Windows x64, perlu memperoleh nomor versi stabil terlebih dahulu.",
     mcpVersionMismatch: "Tidak dapat memverifikasi MCP {target}, terdeteksi {actual}. Silakan segarkan lalu coba lagi.",
     shortcutOpenPluginCenter: "Buka Pusat Plugin",
+    sqlVariableSyntax_dollar: "Variabel sesi dolar",
+    sqlVariableSyntax_dollarDescription: "Di DuckDB, perluas referensi $name melalui deklarasi variabel inline.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

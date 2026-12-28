@@ -10584,6 +10584,8 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD yalnızca Windows x64'ü destekler; önce kararlı bir sürüm numarası alınmalıdır.",
     mcpVersionMismatch: "MCP {target} doğrulanamıyor, {actual} algılandı. Lütfen yenileyip tekrar deneyin.",
     shortcutOpenPluginCenter: "Eklenti merkezini aç",
+    sqlVariableSyntax_dollar: "Dolar oturum değişkeni",
+    sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

@@ -11995,6 +11995,8 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD는 Windows x64만 지원하므로 먼저 안정적인 버전 번호를 가져와야 합니다.",
     mcpVersionMismatch: "MCP {target}을(를) 확인할 수 없으며, {actual}이(가) 감지되었습니다. 새로 고친 후 다시 시도하세요.",
     shortcutOpenPluginCenter: "플러그인 센터 열기",
+    sqlVariableSyntax_dollar: "달러 세션 변수",
+    sqlVariableSyntax_dollarDescription: "DuckDB에서 인라인 변수 선언을 통해 $name 참조를 확장합니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

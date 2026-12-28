@@ -694,6 +694,49 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void queryResultsExposeColumnTypesForJsSafeDecimalSerialization() throws Exception {
+        JsonNode response = request("executeQuery", """
+            {
+              "connection": %s,
+              "sql": "SELECT CAST('2569784.9056603774' AS DECIMAL(38,10)) AS amount, 'label' AS note"
+            }
+            """.formatted(CONNECTION));
+
+        assertFalse(response.has("error"), response.toString());
+        JsonNode types = response.path("result").path("column_types");
+        assertEquals(2, types.size(), response.toString());
+        assertEquals("DECIMAL", types.path(0).asText(), response.toString());
+        assertFalse(types.path(1).asText().isBlank(), response.toString());
+        JsonNode amount = response.path("result").path("rows").path(0).path(0);
+        assertTrue(amount.isNumber(), response.toString());
+        assertEquals("2569784.9056603774", amount.asText());
+
+        JsonNode first = request("executeQueryPage", """
+            {
+              "connection": %s,
+              "sql": "SELECT X AS item, CAST('2569784.9056603774' AS DECIMAL(38,10)) AS amount FROM SYSTEM_RANGE(1, 2)",
+              "pageSize": 1,
+              "maxRows": 10
+            }
+            """.formatted(CONNECTION));
+
+        assertFalse(first.has("error"), first.toString());
+        assertEquals("DECIMAL", first.path("result").path("column_types").path(1).asText(), first.toString());
+        String sessionId = first.path("result").path("session_id").asText();
+
+        JsonNode second = request("fetchQueryPage", """
+            {
+              "connection": %s,
+              "sessionId": "%s",
+              "pageSize": 1
+            }
+            """.formatted(CONNECTION, sessionId));
+        assertFalse(second.has("error"), second.toString());
+        assertEquals(first.path("result").path("column_types"), second.path("result").path("column_types"), second.toString());
+        assertEquals("2569784.9056603774", second.path("result").path("rows").path(0).path(1).asText());
+    }
+
+    @Test
     void executeQueryPageKeepsCursorForNextPages() throws Exception {
         JsonNode first = request("executeQueryPage", """
             {

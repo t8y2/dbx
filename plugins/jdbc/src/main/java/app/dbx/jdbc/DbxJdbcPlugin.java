@@ -1788,6 +1788,7 @@ public final class DbxJdbcPlugin {
             }
             ObjectNode result = MAPPER.createObjectNode();
             ArrayNode columns = MAPPER.createArrayNode();
+            ArrayNode columnTypes = MAPPER.createArrayNode();
             ArrayNode rows = MAPPER.createArrayNode();
             ArrayNode largeCells = MAPPER.createArrayNode();
             boolean truncated = false;
@@ -1799,6 +1800,7 @@ public final class DbxJdbcPlugin {
                     for (int i = 1; i <= columnCount; i++) {
                         String label = meta.getColumnLabel(i);
                         columns.add(label == null || label.isBlank() ? meta.getColumnName(i) : label);
+                        columnTypes.add(columnTypeName(meta, i));
                     }
                     for (int skipped = 0; skipped < rowOffset && rs.next(); skipped++) {
                         // Caché/IRIS does not support SQL offset pagination; advance
@@ -1817,6 +1819,9 @@ public final class DbxJdbcPlugin {
             }
 
             result.set("columns", columns);
+            // JS-safe result serialization in dbx-types keeps exact decimal cells
+            // lossless only when the column type identifies them as decimals.
+            result.set("column_types", columnTypes);
             result.set("rows", rows);
             result.set("large_value_cells", largeCells);
             result.put("affected_rows", columns.isEmpty() ? Math.max(executed.updateCount(), 0) : 0);
@@ -2001,6 +2006,7 @@ public final class DbxJdbcPlugin {
         private final ResultSet resultSet;
         private final ResultSetMetaData meta;
         private final ArrayNode columns;
+        private final ArrayNode columnTypes;
         private final int maxRows;
         private final long startNanos;
         private final Connection connection;
@@ -2019,6 +2025,7 @@ public final class DbxJdbcPlugin {
             ResultSet resultSet,
             ResultSetMetaData meta,
             ArrayNode columns,
+            ArrayNode columnTypes,
             int maxRows,
             long startNanos,
             Connection connection,
@@ -2034,6 +2041,7 @@ public final class DbxJdbcPlugin {
             this.resultSet = resultSet;
             this.meta = meta;
             this.columns = columns;
+            this.columnTypes = columnTypes;
             this.maxRows = Math.max(1, maxRows);
             this.startNanos = startNanos;
             this.connection = connection;
@@ -2085,6 +2093,7 @@ public final class DbxJdbcPlugin {
             if (rs == null) {
                 ObjectNode result = MAPPER.createObjectNode();
                 result.set("columns", MAPPER.createArrayNode());
+                result.set("column_types", MAPPER.createArrayNode());
                 result.set("rows", MAPPER.createArrayNode());
                 result.put("affected_rows", Math.max(executed.updateCount(), 0));
                 result.put("execution_time_ms", (System.nanoTime() - start) / 1_000_000);
@@ -2101,10 +2110,12 @@ public final class DbxJdbcPlugin {
 
             ResultSetMetaData meta = rs.getMetaData();
             ArrayNode columns = MAPPER.createArrayNode();
+            ArrayNode columnTypes = MAPPER.createArrayNode();
             int columnCount = meta.getColumnCount();
             for (int i = 1; i <= columnCount; i++) {
                 String label = meta.getColumnLabel(i);
                 columns.add(label == null || label.isBlank() ? meta.getColumnName(i) : label);
+                columnTypes.add(columnTypeName(meta, i));
             }
             String sessionId = UUID.randomUUID().toString();
             QuerySession session = new QuerySession(
@@ -2113,6 +2124,7 @@ public final class DbxJdbcPlugin {
                 rs,
                 meta,
                 columns,
+                columnTypes,
                 maxRows,
                 start,
                 conn,
@@ -2289,6 +2301,7 @@ public final class DbxJdbcPlugin {
     private static ObjectNode queryPageResult(QuerySession session, ArrayNode rows, ArrayNode largeCells, boolean truncated, boolean hasMore) {
         ObjectNode result = MAPPER.createObjectNode();
         result.set("columns", session.columns.deepCopy());
+        result.set("column_types", session.columnTypes.deepCopy());
         result.set("rows", rows);
         result.set("large_value_cells", largeCells);
         result.put("affected_rows", 0);

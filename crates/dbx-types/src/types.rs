@@ -2295,6 +2295,24 @@ mod tests {
         assert_eq!(serde_json::from_str::<serde_json::Value>(&serialized).unwrap(), expected);
     }
 
+    /// #18049: Oracle NUMBER cells from the JDBC plugin carry `column_types`,
+    /// so a value JavaScript would round must cross the transport as a string.
+    #[test]
+    fn query_result_preserves_oracle_number_value_that_javascript_rounds() {
+        let raw = r#"{
+            "columns": ["AMOUNT"],
+            "column_types": ["NUMBER"],
+            "rows": [[2569784.9056603774]],
+            "affected_rows": 0,
+            "execution_time_ms": 1
+        }"#;
+        let result: super::QueryResult = serde_json::from_str(raw).unwrap();
+
+        let wire = serde_json::to_string(&result).unwrap();
+        let serialized: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(serialized["rows"][0][0], "2569784.9056603774");
+    }
+
     #[test]
     fn query_result_keeps_exact_decimals_as_numbers_when_binary64_decimal_roundtrip_is_safe() {
         for value in [

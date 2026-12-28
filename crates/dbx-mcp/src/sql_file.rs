@@ -186,6 +186,8 @@ mod tests {
             (DatabaseType::Mysql, "a$$"),
             (DatabaseType::Sqlite, "$param$"),
             (DatabaseType::Sqlite, "a$$"),
+            (DatabaseType::Sqlite, "[O'Brien]"),
+            (DatabaseType::Access, "[O'Brien]"),
         ] {
             let sql = format!("SELECT {identifier};\n-- @dbx connection=other\nSELECT {identifier};");
             assert!(dbx_core::data::sql_file_import::contains_sql_file_directive(&sql, dialect, None));
@@ -198,6 +200,9 @@ mod tests {
             (DatabaseType::Mysql, "SELECT 'a''b\r\n  -- @include missing.sql\r\nc';"),
             (DatabaseType::Postgres, "/*\n-- @include absent.sql\n*/ SELECT 1;"),
             (DatabaseType::SqlServer, "SELECT [a]]b\r-- @dbx conn=x\rc];"),
+            (DatabaseType::Sqlite, "SELECT [a\n-- @dbx connection=X\nb];"),
+            (DatabaseType::Postgres, "SELECT E'a''b\\'c\n-- @dbx connection=X\n';"),
+            (DatabaseType::DuckDb, "/* outer /* inner */\n-- @include missing.sql\n*/ SELECT 1;"),
             (DatabaseType::SqlServer, "/* outer /* inner */\n-- @include missing.sql\n*/ SELECT 1;"),
             (DatabaseType::Oracle, "SELECT q'[it’s 'text\n-- @include x.sql\n]' FROM dual;"),
         ] {

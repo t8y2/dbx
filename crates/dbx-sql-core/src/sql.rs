@@ -189,6 +189,7 @@ struct SqlDialectProfile {
     supports_slash_line_comments: bool,
     supports_clickhouse_hash_line_comments: bool,
     supports_backtick_identifiers: bool,
+    supports_bracket_identifiers: bool,
     /// Whether `/* ... */` comments nest. PostgreSQL and SQL Server document
     /// nesting (`/* /* */ */` needs both closers, so commenting out a block that
     /// already contains a comment keeps the whole block commented); MySQL
@@ -252,6 +253,7 @@ impl Default for SqlDialectProfile {
             supports_slash_line_comments: false,
             supports_clickhouse_hash_line_comments: false,
             supports_backtick_identifiers: true,
+            supports_bracket_identifiers: false,
             supports_nested_block_comments: false,
             supports_oracle_q_quotes: false,
             supports_backslash_escaped_quotes: true,
@@ -339,19 +341,14 @@ impl SqlDialectProfile {
         // These dialects share dollar-tag syntax with the editor's tagged
         // regions, independently of their backslash and comment rules.
         if matches!(db_type, DatabaseType::Redshift | DatabaseType::Questdb) {
-            return Self { dollar_quotes: DollarQuotes::Postgres, ..Self::default() };
-        }
-
-        if matches!(db_type, DatabaseType::DuckDb) {
             return Self {
                 dollar_quotes: DollarQuotes::Postgres,
-                supports_backslash_escaped_quotes: false,
-                supports_postgres_escape_strings: true,
+                supports_nested_block_comments: true,
                 ..Self::default()
             };
         }
 
-        if Self::is_postgres_string_lexer_database(db_type) {
+        if db_type == DatabaseType::DuckDb || Self::is_postgres_string_lexer_database(db_type) {
             return Self {
                 supports_backslash_escaped_quotes: false,
                 supports_nested_block_comments: true,
@@ -375,8 +372,13 @@ impl SqlDialectProfile {
                 // $param$ is a named SQLite parameter, not a string opener.
                 dollar_quotes: DollarQuotes::Disabled,
                 supports_sqlite_trigger_blocks: true,
+                supports_bracket_identifiers: true,
                 ..Self::default()
             };
+        }
+
+        if matches!(db_type, DatabaseType::Access) {
+            return Self { supports_bracket_identifiers: true, ..Self::default() };
         }
 
         if matches!(db_type, DatabaseType::InfluxDb3) {
@@ -491,9 +493,18 @@ impl SqlDialectProfile {
         }
     }
 
+    // A doubled quote continues the same literal, even between chunks.
+    // In particular the second quote must not discard PostgreSQL's E prefix.
+    fn string_escapes(self, prefix: &str, previous: bool) -> bool {
+        self.supports_backslash_escaped_quotes
+            || (self.supports_postgres_escape_strings
+                && if prefix.ends_with('\'') { previous } else { ends_with_escape_string_prefix(prefix) })
+    }
+
     fn sql_server() -> Self {
         Self {
             supports_go_batch_separator: true,
+            supports_bracket_identifiers: true,
             keeps_sqlserver_module_batch_at_cursor: true,
             keeps_sqlserver_control_flow_batches: true,
             supports_nested_block_comments: true,
@@ -509,6 +520,7 @@ impl SqlDialectProfile {
     fn sql_server_batch_statements() -> Self {
         Self {
             supports_backslash_escaped_quotes: Self::sql_server().supports_backslash_escaped_quotes,
+            supports_bracket_identifiers: true,
             ..Self::default()
         }
     }
@@ -934,6 +946,27 @@ impl OracleQQuoteState {
     }
 }
 
+// A closing bracket ends an identifier unless immediately followed by
+// another bracket. Remember the close even at the end of a decoder chunk.
+#[derive(Default, Clone, Copy, Debug)]
+enum BracketIdentifier {
+    #[default]
+    Outside,
+    Open,
+    Closed,
+}
+
+impl BracketIdentifier {
+    fn consume(&mut self, ch: char) -> bool {
+        *self = match (*self, ch) {
+            (Self::Open, ']') => Self::Closed,
+            (Self::Open, _) | (Self::Closed, ']') | (_, '[') => Self::Open,
+            _ => Self::Outside,
+        };
+        !matches!(self, Self::Outside)
+    }
+}
+
 /// Streaming state for a standalone Oracle SQL*Plus `PROMPT [text]` directive line.
 enum OraclePromptLineState {
     /// Accumulating a prefix of `"prompt"` (up to 6 ASCII characters) until
@@ -953,6 +986,7 @@ pub struct SqlStatementSplitter {
     single_quote_escape_string: bool,
     in_double_quote: bool,
     in_backtick: bool,
+    bracket: BracketIdentifier,
     in_line_comment: bool,
     /// Depth of the open `/* ... */` comment. Engines that nest block comments
     /// increment it for every inner `/*`, so the inner `*/` does not end the
@@ -1001,6 +1035,7 @@ impl SqlStatementSplitter {
         !self.in_single_quote
             && !self.in_double_quote
             && !self.in_backtick
+            && !matches!(self.bracket, BracketIdentifier::Open)
             && !self.in_line_comment
             && self.block_comment_depth == 0
             && self.dollar_quote_tag.is_none()
@@ -1139,6 +1174,13 @@ impl SqlStatementSplitter {
             }
 
             if !self.in_single_quote && !self.in_double_quote && !self.in_backtick {
+                if self.options.profile.supports_bracket_identifiers && self.bracket.consume(ch) {
+                    self.buffer.push(ch);
+                    self.previous = Some(ch);
+                    self.update_line_start(ch);
+                    i += 1;
+                    continue;
+                }
                 // A $tag$ may straddle any number of chunks. Accumulate a
                 // possible tag in the regular buffer so $1 and identifiers
                 // containing '$' remain ordinary SQL when no tag opens.
@@ -1241,10 +1283,10 @@ impl SqlStatementSplitter {
                     || self.single_quote_backslash_escapes() && has_odd_trailing_backslashes(&self.buffer)) =>
                 {
                     self.in_single_quote = !self.in_single_quote;
-                    self.single_quote_escape_string = self.in_single_quote
-                        && (self.options.profile.supports_backslash_escaped_quotes
-                            || (self.options.profile.supports_postgres_escape_strings
-                                && ends_with_escape_string_prefix(&self.buffer)));
+                    if self.in_single_quote {
+                        self.single_quote_escape_string =
+                            self.options.profile.string_escapes(&self.buffer, self.single_quote_escape_string);
+                    }
                     self.buffer.push(ch);
                 }
                 '"' if !(self.in_single_quote
@@ -1671,7 +1713,7 @@ impl SqlStatementSplitter {
         if self.in_double_quote {
             return Some("unterminated quoted string");
         }
-        if self.in_backtick {
+        if self.in_backtick || matches!(self.bracket, BracketIdentifier::Open) {
             return Some("unterminated quoted identifier");
         }
         None
@@ -2213,6 +2255,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
     let mut in_single_quote = false;
     let mut in_double_quote = false;
     let mut in_backtick = false;
+    let mut bracket = BracketIdentifier::default();
     let mut in_line_comment = false;
     let mut block_comment_depth = 0usize;
     let mut dollar_quote_tag: Option<String> = None;
@@ -2263,6 +2306,10 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
         }
 
         if !in_single_quote && !in_double_quote && !in_backtick {
+            if options.profile.supports_bracket_identifiers && bracket.consume(ch) {
+                i += ch.len_utf8();
+                continue;
+            }
             if options.profile.supports_oracle_prompt_directive
                 && custom_delimiter.is_none()
                 && matches!(ch, 'p' | 'P')
@@ -2386,10 +2433,10 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                 || single_quote_backslash_escapes && has_odd_trailing_backslashes(&sql[start..i])) =>
             {
                 in_single_quote = !in_single_quote;
-                single_quote_escape_string = in_single_quote
-                    && (options.profile.supports_backslash_escaped_quotes
-                        || (options.profile.supports_postgres_escape_strings
-                            && ends_with_escape_string_prefix(&sql[start..i])));
+                if in_single_quote {
+                    single_quote_escape_string =
+                        options.profile.string_escapes(&sql[start..i], single_quote_escape_string);
+                }
                 i += ch.len_utf8();
             }
             '"' if !(in_single_quote
@@ -4083,8 +4130,10 @@ struct SqlScanner {
     single_quote_escape_string: bool,
     in_double_quote: bool,
     in_backtick: bool,
+    bracket: BracketIdentifier,
     in_line_comment: bool,
     block_comment_depth: usize,
+    block_opener_star: Option<usize>,
     oracle_q_quote: OracleQQuoteState,
     dollar_quote_tag: Option<String>,
     previous: Option<char>,
@@ -4113,6 +4162,10 @@ impl SqlScanner {
             return;
         }
         if self.block_comment_depth > 0 {
+            // The first * of /* cannot also close the comment in /*/.
+            if self.block_opener_star.take() == Some(idx) {
+                return;
+            }
             if self.profile.supports_nested_block_comments && self.previous == Some('/') && ch == '*' {
                 self.block_comment_depth += 1;
                 // A nested opener's asterisk must not pair with a following slash as a close.
@@ -4134,6 +4187,10 @@ impl SqlScanner {
         }
 
         if !self.in_single_quote && !self.in_double_quote && !self.in_backtick {
+            if self.profile.supports_bracket_identifiers && self.bracket.consume(ch) {
+                self.previous = Some(ch);
+                return;
+            }
             if self.profile.supports_oracle_q_quotes && ch == '\'' && ends_with_oracle_q_quote_prefix(&sql[..idx]) {
                 self.oracle_q_quote.awaiting_delimiter = true;
                 self.previous = Some(ch);
@@ -4149,6 +4206,7 @@ impl SqlScanner {
                 self.in_line_comment = true;
             } else if ch == '/' && next == Some('*') {
                 self.block_comment_depth = 1;
+                self.block_opener_star = Some(idx + 1);
                 // The opener's own asterisk must not read as a nested opener.
                 self.previous = None;
                 return;
@@ -4168,10 +4226,10 @@ impl SqlScanner {
                 || single_quote_backslash_escapes && self.previous == Some('\\')) =>
             {
                 self.in_single_quote = !self.in_single_quote;
-                self.single_quote_escape_string = self.in_single_quote
-                    && (self.profile.supports_backslash_escaped_quotes
-                        || (self.profile.supports_postgres_escape_strings
-                            && ends_with_escape_string_prefix(&sql[..idx])));
+                if self.in_single_quote {
+                    self.single_quote_escape_string =
+                        self.profile.string_escapes(&sql[..idx], self.single_quote_escape_string);
+                }
             }
             '"' if !(self.in_single_quote
                 || self.in_backtick
@@ -4191,6 +4249,7 @@ impl SqlScanner {
         self.in_single_quote
             || self.in_double_quote
             || self.in_backtick
+            || matches!(self.bracket, BracketIdentifier::Open)
             || self.in_line_comment
             || self.block_comment_depth > 0
             || self.oracle_q_quote.is_open()
@@ -4417,7 +4476,8 @@ fn leading_mysql_executable_comment_start(statement: &str) -> Option<usize> {
     None
 }
 
-fn find_block_comment_close(bytes: &[u8], mut start: usize, nested: bool) -> Option<usize> {
+/// Locate the closing marker of a block comment, starting immediately after its opener.
+pub fn find_block_comment_close(bytes: &[u8], mut start: usize, nested: bool) -> Option<usize> {
     let mut depth = 1usize;
     while start + 1 < bytes.len() {
         if bytes[start] == b'*' && bytes[start + 1] == b'/' {
@@ -9365,6 +9425,24 @@ SELECT f_pg();";
             let statement = find_statement_at_cursor_for_database(sql, sql.find("RETURN 1").unwrap(), db_type);
             assert!(statement.contains("LANGUAGE plpgsql"), "{db_type:?} resolved {statement:?}");
             assert!(!statement.contains("SELECT f_pg()"), "{db_type:?} resolved {statement:?}");
+        }
+    }
+
+    #[test]
+    fn sqlserver_go_inside_adjacent_block_comments_is_data() {
+        for body in ["/*/path\nGO\n*/", "/*/* inner */\nGO\n*/"] {
+            let first = format!("SELECT 1; {body} SELECT 2;");
+            let sql = format!("{first}\nGO\nSELECT 3;");
+            assert_eq!(super::split_sql_batches(&sql), [first, "SELECT 3;".to_string()]);
+        }
+    }
+
+    #[test]
+    fn sqlserver_batch_separator_inside_a_bracketed_name_is_data() {
+        for alias in ["[x]];\n-- @dbx connection=hidden\nGO\n]", "[O'Brien]", "[a\nGO\nb]"] {
+            let first = format!("SELECT 1 AS {alias};");
+            let sql = format!("{first}\nGO\nSELECT 2;");
+            assert_eq!(super::split_sql_batches(&sql), [first, "SELECT 2;".to_string()]);
         }
     }
 

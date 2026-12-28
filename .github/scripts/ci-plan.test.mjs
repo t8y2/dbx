@@ -200,6 +200,7 @@ test("changedWorkflowJobs compares only the CI jobs that can affect Win7 routing
   const current = previous.replace("run: old", "run: new");
   const git = (...args) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
   git("init", "-q");
+  git("config", "commit.gpgsign", "false");
   git("config", "user.name", "test");
   git("config", "user.email", "test@example.com");
   mkdirSync(path.join(rootDir, ".github/workflows"), { recursive: true });
@@ -511,6 +512,7 @@ test("git diff routing includes both sides of renames, deleted files, and unusua
   const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8", stdio: "pipe" }).trim();
   try {
     git("init");
+    git("config", "commit.gpgsign", "false");
     git("config", "user.email", "fixture@example.invalid");
     git("config", "user.name", "CI Fixture");
     writeFileSync(path.join(directory, "old.rs"), "unchanged source\n");

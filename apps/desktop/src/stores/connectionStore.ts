@@ -107,6 +107,7 @@ import { shouldStartSidebarLayoutAutoSync } from "@/lib/sidebar/sidebarLayoutAut
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog, isSchemaAware, normalizeSidebarObjectKind, schemaNodeHasLoadableName, shouldShowDorisCatalogTree, sidebarObjectKindsForDatabase, supportsPackageMemberExpansion, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
+import { normalizeProductionDatabase, productionDatabases } from "@/lib/database/productionSafety";
 import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionShouldDiscoverJdbcSchemas, connectionShouldLoadIdentifierQuote, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, gaussdbIdentifierQuoteOverride } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
@@ -493,7 +494,7 @@ export const useConnectionStore = defineStore("connection", () => {
   // that started during deletion cannot repopulate memory for an id that may be reused.
   const sidebarTableSearchIndexDeletedConnections = new Set<string>();
   const sidebarTableSearchIndexScopeGenerations = new Map<string, number>();
-  const sidebarTableSearchIndexPersistenceQueues = new Map<string, Promise<void>>();
+  const treeCachePersistenceQueues = new Map<string, Promise<void>>();
   const sidebarTableCommentUpdate = ref<SidebarTableCommentUpdate | null>(null);
   const sidebarTableCommentUpdates = createSidebarTableCommentUpdates();
   const sidebarTableSearchIndexInvalidation = ref<{
@@ -605,6 +606,7 @@ export const useConnectionStore = defineStore("connection", () => {
     skippedSsh: Array<{ name: string; reason: "missing" | "incomplete" | "unreadable" }>;
   }>({ passwords: 0, skipped: 0, skippedSsh: [] });
   const dirtyTableVGroupScopeKeys = new Set<string>();
+  const tableVGroupWrites = new Map<string, Promise<void>>();
   let tableVGroupPersistTimer: ReturnType<typeof setTimeout> | null = null;
   const connectionGroupPaths = computed(() => buildConnectionGroupPathMap(sidebarLayout.value));
   const connectionGroupOptions = computed(() => connectionGroupDestinationRows(sidebarLayout.value));
@@ -715,6 +717,7 @@ export const useConnectionStore = defineStore("connection", () => {
     isPagedTreeLoadMore,
     showMorePagedTreeChildren,
     revealSidebarPagedSearchMatches,
+    renamePagedDatabase,
     revealPagedDatabase,
     revealPagedSchema,
     revealPagedMongoCollection,
@@ -2323,6 +2326,23 @@ export const useConnectionStore = defineStore("connection", () => {
     return revision;
   }
 
+  function moveDatabaseNameFilters(connectionId: string, catalog: string, oldName: string, newName: string) {
+    // Keep the URI-encoded schema and object kind, including literal colons.
+    const oldPrefix = schemaCacheKey(connectionId, catalog, oldName, "");
+    const newPrefix = schemaCacheKey(connectionId, catalog, newName, "");
+    const keys = Object.keys(sidebarTableNameFilters.value).filter((key) => key.startsWith(oldPrefix));
+    if (!keys.length) return;
+    const next = { ...sidebarTableNameFilters.value };
+    for (const oldKey of keys) {
+      const newKey = newPrefix + oldKey.slice(oldPrefix.length);
+      next[newKey] = next[oldKey];
+      delete next[oldKey];
+      for (const key of [oldKey, newKey]) sidebarTableNameFilterRevisions.set(key, (sidebarTableNameFilterRevisions.get(key) ?? 0) + 1);
+    }
+    sidebarTableNameFilters.value = next;
+    saveSidebarTableNameFilters(next);
+  }
+
   function removeSidebarTableNameFiltersForConnections(connectionIds: Iterable<string>) {
     const encodedPrefixes = [...connectionIds].map((connectionId) => `${encodeURIComponent(connectionId)}:`);
     if (encodedPrefixes.length === 0) return;
@@ -3087,6 +3107,7 @@ export const useConnectionStore = defineStore("connection", () => {
       nodeKind: node.type,
       extra: { cacheKey },
     });
+    if (node.type === "connection") await treeCachePersistenceQueues.get(cacheKey);
     const payload = await api.loadSchemaCache<unknown>(cacheKey).catch(() => null);
     const decoded = decodeSchemaTreeCache<TreeNode[]>(payload);
     if (!decoded || (options?.freshOnly && (decoded.isStale || (payload as { version?: unknown })?.version !== 3)) || options?.isCurrent?.() === false || options?.acceptChildren?.(decoded.children) === false) {
@@ -3386,16 +3407,18 @@ export const useConnectionStore = defineStore("connection", () => {
     return connectionGeneration === sidebarTableSearchIndexConnectionGeneration(connectionId) && scopeGeneration === sidebarTableSearchIndexScopeGeneration(cacheKey);
   }
 
-  async function serializeSidebarTableSearchIndexPersistence(cacheKey: string, operation: () => Promise<void>): Promise<void> {
-    const previous = sidebarTableSearchIndexPersistenceQueues.get(cacheKey) ?? Promise.resolve();
+  function serializeTreeCachePersistence(cacheKey: string, operation: () => Promise<void>) {
+    return serializeSidebarWrite(treeCachePersistenceQueues, cacheKey, operation);
+  }
+
+  async function serializeSidebarWrite(queues: Map<string, Promise<void>>, key: string, operation: () => Promise<void>): Promise<void> {
+    const previous = queues.get(key) ?? Promise.resolve();
     const pending = previous.catch(() => undefined).then(operation);
-    sidebarTableSearchIndexPersistenceQueues.set(cacheKey, pending);
+    queues.set(key, pending);
     try {
       await pending;
     } finally {
-      if (sidebarTableSearchIndexPersistenceQueues.get(cacheKey) === pending) {
-        sidebarTableSearchIndexPersistenceQueues.delete(cacheKey);
-      }
+      if (queues.get(key) === pending) queues.delete(key);
     }
   }
 
@@ -3465,7 +3488,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
     const deletePersisted = Promise.all(
       [...cacheKeys].map((cacheKey) =>
-        serializeSidebarTableSearchIndexPersistence(cacheKey, async () => {
+        serializeTreeCachePersistence(cacheKey, async () => {
           await api.deleteSchemaCachePrefix(cacheKey).catch(() => undefined);
         }),
       ),
@@ -3568,7 +3591,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const updates = sidebarTableCommentUpdates.begin();
     const read = (async () => {
       // Reads started after a comment update must see its queued persisted row.
-      await sidebarTableSearchIndexPersistenceQueues.get(cacheKey)?.catch(() => undefined);
+      await treeCachePersistenceQueues.get(cacheKey)?.catch(() => undefined);
       const decoded = decodeSchemaTreeCache<TreeNode[]>(await api.loadSchemaCache<unknown>(cacheKey).catch(() => null));
       const index = decoded?.tableSearchIndex;
       const entries = index
@@ -3778,7 +3801,7 @@ export const useConnectionStore = defineStore("connection", () => {
     };
     if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) return [];
     let indexIsCurrent = false;
-    await serializeSidebarTableSearchIndexPersistence(cacheKey, async () => {
+    await serializeTreeCachePersistence(cacheKey, async () => {
       if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) return;
       await api.saveSchemaCache(cacheKey, encodeSchemaTreeCache<TreeNode[]>([], Date.now(), updates.patchIndex(commentScope, tableSearchIndex))).catch(() => undefined);
       if (!sidebarTableSearchIndexGenerationIsCurrent(connectionId, cacheKey, connectionGeneration, scopeGeneration)) {
@@ -3798,7 +3821,7 @@ export const useConnectionStore = defineStore("connection", () => {
   async function savePersistedConnectionTreeChildren(cacheKey: string, children: TreeNode[]) {
     const metadataChildren = connectionMetadataChildren(children);
     if (metadataChildren.length === 0) return;
-    await savePersistedTreeChildren(cacheKey, metadataChildren);
+    await serializeTreeCachePersistence(cacheKey, () => savePersistedTreeChildren(cacheKey, metadataChildren));
   }
 
   function connectionDatabaseListCacheKey(connectionId: string, config: ConnectionConfig | undefined): string {
@@ -4690,39 +4713,57 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  // Read the latest selection inside the per-connection queue. A delayed
+  // write must not replay another connection's pre-rename configuration.
+  const visibilityWrites = new Map<string, Promise<void>>();
+  type VisibilityChanges = Pick<ConnectionConfig, "visible_databases" | "visible_database_patterns" | "visible_schemas" | "default_schema">;
+
+  function updateVisibilityConfig(connectionId: string, changesFor: (config: ConnectionConfig) => Partial<VisibilityChanges> | undefined) {
+    return serializeSidebarWrite(visibilityWrites, connectionId, async () => {
+      const config = getConfig(connectionId);
+      if (!config) return;
+      const changes = changesFor(config);
+      if (!changes) return;
+      if (!config.one_time) await persistConnections([{ ...config, ...changes }]);
+      connections.value = connections.value.map((item) => (item.id === connectionId ? { ...item, ...changes } : item));
+      if ("visible_databases" in changes) invalidateCompletionCache(connectionId);
+      rebuildTreeNodes();
+    });
+  }
+
   async function setVisibleDatabases(connectionId: string, databaseNames: string[]) {
-    const config = getConfig(connectionId);
-    if (!config) return;
     await updateVisibleDatabasesConfig(connectionId, normalizeVisibleDatabaseSelection(databaseNames, databaseNames));
     await reloadConnectionDatabaseChildren(connectionId);
   }
 
   // 显式勾选 + 通配符模式一并保存（#7164）：模式对之后新建的库持续生效
   async function setVisibleDatabaseFilter(connectionId: string, databaseNames: string[] | undefined, patterns: string[]) {
-    const config = getConfig(connectionId);
-    if (!config) return;
     const normalizedPatterns = patterns.map((pattern) => pattern.trim()).filter((pattern) => pattern !== "");
-    const idx = connections.value.findIndex((connection) => connection.id === connectionId);
-    if (idx < 0) return;
-    const nextConnections = [...connections.value];
-    nextConnections[idx] = {
-      ...nextConnections[idx],
+    await updateVisibilityConfig(connectionId, () => ({
       // 空名单等于"一个库都不显示"，只可能是误写；弹窗层的"全选"已折算成 undefined。
       visible_databases: databaseNames && databaseNames.length > 0 ? normalizeVisibleDatabaseSelection(databaseNames, databaseNames) : undefined,
       visible_database_patterns: normalizedPatterns.length > 0 ? normalizedPatterns : undefined,
-    };
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
-    invalidateCompletionCache(connectionId);
-    rebuildTreeNodes();
+    }));
     await reloadConnectionDatabaseChildren(connectionId);
+  }
+
+  // A concurrent list may see the new name before the DDL response or before
+  // preference writes finish. Keep the source slot until it can be renamed.
+  const pendingDatabaseRenames = new Set<TreeNode>();
+  function retainDatabaseVGroupMemberDuringRename(node: TreeNode) {
+    pendingDatabaseRenames.add(node);
+    return () => pendingDatabaseRenames.delete(node);
   }
 
   function pruneDatabaseVGroups(scope: TableVGroupScope, names: readonly string[]) {
     const key = tableVGroupScopeKey(scope);
     const current = key ? tableVGroupLayouts.value[key] : undefined;
     if (!key || !current) return;
-    const next = pruneTableVGroupMembersOp(current, new Set(names));
+    const keep = new Set(names);
+    for (const node of pendingDatabaseRenames) {
+      if (node.connectionId === scope.connectionId && node.catalog === scope.catalog && node.database) keep.add(node.database);
+    }
+    const next = pruneTableVGroupMembersOp(current, keep);
     if (next !== current) updateTableVGroupLayout(scope, key, next);
   }
 
@@ -4758,45 +4799,97 @@ export const useConnectionStore = defineStore("connection", () => {
   async function clearVisibleDatabases(connectionId: string) {
     const config = getConfig(connectionId);
     if (!config || (!Array.isArray(config.visible_databases) && !visibleDatabasePatternsAreEnabled(config.visible_database_patterns))) return;
-    if (visibleDatabasePatternsAreEnabled(config.visible_database_patterns)) {
-      const idx = connections.value.findIndex((connection) => connection.id === connectionId);
-      if (idx >= 0) {
-        const nextConnections = [...connections.value];
-        nextConnections[idx] = { ...nextConnections[idx], visible_databases: undefined, visible_database_patterns: undefined };
-        await persistConnections(nextConnections);
-        connections.value = nextConnections;
-        invalidateCompletionCache(connectionId);
-        rebuildTreeNodes();
-        await reloadConnectionDatabaseChildren(connectionId);
-        return;
-      }
-    }
-    await updateVisibleDatabasesConfig(connectionId, undefined);
-    await reloadConnectionDatabaseChildren(connectionId);
+    await setVisibleDatabaseFilter(connectionId, undefined, []);
   }
 
   async function ensureVisibleDatabase(connectionId: string, databaseName: string) {
     // Callers reload the databases next; a paged list then keeps the new one in view.
     requestPagedTreeChild(connectionId, (node) => isDatabaseFolderMemberType(node) && node.database === databaseName);
-    const config = getConfig(connectionId);
-    if (!config) return;
-    const visibleDatabases = appendVisibleDatabaseSelection(config.visible_databases, databaseName);
-    if (visibleDatabases === config.visible_databases) return;
-    await updateVisibleDatabasesConfig(connectionId, visibleDatabases);
+    await updateVisibilityConfig(connectionId, (config) => {
+      const visibleDatabases = appendVisibleDatabaseSelection(config.visible_databases, databaseName);
+      if (visibleDatabases === config.visible_databases) return;
+      return { visible_databases: visibleDatabases };
+    });
   }
 
-  async function updateVisibleDatabasesConfig(connectionId: string, visibleDatabases: string[] | undefined) {
-    const idx = connections.value.findIndex((connection) => connection.id === connectionId);
-    if (idx < 0) return;
-    const nextConnections = [...connections.value];
-    nextConnections[idx] = {
-      ...nextConnections[idx],
-      visible_databases: visibleDatabases,
-    };
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
+  function moveDatabaseChildPins(node: TreeNode, newName: string) {
+    const { connectionId, database: oldName } = node;
+    const order = pinnedTreeNodeOrder.value.map((key) => {
+      const pin = parseTreeNodePinKey(key);
+      if (!pin || pin.type === "database" || pin.connectionId !== connectionId || pin.database !== oldName || pin.catalog !== (node.catalog ?? "")) return key;
+      // Descendants can be unloaded. Only rewrite a scoped identity, never a
+      // bare id prefix (a different database name can contain a colon).
+      const id = pin.id.startsWith(`${node.id}:`) ? `${connectionId}:${newName}${pin.id.slice(node.id.length)}` : pin.id;
+      return treeNodePinKey({ ...pin, id, label: pin.name, database: newName });
+    });
+    if (!sameIds(order, pinnedTreeNodeOrder.value)) {
+      setPinnedTreeNodeOrder(order);
+      persistPinnedTreeNodeIds();
+    }
+  }
+
+  async function updateSidebarPreferencesAfterDatabaseRename(node: TreeNode, newName: string) {
+    const { connectionId, database: oldName } = node;
+    if (!connectionId || !oldName || !newName || oldName === newName) return;
+    await serializeSidebarWrite(visibilityWrites, connectionId, () => applyDatabaseRenamePreferences(node, connectionId, oldName, newName));
+  }
+
+  async function applyDatabaseRenamePreferences(node: TreeNode, connectionId: string, oldName: string, newName: string) {
+    // Refreshing the new node alone misses both the database list and the old name.
     invalidateCompletionCache(connectionId);
-    rebuildTreeNodes();
+    const config = getConfig(connectionId);
+    if (!config) return;
+    // A root listing already in flight still owns the database folders and
+    // pagination. Revoke that listing without cancelling sibling database loads.
+    clearConnectionRootMetadataLoad(connectionId);
+    treeNodeLoads.cancel(connectionId);
+    treeNodeLoads.cancel(node.id);
+    activeTreeRefreshGenerations.delete(connectionId);
+    const root = findConnectionNode(connectionId);
+    if (root) root.isLoading = false;
+    renamePagedDatabase(connectionId, oldName, newName);
+    const rename = (names: string[]) => [...new Set(names.map((name) => (name === oldName ? newName : name)))];
+    const knownNames = primaryVisibleObjectNames.value[connectionId];
+    if (knownNames?.includes(oldName)) recordPrimaryVisibleObjectNames(connectionId, rename(knownNames));
+    const saves = moveDatabaseTableVGroups(node, newName);
+    // A local storage error must not prevent the connection config from saving.
+    saves.push(Promise.resolve().then(() => moveDatabaseChildPins(node, newName)));
+    saves.push(Promise.resolve().then(() => moveDatabaseNameFilters(connectionId, node.catalog ?? "", oldName, newName)));
+    // Both visibility modes may have cached the old list. Queue each delete
+    // after any earlier save of the same key so a late write cannot revive it.
+    for (const show_system_schemas of [false, true]) {
+      const key = connectionDatabaseListCacheKey(connectionId, { ...config, show_system_schemas });
+      saves.push(serializeTreeCachePersistence(key, () => api.deleteSchemaCachePrefix(key).catch(() => undefined)));
+    }
+    const changes: Partial<ConnectionConfig> = {};
+    if (config.database === oldName) changes.database = newName;
+    if (config.visible_databases?.includes(oldName)) changes.visible_databases = rename(config.visible_databases);
+    if (config.production_databases?.length) {
+      // The safety check ignores quoting and case. Keep the previous marker
+      // in case it also protects a distinct database on a case-sensitive server.
+      const marked = productionDatabases(config);
+      if (marked.includes(normalizeProductionDatabase(oldName)) && !marked.includes(normalizeProductionDatabase(newName))) changes.production_databases = [...config.production_databases, newName];
+    }
+    const schemas = config.visible_schemas?.[oldName];
+    if (Array.isArray(schemas)) {
+      changes.visible_schemas = { ...config.visible_schemas, [newName]: schemas };
+      delete changes.visible_schemas[oldName];
+    }
+    if (Object.keys(changes).length) {
+      // The server has already renamed this database. Update this connection
+      // in memory first, without replaying a stale connection list after saving.
+      const updated = { ...config, ...changes };
+      connections.value = connections.value.map((item) => (item.id === connectionId ? updated : item));
+      // Saving a changed connection can retire its pool on the backend.
+      if (!updated.one_time) saves.push(persistConnections([updated]).then(() => clearConnectionPoolState(connectionId)));
+    }
+    // A failed folder write must not start a refresh against a stale default database.
+    const failure = (await Promise.allSettled(saves)).find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+  }
+
+  function updateVisibleDatabasesConfig(connectionId: string, visibleDatabases: string[] | undefined) {
+    return updateVisibilityConfig(connectionId, () => ({ visible_databases: visibleDatabases }));
   }
 
   async function setVisibleSchemas(connectionId: string, database: string, schemaNames: string[]) {
@@ -4845,42 +4938,28 @@ export const useConnectionStore = defineStore("connection", () => {
     await reloadSchemaChildren(connectionId, ...selections.keys());
   }
 
-  async function updateVisibleSchemasConfig(connectionId: string, selections: ReadonlyMap<string, string[] | undefined>) {
-    const idx = connections.value.findIndex((connection) => connection.id === connectionId);
-    if (idx < 0) return;
-    const nextSchemas = new Map(Object.entries(connections.value[idx].visible_schemas ?? {}));
-    for (const [database, schemaNames] of selections) {
-      if (schemaNames) nextSchemas.set(database, schemaNames);
-      else nextSchemas.delete(database);
-    }
-    const nextConnections = [...connections.value];
-    nextConnections[idx] = {
-      ...nextConnections[idx],
-      visible_schemas: nextSchemas.size ? Object.fromEntries(nextSchemas) : undefined,
-    };
-    await persistConnections(nextConnections);
-    connections.value = nextConnections;
-    rebuildTreeNodes();
+  function updateVisibleSchemasConfig(connectionId: string, selections: ReadonlyMap<string, string[] | undefined>) {
+    return updateVisibilityConfig(connectionId, (config) => {
+      const nextSchemas = new Map(Object.entries(config.visible_schemas ?? {}));
+      for (const [database, schemaNames] of selections) {
+        if (schemaNames) nextSchemas.set(database, schemaNames);
+        else nextSchemas.delete(database);
+      }
+      return { visible_schemas: nextSchemas.size ? Object.fromEntries(nextSchemas) : undefined };
+    });
   }
 
-  async function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string) {
-    const index = connections.value.findIndex((connection) => connection.id === connectionId);
-    const config = connections.value[index];
-    if (!config) return;
-    const visibleSchemas = config.visible_schemas?.[database];
-    const renamedVisibleSchemas = visibleSchemas?.includes(oldName) ? [...new Set(visibleSchemas.map((name) => (name === oldName ? newName : name)))] : undefined;
-    const updateDefaultSchema = config.default_schema === oldName && resolveDefaultDatabase(config, []) === database;
-    if (!renamedVisibleSchemas && !updateDefaultSchema) return;
-
-    const updated = [...connections.value];
-    updated[index] = {
-      ...config,
-      default_schema: updateDefaultSchema ? newName : config.default_schema,
-      visible_schemas: renamedVisibleSchemas ? { ...config.visible_schemas, [database]: renamedVisibleSchemas } : config.visible_schemas,
-    };
-    await persistConnections(updated);
-    connections.value = updated;
-    rebuildTreeNodes();
+  function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string) {
+    return updateVisibilityConfig(connectionId, (config) => {
+      const visibleSchemas = config.visible_schemas?.[database];
+      const renamedVisibleSchemas = visibleSchemas?.includes(oldName) ? [...new Set(visibleSchemas.map((name) => (name === oldName ? newName : name)))] : undefined;
+      const updateDefaultSchema = config.default_schema === oldName && resolveDefaultDatabase(config, []) === database;
+      if (!renamedVisibleSchemas && !updateDefaultSchema) return;
+      return {
+        ...(updateDefaultSchema ? { default_schema: newName } : {}),
+        ...(renamedVisibleSchemas ? { visible_schemas: { ...config.visible_schemas, [database]: renamedVisibleSchemas } } : {}),
+      };
+    });
   }
 
   // Catalog-less generic JDBC servers (e.g. Zenith / GaussDB 100) only report the
@@ -5267,6 +5346,8 @@ export const useConnectionStore = defineStore("connection", () => {
                   })
                 : null;
               const databases = sqlServerDatabases ?? (await withMetadataLoadTimeout(connectionId, api.listDatabases(connectionId), "databases"));
+              // Paging mutates its backing list before the final setChildren check.
+              if (!load.isCurrent()) return;
               setDatabaseCompatibilityModesFromDatabases(connectionId, databases);
               const visibleNames = filterDatabaseNamesForConnection(
                 databases.map((database) => database.name),
@@ -5965,6 +6046,9 @@ export const useConnectionStore = defineStore("connection", () => {
           }
 
           const schemas = sortSidebarSchemaInfos(await withMetadataLoadTimeout(connectionId, api.listSchemaInfos(connectionId, database), "schemas"), effectiveDatabaseTypeForConnection(config) === "spanner");
+          // A rename can reuse this node under its new id. Reject stale reads
+          // before pageTreeChildren writes to the pagination cache for that id.
+          if (!load.isCurrent()) return;
           const visibleSchemaNames = new Set(
             filterSchemaNamesForConnection(
               schemas.map((schema) => schema.name),
@@ -6488,6 +6572,8 @@ export const useConnectionStore = defineStore("connection", () => {
           setChildren(targetNode, children);
           if (!searchFilter && !isSidebarTableSearch && !tableNameFilter) {
             await savePersistedTreeChildren(cacheKey, children, targetNode);
+            // The node may now point to a renamed database and its new folders.
+            if (!load.isCurrent()) return;
             // grouped 显示下这里加载的是分组占位节点；xugu 协议命名空间的空列表也不代表表被删。
             pruneTableVGroupStaleMembers(targetNode, children, simpleObjectDisplay && !isPublicSynonymScope && !isSchedulerJobScope);
           }
@@ -7698,7 +7784,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const canWrite = () => isCurrent() && sidebarTableSearchIndexGenerationIsCurrent(scope.connectionId, scope.cacheKey, connectionGeneration, scopeGeneration);
       // Read inside the queue: simultaneous refreshes of different tables in
       // one index must preserve each other's rows, as well as any newer build.
-      return serializeSidebarTableSearchIndexPersistence(scope.cacheKey, async () => {
+      return serializeTreeCachePersistence(scope.cacheKey, async () => {
         if (!canWrite()) return;
         const payload = await api.loadSchemaCache<Record<string, unknown>>(scope.cacheKey).catch(() => null);
         const index = decodeSchemaTreeCache(payload)?.tableSearchIndex;
@@ -8527,6 +8613,45 @@ export const useConnectionStore = defineStore("connection", () => {
     sidebarLayoutSyncTick = null;
   }
 
+  // A debounced edit can still be on its way to storage when a rename starts.
+  // Serialize writes to the same scope without blocking unrelated folders.
+  function persistTableVGroupLayout(key: string, layout: TableVGroupLayout): Promise<void> {
+    const previous = tableVGroupWrites.get(key);
+    const save = () => api.saveTableVGroups(key, layout);
+    const pending = (previous ? previous.then(save, save) : save()).finally(() => {
+      if (tableVGroupWrites.get(key) === pending) tableVGroupWrites.delete(key);
+    });
+    tableVGroupWrites.set(key, pending);
+    return pending;
+  }
+
+  function moveDatabaseTableVGroups(node: TreeNode, newName: string): Promise<void>[] {
+    // An empty schema leaves a trailing separator. This matches all schemas
+    // and object kinds in just this database, including unloaded folders.
+    const { connectionId, linkedServer, catalog } = node;
+    const oldPrefix = tableVGroupScopeKey({ connectionId, linkedServer, catalog, database: node.database });
+    const newPrefix = tableVGroupScopeKey({ connectionId, linkedServer, catalog, database: newName });
+    if (!oldPrefix || !newPrefix) return [];
+    const keys = Object.keys(tableVGroupLayouts.value).filter((key) => key.startsWith(oldPrefix));
+    if (!keys.length) return [];
+    const layouts = { ...tableVGroupLayouts.value };
+    const moves = keys.map((oldKey) => {
+      const newKey = newPrefix + oldKey.slice(oldPrefix.length);
+      const layout = layouts[oldKey];
+      layouts[newKey] = layout;
+      delete layouts[oldKey];
+      dirtyTableVGroupScopeKeys.delete(oldKey);
+      return { oldKey, newKey, layout };
+    });
+    tableVGroupLayouts.value = layouts;
+    return moves.map(async ({ oldKey, newKey, layout }) => {
+      // Save first. The API can clear one scope by saving an empty layout,
+      // whereas its delete operation removes every layout for the connection.
+      await persistTableVGroupLayout(newKey, layout);
+      if (!tableVGroupLayouts.value[oldKey]) await persistTableVGroupLayout(oldKey, emptyTableVGroupLayout());
+    });
+  }
+
   /** 表分组的 scope 一律从「解析到的容器」派生：simple 显示模式下表行带 schema
    * 而容器不带，直接用行字段算 key 会把读写劈成两份。入参可以是树行，也可以是
    * 只带身份字段的纯 scope 值（action 参数），后者按字段匹配容器。 */
@@ -8543,27 +8668,18 @@ export const useConnectionStore = defineStore("connection", () => {
       clearTimeout(tableVGroupPersistTimer);
       tableVGroupPersistTimer = null;
     }
-    if (!dirtyTableVGroupScopeKeys.size) return;
-    const pending = [...dirtyTableVGroupScopeKeys];
+    for (const key of dirtyTableVGroupScopeKeys) {
+      const layout = tableVGroupLayouts.value[key];
+      if (layout) void persistTableVGroupLayout(key, layout);
+    }
     dirtyTableVGroupScopeKeys.clear();
-    await Promise.all(
-      pending.map((key) => {
-        const layout = tableVGroupLayouts.value[key];
-        return layout ? api.saveTableVGroups(key, layout).catch(() => {}) : Promise.resolve();
-      }),
-    );
+    // A successful move can enqueue a second write to clear the old scope.
+    while (tableVGroupWrites.size) await Promise.allSettled(tableVGroupWrites.values());
   }
 
   function scheduleTableVGroupPersistFlush() {
     if (tableVGroupPersistTimer) clearTimeout(tableVGroupPersistTimer);
-    tableVGroupPersistTimer = setTimeout(() => {
-      tableVGroupPersistTimer = null;
-      for (const key of dirtyTableVGroupScopeKeys) {
-        const layout = tableVGroupLayouts.value[key];
-        if (layout) api.saveTableVGroups(key, layout).catch(() => {});
-      }
-      dirtyTableVGroupScopeKeys.clear();
-    }, 300);
+    tableVGroupPersistTimer = setTimeout(() => void flushTableVGroupPersist(), 300);
   }
 
   /** 分组节点是显示层投影：按已解析的作用域重建容器子节点，容器里不留投影副本。 */
@@ -9449,6 +9565,8 @@ export const useConnectionStore = defineStore("connection", () => {
     setVisibleDatabaseFilter,
     clearVisibleDatabases,
     ensureVisibleDatabase,
+    retainDatabaseVGroupMemberDuringRename,
+    updateSidebarPreferencesAfterDatabaseRename,
     setVisibleSchemas,
     updateSidebarPreferencesAfterSchemaRename,
     clearVisibleSchemas,

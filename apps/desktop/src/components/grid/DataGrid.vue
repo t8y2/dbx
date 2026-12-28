@@ -155,6 +155,7 @@ import {
 } from "@/lib/mongo/mongoDocumentValues";
 import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
+import { useDuplicateColumnNotice } from "./useDuplicateColumnNotice";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
 import { dataGridCellTextClass, dataGridTypeVisualClass } from "@/lib/dataGrid/dataGridCellTextVisual";
 import { DATA_GRID_TYPE_COLOR_KEYS, resolveActiveDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
@@ -1010,6 +1011,7 @@ const resolvedConnectionConfig = computed(() => connectionStore.getConfig(props.
 const compatibilityReadOnly = computed(() => mysqlDataCharsetEnabled(resolvedConnectionConfig.value));
 const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value);
 const resolvedDatabaseType = computed(() => props.databaseType ?? effectiveDatabaseTypeForConnection(resolvedConnectionConfig.value));
+const gridCompatibilityMode = computed(() => (resolvedDatabaseType.value === "kingbase" ? resolvedConnectionConfig.value?.database_info?.compatibilityMode : undefined));
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
 const tableDependencyTarget = computed(() => {
   const metadata = props.tableMeta;
@@ -1643,6 +1645,7 @@ async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promi
     (await buildDataGridContextFilterCondition({
       databaseType: resolvedDatabaseType.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      compatibilityMode: gridCompatibilityMode.value,
       columnName: rule.columnName,
       columnInfo,
       mode: rule.mode,
@@ -1879,6 +1882,7 @@ const localColumnFilterRuntime = useDataGridColumnFilters({
   whereFilterInput,
   getConnectionConfig: () => (props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined),
   getIdentifierQuote: () => connectionStore.connectionIdentifierQuote?.(props.connectionId),
+  getCompatibilityMode: () => gridCompatibilityMode.value,
   getGlobalQueryTimeoutSecs: () => settingsStore.editorSettings.globalQueryTimeoutSecs,
   // Let the shared local-filter chip, funnel and clear path cover the
   // in-memory result-cell filters too (#13419).
@@ -2079,6 +2083,7 @@ async function buildStructuredWhereFromRules(rules: StructuredFilterRule[]): Pro
         const options = {
           databaseType: resolvedDatabaseType.value,
           identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+          compatibilityMode: gridCompatibilityMode.value,
           columnName: rule.columnName,
           columnInfo,
           mode: rule.mode,
@@ -3141,13 +3146,7 @@ const duplicateColumnMappings = computed(() => {
   });
   return mappings.join(" · ");
 });
-const duplicateWarningDismissed = ref(false);
-watch(
-  () => props.result,
-  () => {
-    duplicateWarningDismissed.value = false;
-  },
-);
+const { duplicateWarningDismissed, hideDuplicateWarningToday } = useDuplicateColumnNotice(() => props.result);
 const visibleColumnIndexIndicators = computed(() =>
   visibleColumns.value.map((column) => {
     if (!showIndexIndicatorsInHeader.value) return false;
@@ -5450,6 +5449,7 @@ async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolea
       const condition = await buildDataGridContextFilterCondition({
         databaseType: resolvedDatabaseType.value,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId),
+        compatibilityMode: resolvedDatabaseType.value === "kingbase" ? connectionStore.getConfig(connectionId)?.database_info?.compatibilityMode : undefined,
         columnName,
         columnInfo: tableMeta.columns.find((column) => column.name.toLocaleLowerCase() === columnName.toLocaleLowerCase()),
         mode: value === null ? "is-null" : "equals",
@@ -8845,6 +8845,7 @@ async function prefetchDetailSqlCondition() {
     const condition = await buildDataGridContextFilterCondition({
       databaseType: resolvedDatabaseType.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      compatibilityMode: gridCompatibilityMode.value,
       columnName: detail.column,
       columnInfo: filterColumnInfoForGridColumn(detail.colIndex, detail.column),
       mode: "equals",
@@ -9173,6 +9174,7 @@ async function contextFilterCondition(target: ContextFilterTarget, mode: FilterM
   const condition = await buildDataGridContextFilterCondition({
     databaseType: resolvedDatabaseType.value,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+    compatibilityMode: gridCompatibilityMode.value,
     columnName,
     columnInfo: target.columnInfo,
     mode,
@@ -10997,8 +10999,9 @@ const {
   hasUniqueQueryInsertTarget: computed(() => props.hasUniqueQueryInsertTarget === true),
   copyInsertTargetLabel: computed(() => props.tableMeta?.tableName ?? props.customSaveHandler?.targetLabel),
   mongoUpdateTarget: computed(() => props.mongoUpdateTarget),
-  databaseType: computed(() => props.databaseType),
+  databaseType: resolvedDatabaseType,
   identifierQuote: computed(() => connectionStore.connectionIdentifierQuote(props.connectionId)),
+  compatibilityMode: gridCompatibilityMode,
   connectionId: computed(() => props.connectionId),
   database: computed(() => props.executionDatabase ?? props.database),
   context: computed(() => props.context),
@@ -15950,6 +15953,7 @@ async function loadForeignKeyDisplayLabels() {
           const whereInput = await buildColumnValuesFilterCondition({
             databaseType: resolvedDatabaseType.value,
             identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+            compatibilityMode: gridCompatibilityMode.value,
             columnName: config.refColumn,
             columnInfo: refColumnInfo,
             values: batch,
@@ -15962,6 +15966,7 @@ async function loadForeignKeyDisplayLabels() {
             const filterCondition = await buildDataGridContextFilterCondition({
               databaseType: resolvedDatabaseType.value,
               identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+              compatibilityMode: gridCompatibilityMode.value,
               columnName: filter.column,
               mode: filter.mode,
               value: !filterModeNeedsValue(filter.mode) || filterModeUsesList(filter.mode) ? null : parseFilterValue(filter.value ?? "", filterColumnInfo, resolvedDatabaseType.value),
@@ -16086,6 +16091,7 @@ async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number)
       buildColumnValueFilterCondition({
         databaseType: resolvedDatabaseType.value,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+        compatibilityMode: gridCompatibilityMode.value,
         columnName: foreignKey.ref_column,
         columnInfo: props.tableMeta?.columns.find((column) => column.name.toLowerCase() === foreignKey.column.toLowerCase()),
         rawValue: String(value),
@@ -17937,14 +17943,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </div>
         </div>
 
-        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex shrink-0 items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
-          <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
-          <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
-          <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
-          <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
-          <button type="button" class="ml-auto shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
-            <X class="size-3.5" />
-          </button>
+        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex flex-wrap shrink-0 items-center gap-x-2 gap-y-1 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
+          <div class="flex min-w-0 grow basis-64 items-center gap-2">
+            <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
+            <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
+            <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
+            <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
+          </div>
+          <div class="ml-auto flex shrink-0 items-center gap-1.5">
+            <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 dark:hover:text-amber-100" @click="hideDuplicateWarningToday">
+              {{ t("grid.duplicateColumnHideToday") }}
+            </button>
+            <button type="button" class="shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
+              <X class="size-3.5" />
+            </button>
+          </div>
         </div>
         <!-- Truncation warning banner -->
         <div v-if="showTruncationWarning" class="shrink-0 px-3 py-1 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">

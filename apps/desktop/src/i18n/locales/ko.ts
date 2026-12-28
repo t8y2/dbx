@@ -4080,6 +4080,10 @@ export default withEnglishFallback({
     filterBuilderNotLikePattern: "LIKE 패턴과 일치하지 않음",
     importBinaryValue: "파일에서 가져오기",
     appendNextPage: "다음 페이지 추가",
+    postgresTablePrivileges: "테이블 권한",
+    postgresTablePrivilegesChooseRole: "역할 선택",
+    postgresTablePrivilegesDirect: "표시되는 직접 권한 부여",
+    postgresTablePrivilegesReview: "현재 테이블에 적용할 권한 변경 사항을 확인하세요.",
     copyExtractorMultiColumnFormat: "스마트 복사 다중 열 형식",
   },
   exportProgress: {

@@ -4432,6 +4432,10 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Correspond au motif LIKE",
     filterBuilderNotLikePattern: "Ne correspond pas au motif LIKE",
     appendNextPage: "Ajouter la page suivante",
+    postgresTablePrivileges: "Privilèges de table",
+    postgresTablePrivilegesChooseRole: "Choisir un rôle",
+    postgresTablePrivilegesDirect: "Autorisations directes visibles",
+    postgresTablePrivilegesReview: "Veuillez confirmer les modifications de privilèges à appliquer à la table actuelle.",
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
   },
   exportProgress: {

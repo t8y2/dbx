@@ -4120,6 +4120,10 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Corrisponde al modello LIKE",
     filterBuilderNotLikePattern: "Non corrisponde al modello LIKE",
     appendNextPage: "Aggiungi pagina successiva",
+    postgresTablePrivileges: "Privilegi della tabella",
+    postgresTablePrivilegesChooseRole: "Seleziona ruolo",
+    postgresTablePrivilegesDirect: "Autorizzazioni dirette visibili",
+    postgresTablePrivilegesReview: "Conferma le modifiche ai privilegi da applicare alla tabella corrente.",
     copyExtractorMultiColumnFormat: "Formato multicolonna di copia intelligente",
   },
   exportProgress: {

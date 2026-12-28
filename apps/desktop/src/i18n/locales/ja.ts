@@ -4430,6 +4430,10 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "LIKE パターンに一致",
     filterBuilderNotLikePattern: "LIKE パターンに一致しない",
     appendNextPage: "次のページを追加",
+    postgresTablePrivileges: "テーブル権限",
+    postgresTablePrivilegesChooseRole: "ロールを選択",
+    postgresTablePrivilegesDirect: "表示される直接付与",
+    postgresTablePrivilegesReview: "現在のテーブルに実行する権限変更を確認してください。",
     copyExtractorMultiColumnFormat: "スマート コピーの複数列形式",
   },
   exportProgress: {

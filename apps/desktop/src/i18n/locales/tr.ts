@@ -3557,6 +3557,10 @@ export default withEnglishFallback({
     pasteCellText: "Metni bu hücreye yapıştır",
     downloadSnapshotValue: "Tam sonuç anında görüntüsünü indir",
     appendNextPage: "Sonraki sayfayı ekle",
+    postgresTablePrivileges: "Tablo ayrıcalıkları",
+    postgresTablePrivilegesChooseRole: "Rol seçin",
+    postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
+    postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
   },
   exportProgress: {

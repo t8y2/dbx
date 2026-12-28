@@ -3881,6 +3881,10 @@ export default withEnglishFallback({
     pasteCellText: "Tempel teks ke sel ini",
     downloadSnapshotValue: "Unduh snapshot hasil lengkap",
     appendNextPage: "Tambahkan halaman berikutnya",
+    postgresTablePrivileges: "Hak akses tabel",
+    postgresTablePrivilegesChooseRole: "Pilih peran",
+    postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
+    postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
   },
   exportProgress: {

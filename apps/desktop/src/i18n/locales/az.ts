@@ -3564,6 +3564,10 @@ export default withEnglishFallback({
     pasteCellText: "Mətni bu xanaya yapışdır",
     downloadSnapshotValue: "Tam nəticə görüntüsünü yükləyin",
     appendNextPage: "Növbəti səhifəni əlavə et",
+    postgresTablePrivileges: "Cədvəl imtiyazları",
+    postgresTablePrivilegesChooseRole: "Rol seçin",
+    postgresTablePrivilegesDirect: "Görünən birbaşa icazələr",
+    postgresTablePrivilegesReview: "Cari cədvələ tətbiq ediləcək icazə dəyişikliklərini təsdiqləyin.",
     copyExtractorMultiColumnFormat: "Ağıllı kopyalama üçün çoxsütunlu format",
   },
   exportProgress: {

@@ -3936,6 +3936,10 @@ export default withEnglishFallback({
     pasteCellText: "Wklej tekst do tej komórki",
     downloadSnapshotValue: "Zabierz kompletny zdjęcie wyników",
     appendNextPage: "Dodaj następną stronę",
+    postgresTablePrivileges: "Uprawnienia tabeli",
+    postgresTablePrivilegesChooseRole: "Wybierz rolę",
+    postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
+    postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
   },
   exportProgress: {

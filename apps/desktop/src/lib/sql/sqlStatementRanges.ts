@@ -1391,21 +1391,16 @@ function sqlServerWordAt(sql: string, pos: number): string | undefined {
   return SQLSERVER_WORD.exec(sql)?.[0];
 }
 
-/** `INNER MERGE JOIN` picks a join algorithm; it does not start a MERGE statement. */
-function isSqlServerMergeJoinHint(sql: string, pos: number, keyword: string): boolean {
-  return keyword === "MERGE" && nextSqlWord(sql, pos + keyword.length, "sqlserver") === "JOIN";
-}
-
 function sqlServerInlineStatementKeywordAt(sql: string, pos: number): string | undefined {
   const previous = sql[pos - 1];
   if (isSqlIdentifierPart(previous) || previous === "." || previous === ":") return;
   const keyword = sqlServerWordAt(sql, pos)?.toUpperCase();
-  return keyword && SQLSERVER_INLINE_STATEMENT_KEYWORDS.has(keyword) && !isSqlServerMergeJoinHint(sql, pos, keyword) ? keyword : undefined;
+  return keyword && SQLSERVER_INLINE_STATEMENT_KEYWORDS.has(keyword) ? keyword : undefined;
 }
 
 function sqlServerLineStatementKeywordAt(sql: string, pos: number, end: number, parameterOptions?: SqlParameterOptions): string | undefined {
   const keyword = sqlServerWordAt(sql, pos)?.toUpperCase();
-  if (!keyword || isSqlServerMergeJoinHint(sql, pos, keyword)) return;
+  if (!keyword) return;
   if (SQLSERVER_INLINE_STATEMENT_KEYWORDS.has(keyword) || SQLSERVER_LINE_STATEMENT_KEYWORDS.has(keyword)) return keyword;
   if (keyword !== "WITH") return;
   const next = skipSqlTrivia(sql, pos + keyword.length, end, "sqlserver", parameterOptions);
@@ -3674,6 +3669,24 @@ function sqlServerResultBatchKeywordAt(sql: string, pos: number, parameterOption
   return SQLSERVER_RESULT_BATCH_KEYWORDS.find((keyword) => keyword === word);
 }
 
+/** Whether a keyword only looks like a new statement, as in `INNER MERGE JOIN` and `DROP TABLE IF EXISTS #rows`. */
+function continuesSqlServerStatement(sql: string, from: number): boolean {
+  const keyword = nextSqlWordToken(sql, from, "sqlserver");
+  const next = keyword && nextSqlWordToken(sql, keyword.end, "sqlserver");
+  if (keyword?.word === "MERGE") return next?.word === "JOIN";
+  return keyword?.word === "IF" && next?.word === "EXISTS" && sql[skipSqlTrivia(sql, next.end, sql.length, "sqlserver")] !== "(";
+}
+
+/** `SET NOCOUNT ON EXEC dbo.report` arrives as one statement when nothing separates its parts. */
+function sqlServerStatementParts(sql: string): string[] {
+  return splitSqlStatementRanges(sql, "sqlserver").flatMap((statement) => {
+    const starts = splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", undefined, { sqlServerImplicitBatch: true })
+      .map((part) => part.from)
+      .filter((from, index) => index === 0 || !continuesSqlServerStatement(sql, from));
+    return starts.map((from, index) => sql.slice(from, starts[index + 1] ?? statement.to));
+  });
+}
+
 /** Clearing a database sort executes the base SQL directly. A single range
  * can still be a control-flow block or a write returning rows via OUTPUT. */
 export function isSqlServerSortableQuery(sql: string): boolean {
@@ -3682,27 +3695,155 @@ export function isSqlServerSortableQuery(sql: string): boolean {
   const statement = statements[0]!;
   const keyword = nextSqlWord(sql, statement.from, "sqlserver");
   if (keyword !== "SELECT" && keyword !== "WITH") return false;
-  if (splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", undefined, { sqlServerImplicitBatch: true }).length !== 1) return false;
+  if (sqlServerStatementParts(sql).length !== 1) return false;
   const { words } = topLevelWordsInRange(sql, statement.from, statement.to, "sqlserver");
   return !words.includes("INTO") && words.find((word) => WITH_MAIN_STATEMENT_KEYWORDS.has(word)) === "SELECT";
 }
 
-const SQLSERVER_WRITE_KEYWORDS = new Set(["ALTER", "CREATE", "DELETE", "DROP", "INSERT", "INTO", "MERGE", "TRUNCATE", "UPDATE"]);
-
-/** Whether the SQL itself changes data or objects. A procedure's body is not visible here. */
-export function sqlServerSqlHasWrite(sql: string): boolean {
-  const { words } = topLevelWordsInRange(sql, 0, sql.length, "sqlserver");
-  return words.some((word, index) => SQLSERVER_WRITE_KEYWORDS.has(word) && !(word === "MERGE" && words[index + 1] === "JOIN"));
+/** Skips the given keywords, and the row count after TOP. */
+function skipSqlServerKeywords(sql: string, from: number, keywords: ReadonlySet<string>): number {
+  let pos = from;
+  for (let token = nextSqlWordToken(sql, pos, "sqlserver"); token && keywords.has(token.word); token = nextSqlWordToken(sql, pos, "sqlserver")) {
+    pos = token.end;
+    if (token.word !== "TOP") continue;
+    pos = skipSqlTrivia(sql, pos, sql.length, "sqlserver");
+    pos = skipBalancedParens(sql, pos, "sqlserver") ?? pos + (/^\d+/.exec(sql.slice(pos))?.[0].length ?? 0);
+  }
+  return skipSqlTrivia(sql, pos, sql.length, "sqlserver");
 }
 
-/** A control-flow block or a procedure call returns any number of results. */
-export function sqlServerStatementHasVariableResults(sql: string): boolean {
-  const keyword = nextSqlWord(sql, 0, "sqlserver");
-  return keyword === "IF" || keyword === "WHILE" || keyword === "EXEC" || keyword === "EXECUTE" || opensSqlServerTopLevelBlock(sql, 0, "sqlserver");
+const SQLSERVER_WRITE_KEYWORDS = new Set(["ALTER", "CREATE", "DELETE", "DROP", "INSERT", "INTO", "MERGE", "TRUNCATE", "UPDATE"]);
+const SQLSERVER_WRITE_TARGET_PREFIXES = new Set(["EXISTS", "FROM", "IF", "INTO", "TABLE", "TOP"]);
+const SQLSERVER_INDEX_KEYWORDS = new Set(["CLUSTERED", "INDEX", "NONCLUSTERED", "UNIQUE"]);
+const SQLSERVER_SESSION_OBJECT = /^(?:@|#(?!#))[\p{L}\p{N}_@$#]+/u;
+
+/** `@rows` and `#rows` vanish with the session, so writing to them again changes nothing lasting. `##rows` is shared. */
+function sqlServerWritesSessionObject(sql: string, keyword: string, from: number): boolean {
+  let pos = skipSqlServerKeywords(sql, from, SQLSERVER_WRITE_TARGET_PREFIXES);
+  for (;;) {
+    const name = SQLSERVER_SESSION_OBJECT.exec(sql.slice(pos))?.[0];
+    if (!name) return false;
+    pos = skipSqlTrivia(sql, pos + name.length, sql.length, "sqlserver");
+    if (keyword !== "DROP" || sql[pos] !== ",") return true;
+    pos = skipSqlTrivia(sql, pos + 1, sql.length, "sqlserver");
+  }
+}
+
+/** Whether the SQL itself changes lasting data or objects. A procedure's body is not visible here. */
+function sqlServerSqlHasWrite(sql: string): boolean {
+  const { words, ends } = topLevelWordsInRange(sql, 0, sql.length, "sqlserver");
+  return words.some((word, index) => {
+    if (word === "FROM") {
+      // `INSERT INTO #ids SELECT id FROM (DELETE dbo.orders OUTPUT deleted.id) AS d`
+      const pos = skipSqlTrivia(sql, ends[index]!, sql.length, "sqlserver");
+      return sql[pos] === "(" && SQLSERVER_WRITE_KEYWORDS.has(nextSqlWord(sql, pos + 1, "sqlserver") ?? "");
+    }
+    if (!SQLSERVER_WRITE_KEYWORDS.has(word) || (word === "MERGE" && words[index + 1] === "JOIN")) return false;
+    const indexedTable = SQLSERVER_INDEX_KEYWORDS.has(words[index + 1] ?? "") ? words.indexOf("ON", index) : -1;
+    return !sqlServerWritesSessionObject(sql, word, ends[indexedTable < 0 ? index : indexedTable]!);
+  });
+}
+
+const SQLSERVER_SELECT_MODIFIERS = new Set(["ALL", "DISTINCT", "PERCENT", "TIES", "TOP", "WITH"]);
+const SQLSERVER_GRIDLESS_KEYWORDS = new Set(["ALTER", "CLOSE", "COMMIT", "CREATE", "DEALLOCATE", "DECLARE", "DENY", "DROP", "GRANT", "OPEN", "PRINT", "RAISERROR", "RETURN", "REVOKE", "ROLLBACK", "SAVE", "SET", "TRUNCATE", "USE"]);
+
+/** `SELECT @total = COUNT(*) ...` stores its values instead of returning a grid. */
+function sqlServerSelectAssignsVariable(sql: string, selectEnd: number): boolean {
+  const pos = skipSqlServerKeywords(sql, selectEnd, SQLSERVER_SELECT_MODIFIERS);
+  const name = sql[pos] === "@" ? SQLSERVER_SESSION_OBJECT.exec(sql.slice(pos))?.[0] : undefined;
+  return name !== undefined && /^[-+*/%&|^]?=/.test(sql.slice(skipSqlTrivia(sql, pos + name.length, sql.length, "sqlserver")));
+}
+
+/** How many grids a statement returns, or undefined when only running it can tell. */
+function sqlServerGridCount(sql: string): 0 | 1 | undefined {
+  const { words, ends } = topLevelWordsInRange(sql, 0, sql.length, "sqlserver");
+  if (isSqlServerSortableQuery(sql)) return sqlServerSelectAssignsVariable(sql, ends[words.indexOf("SELECT")]!) ? 0 : 1;
+  if (startsWithSqlServerModuleDdl(sql, 0)) return 0;
+  const parts = sqlServerStatementParts(sql);
+  if (parts.length > 1) return parts.every((part) => sqlServerGridCount(part) === 0) ? 0 : undefined;
+  const keyword = words[0] ?? "";
+  // The splitter keeps `CREATE TABLE #ids (id INT) SELECT ...` together.
+  if (SQLSERVER_GRIDLESS_KEYWORDS.has(keyword)) return words.some((word) => word === "SELECT" || word === "EXEC" || word === "EXECUTE") ? undefined : 0;
+  if (keyword === "BEGIN") return opensSqlServerTopLevelBlock(sql, 0, "sqlserver") ? undefined : 0;
+  if (!WITH_MAIN_STATEMENT_KEYWORDS.has(keyword) && keyword !== "WITH") return undefined;
+  const isWrite = words.includes("INTO") || words.some((word) => word !== "SELECT" && WITH_MAIN_STATEMENT_KEYWORDS.has(word));
+  return isWrite && !words.includes("OUTPUT") ? 0 : undefined;
+}
+
+const SQLSERVER_UNCOUNTABLE_KEYWORDS = new Set(["FMTONLY", "GOTO", "NOEXEC", "PARSEONLY", "RETURN", "SHOWPLAN_ALL", "SHOWPLAN_TEXT", "SHOWPLAN_XML"]);
+
+/** Whether a statement can skip the ones after it, or make them return additional grids. */
+function sqlServerAffectsLaterGrids(sql: string): boolean {
+  if (startsWithSqlServerModuleDdl(sql, 0)) return false;
+  const { words } = topLevelWordsInRange(sql, 0, sql.length, "sqlserver");
+  return words.some((word) => SQLSERVER_UNCOUNTABLE_KEYWORDS.has(word)) || (words.includes("STATISTICS") && (words.includes("PROFILE") || words.includes("XML")));
+}
+
+/** Whether a statement contains USE among other SQL, so the database after it is not known. */
+function sqlServerHidesDatabaseSwitch(sql: string): boolean {
+  const { words, ends } = topLevelWordsInRange(sql, 0, sql.length, "sqlserver");
+  if (words[0] !== "USE") return words.includes("USE");
+  // A quoted database name is not among the words.
+  const name = sql[skipSqlTrivia(sql, ends[0]!, sql.length, "sqlserver")];
+  return words.length > (name === "[" || name === '"' ? 1 : 2);
+}
+
+export interface SqlServerResultShape {
+  kind: "grid" | "error" | "other";
+  statementIndex?: number;
+}
+
+export interface SqlServerGridSource {
+  index: number;
+  /** Running the statement again yields this grid without repeating a write. */
+  replayable: boolean;
+}
+
+/**
+ * Finds the statement behind each grid in SQL Server's flat result list. Blocks and procedures
+ * return any number of grids, so only grids counted from the start, from the end, or as the first
+ * one of a single such statement are certain. Everything else stays undefined.
+ */
+export function sqlServerGridSources(statements: readonly string[], results: readonly SqlServerResultShape[]): Array<SqlServerGridSource | undefined> {
+  const counts = statements.map((statement) => sqlServerGridCount(statement));
+  const queries = counts.flatMap((count, index) => (count === 1 ? [index] : []));
+  const open = counts.flatMap((count, index) => (count === undefined ? [index] : []));
+  const uncountable = statements.findIndex((statement, index) => counts[index] !== 1 && sqlServerAffectsLaterGrids(statement));
+  const countableUntil = Math.min(open[0] ?? Infinity, uncountable < 0 ? Infinity : uncountable);
+  const leading = queries.filter((index) => index < countableUntil);
+  const trailing = queries.filter((index) => index > (open[open.length - 1] ?? -1));
+  const gridTotal = results.filter((result) => result.kind === "grid").length;
+  const firstError = results.findIndex((result) => result.kind === "error");
+  const hiddenSwitch = statements.findIndex(sqlServerHidesDatabaseSwitch);
+
+  const certainIndex = (grid: number, resultIndex: number): number | undefined => {
+    // Errors and early exits drop later grids. Only counting from the start survives them.
+    if (firstError >= 0) return resultIndex < firstError ? leading[grid] : undefined;
+    if (uncountable >= 0) return leading[grid] ?? (!queries.length && open.length === 1 && uncountable === statements.length - 1 ? open[0] : undefined);
+    if (open.length ? gridTotal < queries.length : gridTotal !== queries.length) return undefined;
+    if (grid < leading.length) return leading[grid];
+    const fromEnd = gridTotal - grid;
+    return fromEnd <= trailing.length ? trailing[trailing.length - fromEnd] : open.length === 1 ? open[0] : undefined;
+  };
+
+  const seen = new Set<number>();
+  let grid = 0;
+  return results.map((result, resultIndex) => {
+    if (result.kind !== "grid") return undefined;
+    const position = grid++;
+    const index = result.statementIndex ?? certainIndex(position, resultIndex);
+    const statement = index === undefined ? undefined : statements[index];
+    // Running a statement again returns its first grid only.
+    if (index === undefined || statement === undefined || seen.has(index)) return undefined;
+    seen.add(index);
+    if (hiddenSwitch >= 0 && hiddenSwitch < index) return undefined;
+    return { index, replayable: counts[index] === 1 || !sqlServerSqlHasWrite(statement) };
+  });
 }
 
 /** Detect implicit batches before rewriting and map sources when the statements allow it. */
 export function sqlServerResultBatchRanges(sql: string, parameterOptions?: SqlParameterOptions): SqlServerResultBatch | undefined {
+  if (isSqlServerSortableQuery(sql)) return undefined;
   const statements = splitSqlStatementRanges(sql, "sqlserver", parameterOptions);
   const ranges: SqlServerBatchStatement[] = [];
   let hasImplicitBoundary = false;

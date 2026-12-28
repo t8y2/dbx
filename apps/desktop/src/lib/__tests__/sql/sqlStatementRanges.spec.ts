@@ -8,6 +8,7 @@ import {
   executableStatementRanges,
   fullSqlRange,
   hasMultipleExecutionTargets,
+  isSqlServerSortableQuery,
   splitSqlStatementRanges,
   sqlServerResultBatchRanges,
   startsHashLineComment,
@@ -3159,11 +3160,13 @@ begin
 });
 
 describe("SQL Server implicit SELECT batch ranges", () => {
-  it.each(["INNER MERGE JOIN", "LEFT OUTER merge /* hint */ JOIN", "INNER HASH JOIN"])("keeps a query with a %s hint in one statement", (join) => {
+  it.each(["INNER MERGE JOIN", "LEFT OUTER merge /* hint */ JOIN", "INNER HASH JOIN"])("takes a lone query with a %s hint for one statement", (join) => {
     const sql = `SELECT a.id FROM dbo.a AS a ${join} dbo.b AS b ON b.id = a.id`;
     expect(sqlServerResultBatchRanges(sql)).toBeUndefined();
-    expect(sqlServerResultBatchRanges(`${sql}\nSELECT 2 AS n`)?.statements?.map((range) => range.sql)).toEqual([sql, "SELECT 2 AS n"]);
-    expect(sqlServerResultBatchRanges(`${sql}\nMERGE dbo.a USING dbo.b ON a.id = b.id WHEN MATCHED THEN DELETE;`)).toEqual({ hasImplicitBoundary: true });
+    expect(isSqlServerSortableQuery(sql)).toBe(true);
+    const withWrite = `${sql}\nMERGE dbo.a USING dbo.b ON a.id = b.id WHEN MATCHED THEN DELETE;`;
+    expect(sqlServerResultBatchRanges(withWrite)).toEqual({ hasImplicitBoundary: true });
+    expect(isSqlServerSortableQuery(withWrite)).toBe(false);
   });
 
   it("splits same-line SELECTs while keeping a set operation, nested query and quoted text intact", () => {

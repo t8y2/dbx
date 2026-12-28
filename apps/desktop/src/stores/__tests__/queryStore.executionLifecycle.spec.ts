@@ -9,7 +9,7 @@ import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { buildTabResultSnapshot } from "@/lib/query/results/resultSnapshot";
 import { useQueryStore } from "../queryStore";
 import { useConnectionStore } from "../connectionStore";
-import { resultRunItems } from "@/lib/tabs/tabPresentation";
+import { queryResultExecutionSql, resultRunItems } from "@/lib/tabs/tabPresentation";
 import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { createTabWindowTransfer } from "@/lib/tabs/tabWindowTransfer";
 import * as cache from "@/lib/tabs/tabResultCache";
@@ -670,13 +670,18 @@ describe("query execution ownership", () => {
     expect(api.executeQuery).not.toHaveBeenCalled();
   });
 
-  describe("SQL Server grids whose statement returns an unpredictable number of results", () => {
-    const grid = (id: number, truncated = true) => ({ ...emptyResult(), columns: ["id"], rows: [[id]], truncated, has_more: false });
+  describe("SQL Server grids cut off by the row limit", () => {
+    const grid = (truncated = true) => ({ ...emptyResult(), columns: ["id"], rows: [[1]], truncated, has_more: false });
     const count = () => ({ ...emptyResult(), affected_rows: 1 });
-    const writingBlock = "BEGIN TRY\n  INSERT INTO dbo.audit VALUES (1)\n  SELECT id FROM dbo.a\nEND TRY\nBEGIN CATCH\n  SELECT ERROR_MESSAGE()\nEND CATCH";
-    const readingBlock = "IF 1 = 1\nBEGIN\n  SELECT id FROM dbo.a\n  SELECT id FROM dbo.b\nEND";
-    const quotedBlock = "BEGIN\n  -- INSERT\n  SELECT [update], 'DELETE' AS note, @merge AS m FROM dbo.a\nEND";
+    const message = () => ({ ...emptyResult(), server_message: true });
+    const failure = () => ({ ...grid(false), execution_error: true });
+    const writes = "BEGIN TRY\n  INSERT INTO dbo.audit VALUES (1)\n  SELECT id FROM dbo.a\nEND TRY\nBEGIN CATCH\n  SELECT ERROR_MESSAGE()\nEND CATCH";
+    const reads = "IF 1 = 1\nBEGIN\n  SELECT id FROM dbo.a\n  SELECT id FROM dbo.b\nEND";
+    const mentions = "BEGIN\n  -- INSERT\n  SELECT [update], 'DELETE' AS note, @merge AS m FROM dbo.a\nEND";
+    const temporary = "BEGIN\n  SELECT id INTO #ids FROM dbo.a\n  INSERT TOP (5) INTO @ids SELECT id FROM #ids\n  FETCH NEXT FROM c INTO @x, @y\n  CREATE UNIQUE CLUSTERED INDEX ix ON #ids (id)\n  DROP TABLE IF EXISTS #ids, #more\n  SELECT id FROM @ids\nEND";
     const mergeJoin = "SELECT a.id FROM dbo.a AS a INNER MERGE JOIN dbo.b AS b ON b.id = a.id";
+    const a = "SELECT id FROM dbo.a";
+    const b = "SELECT id FROM dbo.b";
 
     async function run(sql: string, results: ReturnType<typeof grid>[]) {
       const context = setupSql("sqlserver");
@@ -686,54 +691,98 @@ describe("query execution ownership", () => {
       return { ...context, results: context.tab.results ?? [context.tab.result!] };
     }
 
-    it.each([
-      ["a block that writes", writingBlock, [count(), grid(1)], 1],
-      ["a block that writes after its query", "BEGIN\n  SELECT id FROM dbo.a\n  DELETE dbo.audit\nEND", [grid(1), count()], 0],
-      ["a later grid of a block", readingBlock, [grid(1), grid(2)], 1],
-      ["a later grid of a procedure", "EXEC dbo.two_grids", [grid(1), grid(2)], 1],
-      ["a grid of a block before another query", `${writingBlock};\nSELECT id FROM dbo.b`, [count(), grid(1), grid(2)], 1],
-      ["a query after a block", `${writingBlock};\nSELECT id FROM dbo.b`, [count(), grid(1), grid(2)], 2],
-      ["a block that creates a table from a query", "BEGIN\n  SELECT id INTO dbo.copy FROM dbo.a\n  SELECT id FROM dbo.copy\nEND", [count(), grid(1)], 1],
-      ["a write returning rows", "DELETE dbo.audit OUTPUT deleted.id", [grid(1)], 0],
-      ["a CTE write returning rows", "WITH c AS (SELECT id FROM dbo.a) UPDATE c SET id = 1 OUTPUT inserted.id", [grid(1)], 0],
-    ])("refuses to export %s by running it again", async (_name, sql, response, index) => {
-      const { store, id, results } = await run(sql, response);
-      store.setActiveResultIndex(id, index);
-      expect(results[index]!.sourceStatement).toBeUndefined();
-      expect(store.captureQueryResultExportRequest(id)).toBeUndefined();
-      await expect(store.fetchTabResultForExport(id)).rejects.toThrow(i18n.global.t("grid.resultSourceAmbiguous"));
+    // Each grid lists the only SQL that may run to complete it, or null when nothing may.
+    it.each<[string, string, ReturnType<typeof grid>[], (string | null)[]]>([
+      ["a single query", mergeJoin, [grid()], [mergeJoin]],
+      ["queries after statements without a grid", `DECLARE @n INT;\nSELECT @n = 1;\n${a};\n${b}`, [count(), grid(), grid()], [a, b]],
+      ["queries between writes to temporary tables", `SELECT id INTO #a FROM dbo.a;\n${a};\nINSERT #a SELECT 1;\n${b};\nDROP TABLE #a`, [count(), grid(), count(), grid()], [a, b]],
+      ["a query in a transaction", `BEGIN TRAN;\n${a};\nCOMMIT`, [grid()], [a]],
+      ["a block with two grids", reads, [grid(), grid()], [reads, null]],
+      ["a block that only mentions writes", mentions, [grid()], [mentions]],
+      ["a block that writes to temporary objects", temporary, [count(), grid()], [temporary]],
+      ["a block that writes", writes, [count(), grid()], [null]],
+      ["a block that writes after its query", `BEGIN\n  ${a}\n  DELETE dbo.audit\nEND`, [grid(), count()], [null]],
+      ["a block that creates a table", `BEGIN\n  SELECT id INTO dbo.copy FROM dbo.a\n  ${a}\nEND`, [count(), grid()], [null]],
+      ["a block that writes to a shared temporary table", `BEGIN\n  DELETE ##shared\n  ${a}\nEND`, [count(), grid()], [null]],
+      ["a block that also drops a lasting table", `BEGIN\n  DROP TABLE #ids, dbo.copy\n  ${a}\nEND`, [grid()], [null]],
+      ["a block that writes inside a query", `BEGIN\n  INSERT INTO #ids SELECT id FROM (DELETE dbo.audit OUTPUT deleted.id) AS d\n  ${a}\nEND`, [count(), grid()], [null]],
+      ["a block that indexes a lasting table", `BEGIN\n  CREATE INDEX ix ON dbo.a (id)\n  ${a}\nEND`, [grid()], [null]],
+      ["a write returning rows", "DELETE dbo.audit OUTPUT deleted.id", [grid()], [null]],
+      ["a CTE write returning rows", "WITH c AS (SELECT id FROM dbo.a) UPDATE c SET id = 1 OUTPUT inserted.id", [grid()], [null]],
+      ["a procedure that also reports a row count", "EXEC dbo.report", [count(), grid()], ["EXEC dbo.report"]],
+      ["a procedure called without EXEC", `dbo.two_grids;\n${b}`, [grid(), grid(), grid()], ["dbo.two_grids", null, b]],
+      ["a query between a procedure and SET", `EXEC dbo.two_grids;\n${a};\nSET NOCOUNT ON`, [grid(), grid(), grid()], ["EXEC dbo.two_grids", null, a]],
+      ["a query after a procedure that returned nothing", `EXEC dbo.silent;\n${b}`, [grid()], [b]],
+      ["a query after a block that writes", `${writes};\n${b}`, [count(), grid(), grid()], [null, b]],
+      ["a query before a block", `${b};\n${reads}`, [grid(), grid(), grid()], [b, reads, null]],
+      ["a procedure between DROP TABLE IF EXISTS and RETURN", "DROP TABLE IF EXISTS #ids;\nEXEC dbo.report;\nRETURN", [grid()], ["EXEC dbo.report"]],
+      ["a procedure that the script creates first", "DROP PROCEDURE IF EXISTS dbo.report;\nGO\nCREATE PROCEDURE dbo.report AS\nBEGIN\n  SELECT id FROM dbo.a;\n  RETURN;\nEND\nGO\nEXEC dbo.report", [grid()], ["EXEC dbo.report"]],
+      ["a function that the script creates first", "CREATE OR ALTER FUNCTION dbo.list(@id INT) RETURNS TABLE AS RETURN (SELECT id FROM dbo.a)\nGO\nSELECT id FROM dbo.list(1)", [grid()], ["SELECT id FROM dbo.list(1)"]],
+      ["a procedure after SET without a semicolon", "SET NOCOUNT ON\nEXEC dbo.report", [grid()], ["SET NOCOUNT ON\nEXEC dbo.report"]],
+      ["either of two procedures after SET without a semicolon", "SET NOCOUNT ON\nEXEC dbo.list;\nEXEC dbo.archive", [grid(), grid()], [null, null]],
+      ["a procedure after several settings", "SET NOCOUNT ON\nSET XACT_ABORT ON;\nEXEC dbo.report", [grid()], ["EXEC dbo.report"]],
+      ["a query that CREATE TABLE absorbs without a semicolon", `CREATE TABLE #ids (id INT)\n${a};\nEXEC dbo.silent`, [count(), grid()], [null]],
+      ["a procedure after USE without a semicolon", "USE other\nEXEC dbo.silent;\nEXEC dbo.report", [message(), grid()], [null]],
+      ["a procedure after USE and SET without a semicolon", "USE other\nSET NOCOUNT ON;\nEXEC dbo.report", [message(), grid()], [null]],
+      ["a procedure after USE and an unknown keyword", "USE [other]\nCHECKPOINT;\nEXEC dbo.report", [message(), grid()], [null]],
+      ["a block that may leave the script early", `${b};\nIF 1 = 1\nBEGIN\n  ${a};\n  RETURN;\nEND;\n${b}`, [grid(), grid()], [b, null]],
+      ["a procedure after a batch that returned early", "RETURN;\nUSE other;\nGO\nEXEC dbo.report", [grid()], [null]],
+      ["a block that leaves the script last", `IF 1 = 1\nBEGIN\n  ${a}\n  RETURN\nEND`, [grid()], [`IF 1 = 1\nBEGIN\n  ${a}\n  RETURN\nEND`]],
+      ["queries that also return their execution plan", `${a};\nSET STATISTICS PROFILE ON;\n${b};\nEXEC dbo.report`, [grid(), grid(), grid(), grid(), grid()], [a, null, null, null, null]],
+      ["queries after several statistics settings", `SET STATISTICS IO, PROFILE ON;\nEXEC dbo.silent;\n${a};\n${b}`, [grid(), grid(), grid(), grid()], [null, null, null, null]],
+      ["a query after assignments from a CTE or with TOP", `EXEC dbo.report;\nWITH c AS (${a}) SELECT @n = COUNT(*) FROM c;\nSELECT TOP (1) WITH TIES /* first */ @n = id FROM dbo.a ORDER BY id;\n${b}`, [grid(), count(), count(), grid()], ["EXEC dbo.report", b]],
+      ["either of two procedures", "EXEC dbo.list;\nEXEC dbo.archive", [grid()], [null]],
+      ["a query between two procedures", `EXEC dbo.list;\n${a};\nEXEC dbo.archive`, [grid(), grid()], [null, null]],
+      ["a query before a failed batch", `${a};\nGO\nSELECT bad`, [grid(), failure()], [a]],
+      ["a grid that a procedure or a query returned before an error", `EXEC dbo.silent;\n${b};\nGO\nSELECT bad`, [grid(), failure()], [null]],
+      ["a query after a block that may switch the database", `IF 1 = 1\nBEGIN\n  USE other\nEND;\n${a}`, [message(), grid()], [null]],
+    ])("runs only a safe source for %s", async (_name, sql, response, expected) => {
+      const { store, id, tab, results } = await run(sql, response);
+      const grids = results.flatMap((result, index) => (result.columns.length && !result.execution_error ? [index] : []));
+      expect(grids).toHaveLength(expected.length);
+      for (const [position, index] of grids.entries()) {
+        store.setActiveResultIndex(id, index);
+        const source = expected[position]!;
+        // Refresh, paging and sorting run this SQL.
+        expect(queryResultExecutionSql(tab)).toBe(source ?? "");
+        const request = await store.buildQueryResultExportRequest(id, { exportId: "x", filePath: "x.csv", format: "csv" });
+        expect(request?.sql).toBe(source ?? undefined);
+        if (source === null) await expect(store.fetchTabResultForExport(id)).rejects.toThrow(i18n.global.t("grid.resultSourceAmbiguous"));
+      }
       expect(api.executeMulti).not.toHaveBeenCalled();
     });
 
-    it.each([
-      ["the first grid of a block without writes", readingBlock, [grid(1), grid(2)], 0, readingBlock],
-      ["a block that only mentions writes", quotedBlock, [grid(1)], 0, quotedBlock],
-      ["a query with a merge join hint", mergeJoin, [grid(1)], 0, mergeJoin],
-      ["the first grid of a procedure", "EXEC dbo.two_grids", [grid(1), grid(2)], 0, "EXEC dbo.two_grids"],
-      ["the first grid of a procedure that reports a row count", "EXEC dbo.report", [count(), grid(1)], 1, undefined],
-      ["a query after a procedure with one result", "EXEC dbo.refresh;\nSELECT id FROM dbo.a", [count(), grid(1)], 1, "SELECT id FROM dbo.a"],
-      ["a query after a block that returned nothing", `${readingBlock};\nSELECT id FROM dbo.b`, [grid(3)], 0, undefined],
-      ["a query after a procedure that returned nothing", "EXEC dbo.silent;\nSELECT id FROM dbo.b", [grid(3)], 0, undefined],
-      ["a grid of a procedure before a failed batch", "EXEC dbo.report;\nGO\nSELECT bad;\nGO\nSELECT 3", [grid(1), { ...grid(0), execution_error: true }], 0, "EXEC dbo.report"],
-      ["a query before a block", `SELECT id FROM dbo.b;\n${readingBlock}`, [grid(3), grid(1), grid(2)], 0, "SELECT id FROM dbo.b"],
-    ])("still exports %s", async (_name, sql, response, index, sourceStatement) => {
-      const { store, id, results } = await run(sql, response);
-      store.setActiveResultIndex(id, index);
-      expect(results[index]!.sourceStatement).toBe(sourceStatement);
-      expect(store.captureQueryResultExportRequest(id)).toBeDefined();
+    it.each([true, false])("follows USE after a statement that returned nothing (cut off: %s)", async (truncated) => {
+      const { tab, results } = await run(`EXEC dbo.silent;\nUSE other;\n${a}`, [message(), grid(truncated)]);
+      expect(tab.database).toBe("other");
+      if (!truncated) return;
+      expect(results[1]).toMatchObject({ sourceStatement: a, sourceExecutionTarget: { database: "other" } });
     });
 
-    it("exports complete grids from the rows already loaded", async () => {
-      const write = "INSERT INTO dbo.audit OUTPUT inserted.id VALUES (1)";
-      const single = await run(write, [grid(1, false)]);
-      expect(single.tab.result?.sourceStatement).toBe(write);
-      expect((await single.store.fetchTabResultForExport(single.id))?.rows).toEqual([[1]]);
+    it("keeps the comment name of a write it will not run again", async () => {
+      const { results } = await run("-- Removed rows\nDELETE dbo.audit OUTPUT deleted.id", [grid()]);
+      expect(results[0]).toMatchObject({ sourceLabel: "Removed rows", sourceStatementAmbiguous: true });
+      expect(results[0]!.sourceStatement).toBeUndefined();
+    });
+
+    // Counting DROP, CREATE, DECLARE or INSERT as a result would refresh that statement instead of the query.
+    it.each([`DROP TABLE IF EXISTS dbo.copy;\nCREATE TABLE dbo.copy (id INT);\n${a}`, `DROP TABLE IF EXISTS #ids;\n${a};\n${b}`, `DROP TABLE IF EXISTS #ids;\nINSERT INTO dbo.audit VALUES (1);\n${a}`, `DECLARE @n INT;\nINSERT INTO dbo.audit VALUES (1);\n${mergeJoin}`])(
+      "does not guess the source of complete grids in %s",
+      async (sql) => {
+        const { tab, results } = await run(sql, sql.includes(b) ? [grid(false), grid(false)] : [grid(false)]);
+        for (const result of results) expect(result).toMatchObject({ sourceStatementAmbiguous: true });
+        expect(results.some((result) => result.sourceStatement)).toBe(false);
+        expect(queryResultExecutionSql(tab)).toBe("");
+      },
+    );
+
+    it("leaves complete grids as they are and exports their loaded rows", async () => {
+      const { store, id, results } = await run(`EXEC dbo.list;\n${a};\nDELETE dbo.audit OUTPUT deleted.id`, [grid(false), grid(false), grid(false)]);
+      expect(results.map((result) => result.sourceStatement)).toEqual(["EXEC dbo.list", a, "DELETE dbo.audit OUTPUT deleted.id"]);
+      expect(results.some((result) => result.sourceStatementAmbiguous)).toBe(false);
+      store.setActiveResultIndex(id, 2);
+      expect((await store.fetchTabResultForExport(id))?.rows).toEqual([[1]]);
       expect(api.executeMulti).not.toHaveBeenCalled();
-    });
-
-    it("does not name a grid of a block after the next query", async () => {
-      const { results } = await run(`${writingBlock};\nSELECT id FROM dbo.b`, [count(), grid(1, false), grid(2, false)]);
-      expect(results.map((result) => result.sourceStatement)).toEqual([writingBlock, undefined, undefined]);
     });
   });
 

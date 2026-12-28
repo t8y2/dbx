@@ -1,3 +1,4 @@
+use super::ROW_BATCH_TARGET_BYTES;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -43,8 +44,6 @@ use delimited_reader::DelimitedReader;
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 50;
 pub const DEFAULT_BATCH_SIZE: usize = 500;
-// Soft limit on decoded CSV/TSV batches. SQL packet limits still apply after escaping.
-const DELIMITED_BATCH_TARGET_BYTES: usize = 8 * 1024 * 1024;
 pub const CREATE_TABLE_INFERENCE_ROWS: usize = 100;
 /// 分隔文本、`.sql` 脚本与 JSON 都已改为流式解析，不再受体积上限约束；
 /// `.xlsx`/`.xlsm` 的预览与导入同样按增量方式读取工作表；
@@ -1574,66 +1573,24 @@ pub fn parse_json_bytes_with_options(
         return Err(JSON_IMPORT_ARRAY_ROWS_REQUIRED.to_string());
     }
 
-    if all_objects {
-        let mut columns = Vec::new();
+    let (layout, columns) = if all_objects {
+        let mut scan = JsonStreamScan::default();
         for item in &items {
-            if let Some(obj) = item.as_object() {
-                for key in obj.keys() {
-                    if !columns.contains(key) {
-                        columns.push(key.clone());
-                    }
-                }
-            }
+            scan.push_object_row(item.as_object().expect("checked object JSON row"));
         }
-        if columns.is_empty() {
-            return Err(JSON_IMPORT_NO_COLUMNS.to_string());
-        }
-        let rows = items
-            .iter()
-            .take(preview_limit)
-            .map(|item| {
-                let obj = item.as_object().expect("checked object JSON row");
-                columns
-                    .iter()
-                    .map(|column| obj.get(column).cloned().unwrap_or(serde_json::Value::Null))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        return Ok(ParsedImportFile {
-            columns,
-            rows,
-            total_rows: items.len(),
-            sql_hex_literals: false,
-            effective_encoding: None,
-        });
+        (JsonRowLayout::Objects, scan.columns)
+    } else if all_arrays {
+        let width = items.iter().filter_map(|item| item.as_array().map(Vec::len)).max().unwrap_or(0);
+        (JsonRowLayout::Arrays, (1..=width).map(|index| format!("column_{index}")).collect())
+    } else {
+        return Err(JSON_IMPORT_MIXED_ROW_SHAPES.to_string());
+    };
+    if columns.is_empty() {
+        return Err(JSON_IMPORT_NO_COLUMNS.to_string());
     }
-
-    if all_arrays {
-        let max_cols = items.iter().filter_map(|item| item.as_array().map(|row| row.len())).max().unwrap_or(0);
-        if max_cols == 0 {
-            return Err(JSON_IMPORT_NO_COLUMNS.to_string());
-        }
-        let columns = (0..max_cols).map(|index| format!("column_{}", index + 1)).collect::<Vec<_>>();
-        let rows = items
-            .iter()
-            .take(preview_limit)
-            .map(|item| {
-                let arr = item.as_array().expect("checked array JSON row");
-                (0..max_cols)
-                    .map(|index| arr.get(index).cloned().unwrap_or(serde_json::Value::Null))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        return Ok(ParsedImportFile {
-            columns,
-            rows,
-            total_rows: items.len(),
-            sql_hex_literals: false,
-            effective_encoding: None,
-        });
-    }
-
-    Err(JSON_IMPORT_MIXED_ROW_SHAPES.to_string())
+    let total_rows = items.len();
+    let rows = items.into_iter().take(preview_limit).map(|item| project_json_row(item, &columns, layout)).collect();
+    Ok(ParsedImportFile { columns, rows, total_rows, sql_hex_literals: false, effective_encoding: None })
 }
 
 pub fn parse_json_bytes(bytes: &[u8], preview_limit: usize) -> Result<ParsedImportFile, String> {
@@ -1670,7 +1627,8 @@ struct JsonStreamScan {
 impl JsonStreamScan {
     fn push_object_row(&mut self, object: &serde_json::Map<String, serde_json::Value>) {
         for key in object.keys() {
-            if self.seen_columns.insert(key.clone()) {
+            if !self.seen_columns.contains(key) {
+                self.seen_columns.insert(key.clone());
                 self.columns.push(key.clone());
             }
         }
@@ -1863,21 +1821,17 @@ fn json_scan_layout_and_columns(scan: &JsonStreamScan) -> Result<(JsonRowLayout,
 }
 
 /// 把一行原始 JSON 元素投影到最终列清单（缺失补 `null`，多余截断）。
-fn project_json_row(value: &serde_json::Value, columns: &[String], layout: JsonRowLayout) -> Vec<serde_json::Value> {
-    match layout {
-        JsonRowLayout::Objects => {
-            let object = value.as_object();
-            columns
-                .iter()
-                .map(|column| object.and_then(|object| object.get(column)).cloned().unwrap_or(serde_json::Value::Null))
-                .collect()
+fn project_json_row(value: serde_json::Value, columns: &[String], layout: JsonRowLayout) -> Vec<serde_json::Value> {
+    use serde_json::Value;
+    match (layout, value) {
+        (JsonRowLayout::Objects, Value::Object(mut object)) => {
+            columns.iter().map(|column| object.get_mut(column).map(Value::take).unwrap_or(Value::Null)).collect()
         }
-        JsonRowLayout::Arrays => {
-            let array = value.as_array();
-            (0..columns.len())
-                .map(|index| array.and_then(|row| row.get(index)).cloned().unwrap_or(serde_json::Value::Null))
-                .collect()
+        (JsonRowLayout::Arrays, Value::Array(mut row)) => {
+            row.resize(columns.len(), Value::Null);
+            row
         }
+        _ => vec![Value::Null; columns.len()],
     }
 }
 
@@ -1889,7 +1843,7 @@ fn parse_json_file_streaming(
 ) -> Result<ParsedImportFile, String> {
     let (scan, preview_rows) = scan_json_file_rows(path, options, preview_limit, None)?;
     let (layout, columns) = json_scan_layout_and_columns(&scan)?;
-    let rows = preview_rows.iter().map(|value| project_json_row(value, &columns, layout)).collect::<Vec<_>>();
+    let rows = preview_rows.into_iter().map(|value| project_json_row(value, &columns, layout)).collect::<Vec<_>>();
     Ok(ParsedImportFile {
         columns,
         rows,
@@ -2852,6 +2806,7 @@ struct JsonImportRowStream {
 impl JsonImportRowStream {
     async fn open(path: &str, options: &TableImportParseOptions, batch_size: usize) -> Result<Self, String> {
         let bytes_read = Arc::new(AtomicU64::new(0));
+        let started = std::time::Instant::now();
         let scan_path = path.to_string();
         let scan_options = options.clone();
         let scan_bytes_read = bytes_read.clone();
@@ -2861,6 +2816,13 @@ impl JsonImportRowStream {
         .await
         .map_err(|error| error.to_string())??;
         let (layout, columns) = json_scan_layout_and_columns(&scan)?;
+        log::debug!(
+            "JSON import scan rows={} columns={} bytes={} elapsed_ms={}",
+            scan.total_rows,
+            columns.len(),
+            bytes_read.load(Ordering::Relaxed),
+            started.elapsed().as_millis()
+        );
 
         let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Vec<Vec<serde_json::Value>>, String>>(2);
         let producer_path = path.to_string();
@@ -2892,12 +2854,25 @@ fn stream_json_rows_to_channel(
 ) {
     let batch_size = batch_size.max(1);
     let mut pending: Vec<Vec<serde_json::Value>> = Vec::with_capacity(batch_size);
+    let mut pending_bytes = 0usize;
+    let mut first_batch = Some(std::time::Instant::now());
+    let mut send = |rows: Vec<Vec<serde_json::Value>>, estimated_bytes: usize| {
+        if let Some(started) = first_batch.take() {
+            log::debug!(
+                "JSON import projection first_batch_rows={} estimated_bytes={estimated_bytes} elapsed_ms={}",
+                rows.len(),
+                started.elapsed().as_millis()
+            );
+        }
+        sender.blocking_send(Ok(rows)).map_err(|_| "JSON import consumer closed before the stream finished".to_string())
+    };
     let result = visit_json_file_rows(path, Some(bytes_read), &mut |value| {
-        pending.push(project_json_row(&value, columns, layout));
-        if pending.len() >= batch_size {
-            sender
-                .blocking_send(Ok(std::mem::take(&mut pending)))
-                .map_err(|_| "JSON import consumer closed before the stream finished".to_string())?;
+        let row = project_json_row(value, columns, layout);
+        pending_bytes += super::row_payload_bytes(&row);
+        pending.push(row);
+        if pending.len() >= batch_size || pending_bytes >= ROW_BATCH_TARGET_BYTES {
+            send(std::mem::take(&mut pending), pending_bytes)?;
+            pending_bytes = 0;
             pending = Vec::with_capacity(batch_size);
         }
         Ok(())
@@ -2905,7 +2880,7 @@ fn stream_json_rows_to_channel(
     match result {
         Ok(()) if pending.is_empty() => {}
         Ok(()) => {
-            let _ = sender.blocking_send(Ok(pending));
+            let _ = send(pending, pending_bytes);
         }
         Err(error) => {
             let _ = sender.blocking_send(Err(error));
@@ -4767,17 +4742,13 @@ impl XlsxStreamRowsState {
         self.row_range.last_data_row.is_some_and(|last| absolute_row > last)
     }
 
-    fn is_text_source_column(
-        &mut self,
-        absolute_row: usize,
-        absolute_column: usize,
-        text_source_columns: &HashSet<String>,
-    ) -> bool {
-        let _ = self.ensure_column_range(absolute_row, absolute_column);
-        absolute_column
-            .checked_sub(self.start_column)
-            .and_then(|offset| self.columns.get(offset))
-            .is_some_and(|column| text_source_columns.contains(column))
+    fn is_text_source_column(&self, absolute_column: usize, text_source_columns: &HashSet<String>) -> bool {
+        let offset = absolute_column - self.start_column;
+        if self.columns.is_empty() {
+            // Without a title row, the first data row is decoded before its column names are emitted.
+            return text_source_columns.contains(&format!("column_{}", offset + 1));
+        }
+        self.columns.get(offset).is_some_and(|column| text_source_columns.contains(column))
     }
 
     fn push_cell(
@@ -5065,7 +5036,14 @@ fn stream_xlsx_rows_to_channel_with_control(
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
                 if let Some((row, column)) = current_position.take() {
                     if row >= min_import_row && !rows.selected_range_finished(row) {
-                        let format_as_text = rows.is_text_source_column(row, column, &text_source_columns);
+                        rows.ensure_column_range(row, column)?;
+                        if rows.current_row != Some(row) {
+                            // Finalize the title row before deciding how to decode the first data cell.
+                            rows.flush_current_row(progress)?;
+                        }
+                        let format_as_text = row >= row_range.data_start_row
+                            && !text_source_columns.is_empty()
+                            && rows.is_text_source_column(column, &text_source_columns);
                         let value = xlsx_stream_cell_value(
                             &current_cell,
                             &mut shared_strings,
@@ -5519,6 +5497,154 @@ fn compile_import_plan(
         })
         .collect::<Vec<_>>();
     Ok(CompiledImportPlan { column_sources, target_columns, column_types, sql_hex_literals: false })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableImportSqlPreviewRequest {
+    pub connection_id: String,
+    pub database: String,
+    pub file_path: String,
+    pub source_format: Option<TableImportSourceFormat>,
+    #[serde(default)]
+    pub parse_options: TableImportParseOptions,
+    pub schema: String,
+    pub table: String,
+    pub mappings: Vec<TableImportColumnMapping>,
+    pub target_column_types: Vec<(String, String)>,
+    pub primary_key_columns: Vec<String>,
+    pub mode: TableImportMode,
+    pub conflict_policy: TableImportConflictPolicy,
+    pub batch_size: usize,
+    pub date_time_format: Option<String>,
+}
+
+async fn parse_import_write_sample(request: &TableImportSqlPreviewRequest) -> Result<ParsedImportFile, String> {
+    const SAMPLE_LIMIT: usize = 10;
+    let format = effective_source_format(&request.file_path, request.source_format)?;
+    if format.is_delimited() {
+        let path = request.file_path.clone();
+        let mut options = request.parse_options.clone();
+        return tokio::task::spawn_blocking(move || {
+            let (encoding, _) = resolve_and_validate_text_encoding_from_file(&path, options.encoding, |_| {})?;
+            options.encoding = Some(encoding);
+            parse_delimited_preview_file_with_options(&path, format, &options, SAMPLE_LIMIT)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+
+    let text_columns = textual_source_columns_for_import(&request.mappings, &request.target_column_types);
+    if format == TableImportSourceFormat::Excel && excel_path_streams_incrementally(&request.file_path) {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+        let path = request.file_path.clone();
+        let options = request.parse_options.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let producer_cancelled = cancelled.clone();
+        let producer = tokio::task::spawn_blocking(move || {
+            stream_xlsx_rows_to_channel_with_control(
+                &path,
+                &options,
+                SAMPLE_LIMIT,
+                None,
+                text_columns,
+                false,
+                sender,
+                producer_cancelled,
+            )
+        });
+        let mut columns = Vec::new();
+        while let Some(message) = receiver.recv().await {
+            match message? {
+                XlsxStreamMessage::Header(header) => columns = header,
+                XlsxStreamMessage::Rows(rows) => {
+                    cancelled.store(true, Ordering::Release);
+                    return Ok(ParsedImportFile {
+                        columns,
+                        total_rows: rows.len(),
+                        rows,
+                        sql_hex_literals: false,
+                        effective_encoding: None,
+                    });
+                }
+                XlsxStreamMessage::Progress(_) | XlsxStreamMessage::Done => {}
+            }
+        }
+        producer.await.map_err(|error| error.to_string())??;
+        return Err("Import file has no data rows in the selected row range".to_string());
+    }
+
+    parse_import_file_with_options_and_text_columns(
+        &request.file_path,
+        Some(format),
+        &request.parse_options,
+        SAMPLE_LIMIT,
+        text_columns,
+    )
+    .await
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableImportSqlPreview {
+    pub sql: String,
+    pub sample_rows: usize,
+}
+
+pub async fn preview_table_import_write_sql(
+    state: &AppState,
+    request: &TableImportSqlPreviewRequest,
+) -> Result<TableImportSqlPreview, String> {
+    let db_type = crate::transfer::get_db_type(state, &request.connection_id).await?;
+    if !matches!(db_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::Sqlite) {
+        return Err("This target does not support an import SQL preview.".into());
+    }
+    if request.table.trim().is_empty() {
+        return Err("Import SQL preview requires a target table.".into());
+    }
+    validate_update_existing_target(request.conflict_policy, &db_type, false)?;
+    let sample = parse_import_write_sample(request).await?;
+    let plan = compile_import_plan(&sample.columns, &request.mappings, &request.target_column_types)?;
+    let hard_sql_bytes = if db_type == DatabaseType::Mysql {
+        let pool_key = state.get_or_create_pool(&request.connection_id, Some(&request.database)).await?;
+        mysql_import_sql_hard_limit(state, &pool_key).await
+    } else {
+        None
+    };
+
+    let batch_size = effective_import_batch_size(
+        &db_type,
+        if request.batch_size == 0 { DEFAULT_BATCH_SIZE } else { request.batch_size },
+    );
+    let mut statements = Vec::new();
+    if matches!(request.mode, TableImportMode::Truncate) {
+        // Show the cleanup statement without turning an incomplete sample into
+        // a script that clears the whole destination before inserting it.
+        let truncate = truncate_sql(&request.table, &request.schema, &db_type);
+        statements.push(format!("-- {}", truncate.replace('\n', "\n-- ")));
+    }
+    for (index, rows) in sample.rows.chunks(batch_size).enumerate() {
+        let batches = build_import_insert_batches_with_plan(
+            rows,
+            &plan,
+            &request.table,
+            &request.schema,
+            &db_type,
+            false,
+            request.conflict_policy,
+            &request.primary_key_columns,
+            request.date_time_format.as_deref(),
+            hard_sql_bytes,
+            index * batch_size,
+        )?;
+        statements.extend(batches.into_iter().map(|batch| batch.sql));
+    }
+    let sql = statements
+        .into_iter()
+        .map(|sql| format!("{};", sql.trim_end().trim_end_matches(';')))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Ok(TableImportSqlPreview { sql, sample_rows: sample.rows.len() })
 }
 
 pub fn build_import_insert_batch_from_rows(
@@ -9115,7 +9241,7 @@ where
         let producer_options = streaming_options.clone();
         // Limit buffered data for the larger defaults without changing other targets' batch boundaries.
         let target_batch_bytes =
-            if default_batch_size > DEFAULT_BATCH_SIZE { DELIMITED_BATCH_TARGET_BYTES } else { usize::MAX };
+            if default_batch_size > DEFAULT_BATCH_SIZE { ROW_BATCH_TARGET_BYTES } else { usize::MAX };
         let producer = tokio::task::spawn_blocking(move || {
             stream_delimited_rows_to_channel(
                 &path,
@@ -12391,7 +12517,7 @@ second</t></si>
             TableImportSourceFormat::Csv,
             &options,
             2,
-            DELIMITED_BATCH_TARGET_BYTES,
+            ROW_BATCH_TARGET_BYTES,
             sender,
         )
         .unwrap();
@@ -12476,7 +12602,7 @@ second</t></si>
             TableImportSourceFormat::Csv,
             &options,
             500,
-            DELIMITED_BATCH_TARGET_BYTES,
+            ROW_BATCH_TARGET_BYTES,
             sender,
         )
         .unwrap();
@@ -12551,7 +12677,7 @@ second</t></si>
             TableImportSourceFormat::Delimited,
             &options,
             2,
-            DELIMITED_BATCH_TARGET_BYTES,
+            ROW_BATCH_TARGET_BYTES,
             sender,
         )
         .unwrap();
@@ -12770,6 +12896,25 @@ second</t></si>
     }
 
     /// 导入行来源按批产出，不把整个 JSON 文件的行同时留在内存里。
+    #[tokio::test]
+    async fn streaming_json_import_splits_wide_rows_without_losing_late_columns() {
+        let text = "x".repeat(ROW_BATCH_TARGET_BYTES);
+        let body = format!(r#"[{{"a":["{text}"]}},{{"b":2}}]"#);
+        let path = json_streaming_fixture("wide", body.as_bytes());
+        let mut stream = JsonImportRowStream::open(&path, &TableImportParseOptions::default(), 10).await.unwrap();
+        assert_eq!(stream.columns, ["a", "b"]);
+        let first = stream.receiver.recv().await.unwrap().unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0][0][0].as_str(), Some(text.as_str()));
+        assert!(first[0][1].is_null());
+        assert_eq!(
+            stream.receiver.recv().await.unwrap().unwrap(),
+            vec![vec![serde_json::Value::Null, serde_json::json!(2)]]
+        );
+        assert!(stream.receiver.recv().await.is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[tokio::test]
     async fn streaming_json_import_source_batches_rows() {
         let body = br#"[{"id":1,"name":"Ada"},{"id":2},{"id":3,"name":"Grace"},{"id":4,"name":"Linus"}]"#;

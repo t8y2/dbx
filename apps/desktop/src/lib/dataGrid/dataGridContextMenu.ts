@@ -314,6 +314,7 @@ export function createDataGridCellContextMenuItems(options: {
   labels: Record<"cellDetails" | "columnDetails" | "rowDetails" | "setNull" | "bulkEdit" | "transpose", string>;
   icons: Pick<DataGridContextMenuIcons, "cellDetails" | "columnDetails" | "rowDetails" | "setNull" | "bulkEdit" | "transpose">;
   actions: Record<"cellDetails" | "columnDetails" | "rowDetails" | "setNull" | "bulkEdit" | "transpose", () => void>;
+  shortcuts?: Partial<Record<"cellDetails" | "rowDetails", string>>;
   binaryTextPreviewItem?: DataGridContextMenuItem | null;
   pluginDecodeItem?: DataGridContextMenuItem | null;
   importItem?: DataGridContextMenuItem | null;
@@ -328,7 +329,7 @@ export function createDataGridCellContextMenuItems(options: {
   const items: DataGridContextMenuItem[] = [];
   if (options.hasCell) {
     if (options.hasColumn) {
-      items.push({ cellMenuActionId: "cellDetails", label: options.labels.cellDetails, action: options.actions.cellDetails, icon: options.icons.cellDetails });
+      items.push({ cellMenuActionId: "cellDetails", label: options.labels.cellDetails, action: options.actions.cellDetails, icon: options.icons.cellDetails, shortcut: options.shortcuts?.cellDetails });
       if (options.binaryTextPreviewItem) items.push({ ...options.binaryTextPreviewItem, cellMenuActionId: "binaryText" });
       if (options.pluginDecodeItem) items.push({ ...options.pluginDecodeItem, cellMenuActionId: "pluginDecode" });
       if (options.importItem) items.push({ ...options.importItem, cellMenuActionId: "binaryImport" });
@@ -336,7 +337,7 @@ export function createDataGridCellContextMenuItems(options: {
       if (options.foreignKeyItem) items.push({ ...options.foreignKeyItem, cellMenuActionId: "foreignKey" });
       items.push({ cellMenuActionId: "columnDetails", label: options.labels.columnDetails, action: options.actions.columnDetails, icon: options.icons.columnDetails });
     }
-    items.push({ cellMenuActionId: "rowDetails", label: options.labels.rowDetails, action: options.actions.rowDetails, icon: options.icons.rowDetails }, { label: "", separator: true });
+    items.push({ cellMenuActionId: "rowDetails", label: options.labels.rowDetails, action: options.actions.rowDetails, icon: options.icons.rowDetails, shortcut: options.shortcuts?.rowDetails }, { label: "", separator: true });
   }
   if (!options.headerColumn) items.push({ ...options.copySubmenu, cellMenuActionId: "copy" });
   if (options.pasteCellItem) items.push({ ...options.pasteCellItem, cellMenuActionId: "paste" });

@@ -364,6 +364,11 @@ export default withEnglishFallback({
     multiDbExecute: "Çoklu veritabanı yürütme",
   },
   multiDbExecute: {
+    scriptRequired: "Bağlantı yönergeleri içeren betiğin tamamını çoklu veritabanı yürütme ile inceleyin.",
+    scriptInvalid: "Her bölüme ayrı bir satırda -- {'@'}dbx connection=ad ile başlayın. Bölümler arasında deyimleri noktalı virgülle bitirin.",
+    scriptConnection: "Bağlantı adı bulunamadı, birden çok bağlantıyla eşleşiyor veya değişti. Betiği denetleyip yeniden açın.",
+    scriptReview: "Betiğin tamamı bu sırayla çalışır. Her bölüm bağımsızdır. Başka bir bağlantıda geri alma, onaylanan değişiklikleri geri almaz.",
+    scriptContinue: "Başarısız veya atlanan bölümden sonra devam et",
     manualTransaction: "Manuel işlem",
     manualWarning: "Her hedef ayrı bir işlem kullanır ve ayrı ayrı onaylanır veya geri alınır. Veritabanları arası onaylama atomik değildir. DDL ve açık işlem komutları kendiliğinden onaylayabilir. İptal, geri almadan önce etkin ifadenin bitmesini bekler.",
     pendingCommit: "Onay bekleniyor",

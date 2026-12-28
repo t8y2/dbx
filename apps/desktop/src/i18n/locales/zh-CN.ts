@@ -1158,6 +1158,11 @@ export default withEnglishFallback({
     multiDbExecute: "多库执行",
   },
   multiDbExecute: {
+    scriptRequired: "脚本含连接指令，请用“多库执行”预览整个脚本。",
+    scriptInvalid: "每段 SQL 前请单独写一行 -- {'@'}dbx connection=连接名，段间用分号结束语句。",
+    scriptConnection: "连接名不存在、重名或已变更。请核对脚本后重新打开。",
+    scriptReview: "按以下顺序执行整个脚本。每段独立执行，已提交的更改无法随其他连接回滚。",
+    scriptContinue: "出错或跳过后继续下一段",
     manualTransaction: "手动事务",
     manualWarning: "每个目标使用独立事务，分别提交或回滚，不保证多个数据库一起提交成功。DDL 和显式事务语句可能自行提交。取消时会等待当前语句结束再回滚。",
     pendingCommit: "待提交",

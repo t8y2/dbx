@@ -3,7 +3,7 @@ import type { SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
 import { isSqlIdentifierPart } from "@/lib/sql/sqlIdentifierCharacters";
 import { cursorBelongsToTrailingStatementDelimiter } from "@/lib/sql/statementDelimiter";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
-import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import { matchDollarQuoteTag, tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
 import { readSqlBracedParameterAt, type SqlParameterOptions } from "@/lib/sql/sqlParameters";
@@ -426,6 +426,11 @@ function isAsciiAlphanumeric(ch: string): boolean {
   return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9");
 }
 
+type SqlLineCommentOptions = SqlParameterOptions & {
+  hashLineComments?: boolean;
+  dashCommentAt?: (input: string, index: number) => boolean;
+};
+
 /**
  * Parse the SQL document into top-level statement ranges delimited by `;`.
  *
@@ -436,7 +441,12 @@ function isAsciiAlphanumeric(ch: string): boolean {
  * only the statement text (the trailing semicolon and inter-statement
  * whitespace are excluded so editor highlights stay tight).
  */
-export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): RawStatement[] {
+export function splitSqlStatementRanges(
+  sql: string,
+  databaseType?: DatabaseType,
+  parameterOptions?: SqlLineCommentOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; bracketIdentifiers?: boolean },
+  mysqlDelimiterCommands?: MysqlDelimiterCommand[],
+): RawStatement[] {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (isHttpJsonRestDatabaseType(databaseType)) {
     const requests = splitElasticsearchRestRequestRanges(sql);
@@ -446,7 +456,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
   const statements: RawStatement[] = [];
   const len = sql.length;
   const supportsDelimiterCommands = databaseType === "mysql";
-  const backslashEscapes = allowsBackslashStringEscape(databaseType);
+  const backslashEscapes = parameterOptions?.backslashEscapes ?? allowsBackslashStringEscape(databaseType);
 
   let statementStart = -1;
   let statementEnd = -1;
@@ -630,6 +640,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
 
     if (state === "double") {
       markContent(i);
+      if (parameterOptions?.backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        continue;
+      }
       if (ch === '"') {
         if (next === '"') {
           i += 2;
@@ -697,18 +711,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     }
 
     // Line comments consume up to (and including) the newline.
-    if ((ch === "-" && next === "-") || sqlStartsSlashLineComment(sql, i, databaseType, parameterOptions?.syntaxDialect)) {
+    if (startsLineComment(sql, i, databaseType, parameterOptions)) {
       pendingMysqlDirectiveStart = -1;
       pendingMysqlDirectiveLineEnd = -1;
-      const newline = sql.indexOf("\n", i);
-      i = newline === -1 ? len : newline + 1;
-      continue;
-    }
-    if (startsHashLineComment(sql, i, databaseType, parameterOptions)) {
-      pendingMysqlDirectiveStart = -1;
-      pendingMysqlDirectiveLineEnd = -1;
-      const newline = sql.indexOf("\n", i);
-      i = newline === -1 ? len : newline + 1;
+      i = nextLineStart(sql, findLineEnd(sql, i));
       continue;
     }
     // Consume the complete comment, including nested blocks in supporting dialects.
@@ -739,7 +745,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       continue;
     }
 
-    if (isOracleLikeDatabase(databaseType, parameterOptions) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
+    if ((databaseType === "firebird" || isOracleLikeDatabase(databaseType, parameterOptions)) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
       const altEnd = readOracleAlternativeQuoteEnd(sql, i);
       if (altEnd !== undefined) {
         markContent(i);
@@ -767,7 +773,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       i += 1;
       continue;
     }
-    if (ch === "[" && usesBracketIdentifierQuotes(databaseType)) {
+    if (ch === "[" && parameterOptions?.bracketIdentifiers !== false && usesBracketIdentifierQuotes(databaseType)) {
       markContent(i);
       state = "bracket";
       i += 1;
@@ -775,14 +781,14 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     }
     // Postgres dollar quoting: $tag$ ... $tag$ (tag may be empty, i.e. $$)
     if (!customDelimiter && ch === "$") {
-      const tagMatch = /^\$[A-Za-z_0-9]*\$/.exec(sql.slice(i));
+      const tagMatch = (parameterOptions?.dollarQuoteTagAt ?? matchDollarQuoteTag)(sql, i);
       if (tagMatch) {
         markContent(i);
         if ((databaseType === "gaussdb" || isOpenGaussOracleCompatibility(databaseType, parameterOptions)) && statementStart !== -1 && startsWithPostgresDollarQuotedRoutinePrefix(sql.slice(statementStart, i), databaseType)) {
           postgresDollarQuotedRoutine = true;
         }
-        dollarTag = tagMatch[0].slice(1, -1);
-        i += tagMatch[0].length;
+        dollarTag = tagMatch.slice(1, -1);
+        i += tagMatch.length;
         state = "dollar";
         continue;
       }
@@ -2211,8 +2217,12 @@ function skipBalancedParens(sql: string, pos: number, databaseType?: DatabaseTyp
   return null;
 }
 
-export function startsLineComment(sql: string, pos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
-  return (sql[pos] === "-" && sql[pos + 1] === "-") || sqlStartsSlashLineComment(sql, pos, databaseType, parameterOptions?.syntaxDialect) || startsHashLineComment(sql, pos, databaseType, parameterOptions);
+export function startsLineComment(sql: string, pos: number, databaseType?: DatabaseType, parameterOptions?: SqlLineCommentOptions): boolean {
+  return (
+    (sql[pos] === "-" && sql[pos + 1] === "-" && (parameterOptions?.dashCommentAt?.(sql, pos) ?? true)) ||
+    sqlStartsSlashLineComment(sql, pos, databaseType, parameterOptions?.syntaxDialect) ||
+    (parameterOptions?.hashLineComments !== false && startsHashLineComment(sql, pos, databaseType, parameterOptions))
+  );
 }
 
 export function startsHashLineComment(sql: string, pos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
@@ -2427,6 +2437,7 @@ function isOpenGaussOracleCompatibility(databaseType?: DatabaseType, options?: S
 }
 
 export function statementParsingDatabaseType(databaseType?: DatabaseType, options?: SqlParameterOptions): DatabaseType | undefined {
+  if (options?.rangeDialect) return options.rangeDialect;
   if (databaseType === "jdbc") {
     switch (options?.syntaxDialect) {
       case "mysql":
@@ -2510,7 +2521,7 @@ function isFirebirdRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
   return databaseType === "firebird";
 }
 
-function isSqliteTriggerBlockDatabase(databaseType?: DatabaseType): boolean {
+export function isSqliteTriggerBlockDatabase(databaseType?: DatabaseType): boolean {
   return databaseType === "sqlite" || databaseType === "rqlite" || databaseType === "turso" || databaseType === "cloudflare-d1";
 }
 
@@ -2518,7 +2529,7 @@ function isFirebirdRoutineBlockStatement(sql: string, databaseType?: DatabaseTyp
   return isFirebirdRoutineBlockDatabase(databaseType) && startsWithFirebirdRoutineBlock(sql);
 }
 
-function isMysqlRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
+export function isMysqlRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
   return !!databaseType && MYSQL_ROUTINE_BLOCK_DATABASES.has(databaseType);
 }
 
@@ -2647,7 +2658,7 @@ const MYSQL_ROUTINE_WORD_RE = /[A-Za-z_][\w$]*/y;
  */
 function mysqlRoutineTokens(
   sql: string,
-  parameterOptions?: SqlParameterOptions,
+  parameterOptions?: SqlLineCommentOptions,
   fromIndex = 0,
   toIndex = sql.length,
   initialState: MysqlRoutineLexState = "none",
@@ -2721,12 +2732,8 @@ function mysqlRoutineTokens(
       continue;
     }
 
-    if ((ch === "-" && next === "-") || sqlStartsSlashLineComment(sql, i, databaseType, parameterOptions?.syntaxDialect)) {
-      state = "lineComment";
-      i += 2;
-      continue;
-    }
-    if (startsHashLineComment(sql, i, databaseType, parameterOptions)) {
+    // Use the outer scanner's comment policy so 1--1; cannot hide END.
+    if (startsLineComment(sql, i, databaseType, parameterOptions)) {
       state = "lineComment";
       i += 1;
       continue;

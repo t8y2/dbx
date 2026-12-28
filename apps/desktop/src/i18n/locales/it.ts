@@ -1004,6 +1004,11 @@ export default withEnglishFallback({
     hideRightToolbarLabels: "Nascondi le etichette della barra degli strumenti a destra",
   },
   multiDbExecute: {
+    scriptRequired: "Usa l’esecuzione su più database per controllare l’intero script con direttive di connessione.",
+    scriptInvalid: "Inizia ogni sezione con -- {'@'}dbx connection=nome su una riga separata. Termina le istruzioni tra sezioni con punto e virgola.",
+    scriptConnection: "Un nome di connessione è assente, ambiguo o cambiato. Verifica e riapri lo script.",
+    scriptReview: "L’intero script verrà eseguito in questo ordine. Ogni sezione è indipendente. Un rollback su un’altra connessione non annulla le modifiche confermate.",
+    scriptContinue: "Continua dopo una sezione non riuscita o ignorata",
     manualTransaction: "Transazione manuale",
     manualWarning: "Ogni destinazione usa una transazione indipendente, confermata o annullata separatamente. I commit tra database non sono atomici. DDL e comandi espliciti possono eseguire commit autonomi. La cancellazione attende la fine dell'istruzione attiva prima del rollback.",
     pendingCommit: "In attesa di commit",

@@ -994,6 +994,11 @@ export default withEnglishFallback({
     hideRightToolbarLabels: "隱藏右側工具列文字",
   },
   multiDbExecute: {
+    scriptRequired: "腳本含連線指令，請用「多庫執行」預覽整份腳本。",
+    scriptInvalid: "請在每段 SQL 前單獨寫一行 -- {'@'}dbx connection=連線名稱，段落之間以分號結束陳述式。",
+    scriptConnection: "連線名稱不存在、重複或已變更。請核對腳本後重新開啟。",
+    scriptReview: "依下列順序執行整份腳本。每段獨立執行，已提交的變更無法隨其他連線回復。",
+    scriptContinue: "發生錯誤或略過時繼續下一段",
     manualTransaction: "手動交易",
     manualWarning: "每個目標使用獨立交易，分別提交或回復，不保證多個資料庫一起提交成功。DDL 和明確的交易陳述式可能自行提交。取消時會等待目前陳述式結束再回復。",
     pendingCommit: "待提交",

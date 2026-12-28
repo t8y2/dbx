@@ -518,6 +518,11 @@ export default withEnglishFallback({
     multiDbExecute: "Eksekusi multi-database",
   },
   multiDbExecute: {
+    scriptRequired: "Gunakan eksekusi multi-basis data untuk meninjau seluruh skrip dengan arahan koneksi.",
+    scriptInvalid: "Awali tiap bagian dengan -- {'@'}dbx connection=nama pada baris terpisah. Akhiri pernyataan antarbagian dengan titik koma.",
+    scriptConnection: "Nama koneksi tidak ditemukan, ambigu, atau berubah. Periksa dan buka kembali skrip.",
+    scriptReview: "Jalankan seluruh skrip sesuai urutan ini. Tiap bagian berjalan sendiri. Pembatalan pada koneksi lain tidak mengurungkan perubahan yang sudah dikomit.",
+    scriptContinue: "Lanjutkan setelah bagian gagal atau dilewati",
     manualTransaction: "Transaksi manual",
     manualWarning:
       "Setiap target memiliki transaksinya sendiri. Commit dan rollback berlaku untuk satu target pada satu waktu; commit lintas database tidak bersifat atomik. Perintah DDL dan transaksi eksplisit dapat melakukan commit secara independen. Pembatalan menunggu pernyataan aktif selesai sebelum rollback.",

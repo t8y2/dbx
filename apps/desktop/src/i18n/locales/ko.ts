@@ -1013,6 +1013,11 @@ export default withEnglishFallback({
     hideRightToolbarLabels: "오른쪽 도구 모음 텍스트 숨기기",
   },
   multiDbExecute: {
+    scriptRequired: "연결 지시문이 있는 전체 스크립트를 다중 DB 실행에서 검토하세요.",
+    scriptInvalid: "각 구간을 별도 줄의 -- {'@'}dbx connection=연결명 으로 시작하세요. 다음 구간 앞에서 문을 세미콜론으로 끝내세요.",
+    scriptConnection: "연결 이름이 없거나 중복되었거나 변경되었습니다. 스크립트를 확인하고 다시 여세요.",
+    scriptReview: "전체 스크립트를 이 순서로 실행합니다. 각 구간은 독립적이며 다른 연결의 롤백으로 커밋된 변경을 취소할 수 없습니다.",
+    scriptContinue: "실패하거나 건너뛴 구간 다음부터 계속",
     manualTransaction: "수동 트랜잭션",
     manualWarning: "각 대상은 독립된 트랜잭션으로 개별 커밋 또는 롤백합니다. 데이터베이스 간 커밋의 원자성은 보장되지 않습니다. DDL 및 명시적 트랜잭션 문은 자체 커밋할 수 있습니다. 취소하면 실행 중인 문이 끝난 후 롤백합니다.",
     pendingCommit: "커밋 대기",

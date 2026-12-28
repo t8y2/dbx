@@ -172,7 +172,7 @@ import { createQueryEditorExecutionShortcutBindings, createQueryEditorExecutionS
 import { createQueryEditorImeSyllableSpaceGuard } from "@/lib/editor/queryEditorImeSyllableSpaceGuard";
 import { isSchemaAware, isSingleDatabase, supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste, supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
-import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { effectiveDatabaseTypeForConnection, jdbcStatementRangeDialect } from "@/lib/database/jdbcDialect";
 import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
 import {
   extractQualifiedIdentifierPartsAt,
@@ -319,6 +319,7 @@ function sqlStatementParameterOptions() {
     databaseType: kingbaseSqlType.value ?? props.databaseType,
     compatibilityMode,
     syntaxDialect: props.databaseType === "jdbc" ? sqlSyntaxDialect() : undefined,
+    rangeDialect: props.connectionId ? jdbcStatementRangeDialect(connectionStore.getConfig(props.connectionId)) : undefined,
     enabledSyntaxes: enabledSqlParameterSyntaxes(toggles),
   };
 }

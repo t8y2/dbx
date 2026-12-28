@@ -1049,6 +1049,10 @@ pub fn statement_split_database_type(config: &ConnectionConfig) -> DatabaseType 
         DatabaseType::ClickHouse
     } else if let Some(database_type) = crate::schema::jdbc_common_external_driver_database_type(config) {
         database_type
+    } else if config.db_type == DatabaseType::Jdbc
+        && crate::sql::sql_file_parsing_dialect(config, DatabaseType::Jdbc) == DatabaseType::Dameng
+    {
+        DatabaseType::Dameng
     } else {
         config.db_type
     }
@@ -13262,6 +13266,44 @@ for line in sys.stdin:
         let plan = query_execution_plan(sql, Some(DatabaseType::SqlServer), true);
 
         assert_eq!(plan.statements, vec!["DECLARE @x TABLE (id INT);\nINSERT INTO @x VALUES (1);", "SELECT 2;"]);
+    }
+
+    #[test]
+    fn jdbc_dameng_execution_plan_keeps_anonymous_blocks_whole() {
+        let block = "BEGIN x := 1; y := 2; END;";
+        for (profile, url) in [
+            ("dm", ""),
+            ("dm6-custom", "__DBX_SAVED_CREDENTIAL__:jdbc"),
+            ("dameng", "jdbc:proxy:test"),
+            ("dm8", "jdbc:dm://localhost:5236"),
+            ("", "jdbc:DM8://localhost:5236"),
+        ] {
+            let mut config = test_connection_config(DatabaseType::Jdbc);
+            config.driver_profile = Some(profile.to_string());
+            config.connection_string = Some(url.to_string());
+            let grammar = statement_split_database_type(&config);
+            assert_eq!(grammar, DatabaseType::Dameng, "{profile}");
+            for separator in ["\n", "\n/\n"] {
+                let sql = format!("{block}{separator}SELECT 2;");
+                let plan = query_execution_plan(&sql, Some(grammar), false);
+                assert_eq!(plan.statements, vec![block, "SELECT 2"], "{profile}");
+                let manual = crate::sql::split_sql_statements_for_database_with_compatibility(&sql, grammar, None);
+                assert_eq!(manual, plan.statements);
+            }
+        }
+
+        let mut proxied = test_connection_config(DatabaseType::Jdbc);
+        proxied.connection_string = Some("jdbc:proxy:test".into());
+        proxied.jdbc_driver_class = Some("dm.jdbc.driver.DmDriver".into());
+        assert_eq!(statement_split_database_type(&proxied), DatabaseType::Dameng);
+
+        let mut other = test_connection_config(DatabaseType::Jdbc);
+        other.driver_profile = Some("dm".to_string());
+        for url in ["jdbc:h2:mem:test", "jdbc:h2:mem:dameng", "jdbc:dml://localhost/db"] {
+            other.connection_string = Some(url.to_string());
+            assert_eq!(statement_split_database_type(&other), DatabaseType::Jdbc, "{url}");
+            assert_ne!(crate::sql::sql_file_parsing_dialect(&other, DatabaseType::Jdbc), DatabaseType::Dameng);
+        }
     }
 
     #[test]

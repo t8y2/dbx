@@ -1015,6 +1015,8 @@ pub struct SqlStatementSplitter {
     postgres_dollar_quoted_routine: bool,
     previous: Option<char>,
     pending_mysql_line_comment_dashes: bool,
+    dash_comment_start: Option<usize>,
+    saw_connection_directive: bool,
     /// Open Oracle `q'...'` literal, if any.
     oracle_q_quote: OracleQQuoteState,
     /// PL/SQL block state of the buffered statement, advanced at each `;`.
@@ -1041,7 +1043,32 @@ pub struct SqlStatementWithControl {
     pub stop_on_error: bool,
 }
 
+/// The editor reserves the @dbx word in dash comments, including malformed
+/// directives. Call only after the dialect lexer has identified a real comment.
+pub fn is_dbx_directive_body(body: impl Iterator<Item = char>) -> bool {
+    let mut body = body.skip_while(|&ch| matches!(ch, ' ' | '\t'));
+    "@dbx".chars().all(|expected| body.next().is_some_and(|ch| ch.eq_ignore_ascii_case(&expected)))
+        && !body.next().is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 impl SqlStatementSplitter {
+    // MySQL treats "--@" as subtraction, but the editor reserves even
+    // malformed --@dbx markers. Wait for a word boundary, including EOF,
+    // without changing how the statement splitter reads the arithmetic.
+    fn ends_with_mysql_marker(&self) -> bool {
+        self.options.profile.requires_whitespace_after_line_comment_dashes
+            && matches!(self.previous, Some('x' | 'X'))
+            && self.buffer.as_bytes().last_chunk::<6>().is_some_and(|b| b.eq_ignore_ascii_case(b"--@dbx"))
+    }
+
+    /// Keep the start offset across decoder chunks. An unterminated last line
+    /// is only classified at EOF, so a split "@dbx_example" stays a comment.
+    pub fn has_connection_directive(&self, eof: bool) -> bool {
+        self.saw_connection_directive
+            || (eof && self.can_start_file_directive() && self.ends_with_mysql_marker())
+            || (eof && self.dash_comment_start.is_some_and(|start| is_dbx_directive_body(self.buffer[start..].chars())))
+    }
+
     pub fn with_options(options: SqlParsingOptions) -> Self {
         Self { options, ..Self::default() }
     }
@@ -1076,6 +1103,9 @@ impl SqlStatementSplitter {
         if self.pending_mysql_line_comment_dashes {
             if let Some(first) = chars.first().copied() {
                 self.in_line_comment = dash_dash_starts_line_comment(self.options.profile, Some(first));
+                if self.in_line_comment {
+                    self.dash_comment_start = Some(self.buffer.len());
+                }
                 self.pending_mysql_line_comment_dashes = false;
             }
         }
@@ -1146,9 +1176,17 @@ impl SqlStatementSplitter {
             let ch = chars[i];
             let next = chars.get(i + 1).copied();
 
+            if self.ends_with_mysql_marker()
+                && self.can_start_file_directive()
+                && !(ch.is_ascii_alphanumeric() || ch == '_')
+            {
+                self.saw_connection_directive = true;
+            }
             if self.in_line_comment {
                 self.buffer.push(ch);
                 if ch == '\n' {
+                    self.saw_connection_directive = self.has_connection_directive(true);
+                    self.dash_comment_start = None;
                     self.in_line_comment = false;
                 }
                 self.previous = Some(ch);
@@ -1255,6 +1293,7 @@ impl SqlStatementSplitter {
                     if dash_dash_starts_line_comment(self.options.profile, next) {
                         self.in_line_comment = true;
                         self.buffer.push(ch);
+                        self.dash_comment_start = Some(self.buffer.len());
                         self.previous = Some(ch);
                         self.update_line_start(ch);
                         i += 1;
@@ -9453,6 +9492,91 @@ $$ LANGUAGE plpgsql",
                 ],
                 "{db_type:?} must treat the standalone slash line as a statement terminator"
             );
+        }
+    }
+
+    #[test]
+    fn nested_comments_do_not_change_the_target_of_the_next_statement() {
+        for db in [DatabaseType::DuckDb, DatabaseType::Redshift, DatabaseType::Questdb] {
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+            splitter.push_chunk("SELECT 1; /* outer /* inner */\n-- @dbx connection=hidden\n*/");
+            assert!(!splitter.has_connection_directive(true), "{db:?}");
+            splitter.push_chunk("/* outer /* inner */ ' */ SELECT 2;\n-- @dbx connection=B\nSELECT 3;");
+            assert!(splitter.has_connection_directive(true), "{db:?}");
+        }
+    }
+
+    #[test]
+    fn file_directive_boundaries_respect_dialect_quotes_and_mysql_subtraction() {
+        use DatabaseType::*;
+        for (dialect, sql, directive) in [
+            (Mysql, "SELECT 1--1;\n--@DbX connection=B\nSELECT 2;", true),
+            (Mysql, "SELECT 1;--@dbx", true),
+            (Mysql, "SELECT 1--@dbx_example; SELECT '--@dbx';", false),
+            (Jdbc, "SELECT $1$a;\n-- @dbx connection=B\nb$1$;", false),
+            (Postgres, "SELECT $1$a;\n-- @dbx connection=B\nb$1$;", true),
+            (Mysql, "SELECT 1--1; /* --@dbx */ SELECT 2;", false),
+            (Postgres, "SELECT ARRAY[']'];\n-- @dbx connection=B\nSELECT 2;", true),
+            (Postgres, "SELECT E'a''b\\'c';\n-- @dbx connection=B\nSELECT 2; -- '\n", true),
+            (Postgres, "SELECT E'a''b\\'c\n-- @dbx hidden\n'; SELECT 2;", false),
+        ] {
+            for size in 1..=sql.len() {
+                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(dialect));
+                for chunk in sql.as_bytes().chunks(size) {
+                    splitter.push_chunk(std::str::from_utf8(chunk).unwrap());
+                }
+                assert_eq!(splitter.has_connection_directive(true), directive, "{sql:?} in chunks of {size}");
+                assert_eq!(splitter.incomplete_tail_reason(), None, "{sql:?} in chunks of {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn bracketed_names_do_not_hide_real_directives_or_create_spurious_ones() {
+        use DatabaseType::*;
+        for db in [Sqlite, Rqlite, Turso, CloudflareD1, Access, SqlServer] {
+            for (sql, directive) in [
+                ("SELECT 1 AS [a;\n-- @dbx connection=hidden\n]; SELECT 2;", false),
+                ("SELECT 1 AS [O'Brien];\n-- @dbx connection=B\nSELECT 2 AS [O'Brien];", true),
+            ] {
+                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+                let mut statements = Vec::new();
+                for chunk in sql.as_bytes().chunks(1) {
+                    statements.extend(splitter.push_chunk(std::str::from_utf8(chunk).unwrap()));
+                }
+                assert_eq!(splitter.has_connection_directive(true), directive, "{db:?}: {sql}");
+                assert_eq!(splitter.incomplete_tail_reason(), None);
+                statements.extend(splitter.finish());
+                assert_eq!(statements.len(), 2, "{db:?}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn dollar_quote_boundaries_do_not_hide_connection_directives_across_chunks() {
+        let options = SqlParsingOptions::for_database_type(DatabaseType::Postgres);
+        for (sql, directive) in [
+            ("SELECT $a$'x$a$;\n-- @dbx connection=other\nSELECT 1; -- '\n", true),
+            ("SELECT 1; /* /* */*/\n-- @dbx connection=other\nSELECT 2;", true),
+            ("SELECT 1; /*/**/*/\n-- @dbx connection=other\nSELECT 2;", true),
+            ("SELECT $a$foo$a$;\n-- @dbx connection=other\nSELECT 1; -- $a$\n", true),
+            ("SELECT $$'a;\n-- @dbx connection=literal\n'$$; SELECT 2;", false),
+            ("SELECT $_a1$\n-- @dbx connection=literal\n$_a1$; SELECT $1;", false),
+            ("SELECT $1, $2, col$tag$;\n-- @dbx connection=other\nSELECT col$tag$;", true),
+            ("SELECT '$a$'; /* outer /* $a$ */\n-- @dbx connection=comment\n*/ SELECT 2;", false),
+        ] {
+            // Try every first boundary and tags split over several chunks.
+            for size in 1..=sql.len() {
+                let mut splitter = SqlStatementSplitter::with_options(options);
+                let mut statements = Vec::new();
+                for chunk in sql.as_bytes().chunks(size) {
+                    statements.extend(splitter.push_chunk(std::str::from_utf8(chunk).unwrap()));
+                }
+                assert_eq!(splitter.has_connection_directive(true), directive, "{sql:?} in chunks of {size}");
+                assert_eq!(splitter.incomplete_tail_reason(), None, "{sql:?} in chunks of {size}");
+                statements.extend(splitter.finish());
+                assert_eq!(statements.len(), 2, "{sql:?} in chunks of {size}: {statements:?}");
+            }
         }
     }
 

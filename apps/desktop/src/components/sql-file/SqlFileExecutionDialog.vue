@@ -23,6 +23,7 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { connectionIsEffectivelyReadOnly, ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { isSchemaAware, supportsDatabaseCreation, supportsSqlFileExecution, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
+import { hasConnectionScript } from "@/lib/sql/sqlConnectionDirectives";
 import { buildCreateDatabaseSql } from "@/lib/database/createDatabaseSql";
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
@@ -426,9 +427,13 @@ watch([restoreSelectedTables, canSelectTables, () => previews.value[0]?.filePath
   }
 });
 
+// A preview is only a prefix. The backend also checks every decoded file
+// (including included scripts and ZIP parts) before executing the first SQL.
+const hasConnectionDirectives = computed(() => previews.value.some((item) => hasConnectionScript(item.preview, selectedConnection.value, targetNamespace.value.trim(), store.databaseCompatibilityMode)));
+
 const canStart = computed(() => {
   const connection = selectedConnection.value;
-  if (previewError.value || previews.value.length === 0 || !connection || executionLocked.value || loadingPreview.value || loadingDatabases.value) return false;
+  if (previewError.value || previews.value.length === 0 || !connection || hasConnectionDirectives.value || executionLocked.value || loadingPreview.value || loadingDatabases.value) return false;
   if (restoreSelectedTables.value && (loadingTables.value || tableScanError.value || selectedTables.value.length === 0)) return false;
   let hasDatabaseContext = false;
   const canExecuteWithoutSelectedDatabase = previews.value.every((item) => {
@@ -1281,6 +1286,7 @@ watch(
             </Select>
             <p class="text-xs text-muted-foreground">{{ t("sqlFile.encodingHint") }}</p>
             <p v-if="previewError" class="break-words text-xs text-destructive" role="alert">{{ previewError }}</p>
+            <p v-else-if="hasConnectionDirectives" class="break-words text-xs text-destructive" role="alert">{{ t("multiDbExecute.scriptRequired") }}</p>
           </div>
 
           <div v-if="previews.length" class="flex min-w-0 gap-3">

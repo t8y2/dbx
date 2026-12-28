@@ -808,6 +808,8 @@ let sqlLibraryFlyAnimationTimer = 0;
 const showMultiDbExecuteDialog = ref(false);
 // Keep the execution owner alive when an active batch is minimized.
 const multiDbExecuteMounted = useMountedOnce(() => showMultiDbExecuteDialog.value);
+const multiDbExecuteDialogRef = ref<InstanceType<typeof MultiDbExecuteDialog>>();
+const multiExecuteSourceValid = ref<() => boolean>();
 const multiExecuteSql = ref("");
 const multiExecuteSourceTabId = ref("");
 const saveSqlName = ref("");
@@ -1588,19 +1590,21 @@ async function executeMultiDbTarget(input: { target: MultiDbExecutionTarget; sou
     sql: input.sql,
     executionTarget: input.target,
     resultRun: {
-      batchId: input.scopeId,
+      batchId: input.context.batchId,
       title: multiExecuteTargetLabel(input.target),
       target: input.target,
     },
     sourceOffset: input.context.sourceOffset,
     syntaxDialect: codeMirrorSqlDialectForConnection(connection),
     manualTransaction: input.context.manualTransaction,
+    connectionScript: input.context.connectionScript,
     blockDangerousRedisCommands: blockDangerousRedisCommands.value,
     targetLabel: multiExecuteTargetLabel(input.target),
     // The confirmation must list the whole fan-out, not just this target.
     batchTargetLabels: input.context.targets.map(multiExecuteTargetLabel),
     scopeId: input.scopeId,
     isCancellationRequested: input.isCancellationRequested,
+    scriptSourceValid: multiExecuteSourceValid.value,
     targetContext: sqlExecutionTargetCapabilities(connection)?.provider.toExecutionContext(input.target, connection),
   });
 }
@@ -1616,7 +1620,8 @@ function cancelPendingMultiDbTarget(scopeId: string): void {
 
 async function requestMultiDbExecute() {
   const tab = activeTab.value;
-  if (!tab || !activeConnection.value || showMultiDbExecuteDialog.value || tab.txnSessionId) return;
+  if (showMultiDbExecuteDialog.value || multiDbExecuteDialogRef.value?.reopenIfRunning()) return;
+  if (!tab || !activeConnection.value || tab.txnSessionId) return;
   const sourceTabId = tab.id;
   const sourceConnection = connectionStore.getConfig(tab.connectionId) ?? activeConnection.value;
   const sourceTarget = normalizeSqlExecutionTarget(sourceConnection, {
@@ -1625,7 +1630,10 @@ async function requestMultiDbExecute() {
     database: tab.database,
     ...(tab.schema ? { schema: tab.schema } : {}),
   });
-  await prepareMultiExecute(async (sql, sourceOffset) => {
+  await prepareMultiExecute(async (sql, sourceOffset, sourceValid) => {
+    // A parameter dialog can outlive another launch.
+    if (showMultiDbExecuteDialog.value || multiDbExecuteDialogRef.value?.reopenIfRunning()) return;
+    multiExecuteSourceValid.value = sourceValid;
     multiExecuteSql.value = sql;
     multiExecuteSourceOffset.value = sourceOffset;
     multiExecuteSyntaxDialect.value = codeMirrorSqlDialectForConnection(sourceConnection);
@@ -6803,6 +6811,8 @@ onUnmounted(() => {
         <TableCopyProgressDialog v-if="tableCopyTasks.open" />
         <MultiDbExecuteDialog
           v-if="multiDbExecuteMounted"
+          ref="multiDbExecuteDialogRef"
+          :script-source-valid="multiExecuteSourceValid"
           v-model:open="showMultiDbExecuteDialog"
           :sql="multiExecuteSql"
           :source-tab-id="multiExecuteSourceTabId"

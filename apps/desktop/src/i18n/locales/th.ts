@@ -1089,6 +1089,11 @@ export default withEnglishFallback({
     hideRightToolbarLabels: "ซ่อนข้อความแถบเครื่องมือด้านขวา",
   },
   multiDbExecute: {
+    scriptRequired: "ใช้การดำเนินการหลายฐานข้อมูลเพื่อตรวจสอบสคริปต์ทั้งหมดที่มีคำสั่งระบุการเชื่อมต่อ",
+    scriptInvalid: "เริ่มแต่ละส่วนด้วย -- {'@'}dbx connection=ชื่อ บนบรรทัดแยก และจบคำสั่งก่อนส่วนถัดไปด้วยอัฒภาค",
+    scriptConnection: "ไม่พบชื่อการเชื่อมต่อ ชื่อซ้ำ หรือชื่อเปลี่ยนไป โปรดตรวจสอบและเปิดสคริปต์อีกครั้ง",
+    scriptReview: "เรียกใช้ทั้งสคริปต์ตามลำดับนี้ แต่ละส่วนเป็นอิสระ การย้อนกลับในการเชื่อมต่ออื่นไม่สามารถยกเลิกการเปลี่ยนแปลงที่คอมมิตแล้วได้",
+    scriptContinue: "ดำเนินการต่อเมื่อส่วนก่อนหน้าล้มเหลวหรือถูกข้าม",
     manualTransaction: "Transaction แบบ Manual",
     manualWarning: "แต่ละเป้าหมายมี Transaction ของตัวเอง Commit และ Rollback มีผลกับทีละเป้าหมาย การ Commit ข้ามฐานข้อมูลไม่เป็น Atomic DDL และคำสั่ง Transaction แบบ explicit อาจ Commit แยกกัน การยกเลิกจะรอ Statement ที่กำลังทำงานก่อน Rollback",
     pendingCommit: "กำลังรอ Commit",

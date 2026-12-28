@@ -1014,6 +1014,11 @@ export default withEnglishFallback({
     hideRightToolbarLabels: "Ocultar texto de la barra de herramientas derecha",
   },
   multiDbExecute: {
+    scriptRequired: "Use la ejecución en varias bases para revisar el script completo con directivas de conexión.",
+    scriptInvalid: "Inicie cada sección con -- {'@'}dbx connection=nombre en su propia línea. Termine las sentencias entre secciones con punto y coma.",
+    scriptConnection: "Falta un nombre de conexión, está repetido o ha cambiado. Revise el script y vuelva a abrirlo.",
+    scriptReview: "Se ejecutará todo el script en este orden. Cada sección es independiente. Una reversión en otra conexión no deshace cambios confirmados.",
+    scriptContinue: "Continuar si una sección falla o se omite",
     manualTransaction: "Transacción manual",
     manualWarning:
       "Cada destino usa una transacción independiente y se confirma o revierte por separado. Las confirmaciones entre bases de datos no son atómicas. DDL y los comandos explícitos pueden confirmar por su cuenta. Al cancelar, se espera a que termine la sentencia activa antes de revertir.",

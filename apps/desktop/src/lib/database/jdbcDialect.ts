@@ -119,6 +119,20 @@ export function effectiveDatabaseTypeForConnection(connection?: JdbcDialectConne
   return inferJdbcDialect(connection) ?? "jdbc";
 }
 
+// SQL splitting can use driver evidence without changing metadata or pagination capabilities.
+// A database named "dameng" is not a driver. Only the subprotocol identifies a driver in a URL.
+export function jdbcStatementRangeDialect(connection?: JdbcDialectConnection): DatabaseType | undefined {
+  if (connection?.db_type !== "jdbc") return;
+  const type = effectiveDatabaseTypeForConnection(connection);
+  const url = connection.connection_string?.trim() ?? "";
+  const hidden = !url || isSavedCredential(url);
+  if (type === "jdbc" && hidden && /^(?:dm\d*|dm6-custom)$/i.test(connection.driver_profile?.trim() ?? "")) return "dameng";
+  if (type !== "dameng") return;
+  if (hidden) return type;
+  const subprotocol = /^jdbc:[^:]+:/i.exec(url)?.[0] ?? "";
+  return inferJdbcDialect({ ...connection, connection_string: subprotocol }) ?? "jdbc";
+}
+
 /**
  * Database type the data-transfer pipeline treats a connection as. Doris-family
  * engines (Doris/SelectDB/StarRocks) are saved as `db_type=mysql` with a

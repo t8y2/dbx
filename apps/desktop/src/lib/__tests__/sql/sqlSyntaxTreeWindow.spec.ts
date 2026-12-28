@@ -11,13 +11,19 @@ import type { DatabaseType } from "@/types/database";
 // Forces CM6's background parse to completion so tests are deterministic instead of racing the
 // idle-time parse scheduler. Production code never does this (see sqlSyntaxTreeWindow.ts's doc
 // comment on why it only ever consults syntaxTree/syntaxTreeAvailable, never ensureSyntaxTree).
+function fullyParsed(state: EditorState): EditorState {
+  if (!ensureSyntaxTree(state, state.doc.length, 5_000)) throw new Error("SQL test document did not finish parsing");
+  // ensureSyntaxTree advances the parse context. Publish it to syntaxTree(state)
+  // even when CodeMirror ran out of time during EditorState.create.
+  return state.update({}).state;
+}
+
 function stateFor(doc: string, dialectName: "mysql" | "postgres" | "sqlserver" = "postgres", databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): EditorState {
   const state = EditorState.create({
     doc,
     extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, databaseType, undefined, parameterOptions) })],
   });
-  ensureSyntaxTree(state, doc.length, 5_000);
-  return state;
+  return fullyParsed(state);
 }
 
 describe("resolveStatementWindowFromSyntaxTree", () => {
@@ -216,8 +222,7 @@ describe("resolveLexicalLeafFromSyntaxTree", () => {
 describe("documents highlighted by the large-document stream tokenizer", () => {
   function streamStateFor(doc: string): EditorState {
     const state = EditorState.create({ doc, extensions: [createLargeDocumentSqlLanguage(langSql, "mysql", "mysql")] });
-    ensureSyntaxTree(state, doc.length, 5_000);
-    return state;
+    return fullyParsed(state);
   }
 
   it("reports the lexical context as unknown instead of claiming the cursor is outside strings and comments", () => {

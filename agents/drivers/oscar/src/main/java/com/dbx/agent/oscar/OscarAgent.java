@@ -41,6 +41,11 @@ public final class OscarAgent extends ConfiguredJdbcAgent {
         super(OSCAR_PROFILE);
     }
 
+    @Override
+    protected boolean includeColumnCommentsInTableDdl() {
+        return true;
+    }
+
     public static void main(String[] args) {
         new MultiSessionJsonRpcServer(OscarAgent::new).run();
     }

@@ -3020,19 +3020,31 @@ fn linked_i32(row: &tiberius::Row, index: usize) -> Option<i32> {
 }
 
 pub async fn list_schemas(client: &mut SqlServerClient) -> Result<Vec<String>, String> {
-    let sql = sqlserver_list_schemas_sql();
+    list_schemas_with_system(client, false).await
+}
+
+pub async fn list_schemas_with_system(
+    client: &mut SqlServerClient,
+    show_system_schemas: bool,
+) -> Result<Vec<String>, String> {
+    let sql = sqlserver_list_schemas_sql(show_system_schemas);
     let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows.iter().map(|row| row.get::<&str, _>(0).unwrap_or("").to_string()).collect())
 }
 
-fn sqlserver_list_schemas_sql() -> String {
-    let excluded_schemas =
-        sqlserver_hidden_schema_names().iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",");
+fn sqlserver_list_schemas_sql(show_system_schemas: bool) -> String {
+    let predicate = if show_system_schemas {
+        String::new()
+    } else {
+        let excluded_schemas =
+            sqlserver_hidden_schema_names().iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",");
+        format!("WHERE s.name NOT IN ({excluded_schemas}) ")
+    };
     format!(
         "SELECT s.name \
          FROM sys.schemas s \
-         WHERE s.name NOT IN ({excluded_schemas}) \
+         {predicate}\
          ORDER BY CASE WHEN s.name = 'dbo' THEN 0 ELSE 1 END, s.name"
     )
 }
@@ -3526,7 +3538,34 @@ fn sqlserver_hidden_schema_names() -> &'static [&'static str] {
 
 pub async fn list_objects(client: &mut SqlServerClient, schema: &str) -> Result<Vec<crate::types::ObjectInfo>, String> {
     let sql = sqlserver_list_objects_sql(schema);
-    let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
+    sqlserver_query_objects(client, schema, &sql).await
+}
+
+pub async fn list_objects_page(
+    client: &mut SqlServerClient,
+    schema: &str,
+    object_types: &[String],
+    limit: usize,
+    offset: usize,
+) -> Result<Vec<crate::types::ObjectInfo>, String> {
+    if object_types.iter().any(|kind| {
+        !["TABLE", "VIEW", "PROCEDURE", "FUNCTION"].iter().any(|supported| kind.eq_ignore_ascii_case(supported))
+    }) {
+        return Err("Unsupported SQL Server object directory type".to_string());
+    }
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let sql = sqlserver_list_objects_page_sql(schema, object_types, limit, offset);
+    sqlserver_query_objects(client, schema, &sql).await
+}
+
+async fn sqlserver_query_objects(
+    client: &mut SqlServerClient,
+    schema: &str,
+    sql: &str,
+) -> Result<Vec<crate::types::ObjectInfo>, String> {
+    let stream = client.query(sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
@@ -3547,6 +3586,26 @@ pub async fn list_objects(client: &mut SqlServerClient, schema: &str) -> Result<
             xugu_type_members_expandable: None,
         })
         .collect())
+}
+
+fn sqlserver_list_objects_page_sql(schema: &str, object_types: &[String], limit: usize, offset: usize) -> String {
+    let sql = sqlserver_list_objects_sql(schema).replacen("SELECT o.name,", "SELECT o.object_id, o.name,", 1);
+    let source = sql.rsplit_once(" ORDER BY ").map_or(sql.as_str(), |(query, _)| query);
+    let types = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION"]
+        .into_iter()
+        .filter(|kind| {
+            object_types.is_empty() || object_types.iter().any(|requested| requested.eq_ignore_ascii_case(kind))
+        })
+        .map(|kind| format!("'{kind}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let end = offset.saturating_add(limit);
+    format!(
+        "SELECT name, object_type, create_date, modify_date, object_comment \
+         FROM (SELECT directory.*, ROW_NUMBER() OVER (ORDER BY object_type, name, object_id) AS directory_row \
+               FROM ({source}) directory WHERE object_type IN ({types})) numbered \
+         WHERE directory_row > {offset} AND directory_row <= {end} ORDER BY directory_row"
+    )
 }
 
 fn sqlserver_list_objects_sql(schema: &str) -> String {
@@ -4835,14 +4894,14 @@ pub async fn execute_batch_with_max_rows_metadata_stopping(
     sql: &str,
     max_rows: Option<usize>,
 ) -> Result<Vec<SqlServerBatchResult>, String> {
-    execute_batch_with_max_rows_metadata_inner(client, sql, max_rows, sqlserver_can_stop_at_row_limit(sql)).await
+    execute_batch_with_max_rows_metadata_inner(client, sql, max_rows, true).await
 }
 
 async fn execute_batch_with_max_rows_metadata_inner(
     client: &mut SqlServerClient,
     sql: &str,
     max_rows: Option<usize>,
-    stop_at_row_limit: bool,
+    allow_stop_at_row_limit: bool,
 ) -> Result<Vec<SqlServerBatchResult>, String> {
     let start = Instant::now();
     let result_offset = crate::query_result_sql::sqlserver_result_offset(sql);
@@ -4873,7 +4932,10 @@ async fn execute_batch_with_max_rows_metadata_inner(
         )]);
     }
 
-    if is_single_sqlserver_select(sql) {
+    // The projection rewrite wraps the entire SQL and reads only the first
+    // result. Require the same single-query proof as early stream termination.
+    if sqlserver_can_stop_at_row_limit(sql) {
+        let stop_at_row_limit = allow_stop_at_row_limit;
         match sqlserver_unsafe_type_query(client, sql).await {
             Ok(Some(query)) => {
                 let (result, messages) = capture_sqlserver_messages(async {
@@ -7724,6 +7786,33 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_directory_page_filters_types_before_numbering_and_preserves_bounds() {
+        let types = vec!["VIEW".to_string(), "FUNCTION".to_string()];
+        let sql = super::sqlserver_list_objects_page_sql("Sales'Ops", &types, 1000, 2000);
+
+        assert!(super::Parser::parse_sql(&super::MsSqlDialect {}, &sql).is_ok());
+        assert!(sql.contains("s.name = 'Sales''Ops'"));
+        assert!(sql.contains("ROW_NUMBER() OVER (ORDER BY object_type, name, object_id)"));
+        assert!(sql.contains("directory WHERE object_type IN ('VIEW', 'FUNCTION')"));
+        assert!(sql.ends_with("directory_row > 2000 AND directory_row <= 3000 ORDER BY directory_row"));
+        assert!(sql.contains(sqlserver_visible_object_predicate()));
+        assert!(sql.contains("OUTER APPLY"));
+        assert!(!sql.contains("OFFSET"));
+        assert!(!sql.contains("FETCH"));
+    }
+
+    #[test]
+    fn sqlserver_directory_page_empty_type_selection_keeps_all_supported_types() {
+        let sql = super::sqlserver_list_objects_page_sql("dbo", &[], 1000, 0);
+
+        assert!(sql.contains("object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION')"));
+        assert!(sql.ends_with("directory_row > 0 AND directory_row <= 1000 ORDER BY directory_row"));
+        let original = sqlserver_list_objects_sql("dbo");
+        assert!(!original.contains("ROW_NUMBER"));
+        assert!(!original.contains("directory_row"));
+    }
+
+    #[test]
     fn sqlserver_metadata_allows_cdc_system_shipped_objects() {
         let predicate = sqlserver_visible_object_predicate();
 
@@ -7734,13 +7823,23 @@ mod tests {
 
     #[test]
     fn sqlserver_list_schemas_includes_empty_user_schemas() {
-        let sql = sqlserver_list_schemas_sql();
+        let sql = sqlserver_list_schemas_sql(false);
 
         assert!(!sql.contains("sys.objects"));
         assert!(sql.contains("s.name NOT IN"));
         assert!(sql.contains("'db_owner'"));
         assert!(sql.contains("'db_datareader'"));
         assert!(sqlserver_hidden_schema_names().contains(&"sys"));
+    }
+
+    #[test]
+    fn sqlserver_complete_schema_candidates_do_not_exclude_system_or_empty_schemas() {
+        let sql = sqlserver_list_schemas_sql(true);
+
+        assert!(sql.contains("FROM sys.schemas s"));
+        assert!(!sql.contains("WHERE"));
+        assert!(!sql.contains("sys.objects"));
+        assert!(sql.contains("ORDER BY CASE WHEN s.name = 'dbo' THEN 0 ELSE 1 END, s.name"));
     }
 
     #[test]
@@ -9259,6 +9358,44 @@ mod tests {
         assert!(rewritten.sql.contains("CAST("));
         assert!(rewritten.sql.contains("AS NVARCHAR(MAX))"));
         assert!(rewritten.sql.contains("FROM dbo.t"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_HOST/PORT/USER/PASSWORD"]
+    async fn live_sqlserver_implicit_batch_keeps_all_special_type_results() {
+        let host = std::env::var("DBX_LIVE_SQLSERVER_HOST").unwrap();
+        let port = std::env::var("DBX_LIVE_SQLSERVER_PORT").unwrap().parse().unwrap();
+        let user = std::env::var("DBX_LIVE_SQLSERVER_USER").unwrap();
+        let password = std::env::var("DBX_LIVE_SQLSERVER_PASSWORD").unwrap();
+        for (expression, expected_variant) in [
+            ("CAST(1 AS sql_variant)", Some(serde_json::json!(1))),
+            ("CAST(N'中文' AS sql_variant)", Some(serde_json::json!("中文"))),
+            ("CAST(CAST(12.34 AS decimal(4, 2)) AS sql_variant)", Some(serde_json::json!("12.34"))),
+            (
+                "CAST(CAST(-0.12345678901234567890123456789012345678 AS decimal(38, 38)) AS sql_variant)",
+                Some(serde_json::json!("-0.12345678901234567890123456789012345678")),
+            ),
+            ("CAST(NULL AS sql_variant)", Some(serde_json::Value::Null)),
+            ("geometry::Point(1, 2, 0)", None),
+            ("hierarchyid::Parse('/1/')", None),
+        ] {
+            let mut client =
+                super::connect(&host, port, &user, &password, Some("tempdb"), None, std::time::Duration::from_secs(10))
+                    .await
+                    .unwrap();
+            let single = format!("SELECT {expression} AS value");
+            let batch = format!("{single} SELECT 7 AS second_result");
+            let single_result = super::execute_batch_with_max_rows(&mut client, &single, Some(200)).await.unwrap();
+            assert_eq!(single_result[0].rows.len(), 1, "{expression}");
+            let results = super::execute_batch_with_max_rows(&mut client, &batch, Some(200)).await.unwrap();
+            assert_eq!(results.len(), 2, "{expression}");
+            if let Some(expected) = expected_variant {
+                assert_eq!(results[0].rows, vec![vec![expected]], "{expression}");
+            } else {
+                assert!(results[0].rows[0][0].as_str().is_some_and(|value| value.starts_with("0x")), "{expression}");
+            }
+            assert_eq!(results[1].rows, vec![vec![serde_json::json!(7)]]);
+        }
     }
 
     #[tokio::test]

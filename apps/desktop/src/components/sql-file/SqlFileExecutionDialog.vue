@@ -1317,11 +1317,13 @@ watch(
                   <span v-if="activePreview.packagePartCount">{{ t("sqlFile.packageParts", { count: activePreview.packagePartCount }) }}</span>
                 </div>
               </div>
-              <div class="sql-file-preview-viewer flex max-w-full overflow-auto bg-muted/15 text-xs rounded-b-md border border-t-0" :class="previews.length === 1 ? 'min-h-56 max-h-[min(46vh,420px)]' : 'min-h-0 max-h-[min(46vh,420px)]'">
-                <div class="sticky left-0 z-10 select-none border-r bg-background/95 px-2 py-3 text-right font-mono leading-5 text-muted-foreground/70">
-                  <div v-for="n in previewLineCount(activePreview)" :key="n">{{ n }}</div>
+              <div class="sql-file-preview-viewer max-w-full overflow-auto bg-muted/15 text-xs rounded-b-md border border-t-0" :class="previews.length === 1 ? 'min-h-56 max-h-[min(46vh,420px)]' : 'min-h-0 max-h-[min(46vh,420px)]'">
+                <div class="flex min-h-full min-w-max items-stretch">
+                  <div class="sticky left-0 z-10 shrink-0 select-none border-r bg-background-solid px-2 py-3 text-right font-mono leading-5 text-muted-foreground/70">
+                    <div v-for="n in previewLineCount(activePreview)" :key="n">{{ n }}</div>
+                  </div>
+                  <pre class="min-w-0 flex-1 p-3 font-mono leading-5 whitespace-pre" v-html="activePreviewHtml"></pre>
                 </div>
-                <pre class="min-w-max flex-1 p-3 font-mono leading-5 whitespace-pre" v-html="activePreviewHtml"></pre>
               </div>
             </div>
           </div>

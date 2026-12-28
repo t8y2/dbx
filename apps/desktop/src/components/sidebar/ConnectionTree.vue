@@ -205,8 +205,8 @@ const plainTreeScrollerRef = ref<HTMLElement | null>(null);
 const treeScrollShellRef = ref<HTMLElement | null>(null);
 const sidebarScrollbarTrackRef = ref<HTMLElement | null>(null);
 const sidebarHorizontalScrollbarTrackRef = ref<HTMLElement | null>(null);
-const sidebarContextMenuRef = ref<{ close: () => void } | null>(null);
-const sidebarContextMenuItems = ref<ContextMenuItem[]>([]);
+const sidebarContextMenuRef = ref<InstanceType<typeof CustomContextMenu> | null>(null);
+const sidebarContextMenuItems = shallowRef<ContextMenuItem[]>([]);
 const { presentMenu, SidebarMenuPreferencesDialog, sidebarMenuPreferencesOpen, sidebarMenuPreferences } = useSidebarMenuPresentation();
 const emit = defineEmits<{
   "open-settings": [initialTab: string];
@@ -215,7 +215,7 @@ const emit = defineEmits<{
   "open-dependency-object": [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
 }>();
 
-const sidebarContextMenuTarget = ref<SidebarActionTarget | null>(null);
+const sidebarContextMenuTarget = shallowRef<SidebarActionTarget | null>(null);
 const sidebarTreeItemDialogController = ref<Record<string, any> | null>(null);
 const sidebarInstallExtensionTarget = ref<TreeNode | null>(null);
 const sidebarInstallExtensionDialogRef = ref<InstanceType<typeof InstallExtensionDialog> | null>(null);
@@ -1798,8 +1798,7 @@ watch(flatNodes, (nodes, previousNodes) => {
     const visibleContextMenuTarget = nodes.find(({ node }) => matchesSidebarActionTarget(node, contextMenuTarget))?.node;
     if (!visibleContextMenuTarget || visibleContextMenuTarget.valid === false) {
       sidebarContextMenuRef.value?.close();
-      sidebarContextMenuItems.value = [];
-      sidebarContextMenuTarget.value = null;
+      clearSidebarContextMenu();
     }
   }
   stickyScrollTop.value = Math.min(stickyScrollTop.value, Math.max(0, nodes.length * sidebarTreeRowHeight.value - sidebarScrollMetrics.value.clientHeight));
@@ -2747,33 +2746,35 @@ function handleTreeNodeToggled(node: TreeNode, expanded: boolean) {
   if (restorePinnedFocus) void focusSidebarTreeNode(node.id);
 }
 
-let contextMenuRequest = 0;
+function clearSidebarContextMenu() {
+  sidebarContextMenuTarget.value = null;
+  sidebarContextMenuItems.value = [];
+}
+
 function openSidebarContextMenu(event: MouseEvent, node: TreeNode, openContextMenu: (event: MouseEvent, itemsOverride?: ContextMenuItem[]) => void) {
   event.preventDefault();
   event.stopPropagation();
-  const request = ++contextMenuRequest;
+  const target = createSidebarActionTarget(node);
   const items = sidebarTreeRuntime.buildContextMenu(node);
   const resolved = sidebarTreeRuntime.resolveContextMenu(node, items);
-  const show = (menuItems: ContextMenuItem[]) => {
-    if (request !== contextMenuRequest) return;
-    menuItems = presentMenu(menuItems, node.type);
-    sidebarContextMenuTarget.value = createSidebarActionTarget(node);
-    sidebarContextMenuItems.value = menuItems;
-    // Pass the current row's resolved menu atomically, including async plugin items.
-    openContextMenu(event, menuItems);
-  };
+  sidebarContextMenuTarget.value = target;
+  sidebarContextMenuItems.value = presentMenu(resolved instanceof Promise ? items : resolved, target.type);
+  openContextMenu(event, sidebarContextMenuItems.value);
+
+  // Each open owns a fresh snapshot, even when the same row is opened twice.
+  // A late plugin response must never reopen a dismissed menu or replace another one.
   if (resolved instanceof Promise) {
-    const cancelPending = () => {
-      contextMenuRequest += 1;
-    };
-    document.addEventListener("pointerdown", cancelPending, { capture: true, once: true });
-    void resolved
-      .then(show)
-      .catch(() => show(items))
-      .finally(() => {
-        document.removeEventListener("pointerdown", cancelPending, true);
-      });
-  } else show(resolved);
+    void resolved.then(
+      (result) => {
+        if (sidebarContextMenuTarget.value !== target || result === items) return;
+        sidebarContextMenuItems.value = presentMenu(result, target.type);
+        sidebarContextMenuRef.value?.updateItems(sidebarContextMenuItems.value);
+      },
+      () => {
+        // Keep the built-in actions when resolution fails.
+      },
+    );
+  }
 }
 
 function updateSidebarTreeItemDialogController(controller: Record<string, any> | null) {
@@ -3724,8 +3725,7 @@ onUnmounted(() => {
   sidebarLayoutMonitor.dispose();
   sidebarTreeRuntime.dispose();
   sidebarActionGeneration += 1;
-  sidebarContextMenuTarget.value = null;
-  sidebarContextMenuItems.value = [];
+  clearSidebarContextMenu();
   sidebarDdlTarget.value = null;
   sidebarDatabaseDdlTarget.value = null;
   createIndexConnectionId.value = null;
@@ -3903,7 +3903,7 @@ defineExpose({
         </li>
       </ul>
     </section>
-    <CustomContextMenu ref="sidebarContextMenuRef" :items="sidebarContextMenuItems" v-slot="contextMenuSlot">
+    <CustomContextMenu ref="sidebarContextMenuRef" :items="sidebarContextMenuItems" v-slot="contextMenuSlot" @close="clearSidebarContextMenu">
       <div v-if="flatNodes.length > 0 && useVirtualTree" ref="treeScrollShellRef" class="connection-tree-scroll-shell relative min-h-0 flex-1" :class="{ 'connection-tree-scroll-shell--horizontal-overflow': hasSidebarHorizontalOverflow }">
         <!-- NOTE: flow-mode is intentionally NOT used here. vue-virtual-scroller
              v3.0.4's flow-mode view-pool bookkeeping produces an internally

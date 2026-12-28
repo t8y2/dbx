@@ -291,6 +291,14 @@ describe("buildDataDictionaryPdf", () => {
     expect(textAt(pdf, ".orders")).toBeGreaterThan(-1);
     expect(textAt(pdf, "analytics.*")).toBe(-1);
   });
+
+  it("marks nullable columns with a check mark in the PDF preview", () => {
+    const nullable = table({ columns: [column({ name: "note", data_type: "text", is_nullable: true })] });
+    const nonNull = table({ columns: [column({ name: "id", data_type: "integer", is_primary_key: true, is_nullable: false })] });
+    const layout = applyTemplate("compact", { title: "shop", introduction: "intro", detailedIntroduction: "detail", leftFooter: "shop" });
+    expect(pdfText(buildDataDictionaryPdf([nullable], labels, layout))).toContain("1.15 w");
+    expect(pdfText(buildDataDictionaryPdf([nonNull], labels, layout))).not.toContain("1.15 w");
+  });
 });
 
 describe("rowTextFirstBaseline", () => {

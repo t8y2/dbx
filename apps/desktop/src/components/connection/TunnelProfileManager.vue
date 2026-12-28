@@ -10,6 +10,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Loader2, Plus, Trash2, FolderOpen, RefreshCw } from "@lucide/vue";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useToast } from "@/composables/useToast";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { loadStartupSshForwardIds, setStartupSshForward, startupSshForwardPort } from "@/lib/connection/sshStartupForwarding";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { createTunnelProfile, createTunnelProfileTestGuard, tunnelProfileSummary, type TunnelProfileType } from "@/lib/connection/tunnelProfiles";
 import { applySshConfigHostAliasPrefill as prefillSshConfigHostAlias } from "@/lib/connection/sshConfigHosts";
@@ -22,6 +24,46 @@ import { translateBackendError } from "@/i18n/backend-errors";
 const { t } = useI18n();
 const { toast } = useToast();
 const store = useTunnelProfileStore();
+
+const connectionStore = useConnectionStore();
+const startupForwardIds = ref(new Set<string>());
+const startupForwardReady = ref(false);
+const startupForwardSaving = ref(false);
+const startupForwardError = ref("");
+const startupForwardConnections = computed(() => {
+  if (!isTauriRuntime()) return [];
+  return connectionStore.connections.flatMap((connection) => {
+    const port = startupSshForwardPort(connection);
+    return port === undefined ? [] : [{ id: connection.id, name: connection.name, port }];
+  });
+});
+
+if (isTauriRuntime()) {
+  void loadStartupSshForwardIds()
+    .then((ids) => {
+      startupForwardIds.value = new Set(ids);
+      startupForwardReady.value = true;
+    })
+    .catch((error) => {
+      startupForwardError.value = translateBackendError(t, error);
+    });
+}
+
+async function updateStartupForward(connectionId: string, event: Event) {
+  const input = event.currentTarget as HTMLInputElement;
+  startupForwardSaving.value = true;
+  startupForwardError.value = "";
+  try {
+    await setStartupSshForward(connectionId, input.checked);
+    if (input.checked) startupForwardIds.value.add(connectionId);
+    else startupForwardIds.value.delete(connectionId);
+  } catch (error) {
+    input.checked = startupForwardIds.value.has(connectionId);
+    startupForwardError.value = translateBackendError(t, error);
+  } finally {
+    startupForwardSaving.value = false;
+  }
+}
 
 const draft = ref<TunnelProfile[]>([]);
 const selectedId = ref<string | null>(null);
@@ -262,6 +304,19 @@ async function testSelected() {
 <template>
   <div class="flex flex-col gap-4">
     <p class="text-xs text-muted-foreground">{{ t("settings.tunnelsDescription") }}</p>
+
+    <section v-if="startupForwardConnections.length" class="space-y-2 rounded-md border px-3 py-2" aria-labelledby="startup-ssh-forwarding-title">
+      <h3 id="startup-ssh-forwarding-title" class="text-sm font-medium">{{ t("settings.sshStartupForwarding") }}</h3>
+      <p class="text-xs text-muted-foreground">{{ t("settings.sshStartupForwardingDescription") }}</p>
+      <div class="max-h-44 space-y-1 overflow-y-auto">
+        <label v-for="connection in startupForwardConnections" :key="connection.id" class="flex min-w-0 items-center gap-2 rounded py-1 text-xs">
+          <input type="checkbox" :checked="startupForwardIds.has(connection.id)" :disabled="!startupForwardReady || startupForwardSaving" @change="updateStartupForward(connection.id, $event)" />
+          <span class="min-w-0 flex-1 truncate" :title="connection.name">{{ connection.name }}</span>
+          <span class="shrink-0 tabular-nums text-muted-foreground">{{ connection.port }}</span>
+        </label>
+      </div>
+      <p v-if="startupForwardError" role="alert" class="text-xs text-destructive">{{ startupForwardError }}</p>
+    </section>
 
     <div class="grid min-w-0 gap-2">
       <p v-if="!draft.length" class="rounded-md border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">

@@ -12,6 +12,7 @@ macro_rules! define_registry {
 
 define_registry![
     list_databases,
+    list_sqlserver_sidebar_databases,
     list_database_metadata,
     list_database_storage,
     list_xugu_tablespaces,
@@ -108,8 +109,9 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 72);
+        assert_eq!(COMMANDS.len(), 73);
         assert!(handles("list_databases"));
+        assert!(handles("list_sqlserver_sidebar_databases"));
         assert!(handles("list_doris_partitions"));
         assert!(handles("list_table_children"));
         assert!(handles("get_table_metadata_batch"));

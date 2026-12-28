@@ -807,6 +807,9 @@ pub struct SnippetSyncSummary {
     /// automatic uploaders to detect changes from another device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_content_hash: Option<String>,
+    /// Migration preserves the remote snapshot, which can differ from the local export selection.
+    #[serde(default)]
+    pub encrypted_secrets_present: bool,
     #[serde(default)]
     pub unchanged: bool,
     /// A new encrypted snippet was created, but the old plaintext snippet
@@ -2244,6 +2247,7 @@ impl SnippetSyncClient {
                             exported_at: Some(existing_snapshot.exported_at),
                             app_version: Some(existing_snapshot.app_version),
                             remote_content_hash: Some(content_hash(&existing_content)),
+                            encrypted_secrets_present: existing_snapshot.encrypted_secrets.is_some(),
                             unchanged: true,
                             legacy_cleanup_required_id: None,
                             legacy_cleanup_expected_content_hash: None,
@@ -2318,6 +2322,7 @@ impl SnippetSyncClient {
             exported_at,
             app_version,
             remote_content_hash: Some(remote_content_hash),
+            encrypted_secrets_present: snapshot_to_upload.encrypted_secrets.is_some(),
             unchanged: false,
             legacy_cleanup_required_id,
             legacy_cleanup_expected_content_hash: legacy_snapshot.map(|(_, _, hash)| hash),
@@ -2340,6 +2345,7 @@ impl SnippetSyncClient {
             exported_at: Some(snapshot.exported_at.clone()),
             app_version: Some(snapshot.app_version.clone()),
             remote_content_hash: Some(content_hash(&content)),
+            encrypted_secrets_present: snapshot.encrypted_secrets.is_some(),
             unchanged: false,
             legacy_cleanup_required_id: None,
             legacy_cleanup_expected_content_hash: None,
@@ -4754,6 +4760,33 @@ mod tests {
             assert_eq!(requests.len(), 2);
             assert!(requests[0].starts_with("GET /gists/existing-id"));
             assert!(requests[1].starts_with("PATCH /gists/existing-id"));
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_migration_reports_secrets_in_the_remote_snapshot_not_the_local_selection() {
+        let storage = crate::persistence::test_storage::open(&temp_db_path("legacy-snippet-summary")).await.unwrap();
+        let plain = build_sync_snapshot(&storage, "plain", None, None).await.unwrap();
+        let protected = build_sync_snapshot(&storage, "protected", None, Some("secret-pass")).await.unwrap();
+        for (remote, local, expected) in [(&plain, &protected, false), (&protected, &plain, true)] {
+            let (base, server) = spawn_snippet_server(vec![
+                github_snippet_response(&serde_json::to_string(remote).unwrap()),
+                serde_json::json!({ "id": "new-id" }).to_string(),
+            ])
+            .await;
+            let client = SnippetSyncClient::with_api_base(
+                SnippetSyncConfig {
+                    provider: SnippetProvider::GitHub,
+                    instance_url: None,
+                    token: Some("test-token".to_string()),
+                    snippet_id: Some("legacy-id".to_string()),
+                    replace_legacy_snippet: true,
+                },
+                base,
+            );
+            let summary = client.put_snapshot(local, Some("snippet-pass"), Some("secret-pass")).await.unwrap();
+            assert_eq!(serde_json::to_value(summary).unwrap()["encryptedSecretsPresent"], expected);
+            server.await.unwrap();
         }
     }
 

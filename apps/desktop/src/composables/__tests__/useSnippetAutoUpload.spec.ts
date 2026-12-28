@@ -244,6 +244,65 @@ it("recognizes a protected first upload when the service assigns the ID", async 
   expect(isSnippetAutoUploadProtected(...target)).toBe(false);
 });
 
+it.each([true, false])("records a legacy replacement using its actual encryptedSecretsPresent=%s even with local secrets selected", async (encryptedSecretsPresent) => {
+  const record = prepareManualSnippetSync({ ...account, replaceLegacySnippet: true }, () => account);
+  const result = { ...manualResult, snippetId: "43", encryptedSecretsPresent, legacyCleanupRequiredId: "42" };
+  api.snippetSyncSettings.mockResolvedValue({ snippetId: "43", legacyCleanupRequiredId: "42" });
+  expect(await record(result, true)).toBe(true);
+  expect(readSnippetRemoteContentHash(...target)).toBe("v1");
+  expect(isSnippetAutoUploadProtected(...target)).toBe(false);
+  expect(readSnippetRemoteContentHash("gitlab", instance, "43")).toBe("v2");
+  expect(isSnippetAutoUploadProtected("gitlab", instance, "43")).toBe(encryptedSecretsPresent);
+  expect(readSnippetAutoUploadConfig().enabled).toBe(false);
+  // The migrated version came from the provider. Don't overwrite it with local
+  // data until this device is explicitly enabled for the replacement.
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(api.snippetSyncUpload).not.toHaveBeenCalled();
+});
+
+it.each(["source", "replacement", "saved ID", "selection"])("does not replace a newer %s or pause another snippet after a legacy migration", async (change) => {
+  const record = prepareManualSnippetSync({ ...account, replaceLegacySnippet: true }, () => (change === "selection" ? { ...account, snippetId: "44" } : account));
+  if (change === "source") writeSnippetRemoteContentHash(...target, "v3");
+  if (change === "replacement") writeSnippetRemoteContentHash("gitlab", instance, "43", "v3");
+  api.snippetSyncSettings.mockResolvedValue({ snippetId: change === "saved ID" ? "44" : "43" });
+  expect(await record({ ...manualResult, snippetId: "43", encryptedSecretsPresent: true }, true)).toBe(false);
+  if (change === "replacement") expect(readSnippetRemoteContentHash("gitlab", instance, "43")).toBe("v3");
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+  expect(isSnippetAutoUploadProtected("gitlab", instance, "44")).toBe(false);
+});
+
+it("does not pause a different GitLab instance using the same snippet ID during migration", async () => {
+  const other = "https://other.example";
+  const record = prepareManualSnippetSync({ ...account, replaceLegacySnippet: true }, () => ({ ...account, instanceUrl: other }));
+  api.snippetSyncSettings.mockResolvedValue({ snippetId: "43" });
+  localStorage.setItem("dbx-gitlab-instance-url", other);
+  writeSnippetAutoUploadFields("gitlab", other, { enabled: true, intervalMinutes: 12 });
+  expect(await record({ ...manualResult, snippetId: "43", encryptedSecretsPresent: true }, true)).toBe(false);
+  expect(readSnippetAutoUploadConfig()).toMatchObject({ enabled: true, intervalMinutes: 12 });
+  expect(readSnippetRemoteContentHash("gitlab", other, "43")).toBeUndefined();
+  expect(isSnippetAutoUploadProtected("gitlab", instance, "43")).toBe(true);
+});
+
+it("keeps a replacement out of automatic uploads when its saved ID cannot be verified", async () => {
+  const record = prepareManualSnippetSync({ ...account, replaceLegacySnippet: true }, () => account);
+  api.snippetSyncSettings.mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ snippetId: "43" });
+  expect(await record({ ...manualResult, snippetId: "43", encryptedSecretsPresent: false, legacyCleanupRequiredId: "42" }, true)).toBe(true);
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+  expect(readSnippetRemoteContentHash("gitlab", instance, "43")).toBeUndefined();
+  await useSnippetAutoUpload().runSnippetAutoUpload();
+  expect(api.snippetSyncUpload).not.toHaveBeenCalled();
+  expect(readSnippetAutoUploadConfig().enabled).toBe(false);
+});
+
+it("requires a fresh ID only for replacements and preserves ordinary same-ID checks", async () => {
+  const migrate = prepareManualSnippetSync({ ...account, replaceLegacySnippet: true }, () => account);
+  const upload = prepareManualSnippetSync(account, () => account);
+  expect(await migrate(manualResult, true)).toBe(false);
+  expect(await upload({ ...manualResult, snippetId: "43" }, true)).toBe(false);
+  expect(readSnippetRemoteContentHash(...target)).toBe("v1");
+  expect(readSnippetRemoteContentHash("gitlab", instance, "43")).toBeUndefined();
+});
+
 it.each(["provider", "instance", "snippet", "saved ID", "baseline"])("does not pause a new target if the %s changes during a manual sync", async (change) => {
   const record = prepareManualSnippetSync(account, () => (change === "snippet" ? { ...account, snippetId: "43" } : account));
   if (change === "provider") {

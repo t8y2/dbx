@@ -628,6 +628,7 @@ export interface SnippetSyncSummary {
   exportedAt?: string;
   appVersion?: string;
   remoteContentHash?: string;
+  encryptedSecretsPresent?: boolean;
   unchanged: boolean;
   legacyCleanupRequiredId?: string;
 }

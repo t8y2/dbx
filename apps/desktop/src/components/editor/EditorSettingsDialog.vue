@@ -285,7 +285,6 @@ import {
   writeSnippetSyncSecretPreferences,
   writeSnippetLastSuccessfulUpload,
   writeSnippetAutoUploadSelection,
-  writeSnippetRemoteContentHash,
   withSnippetSyncLock,
 } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import { createModifierDoubleTapShortcutController } from "@/lib/editor/modifierDoubleTapShortcut";
@@ -6251,6 +6250,9 @@ const snippetLastUploadDisplay = computed(() => {
   return t("settings.syncSnippetLastSuccessfulUpload", { time });
 });
 const legacySnippetId = ref("");
+watch(snippetId, (id) => {
+  if (id.trim() !== legacySnippetId.value) legacySnippetId.value = "";
+});
 const pendingLegacyCleanupId = ref("");
 const snippetSyncSettingsLoading = ref(true);
 
@@ -6335,13 +6337,6 @@ function currentSnippetConfig(replaceLegacySnippet = false): SnippetSyncConfig {
 
 function currentSnippetAccountConfig(): SnippetSyncConfig {
   return { ...currentSnippetConfig(), token: undefined };
-}
-
-function persistSnippetRemoteContentHash(snippetId: string, remoteContentHash: string | undefined) {
-  const provider = snippetProvider.value;
-  const instanceUrl = provider === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-  writeSnippetRemoteContentHash(provider, instanceUrl, snippetId, remoteContentHash);
-  refreshSnippetRemoteContentHash(provider, instanceUrl, snippetId);
 }
 
 function refreshSnippetRemoteContentHash(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string) {
@@ -6518,23 +6513,35 @@ function syncSnippetPreferences() {
 }
 
 async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate" | "cleanup", action: () => Promise<string>, persistCurrentSnippetId = true) {
+  const target = currentSnippetAccountConfig();
+  const isCurrentTarget = () => {
+    const current = currentSnippetAccountConfig();
+    return current.provider === target.provider && current.instanceUrl === target.instanceUrl && current.snippetId === target.snippetId;
+  };
   snippetBusy.value = kind;
   snippetMessage.value = "";
   snippetError.value = false;
   try {
     await withSnippetSyncLock(async () => {
+      if (!isCurrentTarget()) return;
       localStorage.setItem("dbx-snippet-provider", snippetProvider.value);
       localStorage.setItem(snippetPreferenceKey(), String(snippetRememberToken.value));
       if (persistCurrentSnippetId) await persistSnippetSyncId();
+      if (!isCurrentTarget()) return;
       await applySnippetTokenPreference();
+      if (!isCurrentTarget()) return;
       await applySnippetPassphrasePreference();
+      if (!isCurrentTarget()) return;
       snippetMessage.value = await action();
     });
   } catch (e: any) {
-    snippetMessage.value = e?.message || String(e);
-    if (kind === "upload" && snippetMessage.value.includes("legacy unencrypted DBX snapshot")) {
-      legacySnippetId.value = snippetId.value.trim();
+    const message = e?.message || String(e);
+    if (kind === "upload" && message.includes("legacy unencrypted DBX snapshot")) {
+      // A late legacy error must never offer migration for another snippet.
+      if (!isCurrentTarget()) return;
+      legacySnippetId.value = target.snippetId || "";
     }
+    snippetMessage.value = message;
     snippetError.value = true;
   } finally {
     snippetBusy.value = "";
@@ -6564,18 +6571,19 @@ async function uploadSnippetSnapshot() {
 
 async function migrateLegacySnippet() {
   const id = legacySnippetId.value;
-  if (!id || !window.confirm(t("settings.syncSnippetMigrateLegacyConfirm", { id }))) return;
+  if (!id || id !== snippetId.value.trim() || !window.confirm(t("settings.syncSnippetMigrateLegacyConfirm", { id }))) return;
   await runSnippetAction(
     "migrate",
     async () => {
+      if (legacySnippetId.value !== id) return "";
       const config = currentSnippetConfig(true);
-      config.snippetId = id;
-      const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, snippetIncludeSecrets.value, snippetSecretsPassphrase.value || undefined);
+      const recordUpload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
+      const includeSecrets = snippetIncludeSecrets.value;
+      const summary = await snippetSyncUpload(config, settingsStore.editorSettings, snippetPassphrase.value, includeSecrets, snippetSecretsPassphrase.value || undefined);
+      if (!(await recordUpload(summary, includeSecrets))) return "";
       snippetId.value = summary.snippetId;
-      await persistSnippetSyncId();
-      persistSnippetRemoteContentHash(summary.snippetId, summary.remoteContentHash);
-      const instanceUrl = snippetProvider.value === "gitlab" ? activeSnippetInstanceUrl.value : undefined;
-      writeSnippetLastSuccessfulUpload(snippetProvider.value, instanceUrl, summary.snippetId);
+      refreshSnippetRemoteContentHash(config.provider, config.instanceUrl, summary.snippetId);
+      writeSnippetLastSuccessfulUpload(config.provider, config.instanceUrl, summary.snippetId);
       legacySnippetId.value = "";
       pendingLegacyCleanupId.value = summary.legacyCleanupRequiredId || "";
       if (!summary.legacyCleanupRequiredId) {

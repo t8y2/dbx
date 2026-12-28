@@ -17,25 +17,34 @@ import {
 
 // Capture the destination before the manual request. A response can advance
 // that snippet's version, but only the current snippet owns the instance switch.
-export function prepareManualSnippetSync({ provider, instanceUrl, snippetId }: SnippetSyncConfig, currentAccount: () => SnippetSyncConfig) {
-  const baseline = snippetId ? readSnippetRemoteContentHash(provider, instanceUrl, snippetId) : undefined;
-  return async (summary: SnippetSyncSummary, encryptedSecretsPresent: boolean) => {
+export function prepareManualSnippetSync({ provider, instanceUrl, snippetId, replaceLegacySnippet }: SnippetSyncConfig, currentAccount: () => SnippetSyncConfig) {
+  const readSourceHash = () => (snippetId ? readSnippetRemoteContentHash(provider, instanceUrl, snippetId) : undefined);
+  const baseline = readSourceHash();
+  return async (summary: SnippetSyncSummary, fallbackSecretsPresent: boolean) => {
     const id = summary.snippetId;
-    if (summary.provider !== provider || !id || (snippetId && snippetId !== id)) return false;
-    const readHash = () => readSnippetRemoteContentHash(provider, instanceUrl, id);
-    if (readHash() !== baseline) return false;
-    writeSnippetRemoteContentHash(provider, instanceUrl, id, summary.remoteContentHash);
-    const protectedHash = encryptedSecretsPresent && readHash() === summary.remoteContentHash ? summary.remoteContentHash : undefined;
-    if (protectedHash) markSnippetAutoUploadProtected(provider, instanceUrl, id, protectedHash);
-
-    const saved = protectedHash && snippetId && readSnippetAutoUploadConfig().enabled ? await snippetSyncSettings(provider, instanceUrl).catch(() => undefined) : undefined;
+    if (summary.provider !== provider || !id) return false;
+    // Migration creates a new snippet from the remote legacy snapshot. Both
+    // backends persist the replacement and pending cleanup before returning.
+    if (replaceLegacySnippet) {
+      if (!snippetId || id === snippetId) return false;
+    } else if (snippetId && id !== snippetId) return false;
+    const hasSecrets = summary.encryptedSecretsPresent ?? fallbackSecretsPresent;
+    const checkSavedId = replaceLegacySnippet || (hasSecrets && snippetId && readSnippetAutoUploadConfig().enabled);
+    const saved = checkSavedId ? await snippetSyncSettings(provider, instanceUrl).catch(() => undefined) : undefined;
     const current = currentAccount();
     const active = readSnippetAutoUploadConfig();
-    if (current.provider !== provider || current.instanceUrl !== instanceUrl || current.snippetId !== snippetId || active.provider !== provider || active.instanceUrl !== instanceUrl) return false;
-    if (saved && saved.snippetId?.trim() !== snippetId) return false;
-    if (protectedHash && readHash() !== protectedHash) return false;
-    if (saved && active.enabled) writeSnippetAutoUploadFields(provider, instanceUrl, { enabled: false, intervalMinutes: active.intervalMinutes });
-    return true;
+    const sameAccount = current.provider === provider && current.instanceUrl === instanceUrl && active.provider === provider && active.instanceUrl === instanceUrl;
+    const selected = sameAccount && current.snippetId === snippetId && (!saved || saved.snippetId?.trim() === id);
+    const readHash = () => readSnippetRemoteContentHash(provider, instanceUrl, id);
+    if (readSourceHash() !== baseline || (id !== snippetId && readHash())) return false;
+    // Don't authorize writing local data over a migrated remote version if we
+    // cannot pause its timer. Still surface the new ID and any pending cleanup.
+    if (replaceLegacySnippet && !hasSecrets && (!saved || !selected)) return selected;
+    writeSnippetRemoteContentHash(provider, instanceUrl, id, summary.remoteContentHash);
+    const protectedHash = hasSecrets && readHash() === summary.remoteContentHash ? summary.remoteContentHash : undefined;
+    if (protectedHash) markSnippetAutoUploadProtected(provider, instanceUrl, id, protectedHash);
+    if (selected && saved && active.enabled && (replaceLegacySnippet || protectedHash)) writeSnippetAutoUploadFields(provider, instanceUrl, { enabled: false, intervalMinutes: active.intervalMinutes });
+    return selected;
   };
 }
 

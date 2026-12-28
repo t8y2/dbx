@@ -42,7 +42,7 @@ export interface PlDebugTargetSignature {
   status: string | null;
   arguments: PlDebugArgument[];
   signatureVersion?: 2;
-  metadataPreparation?: "type_only";
+  metadataPreparation?: "type_only" | "ordinary";
   nationalCharacterSet?: string;
   argumentDetails?: Array<Record<string, string | null>>;
   typeBindings?: Array<{
@@ -68,9 +68,15 @@ export interface PlDebugTargetSignature {
     }>;
   };
   targetVersion?: {
+    reference?: { owner: string; name: string };
     objects: Array<Record<string, string | null>>;
     source: Array<Record<string, string | null>>;
   };
+}
+
+export interface PlDebugParameterDefinition extends PlDebugArgument {
+  defaultExpression?: string;
+  defaultExpressionError?: string;
 }
 
 export interface PlDebugCompilePreview {
@@ -103,7 +109,7 @@ export interface PlDebugInspectResult {
     message?: string;
     candidates: Array<{
       signature: PlDebugTargetSignature;
-      parameters: PlDebugArgument[];
+      parameters: PlDebugParameterDefinition[];
       returnValue: PlDebugArgument | null;
       parameterTransport: "implemented" | "not_implemented";
       message?: string;

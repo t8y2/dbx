@@ -18,7 +18,6 @@ self.onmessage = async (event: MessageEvent) => {
       dialect: request.dialect as DataGripDialect,
       dialectOptions: dialectOptions[request.dialect as DataGripDialect],
       settings: request.settings as SqlFormatterSettings,
-      paramTypes: (request.settings as SqlFormatterSettings).paramTypes,
     });
     self.postMessage({ requestId: request.requestId, formatted: result.formatted, metrics: result.metrics });
   } catch (error) {

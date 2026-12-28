@@ -31,6 +31,7 @@ import type { StatementExecutionMarker } from "@/lib/tabs/tabPresentation";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import type { DatabaseType } from "@/types/database";
 import type { ComputedRef } from "vue";
+import { watch } from "vue";
 import type { EditorView as EditorViewType, Tooltip, ViewUpdate } from "@codemirror/view";
 import type { Composer } from "vue-i18n";
 import { DEFAULT_EDITOR_SETTINGS, type useSettingsStore } from "@/stores/settingsStore";
@@ -428,48 +429,96 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
   });
   const completionLoadingPlugin = ViewPlugin.fromClass(
     class {
+      private readonly label: HTMLElement;
+      private readonly stopWatchingMetadata: () => void;
+      private readonly stopWatchingScope: () => void;
       private timer: ReturnType<typeof setTimeout> | undefined;
+      private engineLoading = false;
+      private queued = false;
+      private destroyed = false;
 
-      private loading(view: EditorViewType) {
-        return view.hasFocus && options.modules.completionStatus(view.state) === "pending" && options.modules.currentCompletions(view.state).length === 0;
+      constructor(private editor: EditorViewType) {
+        this.label = this.loadingLabel("cm-completion-metadata-loading");
+        this.stopWatchingMetadata = watch(options.completion.metadataLoading, () => this.queueRefresh());
+        this.stopWatchingScope = watch(
+          () => (props.databaseType === "saphana" ? [props.tabId, props.connectionId, props.database, props.schema, props.catalog, props.clientSessionId, props.txnSessionId, props.autoCommit, props.completionContextVersion] : undefined),
+          (_scope, previousScope) => {
+            if (previousScope && this.emptyPending()) options.modules.closeCompletion(editor);
+          },
+        );
+        this.queueRefresh();
+      }
+
+      private loadingLabel(className: string) {
+        const dom = this.editor.dom.ownerDocument.createElement("div");
+        dom.className = className;
+        dom.setAttribute("role", "status");
+        dom.textContent = t("common.loading");
+        return dom;
+      }
+
+      private emptyPending() {
+        const { state } = this.editor;
+        return options.modules.completionStatus(state) === "pending" && options.modules.currentCompletions(state).length === 0;
+      }
+
+      private enginePending() {
+        return props.databaseType === "saphana" && this.editor.hasFocus && this.emptyPending();
       }
 
       update(update: ViewUpdate) {
-        const loading = this.loading(update.view);
-        if (update.docChanged || update.selectionSet || !loading) this.destroy();
-        if (this.timer !== undefined || loading === !!update.state.field(completionLoading)) return;
-
-        const { view } = update;
-        this.timer = setTimeout(
-          () => {
+        const pending = this.enginePending();
+        if (update.docChanged || update.selectionSet || !pending) this.clearTimer();
+        if (pending && this.timer === undefined && !this.engineLoading) {
+          this.timer = setTimeout(() => {
             this.timer = undefined;
-            const tooltip: Tooltip | null = this.loading(view)
-              ? {
-                  pos: view.state.selection.main.head,
-                  above: true,
-                  create: () => {
-                    const dom = view.dom.ownerDocument.createElement("div");
-                    dom.className = "cm-completion-loading";
-                    dom.setAttribute("role", "status");
-                    dom.textContent = t("common.loading");
-                    return { dom };
-                  },
-                }
-              : null;
-            view.dispatch({ effects: setCompletionLoading.of(tooltip) });
-          },
-          this.loading(view) ? 150 : 0,
-        );
+            this.engineLoading = this.enginePending();
+            this.queueRefresh();
+          }, 150);
+        }
+        this.queueRefresh();
+      }
+
+      private queueRefresh() {
+        if (this.queued) return;
+        this.queued = true;
+        queueMicrotask(() => {
+          this.queued = false;
+          if (this.destroyed) return;
+          const { editor } = this;
+          const metadataLoading = editor.hasFocus && !!options.modules.completionStatus(editor.state) && options.completion.metadataLoading.value;
+          const listId = editor.contentDOM.getAttribute("aria-controls");
+          const popup = listId ? editor.dom.ownerDocument.getElementById(listId)?.closest(".cm-tooltip-autocomplete") : null;
+          const showTop = !popup && (metadataLoading || (this.engineLoading && this.enginePending()));
+          if (!metadataLoading || !popup) this.label.remove();
+          if (showTop !== !!editor.state.field(completionLoading)) {
+            const tooltip = showTop ? { pos: editor.state.selection.main.head, above: true, create: () => ({ dom: this.loadingLabel("cm-completion-loading") }) } : null;
+            editor.dispatch({ effects: setCompletionLoading.of(tooltip) });
+          }
+          // Clear the top tooltip before attaching the footer outside the listbox.
+          if (metadataLoading && popup && this.label.parentElement !== popup) popup.append(this.label);
+        });
+      }
+
+      private clearTimer() {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+        this.engineLoading = false;
       }
 
       destroy() {
-        clearTimeout(this.timer);
-        this.timer = undefined;
+        this.destroyed = true;
+        this.clearTimer();
+        this.stopWatchingMetadata();
+        this.stopWatchingScope();
+        this.label.remove();
       }
     },
   );
   const completionLoadingTheme = EditorView.baseTheme({
     ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none", whiteSpace: "nowrap" },
+    ".cm-completion-metadata-loading": { padding: "4px 12px", color: "var(--muted-foreground)" },
+    ".cm-tooltip-autocomplete > .cm-completion-metadata-loading": { borderTop: "1px solid var(--border)" },
   });
 
   codeMirrorRuntime.buildSqlCompletionExtension = () => {
@@ -489,10 +538,21 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       addToOptions: [
         { position: 5, render: renderBatchColumnSelectionActionMarker },
         { position: 10, render: renderBatchColumnSelectionCheckbox },
+        {
+          position: 40,
+          render(completion) {
+            const prefix = (completion as QueryCompletionOption).dbxSourcePrefix;
+            if (!prefix) return null;
+            const label = document.createElement("span");
+            label.className = "dbx-completion-source-prefix";
+            label.textContent = prefix;
+            return label;
+          },
+        },
       ],
       override: [async (context: CompletionContext) => provideSqlCompletions(context)],
     });
-    return props.databaseType === "saphana" ? [completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme] : completionExtension;
+    return [completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme];
   };
 
   const shellLineCommentHighlightPlugin = createShellLineCommentHighlight({ ViewPlugin, Decoration, highlightingFor, syntaxTree });
@@ -539,6 +599,8 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
 
   const SQL_SEMANTIC_HIGHLIGHT_DEBOUNCE_MS = 100;
 
+  const SQL_SEMANTIC_HIGHLIGHT_FRAME_BUDGET_MS = 6;
+
   const refreshSqlSemanticHighlightEffect = StateEffect.define<null>();
 
   const semanticHighlightMarks: Record<SqlSemanticHighlightTokenKind, ReturnType<typeof Decoration.mark>> = {
@@ -554,6 +616,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
         "data-sql-token": "schema",
       },
     }),
+    unusedOutput: Decoration.mark({ class: "cm-sql-unused-output" }),
     alias: Decoration.mark({
       class: "cm-sql-table-alias",
       attributes: {
@@ -569,9 +632,16 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       ViewPlugin.fromClass(
         class {
           decorations: import("@codemirror/view").DecorationSet;
-          private refreshTask = createDeferredEditorTask(() => {
-            if (this.currentView.dom.isConnected) this.currentView.dispatch({ effects: refreshSqlSemanticHighlightEffect.of(null) });
-          }, SQL_SEMANTIC_HIGHLIGHT_DEBOUNCE_MS);
+          private frame: number | null = null;
+          private resume: (() => import("@codemirror/view").DecorationSet) | null = null;
+          private refresh = () => {
+            if (!this.currentView.dom.isConnected) {
+              this.cancelRefresh();
+              return;
+            }
+            this.currentView.dispatch({ effects: refreshSqlSemanticHighlightEffect.of(null) });
+          };
+          private refreshTask = createDeferredEditorTask(this.refresh, SQL_SEMANTIC_HIGHLIGHT_DEBOUNCE_MS);
           private cachedDoc: import("@codemirror/state").Text | null = null;
           private prewarmedDoc: import("@codemirror/state").Text | null = null;
           private cachedSql = "";
@@ -600,8 +670,9 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
               return;
             }
             if (refreshRequested) {
+              const resume = this.resume;
               this.cancelRefresh();
-              this.decorations = this.buildDecorations(update.view);
+              this.decorations = resume && !update.viewportChanged ? resume() : this.buildDecorations(update.view);
             } else if (update.viewportChanged) {
               // Keep existing decorations while scrolling. Parse only after the
               // viewport settles instead of blocking CodeMirror's layout update.
@@ -610,12 +681,16 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           }
 
           scheduleRefresh(currentView: import("@codemirror/view").EditorView) {
+            this.cancelRefresh();
             this.currentView = currentView;
             this.refreshTask.schedule();
           }
 
           cancelRefresh() {
             this.refreshTask.cancel();
+            if (this.frame !== null) this.currentView.dom.ownerDocument.defaultView?.cancelAnimationFrame(this.frame);
+            this.frame = null;
+            this.resume = null;
           }
 
           destroy() {
@@ -634,7 +709,8 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             }
 
             const sql = this.cachedSql;
-            const shouldPrewarmFullDocument = !boundedAnalysisEnabled() && this.cachedWindows.length === 0 && this.prewarmedDoc !== doc && sql.length <= MAX_FULL_DOCUMENT_SQL_SEMANTIC_HIGHLIGHT_LENGTH;
+            const bounded = boundedAnalysisEnabled();
+            const shouldPrewarmFullDocument = !bounded && this.cachedWindows.length === 0 && this.prewarmedDoc !== doc && sql.length <= MAX_FULL_DOCUMENT_SQL_SEMANTIC_HIGHLIGHT_LENGTH;
             const windows: Array<{
               from: number;
               to: number;
@@ -668,74 +744,76 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
               }
             }
 
-            if (pendingWindows.length > 0) {
-              const highlightOptions = {
-                databaseType: props.databaseType,
-                dialect: sqlBehaviorDialect(),
-              };
-              const highlightPendingWithWindowParser = () => {
-                const parseWindowTree = codeMirrorRuntime.parseSqlWindowTree;
-                if (!parseWindowTree) return;
-                for (const window of pendingWindows) {
+            const highlightOptions = { databaseType: props.databaseType, dialect: sqlBehaviorDialect() };
+            let tree: ReturnType<typeof syntaxTree> | null = null;
+            if (pendingWindows.length && syntaxParsingEnabled()) {
+              const requestedTo = Math.max(...pendingWindows.map((window) => window.to));
+              tree = bounded ? (syntaxTreeAvailable(currentView.state, requestedTo) ? syntaxTree(currentView.state) : null) : ensureSyntaxTree(currentView.state, requestedTo, requestedTo === sql.length ? 250 : 25);
+              if (!tree && (!bounded || syntaxParserRunning(currentView))) {
+                // Keep valid colours until Lezer catches up. If it stopped before reaching the
+                // viewport, use the same window parser as documents past the grammar budget.
+                this.scheduleRefresh(currentView);
+                return this.decorations;
+              }
+              if (tree && shouldPrewarmFullDocument) this.prewarmedDoc = doc;
+            }
+
+            // Reserve room before starting, since a scroll can interrupt any batch. Keep every
+            // visible window even when the viewport exceeds the normal off-screen cache budget.
+            const visibleCount = windows.length + pendingWindows.length;
+            if (this.cachedWindows.length + pendingWindows.length > MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOWS) {
+              const pinned = new Set(windows);
+              const history = this.cachedWindows.filter((entry) => !pinned.has(entry));
+              const keep = Math.max(0, MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOWS - visibleCount);
+              this.cachedWindows = history.slice(Math.max(0, history.length - keep)).concat(windows);
+            }
+
+            const win = currentView.dom.ownerDocument.defaultView;
+            const parseWindowTree = codeMirrorRuntime.parseSqlWindowTree;
+            let cursor = 0;
+            const renderBatch = (): import("@codemirror/view").DecorationSet => {
+              const deadline = performance.now() + SQL_SEMANTIC_HIGHLIGHT_FRAME_BUDGET_MS;
+              let chars = 0;
+              while (cursor < pendingWindows.length) {
+                const window = pendingWindows[cursor];
+                const length = window.to - window.from;
+                // A long-line viewport can contain dozens of disjoint fragments. Always finish at
+                // least one window, then yield before parsing another large fragment. Retain the
+                // cursor so later frames neither expand nor parse the same windows again.
+                if (bounded && win && chars > 0 && (chars + length > MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOW_LENGTH || performance.now() >= deadline)) {
+                  this.resume = renderBatch;
+                  this.frame = win.requestAnimationFrame(this.refresh);
+                  return this.decorations;
+                }
+                let spans: SqlSemanticHighlightSpan[];
+                if (tree) {
+                  spans = sqlSemanticHighlightSpansForSyntaxTree(sql, window, tree, highlightOptions);
+                } else {
+                  if (!parseWindowTree) break;
                   const windowSql = sql.slice(window.from, window.to);
                   const windowTree = parseWindowTree(windowSql);
-                  const spans = sqlSemanticHighlightSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
+                  spans = sqlSemanticHighlightSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
                     start: span.start + window.from,
                     end: span.end + window.from,
                     kind: span.kind,
                   }));
-                  const entry = { ...window, spans };
-                  this.cachedWindows.push(entry);
-                  windows.push(entry);
                 }
-              };
-
-              if (!syntaxParsingEnabled()) {
-                // Past the grammar budget, StreamLanguage stops at viewport.to and never builds a
-                // full SQL syntax tree. Parse only the bounded visible windows on demand instead of
-                // polling syntaxTreeAvailable in an infinite 100ms dispatch loop.
-                highlightPendingWithWindowParser();
-              } else {
-                const requestedTo = Math.max(...pendingWindows.map((window) => window.to));
-                const tree = boundedAnalysisEnabled() ? (syntaxTreeAvailable(currentView.state, requestedTo) ? syntaxTree(currentView.state) : null) : ensureSyntaxTree(currentView.state, requestedTo, requestedTo === sql.length ? 250 : 25);
-                if (!tree) {
-                  if (boundedAnalysisEnabled() && !syntaxParserRunning(currentView)) {
-                    // The background parser stopped (e.g. exhausted its chunk budget before reaching
-                    // requestedTo); fall back to bounded per-window parsing instead of spinning.
-                    highlightPendingWithWindowParser();
-                  } else {
-                    // The Lezer parse has not reached the pending windows yet (long
-                    // documents). Keep the decorations that are still valid and let
-                    // the deferred refresh rebuild them once parsing catches up —
-                    // returning an empty set here wiped table-name colors after
-                    // scrolling stopped or when a freshly mounted editor (tab
-                    // switch) had no later viewport change to trigger a rebuild.
-                    this.scheduleRefresh(currentView);
-                    return this.decorations;
-                  }
-                } else {
-                  if (shouldPrewarmFullDocument) this.prewarmedDoc = doc;
-                  for (const window of pendingWindows) {
-                    const entry = {
-                      ...window,
-                      spans: sqlSemanticHighlightSpansForSyntaxTree(sql, window, tree, highlightOptions),
-                    };
-                    this.cachedWindows.push(entry);
-                    windows.push(entry);
-                  }
-                }
+                const entry = { ...window, spans };
+                this.cachedWindows.push(entry);
+                windows.push(entry);
+                cursor++;
+                chars += length;
               }
-              if (this.cachedWindows.length > MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOWS) {
-                this.cachedWindows.splice(0, this.cachedWindows.length - MAX_SQL_SEMANTIC_HIGHLIGHT_WINDOWS);
-              }
-            }
 
-            const allRanges = windows.flatMap((window) => window.spans);
-            const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.filter((span) => currentView.visibleRanges.some((visible) => span.end > visible.from && span.start < visible.to)).slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
-            return Decoration.set(
-              ranges.map((range) => semanticHighlightMarks[range.kind].range(range.start, range.end)),
-              true,
-            );
+              // A bounded window may omit a later reference in the same statement.
+              const allRanges = windows.flatMap((window) => (window.from === 0 && window.to === sql.length ? window.spans : window.spans.filter((span) => span.kind !== "unusedOutput")));
+              const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.filter((span) => currentView.visibleRanges.some((visible) => span.end > visible.from && span.start < visible.to)).slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
+              return Decoration.set(
+                ranges.map((range) => semanticHighlightMarks[range.kind].range(range.start, range.end)),
+                true,
+              );
+            };
+            return renderBatch();
           }
         },
         { decorations: (value) => value.decorations },

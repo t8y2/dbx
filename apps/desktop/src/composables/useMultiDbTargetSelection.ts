@@ -238,7 +238,7 @@ export function useMultiDbTargetSelection(databaseTypeSource: DatabaseTypeSource
     return resourceState(`schemas:${schemaOptionsCacheKey(target.connectionId, database, config.show_system_schemas === true)}`);
   }
 
-  async function validateTarget(target: MultiDbExecutionTarget): Promise<SqlExecutionTargetValidation> {
+  async function validateTarget(target: MultiDbExecutionTarget, connectionScript = false): Promise<SqlExecutionTargetValidation> {
     const config = connection(target.connectionId);
     if (!config) return { target, state: "invalid", reason: "targetMissingConnection" };
     if (!databaseType.value) return { target, state: "invalid", reason: "targetValidationFailed" };
@@ -250,6 +250,9 @@ export function useMultiDbTargetSelection(databaseTypeSource: DatabaseTypeSource
     } catch {
       return { target, state: "invalid", reason: "targetValidationFailed" };
     }
+    // Like the SQL editor, a connection script may rely on an explicit USE
+    // or fully qualified names when MySQL has no configured default database.
+    if (connectionScript && !capabilities.databaseRequired && !target.database && !target.schema && !target.catalog) return { target, state: "valid" };
     if (capabilities.scope === "connection") {
       if (target.database.trim() || target.catalog !== undefined || target.schema !== undefined) return { target, state: "invalid", reason: "targetDatabaseMissing" };
       return { target: { ...target, database: "" }, state: "valid" };
@@ -305,12 +308,12 @@ export function useMultiDbTargetSelection(databaseTypeSource: DatabaseTypeSource
     }
   }
 
-  async function validateTargets(targets: readonly MultiDbExecutionTarget[]): Promise<SqlExecutionTargetValidation[]> {
+  async function validateTargets(targets: readonly MultiDbExecutionTarget[], connectionScript = false): Promise<SqlExecutionTargetValidation[]> {
     // Target validation is independent. Keep the shared loadOnce/pendingLoads
     // deduplication semantics, but allow different connections/databases to
     // load metadata concurrently instead of making the dialog wait for a
     // full serial pass.
-    return Promise.all(targets.map((target) => validateTarget(target)));
+    return Promise.all(targets.map((target) => validateTarget(target, connectionScript)));
   }
 
   return {

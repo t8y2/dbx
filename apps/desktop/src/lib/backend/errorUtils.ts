@@ -207,6 +207,15 @@ export function isManualTransactionSessionExpired(error: unknown): boolean {
   );
 }
 
+export function isManualTransactionSessionDiscarded(message: string): boolean {
+  return message.includes("The manual transaction session was discarded; rollback could not be confirmed.");
+}
+
+// Legacy manual-transaction RPCs wrap the driver error with this fixed message.
+export function manualTransactionStatementFailureCause(message: string): string | undefined {
+  return /^Statement [1-9]\d* failed: ([\s\S]+?)\. The manual transaction (?:was rolled back\.|session was discarded; rollback could not be confirmed\.(?: [\s\S]+)?)$/.exec(message.trim())?.[1];
+}
+
 export function isUnsupportedManualTransactionMethod(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
   if (!message) return false;

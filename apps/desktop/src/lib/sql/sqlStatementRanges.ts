@@ -1,5 +1,6 @@
 import { sqlBlockCommentEnd, sqlSupportsNestedBlockComments, sqlStartsSlashLineComment } from "./sqlBlockComments";
 import type { SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
+import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { isSqlIdentifierPart } from "@/lib/sql/sqlIdentifierCharacters";
 import { cursorBelongsToTrailingStatementDelimiter } from "@/lib/sql/statementDelimiter";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
@@ -289,7 +290,9 @@ const DATABASE_SOFT_STATEMENT_KEYWORDS: Partial<Record<DatabaseType, readonly st
   sqlite: ["ATTACH", "DETACH", "REINDEX"],
   duckdb: ["ATTACH", "DETACH", "EXPORT", "IMPORT", "INSTALL", "LOAD"],
   clickhouse: ["ATTACH", "CHECK", "DETACH", "EXCHANGE", "KILL", "OPTIMIZE", "SYSTEM"],
-  sqlserver: ["BACKUP", "DBCC", "DENY", "KILL", "RESTORE"],
+  // IF/WHILE are line-oriented control-flow guards: their body is the following
+  // statement, so the guard line has to be able to open its own range (#15717).
+  sqlserver: ["BACKUP", "DBCC", "DENY", "IF", "KILL", "RESTORE", "WHILE"],
   saphana: ["DO"],
   oracle: ["FLASHBACK", "LOCK", "PURGE"],
   dameng: ["FLASHBACK", "LOCK", "PURGE"],
@@ -988,6 +991,14 @@ function rangeForCursorInSoftRanges(sql: string, ranges: RawStatement[], pos: nu
   return null;
 }
 
+interface SoftStatementStart {
+  hitFrom: number;
+  from: number;
+  keyword: string;
+  /** A guarded T-SQL statement starts at IF/WHILE, but its clauses belong to the inner DML. */
+  guardBody?: { from: number; keyword: string };
+}
+
 interface SoftStatementRangeOptions {
   sqlServerImplicitBatch?: boolean;
 }
@@ -1004,18 +1015,25 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
   // SQL Server control-flow batches use line-oriented BEGIN/EXEC tokens inside one IF/ELSE statement.
   if (isSqlServerControlFlowBatch(sql, statement, databaseType, parameterOptions)) return [statement];
 
-  const candidates = topLevelSoftStatementStarts(sql, statement, databaseType, parameterOptions, options?.sqlServerImplicitBatch);
+  let candidates = topLevelSoftStatementStarts(sql, statement, databaseType, parameterOptions, options?.sqlServerImplicitBatch);
   if (candidates.length <= 1) return [statement];
 
-  const boundaries: Array<{ hitFrom: number; from: number; keyword: string }> = [];
+  // Fold guards before applying continuation rules so an inline body such as
+  // IF ... UPDATE t owns its following SET. Result attribution needs the inner
+  // starts to detect conditional SELECTs and must keep them separate.
+  if (databaseType === "sqlserver" && !options?.sqlServerImplicitBatch) {
+    candidates = mergeSqlServerGuardBodies(statement, candidates, parameterOptions);
+  }
+  const boundaries: SoftStatementStart[] = [];
+  const first = candidates[0]?.from === statement.from ? candidates[0] : undefined;
   let currentKeyword = softStatementKeywordAt(sql, statement.from, databaseType, parameterOptions);
   let currentExplain = parseExplainLikePrefixAt(sql, statement.from, databaseType, parameterOptions);
   let currentExplainTargetKeyword = currentExplain.targetKeyword;
-  let currentBodyKeyword = currentExplainTargetKeyword ?? currentKeyword;
+  let currentBodyKeyword = first?.guardBody?.keyword ?? currentExplainTargetKeyword ?? currentKeyword;
   let consumedWithMainStatement = false;
   let consumedExplainStatement = currentExplainTargetKeyword !== null || (currentKeyword === "EXPLAIN" && !currentExplain.isPendingPrefix);
 
-  boundaries.push({ hitFrom: statement.hitFrom, from: statement.from, keyword: currentKeyword ?? "" });
+  boundaries.push({ hitFrom: statement.hitFrom, from: statement.from, keyword: currentKeyword ?? "", guardBody: first?.guardBody });
 
   let previousCandidateFrom = statement.from;
   for (const candidate of candidates) {
@@ -1045,7 +1063,8 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
       continue;
     }
 
-    if (currentBodyKeyword === "CREATE" && CREATE_BODY_KEYWORDS.has(candidate.keyword)) {
+    const guardBody = boundaries[boundaries.length - 1]!.guardBody;
+    if (currentBodyKeyword === "CREATE" && !guardBody && CREATE_BODY_KEYWORDS.has(candidate.keyword)) {
       continue;
     }
 
@@ -1058,10 +1077,12 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
     }
 
     if (currentBodyKeyword === "INSERT" && INSERT_BODY_KEYWORDS.has(candidate.keyword)) {
-      // VALUES already supplied the INSERT source. A following T-SQL SELECT
-      // starts a new statement even without a semicolon.
-      const hasValues = options?.sqlServerImplicitBatch && topLevelWordsInRange(sql, precedingFrom, candidate.from, databaseType, parameterOptions).words.includes("VALUES");
-      if (!hasValues) {
+      // T-SQL can omit the terminator after an INSERT source. Only the
+      // first source belongs to this INSERT, including when it starts inline.
+      const hasSource = guardBody
+        ? topLevelWordsInRange(sql, guardBody.from, candidate.from, databaseType, parameterOptions).words.some((word) => word === "VALUES" || word === "SELECT" || word === "EXEC" || word === "EXECUTE")
+        : options?.sqlServerImplicitBatch && topLevelWordsInRange(sql, precedingFrom, candidate.from, databaseType, parameterOptions).words.includes("VALUES");
+      if (!hasSource) {
         // Hand over to the source query's own rules so only its continuations
         // (CTE main statement, set operations) stay attached to the INSERT.
         currentBodyKeyword = candidate.keyword;
@@ -1071,7 +1092,8 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
     }
 
     if (currentBodyKeyword === "UPDATE" && candidate.keyword === "SET") {
-      continue;
+      // A second T-SQL SET starts an independent statement.
+      if (!guardBody || !topLevelWordsInRange(sql, guardBody.from, candidate.from, databaseType, parameterOptions).words.includes("SET")) continue;
     }
 
     if (currentBodyKeyword === "MERGE" && isMergeActionContinuation(sql, statement.from, candidate.from, candidate.keyword, databaseType, parameterOptions)) {
@@ -1104,7 +1126,7 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
     currentKeyword = candidate.keyword;
     currentExplain = parseExplainLikePrefixAt(sql, candidate.from, databaseType, parameterOptions);
     currentExplainTargetKeyword = currentExplain.targetKeyword;
-    currentBodyKeyword = currentExplainTargetKeyword ?? currentKeyword;
+    currentBodyKeyword = candidate.guardBody?.keyword ?? currentExplainTargetKeyword ?? currentKeyword;
     consumedWithMainStatement = false;
     consumedExplainStatement = currentExplainTargetKeyword !== null || (currentKeyword === "EXPLAIN" && !currentExplain.isPendingPrefix);
   }
@@ -1332,6 +1354,77 @@ function mergeSqlServerControlFlowBatches(sql: string, statements: RawStatement[
   return merged;
 }
 
+// Find the end of the search condition, not the beginning of a known statement.
+// At this boundary OPEN is just as valid a body as SELECT, and UPDATE(col)
+// is a predicate, not the first token of an UPDATE statement (#15717).
+const SQLSERVER_PREDICATE_CONNECTORS = new Set(["and", "or", "not", "between", "in", "is", "like", "escape", "collate"]);
+
+function sqlServerGuardBodyIndex(tokens: readonly SqlSemanticToken[], guard: number): number {
+  let i = guard + 1;
+  while (i < tokens.length) {
+    // Unary NOT, signs and the extra characters of multi-character operators.
+    while (tokens[i]?.normalized === "not" || tokens[i]?.kind === "operator") i++;
+    const term = tokens[i];
+    if (!term) break;
+
+    if (term.normalized === "case") {
+      let nesting = 1;
+      while (++i < tokens.length) {
+        if (tokens[i].normalized === "case") nesting++;
+        if (tokens[i].normalized === "end" && --nesting === 0) break;
+      }
+      i++;
+    } else if (term.text !== "(") {
+      i++;
+      // The shared lexer emits N'x', .5, 0xFF and 1e-3 as adjacent tokens.
+      const suffix = tokens[i];
+      if (suffix?.span.start === term.span.end && ((term.normalized === "n" && suffix.kind === "string") || (term.text === "." && suffix.kind === "number") || (term.kind === "number" && /^(?:x[0-9a-f]+|e[0-9]*)$/i.test(suffix.text)))) i++;
+    }
+    // Parenthesized expressions, function calls and subqueries are opaque here.
+    while (tokens[i]?.text === "(") {
+      const depth = tokens[i++].depth;
+      while (i < tokens.length && !(tokens[i].text === ")" && tokens[i].depth === depth)) i++;
+      if (i < tokens.length) i++;
+    }
+    const op = tokens[i];
+    if (!op) break;
+    if (op.normalized === "at" && tokens[i + 1]?.normalized === "time" && tokens[i + 2]?.normalized === "zone") i += 3;
+    else if (op.normalized === "is" && tokens[i + (tokens[i + 1]?.normalized === "not" ? 2 : 1)]?.normalized === "distinct") {
+      i += tokens[i + 1]?.normalized === "not" ? 3 : 2;
+      if (tokens[i]?.normalized === "from") i++;
+    } else if (op.kind === "operator" || op.text === "." || op.text === "*" || SQLSERVER_PREDICATE_CONNECTORS.has(op.normalized)) {
+      i++;
+      if (op.normalized === "not" && ["in", "like", "between"].includes(tokens[i]?.normalized)) i++;
+    } else break; // Adjacent terms with no operator: the second starts the body.
+  }
+  return i;
+}
+
+function mergeSqlServerGuardBodies(statement: RawStatement, starts: SoftStatementStart[], parameterOptions?: SqlParameterOptions): SoftStatementStart[] {
+  if (!starts.some(({ keyword }) => keyword === "IF" || keyword === "WHILE")) return starts;
+  const tokens = tokenizeSqlSemantic(statement.sql, "sqlserver", { parameterOptions }).filter((token) => token.kind !== "comment");
+  const merged: SoftStatementStart[] = [];
+  let token = 0;
+  for (let i = 0; i < starts.length; i++) {
+    const first = starts[i];
+    if (first.keyword !== "IF" && first.keyword !== "WHILE") {
+      merged.push(first);
+      continue;
+    }
+    while (token < tokens.length && statement.from + tokens[token].span.start < first.from) token++;
+    // Walk nested guards to the innermost statement. Skip soft starts in the
+    // condition itself, e.g. the UPDATE predicate of a trigger.
+    do {
+      token = sqlServerGuardBodyIndex(tokens, token);
+    } while (tokens[token]?.normalized === "if" || tokens[token]?.normalized === "while");
+    const body = tokens[token];
+    const bodyFrom = body ? statement.from + body.span.start : statement.to;
+    while (i + 1 < starts.length && starts[i + 1].from <= bodyFrom) i++;
+    merged.push(body ? { ...first, guardBody: { from: bodyFrom, keyword: body.normalized.toUpperCase() } } : first);
+  }
+  return merged;
+}
+
 /**
  * First offset in `sql[from, to)` that is neither whitespace nor a comment,
  * clamped to `to`. The `;`-split path keeps the comment between two statements
@@ -1414,8 +1507,8 @@ function sqlServerLineStatementKeywordAt(sql: string, pos: number, end: number, 
   if (next < end && sql[next] !== "(" && (!nextWord || !SQLSERVER_WITH_CONTINUATIONS.has(nextWord))) return keyword;
 }
 
-function topLevelSoftStatementStarts(sql: string, statement: RawStatement, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, allowInlineSqlServerStatements = false): Array<{ hitFrom: number; from: number; keyword: string }> {
-  const starts: Array<{ hitFrom: number; from: number; keyword: string }> = [];
+function topLevelSoftStatementStarts(sql: string, statement: RawStatement, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, allowInlineSqlServerStatements = false): SoftStatementStart[] {
+  const starts: SoftStatementStart[] = [];
   const len = statement.to;
   const explainOptionsStart = explainOptionsParenAt(sql, statement.from);
   // Recover soft statement boundaries while the user is still typing an

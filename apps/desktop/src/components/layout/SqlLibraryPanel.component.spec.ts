@@ -72,7 +72,7 @@ function mountLibrary(mode: "folder" | "connection" = "folder") {
     openMode.value = previousMode;
     vi.unstubAllGlobals();
   }
-  return { host, editor, tree, row, selectedFiles, count, pressA, click, cleanup, openMode };
+  return { host, editor, tree, row, selectedFiles, count, pressA, click, cleanup, openMode, store };
 }
 
 it("Ctrl+A selects visible siblings and replaces an earlier folder selection", async () => {
@@ -125,6 +125,128 @@ it("limits root selection to the focused connection and keeps single-click list 
     await nextTick();
     expect(fixture.selectedFiles()).toEqual(["root-one"]);
     expect(fixture.count()).toBe("(1)");
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+function prepareMarquee(fixture: ReturnType<typeof mountLibrary>, viewportHeight = 320) {
+  const rows = Array.from(fixture.tree.querySelectorAll<HTMLElement>("[data-sql-library-file], [data-sql-library-folder], [data-sql-library-connection]"));
+  vi.spyOn(fixture.tree, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 100, 240, viewportHeight));
+  Object.defineProperties(fixture.tree, {
+    clientHeight: { configurable: true, value: viewportHeight },
+    clientWidth: { configurable: true, value: 240 },
+    scrollHeight: { configurable: true, value: Math.max(viewportHeight, rows.length * 24) },
+  });
+  rows.forEach((row, index) => {
+    vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => new DOMRect(100, 100 + index * 24 - fixture.tree.scrollTop, 240, 24));
+  });
+  const y = (id: string, type: "file" | "folder" = "file") => fixture.row(id, type).getBoundingClientRect().top + 12;
+  const mouse = (target: EventTarget, type: string, x: number, y: number, buttons: number, flags: MouseEventInit = {}) => target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons, clientX: x, clientY: y, ...flags }));
+  const start = (id: string, flags: MouseEventInit = {}) => mouse(fixture.row(id), "mousedown", 140, y(id), 1, flags);
+  const move = (x: number, y: number, target: EventTarget = document) => mouse(target, "mousemove", x, y, 1);
+  const release = (x: number, y: number, target: EventTarget = document) => mouse(target, "mouseup", x, y, 0);
+  const overlay = () => document.querySelector<HTMLElement>("[data-sql-library-marquee]");
+  return { y, mouse, start, move, release, overlay };
+}
+
+it("shows the marquee after the rightward threshold, selects downward, and retains selection after mouseup/click", async () => {
+  const fixture = mountLibrary();
+  try {
+    const drag = prepareMarquee(fixture);
+    const moveSpy = vi.spyOn(fixture.store, "moveFileToFolder").mockResolvedValue(undefined);
+    const reorderSpy = vi.spyOn(fixture.store, "reorderFiles").mockResolvedValue(undefined);
+    drag.start("one");
+    drag.move(150, drag.y("one"));
+    await nextTick();
+    expect(drag.overlay()).toBeNull();
+    drag.move(164, drag.y("one"));
+    await nextTick();
+    expect(drag.overlay()?.style.width).toBe("24px");
+    expect(fixture.count()).toBe("(1)");
+    drag.move(195, drag.y("two"), fixture.row("two"));
+    await nextTick();
+    expect(fixture.selectedFiles()).toEqual(["one", "two"]);
+    expect(fixture.count()).toBe("(2)");
+    drag.release(195, drag.y("two"), fixture.row("two"));
+    // Native mouseup is followed by a synthesized click on the row or its common ancestor.
+    drag.mouse(fixture.row("two"), "click", 195, drag.y("two"), 0);
+    await nextTick();
+    expect(drag.overlay()).toBeNull();
+    expect(fixture.selectedFiles()).toEqual(["one", "two"]);
+    expect(fixture.count()).toBe("(2)");
+    expect(moveSpy).not.toHaveBeenCalled();
+    expect(reorderSpy).not.toHaveBeenCalled();
+    expect(fixture.store.ensureFileContent).not.toHaveBeenCalled();
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+it("selects upward across visible file rows, ignores folders, and restores the old selection on Escape", async () => {
+  const fixture = mountLibrary();
+  try {
+    await fixture.click("other", "folder", { ctrlKey: true });
+    const drag = prepareMarquee(fixture);
+    drag.start("two");
+    drag.move(165, drag.y("two"));
+    drag.move(190, drag.y("elsewhere"));
+    await nextTick();
+    expect(drag.overlay()).not.toBeNull();
+    expect(fixture.selectedFiles()).toEqual(["elsewhere", "deep", "one", "two"]);
+    expect(fixture.count()).toBe("(4)");
+    expect(fixture.row("other", "folder").classList.contains("bg-accent")).toBe(false);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    drag.release(190, drag.y("elsewhere"), fixture.row("elsewhere"));
+    drag.mouse(fixture.row("elsewhere"), "click", 190, drag.y("elsewhere"), 0);
+    await nextTick();
+    expect(drag.overlay()).toBeNull();
+    expect(fixture.selectedFiles()).toEqual([]);
+    expect(fixture.count()).toBe("(1)");
+    expect(fixture.row("other", "folder").classList.contains("bg-accent")).toBe(true);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+it("preserves normal vertical reorder and ignores modifier drags", async () => {
+  const fixture = mountLibrary();
+  try {
+    const drag = prepareMarquee(fixture);
+    const reorderSpy = vi.spyOn(fixture.store, "reorderFiles").mockResolvedValue(undefined);
+    drag.start("one", { ctrlKey: true });
+    drag.move(180, drag.y("two"));
+    await nextTick();
+    expect(drag.overlay()).toBeNull();
+    drag.release(180, drag.y("two"));
+    drag.start("one");
+    drag.move(140, drag.y("two") + 4, fixture.row("two"));
+    await nextTick();
+    expect(drag.overlay()).toBeNull();
+    drag.release(140, drag.y("two") + 4, fixture.row("two"));
+    expect(reorderSpy).toHaveBeenCalledWith("one", "two", "after");
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+it("keeps the marquee anchored to content while scrolling and cancels if the button is lost", async () => {
+  const fixture = mountLibrary();
+  try {
+    const drag = prepareMarquee(fixture, 120);
+    drag.start("elsewhere");
+    drag.move(170, drag.y("elsewhere"));
+    fixture.tree.scrollTop = 48;
+    fixture.tree.dispatchEvent(new Event("scroll"));
+    drag.move(185, 210);
+    await nextTick();
+    expect(drag.overlay()).not.toBeNull();
+    expect(drag.overlay()?.style.top).toBe("100px");
+    expect(fixture.selectedFiles()).toContain("elsewhere");
+    drag.mouse(document, "mousemove", 185, 210, 0);
+    await nextTick();
+    expect(drag.overlay()).toBeNull();
+    expect(fixture.count()).toBeUndefined();
   } finally {
     fixture.cleanup();
   }

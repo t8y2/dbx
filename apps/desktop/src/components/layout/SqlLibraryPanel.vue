@@ -74,11 +74,12 @@ import { savedSqlDatabaseScopeKey } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { getSavedSqlDisplayMode, getSavedSqlExpandedConnectionIds, getSavedSqlExpandedFolderIds, saveSavedSqlDisplayMode, saveSavedSqlExpandedConnectionIds, saveSavedSqlExpandedFolderIds, type SavedSqlDisplayMode } from "@/lib/savedSql/savedSqlUiState";
 import { ensureSqlExtension, extractCandidateDatabaseFromName, nextAvailableSqlName } from "@/lib/savedSql/savedSqlFileName";
 import { savedSqlImportTarget } from "@/lib/savedSql/savedSqlImportTarget";
+import { savedSqlDragIntent, savedSqlMarqueeBounds, savedSqlMarqueeIntersects, savedSqlMarqueeScrollStep, type MarqueeBounds, type MarqueePoint } from "@/lib/savedSql/savedSqlMarquee";
 import { buildSavedSqlTreeRows, savedSqlFolderBranchMatches, savedSqlSiblingFileIds, type SavedSqlTreeRow, type SavedSqlTreeSortMode } from "@/lib/savedSql/savedSqlTreeRows";
 import { savedSqlExecutionTargetFromTab, type SavedSqlOpenTargetMode } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { downloadSavedSqlArchive, uniqueSavedSqlExportFileName, exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { orderedListRangeAnchorIndex, orderedListSelectionIntent } from "@/lib/selection/orderedListSelection";
-import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
+import { hasDragBlockingModifier, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { resolveExternalSqlFileTarget, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { catalogDatabaseOptionsKey, normalizedQueryTabCatalog, queryCatalogSelectorVisible, useDatabaseOptions } from "@/composables/useDatabaseOptions";
 import { formatDatabaseLabel } from "@/lib/database/defaultDatabase";
@@ -957,6 +958,7 @@ function clearSelection() {
 }
 
 function clearPanelSelection() {
+  if (suppressNextRowClick.value) return;
   clearSelection();
   lastClickedKey = null;
   focusedItemKey = null;
@@ -1310,6 +1312,7 @@ function handleFileClick(file: SavedSqlFile, event: MouseEvent) {
 
 function handleFileDoubleClick(file: SavedSqlFile, event: MouseEvent) {
   event.stopPropagation();
+  if (suppressNextRowClick.value) return;
   if ((event.target as HTMLElement | null)?.closest("button, input, select, textarea, [contenteditable='true']")) return;
   if (openMode.value !== "double" || orderedListSelectionIntent(event) !== "single" || event.altKey) return;
   // Double-click explicitly opens the editor; a single click keeps list focus.
@@ -1414,7 +1417,7 @@ function onLibraryTreeKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || !eventTargetAllowsAppClipboardShortcut(event, "a")) return;
   // Prevent native page selection, but do not select files from a nested control.
   event.preventDefault();
-  if (event.target !== libraryTree.value || renamingTarget.value || pendingDrag || dragState.active) return;
+  if (event.target !== libraryTree.value || renamingTarget.value || pendingDrag || dragState.active || marqueeSession) return;
   event.stopPropagation();
 
   const anchor = selectableTreeRows.value.find((row) => (row.type === "file" ? `file:${row.file.id}` : `folder:${row.folder.id}`) === focusedItemKey);
@@ -1821,7 +1824,130 @@ let pendingDrag: {
   startX: number;
   startY: number;
   sourceEl: HTMLElement | null;
+  canMove: boolean;
+  startContentPoint: MarqueePoint | null;
 } | null = null;
+
+interface MarqueeSession {
+  start: MarqueePoint;
+  pointer: MarqueePoint;
+  previousFiles: Set<string>;
+  previousFolders: Set<string>;
+  previousActiveId: string | null;
+  previousActiveType: "file" | "folder" | null;
+  previousFocus: string | null;
+  previousRangeAnchor: number | null;
+  previousClickKey: string | null;
+}
+
+let marqueeSession: MarqueeSession | null = null;
+let marqueeFrame: number | null = null;
+const marqueeOverlay = ref<MarqueeBounds | null>(null);
+let dragBodyStyle: { cursor: string; userSelect: string } | null = null;
+
+function setDragBodyStyle(cursor: string) {
+  if (!dragBodyStyle) dragBodyStyle = { cursor: document.body.style.cursor, userSelect: document.body.style.userSelect };
+  document.body.style.cursor = cursor;
+  document.body.style.userSelect = "none";
+}
+
+function marqueeViewport(tree: HTMLElement): MarqueeBounds {
+  const rect = tree.getBoundingClientRect();
+  const left = rect.left + tree.clientLeft;
+  const top = rect.top + tree.clientTop;
+  return { left, top, right: left + tree.clientWidth, bottom: top + tree.clientHeight };
+}
+
+function marqueeContentPoint(tree: HTMLElement, point: MarqueePoint): MarqueePoint {
+  const viewport = marqueeViewport(tree);
+  return {
+    x: Math.max(viewport.left, Math.min(viewport.right, point.x)) - viewport.left + tree.scrollLeft,
+    y: Math.max(viewport.top, Math.min(viewport.bottom, point.y)) - viewport.top + tree.scrollTop,
+  };
+}
+
+function startMarquee(drag: NonNullable<typeof pendingDrag>, event: MouseEvent) {
+  if (!drag.startContentPoint) return;
+  marqueeSession = {
+    start: drag.startContentPoint,
+    pointer: { x: event.clientX, y: event.clientY },
+    previousFiles: new Set(selectedFileIds.value),
+    previousFolders: new Set(selectedFolderIds.value),
+    previousActiveId: activeItemId.value,
+    previousActiveType: activeItemType.value,
+    previousFocus: focusedItemKey,
+    previousRangeAnchor: lastClickedItemIndex.value,
+    previousClickKey: lastClickedKey,
+  };
+  selectedFolderIds.value = new Set();
+  setActiveItem(drag.id, "file");
+  focusedItemKey = `file:${drag.id}`;
+  lastClickedKey = null;
+  lastClickedItemIndex.value = allSelectableItems.value.findIndex((item) => item.type === "file" && item.id === drag.id);
+  focusLibraryTree();
+  setDragBodyStyle("crosshair");
+  updateMarquee();
+  scheduleMarqueeScroll();
+}
+
+function updateMarquee() {
+  const tree = libraryTree.value;
+  const session = marqueeSession;
+  if (!tree || !session) return;
+  const viewport = marqueeViewport(tree);
+  const bounds = savedSqlMarqueeBounds(session.start, marqueeContentPoint(tree, session.pointer));
+  const offsetX = viewport.left - tree.scrollLeft;
+  const offsetY = viewport.top - tree.scrollTop;
+  const viewportBounds = { left: bounds.left + offsetX, top: bounds.top + offsetY, right: bounds.right + offsetX, bottom: bounds.bottom + offsetY };
+  marqueeOverlay.value = {
+    left: Math.max(viewport.left, viewportBounds.left),
+    top: Math.max(viewport.top, viewportBounds.top),
+    right: Math.min(viewport.right, viewportBounds.right),
+    bottom: Math.min(viewport.bottom, viewportBounds.bottom),
+  };
+  const next = new Set<string>();
+  for (const row of tree.querySelectorAll<HTMLElement>("[data-sql-library-file]")) {
+    if (row.dataset.sqlLibraryFile && savedSqlMarqueeIntersects(viewportBounds, row.getBoundingClientRect())) next.add(row.dataset.sqlLibraryFile);
+  }
+  if (next.size !== selectedFileIds.value.size || [...next].some((id) => !selectedFileIds.value.has(id))) selectedFileIds.value = next;
+}
+
+function scheduleMarqueeScroll() {
+  if (marqueeFrame !== null || !marqueeSession) return;
+  const tree = libraryTree.value;
+  if (!tree) return;
+  const viewport = marqueeViewport(tree);
+  if (!savedSqlMarqueeScrollStep(marqueeSession.pointer.y, viewport.top, viewport.bottom)) return;
+  marqueeFrame = requestAnimationFrame(() => {
+    marqueeFrame = null;
+    if (!marqueeSession || !libraryTree.value) return;
+    const tree = libraryTree.value;
+    const viewport = marqueeViewport(tree);
+    const step = savedSqlMarqueeScrollStep(marqueeSession.pointer.y, viewport.top, viewport.bottom);
+    const previousScroll = tree.scrollTop;
+    tree.scrollTop = Math.max(0, Math.min(tree.scrollHeight - tree.clientHeight, previousScroll + step));
+    if (tree.scrollTop !== previousScroll) {
+      updateMarquee();
+      scheduleMarqueeScroll();
+    }
+  });
+}
+
+function stopMarquee(cancel: boolean) {
+  if (marqueeFrame !== null) cancelAnimationFrame(marqueeFrame);
+  marqueeFrame = null;
+  if (marqueeSession && cancel) {
+    selectedFileIds.value = marqueeSession.previousFiles;
+    selectedFolderIds.value = marqueeSession.previousFolders;
+    activeItemId.value = marqueeSession.previousActiveId;
+    activeItemType.value = marqueeSession.previousActiveType;
+    focusedItemKey = marqueeSession.previousFocus;
+    lastClickedItemIndex.value = marqueeSession.previousRangeAnchor;
+    lastClickedKey = marqueeSession.previousClickKey;
+  }
+  marqueeSession = null;
+  marqueeOverlay.value = null;
+}
 let dragGhostEl: HTMLElement | null = null;
 let clearSuppressTimer: number | undefined;
 let dragListenersAttached = false;
@@ -1877,8 +2003,9 @@ function detachDragListeners() {
   dragListenersAttached = false;
 }
 
-function resetDragState() {
+function resetDragState(cancelMarquee = true) {
   detachDragListeners();
+  stopMarquee(cancelMarquee);
   dragState.active = false;
   dragState.draggedId = null;
   dragState.draggedType = null;
@@ -1890,8 +2017,11 @@ function resetDragState() {
     dragGhostEl.remove();
     dragGhostEl = null;
   }
-  document.body.style.cursor = "";
-  document.body.style.userSelect = "";
+  if (dragBodyStyle) {
+    document.body.style.cursor = dragBodyStyle.cursor;
+    document.body.style.userSelect = dragBodyStyle.userSelect;
+    dragBodyStyle = null;
+  }
 }
 
 function createDragGhost(sourceEl: HTMLElement, x: number, y: number) {
@@ -1929,23 +2059,42 @@ function moveDragGhost(x: number, y: number) {
 }
 
 function onDocumentMouseMove(event: MouseEvent) {
-  if (!pendingDrag && !dragState.active) return;
+  if (!pendingDrag && !dragState.active && !marqueeSession) return;
 
   if (!isPrimaryDragButtonHeld(event)) {
     resetDragState();
     return;
   }
 
+  if (marqueeSession) {
+    event.preventDefault();
+    marqueeSession.pointer = { x: event.clientX, y: event.clientY };
+    updateMarquee();
+    scheduleMarqueeScroll();
+    return;
+  }
+
   if (pendingDrag && !dragState.active) {
-    if (!hasExceededTreeNodeDragThreshold(pendingDrag.startX, pendingDrag.startY, event.clientX, event.clientY)) return;
+    const drag = pendingDrag;
+    const intent = savedSqlDragIntent({ x: drag.startX, y: drag.startY }, { x: event.clientX, y: event.clientY }, drag.type === "file" && !!drag.startContentPoint);
+    if (intent === "pending") return;
+    if (intent === "marquee") {
+      event.preventDefault();
+      pendingDrag = null;
+      startMarquee(drag, event);
+      return;
+    }
+    if (!drag.canMove) {
+      resetDragState();
+      return;
+    }
 
     dragState.active = true;
-    dragState.draggedId = pendingDrag.id;
-    dragState.draggedType = pendingDrag.type;
-    document.body.style.cursor = "grabbing";
-    document.body.style.userSelect = "none";
-    if (pendingDrag.sourceEl) {
-      dragGhostEl = createDragGhost(pendingDrag.sourceEl, event.clientX, event.clientY);
+    dragState.draggedId = drag.id;
+    dragState.draggedType = drag.type;
+    setDragBodyStyle("grabbing");
+    if (drag.sourceEl) {
+      dragGhostEl = createDragGhost(drag.sourceEl, event.clientX, event.clientY);
     }
     pendingDrag = null;
   }
@@ -1993,6 +2142,13 @@ async function performDrop() {
 
 function onDocumentMouseUp(event: MouseEvent) {
   if (event.button !== 0) return;
+  if (marqueeSession) {
+    marqueeSession.pointer = { x: event.clientX, y: event.clientY };
+    updateMarquee();
+    markSuppressedClick();
+    resetDragState(false);
+    return;
+  }
   const hadActiveDrag = dragState.active;
   const dropPromise = hadActiveDrag ? performDrop() : Promise.resolve();
   if (hadActiveDrag) markSuppressedClick();
@@ -2001,15 +2157,16 @@ function onDocumentMouseUp(event: MouseEvent) {
 }
 
 function onDocumentDragKeydown(event: KeyboardEvent) {
-  if (event.key !== "Escape" || (!pendingDrag && !dragState.active)) return;
+  if (event.key !== "Escape" || (!pendingDrag && !dragState.active && !marqueeSession)) return;
   event.preventDefault();
   event.stopPropagation();
-  if (dragState.active) markSuppressedClick(true);
+  if (dragState.active || marqueeSession) markSuppressedClick(true);
   resetDragState();
 }
 
 function onDragInterrupted() {
-  if (!pendingDrag && !dragState.active) return;
+  if (!pendingDrag && !dragState.active && !marqueeSession) return;
+  if (marqueeSession) markSuppressedClick();
   resetDragState();
 }
 
@@ -2031,9 +2188,9 @@ onBeforeUnmount(() => {
 function handleDragMouseDown(event: MouseEvent, id: string, type: Extract<DragItemType, "folder" | "file">) {
   clearSuppressedClick();
   if (!isPrimaryDragStartEvent(event)) return;
-  // Batch actions use the context menu. Starting a single-item drag here can
-  // suppress the plain click that is supposed to exit batch selection.
-  if (hasSelection.value || hasDragBlockingModifier(event)) return;
+  // Existing batch selections must not become accidental file moves. They may
+  // still start a new rectangle selection from a file row.
+  if (hasDragBlockingModifier(event) || (hasSelection.value && type === "folder")) return;
   if (isInteractiveDragExclusionTarget(event.target)) return;
   resetDragState();
   pendingDrag = {
@@ -2042,6 +2199,8 @@ function handleDragMouseDown(event: MouseEvent, id: string, type: Extract<DragIt
     startX: event.clientX,
     startY: event.clientY,
     sourceEl: event.currentTarget as HTMLElement,
+    canMove: !hasSelection.value,
+    startContentPoint: type === "file" && libraryTree.value ? marqueeContentPoint(libraryTree.value, { x: event.clientX, y: event.clientY }) : null,
   };
   attachDragListeners();
 }
@@ -2182,7 +2341,7 @@ defineExpose({
       </p>
     </div>
 
-    <div ref="libraryTree" data-sql-library-select-all tabindex="0" @keydown="onLibraryTreeKeydown" class="min-h-0 flex-1 overflow-y-auto py-1 focus:outline-none" @mouseenter="pointerInsideLibraryTree = true" @mouseleave="pointerInsideLibraryTree = false">
+    <div ref="libraryTree" data-sql-library-select-all tabindex="0" @keydown="onLibraryTreeKeydown" class="min-h-0 flex-1 overflow-y-auto py-1 focus:outline-none" @mouseenter="pointerInsideLibraryTree = true" @mouseleave="pointerInsideLibraryTree = false" @scroll="updateMarquee">
       <CustomContextMenu :items="() => contextMenuItems" @close="clearContextTarget">
         <template #default="{ onContextMenu }">
           <div
@@ -2337,6 +2496,16 @@ defineExpose({
         </template>
       </CustomContextMenu>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="marqueeOverlay"
+        data-sql-library-marquee
+        aria-hidden="true"
+        class="pointer-events-none fixed z-[9999] border border-primary/60 bg-primary/10"
+        :style="{ left: `${marqueeOverlay.left}px`, top: `${marqueeOverlay.top}px`, width: `${Math.max(0, marqueeOverlay.right - marqueeOverlay.left)}px`, height: `${Math.max(0, marqueeOverlay.bottom - marqueeOverlay.top)}px` }"
+      />
+    </Teleport>
 
     <SqlFileInteractionSettingsDialog
       v-model:open="interactionSettingsOpen"

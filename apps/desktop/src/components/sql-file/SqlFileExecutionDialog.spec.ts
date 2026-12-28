@@ -11,7 +11,7 @@ import SqlFileExecutionDialog from "./SqlFileExecutionDialog.vue";
 
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@/lib/backend/api", () => ({
-  listDatabases: async () => [{ name: "app" }, { name: "other" }],
+  listDatabases: vi.fn(async () => [{ name: "app" }, { name: "other" }]),
   previewSqlFile: async (filePath: string) => ({ filePath, fileName: "query.sql", preview: "SELECT 1" }),
   listSchemas: async () => ["private"],
   listSchemaInfos: vi.fn(async () => [{ name: "public" }, { name: "private" }, { name: "pg_catalog" }]),
@@ -143,4 +143,41 @@ it("waits for the effective choices and ignores a late response after switching 
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(state.schemaOptions).toEqual(["private", "public"]);
   expect(state.targetSchema).toBe("");
+});
+
+it("does not adopt a slow connection's preferred schema on another connection with matching names", async () => {
+  let finish!: (names: Awaited<ReturnType<typeof api.listDatabases>>) => void;
+  vi.mocked(api.listDatabases).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const state = openDialog({}, "private");
+  const store = useConnectionStore();
+  store.connections.push({ ...store.connections[0]!, id: "other", name: "Other" });
+  await vi.waitFor(() => expect(finish).toBeDefined());
+  state.connectionId = "other";
+  await vi.waitFor(() => expect(state.schemaOptions).toContain("private"));
+  finish([{ name: "app" }]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(state.targetNamespace).toBe("app");
+  expect(state.targetSchema).toBe("");
+});
+
+it("discards a preferred schema if the original database is unavailable", async () => {
+  vi.mocked(api.listDatabases).mockResolvedValueOnce([{ name: "other" }]);
+  const state = openDialog({}, "private");
+  await vi.waitFor(() => expect(state.schemaOptions).toContain("private"));
+  expect(state.targetNamespace).toBe("other");
+  expect(state.targetSchema).toBe("");
+});
+
+it("keeps connection directives blocked after schema selection finishes", async () => {
+  const state = openDialog({}, "private");
+  await vi.waitFor(() => expect(state.targetSchema).toBe("private"));
+  state.previews = [{ fileName: "query.sql", filePath: "query.sql", preview: "SELECT 1" }];
+  expect(state.canStart).toBe(true);
+  state.previews = [{ fileName: "query.sql", filePath: "query.sql", preview: "-- @dbx connection=PG\nSELECT 1" }];
+  expect(state.canStart).toBe(false);
 });

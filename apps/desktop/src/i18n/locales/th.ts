@@ -2608,6 +2608,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent อาจเริ่มทำงานไม่สำเร็จ เนื่องจากซอฟต์แวร์ความปลอดภัยกำลังสแกนหรือบล็อกไฟล์ Agent ของ DBX โปรดเพิ่มไดเรกทอรีต่อไปนี้ในพื้นที่ที่เชื่อถือได้ (รายการขาว) ของซอฟต์แวร์ความปลอดภัย แล้วลองอีกครั้ง: {dir}",
     disconnectSelectedPartialFailures: "ตัดการเชื่อมต่อแล้ว {succeeded} รายการ ล้มเหลว {failed} รายการ: {failures}",
     disconnectAllFailed: "ตัดการเชื่อมต่อล้มเหลว: {failures}",
+    oraclePasswordExpiredHint: "รหัสผ่านของบัญชี Oracle นี้หมดอายุแล้ว (ORA-28001) โปรดตั้งรหัสผ่านใหม่ในหน้าต่างป๊อปอัป หรือรีเซ็ตรหัสผ่านบนเซิร์ฟเวอร์แล้วลองอีกครั้ง",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",
@@ -3168,6 +3169,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "การแมปค่า Enum",
     formatterEnumMappingInvalid: "ป้อนอ็อบเจ็กต์ JSON ที่มีป้ายกำกับเป็นข้อความที่ไม่ว่าง",
     duplicateColumnTitle: "ชื่อคอลัมน์ซ้ำ",
+    duplicateColumnHideToday: "ไม่ต้องแสดงอีกในวันนี้",
     duplicateColumnDisplay: "ปรับเฉพาะหัวคอลัมน์",
     duplicateColumnHint: "ชื่อคอลัมน์ “{name}” ซ้ำกัน ใช้ AS เพื่อตั้งชื่อแทนที่ไม่ซ้ำ",
     savingBulkChanges: "กำลังบันทึกการเปลี่ยนแปลง {count} รายการ",

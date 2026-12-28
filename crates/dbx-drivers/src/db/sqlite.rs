@@ -1573,6 +1573,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn query_results_report_declared_column_types() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(&pool, "CREATE TABLE t (id INTEGER PRIMARY KEY, price DECIMAL(10,2), note, day date)")
+            .await
+            .expect("create");
+        execute_query(&pool, "INSERT INTO t VALUES (1, 2.5, NULL, NULL), (2, 3, 'text', NULL)").await.expect("insert");
+
+        // An export stops when two pages of a result differ in their types, so a column without a
+        // declared type must not take one from the values of a page.
+        for page in ["LIMIT 1", "LIMIT 1 OFFSET 1", "LIMIT 0"] {
+            let sql = format!("SELECT id, price, note, day, price * 2 AS twice FROM t ORDER BY id {page}");
+            let result = execute_query(&pool, &sql).await.expect("query");
+            assert_eq!(result.column_types, ["INTEGER", "DECIMAL(10,2)", "", "date", ""], "{page}");
+        }
+    }
+
+    #[tokio::test]
     async fn get_columns_marks_integer_primary_key_as_autoincrement() {
         let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
         execute_query(&pool, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL)").await.expect("create");
@@ -3399,7 +3416,8 @@ fn execute_query_blocking_with_foreign_key_policy(
 
             QueryResult {
                 columns,
-                column_types: Vec::new(),
+                // Not guessed from the values: an export compares the types of every page.
+                column_types: column_decl_types.into_iter().map(Option::unwrap_or_default).collect(),
                 deferred_large_value_cells: Vec::new(),
                 column_sortables: vec![],
                 spatial_columns: vec![],

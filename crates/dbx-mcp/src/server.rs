@@ -898,10 +898,14 @@ pub struct ExecuteBatchQueryRequest {
     #[schemars(description = "Database name")]
     #[schemars(extend("type" = "string"))]
     pub database: Option<String>,
+    #[schemars(description = "Inline SQL script. Supply exactly one of sql or sql_file.")]
+    #[schemars(extend("type" = "string"))]
+    pub sql: Option<String>,
     #[schemars(
-        description = "SQL script containing one or more statements. Statements are split using the database-dialect-aware splitter, so semicolons inside strings, comments, and stored procedures are handled."
+        description = "Local .sql file name in DBX_MCP_SQL_DIR, without directory components (stdio only, 8 MiB maximum). Uses the same policies as inline SQL."
     )]
-    pub sql: String,
+    #[schemars(extend("type" = "string"))]
+    pub sql_file: Option<String>,
     #[schemars(
         description = "Session ID from dbx_open_session. When set, every statement runs on the session's pinned connection, preserving USE/SET, temporary tables and other session state across statements in the script and across calls."
     )]
@@ -1223,6 +1227,7 @@ pub struct DbxMcpServer {
     sessions: Arc<McpSessionStore>,
     pending_salesforce_writes: Arc<PendingSalesforceWrites>,
     transport: McpTransport,
+    sql_file_dir: Option<std::path::PathBuf>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -1752,7 +1757,12 @@ impl DbxMcpServer {
     }
 
     pub fn new(backend: Arc<dyn DbxBackend>) -> Self {
-        Self::with_runtime_options(backend, McpScope::from_env(), std::env::var_os("DBX_WEB_URL").is_some())
+        // Only the stdio entry point opts into local scripts. In particular,
+        // HTTP creates a server per request and must never probe this path.
+        let mut server =
+            Self::with_runtime_options(backend, McpScope::from_env(), std::env::var_os("DBX_WEB_URL").is_some());
+        server.sql_file_dir = crate::sql_file::configured_directory();
+        server
     }
 
     pub fn with_runtime_options(backend: Arc<dyn DbxBackend>, scope: McpScope, web_mode: bool) -> Self {
@@ -1854,6 +1864,7 @@ impl DbxMcpServer {
             sessions,
             pending_salesforce_writes,
             transport: McpTransport::Stdio,
+            sql_file_dir: None,
             tool_router,
         }
     }
@@ -3306,7 +3317,8 @@ impl DbxMcpServer {
                         cell_char_limit: request.cell_char_limit,
                     },
                     database: request.database.clone(),
-                    sql: request.sql.clone(),
+                    sql: Some(request.sql.clone()),
+                    sql_file: None,
                     session_id: request.session_id.clone(),
                     continue_on_error: None,
                     use_transaction: None,
@@ -3660,7 +3672,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_execute_batch",
-        description = "Execute a SQL script containing multiple statements in one call and return a result per statement. Statements are split with a database-dialect-aware parser, so semicolons inside strings, comments and stored procedures are handled. Stops at the first failing statement unless continue_on_error is true. Pass session_id (from dbx_open_session) when statements must share one connection (e.g. temporary tables, USE/SET). Pass cell_char_offset/cell_char_limit to expand long string cells in every statement's result, exactly like dbx_execute_query. When use_transaction is true and the script has multiple statements, the whole script runs in one transaction and the call returns a single merged result instead of one result per statement (single-statement scripts run normally and return that one result); use_transaction cannot be combined with session_id or continue_on_error, and is rejected when the backend cannot provide a rollbackable transaction or for MySQL-family DDL scripts (DDL implicitly commits and cannot be rolled back). This tool can write, so it stays annotated destructive; a single read-only statement belongs in dbx_query, which is annotated read-only and rejects writes server-side.",
+        description = "Execute a SQL script and return a result per statement. Supply either sql or sql_file, never both. Statements are split with a database-dialect-aware parser, so semicolons inside strings, comments and stored procedures are handled. Stops at the first failing statement unless continue_on_error is true. Pass session_id (from dbx_open_session) when statements must share one connection (e.g. temporary tables, USE/SET). Pass cell_char_offset/cell_char_limit to expand long string cells in every statement's result, exactly like dbx_execute_query. When use_transaction is true and the script has multiple statements, the whole script runs in one transaction and the call returns a single merged result instead of one result per statement (single-statement scripts run normally and return that one result); use_transaction cannot be combined with session_id or continue_on_error, and is rejected when the backend cannot provide a rollbackable transaction or for MySQL-family DDL scripts (DDL implicitly commits and cannot be rolled back). This tool can write, so it stays annotated destructive; a single read-only statement belongs in dbx_query, which is annotated read-only and rejects writes server-side.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn execute_batch_tool(
@@ -3698,10 +3710,6 @@ impl DbxMcpServer {
                 "DBX_BATCH_UNSUPPORTED",
                 format!("Batch SQL execution is not available for {connection:?} connections."),
             );
-        }
-        let sql = request.sql.trim();
-        if sql.is_empty() {
-            return tool_error("SQL_BATCH_EMPTY", "SQL script cannot be empty.");
         }
         // Every statement is rendered on its own, so the requested per-cell
         // character window has to reach `format_batch_results`; without it the
@@ -3747,6 +3755,26 @@ impl DbxMcpServer {
                 );
             }
         }
+        // Resolve the target and session before accessing any file. Read exactly
+        // once, so approval, scope checks, execution and history see the same SQL.
+        let from_file = request.sql_file.is_some();
+        let script = match (request.sql, request.sql_file) {
+            (Some(sql), None) => sql,
+            (None, Some(name)) => {
+                let Some(dir) = self.sql_file_dir.as_ref().filter(|_| self.transport == McpTransport::Stdio) else {
+                    return tool_error("SQL_FILE_DISABLED", "SQL files require stdio and an absolute DBX_MCP_SQL_DIR.");
+                };
+                match crate::sql_file::read(dir.clone(), name).await {
+                    Ok(sql) => sql,
+                    Err(message) => return tool_error("SQL_FILE_INVALID", message),
+                }
+            }
+            _ => return tool_error("SQL_BATCH_SOURCE", "Supply exactly one of sql or sql_file."),
+        };
+        let sql = script.trim();
+        if sql.is_empty() {
+            return tool_error("SQL_BATCH_EMPTY", "SQL script cannot be empty.");
+        }
         // A pinned session makes USE/SET CATALOG meaningful, so database
         // switching is allowed — unless a hard database scope is configured.
         let allow_database_switch = session.is_some() && self.scope.database.is_none();
@@ -3758,6 +3786,33 @@ impl DbxMcpServer {
         if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, sql) {
             return error;
         }
+        // Only probe a pool after file, session and database-scope validation.
+        // Ordinary SQL and inline batches need no additional connection lookup.
+        let script = if from_file && dbx_core::data::sql_file_import::has_sql_file_directive_candidate(&script) {
+            let driver = dbx_core::query::statement_split_database_type(connection);
+            let dialect = dbx_core::sql::sql_file_parsing_dialect(connection, driver);
+            // A stale profile must not hide a directive from the execution lexer.
+            let script = if driver != DatabaseType::Jdbc && driver != dialect {
+                match crate::sql_file::validate(script, driver, None).await {
+                    Ok(sql) => sql,
+                    Err(message) => return tool_error("SQL_FILE_INVALID", message),
+                }
+            } else {
+                script
+            };
+            let mode = if matches!(connection.db_type, DatabaseType::Kingbase | DatabaseType::OpenGauss) {
+                self.backend.sql_file_compatibility_mode(connection, &database).await
+            } else {
+                None
+            };
+            match crate::sql_file::validate(script, dialect, mode).await {
+                Ok(sql) => sql,
+                Err(message) => return tool_error("SQL_FILE_INVALID", message),
+            }
+        } else {
+            script
+        };
+        let sql = script.trim();
         // Split with the same dialect-aware splitter the core uses, early, so the
         // option-validity checks below only fire for scripts that actually enter
         // transaction mode (more than one statement). A single-statement script
@@ -9773,7 +9828,8 @@ mod tests {
                 selector: selector("mysql"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: batch_sql.to_string(),
+                sql: Some(batch_sql.to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -14699,7 +14755,8 @@ mod tests {
                     .execute_batch(Parameters(ExecuteBatchQueryRequest {
                         selector: selector("mysql"),
                         database: None,
-                        sql: sql.into(),
+                        sql: Some(sql.into()),
+                        sql_file: None,
                         session_id: Some(session_id.clone()),
                         cell_window: CellWindowArgs::default(),
                         continue_on_error: None,
@@ -14919,8 +14976,11 @@ mod tests {
                         selector: selector("mysql"),
                         cell_window: CellWindowArgs::default(),
                         database: None,
-                        sql: "UPDATE accounts SET name = 'first' WHERE id = 1; SELECT id FROM accounts WHERE id = 1"
-                            .to_string(),
+                        sql: Some(
+                            "UPDATE accounts SET name = 'first' WHERE id = 1; SELECT id FROM accounts WHERE id = 1"
+                                .to_string(),
+                        ),
+                        sql_file: None,
                         session_id: Some(session_id),
                         continue_on_error: Some(true),
                         use_transaction: None,
@@ -15502,6 +15562,145 @@ mod tests {
         assert!(result_text(&missing).contains("SESSION_NOT_FOUND"));
     }
 
+    #[test]
+    fn batch_args_accept_a_file_instead_of_inline_sql() {
+        let req = serde_json::from_value::<ExecuteBatchQueryRequest>(json!({
+            "connection_id": "pg", "sql_file": "report.sql", "continue_on_error": true
+        }));
+        assert!(req.is_ok(), "{req:?}");
+    }
+
+    #[tokio::test]
+    async fn sql_file_batch_executes_the_decoded_script_with_existing_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let sql = "SELECT ';' AS label;\nSELECT 2;";
+        std::fs::write(dir.path().join("report.sql"), format!("\u{feff}{sql}")).unwrap();
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("pg", "pg", "postgres", "app")],
+            ..Default::default()
+        });
+        let mut server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        server.sql_file_dir = Some(dir.path().canonicalize().unwrap());
+        let args = serde_json::from_value(json!({
+            "connection_id": "pg", "sql_file": "report.sql", "timeout_secs": 17, "continue_on_error": true
+        }))
+        .unwrap();
+        let result = server.execute_batch(Parameters(args)).await;
+        assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+        let calls = backend.recorded_arguments.lock().unwrap();
+        let (_, arguments) = calls.iter().find(|(name, _)| name == "execute_batch").unwrap();
+        assert_eq!(arguments["sql"], sql);
+        assert_eq!(arguments["timeout_secs"], 17);
+        assert_eq!(arguments["continue_on_error"], true);
+        assert_eq!(backend.history.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn sql_file_batch_uses_the_selected_kingbase_compatibility_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = connection("kb", "kb", "kingbase", "app");
+        config.database_info = Some(dbx_core::models::connection::DatabaseConnectionInfo {
+            current_database: Some("app".into()),
+            compatibility_mode: Some("mysql".into()),
+            ..Default::default()
+        });
+        let backend = Arc::new(FakeBackend { connections: vec![config], ..Default::default() });
+        let mut server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        server.sql_file_dir = Some(dir.path().canonicalize().unwrap());
+        let args =
+            || Parameters(serde_json::from_value(json!({"connection_id":"kb", "sql_file":"input.sql"})).unwrap());
+        let path = dir.path().join("input.sql");
+        // Only in MySQL mode does the apostrophe belong to a hash comment.
+        std::fs::write(&path, "# don't\r\n-- @include x.sql\r\nSELECT 1;").unwrap();
+        let result = server.execute_batch(args()).await;
+        assert!(result_text(&result).contains("SQL_FILE_INVALID"), "{}", result_text(&result));
+        assert!(!backend.recorded_arguments.lock().unwrap().iter().any(|(name, _)| name == "execute_batch"));
+
+        let literal = "SELECT 'first\n-- @include x.sql\nlast';";
+        std::fs::write(&path, literal).unwrap();
+        let result = server.execute_batch(args()).await;
+        assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+        let calls = backend.recorded_arguments.lock().unwrap();
+        assert_eq!(calls.iter().find(|(name, _)| name == "execute_batch").unwrap().1["sql"], literal);
+    }
+
+    #[tokio::test]
+    async fn sql_file_batch_requires_approval_for_the_exact_script_and_rechecks_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let sql = "CREATE TABLE approved_batch (id INT); INSERT INTO approved_batch VALUES (1)";
+        std::fs::write(dir.path().join("migrate.sql"), format!(" {sql}\n")).unwrap();
+        for revoked in [false, true] {
+            let backend = Arc::new(FakeBackend {
+                connections: vec![connection("mysql", "MySQL", "mysql", "app")],
+                policy: McpGlobalPolicy { prompt_high_risk_sql: true, ..Default::default() },
+                revoke_on_approval: revoked,
+                ..Default::default()
+            });
+            let mut server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+            server.sql_file_dir = Some(dir.path().canonicalize().unwrap());
+            let args = serde_json::from_value(json!({"connection_id":"mysql", "sql_file":"migrate.sql"})).unwrap();
+            let result = server.execute_batch(Parameters(args)).await;
+            assert_eq!(backend.approved_sql.lock().unwrap().as_slice(), [sql]);
+            let calls = backend.recorded_arguments.lock().unwrap();
+            let batch = calls.iter().find(|(name, _)| name == "execute_batch");
+            if revoked {
+                assert!(
+                    result_text(&result).contains("SQL_BLOCKED") && result_text(&result).contains("revoked"),
+                    "{}",
+                    result_text(&result)
+                );
+                assert!(batch.is_none());
+            } else {
+                assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+                assert_eq!(backend.consumed_sql.lock().unwrap().as_slice(), [sql]);
+                assert_eq!(batch.unwrap().1["sql"], sql);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sql_file_batch_rejects_invalid_inputs_and_respects_read_only_and_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("write.sql"), "SELECT 1; DELETE FROM t;").unwrap();
+        std::fs::write(dir.path().join("blank.sql"), "  \r\n").unwrap();
+        let mut pg = connection("pg", "pg", "postgres", "app");
+        pg.read_only = true;
+        let backend = Arc::new(FakeBackend { connections: vec![pg], ..Default::default() });
+        let scope = McpScope { database: Some("app".into()), ..Default::default() };
+        let mut server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+        server.sql_file_dir = None;
+        let args = |mut value: serde_json::Value| {
+            value["connection_id"] = json!("pg");
+            Parameters(serde_json::from_value(value).unwrap())
+        };
+        let source = json!({"sql_file":"write.sql"});
+        let disabled = server.execute_batch(args(source.clone())).await;
+        assert!(result_text(&disabled).contains("SQL_FILE_DISABLED"));
+        server.sql_file_dir = Some(dir.path().canonicalize().unwrap());
+        for (input, code) in [
+            (json!({}), "SQL_BATCH_SOURCE"),
+            (json!({"sql":"SELECT 1","sql_file":"write.sql"}), "SQL_BATCH_SOURCE"),
+            (json!({"sql_file":"blank.sql"}), "SQL_BATCH_EMPTY"),
+            (json!({"sql_file":"missing.sql"}), "SQL_FILE_INVALID"),
+            (json!({"sql_file":"../other.sql"}), "SQL_FILE_INVALID"),
+            (json!({"sql_file":"write.sql","session_id":"unknown"}), "SESSION_NOT_FOUND"),
+        ] {
+            let result = server.execute_batch(args(input)).await;
+            assert!(result_text(&result).contains(code), "{}", result_text(&result));
+            assert!(!result_text(&result).contains(dir.path().to_str().unwrap()));
+        }
+        let wrong_db = server.execute_batch(args(json!({"sql_file":"missing.sql","database":"other"}))).await;
+        assert_eq!(wrong_db.is_error, Some(true));
+        assert!(!result_text(&wrong_db).contains("SQL_FILE_INVALID"));
+        let forbidden = server.execute_batch(args(source.clone())).await;
+        assert_eq!(forbidden.is_error, Some(true));
+        let http = server.with_transport(McpTransport::StreamableHttp);
+        let denied = http.execute_batch(args(source)).await;
+        assert!(result_text(&denied).contains("SQL_FILE_DISABLED"));
+        assert!(backend.history.lock().unwrap().is_empty());
+        assert!(!backend.recorded_arguments.lock().unwrap().iter().any(|(name, _)| name == "execute_batch"));
+    }
+
     #[tokio::test]
     async fn execute_batch_forwards_options_and_surfaces_results() {
         let postgres = connection("pg", "pg", "postgres", "app");
@@ -15513,7 +15712,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: Some("app".to_string()),
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: None,
@@ -15562,7 +15762,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: Some(session_id.clone()),
                 continue_on_error: Some(false),
                 use_transaction: None,
@@ -15587,7 +15788,8 @@ mod tests {
                     selector: selector(id),
                     cell_window: CellWindowArgs::default(),
                     database: None,
-                    sql: "SELECT 1".to_string(),
+                    sql: Some("SELECT 1".to_string()),
+                    sql_file: None,
                     session_id: None,
                     continue_on_error: None,
                     use_transaction: None,
@@ -15613,7 +15815,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -15640,7 +15843,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "   ".to_string(),
+                sql: Some("   ".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -15699,7 +15903,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: sql.to_string(),
+                sql: Some(sql.to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: None,
@@ -15724,7 +15929,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1 /* FAIL_MCP_NO_MESSAGE_TEST */".to_string(),
+                sql: Some("SELECT 1 /* FAIL_MCP_NO_MESSAGE_TEST */".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -15748,7 +15954,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: " ".to_string(),
+                sql: Some(" ".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -15816,7 +16023,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: Some(session_id),
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15841,7 +16049,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: Some(true),
@@ -15868,7 +16077,8 @@ mod tests {
                 selector: selector("my"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "CREATE TABLE a (id INT); INSERT INTO missing VALUES (1)".to_string(),
+                sql: Some("CREATE TABLE a (id INT); INSERT INTO missing VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15888,7 +16098,8 @@ mod tests {
                 selector: selector("goldendb"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "CREATE TABLE a (id INT); INSERT INTO missing VALUES (1)".to_string(),
+                sql: Some("CREATE TABLE a (id INT); INSERT INTO missing VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15903,7 +16114,8 @@ mod tests {
                 selector: selector("my"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15925,7 +16137,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "CREATE TABLE a (id INT); INSERT INTO t VALUES (1)".to_string(),
+                sql: Some("CREATE TABLE a (id INT); INSERT INTO t VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15950,7 +16163,8 @@ mod tests {
                 selector: selector("ora"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "CREATE TABLE a (id NUMBER); INSERT INTO missing VALUES (1)".to_string(),
+                sql: Some("CREATE TABLE a (id NUMBER); INSERT INTO missing VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -15979,7 +16193,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: Some(true),
                 use_transaction: Some(true),
@@ -16007,7 +16222,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: Some(session_id),
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -16031,7 +16247,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -16385,7 +16602,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -16416,7 +16634,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -16444,7 +16663,8 @@ mod tests {
                 selector: selector("mssql"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string(),
+                sql: Some("INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: Some(true),
@@ -16913,7 +17133,8 @@ mod tests {
             .execute_batch(Parameters(ExecuteBatchQueryRequest {
                 selector: selector("sfdc"),
                 database: None,
-                sql: "SELECT Id FROM Account".to_string(),
+                sql: Some("SELECT Id FROM Account".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,
@@ -17397,7 +17618,8 @@ mod tests {
                     selector: selector("pg"),
                     cell_window: CellWindowArgs::default(),
                     database: None,
-                    sql: "SELECT 1; SELECT 2".to_string(),
+                    sql: Some("SELECT 1; SELECT 2".to_string()),
+                    sql_file: None,
                     session_id: None,
                     continue_on_error: None,
                     use_transaction: None,
@@ -17441,7 +17663,8 @@ mod tests {
                 selector: selector("pg"),
                 cell_window: CellWindowArgs::default(),
                 database: None,
-                sql: "SELECT 1; SELECT 2".to_string(),
+                sql: Some("SELECT 1; SELECT 2".to_string()),
+                sql_file: None,
                 session_id: None,
                 continue_on_error: None,
                 use_transaction: None,

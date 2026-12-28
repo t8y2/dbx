@@ -1,4 +1,5 @@
 import { useConnectionStore } from "@/stores/connectionStore";
+import { nativeJobPageLabelKey } from "@/lib/database/nativeJobAdmin";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { hexToRgba } from "@/lib/common/color";
@@ -342,6 +343,9 @@ export function tabDisplayTitle(tab: QueryTab, t: Translate): string {
   const settingsStore = useSettingsStore();
   const compact = settingsStore.editorSettings.compactTabTitle;
   if (isPreviewTab(tab)) return tab.title;
+  if (tab.mode === "database-jobs" && tab.nativeJobPage && !tab.customTitle) {
+    return `${tab.nativeJobPage.schema} · ${t(nativeJobPageLabelKey(tab.nativeJobPage))}`;
+  }
   if (useConnectionStore().getConfig(tab.connectionId)?.db_type === "redis") {
     // Redis query tabs normally identify their logical database (db0/db1), but a
     // saved SQL file or external SQL file is a document: show its file title
@@ -771,12 +775,12 @@ function resultRunSourceLabel(run: QueryResultRun, options: ResultNamingOptions,
 }
 
 export function resultRunItems(
-  tab: Pick<QueryTab, "resultRuns" | "activeResultRunId" | "pendingResultRun">,
+  tab: Pick<QueryTab, "resultRuns" | "activeResultRunId" | "pendingResultRun" | "parallelResultRuns">,
   options: ResultNamingOptions & { database?: string; databaseType?: DatabaseType } = {},
 ): { id: string; title: string; sequence: number; active: boolean; pinned: boolean; sourceLabel?: string; pending?: boolean }[] {
   const fallback = { database: options.database, databaseType: options.databaseType };
   const seenBySource = new Map<string, number>();
-  const runs = tab.resultRuns ?? [];
+  const runs = (tab.parallelResultRuns ?? []).reduce(insertResultRun, tab.resultRuns ?? []);
   const pending = tab.pendingResultRun;
   return (pending ? insertResultRun(runs, pending) : runs).map((run) => {
     const source = resultRunSourceLabel(run, options, fallback);
@@ -793,7 +797,7 @@ export function resultRunItems(
       title: run.customTitle ? run.title : "",
       sequence: run.sequence,
       active: run.id === (tab.activeResultRunId ?? pending?.id),
-      ...(run === pending ? { pending: true } : {}),
+      ...(run === pending || tab.parallelResultRuns?.includes(run) ? { pending: true } : {}),
       pinned: run.pinned === true,
       sourceLabel,
     };

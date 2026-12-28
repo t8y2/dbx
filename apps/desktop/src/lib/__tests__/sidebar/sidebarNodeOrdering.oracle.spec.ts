@@ -1,8 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { orderSidebarConnectionUtilitiesForDisplay, sortSidebarTreeChildrenForParent } from "@/lib/sidebar/sidebarNodeOrdering";
+import { oracleSharedObjects } from "@/lib/sidebar/oracleScopedNavigation";
 import type { TreeNode } from "@/types/database";
 
 describe("Oracle sidebar ordering", () => {
+  it("keeps extensions ahead of schemas in both ordering paths without moving saved queries", () => {
+    const children: TreeNode[] = [
+      { id: "z", type: "schema", label: "Z" },
+      { id: "ext", type: "connection-extensions", label: "zzz extensions" },
+      { id: "a", type: "schema", label: "A" },
+      { id: "sql", type: "saved-sql-root", label: "sql" },
+    ];
+    const sorted = sortSidebarTreeChildrenForParent({ type: "connection" }, children, "oracle");
+    expect(sorted.map((node) => node.id)).toEqual(["sql", "ext", "a", "z"]);
+    const projected = orderSidebarConnectionUtilitiesForDisplay([{ id: "c", type: "connection", label: "c", children }]);
+    expect(projected[0].children!.map((node) => node.id)).toEqual(["sql", "ext", "z", "a"]);
+    expect(children.map((node) => node.id)).toEqual(["z", "ext", "a", "sql"]);
+  });
   it("projects an already-loaded grouped connection without changing schema order, nested objects, or the live tree", () => {
     const children: TreeNode[] = [
       { id: "links", type: "oracle-db-links", label: "links" },
@@ -33,11 +47,11 @@ describe("Oracle sidebar ordering", () => {
       { id: "users", type: "user-admin", label: "users" },
       { id: "jobs", type: "database-job-admin", label: "jobs" },
       { id: "z", type: "schema", label: "ZEBRA" },
-      { id: "links", type: "oracle-db-links", label: "links" },
+      oracleSharedObjects({ id: "c1", connectionId: "c1" }, "oracle"),
       { id: "a", type: "schema", label: "ALPHA" },
     ];
     const result = sortSidebarTreeChildrenForParent({ type: "connection" }, children, "oracle");
-    expect(result.map((node) => node.id)).toEqual(["a", "z", "links", "jobs", "users"]);
+    expect(result.map((node) => node.id)).toEqual(["a", "z", children[3].id, "jobs", "users"]);
     expect(sortSidebarTreeChildrenForParent({ type: "connection" }, result, "oracle")).toEqual(result);
   });
   it("sorts schema nodes alphabetically and places database links at the bottom", () => {

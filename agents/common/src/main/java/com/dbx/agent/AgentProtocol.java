@@ -210,6 +210,7 @@ public final class AgentProtocol {
     public static final String CAPABILITY_NATIVE_JOB_SESSION_V1 = "native_job_session_v1";
     public static final String CAPABILITY_EXACT_METADATA_IDENTITY_V1 = "exact_metadata_identity_v1";
     public static final String CAPABILITY_DATAPUMP_V1 = "datapump_v1";
+    public static final String CAPABILITY_QUERY_PAGE_BYTES_V1 = "query_page_bytes_v1";
     public static final String CAPABILITY_ZOOKEEPER_ENDPOINT_ROUTES = "zookeeper_endpoint_routes";
 
     public static final List<String> CAPABILITIES = Collections.unmodifiableList(Arrays.asList(
@@ -252,7 +253,8 @@ public final class AgentProtocol {
         CAPABILITY_NATIVE_JOB_LEGACY_V1,
         CAPABILITY_NATIVE_JOB_SESSION_V1,
         CAPABILITY_EXACT_METADATA_IDENTITY_V1,
-        CAPABILITY_DATAPUMP_V1
+        CAPABILITY_DATAPUMP_V1,
+        CAPABILITY_QUERY_PAGE_BYTES_V1
     ));
 
     public static final List<String> MULTI_SESSION_CAPABILITIES;
@@ -349,6 +351,7 @@ public final class AgentProtocol {
 
         List<String> jdbcCapabilities = new java.util.ArrayList<>(MULTI_SESSION_CAPABILITIES);
         jdbcCapabilities.add(CAPABILITY_STRUCTURED_ERROR_V1);
+        jdbcCapabilities.add(CAPABILITY_QUERY_PAGE_BYTES_V1);
         MULTI_SESSION_JDBC_CAPABILITIES = Collections.unmodifiableList(jdbcCapabilities);
 
         List<String> jdbcAllCapabilities = new java.util.ArrayList<>(MULTI_SESSION_ALL_CAPABILITIES);

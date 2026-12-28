@@ -82,6 +82,7 @@ it("keeps aliases on the picker and releases a selected database hidden by navig
   try {
     saveSidebarDatabaseAlias(key, "报表库");
     expect(sidebarScopeOptionLabel("other", picker.relationalNavigationRanges?.[1])).toBe("other · 报表库");
+    expect(filterSidebarTree([picker], "bbk", new Set())).toEqual([picker]);
     expect(filterSidebarTree([picker], "报表库", new Set()).map((item) => item.id)).toEqual([picker.id, "other"]);
     expect(filterSidebarTree([picker], "报表库", new Set(), undefined, { matchMode: "exact" })).toEqual([picker]);
   } finally {

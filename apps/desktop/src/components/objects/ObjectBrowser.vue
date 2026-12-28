@@ -6908,7 +6908,8 @@ function selectSearchHistory(query: string) {
 }
 
 function onSearchKeydown(event: KeyboardEvent) {
-  if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) recordSearch();
+  if (event.defaultPrevented) return;
+  if (event.key === "Enter" && !event.isComposing) recordSearch();
   if (!isCancelSearchShortcut(event)) return;
   event.preventDefault();
   clearObjectSearch();
@@ -7513,9 +7514,10 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       <div class="flex flex-1 items-center gap-2">
         <div class="relative min-w-[12rem] flex-1">
           <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input v-model="search" data-object-search-input class="h-7 pl-8 pr-12 text-xs" :placeholder="isMongodb ? t('objects.searchCollections') : t('objects.search')" @change="recordSearch" @keydown="onSearchKeydown" />
-          <ObjectSearchHistory ref="searchHistory" scope="objects" class="absolute right-1 top-1/2 -translate-y-1/2" @select="selectSearchHistory" />
-          <button v-if="search" type="button" class="absolute right-6 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @click="clearObjectSearch">
+          <ObjectSearchHistory ref="searchHistory" scope="objects" @select="selectSearchHistory" v-slot="{ inputProps }">
+            <Input v-bind="inputProps" v-model="search" data-object-search-input class="h-7 pl-8 pr-6 text-xs" :placeholder="isMongodb ? t('objects.searchCollections') : t('objects.search')" @change="recordSearch" @keydown="onSearchKeydown" />
+          </ObjectSearchHistory>
+          <button v-if="search" type="button" class="absolute right-1 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @mousedown.prevent @click="clearObjectSearch">
             <X class="h-3 w-3" />
           </button>
         </div>

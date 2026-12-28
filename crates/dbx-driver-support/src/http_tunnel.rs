@@ -3,6 +3,7 @@ use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use reqwest::{Client, StatusCode, Url};
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -90,7 +91,9 @@ impl HttpTunnelManager {
         if let Some(local_port) = self.local_port(connection_id).await {
             return Ok(local_port);
         }
-        let local_port = portpicker::pick_unused_port().ok_or("No available port")?;
+        let (listener, local_port) = crate::bind_ipv4_tunnel_listener(Ipv4Addr::LOCALHOST, 0)
+            .await
+            .map_err(|error| format!("Failed to bind Navicat MySQL tunnel local port: {error}"))?;
         log::info!(
             "[http-tunnel] starting navicat_mysql connection_id={} local_port={} url={} target={}:{} timeout_secs={}",
             connection_id,
@@ -100,9 +103,6 @@ impl HttpTunnelManager {
             remote_port,
             connect_timeout_secs
         );
-        let listener = TcpListener::bind(("127.0.0.1", local_port))
-            .await
-            .map_err(|error| format!("Failed to bind Navicat MySQL tunnel local port: {error}"))?;
         let endpoint = crate::navicat_mysql_tunnel::NavicatMysqlEndpoint::new(
             tunnel_url,
             remote_host,
@@ -136,7 +136,9 @@ impl HttpTunnelManager {
         if let Some(local_port) = self.local_port(connection_id).await {
             return Ok(local_port);
         }
-        let local_port = portpicker::pick_unused_port().ok_or("No available port")?;
+        let (listener, local_port) = crate::bind_ipv4_tunnel_listener(Ipv4Addr::LOCALHOST, 0)
+            .await
+            .map_err(|error| format!("Failed to bind SQLyog tunnel local port: {error}"))?;
         log::info!(
             "[http-tunnel] starting sqlyog_mysql connection_id={} local_port={} url={} target={}:{} timeout_secs={}",
             connection_id,
@@ -146,9 +148,6 @@ impl HttpTunnelManager {
             remote_port,
             connect_timeout_secs
         );
-        let listener = TcpListener::bind(("127.0.0.1", local_port))
-            .await
-            .map_err(|error| format!("Failed to bind SQLyog tunnel local port: {error}"))?;
         let endpoint = crate::sqlyog_mysql_tunnel::SqlyogMysqlEndpoint::new(
             tunnel_url,
             remote_host,

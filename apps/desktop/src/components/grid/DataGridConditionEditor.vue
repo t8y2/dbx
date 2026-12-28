@@ -820,6 +820,10 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 </template>
 
 <style scoped>
+[data-grid-condition-editor] {
+  container: condition-editor / inline-size;
+}
+
 .data-grid-topbar-condition-label,
 .data-grid-topbar-condition-input,
 .data-grid-condition-suggestion-field,
@@ -1008,6 +1012,20 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 
 :global(.dark .data-grid-topbar-condition-input--order.data-grid-topbar-condition-input--compact::placeholder) {
   color: rgb(253 186 116 / 70%);
+}
+
+/* Compact toolbar actions can coexist with a full-width condition field. Allow
+   room for the keyword and both controls while reserving about 160px for text. */
+@container condition-editor (min-width: 17rem) {
+  .data-grid-topbar-condition-label--compact {
+    max-width: 5rem;
+    opacity: 1;
+    transform: translateX(0);
+  }
+
+  .data-grid-topbar-condition-input.data-grid-topbar-condition-input--compact[role="combobox"]::placeholder {
+    color: transparent;
+  }
 }
 
 /* Syntax highlight layer: sits below the transparent-text textarea and colors

@@ -26,6 +26,25 @@ class DdlBuilderDefaultTest {
     }
 
     @Test
+    void lvarcharKeepsItsLengthAndMoneyItsPrecisionOnlyWhereSupported() {
+        ColumnInfo note = new ColumnInfo("note", "LVARCHAR", true, null, false);
+        note.setCharacter_maximum_length(2048);
+        ColumnInfo price = new ColumnInfo("price", "MONEY", true, null, false);
+        price.setNumeric_precision(16);
+        price.setNumeric_scale(2);
+        List<ColumnInfo> columns = List.of(note, price);
+
+        String informix = DdlBuilder.buildTableDdl(
+            "root", "orders", columns, List.of(), List.of(), List.of(), false, false, null, false, false, true
+        );
+        Assertions.assertTrue(informix.contains("\"note\" LVARCHAR(2048)"), informix);
+        Assertions.assertTrue(informix.contains("\"price\" MONEY(16, 2)"), informix);
+
+        String others = DdlBuilder.buildTableDdl("root", "orders", columns, List.of(), List.of());
+        Assertions.assertFalse(others.contains("MONEY("), others);
+    }
+
+    @Test
     void keyDirectionsRenderIntoPrimaryKeyAndSecondaryIndexes() {
         IndexInfo primaryKey = new IndexInfo(
             "PRIMARY_KEY", List.of("a", "b"), true, true,

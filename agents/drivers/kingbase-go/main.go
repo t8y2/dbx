@@ -909,6 +909,21 @@ func (s *server) queryRowsWithMessages(sqlText string, schema string, timeoutSec
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
+	// The pool can replace its physical connection during a session. Bind the
+	// resolved type to the connection that will return these rows (paged or not).
+	if s.mode.sysBitOID != 0 {
+		err = conn.Raw(func(raw any) error {
+			if typed, ok := raw.(interface{ SetSysBitOID(uint32) }); ok {
+				typed.SetSysBitOID(s.mode.sysBitOID)
+			}
+			return nil
+		})
+		if err != nil {
+			s.releaseConn(conn)
+			s.endOperation(cancel)
+			return nil, nil, nil, nil, nil, err
+		}
+	}
 	messages, restore, err := captureQueryMessages(conn)
 	if err != nil {
 		s.releaseConn(conn)
@@ -2091,7 +2106,7 @@ func isKingbaseBitType(columnTypeName string) bool {
 		return false
 	}
 	switch normalized {
-	case "BIT", "VARBIT", "BITVARYING":
+	case "BIT", "SYS.BIT", "VARBIT", "BITVARYING":
 		return true
 	}
 	return strings.HasPrefix(normalized, "BIT(") || strings.HasPrefix(normalized, "VARBIT(") || strings.HasPrefix(normalized, "BITVARYING(")
@@ -2255,7 +2270,31 @@ func metadataListConstraintsFromParams(params map[string]json.RawMessage) metada
 }
 
 func errorResponse(id json.RawMessage, err error) response {
-	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: err.Error()}}
+	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: rpcErrorMessage(err)}}
+}
+
+// rpcErrorMessage keeps the server-reported cursor position from Kingbase's
+// PostgreSQL-compatible error packet. gokb exposes the Position field on its
+// typed error, but its Error() string intentionally contains only the primary
+// message. The position is part of the user-facing diagnostic because DBX can
+// map it back to the SQL editor.
+func rpcErrorMessage(err error) string {
+	if err == nil {
+		return "unknown error"
+	}
+	message := err.Error()
+	var driverErr *gokb.Error
+	if !errors.As(err, &driverErr) {
+		return message
+	}
+	position := strings.TrimSpace(driverErr.Position)
+	if position == "" || strings.Contains(strings.ToLower(message), "position:") {
+		return message
+	}
+	if _, parseErr := strconv.ParseUint(position, 10, 32); parseErr != nil {
+		return message
+	}
+	return message + "\n  Position: " + position
 }
 
 func trimStatementSQL(sqlText string) string {

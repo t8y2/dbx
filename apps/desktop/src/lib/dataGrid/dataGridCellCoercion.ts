@@ -3,6 +3,7 @@ import type { DatabaseType, ColumnInfo } from "@/types/database";
 import { binaryCellBytesToHexValue, binaryCellUtf8Text, decodeBinaryUuidText, isBinaryCellTextEditable } from "@/lib/dataGrid/binaryCellDownload";
 import { isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
 import { isBooleanColumnType } from "@/lib/dataGrid/dataGridBooleanColumn";
+import { isLosslessJsonNumber, parseJsonPreservingLargeNumbers, stringifyJsonPreservingLargeNumbers } from "@/lib/common/safeJsonFormat";
 
 export interface CoerceDataGridCellValueOptions {
   binaryFileImport?: boolean;
@@ -164,8 +165,15 @@ function coercePostgresArrayValue(options: CoerceDataGridCellValueOptions): unkn
 
   if (trimmed.startsWith("[")) {
     try {
-      const parsed = JSON.parse(normalizeSmartQuotes(trimmed));
-      return Array.isArray(parsed) ? parsed : undefined;
+      let parsed: unknown;
+      try {
+        parsed = parseJsonPreservingLargeNumbers(trimmed);
+      } catch {
+        parsed = parseJsonPreservingLargeNumbers(normalizeSmartQuotes(trimmed));
+      }
+      if (!Array.isArray(parsed)) return undefined;
+      const values = postgresJsonArrayElements(parsed);
+      return Array.isArray(options.oldValue) && deepEqual(values, options.oldValue) ? options.oldValue : values;
     } catch {
       return undefined;
     }
@@ -188,14 +196,35 @@ function coercePostgresArrayValue(options: CoerceDataGridCellValueOptions): unkn
   return undefined;
 }
 
+function postgresJsonArrayElements(values: unknown[]): unknown[] {
+  return values.map((value) => {
+    if (isLosslessJsonNumber(value)) return value.raw;
+    if (Array.isArray(value)) return postgresJsonArrayElements(value);
+    if (value !== null && typeof value === "object") {
+      const json = stringifyJsonPreservingLargeNumbers(value);
+      // JSON array elements can be serialized as PostgreSQL element text without rounding their numbers.
+      const ordinary = JSON.stringify(value);
+      return json === ordinary ? value : json;
+    }
+    return value;
+  });
+}
+
 function deepEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
 function isPostgresArrayColumn(columnInfo: Pick<ColumnInfo, "data_type"> | undefined, oldValue: GridCellValue | undefined): boolean {
-  if (Array.isArray(oldValue)) return true;
-  const dataType = columnInfo?.data_type.trim().toLowerCase() ?? "";
-  return dataType === "array" || dataType.endsWith("[]") || dataType.startsWith("_");
+  return Array.isArray(oldValue) || isPostgresArrayType(columnInfo?.data_type);
+}
+
+function isPostgresArrayType(dataType: string | undefined): boolean {
+  const type = dataType?.trim().toLowerCase() ?? "";
+  return type === "array" || type.endsWith("[]") || type.startsWith("_");
+}
+
+export function isDecodedPostgresArray(value: unknown, databaseType: DatabaseType | undefined, dataType: string | undefined): value is unknown[] {
+  return databaseType === "postgres" && Array.isArray(value) && isPostgresArrayType(dataType);
 }
 
 function shouldPreserveNumericText(options: CoerceDataGridCellValueOptions, parsedNumber: number, text: string): boolean {

@@ -93,10 +93,18 @@ export function sortDataGridRows<T extends DataGridRow>(rows: readonly T[], colu
 }
 
 export function sortDataGridRowIndexes(rows: readonly DataGridRow[], columnIndex: number, direction: DataGridSortDirection, columnType?: string, sourceOrder?: readonly number[]): number[] {
+  return sortGridColumn({ values: rows.map((row) => row[columnIndex]), direction, columnType, sourceOrder });
+}
+
+export interface GridSortInput {
+  values: DataGridCellValue[];
+  direction: DataGridSortDirection;
+  columnType?: string;
+  sourceOrder?: readonly number[];
+}
+
+export function sortGridColumn({ values, direction, columnType, sourceOrder }: GridSortInput): number[] {
   const directionMultiplier = direction === "asc" ? 1 : -1;
-  // Parse expensive decimal/exponent and timestamp keys once per row rather
-  // than twice per comparison. Only the permutation changes, never source rows.
-  const values = rows.map((row) => row[columnIndex]);
   // The native comparison is exact for homogeneous numbers and bigints.
   // Avoid allocating decimal strings and BigInt keys for these common grids.
   const native = values.every((value) => value == null || typeof value === "number") || values.every((value) => value == null || typeof value === "bigint");
@@ -160,8 +168,14 @@ function compareParsedNumbers(leftNumber: NumericSortValue, rightNumber: Numeric
 
   let compared = compareBigInts(leftNumber.magnitude, rightNumber.magnitude);
   if (compared === 0) {
-    const width = Math.max(leftNumber.digits.length, rightNumber.digits.length);
-    compared = leftNumber.digits.padEnd(width, "0").localeCompare(rightNumber.digits.padEnd(width, "0"));
+    // Only ASCII digits remain. Compare with implicit trailing zeroes without
+    // allocating padded strings in the sort comparator.
+    const a = leftNumber.digits;
+    const b = rightNumber.digits;
+    const width = Math.max(a.length, b.length);
+    for (let i = 0; i < width && compared === 0; i++) {
+      compared = (i < a.length ? a.charCodeAt(i) : 48) - (i < b.length ? b.charCodeAt(i) : 48);
+    }
   }
   return leftNumber.sign === 1 ? compared : -compared;
 }
@@ -176,7 +190,7 @@ function parseNumericSortValue(value: DataGridCellValue): NumericSortValue | nul
   if (typeof value !== "string" && typeof value !== "number") return null;
   const text = String(value).trim();
   const negative = text.startsWith("-");
-  const unsigned = /^[+-]/.test(text) ? text.slice(1) : text;
+  const unsigned = negative || text.startsWith("+") ? text.slice(1) : text;
   const match = unsigned.match(/^(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/);
   if (!match) return null;
 
@@ -184,12 +198,13 @@ function parseNumericSortValue(value: DataGridCellValue): NumericSortValue | nul
   const fractionDigits = match[2] ?? "";
   const allDigits = `${integerDigits}${fractionDigits}`;
   if (!allDigits) return null;
-  const leadingZeroCount = allDigits.match(/^0*/)?.[0].length ?? 0;
+  let leadingZeroCount = 0;
+  while (allDigits.charCodeAt(leadingZeroCount) === 48) leadingZeroCount++;
   const digits = allDigits.slice(leadingZeroCount);
   if (!digits) return { sign: 0, magnitude: 0n, digits: "0" };
 
-  const exponent = BigInt(match[3] ?? "0");
-  const magnitude = BigInt(integerDigits.length - leadingZeroCount) + exponent;
+  let magnitude = BigInt(integerDigits.length - leadingZeroCount);
+  if (match[3]) magnitude += BigInt(match[3]);
   return { sign: negative ? -1 : 1, magnitude, digits };
 }
 

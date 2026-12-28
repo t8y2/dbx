@@ -74,6 +74,7 @@ import type { MongoQueryLanguage } from "@/lib/mongo/mongoSql";
 import { isObjectDependencySection } from "@/lib/database/objectDependencyDetails";
 import { connectionDetailRows } from "@/lib/connection/connectionDetailRows";
 import { findConnectionGroupPath } from "@/lib/sidebar/sidebarLayout";
+import { TOOLBAR_CONNECTION_TOOLTIP_DEFAULT_DELAY_MS, resolveHoverTooltipDelayMs } from "@/lib/sidebar/sidebarHoverSettings";
 
 const props = defineProps<{
   activeTab: QueryTab;
@@ -126,7 +127,7 @@ const emit = defineEmits<{
   unfoldAll: [];
   toggleSqlKeywordCase: [];
   saveSql: [tabId: string];
-  saveObjectSourceLocal: [tabId: string];
+  saveObjectSourceLocal: [tabId: string, replaceRoutine?: boolean];
   saveObjectSourceToLibrary: [tabId: string];
   saveRoutineToDatabase: [tabId: string];
   "change-encoding": [value: NonNullable<QueryTab["externalSqlEncoding"]>];
@@ -158,6 +159,7 @@ const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
+const connectionHoverTooltipDelayMs = computed(() => resolveHoverTooltipDelayMs(settingsStore.editorSettings.hoverTooltipDelayMs, TOOLBAR_CONNECTION_TOOLTIP_DEFAULT_DELAY_MS));
 const showMongoSqlToggle = computed(() => props.activeConnection?.db_type === "mongodb" && props.activeTab.mode === "query");
 const mongoQueryLanguage = computed(() => props.activeTab.mongoQueryLanguage ?? "shell");
 
@@ -186,6 +188,7 @@ const { loadSchemaOptions, getSchemaOptionsForDb, isLoadingSchemas, isSchemaAwar
 
 const toolbarRootRef = ref<HTMLElement | null>(null);
 const toolbarActionsRef = ref<HTMLElement | null>(null);
+const toolbarSelectorsRef = ref<HTMLElement | null>(null);
 const toolbarTier = ref<EditorToolbarTier>(0);
 // Available width when the current tier was condensed into; anchors the
 // step-down hysteresis so a static narrow layout cannot oscillate.
@@ -201,9 +204,10 @@ function measureToolbarTier() {
     return;
   }
   const availableWidth = root.clientWidth;
-  // Use the stable full-row coordinate space, including the right controls.
-  // Tier-dependent helpers must not appear to grow the pane when they hide.
-  const contentWidth = element.scrollWidth + availableWidth - element.clientWidth;
+  // A selector's helper buttons can exhaust its own space before the row
+  // overflows. Condense at that point so the picker retains its trigger.
+  const selectorOverflow = Array.from(toolbarSelectorsRef.value?.children ?? []).reduce((overflow, selector) => overflow + Math.max(0, selector.scrollWidth - selector.clientWidth), 0);
+  const contentWidth = Math.max(root.scrollWidth, availableWidth + selectorOverflow);
   const next = resolveNextEditorToolbarTier({
     tier: toolbarTier.value,
     availableWidth,
@@ -414,6 +418,10 @@ const explainAnalyzeTooltip = computed(() => {
 const canSaveSql = computed(() => canSaveSqlTab(props.activeTab));
 const canSavePrimary = computed(() => canSaveSql.value && !isReadOnlyObjectSourceDbSave.value && !objectSourceRefreshing.value);
 const canExportObjectSource = computed(() => isObjectSourceTab.value && !objectSourceRefreshing.value && hasSqlText.value);
+const showMysqlReplacement = computed(() => {
+  const source = props.activeTab.objectSource;
+  return props.activeConnection?.db_type === "mysql" && isEditableObjectSourceTab.value && !isReadOnlyObjectSourceDbSave.value && !source?.draft && (source?.objectType === "PROCEDURE" || source?.objectType === "FUNCTION");
+});
 const showSaveRoutineToDatabase = computed(() => canSaveRoutineToDatabase(props.activeTab, props.activeConnection));
 watch([showSaveRoutineToDatabase, isObjectSourceTab], () => void nextTick(scheduleToolbarMeasurement));
 const keywordCaseIsLower = computed(() => props.sqlKeywordCase === "lower");
@@ -673,8 +681,14 @@ defineExpose({
 </script>
 
 <template>
-  <div v-show="!isObjectDependencySection(activeTab)" ref="toolbarRootRef" class="app-editor-toolbar h-9 min-w-0 shrink-0 border-b bg-background/80 px-3 flex items-center gap-1 text-xs text-muted-foreground relative z-10 overflow-hidden" :style="toolbarStyle">
-    <div ref="toolbarActionsRef" class="min-w-0 flex flex-1 items-center gap-0.5 overflow-hidden">
+  <div
+    v-show="!isObjectDependencySection(activeTab)"
+    ref="toolbarRootRef"
+    class="app-editor-toolbar h-9 min-w-0 shrink-0 border-b bg-background/80 px-3 flex items-center gap-1 text-xs text-muted-foreground relative z-10 overflow-hidden"
+    :class="{ 'overflow-x-auto [scrollbar-width:none]': toolbarTier === 3 }"
+    :style="toolbarStyle"
+  >
+    <div ref="toolbarActionsRef" class="flex flex-[1_0_auto] items-center gap-0.5">
       <Tooltip>
         <TooltipTrigger as-child>
           <Button
@@ -966,7 +980,8 @@ defineExpose({
         v-if="isObjectSourceTab"
         :disabled="!canExportObjectSource"
         trigger-class="h-6 shrink-0 gap-1 px-2 text-xs text-sky-600 hover:bg-sky-500/10 hover:text-sky-700 dark:text-sky-300 dark:hover:text-sky-200"
-        @save-local="emit('saveObjectSourceLocal', props.activeTab.id)"
+        :show-mysql-replacement="showMysqlReplacement"
+        @save-local="(replaceRoutine) => emit('saveObjectSourceLocal', props.activeTab.id, replaceRoutine)"
         @save-library="emit('saveObjectSourceToLibrary', props.activeTab.id)"
       />
       <Tooltip v-if="canRefreshObjectSource">
@@ -1145,9 +1160,9 @@ defineExpose({
         </Tooltip>
       </div>
     </div>
-    <div class="flex shrink-0 items-center gap-2">
-      <div class="flex shrink-0 items-center gap-1" :class="{ 'connection-required-prompt': connectionRequiredVisible }">
-        <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="250" :close-delay="80" surface="popover">
+    <div ref="toolbarSelectorsRef" class="flex min-w-0 items-center" :class="toolbarTier === 3 ? 'gap-1' : 'gap-2'">
+      <div class="flex min-w-7 items-center gap-1" :class="{ 'connection-required-prompt': connectionRequiredVisible }">
+        <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="connectionHoverTooltipDelayMs" :close-delay="80" surface="popover">
           <ConnectionTreeSelect
             ref="connectionPickerRef"
             :model-value="activeConnectionValue"
@@ -1157,7 +1172,7 @@ defineExpose({
             :search-placeholder="t('editor.searchConnection')"
             :empty-text="t('grid.noSearchResults')"
             :hide-title="activeConnectionDetailRows.length > 0"
-            trigger-class="max-w-[min(28rem,36vw)] font-medium text-foreground"
+            trigger-class="min-w-7 max-w-[min(28rem,36vw)] shrink font-medium text-foreground"
             trigger-icon-class="h-3 w-3"
             list-class="w-96 max-w-[calc(100vw-2rem)]"
             @update:model-value="(connectionId) => emit('changeConnection', connectionId)"
@@ -1185,7 +1200,7 @@ defineExpose({
           </template>
         </LightTooltip>
       </div>
-      <div v-if="showCatalogSelector" class="flex shrink-0 items-center gap-1">
+      <div v-if="showCatalogSelector" class="flex min-w-7 items-center gap-1">
         <SearchableSelect
           object-kind="CATALOG"
           :model-value="activeCatalogValue"
@@ -1196,7 +1211,7 @@ defineExpose({
           :loading-text="t('common.loading')"
           :loading="loadingCatalogOptions[activeConnection?.id || ''] || switchingCatalog"
           trigger-variant="ghost"
-          trigger-class="gap-1.5"
+          trigger-class="min-w-7 shrink gap-1.5 overflow-hidden"
           trigger-icon-class="h-3 w-3"
           @update:model-value="changeCatalog"
           @update:open="
@@ -1225,7 +1240,7 @@ defineExpose({
           activeConnection?.db_type !== 'consul' &&
           !isSingleDb
         "
-        class="flex shrink-0 items-center gap-1"
+        class="flex min-w-7 items-center gap-1"
         :class="{ 'database-required-prompt': databaseRequiredVisible }"
       >
         <SearchableSelect
@@ -1240,7 +1255,7 @@ defineExpose({
           :loading="loadingActiveDatabaseOptions"
           :display-name="databaseDisplayName"
           trigger-variant="ghost"
-          trigger-class="gap-1.5"
+          trigger-class="min-w-7 shrink gap-1.5 overflow-hidden"
           trigger-icon-class="h-3 w-3"
           @update:model-value="(database) => emit('changeDatabase', database)"
           @update:open="
@@ -1289,7 +1304,7 @@ defineExpose({
           {{ isActiveDatabaseDefault ? t("editor.defaultDatabase") : t("editor.setDefaultDatabase") }}
         </Button>
       </div>
-      <div v-if="showSchemaSelector" class="flex shrink-0 items-center gap-1">
+      <div v-if="showSchemaSelector" class="flex min-w-7 items-center gap-1">
         <SearchableSelect
           object-kind="SCHEMA"
           ref="schemaPickerRef"
@@ -1303,7 +1318,7 @@ defineExpose({
           :clearable="activeConnection?.db_type === 'postgres' && activeTab.mode === 'query'"
           :clear-selected-option="supportsClearableQuerySchema(activeConnection?.db_type)"
           trigger-variant="ghost"
-          trigger-class="gap-1.5"
+          trigger-class="min-w-7 shrink gap-1.5 overflow-hidden"
           trigger-icon-class="h-3 w-3"
           @update:model-value="(schema) => emit('changeSchema', schema || undefined)"
           @update:open="

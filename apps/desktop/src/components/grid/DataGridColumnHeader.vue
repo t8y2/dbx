@@ -164,8 +164,8 @@ const emit = defineEmits<{
       <span
         v-if="showTypeLine && (!isNavicatShell || columnType || !navicatInlineComment)"
         data-grid-header-type-line
-        class="relative block text-[10px] font-normal leading-3.5"
-        :class="[isNavicatShell ? (navicatInlineComment ? 'shrink-0 max-w-[65%] truncate' : 'min-w-0 flex-1 truncate') : 'h-3.5 truncate', typeClass, { invisible: !columnType }]"
+        class="relative block font-normal"
+        :class="[isNavicatShell ? (navicatInlineComment ? 'shrink-0 max-w-[65%] truncate text-[10px] leading-3.5' : 'min-w-0 flex-1 truncate text-[10px] leading-3.5') : 'data-grid-header-metadata truncate', typeClass, { invisible: !columnType }]"
         :title="columnType || undefined"
         :aria-hidden="columnType ? undefined : true"
         >{{ columnType }}</span
@@ -173,8 +173,8 @@ const emit = defineEmits<{
       <span
         v-if="showCommentLine"
         data-grid-header-comment-line
-        class="relative block truncate text-[10px] font-normal text-muted-foreground"
-        :class="[isNavicatShell ? 'min-w-0 flex-1 leading-3.5 opacity-85' : 'h-3 leading-3', { invisible: !columnComment }]"
+        class="relative block truncate font-normal"
+        :class="[isNavicatShell ? 'min-w-0 flex-1 text-[10px] leading-3.5 text-muted-foreground opacity-85' : 'data-grid-header-metadata text-foreground/75', { invisible: !columnComment }]"
         :title="columnComment || undefined"
         :aria-hidden="columnComment ? undefined : true"
         >{{ columnComment }}</span
@@ -185,16 +185,21 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
+.data-grid-header-metadata {
+  font-size: var(--dbx-grid-header-metadata-font-size, 11px);
+  line-height: 1.2;
+}
+
 .data-grid-header-cell {
-  background-color: rgb(239, 239, 239);
+  background-color: var(--data-grid-connection-header-bg, rgb(239, 239, 239));
 }
 
 .data-grid-header-cell--dark {
-  background-color: rgb(32, 32, 34) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(32, 32, 34)) !important;
 }
 
 .data-grid-header-cell--dark:hover {
-  background-color: rgb(46, 47, 51) !important;
+  background-color: var(--data-grid-connection-header-hover-bg, rgb(46, 47, 51)) !important;
 }
 
 .data-grid-header-cell--selected {
@@ -207,7 +212,7 @@ const emit = defineEmits<{
 }
 
 .data-grid-header-cell--frozen {
-  background-color: rgb(220, 225, 232) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(220, 225, 232)) !important;
 }
 
 .data-grid-header-cell--frozen-separator {
@@ -215,7 +220,7 @@ const emit = defineEmits<{
 }
 
 .data-grid-header-cell--dark.data-grid-header-cell--frozen {
-  background-color: rgb(40, 42, 48) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(40, 42, 48)) !important;
 }
 
 .data-grid-header-cell--dark.data-grid-header-cell--frozen-separator {

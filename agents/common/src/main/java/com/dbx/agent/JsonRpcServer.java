@@ -415,13 +415,7 @@ public final class JsonRpcServer {
             return agent.executeQueryPage(
                 params.get("sql").getAsString(),
                 stringOrNull(params, "schema"),
-                new QueryPageOptions(
-                    intOrDefault(params, "pageSize", 100),
-                    intOrNull(params, "fetchSize"),
-                    intOrDefault(params, "maxRows", JdbcExecutor.DEFAULT_MAX_ROWS),
-                    intOrDefault(params, "timeoutSecs", 0),
-                    booleanOrDefault(params, "deferLobs", false)
-                )
+                queryPageOptions(params)
             );
         }
         if (AgentProtocol.METHOD_FETCH_QUERY_PAGE.equals(method)) {
@@ -444,13 +438,7 @@ public final class JsonRpcServer {
             return agent.startTableRead(
                 params.get("sql").getAsString(),
                 stringOrNull(params, "schema"),
-                new QueryPageOptions(
-                    intOrDefault(params, "pageSize", 100),
-                    intOrNull(params, "fetchSize"),
-                    intOrDefault(params, "maxRows", JdbcExecutor.DEFAULT_MAX_ROWS),
-                    intOrDefault(params, "timeoutSecs", 0),
-                    booleanOrDefault(params, "deferLobs", false)
-                )
+                queryPageOptions(params)
             );
         }
         if (AgentProtocol.METHOD_FETCH_TABLE_READ_PAGE.equals(method)) {
@@ -761,12 +749,16 @@ public final class JsonRpcServer {
                     throw new IllegalArgumentException("BLOB bound statement text fields must be strings");
                 }
             }
-            if (!item.has("blobParameters") || !item.get("blobParameters").isJsonArray()) {
-                throw new IllegalArgumentException("BLOB parameters must be an array of hexadecimal strings");
+            boolean hasBlobParameters = item.has("blobParameters") && item.get("blobParameters").isJsonArray();
+            boolean hasScalarParameters = item.has("parameters") && item.get("parameters").isJsonArray();
+            if (!hasBlobParameters && !hasScalarParameters) {
+                throw new IllegalArgumentException("Bound parameters must be a BLOB or scalar parameter array");
             }
-            for (com.google.gson.JsonElement value : item.getAsJsonArray("blobParameters")) {
-                if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
-                    throw new IllegalArgumentException("BLOB parameter must be a hexadecimal string");
+            if (hasBlobParameters) {
+                for (com.google.gson.JsonElement value : item.getAsJsonArray("blobParameters")) {
+                    if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                        throw new IllegalArgumentException("BLOB parameter must be a hexadecimal string");
+                    }
                 }
             }
         }
@@ -1033,6 +1025,18 @@ public final class JsonRpcServer {
             throw new IllegalArgumentException("Expected integer " + key);
         }
         return value.getAsBigDecimal().longValueExact();
+    }
+
+    private static QueryPageOptions queryPageOptions(JsonObject params) {
+        QueryPageOptions options = new QueryPageOptions(
+            intOrDefault(params, "pageSize", 100),
+            intOrNull(params, "fetchSize"),
+            intOrDefault(params, "maxRows", JdbcExecutor.DEFAULT_MAX_ROWS),
+            intOrDefault(params, "timeoutSecs", 0),
+            booleanOrDefault(params, "deferLobs", false)
+        );
+        options.setMaxPageBytes(intOrDefault(params, "maxPageBytes", 0));
+        return options;
     }
 
     private static int intOrDefault(JsonObject object, String key, int defaultValue) {

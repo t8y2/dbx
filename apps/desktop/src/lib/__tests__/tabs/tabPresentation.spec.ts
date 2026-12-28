@@ -8,8 +8,10 @@ import {
   executionSummaryItems,
   formatConnectionDisplayName,
   middleEllipsis,
+  queryResultAmbiguousIncompleteForFullExport,
   queryResultBaseSql,
   queryResultExecutionSql,
+  queryResultHasAmbiguousSource,
   resultGridCacheKey,
   resultGridColumnWidthCacheKey,
   resultGridInstanceKey,
@@ -116,6 +118,30 @@ describe("query result SQL selection", () => {
 
     expect(queryResultBaseSql(tab)).toBe("SELECT * FROM users");
     expect(queryResultExecutionSql(tab)).toBe("SELECT * FROM users");
+  });
+
+  it("withholds replay SQL for an unattributed multi-statement batch result", () => {
+    const fullScript = "SELECT id, n FROM dbo.items;\nUPDATE dbo.items SET n = n + 1;\nGO\nSELECT * FROM dbo.missing_object;";
+    const tab = queryTab({
+      resultBaseSql: fullScript,
+      sql: fullScript,
+      result: { columns: ["id", "n"], rows: [[1, 2]], affected_rows: 0, execution_time_ms: 1, sourceStatementAmbiguous: true },
+    });
+
+    expect(queryResultHasAmbiguousSource(tab)).toBe(true);
+    expect(queryResultBaseSql(tab)).toBe("");
+    expect(queryResultExecutionSql(tab)).toBe("");
+  });
+
+  it("only treats incomplete ambiguous results as unsafe for full export", () => {
+    const base = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceStatementAmbiguous: true as const };
+    expect(queryResultAmbiguousIncompleteForFullExport(base)).toBe(false);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, truncated: true })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, has_more: true })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, page_has_more: true })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, large_value_cells: [{ row_index: 0, column_index: 0, original_bytes: 10 }] })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, large_value_refs: ["ref"] })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, sourceStatement: "SELECT 1", truncated: true })).toBe(false);
   });
 });
 

@@ -7,8 +7,8 @@ use crate::models::connection::DatabaseType;
 use crate::sql::{find_statement_at_cursor, find_statement_at_cursor_for_database};
 use crate::sql_dialect::{
     firebird_rows_clause, pagination_strategy, quote_gaussdb_jdbc_identifier, quote_iris_identifier,
-    quote_table_data_identifier, quote_table_identifier, sqlserver_select_top_clause, PaginationContext,
-    TablePaginationStrategy,
+    quote_table_data_identifier, quote_table_identifier, row_limit_clause, sqlserver_select_top_clause,
+    PaginationContext, TablePaginationStrategy,
 };
 use sqlparser::ast::{
     visit_expressions, BinaryOperator, Expr, ForClause, GroupByExpr, LimitClause, ObjectNamePart, OrderByKind, Select,
@@ -47,6 +47,11 @@ pub struct QueryPaginationExecutionPlanOptions {
     pub use_agent_cursor: bool,
     #[serde(default)]
     pub first_page_uses_actual_sql: bool,
+    /// Force the first page onto an Agent result session for callers that must
+    /// keep every page on one stable result set. This is intentionally separate
+    /// from the interactive grid's normal server-side pagination policy.
+    #[serde(default)]
+    pub force_agent_cursor: bool,
     /// Optional optimizer hint injected into the generated count (`dbx_count`)
     /// and page (`dbx_page`) statements — e.g. GaussDB `/*+ set(query_dop N) */`
     /// for parallel COUNT(*) and pagination. Only set for databases that accept
@@ -301,7 +306,12 @@ pub fn build_query_pagination_execution_plan(
         Some(DatabaseType::Kingbase) => kingbase_server_pagination_is_stable(&options.query_base_sql),
         _ => false,
     };
-    if can_use_first_page_cursor && !prefer_server_pagination {
+    let force_first_page_cursor = options.force_agent_cursor
+        && matches!(
+            options.database_type,
+            Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Xugu)
+        );
+    if can_use_first_page_cursor && (!prefer_server_pagination || force_first_page_cursor) {
         if !options.first_page_uses_actual_sql && options.sql == options.query_base_sql {
             plan.sql_to_execute = options.query_base_sql;
         }
@@ -3028,8 +3038,8 @@ fn add_standard_limit(
         }
         return Some(format!("{statement};"));
     }
-    let offset_sql = if offset > 0 { format!(" OFFSET {offset}") } else { String::new() };
-    let limit_sql = format!("{order_sql} LIMIT {limit}{offset_sql}");
+    let row_limit = row_limit_clause(database_type, limit, (offset > 0).then_some(offset as u64));
+    let limit_sql = format!("{order_sql} {row_limit}");
     if database_type == Some(DatabaseType::ClickHouse) {
         return Some(add_clickhouse_limit(statement, &limit_sql));
     }
@@ -3089,7 +3099,8 @@ fn add_outer_standard_limit(
     order_sql: &str,
 ) -> String {
     let alias = derived_table_alias(database_type, "dbx_page");
-    derived_table_sql("SELECT * FROM", statement, &format!("{alias}{order_sql} LIMIT {limit} OFFSET {offset};"))
+    let row_limit = row_limit_clause(database_type, limit, Some(offset as u64));
+    derived_table_sql("SELECT * FROM", statement, &format!("{alias}{order_sql} {row_limit};"))
 }
 
 fn add_clickhouse_limit(statement: &str, limit_sql: &str) -> String {
@@ -3238,47 +3249,11 @@ fn statement_for_sql_suffix(statement: &str) -> String {
 }
 
 fn sql_suffix_needs_newline(sql: &str) -> bool {
-    let Some(last_line_start) = sql.rfind(['\n', '\r']).map(|index| index + 1) else {
-        return line_has_open_line_comment(sql);
-    };
-    line_has_open_line_comment(&sql[last_line_start..])
-}
-
-fn line_has_open_line_comment(line: &str) -> bool {
-    let mut index = 0;
-    while index < line.len() {
-        let ch = next_char(line, index);
-        let next = next_char_at(line, index + ch.len_utf8());
-        if matches!(ch, '\'' | '"' | '`') {
-            index = skip_sql_quoted(line, index, ch);
-            continue;
-        }
-        if ch == '[' {
-            index = skip_sql_bracket_identifier(line, index);
-            continue;
-        }
-        if ch == '/' && next == Some('*') {
-            index += 2;
-            while index < line.len() {
-                let current = next_char(line, index);
-                let following = next_char_at(line, index + current.len_utf8());
-                index += current.len_utf8();
-                if current == '*' && following == Some('/') {
-                    index += 1;
-                    break;
-                }
-            }
-            continue;
-        }
-        if ch == '-' && next == Some('-') {
-            return true;
-        }
-        if ch == '#' {
-            return true;
-        }
-        index += ch.len_utf8();
-    }
-    false
+    // The last line can start inside a multiline literal (e.g. OPENQUERY).
+    // A closing quote then looks like an opening quote to a line-only scanner.
+    // An extra newline outside the statement is safe even for a quoted marker.
+    let last_line = sql.trim_end().rsplit(['\n', '\r']).next().unwrap_or_default();
+    last_line.contains("--") || last_line.contains('#')
 }
 
 /// For dedup queries (DISTINCT / GROUP BY) without an ORDER BY clause, generate
@@ -3657,6 +3632,7 @@ mod tests {
                     pagination: QueryPagination { limit: 100, offset, session_id },
                     use_agent_cursor: true,
                     first_page_uses_actual_sql: true,
+                    force_agent_cursor: false,
                     execution_hint: None,
                     server_version: None,
                     server_comment: None,
@@ -3686,6 +3662,7 @@ mod tests {
                     pagination: QueryPagination { limit: 100, offset, session_id: session_id.clone() },
                     use_agent_cursor: false,
                     first_page_uses_actual_sql: false,
+                    force_agent_cursor: false,
                     execution_hint: None,
                     server_version: None,
                     server_comment: None,
@@ -3728,6 +3705,7 @@ mod tests {
             pagination: QueryPagination { limit, offset, session_id: None },
             use_agent_cursor: cursor,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -3742,6 +3720,7 @@ mod tests {
             pagination: QueryPagination { limit, offset, session_id: None },
             use_agent_cursor: cursor,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -3882,6 +3861,7 @@ mod tests {
                     },
                     use_agent_cursor: true,
                     first_page_uses_actual_sql: true,
+                    force_agent_cursor: false,
                     execution_hint: None,
                     server_version: None,
                     server_comment: None,
@@ -3916,6 +3896,7 @@ mod tests {
             pagination: QueryPagination { limit: 10, offset: 50, session_id: Some("cursor".into()) },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -4040,6 +4021,7 @@ mod tests {
                     pagination: super::QueryPagination { limit: 100, offset, session_id: None },
                     use_agent_cursor: true,
                     first_page_uses_actual_sql: true,
+                    force_agent_cursor: false,
                     execution_hint: None,
                     server_version: None,
                     server_comment: None,
@@ -4196,6 +4178,7 @@ mod tests {
                     pagination: super::QueryPagination { limit: 100, offset, session_id: None },
                     use_agent_cursor: true,
                     first_page_uses_actual_sql: true,
+                    force_agent_cursor: false,
                     execution_hint: None,
                     server_version: None,
                     server_comment: None,
@@ -4239,6 +4222,7 @@ mod tests {
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -4775,6 +4759,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -4808,6 +4793,7 @@ mod tests {
                 pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: None,
                 server_comment: None,
@@ -4823,6 +4809,7 @@ mod tests {
                 pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: None,
                 server_comment: None,
@@ -4851,6 +4838,7 @@ mod tests {
                 pagination: QueryPagination { limit: 200, offset, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: None,
                 server_comment: None,
@@ -4971,6 +4959,7 @@ mod tests {
                 pagination: QueryPagination { limit: 1000, offset: 0, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: None,
                 server_comment: None,
@@ -5023,6 +5012,7 @@ mod tests {
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -5148,6 +5138,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -5170,6 +5161,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -5210,6 +5202,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -5250,6 +5243,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -5349,6 +5343,33 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_openquery_keeps_remote_predicate_and_ends_outer_comment_before_wrappers() {
+        for newline in ["\n", "\r\n"] {
+            let remote = ["SELECT id FROM charges", "WHERE status <> 9 --9为撤销", "AND paid = 1"].join(newline);
+            let source = format!("OPENQUERY(remote_db,{newline}'{remote}') --已收费");
+            let sql = format!("SELECT * FROM {source}");
+            let database_type = Some(DatabaseType::SqlServer);
+            for offset in [0, 100] {
+                let page = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                    original_sql: sql.clone(),
+                    database_type,
+                    limit: 100,
+                    offset,
+                })
+                .sql
+                .unwrap();
+                if offset == 0 {
+                    assert_eq!(page, format!("SELECT TOP 100 * FROM {source}"));
+                } else {
+                    assert!(page.contains(&format!("{source}\n) dbx_page_source")), "{page}");
+                }
+            }
+            let count = build_count_query_sql(CountQuerySqlOptions { original_sql: sql, database_type }).sql.unwrap();
+            assert!(count.contains(&format!("{source}\n) [dbx_count]")), "{count}");
+        }
+    }
+
+    #[test]
     fn sqlserver_later_page_keeps_derived_table_closing_after_comment_before_order_by() {
         let sql = "SELECT\n*\nFROM\ncode\n-- WHERE\n-- ccode = '1002'\nORDER BY\nccode;";
         let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
@@ -5388,6 +5409,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -5415,6 +5437,7 @@ mod tests {
                 pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: None,
                 server_comment: None,
@@ -5479,6 +5502,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -5592,6 +5616,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -5629,6 +5654,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -5655,6 +5681,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -6106,6 +6133,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 200, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -6195,6 +6223,33 @@ WHERE u.id = picked.id;
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT id FROM users FETCH FIRST 100 ROWS ONLY;");
+    }
+
+    #[test]
+    fn h2_user_queries_page_with_fetch_first_and_keep_their_own_limit() {
+        let page = |sql: &str, limit, offset| {
+            build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::H2),
+                limit,
+                offset,
+            })
+            .sql
+            .unwrap()
+        };
+
+        assert_eq!(page("SELECT ID FROM T", 2, 0), "SELECT ID FROM T FETCH FIRST 2 ROWS ONLY;");
+        assert_eq!(page("SELECT ID FROM T", 2, 2), "SELECT ID FROM T OFFSET 2 ROWS FETCH FIRST 2 ROWS ONLY;");
+        assert_eq!(
+            page("SELECT ID FROM T ORDER BY ID FOR UPDATE", 2, 0),
+            "SELECT ID FROM T ORDER BY ID FETCH FIRST 2 ROWS ONLY FOR UPDATE;"
+        );
+        assert_eq!(page("SELECT ID FROM T LIMIT 1", 2, 0), "SELECT ID FROM T LIMIT 1;");
+        assert_eq!(page("SELECT ID FROM T FETCH FIRST 3 ROWS ONLY", 2, 0), "SELECT ID FROM T FETCH FIRST 3 ROWS ONLY;");
+        assert_eq!(
+            page("SELECT ID FROM T LIMIT 3", 2, 2),
+            "SELECT * FROM (SELECT ID FROM T LIMIT 3) \"dbx_page\" OFFSET 2 ROWS FETCH FIRST 2 ROWS ONLY;"
+        );
     }
 
     #[test]
@@ -6342,6 +6397,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -6373,6 +6429,7 @@ WHERE u.id = picked.id;
                     pagination: QueryPagination { limit: 1000, offset, session_id: None },
                     use_agent_cursor: false,
                     first_page_uses_actual_sql: false,
+                    force_agent_cursor: false,
                     execution_hint: None,
                     server_version: None,
                     server_comment: None,
@@ -6406,6 +6463,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -6427,6 +6485,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 1000, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7154,6 +7213,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7409,6 +7469,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7430,6 +7491,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 200, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7465,6 +7527,7 @@ WHERE u.id = picked.id;
                     pagination: QueryPagination { limit, offset, session_id: None },
                     use_agent_cursor: true,
                     first_page_uses_actual_sql: export,
+                    force_agent_cursor: false,
                     execution_hint: None,
                     server_version: (!export).then(|| "11.2.0.4".into()),
                     server_comment: None,
@@ -7508,6 +7571,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: Some("11.2.0.2.0".into()),
             server_comment: None,
@@ -7545,6 +7609,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 200, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7571,6 +7636,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 200, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7589,6 +7655,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 200, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7611,6 +7678,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 200, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7629,6 +7697,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7647,6 +7716,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 500, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7668,6 +7738,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7686,6 +7757,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 500, session_id: Some("db2-session".to_string()) },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7705,6 +7777,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7721,6 +7794,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 500, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7734,6 +7808,42 @@ WHERE u.id = picked.id;
     }
 
     #[test]
+    fn xugu_force_agent_cursor_deserializes_from_frontend_options() {
+        let options: QueryPaginationExecutionPlanOptions = serde_json::from_value(serde_json::json!({
+            "sql": "SELECT * FROM events",
+            "queryBaseSql": "SELECT * FROM events",
+            "databaseType": "xugu",
+            "pagination": { "limit": 100, "offset": 0 },
+            "useAgentCursor": true,
+            "firstPageUsesActualSql": true,
+            "forceAgentCursor": true
+        }))
+        .expect("deserialize forceAgentCursor");
+
+        let plan = build_query_pagination_execution_plan(options);
+        assert_eq!(plan.sql_to_execute, "SELECT * FROM events");
+        assert!(plan.page_sql.is_none());
+        assert_eq!(plan.page_limit, Some(100));
+        assert_eq!(plan.page_offset, Some(0));
+        assert!(plan.use_agent_result_session);
+
+        // Omitting forceAgentCursor keeps interactive grid pagination on LIMIT/OFFSET.
+        let default_options: QueryPaginationExecutionPlanOptions = serde_json::from_value(serde_json::json!({
+            "sql": "SELECT * FROM events",
+            "queryBaseSql": "SELECT * FROM events",
+            "databaseType": "xugu",
+            "pagination": { "limit": 100, "offset": 0 },
+            "useAgentCursor": true,
+            "firstPageUsesActualSql": true
+        }))
+        .expect("deserialize without forceAgentCursor");
+
+        let default_plan = build_query_pagination_execution_plan(default_options);
+        assert!(!default_plan.use_agent_result_session);
+        assert!(default_plan.page_sql.is_some());
+    }
+
+    #[test]
     fn xugu_prefers_server_pagination_over_agent_cursor() {
         let first_page = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
             sql: "SELECT * FROM events".to_string(),
@@ -7742,6 +7852,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7760,6 +7871,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7782,6 +7894,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7801,6 +7914,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7819,6 +7933,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7841,6 +7956,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7880,6 +7996,7 @@ WHERE u.id = picked.id;
                 pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
                 use_agent_cursor: true,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: None,
                 server_comment: None,
@@ -7904,6 +8021,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7943,6 +8061,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7962,6 +8081,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 500, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7980,6 +8100,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -7999,6 +8120,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 5, offset: 5, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8019,6 +8141,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 500, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8039,6 +8162,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8060,6 +8184,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8081,6 +8206,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8103,6 +8229,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8132,6 +8259,7 @@ WHERE u.id = picked.id;
                 pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
                 use_agent_cursor: true,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: None,
                 server_comment: None,
@@ -8154,6 +8282,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8186,6 +8315,7 @@ WHERE u.id = picked.id;
                 pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: true,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: None,
                 server_comment: None,
@@ -8211,6 +8341,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8299,6 +8430,7 @@ WHERE u.id = picked.id;
                 pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: None,
                 server_comment: None,
@@ -8325,6 +8457,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8346,6 +8479,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -8711,6 +8845,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: true,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -9830,6 +9965,7 @@ WHERE u.id = picked.id;
                 pagination: QueryPagination { limit, offset, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: true,
+                force_agent_cursor: false,
                 execution_hint: Some("/*+ set(query_dop 8) */".to_string()),
                 server_version: None,
                 server_comment: None,
@@ -9880,6 +10016,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 20, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -9896,6 +10033,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 20, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -9925,6 +10063,7 @@ WHERE u.id = picked.id;
                 pagination: QueryPagination { limit: 5000, offset: 0, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: Some(version.to_string()),
                 server_comment: None,
@@ -9947,6 +10086,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 5000, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: Some("8.0.36".to_string()),
             server_comment: Some("MySQL Community Server - GPL".to_string()),
@@ -9970,6 +10110,7 @@ WHERE u.id = picked.id;
                 pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
                 use_agent_cursor: false,
                 first_page_uses_actual_sql: false,
+                force_agent_cursor: false,
                 execution_hint: None,
                 server_version: version.map(str::to_string),
                 server_comment: comment.map(str::to_string),
@@ -10031,6 +10172,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 5000, offset: 5000, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: Some("8.0.36-ShardingSphere-Proxy 5.5.3".to_string()),
             server_comment: None,

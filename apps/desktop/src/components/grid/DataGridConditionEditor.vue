@@ -663,7 +663,25 @@ onUnmounted(() => {
   document.removeEventListener("pointerdown", onDocumentPointerDown, true);
 });
 
-defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberHistory });
+function isColumnDropTarget(target: Element | null): boolean {
+  return !props.disabled && !composing.value && !!target && (target === inputRef.value || target === overlayRef.value);
+}
+
+function insertColumnReference(text: string): boolean {
+  const target = activeEditor.value;
+  if (!target || !isColumnDropTarget(target)) return false;
+  closeConditionUndoGroup();
+  const from = target.selectionStart;
+  const to = target.selectionEnd;
+  modelValue.value = modelValue.value.slice(0, from) + text + modelValue.value.slice(to);
+  selectionStart.value = from + text.length;
+  selectionEnd.value = selectionStart.value;
+  editor.dismiss();
+  focusAfterAccept();
+  return true;
+}
+
+defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberHistory, isColumnDropTarget, insertColumnReference });
 </script>
 
 <template>
@@ -802,6 +820,10 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 </template>
 
 <style scoped>
+[data-grid-condition-editor] {
+  container: condition-editor / inline-size;
+}
+
 .data-grid-topbar-condition-label,
 .data-grid-topbar-condition-input,
 .data-grid-condition-suggestion-field,
@@ -990,6 +1012,20 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 
 :global(.dark .data-grid-topbar-condition-input--order.data-grid-topbar-condition-input--compact::placeholder) {
   color: rgb(253 186 116 / 70%);
+}
+
+/* Compact toolbar actions can coexist with a full-width condition field. Allow
+   room for the keyword and both controls while reserving about 160px for text. */
+@container condition-editor (min-width: 17rem) {
+  .data-grid-topbar-condition-label--compact {
+    max-width: 5rem;
+    opacity: 1;
+    transform: translateX(0);
+  }
+
+  .data-grid-topbar-condition-input.data-grid-topbar-condition-input--compact[role="combobox"]::placeholder {
+    color: transparent;
+  }
 }
 
 /* Syntax highlight layer: sits below the transparent-text textarea and colors

@@ -192,6 +192,43 @@ where
             .await;
             return;
         }
+        for (connection_id, pool_key, db_type) in [
+            (&request.source_connection_id, &source_pool_key, &source_db_type),
+            (&request.target_connection_id, &target_pool_key, &target_db_type),
+        ] {
+            if let Err(error) = super::transfer::opengauss_pool_identifier_quote_for_transfer(
+                &state,
+                connection_id,
+                pool_key,
+                db_type,
+                Some(&transfer_id),
+            )
+            .await
+            {
+                let cancelled = error == "Cancelled";
+                emit_terminal_progress(
+                    &app,
+                    history.as_ref(),
+                    TransferProgress {
+                        oracle_package_approval: None,
+                        oracle_package_preflight: None,
+                        oracle_routine_operation: None,
+                        transfer_id: transfer_id.clone(),
+                        table: String::new(),
+                        table_index: 0,
+                        total_tables,
+                        rows_transferred: 0,
+                        total_rows: None,
+                        status: if cancelled { TransferStatus::Cancelled } else { TransferStatus::Error },
+                        error: (!cancelled).then_some(error),
+                        terminal: true,
+                    },
+                )
+                .await;
+                super::transfer::clear_cancelled(&transfer_id).await;
+                return;
+            }
+        }
         // Sort tables by FK dependency so referenced tables are transferred first,
         // and keep the foreign key metadata fetched along the way — MySQL-family
         // targets reuse it per table below instead of re-querying it.

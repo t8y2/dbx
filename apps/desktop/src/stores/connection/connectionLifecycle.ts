@@ -16,8 +16,7 @@ import { connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt } fr
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { cancelObjectDdlLoadsForConnection } from "@/lib/metadata/objectDdlCache";
-import { cancelObjectMetadataLoadsForConnection } from "@/lib/metadata/objectMetadataCache";
+import { invalidateObjectDdlCache } from "@/lib/metadata/objectDdlCache";
 import { clearMetadataRuntimeCacheForConnection } from "@/lib/metadata/metadataRuntimeCache";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
 import i18n, { currentLocale } from "@/i18n";
@@ -70,7 +69,7 @@ interface ConnectionLifecycleOptions {
   clearSidebarStorageCaches: (id: string, database?: string) => void;
   clearPrimaryVisibleObjectNames: (id: string) => void;
   clearConnectionIdentifierQuote: (id: string) => void;
-  invalidateCompletionCache: (id: string, database?: string) => void;
+  invalidateCompletionCache: (id: string, database?: string, options?: { preservePersisted?: boolean }) => void;
   forgetPagedTreeLists: (id: string) => void;
   clearLoadedChildrenCache: (prefix: string, options?: { deletePersisted?: boolean }) => void;
   invalidateSidebarTableSearchIndexesForConnection: (id: string, options: { preservePersisted: boolean }) => Promise<void>;
@@ -760,9 +759,8 @@ export function createConnectionLifecycle({
     clearConnectionIdentifierQuote(connectionId);
     clearConnectionPoolState(connectionId);
     if (activeConnectionId.value === connectionId) activeConnectionId.value = null;
-    invalidateCompletionCache(connectionId);
-    cancelObjectDdlLoadsForConnection(connectionId);
-    cancelObjectMetadataLoadsForConnection(connectionId);
+    invalidateCompletionCache(connectionId, undefined, { preservePersisted: true });
+    await invalidateObjectDdlCache({ connectionId });
     await disconnectRequest;
     return true;
   }
@@ -966,8 +964,11 @@ export function createConnectionLifecycle({
       node.children = [];
     }
     clearConnectionRootMetadataLoad(connectionId);
-    cancelObjectDdlLoadsForConnection(connectionId);
-    cancelObjectMetadataLoadsForConnection(connectionId);
+    // A reconnect is a metadata freshness boundary: drop the persisted DDL /
+    // object-metadata snapshots too, otherwise another session's DDL survives
+    // until their 24h TTL. The tree snapshot below is kept only for rendering
+    // names before the remote refresh.
+    await invalidateObjectDdlCache({ connectionId });
     clearMetadataRuntimeCacheForConnection(connectionId);
     // Disconnecting only tears down the live session. Keep the schema snapshot so
     // reconnecting can render databases and table names before the remote refresh.
@@ -975,7 +976,7 @@ export function createConnectionLifecycle({
     if (activeConnectionId.value === connectionId) {
       activeConnectionId.value = null;
     }
-    invalidateCompletionCache(connectionId);
+    invalidateCompletionCache(connectionId, undefined, { preservePersisted: true });
     invalidateObjectBrowserRowsCache({ connectionId });
     await invalidateSidebarTableSearchIndexesForConnection(connectionId, { preservePersisted: true });
     if (!isExpectedConfigCurrent()) return;
@@ -1077,8 +1078,7 @@ export function createConnectionLifecycle({
         markConnectionHealthChecked(connectionId);
       } else {
         clearConnectionNodeLoading(connectionId);
-        cancelObjectDdlLoadsForConnection(connectionId);
-        cancelObjectMetadataLoadsForConnection(connectionId);
+        await invalidateObjectDdlCache({ connectionId });
         clearMetadataRuntimeCacheForConnection(connectionId);
         connectedIds.value.delete(connectionId);
         clearEtcdAccessCapabilities(connectionId);
@@ -1104,7 +1104,7 @@ export function createConnectionLifecycle({
    * `CONNECTION_CLOSED_BY_USER_MESSAGE`，让调用方停在"连接已关闭"的空态，而不是把连接
    * 偷偷连回来（这是"关闭连接后连接又自己回来"这类报告的根因）。
    */
-  async function ensureConnected(connectionId: string, options: { activate?: boolean; verifyHealth?: boolean; forceReconnect?: boolean; allowPasswordPrompt?: boolean; skipIfClosedByUser?: boolean; passive?: boolean } = {}) {
+  async function ensureConnected(connectionId: string, options: { activate?: boolean; verifyHealth?: boolean; forceReconnect?: boolean; allowPasswordPrompt?: boolean; skipIfClosedByUser?: boolean; passive?: boolean; replaceSession?: boolean } = {}) {
     if (options.skipIfClosedByUser && isConnectionClosedByUser(connectionId)) throw new Error(CONNECTION_CLOSED_BY_USER_MESSAGE);
     if (passwordChangeReconnectRequired.has(connectionId)) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
     if (!options.forceReconnect && connectedIds.value.has(connectionId)) {
@@ -1149,7 +1149,8 @@ export function createConnectionLifecycle({
       throw automaticReconnectCooldownError(connectionId);
     }
     const localAttempt = beginLocalConnectionAttempt(connectionId);
-    const metadataRevision = connectionStateRevision(connectionId);
+    let metadataRevision = connectionStateRevision(connectionId);
+    let replacingSession = false;
     const connectPromise = (async () => {
       let rememberPassword = false;
       // Fast-path the common case (password saved or no password needed) so the
@@ -1166,6 +1167,28 @@ export function createConnectionLifecycle({
         await ensureSqlServerLegacyCompatibilityComponentInstalled(config);
       }
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
+      if (options.replaceSession) {
+        const { useQueryStore } = await import("@/stores/queryStore");
+        await invalidateObjectDdlCache({ connectionId });
+        ensureLocalConnectionAttemptActive(connectionId, localAttempt);
+        // A user-triggered replacement discards the old session even if opening
+        // the next one fails. Invalidate pending metadata and tab session handles
+        // before the connect command replaces the backend pool.
+        replacingSession = true;
+        metadataRevision = bumpConnectionStateRevision(connectionId);
+        markConnectionOffline(connectionId);
+        clearEtcdAccessCapabilities(connectionId);
+        clearSidebarStorageCaches(connectionId);
+        clearPrimaryVisibleObjectNames(connectionId);
+        clearConnectionIdentifierQuote(connectionId);
+        forgetPagedTreeLists(connectionId);
+        clearMetadataRuntimeCacheForConnection(connectionId);
+        clearLoadedChildrenCache(connectionId, { deletePersisted: false });
+        invalidateCompletionCache(connectionId, undefined, { preservePersisted: true });
+        invalidateObjectBrowserRowsCache({ connectionId });
+        invalidateConnectionMetadataLifetime(connectionId);
+        useQueryStore().clearReplacedConnectionTransactions(connectionId);
+      }
       const connection = await connectDbWithPasswordRetry(config, localAttempt, rememberPassword);
       config = connection.config;
       rememberPassword = connection.overrideRememberPassword ? connection.rememberPassword : rememberPassword || connection.rememberPassword;
@@ -1222,6 +1245,9 @@ export function createConnectionLifecycle({
       // 记到连接节点上，也避免搜索每轮都重复报同一个错。
       if (isSidebarSearchLoad(connectionId) && !isSupersededConnectionAttempt(e)) recordSidebarSearchConnectionFailure(connectionId, e);
       else recordConnectionError(connectionId, e);
+      if (replacingSession && isCurrentConnectionStateRevision(connectionId, metadataRevision)) {
+        void notifyConnectionStateChanged({ connectionId });
+      }
       // 只有后台/被动路径的失败才计入退避；用户主动发起的失败不惩罚后续用户操作。
       if (options.passive && !isSupersededConnectionAttempt(e)) noteAutomaticReconnectFailure(connectionId, e);
       clearConnectionNodeLoading(connectionId);
@@ -1234,12 +1260,17 @@ export function createConnectionLifecycle({
     }
   }
 
+  async function reconnectConnection(connectionId: string): Promise<void> {
+    await ensureConnected(connectionId, { forceReconnect: true, activate: false, replaceSession: true });
+  }
+
   function setBeforeConnectHandler(handler: BeforeConnectHandler | null) {
     beforeConnectHandler = handler;
   }
 
   return {
     ensureConnected,
+    reconnectConnection,
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,

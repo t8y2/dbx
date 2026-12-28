@@ -3,11 +3,11 @@ import { afterEach, beforeEach, test, vi } from "vitest";
 
 const runtimeMock = vi.hoisted(() => ({ isTauri: false }));
 const dialogMock = vi.hoisted(() => ({ save: vi.fn() }));
-const fsMock = vi.hoisted(() => ({ writeTextFile: vi.fn() }));
+const fsMock = vi.hoisted(() => ({ invoke: vi.fn() }));
 
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => runtimeMock.isTauri }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save: dialogMock.save }));
-vi.mock("@tauri-apps/plugin-fs", () => ({ writeTextFile: fsMock.writeTextFile }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: fsMock.invoke }));
 
 const { saveTextFile, sanitizeExportBaseName, compactLocalTimestamp } = await import(
   "../../apps/desktop/src/lib/export/saveTextFile.ts"
@@ -58,7 +58,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   runtimeMock.isTauri = false;
   dialogMock.save.mockResolvedValue(null);
-  fsMock.writeTextFile.mockResolvedValue(undefined);
+  fsMock.invoke.mockResolvedValue(undefined);
 });
 
 // --- saveTextFile Tauri path ---
@@ -74,9 +74,8 @@ test("Tauri save writes content to the user-chosen path", async () => {
     defaultPath: "name.md",
     filters: [{ name: "Markdown", extensions: ["md"] }],
   });
-  assert.equal(fsMock.writeTextFile.mock.calls.length, 1);
-  assert.equal(fsMock.writeTextFile.mock.calls[0][0], "C:/out/name.md");
-  assert.equal(fsMock.writeTextFile.mock.calls[0][1], "hello world");
+  assert.equal(fsMock.invoke.mock.calls.length, 1);
+  assert.deepEqual(fsMock.invoke.mock.calls[0], ["export_query_result_text", { filePath: "C:/out/name.md", content: "hello world" }]);
 });
 
 test("Tauri cancel does not write anything", async () => {
@@ -86,13 +85,13 @@ test("Tauri cancel does not write anything", async () => {
   await saveTextFile("hello world", "name.md", "Markdown", "md");
 
   assert.equal(dialogMock.save.mock.calls.length, 1);
-  assert.equal(fsMock.writeTextFile.mock.calls.length, 0);
+  assert.equal(fsMock.invoke.mock.calls.length, 0);
 });
 
 test("Tauri write failure rejects the caller", async () => {
   runtimeMock.isTauri = true;
   dialogMock.save.mockResolvedValue("C:/out/name.md");
-  fsMock.writeTextFile.mockRejectedValue(new Error("disk full"));
+  fsMock.invoke.mockRejectedValue(new Error("disk full"));
 
   await assert.rejects(
     () => saveTextFile("hello world", "name.md", "Markdown", "md"),
@@ -100,7 +99,7 @@ test("Tauri write failure rejects the caller", async () => {
   );
 
   assert.equal(dialogMock.save.mock.calls.length, 1);
-  assert.equal(fsMock.writeTextFile.mock.calls.length, 1);
+  assert.equal(fsMock.invoke.mock.calls.length, 1);
 });
 
 // --- saveTextFile Web path ---

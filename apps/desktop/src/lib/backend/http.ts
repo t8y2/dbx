@@ -3194,6 +3194,7 @@ export interface SnippetSyncSummary {
   exportedAt?: string;
   appVersion?: string;
   remoteContentHash?: string;
+  encryptedSecretsPresent?: boolean;
   unchanged: boolean;
   legacyCleanupRequiredId?: string;
 }
@@ -3342,8 +3343,12 @@ export async function saveSnippetSyncId(provider: SnippetProvider, snippetId?: s
   await post("/api/cloud-sync/snippet/save-id", { provider, snippetId, instanceUrl });
 }
 
-export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig): Promise<SnippetSyncSettings> {
-  return post("/api/cloud-sync/snippet/retry-legacy-cleanup", { config });
+export async function initializeSnippetSyncId(provider: SnippetProvider, snippetId: string, instanceUrl?: string): Promise<boolean> {
+  return post("/api/cloud-sync/snippet/initialize-id", { provider, snippetId, instanceUrl });
+}
+
+export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig, expectedLegacyId?: string): Promise<SnippetSyncSettings> {
+  return post("/api/cloud-sync/snippet/retry-legacy-cleanup", { config, expectedLegacyId });
 }
 
 export async function snippetSyncInspect(config: SnippetSyncConfig, snippetPassphrase?: string, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {

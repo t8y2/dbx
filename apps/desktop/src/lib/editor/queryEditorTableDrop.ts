@@ -56,7 +56,7 @@ export interface QueryEditorTableReferencePayload {
   columnName?: string;
   /** 多个结果列一起拖入时按选择顺序排列；单列沿用 columnName。 */
   columnNames?: string[];
-  referenceType?: "database" | "table" | "column";
+  referenceType?: "database" | "schema" | "table" | "column";
   databaseType?: DatabaseType;
   driverProfile?: string;
   columnNameSeparator?: ColumnNameCopySeparator;
@@ -117,12 +117,25 @@ export function createTableReferencePayload(options: {
   schema?: string;
   tableName?: string;
   columnName?: string;
-  referenceType?: "database" | "table" | "column";
+  referenceType?: "database" | "schema" | "table" | "column";
   databaseType?: DatabaseType;
   driverProfile?: string;
 }): QueryEditorTableReferencePayload | null {
   if (!options.connectionId || options.database == null) return null;
   const referenceType = options.referenceType ?? (options.columnName ? "column" : "table");
+  if (referenceType === "schema") {
+    const schema = options.schema?.trim();
+    if (!schema) return null;
+    const payload: QueryEditorTableReferencePayload = {
+      kind: "dbx-table-reference",
+      connectionId: options.connectionId,
+      database: options.database,
+      schema,
+      referenceType: "schema",
+    };
+    applyOptionalReferenceMeta(payload, { ...options, schema });
+    return payload;
+  }
   if (referenceType !== "database" && !options.tableName) return null;
   const payload: QueryEditorTableReferencePayload = {
     kind: "dbx-table-reference",
@@ -206,6 +219,20 @@ export function parseTableReferencePayload(value: string | undefined | null): Qu
         connectionId: parsed.connectionId,
         database: parsed.database,
         referenceType: "database",
+      };
+      if (parsed.databaseType) payload.databaseType = parsed.databaseType;
+      if (typeof parsed.driverProfile === "string" && parsed.driverProfile) payload.driverProfile = parsed.driverProfile;
+      return payload;
+    }
+    if (parsed.referenceType === "schema") {
+      const schema = typeof parsed.schema === "string" ? parsed.schema.trim() : "";
+      if (!schema) return null;
+      const payload: QueryEditorTableReferencePayload = {
+        kind: "dbx-table-reference",
+        connectionId: parsed.connectionId,
+        database: parsed.database,
+        schema,
+        referenceType: "schema",
       };
       if (parsed.databaseType) payload.databaseType = parsed.databaseType;
       if (typeof parsed.driverProfile === "string" && parsed.driverProfile) payload.driverProfile = parsed.driverProfile;
@@ -305,6 +332,9 @@ export function tableReferenceInsertText(payload: QueryEditorTableReferencePaylo
   const databaseType = payload.databaseType ?? fallbackDatabaseType;
   if (payload.referenceType === "database") {
     return quoteTableIdentifier(databaseType, payload.database);
+  }
+  if (payload.referenceType === "schema") {
+    return quoteTableIdentifier(databaseType, payload.schema || payload.database);
   }
   const columnNames = payload.columnNames?.length ? payload.columnNames : payload.columnName ? [payload.columnName] : [];
   if (payload.referenceType === "column" && columnNames.length > 0) {

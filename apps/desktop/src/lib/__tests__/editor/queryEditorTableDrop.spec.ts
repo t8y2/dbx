@@ -41,6 +41,46 @@ describe("query editor table reference drop", () => {
     expect(parseTableReferencePayload(JSON.stringify(payload))).toEqual(payload);
   });
 
+  it("creates, round-trips and formats schema reference payloads", () => {
+    const pgSchema = createTableReferencePayload({
+      connectionId: "conn-1",
+      database: "reporting",
+      schema: "analytics",
+      referenceType: "schema",
+      databaseType: "postgres",
+    })!;
+
+    expect(pgSchema).toEqual({
+      kind: "dbx-table-reference",
+      connectionId: "conn-1",
+      database: "reporting",
+      schema: "analytics",
+      referenceType: "schema",
+      databaseType: "postgres",
+    });
+    expect(parseTableReferencePayload(JSON.stringify(pgSchema))).toEqual(pgSchema);
+    expect(tableReferenceInsertText(pgSchema)).toBe('"analytics"');
+
+    const mssqlSchema = createTableReferencePayload({
+      connectionId: "conn-1",
+      database: "app_db",
+      schema: "dbo",
+      referenceType: "schema",
+      databaseType: "sqlserver",
+    })!;
+    expect(tableReferenceInsertText(mssqlSchema)).toBe("[dbo]");
+
+    expect(
+      createTableReferencePayload({
+        connectionId: "conn-1",
+        database: "reporting",
+        schema: "   ",
+        referenceType: "schema",
+      }),
+    ).toBeNull();
+    expect(parseTableReferencePayload(JSON.stringify({ kind: "dbx-table-reference", connectionId: "conn-1", database: "reporting", referenceType: "schema" }))).toBeNull();
+  });
+
   it("creates a column-only payload without a source table", () => {
     const payload = createColumnReferencePayload({
       connectionId: "conn-1",

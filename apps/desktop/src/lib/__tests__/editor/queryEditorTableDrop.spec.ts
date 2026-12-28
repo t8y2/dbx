@@ -49,6 +49,7 @@ describe("query editor table reference drop", () => {
       expect(createTableReferencePayload({ ...source, schema })).toBeNull();
       expect(parseTableReferencePayload(JSON.stringify({ ...source, kind: "dbx-table-reference", schema }))).toBeNull();
     }
+    expect(createTableReferencePayload({ ...source, databaseType: "spanner", schema: "" })).toBeNull();
     expect(createTableReferencePayload({ ...source, schema: "GUEST" })?.schema).toBe("GUEST");
     const payload = createTableReferencePayload({ ...source, databaseType: "postgres", schema: " sales " })!;
     expect(tableReferenceInsertText(parseTableReferencePayload(JSON.stringify(payload))!)).toBe('" sales "');

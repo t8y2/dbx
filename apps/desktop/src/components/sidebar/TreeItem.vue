@@ -1388,7 +1388,7 @@ function clearTreeDragTarget() {
 const canDragTableReference = computed(() => {
   if (props.referenceDragDisabled || !activeNode.value.connectionId) return false;
   if (isDatabaseVGroupMember(activeNode.value)) return true;
-  if (activeNode.value.type === "schema") return isDraggableSchemaName(activeNode.value.schema || activeNode.value.label);
+  if (activeNode.value.type === "schema") return isDraggableSchemaName(activeNode.value.schema);
   if (activeNode.value.database == null) return false;
   if (activeNode.value.type === "table" || activeNode.value.type === "view" || activeNode.value.type === "materialized_view") return true;
   return activeNode.value.type === "column" && !!activeNode.value.tableName;
@@ -1444,7 +1444,7 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
     });
   }
   if (activeNode.value.type === "schema") {
-    const schemaName = activeNode.value.schema || activeNode.value.label;
+    const schemaName = activeNode.value.schema;
     if (!isDraggableSchemaName(schemaName)) return null;
     return createTableReferencePayload({
       connectionId: activeNode.value.connectionId,

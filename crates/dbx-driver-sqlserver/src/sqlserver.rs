@@ -5202,7 +5202,7 @@ fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
         let tokens = top_level_sqlserver_tokens(statement);
         let starts_with_dml = starts_with_executable_sql_keyword(statement, &["INSERT", "UPDATE", "DELETE", "MERGE"]);
         if starts_with_dml {
-            return false;
+            return sqlserver_dml_precedes_result_set(&tokens);
         }
         let starts_with_cte_dml = tokens.first().is_some_and(|token| token.text == "WITH")
             && tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"));
@@ -5212,6 +5212,27 @@ fn sqlserver_batch_may_return_result_set(sql: &str) -> bool {
                     || (token.text == "WITH" && !starts_with_cte_dml)
             })
     })
+}
+
+/// T-SQL does not need a semicolon between statements, so text that starts with a write may
+/// still end with a query, as in `UPDATE ... SELECT ...`. A top-level SELECT or EXEC belongs
+/// to the write only when it supplies the rows of an INSERT.
+fn sqlserver_dml_precedes_result_set(tokens: &[SqlServerToken]) -> bool {
+    let mut insert_needs_source = false;
+    let mut previous = "";
+    for token in tokens {
+        let text = token.text.as_str();
+        match text {
+            "INSERT" => insert_needs_source = true,
+            "VALUES" => insert_needs_source = false,
+            "SELECT" if matches!(previous, "UNION" | "ALL" | "EXCEPT" | "INTERSECT") => {}
+            "SELECT" | "EXEC" | "EXECUTE" if insert_needs_source => insert_needs_source = false,
+            "SELECT" | "EXEC" | "EXECUTE" => return true,
+            _ => {}
+        }
+        previous = text;
+    }
+    false
 }
 
 fn sqlserver_dml_output_returns_rows(sql: &str) -> bool {
@@ -7170,6 +7191,36 @@ mod tests {
             "DECLARE @id INT = 1; UPDATE dbo.users SET active = 0 WHERE id = @id;"
         ));
         assert!(sqlserver_dml_output_returns_rows("DELETE FROM dbo.users OUTPUT deleted.id WHERE id = 1;"));
+    }
+
+    #[test]
+    fn sqlserver_queries_after_an_unterminated_write_keep_simple_query_path() {
+        for sql in [
+            "UPDATE dbo.users SET active = 0 WHERE id = 1\nSELECT id FROM dbo.users",
+            "DELETE dbo.users WHERE id = 1 SELECT id FROM dbo.users",
+            "INSERT INTO dbo.users(id) VALUES (1)\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users DEFAULT VALUES\nSELECT SCOPE_IDENTITY()",
+            "INSERT INTO dbo.users(id) SELECT 1 UNION ALL SELECT 2\nSELECT id FROM dbo.users",
+            "INSERT INTO dbo.users EXEC dbo.list_users\nSELECT id FROM dbo.users",
+            "UPDATE dbo.users SET active = 0\nINSERT INTO dbo.audit SELECT 1\nSELECT id FROM dbo.audit",
+            "UPDATE dbo.users SET active = 0\nEXEC dbo.list_users",
+        ] {
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+
+        // These batches only write, so they keep reporting one total of affected rows.
+        for sql in [
+            "INSERT INTO dbo.users(id) SELECT id FROM dbo.source",
+            "INSERT INTO dbo.users(id) SELECT 1 UNION SELECT 2 UNION ALL -- more\nSELECT 3 EXCEPT SELECT 4",
+            "INSERT INTO dbo.users(id) (SELECT id FROM dbo.source)",
+            "INSERT INTO dbo.users WITH (TABLOCK) (id) SELECT id FROM dbo.source",
+            "INSERT INTO dbo.users EXECUTE dbo.list_users",
+            "UPDATE dbo.users SET note = 'SELECT 1', [select] = 1 WHERE id IN (SELECT id FROM dbo.source)",
+            "UPDATE dbo.users SET active = 0\nINSERT INTO dbo.audit SELECT 1\nDELETE dbo.source",
+            "MERGE dbo.users AS t USING (SELECT 1 AS id) AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET active = 0 WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id);",
+        ] {
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
     }
 
     #[test]
@@ -9300,6 +9351,53 @@ mod tests {
             }
             assert_eq!(results[1].rows, vec![vec![serde_json::json!(7)]]);
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_HOST/PORT/USER/PASSWORD"]
+    async fn live_sqlserver_unterminated_write_keeps_the_following_query_result() {
+        let host = std::env::var("DBX_LIVE_SQLSERVER_HOST").unwrap();
+        let port = std::env::var("DBX_LIVE_SQLSERVER_PORT").unwrap().parse().unwrap();
+        let user = std::env::var("DBX_LIVE_SQLSERVER_USER").unwrap();
+        let password = std::env::var("DBX_LIVE_SQLSERVER_PASSWORD").unwrap();
+        let mut client =
+            super::connect(&host, port, &user, &password, Some("tempdb"), None, std::time::Duration::from_secs(10))
+                .await
+                .unwrap();
+        super::execute_batch(&mut client, "CREATE TABLE #writes (id INT); INSERT INTO #writes VALUES (1), (2);")
+            .await
+            .unwrap();
+
+        for (write, affected_rows, ids) in [
+            ("UPDATE #writes SET id = id + 10", 2, vec![11, 12]),
+            ("DELETE #writes WHERE id = 12", 1, vec![11]),
+            ("INSERT INTO #writes VALUES (13)", 1, vec![11, 13]),
+            ("INSERT INTO #writes SELECT 14 UNION ALL SELECT 15", 2, vec![11, 13, 14, 15]),
+            ("INSERT INTO #writes EXEC (N'SELECT 16')", 1, vec![11, 13, 14, 15, 16]),
+        ] {
+            let batch = format!("{write}\nSELECT id FROM #writes ORDER BY id");
+            let results = super::execute_batch_with_max_rows(&mut client, &batch, Some(200)).await.unwrap();
+            assert_eq!(results.len(), 2, "{write}");
+            assert_eq!(results[0].affected_rows, affected_rows, "{write}");
+            assert!(results[0].columns.is_empty(), "{write}");
+            assert_eq!(results[1].columns, vec!["id"], "{write}");
+            let rows = ids.iter().map(|id| vec![serde_json::json!(id)]).collect::<Vec<_>>();
+            assert_eq!(results[1].rows, rows, "{write}");
+        }
+
+        let single = super::execute_query_with_max_rows(
+            &mut client,
+            "DELETE #writes WHERE id > 11 SELECT id FROM #writes",
+            Some(200),
+        )
+        .await
+        .unwrap();
+        assert_eq!(single.rows, vec![vec![serde_json::json!(11)]]);
+
+        let write_only =
+            super::execute_batch(&mut client, "INSERT INTO #writes SELECT 17 UNION ALL SELECT 18").await.unwrap();
+        assert_eq!(write_only.len(), 1);
+        assert_eq!(write_only[0].affected_rows, 2);
     }
 
     #[tokio::test]

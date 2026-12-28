@@ -108,6 +108,8 @@ struct OfflineJdbcBundle {
 
 // ---- JDBC Drivers ----
 
+pub mod desktop;
+
 pub fn list_jdbc_drivers(plugins_root: &Path) -> Result<Vec<JdbcDriverInfo>, String> {
     list_jdbc_drivers_from_dir(&jdbc_drivers_dir(plugins_root))
 }
@@ -121,9 +123,15 @@ pub fn list_jdbc_local_bundles(plugins_root: &Path) -> Result<Vec<JdbcLocalBundl
 }
 
 pub fn import_jdbc_drivers(plugins_root: &Path, paths: &[String]) -> Result<Vec<JdbcDriverInfo>, String> {
+    import_driver_files(plugins_root, paths)?;
+    list_jdbc_drivers(plugins_root)
+}
+
+// Keep writes independent of the listing policy. Web retains its existing responses;
+// desktop must not walk unvalidated bundle directories, even after a mutation.
+pub fn import_driver_files(plugins_root: &Path, paths: &[String]) -> Result<(), String> {
     if paths.len() > 1 {
-        install_jdbc_local_bundle(plugins_root, paths)?;
-        return list_jdbc_drivers(plugins_root);
+        return install_jdbc_local_bundle(plugins_root, paths);
     }
     let drivers_dir = jdbc_drivers_dir(plugins_root);
     std::fs::create_dir_all(&drivers_dir).map_err(|err| err.to_string())?;
@@ -149,10 +157,16 @@ pub fn import_jdbc_drivers(plugins_root: &Path, paths: &[String]) -> Result<Vec<
             .map_err(|err| format!("Failed to import {} to {}: {err}", source.display(), target.display()))?;
     }
 
-    list_jdbc_drivers_from_dir(&drivers_dir)
+    Ok(())
 }
 
 pub fn delete_jdbc_driver(plugins_root: &Path, path: &str) -> Result<Vec<JdbcDriverInfo>, String> {
+    let drivers_dir = remove_driver_file(plugins_root, path)?;
+    list_jdbc_drivers_from_dir(&drivers_dir)
+}
+
+/// Return the canonical directory used by the original Web listing.
+pub fn remove_driver_file(plugins_root: &Path, path: &str) -> Result<PathBuf, String> {
     let drivers_dir = jdbc_drivers_dir(plugins_root);
     let drivers_dir = drivers_dir.canonicalize().map_err(|err| err.to_string())?;
     let target = PathBuf::from(path).canonicalize().map_err(|err| err.to_string())?;
@@ -160,10 +174,15 @@ pub fn delete_jdbc_driver(plugins_root: &Path, path: &str) -> Result<Vec<JdbcDri
         return Err("Driver file is outside the JDBC drivers directory".to_string());
     }
     std::fs::remove_file(&target).map_err(|err| err.to_string())?;
-    list_jdbc_drivers_from_dir(&drivers_dir)
+    Ok(drivers_dir)
 }
 
 pub fn delete_jdbc_maven_bundle(plugins_root: &Path, bundle_id: &str) -> Result<Vec<JdbcDriverInfo>, String> {
+    remove_maven_bundle(plugins_root, bundle_id)?;
+    list_jdbc_drivers(plugins_root)
+}
+
+pub fn remove_maven_bundle(plugins_root: &Path, bundle_id: &str) -> Result<(), String> {
     if !is_safe_bundle_id(bundle_id) {
         return Err("Invalid JDBC Maven bundle id".to_string());
     }
@@ -172,10 +191,15 @@ pub fn delete_jdbc_maven_bundle(plugins_root: &Path, bundle_id: &str) -> Result<
     if target.exists() {
         std::fs::remove_dir_all(&target).map_err(|err| err.to_string())?;
     }
-    list_jdbc_drivers(plugins_root)
+    Ok(())
 }
 
 pub fn delete_jdbc_local_bundle(plugins_root: &Path, bundle_id: &str) -> Result<Vec<JdbcDriverInfo>, String> {
+    remove_local_bundle(plugins_root, bundle_id)?;
+    list_jdbc_drivers(plugins_root)
+}
+
+pub fn remove_local_bundle(plugins_root: &Path, bundle_id: &str) -> Result<(), String> {
     if !is_safe_bundle_id(bundle_id) {
         return Err("Invalid JDBC local bundle id".to_string());
     }
@@ -183,7 +207,7 @@ pub fn delete_jdbc_local_bundle(plugins_root: &Path, bundle_id: &str) -> Result<
     if target.exists() {
         std::fs::remove_dir_all(&target).map_err(|err| err.to_string())?;
     }
-    list_jdbc_drivers(plugins_root)
+    Ok(())
 }
 
 pub async fn install_jdbc_driver_from_maven(
@@ -191,6 +215,15 @@ pub async fn install_jdbc_driver_from_maven(
     request: JdbcMavenInstallRequest,
     env: PluginRuntimeEnv,
 ) -> Result<Vec<JdbcDriverInfo>, String> {
+    install_maven_driver_files(plugins_root, request, env).await?;
+    list_jdbc_drivers(plugins_root)
+}
+
+pub async fn install_maven_driver_files(
+    plugins_root: &Path,
+    request: JdbcMavenInstallRequest,
+    env: PluginRuntimeEnv,
+) -> Result<(), String> {
     let coordinate = request.coordinate.trim().to_string();
     if coordinate.is_empty() {
         return Err("Maven coordinate is required".to_string());
@@ -225,8 +258,7 @@ pub async fn install_jdbc_driver_from_maven(
     let root = plugins_root.to_path_buf();
     tokio::task::spawn_blocking(move || install_jdbc_maven_bundle(&root, &coordinate, &resolved))
         .await
-        .map_err(|err| err.to_string())??;
-    list_jdbc_drivers(plugins_root)
+        .map_err(|err| err.to_string())?
 }
 
 const ORACLE_JDBC_GROUP_ID: &str = "com.oracle.database.jdbc";
@@ -275,6 +307,11 @@ async fn resolve_maven_artifacts(
 }
 
 pub async fn install_prestosql_jdbc_driver(plugins_root: &Path) -> Result<Vec<JdbcDriverInfo>, String> {
+    install_prestosql_driver_files(plugins_root).await?;
+    list_jdbc_drivers(plugins_root)
+}
+
+pub async fn install_prestosql_driver_files(plugins_root: &Path) -> Result<(), String> {
     let plugin_dir = plugins_root.join("jdbc");
     let temp_dir = plugin_dir.join("downloads");
     std::fs::create_dir_all(&temp_dir).map_err(|err| err.to_string())?;
@@ -315,8 +352,7 @@ pub async fn install_prestosql_jdbc_driver(plugins_root: &Path) -> Result<Vec<Jd
         Ok::<(), String>(())
     })
     .await
-    .map_err(|err| err.to_string())??;
-    list_jdbc_drivers(plugins_root)
+    .map_err(|err| err.to_string())?
 }
 
 /// Imports the optional JDBC payload embedded in a full offline Agent ZIP.
@@ -912,6 +948,10 @@ fn stage_offline_jdbc_bundle(
 }
 
 fn list_jdbc_drivers_from_dir(drivers_dir: &Path) -> Result<Vec<JdbcDriverInfo>, String> {
+    list_driver_files(drivers_dir, true)
+}
+
+fn list_driver_files(drivers_dir: &Path, include_bundle_jars: bool) -> Result<Vec<JdbcDriverInfo>, String> {
     let entries = match std::fs::read_dir(drivers_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -922,7 +962,7 @@ fn list_jdbc_drivers_from_dir(drivers_dir: &Path) -> Result<Vec<JdbcDriverInfo>,
     for entry in entries {
         let entry = entry.map_err(|err| err.to_string())?;
         let path = entry.path();
-        if path.is_dir() {
+        if include_bundle_jars && path.is_dir() {
             match path.file_name().and_then(|name| name.to_str()) {
                 Some("maven") | Some("local") => {
                     append_jdbc_bundle_jars(&mut drivers, &path)?;
@@ -934,7 +974,14 @@ fn list_jdbc_drivers_from_dir(drivers_dir: &Path) -> Result<Vec<JdbcDriverInfo>,
         if path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.eq_ignore_ascii_case("jar")) != Some(true) {
             continue;
         }
-        let metadata = entry.metadata().map_err(|err| err.to_string())?;
+        let metadata = if include_bundle_jars {
+            entry.metadata().map_err(|err| err.to_string())?
+        } else {
+            match desktop::checked_metadata(&path) {
+                Ok(meta) if meta.is_file() => meta,
+                _ => continue,
+            }
+        };
         drivers.push(JdbcDriverInfo {
             name: path.file_name().and_then(|name| name.to_str()).unwrap_or("driver.jar").to_string(),
             path: path.to_string_lossy().to_string(),

@@ -7,9 +7,13 @@ const COORDINATE: &str = "example:driver:1";
 
 // Use the real writers, including local bundle IDs and the resolver's classpath order.
 fn prepare(root: &Path) -> PathBuf {
+    prepare_jars(root, &["z-driver.jar", "a-helper.jar"])
+}
+
+fn prepare_jars(root: &Path, names: &[&str]) -> PathBuf {
     let mut sources = Vec::new();
     let mut artifacts = Vec::new();
-    for name in ["z-driver.jar", "a-helper.jar"] {
+    for &name in names {
         let file = root.join(name);
         fs::write(&file, name).unwrap();
         sources.push(file.to_str().unwrap().to_owned());
@@ -29,6 +33,18 @@ fn prepare(root: &Path) -> PathBuf {
     jdbc::install_jdbc_local_bundle(&plugins, &sources).unwrap();
     jdbc::import_jdbc_drivers(&plugins, &sources[..1]).unwrap();
     plugins
+}
+
+#[test]
+fn case_collisions_are_renamed_before_publishing_local_and_maven_bundles() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = prepare_jars(temp.path(), &["driver.jar", "DRIVER-1.JAR", "Driver.jar"]);
+    let expected = ["driver.jar", "DRIVER-1.JAR", "Driver-2.jar"];
+    let local = list_local_bundles(&root).unwrap().pop().unwrap();
+    let maven = list_maven_bundles(&root).unwrap().pop().unwrap();
+    assert_eq!(local.artifacts.iter().map(|a| a.file_name.as_str()).collect::<Vec<_>>(), expected);
+    assert_eq!(maven.artifacts.iter().map(|a| a.file_name.as_str()).collect::<Vec<_>>(), expected);
+    assert_eq!(list_drivers(&root).unwrap().len(), 7);
 }
 
 #[test]

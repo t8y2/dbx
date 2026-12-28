@@ -159,12 +159,9 @@ fn resolve_paths<'a>(
     let mut artifacts = Vec::new();
     for jar in jars {
         let name = jar.name;
-        if name.contains(['/', '\\', ':'])
-            || name.chars().any(char::is_control)
-            || !Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("jar"))
-            || !names.insert(name.to_lowercase())
-        {
-            return Err("unsafe or duplicate JAR name".into());
+        super::validate_bundle_jar_name(name)?;
+        if !names.insert(name.to_lowercase()) {
+            return Err("duplicate JAR name".into());
         }
         let target = jar_dir.join(name);
         let meta = checked_metadata(&target)?;

@@ -745,6 +745,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   const {
     ensureConnected,
+    reconnectConnection,
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,
@@ -2273,7 +2274,11 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function tableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {
-    return sidebarTableNameFilters.value[tableNameFilterScopeKey(parts)];
+    const scopedFilter = sidebarTableNameFilters.value[tableNameFilterScopeKey(parts)];
+    const kind = parts.nodeKind ?? "group-tables";
+    if (scopedFilter || (kind !== "group-tables" && kind !== "simple-tables")) return scopedFilter;
+    const databaseScope = tableNameFilterScopeKey({ ...parts, schema: undefined, nodeKind: "database" });
+    return sidebarTableNameFilters.value[databaseScope];
   }
 
   function activeTableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {
@@ -7932,7 +7937,7 @@ export const useConnectionStore = defineStore("connection", () => {
   async function refreshObjectListTreeNode(connectionId: string, database: string, schema?: string, catalog?: string, schemaOnly = false) {
     const match = { connectionId, database, schema };
     invalidateMetadataCaches(match);
-    void invalidateObjectDdlCache(match);
+    await invalidateObjectDdlCache(match);
     const shouldRefreshSchemaNode = !!schema && !catalog;
     const node = shouldRefreshSchemaNode ? findNode(treeNodes.value, `${connectionId}:${database}:${schema}`) : null;
     if (node) {
@@ -9475,6 +9480,7 @@ export const useConnectionStore = defineStore("connection", () => {
     hasSessionCredential,
     closeDatabaseConnection,
     ensureConnected,
+    reconnectConnection,
     warmConnection,
     loadConnectedConnectionRootForSidebarSearch,
     isTreeNodeChildrenLoaded,

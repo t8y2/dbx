@@ -2128,6 +2128,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   function saveStatementOptions(snapshot = snapshotPendingSaveChanges()) {
     if (!tableMeta.value) return null;
     const meta = tableMeta.value;
+    const databaseInfo = connectionStore.getConfig(connectionId.value ?? "")?.database_info;
     // Older Spark agents expose the partition rule only through DESCRIBE's comment.
     const saveMeta =
       resolvedDatabaseType.value === "spark"
@@ -2150,7 +2151,8 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     }
     return {
       databaseType: resolvedDatabaseType.value,
-      serverVersion: connectionStore.getConfig(connectionId.value ?? "")?.database_info?.productVersion,
+      serverVersion: databaseInfo?.productVersion,
+      compatibilityMode: resolvedDatabaseType.value === "kingbase" ? databaseInfo?.compatibilityMode : undefined,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId.value),
       tableMeta: saveMeta,
       columns: result.value.columns,
@@ -2164,8 +2166,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   }
 
   async function prepareSaveStatements(stmtOptions: NonNullable<ReturnType<typeof saveStatementOptions>>): ReturnType<typeof api.prepareDataGridSave> {
-    if (stmtOptions.databaseType === "sqlite" && !result.value.raw_blob_cells && (stmtOptions.dirtyRows.length || stmtOptions.deletedRows.length)) {
-      return { statements: [], rollbackStatements: [], validationError: "Cannot verify SQLite row identity. Update the SQLite worker and reload the result before saving." };
+    const { databaseType, dirtyRows, deletedRows } = stmtOptions;
+    const sqliteDialect = databaseType === "sqlite" || databaseType === "rqlite" || databaseType === "turso" || databaseType === "cloudflare-d1";
+    if (sqliteDialect && !result.value.raw_blob_cells && (dirtyRows.length || deletedRows.length)) {
+      return { statements: [], rollbackStatements: [], validationError: "Cannot verify SQLite row identity. Reload a smaller result before saving. If you use an older SQLite worker, update it first." };
     }
     const targets = joinedWriteTargets.value;
     if (!targets?.length) return api.prepareDataGridSave(stmtOptions, saveDriverProfile());
@@ -3332,6 +3336,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     isSavingNewRow,
     coerceCellValue,
     canEditColumn,
+    clonedColumnClearPredicate,
     resetGridVerticalScroll,
     getResetScrollAfterResult,
     clearResetScrollAfterResult,

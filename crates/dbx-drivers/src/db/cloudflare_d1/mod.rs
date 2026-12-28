@@ -8,8 +8,8 @@ use super::{
 };
 use crate::models::connection::{ConnectionConfig, ProxyType, TransportLayerConfig};
 use crate::types::{
-    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, RawBlobCell,
-    TableInfo, TriggerInfo,
+    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, TableInfo,
+    TriggerInfo,
 };
 
 mod sql_guard;
@@ -478,15 +478,11 @@ fn query_result(
     if truncated {
         result.rows.truncate(row_limit);
     }
-    let mut raw_blob_cells = Vec::new();
+    let mut locators = super::SqliteBlobLocators::default();
     for (row_index, row) in result.rows.iter().enumerate() {
         for (column_index, value) in row.iter().enumerate() {
             if let Some(bytes) = super::sqlite_blob_bytes_from_json(value) {
-                raw_blob_cells.push(RawBlobCell {
-                    row_index,
-                    column_index,
-                    hex: super::sqlite_blob_locator_hex(&bytes),
-                });
+                locators.record(row_index, column_index, Some(&bytes));
             }
         }
     }
@@ -497,7 +493,7 @@ fn query_result(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
-        raw_blob_cells: Some(raw_blob_cells),
+        raw_blob_cells: locators.finish(),
         spatial_values: vec![],
         rows: result.rows,
         affected_rows,
@@ -649,7 +645,7 @@ mod tests {
         assert_eq!(result.rows[0][0], serde_json::json!([0, 171, 255]));
         assert_eq!(
             result.raw_blob_cells,
-            Some(vec![RawBlobCell { row_index: 0, column_index: 0, hex: Some("00abff".into()) }])
+            Some(vec![crate::types::RawBlobCell { row_index: 0, column_index: 0, hex: Some("00abff".into()) }])
         );
     }
 

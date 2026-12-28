@@ -34,7 +34,7 @@ pub const MAX_SQLITE_BLOB_LOCATOR_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 pub struct SqliteBlobCell {
     pub row_index: usize,
     pub column_index: usize,
-    /// Absent when the bytes exceeded the per-cell limit or the result's budget.
+    /// Absent when the bytes are unavailable or exceed the per-cell or result limit.
     pub hex: Option<String>,
 }
 
@@ -59,16 +59,20 @@ impl SqliteBlobLocatorBudget {
         &mut self,
         row_index: usize,
         column_index: usize,
-        bytes: &[u8],
+        bytes: Option<&[u8]>,
         encode: impl FnOnce(&[u8]) -> String,
     ) -> Option<SqliteBlobCell> {
         const ENTRY_BYTES: usize = 84;
+        // Keep room for a marker per row of a default 10,000-row result even
+        // when the first few rows carry large, non-key BLOBs.
+        const MARKER_RESERVE: usize = 10_000 * ENTRY_BYTES;
         if self.remaining < ENTRY_BYTES {
             self.exhausted = true;
             return None;
         }
         self.remaining -= ENTRY_BYTES;
-        let hex = (bytes.len() <= MAX_SQLITE_BLOB_LOCATOR_BYTES && bytes.len() <= self.remaining / 2).then(|| {
+        let hex_limit = MAX_SQLITE_BLOB_LOCATOR_BYTES.min(self.remaining.saturating_sub(MARKER_RESERVE) / 2);
+        let hex = bytes.filter(|bytes| bytes.len() <= hex_limit).map(|bytes| {
             self.remaining -= 2 * bytes.len();
             encode(bytes)
         });

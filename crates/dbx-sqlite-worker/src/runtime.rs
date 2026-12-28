@@ -182,7 +182,8 @@ fn query_statement(conn: &Connection, sql: &str, max_rows: usize) -> WorkerBody 
                                     value_to_json(value, column_decl_types.get(index).and_then(Option::as_deref));
                                 truncated |= blob_truncated;
                                 if let rusqlite::types::ValueRef::Blob(bytes) = value {
-                                    if let Some(cell) = locator_budget.admit(rows.len(), index, bytes, hex_encode) {
+                                    if let Some(cell) = locator_budget.admit(rows.len(), index, Some(bytes), hex_encode)
+                                    {
                                         row_blob_cells.push(cell);
                                     }
                                 }
@@ -493,6 +494,25 @@ mod tests {
                 assert_eq!(hex_lens, vec![Some(max_hex), Some(max_hex), Some(max_hex), None, Some(2)]);
                 let encoded = serde_json::to_vec(&cells).unwrap().len();
                 assert!(encoded <= crate::protocol::MAX_SQLITE_BLOB_LOCATOR_TOTAL_BYTES, "{encoded}");
+            }
+            WorkerBody::Err { error } => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn blob_locator_budget_preserves_markers_after_large_blobs() {
+        let conn = Connection::open_in_memory().unwrap();
+        let sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) \
+                   SELECT x, zeroblob(2100) FROM c";
+        match query(&conn, sql, 1000) {
+            WorkerBody::Ok { blob_cells, truncated, .. } => {
+                assert_eq!(truncated, Some(false));
+                let cells = blob_cells.expect("all BLOBs must still be identified");
+                assert_eq!(cells.len(), 1000);
+                assert_eq!(cells.last().unwrap().hex, None);
+                assert!(
+                    serde_json::to_vec(&cells).unwrap().len() <= crate::protocol::MAX_SQLITE_BLOB_LOCATOR_TOTAL_BYTES
+                );
             }
             WorkerBody::Err { error } => panic!("{error}"),
         }

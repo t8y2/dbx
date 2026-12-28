@@ -30,8 +30,7 @@ import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
 import { assessProductionSql } from "@/lib/database/productionSafety";
 import { evaluateSqlDangerGuard, type SqlDangerGuardDecision } from "@/lib/sql/ddlExecutionGuard";
-import { ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
-import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
+import { ensureReadOnlyWriteAccess, writeBlockedMessageKey } from "@/lib/database/readOnlyWriteAccess";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import type { SqlExecutionDangerRequest } from "@/stores/sqlExecutionDangerStore";
 import type { ConnectionConfig, DatabaseType, QueryResult, QueryTab } from "@/types/database";
@@ -511,10 +510,10 @@ export function useSqlExecution(deps: {
       return notStarted("blocked", context.tabId);
     }
     if (!(await ensureReadOnlyWriteAccess({ connection: context.connection, sql, source: t("production.sourceSqlEditor") }))) {
-      // Compatibility denial is a policy block; ordinary unlock dismissal
+      // A forced read-only policy blocks execution; ordinary unlock dismissal
       // remains cancellation. The shared guard owns the denial notification.
       cancelEditorViewportRequest(options.editorViewportRequestId);
-      return notStarted(mysqlDataCharsetEnabled(context.connection) ? "blocked" : "cancelled", context.tabId);
+      return notStarted(writeBlockedMessageKey(context.connection) ? "blocked" : "cancelled", context.tabId);
     }
     // Redis: block dangerous commands when toggle is on (scan entire batch for highest safety level)
     if (context.connection?.db_type === "redis" && deps.blockDangerousRedisCommands?.value !== false) {
@@ -844,7 +843,9 @@ export function useSqlExecution(deps: {
       affected_rows: success ? currentTab.result?.affected_rows : undefined,
     });
     if (success) {
-      await refreshMetadataAfterSqlExecution(connectionStore, currentTab.connectionId, currentTab.database, sql, currentTab.schema);
+      await refreshMetadataAfterSqlExecution(connectionStore, currentTab.connectionId, currentTab.database, sql, currentTab.schema, {
+        databaseType: effectiveDatabaseTypeForConnection(executionConnection),
+      });
     }
     return {
       status: "started",
@@ -898,7 +899,7 @@ export function useSqlExecution(deps: {
       return finish({ status: "skipped", errorMessage: blockedDdlMessage });
     }
     if (!(await ensureReadOnlyWriteAccess({ connection, sql, source: t("production.sourceMultiDbSql") }))) {
-      return finish({ status: "skipped", errorMessage: t(mysqlDataCharsetEnabled(connection) ? "connection.mysqlDataCharsetWriteBlocked" : "dangerDialog.cancel") });
+      return finish({ status: "skipped", errorMessage: t(writeBlockedMessageKey(connection) ?? "dangerDialog.cancel") });
     }
     if (requiresConnectionSelection(executionTab, connection)) {
       deps.onMissingConnection?.(executionTab.id);
@@ -1138,7 +1139,9 @@ export function useSqlExecution(deps: {
           affected_rows: success ? latest.result?.affected_rows : undefined,
         });
         if (success) {
-          await refreshMetadataAfterSqlExecution(connectionStore, executionTab.connectionId, executionTab.database, sql, executionTab.schema);
+          await refreshMetadataAfterSqlExecution(connectionStore, executionTab.connectionId, executionTab.database, sql, executionTab.schema, {
+            databaseType: effectiveDatabaseTypeForConnection(connection),
+          });
         }
       };
       if (input.manualTransaction && success) {
@@ -1309,7 +1312,7 @@ export function useSqlExecution(deps: {
     }
     if (!(await ensureReadOnlyWriteAccess({ connection, sql, source: t("production.sourceSqlEditor") }))) {
       cancelEditorViewportRequest(editorViewportRequestId);
-      reportDeferredExecution(notStarted(mysqlDataCharsetEnabled(connection) ? "blocked" : "cancelled", tab.id));
+      reportDeferredExecution(notStarted(writeBlockedMessageKey(connection) ? "blocked" : "cancelled", tab.id));
       return;
     }
     try {

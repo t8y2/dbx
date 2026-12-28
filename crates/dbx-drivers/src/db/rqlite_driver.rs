@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use super::{http_client_builder, with_connection_timeout};
 use crate::sql::starts_with_executable_sql_keyword;
 use crate::types::{
-    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, RawBlobCell,
-    TableInfo, TriggerInfo,
+    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, TableInfo,
+    TriggerInfo,
 };
 
 #[derive(Clone)]
@@ -386,15 +386,11 @@ fn query_result_from_rqlite_result(
     if truncated {
         result.values.truncate(row_limit);
     }
-    let mut raw_blob_cells = Vec::new();
+    let mut locators = super::SqliteBlobLocators::default();
     for (row_index, row) in result.values.iter_mut().enumerate() {
         for (column_index, value) in row.iter_mut().enumerate() {
             if let Some(bytes) = super::sqlite_blob_bytes_from_json(value) {
-                raw_blob_cells.push(RawBlobCell {
-                    row_index,
-                    column_index,
-                    hex: super::sqlite_blob_locator_hex(&bytes),
-                });
+                locators.record(row_index, column_index, Some(&bytes));
                 if !display_blob_arrays {
                     *value = serde_json::Value::String(STANDARD.encode(bytes));
                 }
@@ -408,7 +404,7 @@ fn query_result_from_rqlite_result(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
-        raw_blob_cells: Some(raw_blob_cells),
+        raw_blob_cells: locators.finish(),
         spatial_values: vec![],
         rows: result.values,
         affected_rows: 0,
@@ -518,7 +514,7 @@ mod tests {
         assert_eq!(result.rows, vec![vec![serde_json::json!("AKv/")]; 2]);
         assert_eq!(
             result.raw_blob_cells,
-            Some(vec![RawBlobCell { row_index: 0, column_index: 0, hex: Some("00abff".into()) }])
+            Some(vec![crate::types::RawBlobCell { row_index: 0, column_index: 0, hex: Some("00abff".into()) }])
         );
     }
 

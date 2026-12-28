@@ -796,6 +796,7 @@ const selectedRowId = ref<string | null>(null);
 const expandedPartitionParentIds = ref<Set<string>>(new Set());
 const showBatchDropConfirm = ref(false);
 const batchDropExecuting = ref(false);
+const batchDropContinueOnError = ref(false);
 const batchDropProgress = ref({ completed: 0, total: 0 });
 const batchDropPreviewSql = ref("");
 const batchDropPreviewError = ref("");
@@ -4172,6 +4173,7 @@ function requestBatchDropTables() {
   batchForeignKeyChecks.value = "default";
   batchDropProgress.value = { completed: 0, total: 0 };
   batchDropPreviewSql.value = "";
+  batchDropContinueOnError.value = false;
   showBatchDropConfirm.value = true;
   void refreshBatchDropPreviewSql();
 }
@@ -4200,13 +4202,14 @@ async function confirmBatchDropTables() {
         const outcome = await runObjectBrowserForeignKeyChecksBatch(plan, (completed) => {
           batchDropProgress.value = { completed, total: targets.length };
         });
-        return { succeeded: outcome.succeeded, failed: outcome.failed[0]?.error };
+        return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
       }
       return runBatchTableDrop({
         databaseType: effectiveDatabaseType.value,
         plan,
+        continueOnError: batchDropContinueOnError.value,
         executeStatement: (sql) => api.executeQuery(props.connection.id, props.database, sql),
-        executeBatch: (sql, onProgress) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress),
+        executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
         onProgress: (progress) => {
           batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
         },
@@ -4246,7 +4249,21 @@ async function confirmBatchDropTables() {
       await Promise.all(treeSchemas.map((schema) => (props.catalog ? connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema, props.catalog) : connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema))));
     }
 
-    if (result.failed) throw result.failed;
+    if (result.failed) {
+      if (batchDropContinueOnError.value && result.succeeded.length > 0 && result.failures?.length) {
+        toast(
+          t("contextMenu.batchDropPartialFailure", {
+            success: result.succeeded.length,
+            failed: result.failures.length,
+            message: result.failed.message || String(result.failed),
+          }),
+          { persistent: true },
+        );
+        showBatchDropConfirm.value = false;
+        return;
+      }
+      throw result.failed;
+    }
     toast(tablesOnly ? t("objects.batchDropSuccess", { count: result.succeeded.length }) : t("contextMenu.batchDropSuccess", { count: result.succeeded.length }));
   } catch (e: any) {
     if (!batchDropRecorded && batchSql) {
@@ -8729,6 +8746,13 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         <span class="grid gap-0.5">
           <span class="font-medium text-foreground">{{ t("contextMenu.dropTableCascade") }}</span>
           <span class="text-xs leading-5 text-muted-foreground">{{ t("contextMenu.dropTableCascadeHint") }}</span>
+        </span>
+      </label>
+      <label v-if="selectedTableRows.length > 1 && !batchTriggerDropRequested" class="mb-3 flex items-start gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
+        <input v-model="batchDropContinueOnError" type="checkbox" class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-primary" :disabled="batchDropExecuting" />
+        <span class="grid gap-0.5">
+          <span class="font-medium text-foreground">{{ t("contextMenu.batchDropContinueOnError") }}</span>
+          <span class="text-xs leading-5 text-muted-foreground">{{ t("contextMenu.batchDropContinueOnErrorHint") }}</span>
         </span>
       </label>
     </template>

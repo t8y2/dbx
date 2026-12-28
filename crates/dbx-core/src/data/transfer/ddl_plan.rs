@@ -86,8 +86,8 @@ pub(super) async fn prepare_table_ddl(
         source_driver_profile.as_deref(),
         target_driver_profile.as_deref(),
     ) {
-        let schema = mysql_doris::target_schema(request, target_db_type)?;
-        let ddl = mysql_doris::create_table(columns, schema, target_table, table_comment)?;
+        mysql_doris::validate_target(request)?;
+        let ddl = mysql_doris::create_table(columns, target_table, table_comment)?;
         return Ok(PreparedTableDdl {
             ddl,
             reused_source_ddl: false,
@@ -428,18 +428,32 @@ mod tests {
         ]
     }
 
+    async fn register_mysql_doris_pair(state: &AppState) {
+        for (id, profile) in [("source", "mysql"), ("target", "doris")] {
+            let config: ConnectionConfig = serde_json::from_value(json!({
+                "id": id, "name": id, "db_type": "mysql", "driver_profile": profile, "host": "localhost",
+                "port": 3306, "username": "", "password": "", "database": null,
+                "one_time": false, "save_password": false, "read_only": false
+            }))
+            .unwrap();
+            state.configs.write().await.insert(id.into(), config);
+        }
+    }
+
     #[tokio::test]
-    async fn mysql_to_doris_plans_native_keys_for_renamed_tables_without_source_ddl() {
+    async fn mysql_doris_profile_plans_native_keys_for_renamed_tables_without_source_ddl() {
         let (state, _directory) = state_fixture().await;
+        register_mysql_doris_pair(&state).await;
         let mut request = request(false);
         request.target_column_name_case = TransferColumnNameCase::Upper;
+        validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Mysql).unwrap();
         let prepared = prepare_table_ddl(
             &state,
             &request,
             "child",
             "renamed",
             &DatabaseType::Mysql,
-            &DatabaseType::Doris,
+            &DatabaseType::Mysql,
             "unused-source-pool",
             &columns(),
             Some("notes"),
@@ -450,39 +464,43 @@ mod tests {
         .unwrap();
         assert!(!prepared.reused_source_ddl);
         assert!(prepared.deferred_fk_alters.is_empty());
-        assert!(prepared.ddl.contains("`main`.`renamed` ("));
+        assert!(prepared.ddl.starts_with("CREATE TABLE IF NOT EXISTS `renamed` ("));
         assert!(prepared.ddl.contains("`PARENT_ID` INT NOT NULL"));
         assert!(prepared.ddl.contains("ENGINE=OLAP\nUNIQUE KEY (`ID`)\nCOMMENT 'notes'"));
         assert!(prepared.ddl.ends_with("DISTRIBUTED BY HASH (`ID`) BUCKETS AUTO"));
     }
 
     #[test]
+    fn mysql_doris_planner_only_accepts_the_supported_driver_profile() {
+        use DatabaseType::{Doris, Mysql};
+        assert!(validate_transfer_database_pair(&request(false), &Mysql, &Doris).is_err());
+        assert!(!mysql_doris::is_pair(&Mysql, &Doris, None, None));
+        assert!(mysql_doris::is_pair(&Mysql, &Mysql, None, Some("DORIS")));
+        for profile in [None, Some("mysql"), Some("selectdb"), Some("dolt"), Some("starrocks")] {
+            assert!(!mysql_doris::is_pair(&Mysql, &Mysql, None, profile));
+        }
+        assert!(!mysql_doris::is_pair(&Mysql, &Mysql, Some("oceanbase"), Some("doris")));
+    }
+
+    #[test]
     fn mysql_profile_doris_uses_the_write_database_and_rejects_rebuilds() {
         let mut req = request(false);
-        let target = DatabaseType::Mysql;
-        assert_eq!(mysql_doris::target_schema(&req, &target).unwrap(), "");
+        mysql_doris::validate_target(&req).unwrap();
         req.target_schema = "other".into();
-        assert!(mysql_doris::target_schema(&req, &target).is_err());
-        assert_eq!(mysql_doris::target_schema(&req, &DatabaseType::Doris).unwrap(), "other");
+        assert!(mysql_doris::validate_target(&req).is_err());
         req.target_schema.clear();
+        req.target_catalog = Some("external".into());
+        assert!(mysql_doris::validate_target(&req).is_err());
+        req.target_catalog = Some("internal".into());
+        mysql_doris::validate_target(&req).unwrap();
         req.drop_target_before_create = true;
-        for ty in [target, DatabaseType::Doris] {
-            assert_eq!(mysql_doris::target_schema(&req, &ty).unwrap_err(), mysql_doris::rebuild_error());
-        }
+        assert_eq!(mysql_doris::validate_target(&req).unwrap_err(), mysql_doris::rebuild_error());
     }
 
     #[tokio::test]
     async fn rejects_profiled_doris_rebuild_before_preview_or_renaming_a_table() {
         let (state, _directory) = state_fixture().await;
-        for (id, profile) in [("source", "mysql"), ("target", "doris")] {
-            let config: ConnectionConfig = serde_json::from_value(json!({
-                "id": id, "name": id, "db_type": "mysql", "driver_profile": profile, "host": "localhost",
-                "port": 3306, "username": "", "password": "", "database": null,
-                "one_time": false, "save_password": false, "read_only": false
-            }))
-            .unwrap();
-            state.configs.write().await.insert(id.into(), config);
-        }
+        register_mysql_doris_pair(&state).await;
         let request = request(true);
         let target = DatabaseType::Mysql;
         let preview = Box::pin(build_rebuild_preview(&state, &request, &target, "unused-target-pool")).await;

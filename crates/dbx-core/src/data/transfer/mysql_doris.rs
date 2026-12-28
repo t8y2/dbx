@@ -1,4 +1,4 @@
-//! MySQL to native Doris. SHOW CREATE TABLE from MySQL contains inline indexes,
+//! MySQL to a MySQL connection using the Doris driver profile. SHOW CREATE TABLE from MySQL contains inline indexes,
 //! storage options and update expressions that are not a Doris table definition.
 use super::*;
 
@@ -8,7 +8,10 @@ pub(super) fn is_pair(
     source_profile: Option<&str>,
     target_profile: Option<&str>,
 ) -> bool {
+    // Standalone Doris connections do not advertise data transfer. The
+    // supported route uses MySQL pools (and the selected database) on both ends.
     *source == DatabaseType::Mysql
+        && *target == DatabaseType::Mysql
         && source_profile.is_none_or(|name| name.trim().is_empty() || name.trim().eq_ignore_ascii_case("mysql"))
         && db::doris::is_native_profile(target, target_profile)
 }
@@ -23,22 +26,18 @@ pub(super) fn rebuild_error() -> String {
     )
 }
 
-pub(super) fn target_schema<'a>(request: &'a TransferRequest, target: &DatabaseType) -> Result<&'a str, String> {
+pub(super) fn validate_target(request: &TransferRequest) -> Result<(), String> {
     if request.drop_target_before_create {
         return Err(rebuild_error());
     }
-    if resolve_external_transfer_catalog(request.target_catalog.as_deref(), target).is_some() {
+    if resolve_external_transfer_catalog(request.target_catalog.as_deref(), &DatabaseType::Mysql).is_some() {
         return Err("MySQL to Doris table creation requires the internal catalog".into());
     }
-    // The MySQL profile writes through the selected database, without schema
-    // qualification. Never create a different table from the one INSERT uses.
-    if *target == DatabaseType::Mysql {
-        if !request.target_schema.is_empty() && request.target_schema != request.target_database {
-            return Err("Doris target schema must match the selected MySQL connection database".into());
-        }
-        return Ok("");
+    // Both CREATE and INSERT must use the database selected on the MySQL pool.
+    if !request.target_schema.is_empty() && request.target_schema != request.target_database {
+        return Err("Doris target schema must match the selected MySQL connection database".into());
     }
-    Ok(&request.target_schema)
+    Ok(())
 }
 
 fn column_type(column: &db::ColumnInfo) -> Result<String, String> {
@@ -127,12 +126,7 @@ fn definition(column: &db::ColumnInfo) -> Result<String, String> {
     Ok(sql)
 }
 
-pub(super) fn create_table(
-    columns: &[db::ColumnInfo],
-    schema: &str,
-    table: &str,
-    comment: Option<&str>,
-) -> Result<String, String> {
+pub(super) fn create_table(columns: &[db::ColumnInfo], table: &str, comment: Option<&str>) -> Result<String, String> {
     let Some(first) = columns.first() else {
         return Err(format!("Cannot create Doris table '{table}' without column metadata"));
     };
@@ -140,7 +134,7 @@ pub(super) fn create_table(
     // name each target column, so keep the order within each group.
     let (keys, values): (Vec<_>, Vec<_>) = columns.iter().partition(|c| c.is_primary_key);
     let definitions = keys.iter().chain(&values).map(|c| definition(c)).collect::<Result<Vec<_>, _>>()?;
-    let name = qualified_table(table, schema, &DatabaseType::Doris, None);
+    let name = quote_identifier(table, &DatabaseType::Doris);
     let mut ddl = format!("CREATE TABLE IF NOT EXISTS {name} (\n  {}\n) ENGINE=OLAP", definitions.join(",\n  "));
     let distribute = if keys.is_empty() {
         // Never invent uniqueness for a source without a primary key.
@@ -181,7 +175,7 @@ mod tests {
         let mut time = col("optime", "datetime", false);
         time.column_default = Some("CURRENT_TIMESTAMP".into());
         time.extra = Some("DEFAULT_GENERATED on update CURRENT_TIMESTAMP".into());
-        let ddl = create_table(&[id, field, time], "", "bj_jyxm", Some("检验项目")).unwrap();
+        let ddl = create_table(&[id, field, time], "bj_jyxm", Some("检验项目")).unwrap();
         assert_eq!(ddl, "CREATE TABLE IF NOT EXISTS `bj_jyxm` (\n  `ID` VARCHAR(128) NOT NULL,\n  `BJJJ_ID` VARCHAR(128) NULL COMMENT '报检单''id',\n  `optime` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP\n) ENGINE=OLAP\nUNIQUE KEY (`ID`)\nCOMMENT '检验项目'\nDISTRIBUTED BY HASH (`ID`) BUCKETS AUTO");
     }
 
@@ -191,10 +185,9 @@ mod tests {
         value.is_nullable = true;
         value.column_default = Some("a\\'b".into());
         let cols = [value, col("k`1", "bigint(20) unsigned", true), col("k2", "int(11)", true)];
-        let ddl = create_table(&cols, "dst", "Order`s", None).unwrap();
-        assert!(ddl.starts_with(
-            "CREATE TABLE IF NOT EXISTS `dst`.`Order``s` (\n  `k``1` LARGEINT NOT NULL,\n  `k2` INT NOT NULL,"
-        ));
+        let ddl = create_table(&cols, "Order`s", None).unwrap();
+        assert!(ddl
+            .starts_with("CREATE TABLE IF NOT EXISTS `Order``s` (\n  `k``1` LARGEINT NOT NULL,\n  `k2` INT NOT NULL,"));
         assert!(ddl.contains("`desc` VARCHAR(16) NULL DEFAULT 'a\\\\''b'"));
         assert!(ddl.ends_with("UNIQUE KEY (`k``1`, `k2`)\nDISTRIBUTED BY HASH (`k``1`, `k2`) BUCKETS AUTO"));
     }
@@ -202,7 +195,7 @@ mod tests {
     #[test]
     fn no_primary_key_never_collapses_duplicate_rows() {
         let cols = [col("k", "smallint unsigned", false), col("v", "decimal(12,3)", false)];
-        let ddl = create_table(&cols, "", "events", None).unwrap();
+        let ddl = create_table(&cols, "events", None).unwrap();
         assert!(ddl.contains("`k` INT NOT NULL"));
         assert!(ddl.contains("`v` DECIMAL(12,3) NOT NULL"));
         assert!(ddl.contains("DUPLICATE KEY (`k`)"));
@@ -216,7 +209,7 @@ mod tests {
         let mut time = col("created_at", "timestamp(3)", false);
         time.is_nullable = true;
         time.column_default = Some("current_timestamp(3)".into());
-        let ddl = create_table(&[id, time], "", "items", None).unwrap();
+        let ddl = create_table(&[id, time], "items", None).unwrap();
         assert!(ddl.contains("`id` INT NOT NULL"));
         assert!(!ddl.contains("AUTO_INCREMENT"));
         assert!(ddl.contains("`created_at` DATETIME(3) NULL DEFAULT CURRENT_TIMESTAMP(3)"));
@@ -224,12 +217,12 @@ mod tests {
 
     #[test]
     fn refuses_incomplete_or_unrepresentable_metadata() {
-        assert!(create_table(&[], "", "empty", None).is_err());
+        assert!(create_table(&[], "empty", None).is_err());
         for ty in ["text", "decimal(40,2)", "varchar(20000)", "blob", "int); bad", "float", "datetime(9)"] {
-            assert!(create_table(&[col("k", ty, true)], "", "t", None).is_err(), "{ty}");
+            assert!(create_table(&[col("k", ty, true)], "t", None).is_err(), "{ty}");
         }
         let mut derived = col("calc", "int", false);
         derived.extra = Some("VIRTUAL GENERATED".into());
-        assert!(create_table(&[derived], "", "t", None).is_err());
+        assert!(create_table(&[derived], "t", None).is_err());
     }
 }

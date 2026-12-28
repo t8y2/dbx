@@ -14384,7 +14384,7 @@ async fn check_mysql_doris_rebuild(
     request: &TransferRequest,
     target: &DatabaseType,
 ) -> Result<(), String> {
-    if !matches!(target, DatabaseType::Mysql | DatabaseType::Doris) {
+    if *target != DatabaseType::Mysql {
         return Ok(());
     }
     let configs = state.configs.read().await;
@@ -24549,10 +24549,9 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         // target name still reuses the source DDL (keeps partitions/indexes/options);
         // dialects without a name rewrite keep requiring a preserved name.
         assert!(can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Mysql, None, None, false,));
-        // MySQL wire compatibility does not extend to Doris table models.
-        assert!(!can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Doris, None, None, false,));
+        assert!(can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Doris, None, None, false,));
+        // The Doris driver profile needs a new table model even for an unchanged name.
         assert!(!can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Mysql, None, Some("doris"), true));
-        assert!(can_reuse_source_table_ddl(&DatabaseType::Doris, &DatabaseType::Doris, None, None, true));
         assert!(!can_reuse_source_table_ddl(&DatabaseType::Dameng, &DatabaseType::Dameng, None, None, false,));
         assert!(!can_reuse_source_table_ddl(
             &DatabaseType::Mysql,

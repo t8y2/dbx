@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, Check, CheckSquare, ChevronDown, ChevronRight, Download, FolderOpen, Layers, Loader2, MinusSquare, Pencil, Play, RefreshCw, Search, Settings2, Square, Trash2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -78,7 +78,6 @@ const closingTransactions = ref(false);
 const supportsManualTransaction = computed(() => isTauriRuntime() && selectedTargets.value.length > 0 && selectedTargets.value.every((target) => supportsTransaction(props.databaseType, targetSelection.connection(target.connectionId)?.db_type)));
 const manualTransactionBlocked = computed(() => manualTransaction.value && selectedTargets.value.length > 0 && !supportsManualTransaction.value);
 const currentTime = ref(Date.now());
-let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 let validationRun = 0;
 let trackedBatchId: string | undefined;
 let initializedLaunchId = -1;
@@ -312,14 +311,20 @@ watch(
   { deep: true, flush: "sync" },
 );
 
-onMounted(() => {
-  elapsedTimer = setInterval(() => {
+watch(
+  () => open.value && isExecuting.value && !awaitingConfirmation.value,
+  (ticking, _, onCleanup) => {
+    if (!ticking) return;
     currentTime.value = Date.now();
-  }, 1000);
-});
+    const timer = setInterval(() => {
+      currentTime.value = Date.now();
+    }, 1000);
+    onCleanup(() => clearInterval(timer));
+  },
+  { immediate: true },
+);
 
 onBeforeUnmount(() => {
-  if (elapsedTimer) clearInterval(elapsedTimer);
   if (trackedBatchId) unregisterTaskCancelHandler(trackedBatchId);
   void execution.dispose().then((cleaned) => {
     if (!cleaned) toast(t("multiDbExecute.cleanupFailed"), 5000);

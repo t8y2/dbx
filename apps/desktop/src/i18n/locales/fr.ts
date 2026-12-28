@@ -15581,6 +15581,8 @@ export default withEnglishFallback({
     },
     copyFragment: "Copier le fragment",
     copyText: "Copier le texte",
+    diagnoseLatestSql: "Diagnostiquer le dernier SQL",
+    sessionChanged: "L'identité de la session sélectionnée ne peut plus être confirmée. Le diagnostic s'est arrêté au lieu de réutiliser des curseurs en cache ; actualisez la liste des sessions et rouvrez le diagnostic.",
     identity: {
       auditFromMicros: "Début de fenêtre d'association (microsecondes de la base)",
       auditToMicros: "Fin de fenêtre d'association (microsecondes de la base)",
@@ -15654,6 +15656,7 @@ export default withEnglishFallback({
     },
     selectPlan: "Sélectionner un plan en cache",
     selectRequest: "Sélectionner une requête exacte",
+    sqlChanged: "La session est passée à une autre instruction SQL. Les données de niveau session restent à jour, mais le SQL, le plan et les statistiques ne sont pas disponibles pour l'instantané SQL d'origine. Choisissez « Diagnostiquer le dernier SQL » pour remplacer l'instantané.",
     stale: "L'exécution actuelle a changé ou ne peut pas être confirmée. Ces résultats correspondent toujours à la requête SQL d'origine.",
     states: {
       cancelled: "Lecture locale arrêtée. L'annulation côté serveur n'est pas confirmée.",

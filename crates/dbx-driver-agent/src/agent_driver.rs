@@ -1515,6 +1515,8 @@ impl AgentHandshake {
 pub enum AgentCapability {
     ZooKeeperEndpointRoutes,
     ExactMetadataIdentityV1,
+    ObjectListCommentsV1,
+    TableListCommentsV1,
     BlobBindStatementsV1,
     Connect,
     TestConnection,
@@ -1629,7 +1631,7 @@ fn parse_agent_rpc_error_header(header: &str) -> (Option<i64>, String) {
 }
 
 impl AgentCapability {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 38] = [
         Self::ZooKeeperEndpointRoutes,
         Self::Connect,
         Self::TestConnection,
@@ -1662,6 +1664,8 @@ impl AgentCapability {
         Self::ExactMetadataIdentityV1,
         Self::DatapumpV1,
         Self::QueryPageBytesV1,
+        Self::ObjectListCommentsV1,
+        Self::TableListCommentsV1,
         Self::MultiSession,
         Self::StructuredErrorV1,
         Self::BlobBindStatementsV1,
@@ -1672,6 +1676,8 @@ impl AgentCapability {
         match self {
             Self::ZooKeeperEndpointRoutes => "zookeeper_endpoint_routes",
             Self::ExactMetadataIdentityV1 => "exact_metadata_identity_v1",
+            Self::ObjectListCommentsV1 => "object_list_comments_v1",
+            Self::TableListCommentsV1 => "table_list_comments_v1",
             Self::BlobBindStatementsV1 => "blob_bind_statements_v1",
             Self::NativeJobLegacyV1 => "native_job_legacy_v1",
             Self::NativeJobSessionV1 => "native_job_session_v1",
@@ -1719,6 +1725,7 @@ pub enum AgentMethod {
     ValidateSession,
     CancelSession,
     TestConnection,
+    ChangeExpiredPassword,
     ValidateConnection,
     ConnectionInfo,
     ListDatabases,
@@ -1765,7 +1772,7 @@ pub enum AgentMethod {
 }
 
 impl AgentMethod {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::Handshake,
         Self::Connect,
         Self::OpenSession,
@@ -1773,6 +1780,7 @@ impl AgentMethod {
         Self::ValidateSession,
         Self::CancelSession,
         Self::TestConnection,
+        Self::ChangeExpiredPassword,
         Self::ValidateConnection,
         Self::ConnectionInfo,
         Self::ListDatabases,
@@ -1824,6 +1832,7 @@ impl AgentMethod {
             Self::ValidateSession => "validate_session",
             Self::CancelSession => "cancel_session",
             Self::TestConnection => "test_connection",
+            Self::ChangeExpiredPassword => "change_expired_password",
             Self::ValidateConnection => "validate_connection",
             Self::ConnectionInfo => "connection_info",
             Self::ListDatabases => "list_databases",
@@ -4165,6 +4174,8 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
         capability,
         AgentCapability::ZooKeeperEndpointRoutes
             | AgentCapability::ExactMetadataIdentityV1
+            | AgentCapability::ObjectListCommentsV1
+            | AgentCapability::TableListCommentsV1
             | AgentCapability::BlobBindStatementsV1
             | AgentCapability::Kv
             | AgentCapability::KvTtl
@@ -7795,7 +7806,9 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
         assert_eq!(AgentCapability::DatapumpV1.as_str(), "datapump_v1");
         assert_eq!(AgentCapability::QueryPageBytesV1.as_str(), "query_page_bytes_v1");
-        assert_eq!(AgentCapability::ALL.len(), 36);
+        assert_eq!(AgentCapability::ObjectListCommentsV1.as_str(), "object_list_comments_v1");
+        assert_eq!(AgentCapability::TableListCommentsV1.as_str(), "table_list_comments_v1");
+        assert_eq!(AgentCapability::ALL.len(), 38);
     }
 
     #[test]
@@ -8173,6 +8186,25 @@ for line in sys.stdin:
         assert!(handshake.supports(AgentCapability::Metadata));
         assert!(!handshake.supports(AgentCapability::Query));
         assert!(!handshake.supports(AgentCapability::Kv));
+    }
+
+    #[test]
+    fn object_list_comments_requires_explicit_process_support() {
+        assert!(!agent_supports_capability(None, AgentCapability::TableListCommentsV1));
+        assert!(!agent_supports_capability(None, AgentCapability::ObjectListCommentsV1));
+        let mut handshake = AgentHandshake {
+            protocol_version: AGENT_PROTOCOL_VERSION,
+            agent_protocol_version: AGENT_PROTOCOL_VERSION,
+            capabilities: vec!["metadata".into()],
+            pl_debug: None,
+        };
+        assert!(!agent_supports_capability(Some(&handshake), AgentCapability::ObjectListCommentsV1));
+        assert!(!agent_supports_capability(Some(&handshake), AgentCapability::TableListCommentsV1));
+        handshake.capabilities.push("object_list_comments_v1".into());
+        assert!(agent_supports_capability(Some(&handshake), AgentCapability::ObjectListCommentsV1));
+        assert!(!agent_supports_capability(Some(&handshake), AgentCapability::TableListCommentsV1));
+        handshake.capabilities.push("table_list_comments_v1".into());
+        assert!(agent_supports_capability(Some(&handshake), AgentCapability::TableListCommentsV1));
     }
 
     #[test]

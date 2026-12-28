@@ -47,6 +47,7 @@ import ConnectionGroupPath from "@/components/connection/ConnectionGroupPath.vue
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { isCompletedParallelResult } from "@/lib/sql/queryExecutionState";
 import { useQueryStore } from "@/stores/queryStore";
 import { sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -690,7 +691,7 @@ defineExpose({
             size="icon"
             class="h-6 w-6"
             :class="executeButtonClass"
-            :disabled="activeTab.isCancelling || activeTab.isExplaining || (!activeTab.isExecuting && !hasExecutableSql)"
+            :disabled="activeTab.isCancelling || activeTab.isExplaining || isCompletedParallelResult(activeTab) || (!activeTab.isExecuting && !hasExecutableSql)"
             @mousedown.prevent="onExecutePointerDown"
             @click="onExecuteClick"
           >
@@ -740,9 +741,9 @@ defineExpose({
             variant="ghost"
             size="icon"
             class="h-6 w-6 text-violet-600 hover:bg-violet-500/10 hover:text-violet-700 dark:text-violet-300 dark:hover:text-violet-200"
-            :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining || !hasExecutableSql"
+            :disabled="activeTab.isCancelling || activeTab.isExplaining || !hasExecutableSql"
             :aria-label="t('settings.shortcutExecuteSqlInNewResultTab')"
-            @mousedown.prevent="onExecutePointerDown"
+            @mousedown.left.prevent="emit('executePointerDown')"
             @click="onExecuteInNewResultTabClick"
           >
             <SquarePlay class="h-3.5 w-3.5" />
@@ -1145,6 +1146,7 @@ defineExpose({
         <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="connectionHoverTooltipDelayMs" :close-delay="80" surface="popover">
           <ConnectionTreeSelect
             ref="connectionPickerRef"
+            :disabled="!!activeTab.queryCreation"
             :model-value="activeConnectionValue"
             :connections="connectionStore.connections"
             :layout="connectionStore.sidebarLayout"
@@ -1182,6 +1184,7 @@ defineExpose({
       </div>
       <div v-if="showCatalogSelector" class="flex min-w-7 items-center gap-1">
         <SearchableSelect
+          :disabled="!!activeTab.queryCreation"
           object-kind="CATALOG"
           :model-value="activeCatalogValue"
           :options="activeCatalogNames"
@@ -1226,6 +1229,7 @@ defineExpose({
         <SearchableSelect
           object-kind="DATABASE"
           ref="databasePickerRef"
+          :disabled="!!activeTab.queryCreation"
           :model-value="activeDatabaseValue"
           :options="activeDatabaseOptions.length ? activeDatabaseOptions : activeDatabaseValue ? [activeDatabaseValue] : []"
           :placeholder="t('editor.selectDatabase')"
@@ -1288,6 +1292,7 @@ defineExpose({
         <SearchableSelect
           object-kind="SCHEMA"
           ref="schemaPickerRef"
+          :disabled="!!activeTab.queryCreation"
           :model-value="activeSchemaValue"
           :options="activeSchemaOptions.length ? activeSchemaOptions : activeSchemaValue ? [activeSchemaValue] : []"
           :placeholder="t('editor.selectSchema')"

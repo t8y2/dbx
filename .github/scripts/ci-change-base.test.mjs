@@ -21,7 +21,6 @@ function mergeFixture(context) {
   };
   const commit = (message) => {
     git("add", ".");
-    // These disposable fixture commits must never rely on the runner's signing key.
     git("-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-m", message);
     return git("rev-parse", "HEAD");
   };

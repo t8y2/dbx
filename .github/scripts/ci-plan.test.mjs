@@ -198,7 +198,7 @@ test("changedWorkflowJobs compares only the CI jobs that can affect Win7 routing
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const previous = `name: CI\n\njobs:\n  changes:\n    steps: []\n  frontend-test:\n    steps:\n      - run: old\n  windows-win7-bundle:\n    steps:\n      - run: build\n`;
   const current = previous.replace("run: old", "run: new");
-  const git = (...args) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
+  const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: rootDir, encoding: "utf8" });
   git("init", "-q");
   git("config", "commit.gpgsign", "false");
   git("config", "user.name", "test");
@@ -206,8 +206,7 @@ test("changedWorkflowJobs compares only the CI jobs that can affect Win7 routing
   mkdirSync(path.join(rootDir, ".github/workflows"), { recursive: true });
   writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), previous);
   git("add", ".");
-  // A synthetic fixture does not need the runner's hooks or signing key.
-  git("-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-qm", "base");
+  git("commit", "--no-gpg-sign", "-qm", "base");
   const base = git("rev-parse", "HEAD").trim();
   writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), current);
   assert.deepEqual([...changedWorkflowJobs(base, rootDir)], []);

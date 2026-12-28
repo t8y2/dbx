@@ -181,6 +181,7 @@ import {
   isObjectSourceSaveShortcutTarget,
   isOpenConnectionPickerShortcut,
   isOpenDatabasePickerShortcut,
+  isOpenPluginCenterShortcut,
   isOpenSchemaPickerShortcut,
   isOpenSettingsShortcut,
   isQuickOpenShortcut,
@@ -5566,6 +5567,12 @@ async function handleKeydown(e: KeyboardEvent) {
     e.preventDefault();
     e.stopPropagation();
     openSettings();
+    return;
+  }
+  if (isOpenPluginCenterShortcut(e, shortcuts)) {
+    e.preventDefault();
+    e.stopPropagation();
+    openPluginCenterPage();
     return;
   }
   if (workspaceRendered() && activeTab.value?.mode === "pl-debug") {

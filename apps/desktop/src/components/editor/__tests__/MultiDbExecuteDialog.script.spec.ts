@@ -16,7 +16,7 @@ function mountScript(executeTarget: MultiDbExecutionAdapter["executeTarget"], da
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
   const database = databaseType === "postgres" ? "app" : "";
-  store.connections = ["first", "second"].map((id) => ({ id, name: id, db_type: databaseType, database, default_schema: id === "second" ? "reporting" : undefined }) as ConnectionConfig);
+  store.connections = ["first", "second"].map((id) => ({ id, name: id, db_type: databaseType, database, schema_visibility: { migrate_legacy: false, databases: {} }, default_schema: id === "second" ? "reporting" : undefined }) as ConnectionConfig);
   if (databaseType === "postgres") vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -109,12 +109,12 @@ it("does not silently rebind a removed target to a different connection with the
 
 it("previews and validates the destination default schema before allowing execution", async () => {
   vi.spyOn(api, "listDatabases").mockResolvedValue([{ name: "app" }]);
-  const schemas = vi.spyOn(api, "listSchemas").mockResolvedValue(["public"]);
+  const schemas = vi.spyOn(api, "listSchemaInfos").mockResolvedValue([{ name: "public" }]);
   const run = vi.fn();
   const { execute, dispose } = mountScript(run, "postgres");
   try {
     await vi.waitFor(() => expect(document.body.textContent).toContain("multiDbExecute.targetSchemaMissing"));
-    expect(schemas).toHaveBeenCalledWith("second", "app");
+    expect(schemas).toHaveBeenCalledWith("second", "app", true);
     expect(document.body.textContent).toContain("second / app / reporting");
     expect(execute().disabled).toBe(true);
     execute().click();

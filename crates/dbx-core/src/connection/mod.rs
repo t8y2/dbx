@@ -112,6 +112,8 @@ fn mysql_pool_setup_queries(config: &ConnectionConfig, url: &str) -> Vec<String>
         // A server with global autocommit=0 otherwise makes ordinary writes
         // disappear when the auto-commit execution path cleans up the session.
         // Pool setup also runs after COM_RESET_CONNECTION, before any user SQL.
+        // The statement is `SET autocommit = 1` so ClickHouse/CNCH MySQL
+        // protocol can accept it; `SET SESSION autocommit` is rejected there.
         if let Some(query) = db::mysql::default_autocommit_setup_query(url) {
             queries.push(query.to_string());
         }
@@ -219,7 +221,9 @@ struct PoolPublicationSnapshot {
 struct MysqlClientSession {
     publication: PoolPublication,
     physical_connection_id: u32,
-    database: String,
+    export_token: uuid::Uuid,
+    // None is unverified; Some("") is a verified connection without a default database.
+    database: Option<String>,
 }
 
 pub struct ConnectionPoolReceipt {
@@ -2671,6 +2675,8 @@ impl AppState {
 
     #[cfg(feature = "duckdb-sidecar")]
     pub async fn create_duckdb_pool(&self, config: &ConnectionConfig) -> Result<PoolKind, String> {
+        use db::duckdb_worker_protocol::{DuckDbWorkerConnectParams, DuckDbWorkerPath};
+
         let attached_databases = config
             .attached_databases
             .iter()
@@ -2680,31 +2686,20 @@ impl AppState {
             })
             .collect();
         let path = expand_tilde(&config.host);
-        let init_script = config.init_script.clone();
+        let params = DuckDbWorkerConnectParams {
+            path: if config.read_only { DuckDbWorkerPath::ReadOnly(path) } else { DuckDbWorkerPath::ReadWrite(path) },
+            attached_databases,
+            init_script: config.init_script.clone(),
+        };
         let process_limit = self.duckdb_worker_max_processes.load(Ordering::Relaxed);
         let driver_key = crate::agent_catalog::agent_key(&DatabaseType::DuckDb, config.driver_profile.as_deref())
             .unwrap_or("duckdb");
         let installed_driver = self.agent_manager.driver_native_path(driver_key);
         let has_driver_override =
             std::env::var_os(db::duckdb_worker_process::DUCKDB_DRIVER_PATH_ENV).is_some_and(|value| !value.is_empty());
-        let client = if installed_driver.is_file() && !has_driver_override {
-            db::duckdb_worker_process::DuckDbWorkerClient::open_with_executable_and_process_limit(
-                installed_driver,
-                path,
-                attached_databases,
-                init_script,
-                process_limit,
-            )
-            .await?
-        } else {
-            db::duckdb_worker_process::DuckDbWorkerClient::open_with_process_limit(
-                path,
-                attached_databases,
-                init_script,
-                process_limit,
-            )
-            .await?
-        };
+        let executable = (installed_driver.is_file() && !has_driver_override).then_some(installed_driver);
+        let client =
+            db::duckdb_worker_process::DuckDbWorkerClient::open_with_params(executable, params, process_limit).await?;
         Ok(PoolKind::DuckDbWorker(Arc::new(client)))
     }
 
@@ -5071,18 +5066,21 @@ impl AppState {
         result.map(|_| "SSH tunnel connection successful".to_string())
     }
 
-    /// Resets an expired MySQL account password using a single non-pooled sandbox
-    /// connection (`CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`) routed through the
-    /// connection's configured transport layers, then cleans up any temporary
-    /// tunnel immediately.
-    pub async fn change_expired_mysql_password(
+    /// Resets an expired database account password (MySQL ERROR 1862/1820 via
+    /// a single non-pooled sandbox connection with `CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS`,
+    /// or Oracle ORA-28001 via the Oracle agent's native password-change handshake)
+    /// routed through the connection's configured transport layers, then cleans up
+    /// any temporary tunnel immediately.
+    pub async fn change_expired_password(
         &self,
         config: &ConnectionConfig,
         new_password: &str,
         credential_owner: Option<&str>,
     ) -> Result<(), String> {
-        if config.db_type != DatabaseType::Mysql {
-            return Err("Expired password reset is currently only supported for MySQL connections".to_string());
+        if !matches!(config.db_type, DatabaseType::Mysql | DatabaseType::Oracle) {
+            return Err(
+                "Expired password reset is currently only supported for MySQL and Oracle connections".to_string()
+            );
         }
         if new_password.is_empty() {
             return Err("New password cannot be empty".to_string());
@@ -5101,20 +5099,63 @@ impl AppState {
         let tunnel_id = format!("{}:expired-password:{}", effective_config.id, uuid::Uuid::new_v4());
         let connection_id = if has_transport_layers { tunnel_id.as_str() } else { effective_config.id.as_str() };
         let prepared = self.connection_endpoint_attempt(connection_id, &effective_config).await?;
+        let agent_env = prepared.stamp.agent_launch_env().to_vec();
         let result = async {
             let endpoint = prepared.endpoint?;
             let (host, port) = (endpoint.host, endpoint.port);
-            let url = connection_url_for_endpoint(&effective_config, &host, port);
-            let connect_timeout = std::time::Duration::from_secs(effective_config.effective_connect_timeout_secs());
-            let old_password = Some(effective_config.password.as_str());
-            db::mysql::change_expired_password(
-                &url,
-                Some(&effective_config.ca_cert_path),
-                old_password,
-                new_password,
-                connect_timeout,
-            )
-            .await
+            match effective_config.db_type {
+                DatabaseType::Mysql => {
+                    let url = connection_url_for_endpoint(&effective_config, &host, port);
+                    let connect_timeout =
+                        std::time::Duration::from_secs(effective_config.effective_connect_timeout_secs());
+                    let old_password = Some(effective_config.password.as_str());
+                    db::mysql::change_expired_password(
+                        &url,
+                        Some(&effective_config.ca_cert_path),
+                        old_password,
+                        new_password,
+                        connect_timeout,
+                    )
+                    .await
+                }
+                DatabaseType::Oracle => {
+                    let mut params = crate::agent_connection::agent_connect_params(
+                        &effective_config,
+                        &host,
+                        port,
+                        effective_config.database.as_deref().unwrap_or(""),
+                    )?;
+                    let Some(map) = params.as_object_mut() else {
+                        return Err("Failed to prepare Oracle password change parameters".to_string());
+                    };
+                    map.insert("new_password".to_string(), serde_json::Value::String(new_password.to_string()));
+                    self.agent_manager
+                        .call_daemon_method_with_timeout_and_env::<serde_json::Value>(
+                            &effective_config.db_type,
+                            effective_config.driver_profile.as_deref(),
+                            db::agent_driver::AgentMethod::ChangeExpiredPassword,
+                            params,
+                            Some(agent_connect_timeout(&effective_config)),
+                            &agent_env,
+                        )
+                        .await
+                        .map(|_| ())
+                        .map_err(|error| {
+                            let message = error.to_string();
+                            let lower = message.to_ascii_lowercase();
+                            if lower.contains("unknown method")
+                                || lower.contains("method not found")
+                                || lower.contains("-32601")
+                            {
+                                "The installed Oracle driver does not support resetting expired passwords yet. Please update the Oracle driver in Driver Manager and try again.".to_string()
+                            } else {
+                                message
+                            }
+                        })
+                }
+                _ => Err("Expired password reset is currently only supported for MySQL and Oracle connections"
+                    .to_string()),
+            }
         }
         .await;
 
@@ -7034,20 +7075,23 @@ impl AppState {
         self.mysql_preserved_transactions.read().await.contains(pool_key)
     }
 
-    pub(crate) async fn mysql_client_session_physical_id(
+    /// Identifies the physical session regardless of its current database: a
+    /// script's `USE` changes the database but keeps the session and its state.
+    pub(crate) async fn mysql_client_session_identity(
         &self,
         pool_key: &str,
         pool: &db::mysql::MySqlPool,
-        database: &str,
-    ) -> Option<u32> {
+    ) -> Option<(u32, uuid::Uuid)> {
         let snapshot = self.pool_publication_snapshot(pool_key).await?;
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
             return None;
         }
         let sessions = self.mysql_client_sessions.read().await;
         let session = sessions.get(pool_key)?;
-        (session.publication.is_same_pool(&snapshot.publication) && session.database == database)
-            .then_some(session.physical_connection_id)
+        session
+            .publication
+            .is_same_pool(&snapshot.publication)
+            .then_some((session.physical_connection_id, session.export_token))
     }
 
     pub(crate) async fn mysql_client_session_database_change(
@@ -7085,10 +7129,11 @@ impl AppState {
                     MysqlClientSession {
                         publication: snapshot.publication,
                         physical_connection_id,
-                        database: String::new(),
+                        export_token: uuid::Uuid::new_v4(),
+                        database: None,
                     },
                 );
-                return Ok(!database.is_empty());
+                return Ok(true);
             }
             if previous.physical_connection_id != physical_connection_id {
                 let has_transaction = self.mysql_preserved_transactions.read().await.contains(pool_key);
@@ -7105,37 +7150,39 @@ impl AppState {
                         MysqlClientSession {
                             publication: snapshot.publication,
                             physical_connection_id,
-                            database: String::new(),
+                            export_token: uuid::Uuid::new_v4(),
+                            database: None,
                         },
                     );
-                    return Ok(!database.is_empty());
+                    return Ok(true);
                 }
                 sessions.remove(pool_key);
                 drop(sessions);
                 self.clear_preserved_explicit_transaction(pool_key).await;
                 return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session was lost. The previous transaction outcome is unknown. This statement was not executed.".to_string());
             }
-            return Ok(previous.database != database && !database.is_empty());
+            return Ok(previous.database.as_deref() != Some(database));
         }
         sessions.insert(
             pool_key.to_string(),
             MysqlClientSession {
                 publication: snapshot.publication,
                 physical_connection_id,
+                export_token: uuid::Uuid::new_v4(),
                 // A recycled physical connection starts with the pool's
                 // original database, which may predate the tab's latest USE.
                 // Record the requested database only after USE succeeds.
-                database: String::new(),
+                database: None,
             },
         );
-        Ok(!database.is_empty())
+        Ok(true)
     }
 
     pub(crate) async fn record_mysql_client_session_database(
         &self,
         pool_key: &str,
         pool: &db::mysql::MySqlPool,
-        database: &str,
+        database: Option<&str>,
     ) {
         let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return };
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
@@ -7143,7 +7190,7 @@ impl AppState {
         }
         if let Some(session) = self.mysql_client_sessions.write().await.get_mut(pool_key) {
             if session.publication.is_same_pool(&snapshot.publication) {
-                session.database = database.to_string();
+                session.database = database.map(str::to_owned);
             }
         }
     }
@@ -11277,7 +11324,7 @@ mod tests {
             config.driver_profile = profile.map(str::to_string);
             assert_eq!(
                 mysql_pool_setup_queries(&config, "mysql://root:secret@localhost/dbx"),
-                vec!["SET SESSION autocommit = 1"]
+                vec!["SET autocommit = 1"]
             );
             assert!(mysql_pool_setup_queries(
                 &config,
@@ -14264,19 +14311,28 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/first", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "first").await;
+        state.record_mysql_client_session_database(key, &pool, Some("first")).await;
+        let first_identity = state.mysql_client_session_identity(key, &pool).await.unwrap();
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         // Adopting an existing pool changes its publication receipt, but keeps
         // the same physical session and must not lose its database context.
         state.connections.write().await.publications.get_mut(key).unwrap().identity = std::sync::Arc::new(());
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "second").await;
+        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
+        assert_eq!(state.mysql_client_session_identity(key, &pool).await, Some(first_identity));
+        // A script's USE leaves the database unknown but keeps the session.
+        state.record_mysql_client_session_database(key, &pool, None).await;
+        assert_eq!(state.mysql_client_session_identity(key, &pool).await, Some(first_identity));
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
+        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
         // Without a preserved transaction, a recycled connection is adopted
         // silently: the caller re-issues USE and the query succeeds.
         assert!(state.mysql_client_session_database_change(key, &pool, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "second").await;
+        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
+        let recycled_identity = state.mysql_client_session_identity(key, &pool).await.unwrap();
+        assert_ne!(recycled_identity.1, first_identity.1);
         state.mark_preserved_explicit_transaction(key).await;
         assert!(state
             .mysql_client_session_database_change(key, &pool, 12, "second")
@@ -14290,7 +14346,10 @@ sleep 30
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/second", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &replacement, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, "second").await;
+        state.record_mysql_client_session_database(key, &replacement, Some("second")).await;
+        let replacement_identity = state.mysql_client_session_identity(key, &replacement).await.unwrap();
+        assert_eq!(replacement_identity.0, recycled_identity.0);
+        assert_ne!(replacement_identity.1, recycled_identity.1);
         // With a preserved explicit transaction the outcome is genuinely
         // unrecoverable, so the replacement still fails closed.
         state.mark_preserved_explicit_transaction(key).await;
@@ -14313,14 +14372,14 @@ sleep 30
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "app").await;
+        state.record_mysql_client_session_database(key, &pool, Some("app")).await;
         // The network drops and the pool is replaced on the next use (new
         // publication, new physical connection). No transaction was open, so
         // the first query must adopt the replacement instead of erroring.
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, "app").await;
+        state.record_mysql_client_session_database(key, &replacement, Some("app")).await;
         // Steady state afterwards.
         assert!(!state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
     }
@@ -14333,7 +14392,7 @@ sleep 30
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "app").await;
+        state.record_mysql_client_session_database(key, &pool, Some("app")).await;
         // Tab goes idle, pool recycles the connection (physical id 10 → 11).
         // No transaction was open, so the next query must succeed silently.
         assert!(state.mysql_client_session_database_change(key, &pool, 11, "app").await.unwrap());

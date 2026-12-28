@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, Check, CheckSquare, ChevronDown, ChevronRight, Download, FolderOpen, Layers, Loader2, MinusSquare, Pencil, Play, RefreshCw, Search, Settings2, Square, Trash2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -75,9 +75,9 @@ const executionMode = ref<MultiDbExecutionMode>("serial");
 const manualTransaction = ref(false);
 const discardTransactionsOpen = ref(false);
 const closingTransactions = ref(false);
-const supportsManualTransaction = computed(() => isTauriRuntime() && supportsTransaction(props.databaseType));
+const supportsManualTransaction = computed(() => isTauriRuntime() && selectedTargets.value.length > 0 && selectedTargets.value.every((target) => supportsTransaction(props.databaseType, targetSelection.connection(target.connectionId)?.db_type)));
+const manualTransactionBlocked = computed(() => manualTransaction.value && selectedTargets.value.length > 0 && !supportsManualTransaction.value);
 const currentTime = ref(Date.now());
-let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 let validationRun = 0;
 let trackedBatchId: string | undefined;
 let initializedLaunchId = -1;
@@ -114,7 +114,7 @@ const hasUnsavedChanges = computed(() => {
   }
   return manualSelectionTouched.value;
 });
-const canExecute = computed(() => !isExecuting.value && !execution.hasTransactions.value && !!props.sql.trim() && allTargetsValid.value && invalidTargetCount.value === 0 && needsRecheckCount.value === 0);
+const canExecute = computed(() => !isExecuting.value && !execution.hasTransactions.value && !manualTransactionBlocked.value && !!props.sql.trim() && allTargetsValid.value && invalidTargetCount.value === 0 && needsRecheckCount.value === 0);
 const canSaveGroup = computed(() => !isExecuting.value && !!props.databaseType && selectedTargets.value.length > 0 && allTargetsValid.value);
 const progressCompleted = computed(() => (batch.value?.items ?? []).filter((item) => !["pending", "running"].includes(item.status)).length);
 const progressCounts = computed(() => {
@@ -311,14 +311,20 @@ watch(
   { deep: true, flush: "sync" },
 );
 
-onMounted(() => {
-  elapsedTimer = setInterval(() => {
+watch(
+  () => open.value && isExecuting.value && !awaitingConfirmation.value,
+  (ticking, _, onCleanup) => {
+    if (!ticking) return;
     currentTime.value = Date.now();
-  }, 1000);
-});
+    const timer = setInterval(() => {
+      currentTime.value = Date.now();
+    }, 1000);
+    onCleanup(() => clearInterval(timer));
+  },
+  { immediate: true },
+);
 
 onBeforeUnmount(() => {
-  if (elapsedTimer) clearInterval(elapsedTimer);
   if (trackedBatchId) unregisterTaskCancelHandler(trackedBatchId);
   void execution.dispose().then((cleaned) => {
     if (!cleaned) toast(t("multiDbExecute.cleanupFailed"), 5000);
@@ -803,7 +809,6 @@ function openForNewBatch(): void {
   execution.reset();
   executionStarted.value = false;
   executionMode.value = "serial";
-  manualTransaction.value = props.initialManualTransaction === true && supportsManualTransaction.value;
   trackedBatchId = undefined;
   mergeViewOpen.value = false;
   manageGroups.value = false;
@@ -813,6 +818,7 @@ function openForNewBatch(): void {
   expandedDatabases.value = new Set();
   const initial = dedupeMultiDbExecutionTargets(props.initialTargets);
   setTargets(initial);
+  manualTransaction.value = props.initialManualTransaction === true && supportsManualTransaction.value;
   expandedConnections.value = new Set(initial.map((target) => target.connectionId));
   for (const connectionId of expandedConnections.value) void targetSelection.loadConnection(connectionId).catch(() => {});
   void validateSelectedTargets();
@@ -827,7 +833,7 @@ async function startExecution(): Promise<void> {
   if (!valid || !canExecute.value) return;
   if (selectedGroupId.value) targetGroupStore.markGroupUsed(selectedGroupId.value);
   executionStarted.value = true;
-  void execution.start(props.sql, selectedTargets.value, { sourceOffset: props.sourceOffset, syntaxDialect: props.syntaxDialect, manualTransaction: manualTransaction.value && supportsManualTransaction.value }, executionMode.value);
+  void execution.start(props.sql, selectedTargets.value, { sourceOffset: props.sourceOffset, syntaxDialect: props.syntaxDialect, manualTransaction: manualTransaction.value }, executionMode.value);
 }
 
 function removeSelected(target: MultiDbExecutionTarget): void {
@@ -1198,11 +1204,12 @@ watch(
         </div>
 
         <div class="flex shrink-0 flex-wrap items-center gap-2 border-t bg-muted/15 px-5 py-2 text-xs text-muted-foreground">
-          <label v-if="supportsManualTransaction" class="flex items-center gap-2">
+          <label v-if="supportsManualTransaction || manualTransaction" class="flex items-center gap-2">
             <input v-model="manualTransaction" type="checkbox" :disabled="isExecuting" />
             {{ t("multiDbExecute.manualTransaction") }}
           </label>
-          <p v-if="manualTransaction" class="w-full">{{ t("multiDbExecute.manualWarning") }}</p>
+          <p v-if="manualTransactionBlocked" class="w-full text-destructive">{{ t("multiDbExecute.manualUnsupported") }}</p>
+          <p v-else-if="manualTransaction" class="w-full">{{ t("multiDbExecute.manualWarning") }}</p>
           <span>{{ executionMode === "serial" ? t("multiDbExecute.serialContinueOnError") : t("multiDbExecute.parallelContinueOnError") }}</span>
           <span v-if="validating" class="inline-flex items-center gap-1"><Loader2 class="h-3 w-3 animate-spin" />{{ t("common.loading") }}</span>
           <span v-else-if="invalidTargetCount" class="text-destructive">{{ t("multiDbExecute.invalidTargetCount", { count: invalidTargetCount }) }}</span>

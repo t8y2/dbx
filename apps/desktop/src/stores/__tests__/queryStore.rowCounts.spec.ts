@@ -1,6 +1,7 @@
 import * as tabResultCache from "@/lib/tabs/tabResultCache";
 import { decodeTabResultSnapshot, encodeTabResultSnapshot } from "@/lib/tabs/tabResultCache";
 import { withCurrentRunMetadata } from "@/lib/query/results/resultRun";
+import { resultRunItems } from "@/lib/tabs/tabPresentation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, disposePinia, getActivePinia, setActivePinia } from "pinia";
 import type { QueryResult } from "@/types/database";
@@ -64,6 +65,20 @@ describe("row count ownership", () => {
     setActivePinia(undefined);
   });
 
+  it("shares a returned count error without publishing zero and permits a fresh retry", async () => {
+    const { store, id, tab, count } = setup();
+    await store.executeTabSql(id, sql);
+    const manual = store.countTabResultRows(id);
+    count.resolve({ ...rows(0), execution_error: true, columns: ["Error"], rows: [["count failed"]] });
+    await expect(manual).rejects.toThrow("count failed");
+    expect(api.executeQuery).toHaveBeenCalledOnce();
+    expect(tab.resultTotalRowCountLoading).toBe(false);
+    expect(tab.resultTotalRowCount).toBeUndefined();
+    vi.mocked(api.executeQuery).mockResolvedValueOnce(rows(18));
+    expect(await store.countTabResultRows(id)).toBe(18);
+    expect(api.executeQuery).toHaveBeenCalledTimes(2);
+  });
+
   it("shares a running count with manual requests, then recounts on demand", async () => {
     const { store, id, tab, count } = setup();
     await store.executeTabSql(id, sql);
@@ -78,6 +93,20 @@ describe("row count ownership", () => {
     vi.mocked(api.executeQuery).mockResolvedValueOnce(rows(43));
     expect(await store.countTabResultRows(id)).toBe(43);
     expect(api.executeQuery).toHaveBeenCalledTimes(2);
+  });
+  it("shares the count on the SELECT database after a leading SQL Server USE", async () => {
+    const { store, id, tab, count } = setup();
+    useConnectionStore().connections[0]!.db_type = "sqlserver";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...rows(), columns: ["Message"], rows: [["Changed database context"]], server_message: true }, rows(1, 2)]);
+    await store.executeTabSql(id, "USE other\n" + sql);
+    expect(tab.result?.sourceExecutionTarget?.database).toBe("other");
+    expect(tab.results?.[0]?.batchExecutionTarget?.database).toBe("db");
+    expect(vi.mocked(api.executeQuery).mock.calls[0]?.[1]).toBe("other");
+    const manual = store.countTabResultRows(id);
+    count.resolve(rows(42));
+    expect(await manual).toBe(42);
+    expect(api.executeQuery).toHaveBeenCalledOnce();
+    expect(tab.resultTotalRowCount).toBe(42);
   });
   it("reuses one count across compatible full pages", async () => {
     const { store, id, tab, count } = setup();
@@ -133,6 +162,38 @@ describe("row count ownership", () => {
     expect(api.closeClientConnectionSession).toHaveBeenCalledWith("c", "db", id + ":count");
     for (const [connection, database] of vi.mocked(api.closeClientConnectionSession).mock.calls) expect([connection, database]).toEqual(["c", "db"]);
   });
+  it("keeps a pending result selected and counts the background worker in its own tab", async () => {
+    const { store, id, tab, count } = setup();
+    vi.spyOn(tabResultCache, "writeTabResultSnapshot").mockResolvedValue(true);
+    const target = { connectionId: "c", database: "other" };
+    const worker = store.createMultiDbExecutionWorker(id, target, "scope")!;
+    const background = deferred<QueryResult[]>();
+    const foreground = deferred<QueryResult[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(background.promise).mockReturnValueOnce(foreground.promise);
+    const batch = store.executeTabSql(worker, sql);
+    await vi.advanceTimersByTimeAsync(0);
+    const running = store.executeTabSql(id, "SELECT 3", { openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const pendingId = resultRunItems(tab)[0]!.id;
+    background.resolve([rows(1, 2)]);
+    await batch;
+    const workerRun = store.captureMultiDbExecutionWorkerResult(id, worker, sql, { kind: "multi-db", batchId: "batch", target, status: "success" });
+    await store.removeMultiDbExecutionWorker(worker, "scope");
+    expect(resultRunItems(tab)).toMatchObject([
+      { id: pendingId, sequence: 1, active: true, pending: true },
+      { id: workerRun, sequence: 2, active: false },
+    ]);
+    expect(tab.result).toBeUndefined();
+    count.resolve(rows(51));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultRuns?.find((run) => run.id === workerRun)).toMatchObject({ resultTotalRowCount: 51, resultEvicted: true });
+    expect(tab.resultTotalRowCount).toBeUndefined();
+    foreground.resolve([rows(3)]);
+    await running;
+    expect(tab.resultRuns?.map((run) => run.id)).toEqual([pendingId, workerRun]);
+    expect(tab.result?.rows).toEqual([[3]]);
+  });
+
   it("finishes a transferred multi-database count after worker teardown", async () => {
     const { store, id, tab, count } = setup();
     const target = { connectionId: "c", database: "other" };
@@ -173,6 +234,23 @@ describe("row count ownership", () => {
     expect(tab.resultTotalRowCountLoading).toBe(false);
     expect(tab.resultTotalRowCount).toBe(62);
     expect(api.executeQuery).toHaveBeenCalledOnce();
+  });
+  it.each([true, false])("checks the automatic count setting (%s) when table count SQL is ready", async (enabled) => {
+    const { store, count } = setup();
+    Object.assign(useConnectionStore().getConfig("c")!, { db_type: "iris", driver_profile: "cache" });
+    const id = store.createTab("c", "db", "users", "data");
+    const build = deferred<string>();
+    vi.mocked(api.buildDataGridCountSql).mockReturnValueOnce(build.promise);
+    await store.executeTabSql(id, "SELECT * FROM users", { pagination: { limit: 2, offset: 0 } });
+    expect(api.buildDataGridCountSql).toHaveBeenCalledOnce();
+    expect(store.getExecutionTab(id)?.resultTotalRowCountLoading).toBe(true);
+    useSettingsStore().editorSettings.autoCalculateTotalRows = enabled;
+    build.resolve("SELECT COUNT(*) FROM users");
+    count.resolve(rows(53));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeQuery).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(store.getExecutionTab(id)?.resultTotalRowCount).toBe(enabled ? 53 : undefined);
+    expect(store.getExecutionTab(id)?.resultTotalRowCountLoading).toBe(false);
   });
   it("drops delayed data-tab count SQL when a new connection owns the tab", async () => {
     const { store } = setup();

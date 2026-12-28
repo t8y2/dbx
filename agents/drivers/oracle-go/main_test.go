@@ -171,28 +171,31 @@ func TestCloseMissingQuerySessionReturnsFalse(t *testing.T) {
 	}
 }
 
-func TestMissingTableReadSessionMethodsReturnEmptyOrFalse(t *testing.T) {
+func TestFetchMissingResultSessionReportsCursorLoss(t *testing.T) {
+	for _, test := range []struct {
+		method  string
+		message string
+	}{
+		{"fetch_query_page", "Query session not found"},
+		{"fetch_table_read_page", "Table read session not found"},
+	} {
+		t.Run(test.method, func(t *testing.T) {
+			server := newServer()
+			request := fmt.Sprintf(`{"jsonrpc":"2.0","id":9,"method":%q,"params":{"sessionId":"missing","pageSize":10}}`, test.method)
+			response, shutdown := server.handleLine(request)
+			if shutdown || response.Error == nil || response.Error.Message != test.message {
+				t.Fatalf("expected a missing cursor error without shutdown, got %+v", response)
+			}
+			data := response.Error.Data
+			if data == nil || data.Stage != "fetch" || data.SessionDisposition != "keep" || data.Category != "protocol" || data.Retryable {
+				t.Fatalf("expected a fetch error that keeps the connection available, got %+v", data)
+			}
+		})
+	}
+}
+
+func TestCloseMissingTableReadSessionReturnsFalse(t *testing.T) {
 	s := newServer()
-
-	fetchResp, shutdown := s.handleLine(`{"jsonrpc":"2.0","id":9,"method":"fetch_table_read_page","params":{"sessionId":"missing","pageSize":10}}`)
-	if shutdown {
-		t.Fatal("fetch_table_read_page should not shut down the server")
-	}
-	if fetchResp.Error != nil {
-		t.Fatalf("unexpected fetch error: %v", fetchResp.Error)
-	}
-	data, err := json.Marshal(fetchResp.Result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var page queryPageResult
-	if err := json.Unmarshal(data, &page); err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Columns) != 0 || len(page.ColumnTypes) != 0 || len(page.Rows) != 0 || page.HasMore || page.SessionID != nil {
-		t.Fatalf("missing table read session should return empty page, got %+v", page)
-	}
-
 	closeResp, shutdown := s.handleLine(`{"jsonrpc":"2.0","id":10,"method":"close_table_read_session","params":{"sessionId":"missing"}}`)
 	if shutdown {
 		t.Fatal("close_table_read_session should not shut down the server")
@@ -1348,6 +1351,35 @@ func TestListConstraintsDisabledUniqueWithoutIndexMaintainsCompleteMetadata(t *t
 	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestListConstraintsNullPositionOnlyAllowedForChecks(t *testing.T) {
+	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{{
+		queryContains: "FROM ALL_CONSTRAINTS ac",
+		args:          []driver.Value{"HR", "ORDERS"},
+		columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "SEARCH_CONDITION", "GENERATED", "STATUS", "DEFERRABLE", "DEFERRED", "VALIDATED", "RELY", "INDEX_OWNER", "INDEX_NAME", "COLUMN_NAME", "POSITION", "NULLABLE"},
+		rows: [][]driver.Value{
+			{"DBX_CHECK_SN", "C", "SN>=0", "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, "SN", nil, "Y"},
+			{"CK_NO_EXPRESSION", "C", nil, "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, "SN", nil, "Y"},
+			{"PK_ORDERS", "P", nil, "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, "ID", nil, "N"},
+			{"UQ_SN", "U", nil, "USER NAME", "DISABLED", "NOT DEFERRABLE", "IMMEDIATE", "NOT VALIDATED", nil, nil, nil, "SN", nil, "Y"},
+		},
+	}})
+	s := newServer()
+	s.db = db
+	got, err := s.listConstraints("HR", "ORDERS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 || got[0].ConstraintType != "CHECK" || got[0].Definition != "SN>=0" || !reflect.DeepEqual(got[0].Columns, []string{"SN"}) {
+		t.Fatalf("unexpected constraints: %#v", got)
+	}
+	for _, item := range got {
+		want := item.Name == "DBX_CHECK_SN"
+		if item.OracleMetadata == nil || item.OracleMetadata.MetadataComplete != want {
+			t.Errorf("%s metadata = %#v, want MetadataComplete = %t", item.Name, item.OracleMetadata, want)
+		}
 	}
 }
 
@@ -4985,10 +5017,16 @@ func TestExecuteQueryPageKeepsCursorOnReplacementPinnedConnection(t *testing.T) 
 		t.Fatalf("expected all %d scripted steps, ran %d", len(steps), scripted.next)
 	}
 	next, err := s.fetchQueryPage(*result.SessionID, 1)
-	if err != nil || !reflect.DeepEqual(next.Rows, [][]any{{int64(2), "<GEOM_T>"}}) {
+	if err != nil || !next.HasMore || next.SessionID == nil || !reflect.DeepEqual(next.Rows, [][]any{{int64(2), "<GEOM_T>"}}) {
 		t.Fatalf("unexpected second page: %+v, %v", next, err)
 	}
-	s.closeQuerySession(*result.SessionID)
+	last, err := s.fetchQueryPage(*next.SessionID, 1)
+	if err != nil || last.HasMore || last.SessionID != nil || len(last.Rows) != 0 {
+		t.Fatalf("expected normal exhaustion after a full page, got %+v, %v", last, err)
+	}
+	if _, err := s.fetchQueryPage(*result.SessionID, 1); err == nil || err.Error() != "Query session not found" {
+		t.Fatalf("expected an expired cursor after the last page, got %v", err)
+	}
 	if s.statementConn != nil || s.repinnedStatementConn != nil || db.Stats().InUse != 0 {
 		t.Fatalf("paging session leaked its pinned connections: %+v", db.Stats())
 	}

@@ -22,6 +22,24 @@ pub mod transfer;
 pub mod transfer_rebuild;
 pub mod transfer_runner;
 
+// Target for transient row batches, not a limit on total rows or on a
+// single large value. Account for nested JSON without serializing it again.
+const ROW_BATCH_TARGET_BYTES: usize = 8 * 1024 * 1024;
+
+fn row_payload_bytes(row: &[serde_json::Value]) -> usize {
+    fn value_bytes(value: &serde_json::Value) -> usize {
+        use serde_json::Value;
+        let extra = match value {
+            Value::String(text) => text.len(),
+            Value::Array(values) => values.iter().map(value_bytes).sum(),
+            Value::Object(fields) => fields.iter().map(|(key, value)| key.len() + value_bytes(value)).sum(),
+            _ => 0,
+        };
+        std::mem::size_of::<Value>() + extra
+    }
+    std::mem::size_of::<Vec<serde_json::Value>>() + row.iter().map(value_bytes).sum::<usize>()
+}
+
 /// Backend table reads can run without the desktop's effective JDBC dialect.
 pub(crate) fn table_read_dialect(
     config: &crate::models::connection::ConnectionConfig,

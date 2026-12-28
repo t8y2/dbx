@@ -13,6 +13,7 @@ import { resultRunItems } from "@/lib/tabs/tabPresentation";
 import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { createTabWindowTransfer } from "@/lib/tabs/tabWindowTransfer";
 import * as cache from "@/lib/tabs/tabResultCache";
+import { useSettingsStore } from "../settingsStore";
 
 vi.mock("@/lib/diagram/explainPlan", async (load) => ({ ...(await load<typeof import("@/lib/diagram/explainPlan")>()), buildExplainSql: vi.fn() }));
 vi.mock("@/lib/backend/api", async (load) => ({
@@ -27,6 +28,7 @@ vi.mock("@/lib/backend/api", async (load) => ({
   executeMulti: vi.fn(),
   redisExecuteCommand: vi.fn(),
   closeClientConnectionSession: vi.fn(),
+  closeQuerySession: vi.fn(),
   executeInManualTransaction: vi.fn(),
   beginManualTransaction: vi.fn(),
   commitManualTransaction: vi.fn(),
@@ -54,7 +56,7 @@ function emptyResult() {
   return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
 }
 
-function setupSql(dbType: "mysql" | "postgres" | "oracle" | "dameng" | "sqlserver" = "mysql") {
+function setupSql(dbType: "mysql" | "postgres" | "oracle" | "oceanbase-oracle" | "dameng" | "sqlserver" | "xugu" | "cassandra" = "mysql") {
   const connections = useConnectionStore();
   connections.connections.push({ id: "original", name: dbType, db_type: dbType, host: "localhost", port: 3306, username: "", password: "", query_timeout_secs: 1, write_timeout_secs: 1 });
   vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
@@ -662,6 +664,311 @@ describe("query execution ownership", () => {
     expect(exported?.rows).toEqual([[1]]);
     expect(begin).not.toHaveBeenCalled();
     expect(api.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { databaseType: "xugu", losesCursor: false },
+    { databaseType: "oracle", losesCursor: false },
+    { databaseType: "oceanbase-oracle", losesCursor: false },
+    { databaseType: "xugu", losesCursor: true },
+  ] as const)("validates a single agent cursor for $databaseType full-result exports (cursor lost: $losesCursor)", async ({ databaseType, losesCursor }) => {
+    const { store, id, tab } = setupSql(databaseType);
+    const sql = "SELECT id, grp FROM export_rows";
+    tab.sql = sql;
+    tab.lastExecutedSql = sql;
+    tab.result = {
+      ...emptyResult(),
+      columns: ["id", "grp"],
+      rows: [[1, "a"]],
+      truncated: true,
+      has_more: true,
+      page_has_more: true,
+      sourceStatementSql: sql,
+      query_base_sql: sql,
+    };
+    tab.results = [tab.result];
+    tab.resultPageLimit = 2;
+
+    const prepare = vi.mocked(api.prepareQueryPaginationExecutionPlan);
+    prepare.mockClear();
+    prepare.mockImplementation(async ({ sql: requestSql, pagination, forceAgentCursor }) => ({
+      sqlToExecute: requestSql,
+      pageLimit: pagination.limit,
+      pageOffset: pagination.offset,
+      useAgentResultSession: Boolean(forceAgentCursor || pagination.sessionId),
+    }));
+
+    const executeMulti = vi.mocked(api.executeMulti);
+    executeMulti.mockClear();
+    executeMulti
+      .mockResolvedValueOnce([
+        {
+          ...emptyResult(),
+          columns: ["id", "grp"],
+          rows: [
+            [1, "a"],
+            [2, "b"],
+          ],
+          has_more: true,
+          page_has_more: true,
+          session_id: `${databaseType}-export-cursor-1`,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          ...emptyResult(),
+          columns: losesCursor ? [] : ["id", "grp"],
+          rows: losesCursor ? [] : [[3, "a"]],
+          has_more: false,
+          page_has_more: false,
+        },
+      ]);
+
+    const exportResult = store.fetchTabResultForExport(id);
+    if (losesCursor) {
+      await expect(exportResult).rejects.toThrow(i18n.global.t("grid.exportDatabaseIncomplete"));
+      expect(api.closeQuerySession).toHaveBeenCalled();
+      return;
+    }
+    const exported = await exportResult;
+    expect(exported?.rows).toEqual([
+      [1, "a"],
+      [2, "b"],
+      [3, "a"],
+    ]);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(prepare).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        databaseType,
+        useAgentCursor: true,
+        forceAgentCursor: true,
+        pagination: expect.objectContaining({ offset: 0, sessionId: undefined }),
+      }),
+    );
+    expect(prepare).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        databaseType,
+        useAgentCursor: true,
+        forceAgentCursor: true,
+        pagination: expect.objectContaining({ offset: 2, sessionId: `${databaseType}-export-cursor-1` }),
+      }),
+    );
+  });
+
+  it.each([
+    {
+      label: "below the configured limit (not truncated)",
+      rows: [
+        [1, "a"],
+        [2, "b"],
+      ],
+      truncated: false,
+      expectedRows: [
+        [1, "a"],
+        [2, "b"],
+      ],
+      shouldFail: false,
+    },
+    {
+      label: "below the configured limit (unexpected truncation)",
+      rows: [
+        [1, "a"],
+        [2, "b"],
+      ],
+      truncated: true,
+      expectedRows: [],
+      shouldFail: true,
+    },
+    {
+      label: "exactly at the configured limit (agent reports truncated at cap)",
+      rows: [
+        [1, "a"],
+        [2, "b"],
+        [3, "c"],
+      ],
+      truncated: true,
+      expectedRows: [
+        [1, "a"],
+        [2, "b"],
+        [3, "c"],
+      ],
+      shouldFail: false,
+    },
+    {
+      label: "above the configured limit (capped at configured limit)",
+      rows: [
+        [1, "a"],
+        [2, "b"],
+        [3, "c"],
+        [4, "d"],
+      ],
+      truncated: true,
+      expectedRows: [
+        [1, "a"],
+        [2, "b"],
+        [3, "c"],
+      ],
+      shouldFail: false,
+    },
+  ])("handles Xugu captured file-export row limit $label", async ({ rows: sourceRows, truncated, expectedRows, shouldFail }) => {
+    const settings = useSettingsStore();
+    settings.editorSettings.exportRowLimitEnabled = true;
+    settings.editorSettings.exportRowLimit = 3;
+
+    const { store, id, tab } = setupSql("xugu");
+    const sql = "SELECT id, grp FROM export_rows";
+    tab.sql = sql;
+    tab.lastExecutedSql = sql;
+    tab.result = {
+      ...emptyResult(),
+      columns: ["id", "grp"],
+      rows: [[1, "a"]],
+      truncated: true,
+      has_more: true,
+      page_has_more: true,
+      sourceStatementSql: sql,
+      query_base_sql: sql,
+    };
+    tab.results = [tab.result];
+    tab.resultPageLimit = 2;
+
+    const prepare = vi.mocked(api.prepareQueryPaginationExecutionPlan);
+    prepare.mockClear();
+    prepare.mockImplementation(async ({ sql: requestSql, pagination, forceAgentCursor }) => ({
+      sqlToExecute: requestSql,
+      pageLimit: pagination.limit,
+      pageOffset: pagination.offset,
+      useAgentResultSession: Boolean(forceAgentCursor || pagination.sessionId),
+    }));
+
+    const cappedRows = sourceRows.slice(0, 3);
+    const executeMulti = vi.mocked(api.executeMulti);
+    executeMulti.mockClear();
+    if (cappedRows.length <= 2) {
+      executeMulti.mockResolvedValueOnce([
+        {
+          ...emptyResult(),
+          columns: ["id", "grp"],
+          rows: cappedRows,
+          has_more: false,
+          page_has_more: false,
+          truncated,
+        },
+      ]);
+    } else {
+      executeMulti
+        .mockResolvedValueOnce([
+          {
+            ...emptyResult(),
+            columns: ["id", "grp"],
+            rows: cappedRows.slice(0, 2),
+            has_more: true,
+            page_has_more: true,
+            session_id: "xugu-limit-cursor-1",
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            ...emptyResult(),
+            columns: ["id", "grp"],
+            rows: cappedRows.slice(2),
+            has_more: sourceRows.length > 3,
+            page_has_more: sourceRows.length > 3,
+            truncated,
+          },
+        ]);
+    }
+
+    const runExport = store.captureTabResultForExport(id)!;
+    if (shouldFail) {
+      await expect(runExport()).rejects.toThrow(i18n.global.t("grid.exportDatabaseIncomplete"));
+    } else {
+      const exported = await runExport();
+      expect(exported?.rows).toEqual(expectedRows);
+    }
+  });
+
+  it("allows an empty Cassandra continuation page with session_id and columns while rejecting invalid empty pages", async () => {
+    const { store, id, tab } = setupSql("cassandra");
+    const sql = "SELECT id, name FROM events";
+    tab.sql = sql;
+    tab.lastExecutedSql = sql;
+    tab.result = {
+      ...emptyResult(),
+      columns: ["id", "name"],
+      rows: [[1, "a"]],
+      truncated: true,
+      has_more: true,
+      page_has_more: true,
+      sourceStatementSql: sql,
+      query_base_sql: sql,
+    };
+    tab.results = [tab.result];
+    tab.resultPageLimit = 2;
+
+    const prepare = vi.mocked(api.prepareQueryPaginationExecutionPlan);
+    prepare.mockClear();
+    prepare.mockImplementation(async ({ sql: requestSql, pagination }) => ({
+      sqlToExecute: requestSql,
+      pageLimit: pagination.limit,
+      pageOffset: pagination.offset,
+      useAgentResultSession: true,
+    }));
+
+    const executeMulti = vi.mocked(api.executeMulti);
+    executeMulti.mockClear();
+    executeMulti
+      .mockResolvedValueOnce([
+        {
+          ...emptyResult(),
+          columns: ["id", "name"],
+          rows: [],
+          has_more: true,
+          page_has_more: true,
+          session_id: "cass-cursor-1",
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          ...emptyResult(),
+          columns: ["id", "name"],
+          rows: [[2, "b"]],
+          has_more: false,
+          page_has_more: false,
+        },
+      ]);
+
+    const exported = await store.fetchTabResultForExport(id);
+    expect(exported?.rows).toEqual([[2, "b"]]);
+
+    // Missing session_id on the empty page must still fail.
+    executeMulti.mockClear();
+    executeMulti.mockResolvedValueOnce([
+      {
+        ...emptyResult(),
+        columns: ["id", "name"],
+        rows: [],
+        has_more: true,
+        page_has_more: true,
+      },
+    ]);
+    await expect(store.fetchTabResultForExport(id)).rejects.toThrow(i18n.global.t("grid.exportDatabaseIncomplete"));
+
+    // Missing columns on the empty page must also still fail.
+    executeMulti.mockClear();
+    executeMulti.mockResolvedValueOnce([
+      {
+        ...emptyResult(),
+        columns: [],
+        rows: [],
+        has_more: true,
+        page_has_more: true,
+        session_id: "cass-cursor-2",
+      },
+    ]);
+    await expect(store.fetchTabResultForExport(id)).rejects.toThrow(i18n.global.t("grid.exportDatabaseIncomplete"));
   });
 
   it.each([

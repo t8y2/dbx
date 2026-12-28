@@ -936,7 +936,7 @@ pub async fn check_read_only_for_connection(state: &AppState, pool_key: &str, sq
             .map(|config| (config.id.clone(), config.name.clone(), config.db_type))
     };
     if let Some((connection_id, name, database_type)) = connection {
-        if !state.write_unlock_windows.is_active(&connection_id).await {
+        if database_type == DatabaseType::DuckDb || !state.write_unlock_windows.is_active(&connection_id).await {
             crate::query_execution_sql::check_read_only(sql, &name, database_type)?;
         }
     }
@@ -962,7 +962,7 @@ pub async fn check_read_only_for_connection_multi(
             .map(|config| (config.id.clone(), config.name.clone(), config.db_type))
     };
     if let Some((connection_id, name, database_type)) = connection {
-        if !state.write_unlock_windows.is_active(&connection_id).await {
+        if database_type == DatabaseType::DuckDb || !state.write_unlock_windows.is_active(&connection_id).await {
             for sql in statements {
                 crate::query_execution_sql::check_read_only(sql.as_ref(), &name, database_type)?;
             }
@@ -980,24 +980,33 @@ pub async fn connection_readonly_name(state: &AppState, connection_id: &str) -> 
     if mysql_data_charset_policy::enabled_for_connection(state, connection_id).await.unwrap_or(true) {
         return Some(format!("{connection_id} (MySQL dataCharset read-only)"));
     }
-    let name = {
+    let (name, database_type) = {
         let configs = state.configs.read().await;
-        configs.get(connection_id).filter(|c| c.read_only).map(|c| c.name.clone())?
+        configs.get(connection_id).filter(|c| c.read_only).map(|c| (c.name.clone(), c.db_type))?
     };
-    if state.write_unlock_windows.is_active(connection_id).await {
+    if database_type != DatabaseType::DuckDb && state.write_unlock_windows.is_active(connection_id).await {
         return None;
     }
     Some(name)
 }
 
-/// Shared by Desktop and Web; compatibility-readonly is never temporarily unlockable.
+/// Shared by Desktop and Web; physically read-only connections are never temporarily unlockable.
 pub async fn unlock_connection_writes_core(
     state: &AppState,
     connection_id: &str,
     duration_secs: u64,
 ) -> Result<u64, String> {
-    if !state.configs.read().await.contains_key(connection_id) {
-        return Err("Connection not found".into());
+    let (db_type, read_only) = state
+        .configs
+        .read()
+        .await
+        .get(connection_id)
+        .map(|config| (config.db_type, config.read_only))
+        .ok_or_else(|| "Connection not found".to_string())?;
+    if db_type == DatabaseType::DuckDb && read_only {
+        return Err(
+            "DuckDB read-only connections cannot be temporarily unlocked. Disable read-only and reconnect.".into()
+        );
     }
     mysql_data_charset_policy::reject_operation(state, connection_id, mysql_data_charset_policy::READ_ONLY).await?;
     state.write_unlock_windows.unlock(connection_id, duration_secs).await
@@ -7129,7 +7138,7 @@ async fn exec_tx_pg_statements(
         .map_err(|_| {
             format!("Failed to begin transaction: timed out after {} seconds", budget.recycle_timeout.as_secs())
         })?
-        .map_err(|e| format!("Failed to begin transaction: {}", e))?;
+        .map_err(|e| format!("Failed to begin transaction: {}", db::postgres::pg_error_to_string_plain(e)))?;
     let mut total_affected: u64 = 0;
     for (i, sql) in statements.iter().enumerate() {
         let pg_cancel_token = tx.client().cancel_token();
@@ -7142,7 +7151,7 @@ async fn exec_tx_pg_statements(
             async {
                 tx.execute(sql, &[]).await.map_err(|error| {
                     is_server_error = error.as_db_error().is_some();
-                    error.to_string()
+                    db::postgres::pg_error_to_string_plain(error)
                 })
             },
         )
@@ -7153,7 +7162,7 @@ async fn exec_tx_pg_statements(
     tokio::time::timeout(budget.cleanup_timeout, tx.commit())
         .await
         .map_err(|_| format!("COMMIT timed out after {} seconds", budget.cleanup_timeout.as_secs()))?
-        .map_err(|e| format!("COMMIT failed: {}", e))?;
+        .map_err(|e| format!("COMMIT failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
     Ok(total_affected)
 }
 
@@ -7812,7 +7821,9 @@ async fn begin_transaction_session(
         TxnPoolHandle::Postgres(pg_pool) => {
             let conn = pg_pool.get().await.map_err(|e| format!("Failed to get Postgres connection: {e}"))?;
             let begin_sql = postgres_transaction_begin_sql(consistent_snapshot);
-            conn.execute_typed(begin_sql, &[]).await.map_err(|e| format!("BEGIN failed: {e}"))?;
+            conn.execute_typed(begin_sql, &[])
+                .await
+                .map_err(|e| format!("BEGIN failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
             if let Some(schema) = schema {
                 db::postgres::set_postgres_search_path(
                     &conn,
@@ -8764,8 +8775,12 @@ async fn rotate_clean_read_only_snapshot(conn: &mut TxnConnection, schema: Optio
             Ok(())
         }
         TxnConnection::Postgres(conn) => {
-            conn.execute_typed("ROLLBACK", &[]).await.map_err(|e| format!("ROLLBACK failed: {e}"))?;
-            conn.execute_typed("BEGIN", &[]).await.map_err(|e| format!("BEGIN failed: {e}"))?;
+            conn.execute_typed("ROLLBACK", &[])
+                .await
+                .map_err(|e| format!("ROLLBACK failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
+            conn.execute_typed("BEGIN", &[])
+                .await
+                .map_err(|e| format!("BEGIN failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
             if let Some(schema) = db::postgres::normalize_postgres_schema_context(schema) {
                 db::postgres::set_postgres_search_path(
                     conn,
@@ -8824,7 +8839,9 @@ async fn rollback_manual_txn_connection_with_postgres_timeout(
                     .await
                     .map_err(|error| format!("ROLLBACK failed: {error}"))?;
             } else {
-                conn.execute_typed("ROLLBACK", &[]).await.map_err(|e| format!("ROLLBACK failed: {e}"))?;
+                conn.execute_typed("ROLLBACK", &[])
+                    .await
+                    .map_err(|e| format!("ROLLBACK failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
             }
         }
         TxnConnection::Mysql(Some(conn)) => {
@@ -9213,7 +9230,9 @@ pub async fn commit_manual_transaction(state: &AppState, txn_session_id: &str) -
     match &mut *conn {
         TxnConnection::SqlServer { .. } => return Err("SQL Server transaction must use its commit handler".to_string()),
         TxnConnection::Postgres(conn) => {
-            conn.execute_typed("COMMIT", &[]).await.map_err(|e| format!("COMMIT failed: {e}"))?;
+            conn.execute_typed("COMMIT", &[])
+                .await
+                .map_err(|e| format!("COMMIT failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
         }
         TxnConnection::Mysql(Some(conn)) => {
             conn.query_drop("COMMIT").await.map_err(|e| format!("COMMIT failed: {e}"))?;
@@ -15037,6 +15056,19 @@ done
         )
         .await
         .expect("empty schema executes via PG transaction without SET/RESET search_path");
+
+        let refused = exec_tx_pg_inner(
+            pool.clone(),
+            Some(DatabaseType::Postgres),
+            &["SELECT 1".to_string()],
+            None,
+            std::time::Instant::now(),
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect_err("the mock server refuses every SELECT");
+        assert!(refused.to_string().contains("ERROR: probe unavailable (SQLSTATE 42601)"), "{refused}");
 
         {
             let client = pool.get().await.expect("checkout client for empty snapshot rotation");

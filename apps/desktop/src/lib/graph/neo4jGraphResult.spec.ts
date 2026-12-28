@@ -2,6 +2,7 @@ import { computed, effectScope, ref } from "vue";
 import { describe, expect, it } from "vitest";
 import { useNeo4jNodeTableResult } from "@/composables/useNeo4jNodeTableResult";
 import { extractNeo4jNodeCells, projectNeo4jNodeResult } from "@/lib/neo4j/neo4jNodeResult";
+import { markQueryResultRowsRaw } from "@/lib/query/results/resultPayload";
 import { appendQueryResultSegment } from "@/stores/queryStore";
 import type { QueryResult } from "@/types/database";
 import { extractGraphCells, type GraphNode, type GraphProperty } from "./graphResult";
@@ -43,6 +44,26 @@ function normalize(result: QueryResult): QueryResult {
 }
 
 describe("Neo4j graph and node-table compatibility", () => {
+  it("normalizes only incoming pages and retains old row identities", () => {
+    let reads = 0;
+    const old = ["already loaded", 1];
+    Object.defineProperty(old, "0", {
+      get() {
+        reads++;
+        return "already loaded";
+      },
+    });
+    const previous = markQueryResultRowsRaw(page([old]));
+    expect(reads).toBe(1);
+    reads = 0;
+    const first = appendQueryResultSegment(previous, page([[vertex("x", "Ada"), 2]]), 10);
+    const second = appendQueryResultSegment(first, page([[vertex("y", "Ben"), 3]]), 10);
+    expect(second.rows[0]).toBe(old);
+    expect(second.graph_data?.cells.map((cell) => cell.row)).toEqual([1, 2]);
+    expect(second.neo4j_node_cells?.map((cell) => cell.row_index)).toEqual([1, 2]);
+    expect(reads).toBe(0);
+  });
+
   it("retains both wire contracts, exact properties, scalar columns, and idempotent extraction", () => {
     const cell = vertex("qa-a", "QA Alice");
     const result = page([[cell, "7"]]);

@@ -7,7 +7,7 @@ export interface SqlSemanticSpan {
   end: number;
 }
 
-export type SqlSemanticHighlightTokenKind = "table" | "schema" | "alias";
+export type SqlSemanticHighlightTokenKind = "table" | "schema" | "alias" | "unusedOutput";
 
 export interface SqlSemanticHighlightSpan extends SqlSemanticSpan {
   kind: SqlSemanticHighlightTokenKind;

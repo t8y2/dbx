@@ -1216,6 +1216,8 @@ function currentColumnSortState(): DataGridColumnSortState {
   };
 }
 
+const canSortOnDatabase = computed(() => !props.databaseActionsDisabled && props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value));
+
 const sortMenuLabels = computed(() => ({
   databaseAscending: t("grid.sortDatabaseAscending"),
   databaseDescending: t("grid.sortDatabaseDescending"),
@@ -1229,7 +1231,7 @@ function sortMenuItems(column: string, columnIndex: number) {
     column,
     columnIndex,
     state: currentColumnSortState(),
-    databaseSortEnabled: !props.databaseActionsDisabled && props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
+    databaseSortEnabled: canSortOnDatabase.value,
     labels: sortMenuLabels.value,
     icons: {
       database: Database,
@@ -9156,7 +9158,7 @@ function selectHeaderSort(value: string, column: string, columnIndex: number) {
 }
 
 function toggleHeaderSort(column: string, columnIndex: number): void {
-  const mode = props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value) ? localSortMode.value : "local";
+  const mode = canSortOnDatabase.value ? localSortMode.value : "local";
   const direction = columnIsSorted(column, columnIndex) && sortDir.value === "asc" ? "desc" : "asc";
   headerSortMenuOpenColumn.value = null;
   applyColumnSort(column, columnIndex, direction, mode);
@@ -17192,7 +17194,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canFilter: canUseWhereSearch.value || canClientFilterResult.value,
       hasSort: !!sortCol.value,
       sortMode: localSortMode.value,
-      databaseSortEnabled: !props.databaseActionsDisabled && props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
+      databaseSortEnabled: canSortOnDatabase.value,
       frozenColumnCount: frozenColumnCount.value,
       contextVisibleColIdx: contextHeaderVisibleColIdx.value ?? undefined,
       hasColumnSelection: hasColumnSelection.value,

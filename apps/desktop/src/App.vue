@@ -585,6 +585,15 @@ async function focusRecentTab(tabId: string) {
     contentAreaRef.value?.focusActiveTabSurface(tabId);
   }
 }
+
+// A file may already be the active tab, in which case no editor mount or tab
+// change will restore focus automatically. Honor explicit opens, but do not
+// steal focus if the user has since returned to the SQL library during loading.
+async function focusOpenedSqlLibraryTab(tabId: string) {
+  await nextTick();
+  if (queryStore.activeTabId !== tabId || document.activeElement?.closest("[data-sql-library-panel]")) return;
+  contentAreaRef.value?.focusSqlEditor();
+}
 const tabSwitcherIndex = ref(0);
 const agentDriverUpdateCount = ref(0);
 const showHistory = ref(false);
@@ -6704,7 +6713,7 @@ onUnmounted(() => {
           >
             <div class="h-full min-h-0 overflow-hidden rounded-[inherit]" @mousedown="rememberAuxiliarySearchSurface('sqlLibrary')">
               <div data-sql-library-panel class="h-full min-h-0">
-                <SqlLibraryPanel :locate-request="sqlLibraryLocateRequest" @locate-handled="finishSqlLibraryLocate" @close="closeRightSidebarPanel('sqlLibrary')" />
+                <SqlLibraryPanel :locate-request="sqlLibraryLocateRequest" @locate-handled="finishSqlLibraryLocate" @focus-editor="focusOpenedSqlLibraryTab" @close="closeRightSidebarPanel('sqlLibrary')" />
               </div>
             </div>
             <div class="panel-resize-handle panel-resize-handle--left" @pointerdown="startSqlLibraryResize" />

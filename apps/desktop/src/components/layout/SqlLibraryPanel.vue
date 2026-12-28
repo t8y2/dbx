@@ -101,6 +101,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: [];
   "locate-handled": [id: number];
+  "focus-editor": [tabId: string];
 }>();
 
 const UNFILED_DROP_TARGET_ID = "__sql-library-unfiled__";
@@ -1244,12 +1245,17 @@ async function moveFilesToFolder(fileIds: string[], folderId?: string) {
 
 async function openFile(file: SavedSqlFile, targetMode?: SavedSqlOpenTargetMode, reveal?: { line: number; column?: number }) {
   if (suppressNextRowClick.value) return;
+  // Explicitly opening a file hands focus to its editor, not the batch selection surface.
+  // Release at the start of the open, so a later selection during async loading can
+  // reclaim list focus without the open completion stealing it back.
+  libraryTree.value?.blur();
   const loadedFile = await savedSqlStore.ensureFileContent(file.id);
   if (!loadedFile) return;
   await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(loadedFile, { targetMode, reveal });
   const openedConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? loadedFile.connectionId;
   if (openedConnectionId) connectionStore.activeConnectionId = openedConnectionId;
+  emit("focus-editor", tabId);
   void savedSqlStore.recordFileUsage(loadedFile.id);
 }
 
@@ -1263,7 +1269,6 @@ function handleMatchClick(file: SavedSqlFile, match: SavedSqlLineMatch) {
     focusedItemKey = `file:${file.id}`;
     setActiveItem(file.id, "file");
   }
-  libraryTree.value?.blur();
   openFile(file, undefined, { line: match.lineNumber, column: match.column });
 }
 
@@ -1303,9 +1308,16 @@ function handleFileClick(file: SavedSqlFile, event: MouseEvent) {
     clearSelection();
     lastClickedItemIndex.value = currentIndex;
     setActiveItem(file.id, "file");
-    focusLibraryTree();
-    if (openMode.value === "single" && !repeatedClick) {
-      void openFile(file);
+    if (openMode.value === "single") {
+      if (!repeatedClick) {
+        void openFile(file);
+      } else {
+        // A second click should not refocus the list or start another open.
+        libraryTree.value?.blur();
+        if (activeSavedSqlId.value === file.id && queryStore.activeTabId) emit("focus-editor", queryStore.activeTabId);
+      }
+    } else {
+      focusLibraryTree();
     }
   }
 }
@@ -1315,8 +1327,7 @@ function handleFileDoubleClick(file: SavedSqlFile, event: MouseEvent) {
   if (suppressNextRowClick.value) return;
   if ((event.target as HTMLElement | null)?.closest("button, input, select, textarea, [contenteditable='true']")) return;
   if (openMode.value !== "double" || orderedListSelectionIntent(event) !== "single" || event.altKey) return;
-  // Double-click explicitly opens the editor; a single click keeps list focus.
-  libraryTree.value?.blur();
+  // In double-click mode, the preceding single click is selection-only.
   void openFile(file);
 }
 

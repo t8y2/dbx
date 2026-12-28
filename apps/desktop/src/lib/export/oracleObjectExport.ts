@@ -2,6 +2,7 @@ import * as api from "@/lib/backend/api";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
+import { objectSourceExportFileName } from "@/lib/table/objectSourceExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { DatabaseType, ObjectSourceKind } from "@/types/database";
 
@@ -27,6 +28,5 @@ export async function exportOracleObjectDdl(target: { connectionId: string; data
   assertConnection();
   const sql = await api.buildOracleObjectExportSql({ databaseType, schema: target.schema, name: target.name, objectType: target.objectType, source: source.source });
   assertConnection();
-  const suffix = target.objectType === "PACKAGE_BODY" ? ".body" : "";
-  return exportSavedSqlFileContent(`${sql}\n`, `${target.name}${suffix}.sql`);
+  return exportSavedSqlFileContent(`${sql}\n`, objectSourceExportFileName(target.name, target.objectType));
 }

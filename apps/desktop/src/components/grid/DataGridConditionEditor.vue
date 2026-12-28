@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch, type CSSProperties } from "vue";
 import { ChevronDown, X } from "@lucide/vue";
+import CompletionFieldLabel from "@/components/ui/CompletionFieldLabel.vue";
 import KeyCap from "@/components/ui/KeyCap.vue";
 import { completeDataGridConditionQuote, useDataGridConditionEditor, type DataGridConditionColumnOption, type DataGridConditionSuggestion, type DataGridConditionSuggestionProvider } from "@/composables/useDataGridConditionEditor";
 import { tokenizeDataGridCondition, type DataGridConditionTokenType } from "@/lib/dataGrid/dataGridConditionHighlight";
-import { getDataGridConditionSuggestionPosition, getDataGridConditionSuggestionPreferredWidth } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
+import { CONDITION_SUGGESTION_MAX_WIDTH, getDataGridConditionSuggestionPosition, getDataGridConditionSuggestionPreferredWidth } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import type { DataGridConditionHistoryKind, DataGridConditionHistoryScope } from "@/lib/dataGrid/dataGridConditionHistory";
 import type { DatabaseType } from "@/types/database";
 
@@ -72,11 +73,6 @@ let conditionUndoGroupAt = 0;
 let collapseTimer: ReturnType<typeof setTimeout> | undefined;
 let resizeObserver: ResizeObserver | undefined;
 let expandAfterComposition = false;
-// Captured during input.capture without mutating reactive refs, so Chromium
-// cannot flush a re-render and revert el.value before v-model updates
-// modelValue (#17002), while resizeEditor still has the latest caret if the
-// model watcher expands or collapses the textarea first.
-let pendingInputSelection: { target: HTMLTextAreaElement; value: string; start: number; end: number } | undefined;
 
 function closeConditionUndoGroup() {
   conditionUndoGroupOpen = false;
@@ -264,7 +260,7 @@ function updateSuggestionPosition() {
     suggestionPosition.value = getDataGridConditionSuggestionPosition(suggestionAnchor, {
       viewportWidth: window.innerWidth,
       preferredWidth: suggestionPreferredWidth.value,
-      maxWidth: suggestionPreferredWidth.value === undefined ? undefined : 520,
+      maxWidth: suggestionPreferredWidth.value === undefined ? undefined : CONDITION_SUGGESTION_MAX_WIDTH,
     });
   });
 }
@@ -299,12 +295,10 @@ function resizeEditor(forceExpand = false) {
     expanded.value = nextExpanded;
     updateSuggestionPosition();
     if (nextExpanded && document.activeElement === input && !composing.value) {
-      const snapshotValue = input.value;
-      const restored = selectionToRestore(snapshotValue, input);
       void nextTick(() => {
         const overlay = overlayRef.value;
         if (!overlay || composing.value) return;
-        const { start, end } = input.value === snapshotValue ? restored : selectionToRestore(input.value);
+        const { start, end } = selectionToRestore(input.value);
         overlay.setSelectionRange(start, end);
         overlay.focus({ preventScroll: true });
         overlay.setSelectionRange(start, end);
@@ -313,11 +307,9 @@ function resizeEditor(forceExpand = false) {
         scheduleCaretIntoView();
       });
     }
-    if (!nextExpanded && wasExpanded && overlayFocused && !composing.value) {
-      const snapshotValue = input.value;
-      const restored = selectionToRestore(snapshotValue, overlayRef.value);
+    if (!nextExpanded && overlayFocused && !composing.value) {
       void nextTick(() => {
-        const { start, end } = input.value === snapshotValue ? restored : selectionToRestore(input.value);
+        const { start, end } = selectionToRestore(input.value);
         input.focus({ preventScroll: true });
         input.setSelectionRange(start, end);
         selectionStart.value = start;
@@ -329,7 +321,6 @@ function resizeEditor(forceExpand = false) {
 }
 
 function onCompositionStart() {
-  pendingInputSelection = undefined;
   composing.value = true;
 }
 
@@ -411,34 +402,15 @@ function focusAfterAccept() {
 }
 
 function syncSelection(target: HTMLTextAreaElement) {
-  pendingInputSelection = undefined;
   selectionStart.value = target.selectionStart;
   selectionEnd.value = target.selectionEnd;
-}
-
-function captureInputSelection(event: Event) {
-  if (composing.value) return;
-  const target = event.currentTarget as HTMLTextAreaElement;
-  pendingInputSelection = {
-    target,
-    value: target.value,
-    start: target.selectionStart,
-    end: target.selectionEnd,
-  };
 }
 
 // A range captured before the text shrank (for example select-all followed by a
 // replacement) is longer than the value that is actually there. Clamping it
 // would select the whole condition, so the next keystroke would drop the input;
 // leave the caret at the end of the shorter text instead.
-function selectionToRestore(currentValue: string, source?: HTMLTextAreaElement) {
-  const pending = pendingInputSelection;
-  if (pending && (!source || pending.target === source) && pending.value === currentValue) {
-    pendingInputSelection = undefined;
-    const valueLength = currentValue.length;
-    if (pending.start > valueLength || pending.end > valueLength) return { start: valueLength, end: valueLength };
-    return { start: pending.start, end: pending.end };
-  }
+function selectionToRestore(currentValue: string) {
   const valueLength = currentValue.length;
   if (selectionStart.value > valueLength || selectionEnd.value > valueLength) return { start: valueLength, end: valueLength };
   return { start: selectionStart.value, end: selectionEnd.value };
@@ -468,7 +440,6 @@ function scheduleCollapse() {
     // typing run.
     if (active === inputRef.value || active === overlayRef.value) return;
     closeConditionUndoGroup();
-    pendingInputSelection = undefined;
     editorFocused.value = false;
     editor.dismiss();
     expanded.value = false;
@@ -476,8 +447,7 @@ function scheduleCollapse() {
   }, 0);
 }
 
-function onInput(event: Event) {
-  syncSelection(event.currentTarget as HTMLTextAreaElement);
+function onInput() {
   resizeEditor(true);
   updateSuggestionPosition();
   scheduleCaretIntoView();
@@ -494,7 +464,6 @@ function isConditionRedoShortcut(event: KeyboardEvent) {
 
 function applyConditionHistoryValue(value: string) {
   closeConditionUndoGroup();
-  pendingInputSelection = undefined;
   conditionLastValue = value;
   modelValue.value = value;
   void nextTick(() => {
@@ -531,7 +500,6 @@ async function applyCondition() {
 
 async function clearCondition() {
   closeConditionUndoGroup();
-  pendingInputSelection = undefined;
   modelValue.value = "";
   editor.dismiss();
   expanded.value = false;
@@ -554,7 +522,6 @@ function completeQuote(event: KeyboardEvent) {
   const target = event.currentTarget as HTMLTextAreaElement;
   const completion = completeDataGridConditionQuote(modelValue.value, target.selectionStart, target.selectionEnd, event.key);
   event.preventDefault();
-  pendingInputSelection = undefined;
   modelValue.value = completion.value;
   selectionStart.value = completion.selectionStart;
   selectionEnd.value = completion.selectionEnd;
@@ -575,7 +542,6 @@ function openHistory() {
 
 function acceptSuggestion(index: number) {
   closeConditionUndoGroup();
-  pendingInputSelection = undefined;
   editor.accept(index);
   focusAfterAccept();
 }
@@ -583,7 +549,13 @@ function acceptSuggestion(index: number) {
 function onSuggestionPointerMove(index: number, suggestion: DataGridConditionSuggestion, event: MouseEvent) {
   pointerMovedSuggestionIndex.value = index;
   editor.highlightedIndex.value = index;
-  if (suggestion.kind === "history") showHistoryPreview(suggestion.value, event);
+  if (suggestion.kind === "history") {
+    // Measure overflow after the Tab hint has moved to this row.
+    const target = event.currentTarget;
+    void nextTick(() => {
+      if (pointerMovedSuggestionIndex.value === index) showHistoryPreview(suggestion.value, target);
+    });
+  }
 }
 
 function onSuggestionPointerLeave() {
@@ -606,10 +578,10 @@ function onViewportResize() {
   resizeEditor();
 }
 
-function showHistoryPreview(value: string, event: MouseEvent) {
-  const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-  const text = target?.querySelector<HTMLElement>("[data-condition-history-text]");
-  if (!target || !text || text.scrollWidth <= text.clientWidth + 1) return hideHistoryPreview();
+function showHistoryPreview(value: string, target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return hideHistoryPreview();
+  const text = target.querySelector<HTMLElement>("[data-condition-history-text]");
+  if (!text || text.scrollWidth <= text.clientWidth + 1) return hideHistoryPreview();
   const rect = target.getBoundingClientRect();
   const gap = 10;
   const availableRight = window.innerWidth - rect.right - gap - 8;
@@ -633,6 +605,12 @@ function hideHistoryPreview() {
 }
 
 watch(modelValue, (value) => {
+  // Read the native caret after v-model accepts the edit but before resize can
+  // swap textareas. Updating reactive selection during input capture can render
+  // the old value over the keystroke when the suggestions close.
+  const target = activeEditor.value;
+  if (target && target === document.activeElement && target.value === value) syncSelection(target);
+
   if (value !== conditionLastValue) {
     const now = Date.now();
     const continuesTypingRun = conditionUndoGroupOpen && now - conditionUndoGroupAt <= CONDITION_TYPING_UNDO_GROUP_MS;
@@ -678,7 +656,6 @@ onMounted(() => {
 onUnmounted(() => {
   if (collapseTimer) clearTimeout(collapseTimer);
   expandAfterComposition = false;
-  pendingInputSelection = undefined;
   resizeObserver?.disconnect();
   window.removeEventListener("resize", onViewportResize);
   window.visualViewport?.removeEventListener("resize", onViewportResize);
@@ -686,7 +663,25 @@ onUnmounted(() => {
   document.removeEventListener("pointerdown", onDocumentPointerDown, true);
 });
 
-defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberHistory });
+function isColumnDropTarget(target: Element | null): boolean {
+  return !props.disabled && !composing.value && !!target && (target === inputRef.value || target === overlayRef.value);
+}
+
+function insertColumnReference(text: string): boolean {
+  const target = activeEditor.value;
+  if (!target || !isColumnDropTarget(target)) return false;
+  closeConditionUndoGroup();
+  const from = target.selectionStart;
+  const to = target.selectionEnd;
+  modelValue.value = modelValue.value.slice(0, from) + text + modelValue.value.slice(to);
+  selectionStart.value = from + text.length;
+  selectionEnd.value = selectionStart.value;
+  editor.dismiss();
+  focusAfterAccept();
+  return true;
+}
+
+defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberHistory, isColumnDropTarget, insertColumnReference });
 </script>
 
 <template>
@@ -725,7 +720,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           @keyup="onSelectionChange"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
-          @input.capture="captureInputSelection"
           @input="onInput"
           @scroll="onEditorScroll"
           @contextmenu.stop
@@ -765,7 +759,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           @keyup="onSelectionChange"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
-          @input.capture="captureInputSelection"
           @input="onInput"
           @scroll="onEditorScroll"
           @contextmenu.stop
@@ -794,20 +787,21 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           :id="`${suggestionListId}-${index}`"
           role="option"
           :aria-selected="index === editor.highlightedIndex.value"
+          :aria-label="suggestion.kind === 'column' ? [suggestion.value, suggestion.comment].filter(Boolean).join(' ') : undefined"
           class="flex cursor-pointer items-center px-3 py-1.5 text-xs"
           :class="index === editor.highlightedIndex.value ? 'bg-accent text-accent-foreground' : pointerMovedSuggestionIndex === index ? 'bg-gray-200 dark:bg-gray-800' : ''"
           @mousedown.prevent="acceptSuggestion(index)"
           @mousemove="onSuggestionPointerMove(index, suggestion, $event)"
           @mouseleave="onSuggestionPointerLeave"
         >
-          <span data-condition-history-text class="data-grid-condition-suggestion-field min-w-0 truncate" :class="suggestion.comment ? 'max-w-[75%] shrink-0' : 'flex-1'" :title="suggestion.value">
-            {{ suggestion.value }}
+          <span class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            <CompletionFieldLabel v-if="suggestion.kind === 'column'" :label="suggestion.value" :title="suggestion.value" class="data-grid-condition-suggestion-field max-w-full shrink-0" />
+            <span v-else data-condition-history-text class="data-grid-condition-suggestion-field min-w-0 truncate" :class="suggestion.comment ? 'max-w-[75%] shrink-0' : 'flex-1'" :title="suggestion.value">
+              {{ suggestion.value }}
+            </span>
+            <span v-if="suggestion.comment" class="min-w-0 flex-1 truncate text-right text-muted-foreground" :title="suggestion.comment">{{ suggestion.comment }}</span>
           </span>
-          <span v-if="suggestion.comment" class="ml-3 min-w-0 flex-1 truncate text-right text-muted-foreground" :title="suggestion.comment">{{ suggestion.comment }}</span>
-          <!-- The slot keeps its width on every row so the hint never shifts the text. -->
-          <span class="ml-2 flex w-7 shrink-0 justify-end">
-            <KeyCap v-if="index === acceptTargetIndex" label="Tab" />
-          </span>
+          <KeyCap v-if="index === acceptTargetIndex" class="ml-2" label="Tab" />
           <button v-if="suggestion.kind === 'history'" type="button" class="ml-2 shrink-0 text-muted-foreground hover:text-foreground" @mousedown.stop.prevent="editor.deleteHistory(suggestion.value)">
             <X class="h-3 w-3" />
           </button>
@@ -826,13 +820,23 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 </template>
 
 <style scoped>
+[data-grid-condition-editor] {
+  container: condition-editor / inline-size;
+}
+
+.data-grid-topbar-condition-label,
+.data-grid-topbar-condition-input,
+.data-grid-condition-suggestion-field,
+.data-grid-condition-highlight {
+  font-family: var(--dbx-editor-font-family, var(--font-mono, monospace));
+}
+
 .data-grid-topbar-condition-label {
   display: inline-flex;
   flex-shrink: 0;
   max-width: 5rem;
   overflow: hidden;
   white-space: nowrap;
-  font-family: var(--data-grid-condition-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
   font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.5rem;
@@ -894,7 +898,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 
 .data-grid-topbar-condition-input,
 .data-grid-condition-suggestion-field {
-  font-family: var(--data-grid-condition-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
   font-size: 0.875rem;
   font-variant-ligatures: none;
   font-feature-settings:
@@ -937,7 +940,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 }
 
 .data-grid-topbar-condition-pane--expanded {
-  --data-grid-condition-font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   position: fixed;
   z-index: 80;
   right: auto;
@@ -1012,6 +1014,20 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
   color: rgb(253 186 116 / 70%);
 }
 
+/* Compact toolbar actions can coexist with a full-width condition field. Allow
+   room for the keyword and both controls while reserving about 160px for text. */
+@container condition-editor (min-width: 17rem) {
+  .data-grid-topbar-condition-label--compact {
+    max-width: 5rem;
+    opacity: 1;
+    transform: translateX(0);
+  }
+
+  .data-grid-topbar-condition-input.data-grid-topbar-condition-input--compact[role="combobox"]::placeholder {
+    color: transparent;
+  }
+}
+
 /* Syntax highlight layer: sits below the transparent-text textarea and colors
    condition keywords / fields / values while the real caret and selection keep
    working in the textarea above it. */
@@ -1021,7 +1037,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
   min-width: 100%;
   height: 24px;
   padding: 0 0.125rem;
-  font-family: var(--data-grid-condition-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
   font-size: 0.875rem;
   font-variant-ligatures: none;
   font-feature-settings:

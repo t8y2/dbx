@@ -317,7 +317,7 @@ fn enables_stateless_autocommit(statement: &[Token]) -> bool {
     } else {
         &statement[1..]
     };
-    // Native MySQL pools initialize with SET SESSION autocommit = 1. This does
+    // Native MySQL pools initialize with SET autocommit = 1. This does
     // not require a persistent session and must reach the PHP script normally.
     // Accept only a single literal assignment, never expressions or GLOBAL.
     assignment.len() == 3

@@ -1,11 +1,13 @@
 import type { DatabaseType, TreeNode, TreeNodeType } from "@/types/database";
 import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
+import { isUnavailableSqlServerDatabase } from "@/lib/sidebar/sqlServerDatabaseStatus";
 
 const leafTypes: Set<TreeNodeType> = new Set([
   "column",
   "index",
   "fkey",
   "trigger",
+  "constraint",
   "event",
   "procedure",
   "function",
@@ -38,6 +40,8 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "user-admin",
   "dameng-users",
   "dameng-roles",
+  "dameng-job-admin",
+  "database-job-admin",
   "saved-sql-file",
   "table-search-control",
   "load-more",
@@ -206,6 +210,8 @@ export function canSidebarTreeNodeShowExpander(
     hasActiveChildSearch?: boolean;
   },
 ): boolean {
+  if (node.type === "connection" && options?.databaseType === "mqtt") return false;
+  if (isUnavailableSqlServerDatabase(node)) return false;
   const childCount = node.children?.length ?? 0;
   const childrenLoaded = Boolean(options?.childrenLoaded) && !node.isLoading && !options?.hasActiveChildSearch;
   // PostgreSQL-family custom types: only show the expander when the type has

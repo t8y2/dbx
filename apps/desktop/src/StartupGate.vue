@@ -100,7 +100,12 @@ onUnmounted(() => authRequest?.abort());
 </script>
 <template>
   <StartupLoading v-if="checkingLocale || localeFailed || checkingAuth || authFailed" :label="authFailed ? t('migration.authFailed') : !checkingLocale && !localeFailed ? t('migration.checking') : undefined" :error="localeFailed || authFailed" :retry="localeFailed ? initializeLocale : initialize" />
-  <LoginPage v-else-if="loginRequired" :setup-mode="setupRequired" @authenticated="authenticated" />
+  <LoginPage v-else-if="loginRequired" :setup-mode="setupRequired" :branding="startupAuthentication?.login_branding" @authenticated="authenticated" />
   <SecurityMigrationWizard v-else-if="blocking" :store="migration" />
-  <App v-else :startup-authentication="startupAuthentication" />
+  <template v-else>
+    <App :startup-authentication="startupAuthentication" />
+    <div v-if="migration.state.status?.temporaryWorkspace" role="status" class="pointer-events-none fixed bottom-7 left-1/2 z-50 max-w-[85vw] -translate-x-1/2 rounded-md border border-amber-500/40 bg-amber-50 px-3 py-1 text-xs text-amber-950 shadow-sm dark:bg-amber-950 dark:text-amber-100">
+      {{ t("migration.temporaryNotice") }}
+    </div>
+  </template>
 </template>

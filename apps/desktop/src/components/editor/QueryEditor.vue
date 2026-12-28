@@ -17,6 +17,10 @@ let vimClipboardConfigured = false;
 </script>
 
 <script setup lang="ts">
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
+import { recordSqlDocumentChange } from "@/lib/sql/sqlWorkerDocument";
+import { recordSqlRegionDocumentChange } from "@/lib/editor/sqlRegionFoldRanges";
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { keywordRecasedOnSpace, useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
 import { useQueryEditorPointer } from "./useQueryEditorPointer";
 import { useQueryEditorTableDrop } from "./useQueryEditorTableDrop";
@@ -71,7 +75,7 @@ import QueryEditorContextMenu, { type QueryEditorContextMenuState, type QueryEdi
 import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
-import { resolveContextMenuExportSql } from "@/lib/sql/contextMenuExportSql";
+import { resolveContextMenuExportSql, splitContextMenuExportStatements } from "@/lib/sql/contextMenuExportSql";
 import { supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableScriptFromStatement, executableStatementRangeAtCursor, executableStatementRangeCacheForDoc, executableStatementRangeStartingAt as executableStatementRangeStartingAtLine, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 import { statementNavigationTarget, type StatementNavigationDirection } from "@/lib/sql/statementNavigation";
@@ -85,8 +89,9 @@ import { detectAndFormatStructured } from "@/lib/sql/autoFormat";
 import { restoreSqlFromSourcePaste } from "@/lib/sql/sqlSourcePaste";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
 
-import { createQueryEditorExecutionViewportOwnership, isQueryEditorPositionVisible, locateCursorForGutterExecution } from "@/lib/editor/queryEditorExecutionViewport";
+import { createQueryEditorExecutionViewportOwnership, isQueryEditorPositionVisible, locateCursorForGutterExecution, searchMatchSelection } from "@/lib/editor/queryEditorExecutionViewport";
 import { mapQueryEditorFormatSelection } from "@/lib/editor/queryEditorFormatSelection";
+import { mapDataGripSelectionUsingWorker } from "@/lib/sql/sqlFormatterWorker";
 import { joinQueryEditorLines } from "@/lib/editor/queryEditorJoinLines";
 
 import { resolveSqlSingleQuoteKeyAction } from "@/lib/sql/sqlQuoteCaret";
@@ -105,7 +110,7 @@ import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { isSqlRoutineCallNavigationCandidate, sqlObjectNavigationSourceKind, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 
 import { resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
-import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, editorDiagnosticColors, editorThemeAppearanceFor, loadEditorTheme, editorFontTheme, sqlCompletionTheme } from "@/lib/editor/editorThemes";
+import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, editorDiagnosticColors, editorThemeAppearanceFor, loadSqlEditorTheme, editorFontTheme, sqlCompletionTheme } from "@/lib/editor/editorThemes";
 import { shouldShowStatementGutter } from "@/lib/editor/codemirrorStatementGutter";
 
 import { createQueryEditorSqlShortcutDomHandler, isCharacterProducingShortcut } from "@/lib/editor/queryEditorSqlShortcut";
@@ -125,8 +130,8 @@ import { SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight
 import { buildSqlShortcutExecutionSql, enabledSqlShortcutActions, resolveSqlShortcutForDatabase, uniqueSqlShortcutBindings } from "@/lib/sql/sqlShortcutActions";
 import { resolveSqlShortcutTableToken } from "@/lib/sql/sqlShortcutTableTarget";
 import { normalizeShortcutSettings, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
-import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
-import { createCapsLockShiftShortcutHandler, needsCapsLockShiftGuard, type CapsLockShiftShortcutBinding } from "@/lib/editor/capsLockShiftShortcut";
+import { isExecuteSqlInNewResultTabShortcut, matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { createCapsLockShiftShortcutHandler, needsCapsLockGuard, type CapsLockShiftShortcutBinding } from "@/lib/editor/capsLockShiftShortcut";
 import { trimmedSelectionLayer } from "@/lib/editor/codemirrorTrimmedSelectionLayer";
 import { highlightActiveCursorLineGutter } from "@/lib/editor/codemirrorActiveLineGutter";
 import { editorClipboardLineEndingsExtension } from "@/lib/editor/editorClipboardLineEndings";
@@ -138,14 +143,14 @@ import type { ShortcutActionId } from "@/lib/editor/shortcutRegistry";
 
 import { selectionMatchOccurrences } from "@/lib/editor/codemirrorSelectionMatches";
 
-import { createInsertValueHintsExtension, requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
+import { createInsertValueHintsExtension, refreshInsertValueHintsEffect, requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
 import { foldedRanges } from "@codemirror/language";
 import type { SavedSqlEditorFold } from "@/lib/app/savedSqlEditorPosition";
 import { createConsistentFoldGutter } from "@/lib/editor/codemirrorFoldGutter";
 import { createSqlBlockFoldService, sqlBeginEndMatching } from "@/lib/editor/codemirrorSqlBlockFolding";
 import { focusEditorView, shouldFocusQueryEditorOnMount } from "@/lib/editor/queryEditorFocus";
 import { createSqlUnknownObjectHighlights, refreshSqlUnknownObjectHighlights } from "@/lib/editor/codemirrorSqlUnknownObjectHighlights";
-import { QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS, shouldParseQueryEditorSyntax, shouldUseQueryEditorLargeDocumentMode, shouldUseQueryEditorLargeDocumentModeForSize } from "@/lib/editor/queryEditorLargeDocument";
+import { shouldAnalyzeSqlInBackground, QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS, shouldParseQueryEditorSyntax, shouldUseQueryEditorLargeDocumentMode, shouldUseQueryEditorLargeDocumentModeForSize } from "@/lib/editor/queryEditorLargeDocument";
 import { startsQueryEditorRectangularSelection } from "@/lib/editor/queryEditorPointerSelection";
 import { createQueryEditorMultiCursorMouseSelection } from "@/lib/editor/queryEditorMultiCursorMouseSelection";
 import { LARGE_PASTE_HISTORY_USER_EVENT, normalizeQueryEditorPasteText, recoverableNativePasteSuffix, shouldRecoverLargeTauriPaste } from "@/lib/editor/queryEditorLargePaste";
@@ -169,12 +174,21 @@ import { isSchemaAware, isSingleDatabase, supportsPlDebugRoutine, supportsQueryE
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
-import { extractQualifiedIdentifierPartsAt, normalizeLocateCandidate, queryContextObjectRoute, queryTableCandidateAtSqlPosition, resolveQueryContextCandidateDatabase, resolveQueryContextObjectTarget, type QueryContextObjectAction } from "@/lib/sql/queryCursorTableTarget";
+import {
+  extractQualifiedIdentifierPartsAt,
+  normalizeLocateCandidate,
+  queryContextObjectRoute,
+  queryTableCandidateAtSqlPosition,
+  resolveQueryContextCandidateDatabase,
+  resolveQueryContextObjectTarget,
+  type QueryContextObjectAction,
+  type QueryContextObjectTarget,
+} from "@/lib/sql/queryCursorTableTarget";
 import type { SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isMacOS } from "@/lib/backend/platform";
-import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
+import { foldsUnquotedIdentifiers, resolveSqlDialectId, sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 import { kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import type { SqlCompletionColumn, SqlCompletionContext, SqlCompletionReferencedTable } from "@/lib/sql/sqlCompletion";
@@ -233,7 +247,7 @@ const emit = defineEmits<{
   execute: [source: SqlExecutionOverride];
   executeInNewResultTab: [source: SqlExecutionOverride];
   explain: [];
-  exportQuery: [payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[] }];
+  exportQuery: [payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[]; statements?: string[] }];
   save: [];
   clickTable: [target: SqlObjectNavigationTarget];
   viewTableData: [target: SqlObjectNavigationTarget];
@@ -293,8 +307,6 @@ watch(
 
 const executionViewportOwnership = createQueryEditorExecutionViewportOwnership();
 
-let contextMenuDoc: Text | null = null;
-let contextMenuDocText = "";
 const connectionStore = useConnectionStore();
 const settingsStore = useSettingsStore();
 const kingbaseConfig = computed(() => (props.databaseType === "kingbase" && props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined));
@@ -345,6 +357,7 @@ const {
   settingsStore,
   executionViewportOwnership,
   sqlStatementParameterOptions,
+  statementCache: () => executableStatementRangeCache,
   supportsMultiRangeExecution: () => queryEditorSelectionLanguage() === "sql" && (!props.databaseType || supportsExecutionTargetPicker(props.databaseType) || props.databaseType === "mongodb"),
   setPreviewRange,
   emitExecutionRequest,
@@ -405,7 +418,8 @@ const executableSql = ref("");
 const previewContextSql = ref("");
 interface StructurePeekPanelState {
   id: string;
-  target: SqlObjectNavigationTarget;
+  tableId: string;
+  target: QueryContextObjectTarget;
   columns: ColumnInfo[];
   ddl?: string;
   minimized?: boolean;
@@ -417,6 +431,7 @@ interface StructurePeekPanelState {
 }
 
 const structurePeekPanels = ref<StructurePeekPanelState[]>([]);
+const exactContextIdentifiers = computed(() => foldsUnquotedIdentifiers(sqlSemanticDialectFor({ databaseType: props.databaseType })));
 let structurePeekRequestSeq = 0;
 let structurePeekCascadeSeq = 0;
 
@@ -456,9 +471,10 @@ async function loadStructurePeekColumns(panelId: string, requestId: number, targ
       schema,
       tableName: target.name,
       catalog: props.catalog,
+      clientSessionId: props.clientSessionId,
       objectType: sqlObjectNavigationSourceKind(target),
     };
-    const { value } = await loadObjectMetadataFacet(objectMetadataRequest, "columns", () => api.getColumns(props.connectionId!, database, schema, target.name, props.catalog, props.clientSessionId));
+    const { value } = await loadObjectMetadataFacet(objectMetadataRequest, "columns", () => tableReads.getColumns(props.connectionId!, database, schema, target.name, props.catalog, props.clientSessionId));
     const current = structurePeekPanels.value.find((item) => item.id === panelId && item.requestId === requestId);
     if (!current) return;
     current.columns = value;
@@ -473,14 +489,26 @@ async function loadStructurePeekColumns(panelId: string, requestId: number, targ
   }
 }
 
-async function openTableStructurePeek(target: SqlObjectNavigationTarget, preview?: { ddl: string; catalog?: string }) {
+async function openTableStructurePeek(target: QueryContextObjectTarget, preview?: { ddl: string; catalog?: string }) {
   if (!props.connectionId) return;
   const database = target.database || props.database || "";
   const schema = target.schema ?? props.schema ?? "";
-  const id = preview ? JSON.stringify([props.connectionId, preview.catalog ?? "", database, schema, target.name]) : structurePeekPanelId(props.connectionId, database, schema, target.name, props.catalog);
+  const catalog = preview ? preview.catalog : props.catalog;
+  const tableIdFor = (name: string, owner: string) => JSON.stringify([props.connectionId, catalog ?? "", database, owner, name]);
+  const tableId = tableIdFor(target.name, schema);
+  const id = preview ? `ddl:${tableId}` : exactContextIdentifiers.value ? tableId : structurePeekPanelId(props.connectionId, database, schema, target.name, catalog);
   const existing = structurePeekPanels.value.find((item) => item.id === id);
   if (existing) {
     bringStructurePeekToFront(existing.id);
+    // A cold panel uses the SQL spelling until metadata supplies the stored casing.
+    // Never transfer a comment between two differently resolved tables.
+    if (target.comment?.trim()) {
+      const reference = target.commentReference;
+      if (existing.tableId === tableId || (reference && existing.tableId === tableIdFor(reference.name, reference.schema ?? schema))) {
+        existing.tableId = tableId;
+        existing.target.comment = target.comment;
+      }
+    }
     if (preview) {
       existing.ddl = preview.ddl;
       existing.minimized = false;
@@ -502,6 +530,7 @@ async function openTableStructurePeek(target: SqlObjectNavigationTarget, preview
   const cascadeIndex = structurePeekCascadeSeq++;
   const panel: StructurePeekPanelState = {
     id,
+    tableId,
     target: { ...target, database, schema: schema || target.schema },
     columns: [],
     ddl: preview?.ddl,
@@ -583,7 +612,7 @@ function insertStructurePeekValue(panel: StructurePeekPanelState, value: string,
   rememberFocusedQueryEditorView(targetView);
 }
 
-const contextObjectTarget = ref<SqlObjectNavigationTarget | null>(null);
+const contextObjectTarget = ref<QueryContextObjectTarget | null>(null);
 const contextObjectOrigin = ref<SqlImportTableOriginContext | null>(null);
 const contextObjectIsRoutineCall = ref(false);
 
@@ -607,7 +636,10 @@ interface EditorGestureEvent extends Event {
 
 const codeMirrorRuntime = createQueryEditorCodeMirrorRuntime();
 const largeDocumentMode = ref(shouldUseQueryEditorLargeDocumentMode(props.modelValue));
-const boundedEditorAnalysisEnabled = () => largeDocumentMode.value;
+const boundedEditorAnalysisEnabled = () => {
+  const doc = view.value?.state.doc;
+  return doc ? shouldAnalyzeSqlInBackground(doc.length, doc.lines) : largeDocumentMode.value || shouldAnalyzeSqlInBackground(props.modelValue.length, 1);
+};
 const syntaxParsingEnabled = ref(shouldParseQueryEditorSyntax(props.modelValue.length));
 
 let previewContextRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -665,11 +697,8 @@ const {
   sqlCompletionDialectOptions,
   getEditorSqlCompletionContext,
   ensureColumnsForTable,
-  cachedColumnsByTable,
   completionCacheKey,
   usesOracleSessionCompletionColumns,
-  cachedCompletionObjectsByScope,
-  loadedColumnsByTable,
   findExactSemanticDiagnosticTable,
   isMissingTableMetadataError,
   getInsertValueHintTableColumns,
@@ -691,14 +720,13 @@ const { resolveSqlHoverTooltip } = useQueryEditorHover({
   semanticCompletionEnabled: SEMANTIC_SQL_COMPLETION_ENABLED,
   maxCompletionTables: MAX_COMPLETION_TABLES,
 });
-const pointerInteractions = useQueryEditorPointer({ props, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
+const pointerInteractions = useQueryEditorPointer({ props, getInputHandler: () => codeMirrorRuntime.editorViewModule?.EditorView.inputHandler, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
 const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag, endNativeSelectionDrag } = pointerInteractions;
 const tableDrop = useQueryEditorTableDrop({ props, view, editorRef, settingsStore });
 const { hasDroppedTableReference, insertDroppedTableReference, queryEditorDropCaret, queryEditorDropCaretStyle, showQueryEditorDropCaretAt, hideQueryEditorDropCaret, registerTableReferenceDropListener, unregisterTableReferenceDropListener } = tableDrop;
 const objectNavigation = useQueryEditorObjectNavigation({
   props,
   view,
-  editorRef,
   settingsStore,
   connectionStore,
   metadata: completionMetadata,
@@ -710,7 +738,7 @@ const objectNavigation = useQueryEditorObjectNavigation({
   endNativeSelectionDrag,
   emit,
 });
-const { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown } = objectNavigation;
+const { clearTableNavigationHover, updateTableNavigationHover, isObjectNavigationContextMenu, onEditorMouseDown } = objectNavigation;
 
 const zoomCommitScheduler = createEditorZoomCommitScheduler((fontSize) => {
   if (settingsStore.editorSettings.fontSize === fontSize) return;
@@ -938,12 +966,7 @@ function insertLineBelow(currentView: EditorViewType): boolean {
 }
 
 function currentEditorDocText(currentView: EditorViewType): string {
-  const doc = currentView.state.doc;
-  if (contextMenuDoc !== doc) {
-    contextMenuDoc = doc;
-    contextMenuDocText = doc.toString();
-  }
-  return contextMenuDocText;
+  return sqlDocumentText(currentView.state.doc);
 }
 
 function syncEditorSelectionState(currentView: EditorViewType) {
@@ -1116,11 +1139,11 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
   // Right-click must stay instant: resolve from completion/tree caches and keep the legacy table fallback when metadata is unavailable.
   // Connection-root-schema engines (Oracle) key those caches by schema while the tab carries the
   // service name as its database, so align the candidate first or views resolve as tables (#15752).
-  const databaseCandidate = resolveQueryContextCandidateDatabase(parsedCandidate, connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, parsedCandidate.database, MAX_COMPLETION_TABLES));
+  const databaseCandidate = exactContextIdentifiers.value ? parsedCandidate : resolveQueryContextCandidateDatabase(parsedCandidate, connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, parsedCandidate.database, MAX_COMPLETION_TABLES));
   const candidate = normalizeLocateCandidate(databaseCandidate, connectionStore.treeNodes, connectionStore.getConfig(props.connectionId));
   const tables = connectionStore.lookupLocalCompletionTables(candidate.connectionId, candidate.database, candidate.tableName, MAX_COMPLETION_TABLES, candidate.schema, props.catalog);
   const preferredSchema = props.schema ?? connectionStore.getConfig(props.connectionId)?.default_schema;
-  const resolved = resolveQueryContextObjectTarget(candidate, tables, preferredSchema);
+  const resolved = resolveQueryContextObjectTarget(candidate, tables, preferredSchema, exactContextIdentifiers.value);
   contextObjectTarget.value = {
     ...resolved,
     ...(nameQuoted ? { nameQuoted: true } : {}),
@@ -1211,7 +1234,9 @@ async function contextMenuExportSql(): Promise<string> {
 async function exportQueryFromContextMenu(format: "csv" | "xlsx" | "txt") {
   const sql = await contextMenuExportSql();
   if (!sql.trim()) return;
-  emit("exportQuery", { sql, format, columnComments: undefined });
+  // A selection holding several statements exports each one to its own file.
+  const statements = splitContextMenuExportStatements(selectedSql.value, statementDatabaseType(), sqlStatementParameterOptions());
+  emit("exportQuery", { sql, format, columnComments: undefined, statements: statements.length ? statements : undefined });
 }
 
 // 与「执行」使用同一套候选解析：选区优先，否则取 position（右键点击处）/ 光标处的单条语句。
@@ -1279,6 +1304,23 @@ async function requestPreviewChanges(stackSql?: string) {
   }
 }
 
+function revealShortPastedDocument(editor: EditorViewType) {
+  documentState.cancelEditorViewportRestore();
+  const { doc, selection } = editor.state;
+  editor.requestMeasure({
+    key: revealShortPastedDocument,
+    read: (current) => {
+      if (view.value !== current || current.state.doc !== doc || !current.state.selection.eq(selection)) return false;
+      // scrollPastEnd leaves enough bottom padding to hide the first rows even when all the SQL fits.
+      const documentHeight = current.contentHeight - current.documentPadding.bottom;
+      return documentHeight <= current.scrollDOM.clientHeight * current.scaleY;
+    },
+    write: (fits, current) => {
+      if (fits) current.scrollDOM.scrollTop = 0;
+    },
+  });
+}
+
 // See queryEditorPasteCaretResync.ts for why this nudge is needed (WebKit-only caret bug).
 function resyncCaretAfterPaste(view: EditorViewType) {
   const EditorSelection = codeMirrorRuntime.codeMirrorEditorSelection;
@@ -1331,6 +1373,7 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
   const insertedText = normalizeQueryEditorPasteText(eventText);
   const insertedFrom = selection.from;
   const insertedTo = insertedFrom + insertedText.length;
+  const replacedDocument = insertedFrom === 0 && selection.to === currentView.state.doc.length;
   const pasteStartedAt = Date.now();
   currentView.dispatch({
     changes: { from: selection.from, to: selection.to, insert: insertedText },
@@ -1340,6 +1383,8 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
     annotations: Transaction.time.of(pasteStartedAt),
     userEvent: LARGE_PASTE_HISTORY_USER_EVENT,
   });
+  const { doc: pastedDoc, selection: pastedSelection } = currentView.state;
+  if (replacedDocument) revealShortPastedDocument(currentView);
 
   void readTextFromClipboard()
     .then((nativeText) => {
@@ -1348,6 +1393,8 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
       if (currentView.state.doc.sliceString(insertedFrom, insertedTo) !== insertedText) return;
       const currentSelection = currentView.state.selection.main;
       const selectionRemainedAtPasteEnd = currentSelection.empty && currentSelection.head === insertedTo;
+      // A fast suffix invalidates the pending measurement of the prefix. Respect intervening edits and cursor movement.
+      const remeasure = replacedDocument && currentView.state.doc === pastedDoc && currentView.state.selection.eq(pastedSelection);
       currentView.dispatch({
         changes: { from: insertedTo, insert: suffix },
         ...(selectionRemainedAtPasteEnd ? { selection: { anchor: insertedTo + suffix.length } } : {}),
@@ -1355,6 +1402,7 @@ function recoverLargeTauriPaste(event: ClipboardEvent, currentView: EditorViewTy
         annotations: Transaction.time.of(pasteStartedAt),
         userEvent: LARGE_PASTE_HISTORY_USER_EVENT,
       });
+      if (remeasure) revealShortPastedDocument(currentView);
     })
     .catch(() => {});
   return true;
@@ -1532,7 +1580,7 @@ const contextMenuActions: QueryEditorContextMenuActions = {
       void launchPlDebug({ ...connectionTarget, schema: schema ?? props.schema, objectName: name, objectType });
       return;
     }
-    void launchPlDebugAnonymous({ ...connectionTarget, selectedText, documentText: currentView.state.doc.toString() });
+    void launchPlDebugAnonymous({ ...connectionTarget, selectedText, documentText: sqlDocumentText(currentView.state.doc) });
   },
   executeFromContextMenu,
   executeAllFromContextMenu,
@@ -1623,7 +1671,8 @@ function runSqlShortcutAction(action: ReturnType<typeof enabledSqlShortcutAction
     selected = resolveSqlShortcutTableToken(line.text, { from: localHead, to: localHead, empty: true, head: localHead }, resolveSqlDialectId(sqlCompletionDialectOptions()));
   }
   if (!selected) return false;
-  const sql = buildSqlShortcutExecutionSql(action, selected, props.databaseType);
+  // Generated keywords must agree with the formatter's keyword case (#17301).
+  const sql = buildSqlShortcutExecutionSql(action, selected, props.databaseType, settingsStore.editorSettings.sqlFormatter.keywordCase);
   emitExecutionRequest(sql);
   return true;
 }
@@ -1639,13 +1688,13 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
   const capsLockShiftBindings: CapsLockShiftShortcutBinding[] = [];
   const binding = (shortcut: string, run: (view: EditorViewType) => boolean, preventDefault = true) => {
     if (!shortcut) return [];
-    if (needsCapsLockShiftGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault });
+    if (needsCapsLockGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault });
     return [{ key: shortcutToCodeMirrorKey(shortcut), preventDefault, run }];
   };
   // 大小写类快捷键用 `KeyBinding.any` 按物理键位匹配，而 `any` 只在 keymap 名字探测全部失败后才运行：
   // Caps Lock 开启时 Alt+Shift+U 会先被 Alt-u 抢走，所以它们也要进 Caps Lock 处理器。
   const selectionCaseBindings = (shortcut: string, run: (view: EditorViewType) => boolean) => {
-    if (shortcut && needsCapsLockShiftGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault: true });
+    if (shortcut && needsCapsLockGuard(shortcut)) capsLockShiftBindings.push({ shortcut, run, preventDefault: true });
     return createQueryEditorSelectionCaseShortcutBindings(shortcut, run);
   };
   // Keep the shortcut on the shared execution-mode path (selection priority + configured cursor/all target),
@@ -1666,14 +1715,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
         (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
         () => !props.isExecuting,
       );
-  const executeInNewResultTabBindings = props.hideExecutionControls
-    ? []
-    : createQueryEditorExecutionShortcutBindings(
-        shortcuts.executeSqlInNewResultTab,
-        requestExecuteInNewResultTab,
-        (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
-        () => !props.isExecuting,
-      );
+  const executeInNewResultTabBindings = props.hideExecutionControls ? [] : createQueryEditorExecutionShortcutBindings(shortcuts.executeSqlInNewResultTab, requestExecuteInNewResultTab, (currentView) => shouldBlockExecutionShortcut(undefined, currentView, true));
   const explainBindings = props.enableExplainShortcut
     ? createQueryEditorExecutionShortcutBindings(
         shortcuts.explainSql,
@@ -1753,6 +1795,9 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           key: "Space",
           run: toggleSelectedBatchColumnSelection,
         },
+        // Let an explicit completion key win against edit commands while the
+        // list is open. A declined or pending list leaves the normal key action.
+        ...createQueryEditorCompletionShortcutBindings(shortcuts.acceptCompletion, (view) => acceptCompletionOrNextSnippetField(view, true)),
         ...binding(shortcuts.find, openSearch),
         ...binding(shortcuts.gotoLine, openGotoLine),
         ...binding(shortcuts.goToLastEditLocation, (currentView) => lastEditLocations?.goBack(currentView) ?? false),
@@ -1853,6 +1898,19 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
         preventDefault: false,
       })),
     ),
+    // Some macOS layouts use Shift to type "/". Give explicit keybindings first
+    // chance to handle that chord before using it for the default line comment.
+    shortcuts.toggleLineComment === "Mod+/" && isMacOS() && codeMirrorRuntime.editorViewModule
+      ? (Prec?.lowest(
+          codeMirrorRuntime.editorViewModule.EditorView.domEventHandlers({
+            keydown(event, currentView) {
+              if (event.defaultPrevented || event.isComposing || event.key !== "/" || !event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey) return false;
+              if (!event.code || event.code === "Slash" || event.code === "NumpadDivide") return false;
+              return codeMirrorRuntime.codeMirrorToggleLineComment?.(currentView) ?? false;
+            },
+          }),
+        ) ?? [])
+      : [],
   ];
 }
 
@@ -1969,7 +2027,7 @@ const vimDbxActionHandlers: Partial<Record<ShortcutActionId, (currentView: Edito
     return true;
   },
   executeSqlInNewResultTab: (currentView) => {
-    if (props.hideExecutionControls || shouldBlockExecutionShortcut(undefined, currentView)) return true;
+    if (props.hideExecutionControls || shouldBlockExecutionShortcut(undefined, currentView, true)) return true;
     requestExecuteInNewResultTab();
     return true;
   },
@@ -2076,19 +2134,23 @@ async function expandSelectStar(target = selectStarExpansionTarget.value) {
   if (!currentView || props.readOnly) return;
   if (!target) return;
 
-  const originalDocument = currentView.state.doc.toString();
+  const originalDocument = sqlDocumentText(currentView.state.doc);
+  // A wide join can exceed the shared cache capacity before all its
+  // references finish loading. Hold this operation's results directly.
+  const generation = completionMetadata.generation;
+  let loaded: SqlCompletionColumn[][];
   try {
-    await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference)));
+    loaded = await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference)));
   } catch (error) {
     console.warn("expandSelectStar: failed to load columns", error);
     toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
     return;
   }
 
-  if (view.value !== currentView || currentView.state.doc.toString() !== originalDocument || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
+  if (generation !== completionMetadata.generation || completionMetadata.invalidated || view.value !== currentView || sqlDocumentText(currentView.state.doc) !== originalDocument || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
   const columnsByReference = new Map<string, SqlCompletionColumn[]>();
-  for (const reference of target.references) {
-    const columns = cachedColumnsByTable.get(completionCacheKey(reference));
+  for (const [index, reference] of target.references.entries()) {
+    const columns = loaded[index];
     const expansionColumns = columns?.length ? columns : target.references.length === 1 ? resultColumnsForSelectStar(target, originalDocument) : [];
     if (expansionColumns.length === 0) {
       toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
@@ -2099,6 +2161,7 @@ async function expandSelectStar(target = selectStarExpansionTarget.value) {
   const expansion = buildSelectStarExpansion(target.context, columnsByReference, props.dialect, target.qualifierSql, props.databaseType, {
     autoAliasTables: settingsStore.editorSettings.autoAliasTables,
     qualifyColumnCompletions: settingsStore.editorSettings.qualifyColumnCompletions,
+    quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
   });
   if (!expansion) {
     toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
@@ -2116,6 +2179,7 @@ async function expandSelectStar(target = selectStarExpansionTarget.value) {
 
 const { sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnostics, setSemanticDiagnostics, clearScheduledSemanticDiagnostics, invalidateSemanticDiagnosticsForDocumentChange, shouldSkipSqlSemanticDiagnostics, scheduleSemanticDiagnostics, loadSqlUnknownObjectSpans } =
   useQueryEditorDiagnostics({
+    duplicateColumnMessage: (name) => t("grid.duplicateColumnHint", { name }),
     props,
     view,
     settingsStore,
@@ -2156,8 +2220,12 @@ const { sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnos
       get cachedTables() {
         return completionMetadata.cachedTables;
       },
-      cachedColumnsByTable,
-      loadedColumnsByTable,
+      get cachedColumnsByTable() {
+        return completionMetadata.cachedColumnsByTable;
+      },
+      get loadedColumnsByTable() {
+        return completionMetadata.loadedColumnsByTable;
+      },
       usesOracleSessionCompletionColumns,
       findExactSemanticDiagnosticTable,
       completionCacheKey,
@@ -2180,6 +2248,7 @@ async function formatCurrentSql() {
   const source = originalState.sliceDoc(from, to);
   if (!source.trim()) return;
   const formatDialect = props.formatDialect ?? props.dialect ?? "generic";
+  const formatterOwner = `query-editor-format:${props.tabId ?? "current"}`;
 
   try {
     let formatted: string;
@@ -2213,9 +2282,15 @@ async function formatCurrentSql() {
           // contract for format-on-save, which must never fail), which turned
           // this command into a silent no-op. A thrown error reaches the
           // `formatError` toast below.
-          formatted = await formatSqlText(source, formatDialect, settingsStore.editorSettings.sqlFormatter, (diagnostic) => {
-            formatDiagnostic = diagnostic;
-          });
+          formatted = await formatSqlText(
+            source,
+            formatDialect,
+            settingsStore.editorSettings.sqlFormatter,
+            (diagnostic) => {
+              formatDiagnostic = diagnostic;
+            },
+            formatterOwner,
+          );
         }
       }
     }
@@ -2227,7 +2302,14 @@ async function formatCurrentSql() {
     // The semantic mapper's contract is SQL-only. Mongo shell, Elasticsearch,
     // JSON, and XML keep the replacement selection behavior used before the
     // SQL caret-preservation fix.
-    const replacementSelection = formattedAsSql ? mapQueryEditorFormatSelection(source, formatted, { anchor: selection.anchor - from, head: selection.head - from }, formatDialect) : formatsSelection ? { anchor: 0, head: formatted.length } : { anchor: formatted.length, head: formatted.length };
+    const replacementSelection = formattedAsSql
+      ? settingsStore.editorSettings.sqlFormatter.layoutStyle === "datagrip"
+        ? await mapDataGripSelectionUsingWorker(source, formatted, { anchor: selection.anchor - from, head: selection.head - from }, formatDialect, formatterOwner)
+        : mapQueryEditorFormatSelection(source, formatted, { anchor: selection.anchor - from, head: selection.head - from }, formatDialect)
+      : formatsSelection
+        ? { anchor: 0, head: formatted.length }
+        : { anchor: formatted.length, head: formatted.length };
+    if (view.value !== currentView || currentView.state !== originalState || currentView.state.sliceDoc(from, to) !== source) return;
     currentView.dispatch({
       changes: { from, to, insert: formatted },
       selection: { anchor: from + replacementSelection.anchor, head: from + replacementSelection.head },
@@ -2417,7 +2499,8 @@ function flushImeComposition() {
 function defaultKeymapExtension() {
   if (!codeMirrorRuntime.editorViewModule || !codeMirrorRuntime.codeMirrorDefaultKeymap || !codeMirrorRuntime.codeMirrorToggleBlockComment) return [];
   return codeMirrorRuntime.editorViewModule.keymap.of(
-    defaultKeymapForGlobalShortcuts(codeMirrorRuntime.codeMirrorDefaultKeymap, settingsStore.editorSettings.shortcuts).filter((item) => item.run !== codeMirrorRuntime.codeMirrorToggleBlockComment && item.run !== codeMirrorRuntime.codeMirrorToggleLineComment),
+    // CodeMirror binds Mod-/ to its generic toggleComment, separately from toggleLineComment.
+    defaultKeymapForGlobalShortcuts(codeMirrorRuntime.codeMirrorDefaultKeymap, settingsStore.editorSettings.shortcuts).filter((item) => item.key !== "Mod-/" && item.run !== codeMirrorRuntime.codeMirrorToggleBlockComment && item.run !== codeMirrorRuntime.codeMirrorToggleLineComment),
   );
 }
 
@@ -2497,7 +2580,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
     });
     lastEditLocations = lastEditLocationRuntime;
     const initialSettings = settingsStore.editorSettings;
-    const theme = await loadEditorTheme(initialSettings.theme, editorThemeAppearance(), resolveEditorThemeColors(initialSettings), themePalette.value);
+    const theme = await loadSqlEditorTheme(initialSettings.theme, editorThemeAppearance(), resolveEditorThemeColors(initialSettings), themePalette.value);
     if (initialSettings.vimModeEnabled) {
       await ensureCodeMirrorVim();
     }
@@ -2536,6 +2619,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           if (props.hideExecutionControls || settingsStore.editorSettings.executeMode !== "current" || queryEditorSelectionLanguage() !== "sql" || !supportsExecutionTargetPicker(props.databaseType)) return transaction;
           return keepQueryEditorPasteCaretOnLastContentLine(transaction);
         }),
+        searchMatchSelection,
         cmSearch({
           top: true,
           createPanel: () => {
@@ -2576,7 +2660,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         createSqlBlockFoldService(() => props.databaseType, statementBoundaries.foldRangeForState),
         drawSelection(),
         editorClipboardLineEndingsExtension(EditorView),
-        trimmedSelectionLayer(),
+        trimmedSelectionLayer((update) => update.transactions.some((transaction) => transaction.effects.some((effect) => effect.is(refreshInsertValueHintsEffect)))),
         selectionMatchOccurrences(),
         dropCursor(),
         props.readOnly ? [] : scrollPastEnd(),
@@ -2659,6 +2743,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         }),
         initializedRuntime.previewRangeComp.of(sqlExtensions.buildPreviewRangeExtension()),
         sqlExtensions.buildResultSourceRangeExtension(),
+        objectNavigation.buildNavigationHoverExtension(),
         Prec.highest(
           keymap.of([
             { key: "'", run: handleSqlSingleQuote },
@@ -2712,6 +2797,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             rememberFocusedQueryEditorView(update.view);
           }
           if (update.docChanged) {
+            recordSqlDocumentChange(update.startState.doc, update.state.doc, update.changes);
             completion.invalidateRequests();
             updateLargeDocumentMode(update.view);
             searchPanelRef.value?.scheduleDocumentSearchUpdate();
@@ -2735,12 +2821,15 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                   insertedText += inserted.toString();
                   removedText += update.startState.doc.sliceString(fromA, toA);
                 });
-                // Recasing a keyword replaces the whole word, but the user only typed a space.
+                // The recase transaction replaces a word even though the user typed only Space.
                 const recasedOnSpace = update.transactions.every((tr) => !tr.docChanged || tr.annotation(keywordRecasedOnSpace));
-                scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText);
+                const confirmedSqlServerKeyword = recasedOnSpace && props.databaseType === "sqlserver" && settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion;
+                scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText, confirmedSqlServerKeyword);
               }
             }
             if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) {
+              const previousSelection = update.startState.selection.main;
+              if (previousSelection.from === 0 && previousSelection.to === update.startState.doc.length) revealShortPastedDocument(update.view);
               resyncCaretAfterPaste(update.view);
             }
           }
@@ -2852,6 +2941,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         // History commands can skip state filters. Check before applying any
         // part of the batch so a rejected edit cannot also advance history.
         if (!documentState.isSyncingDocument() && transactions.some((tr) => tr.docChanged && tr.startState.readOnly)) return;
+        for (const transaction of transactions) recordSqlRegionDocumentChange(transaction);
         currentView.update(transactions);
       },
       onReady() {
@@ -2902,8 +2992,6 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         syncEditorFontCssVars(liveFontSize.value, initialSettings.fontFamily);
         syncEditorDiagnosticCssVars();
         registerTableReferenceDropListener();
-        completionMetadata.cachedTables = [];
-        cachedCompletionObjectsByScope.clear();
         scheduleSemanticDiagnostics();
         if (props.autoFocus) {
           // Query tabs opt in; shared editor instances must preserve the surrounding UI focus.
@@ -2917,7 +3005,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           if (!view.value || !initializedRuntime.codeMirrorTheme) return;
           const settings = settingsStore.editorSettings;
           const themeColors = resolveEditorThemeColors(settings);
-          const themeExt = await loadEditorTheme(settings.theme, editorThemeAppearance(), themeColors, themePalette.value);
+          const themeExt = await loadSqlEditorTheme(settings.theme, editorThemeAppearance(), themeColors, themePalette.value);
           view.value.dispatch({
             effects: [initializedRuntime.codeMirrorTheme.reconfigure(themeExt)],
           });
@@ -2946,7 +3034,7 @@ watch(
     const currentView = view.value;
     const doc = currentView.state.doc;
     const position = currentView.state.selection.main.head;
-    if (!(await shouldTriggerSqlCompletionForPosition(doc.toString(), position))) {
+    if (!(await shouldTriggerSqlCompletionForPosition(sqlDocumentText(doc), position))) {
       if (view.value === currentView && currentView.state.doc === doc && currentView.state.selection.main.head === position && settingsStore.editorSettings.completionTriggerMode === newMode) codeMirrorRuntime.codeMirrorCloseCompletion(currentView);
     }
   },
@@ -3082,53 +3170,18 @@ function prefetchCompletionTablesIfEnabled() {
   if (props.prefetchCompletion) void completionMetadata.prefetchCompletionTables();
 }
 
-watch(
-  () => props.connectionId,
-  () => {
-    completion.invalidateRequests();
-    refreshCompletionCache();
-    prefetchCompletionTablesIfEnabled();
-    setSemanticDiagnostics([]);
-    scheduleSemanticDiagnostics();
-  },
-);
+watch([() => props.connectionId, () => props.database, () => props.catalog, () => props.schema], () => {
+  completion.invalidateRequests();
+  refreshCompletionCache();
+  prefetchCompletionTablesIfEnabled();
+  setSemanticDiagnostics([]);
+  scheduleSemanticDiagnostics();
+});
 
 watch(
-  () => props.database,
-  () => {
-    completion.invalidateRequests();
-    refreshCompletionCache();
-    prefetchCompletionTablesIfEnabled();
-    setSemanticDiagnostics([]);
-    scheduleSemanticDiagnostics();
-  },
-);
-
-watch(
-  () => props.catalog,
-  () => {
-    completion.invalidateRequests();
-    refreshCompletionCache();
-    prefetchCompletionTablesIfEnabled();
-    setSemanticDiagnostics([]);
-    scheduleSemanticDiagnostics();
-  },
-);
-
-watch(
-  () => props.schema,
-  () => {
-    completion.invalidateRequests();
-    refreshCompletionCache();
-    prefetchCompletionTablesIfEnabled();
-    setSemanticDiagnostics([]);
-    scheduleSemanticDiagnostics();
-  },
-);
-
-watch(
-  () => connectionStore.completionCacheRevision(props.connectionId, props.database),
-  () => {
+  () => completionMetadata.invalidated,
+  (invalidated) => {
+    if (!invalidated) return;
     completion.invalidateRequests();
     refreshCompletionCache();
     setSemanticDiagnostics([]);
@@ -3138,7 +3191,7 @@ watch(
 
 prefetchCompletionTablesIfEnabled();
 
-watch([() => props.clientSessionId, () => props.completionContextVersion], () => {
+watch([() => props.clientSessionId, () => props.completionContextVersion, () => props.connectionId && connectionStore.getConfig(props.connectionId)?.username], () => {
   completion.invalidateRequests();
   refreshCompletionCache();
   setSemanticDiagnostics([]);
@@ -3249,7 +3302,7 @@ async function applyEditorAppearance() {
   syncEditorFontCssVars(liveFontSize.value, ss.fontFamily);
   syncEditorDiagnosticCssVars();
   const themeColors = resolveEditorThemeColors(ss);
-  const [themeExt, , vimCommands] = await Promise.all([loadEditorTheme(ss.theme, editorThemeAppearance(), themeColors, themePalette.value), ss.vimModeEnabled ? ensureCodeMirrorVim() : Promise.resolve(false), ss.vimModeEnabled ? loadVimConfig() : Promise.resolve([])]);
+  const [themeExt, , vimCommands] = await Promise.all([loadSqlEditorTheme(ss.theme, editorThemeAppearance(), themeColors, themePalette.value), ss.vimModeEnabled ? ensureCodeMirrorVim() : Promise.resolve(false), ss.vimModeEnabled ? loadVimConfig() : Promise.resolve([])]);
   if (
     !view.value ||
     !codeMirrorRuntime.codeMirrorTheme ||
@@ -3350,15 +3403,12 @@ watch(
 );
 
 watch(
-  () => settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled,
-  (enabled) => {
+  () => settingsStore.editorSettings.sqlSemanticDiagnosticsMode,
+  () => {
     if (props.databaseType === "redis" || props.databaseType === "mongodb" || props.databaseType === "victoriametrics") return;
-    if (!shouldSkipSqlSemanticDiagnostics() && enabled) {
-      scheduleSemanticDiagnostics(0);
-      return;
-    }
     clearScheduledSemanticDiagnostics();
     setSemanticDiagnostics([]);
+    if (!shouldSkipSqlSemanticDiagnostics()) scheduleSemanticDiagnostics(0);
   },
 );
 
@@ -3558,7 +3608,7 @@ function toggleLineCommentAndAdvance(currentView: EditorViewType): boolean {
 function foldAllForView(currentView: EditorViewType): boolean {
   const command = codeMirrorRuntime.codeMirrorFoldAll;
   if (!command) return false;
-  if (!shouldUseQueryEditorLargeDocumentModeForSize(currentView.state.doc.length, currentView.state.doc.lines)) return command(currentView);
+  if (!shouldAnalyzeSqlInBackground(currentView.state.doc.length, currentView.state.doc.lines)) return command(currentView);
   const expectedDoc = currentView.state.doc;
   void statementBoundaries.ensureStatementCache(currentView.state).then((result) => {
     if (!result || view.value !== currentView || currentView.state.doc !== expectedDoc) return;
@@ -3577,8 +3627,8 @@ function unfoldAll(): boolean {
   return codeMirrorRuntime.codeMirrorUnfoldAll?.(view.value) ?? false;
 }
 
-function shouldBlockExecutionShortcut(event?: KeyboardEvent, currentView: EditorViewType | null = view.value): boolean {
-  if (props.isExecuting) return true;
+function shouldBlockExecutionShortcut(event?: KeyboardEvent, currentView: EditorViewType | null = view.value, newResult = false): boolean {
+  if (props.isExecuting && !newResult && !(event && isExecuteSqlInNewResultTabShortcut(event, settingsStore.editorSettings.shortcuts))) return true;
   if (event?.repeat) return true;
   if (event && !event.isComposing && event.keyCode !== 229 && event.key !== "Process") {
     // A stalled IME can drop compositionend; a real key proves it is over.
@@ -3637,6 +3687,10 @@ defineExpose({
           :style="{ [SQL_EDITOR_LINE_HEIGHT_CSS_VAR]: settingsStore.editorSettings.sqlLineHeight }"
           @contextmenu="
             (e: MouseEvent) => {
+              if (isObjectNavigationContextMenu(e)) {
+                e.preventDefault();
+                return;
+              }
               if (view) {
                 syncContextMenuStateAtEvent(view, e);
                 dismissHoverTooltip();
@@ -3659,6 +3713,7 @@ defineExpose({
       :ddl="panel.ddl"
       :insert-enabled="!panel.ddl"
       :table-name="panel.target.name"
+      :table-comment="panel.target.comment"
       :schema="panel.target.schema"
       :columns="panel.columns"
       :loading="panel.loading"
@@ -3691,6 +3746,16 @@ defineExpose({
      document). An out-of-flow host with definite insets is a layout boundary,
      which brings that to about 1 ms. */
   contain: size layout style;
+}
+
+/* CodeMirror keeps extra lines above and below the screen. Let the browser
+   skip layout of their token spans while retaining one line of height.
+   Wrapped rows and rows with widgets need their actual measured height. */
+@supports (content-visibility: auto) and (contain-intrinsic-block-size: auto 1lh) {
+  [data-large-document-mode] :deep(.cm-content:not(.cm-lineWrapping) > .cm-line:not(:has(.cm-widgetBuffer))) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 1lh;
+  }
 }
 
 /* Widen the thumb within a fixed track so hovering cannot reflow the editor. */
@@ -3730,9 +3795,10 @@ defineExpose({
   box-shadow: inset 0 0 0 1px currentColor;
 }
 
-.query-editor--table-navigation-hover :deep(.cm-content),
-.query-editor--table-navigation-hover :deep(.cm-line) {
+:deep(.cm-db-object-navigation-hover) {
+  background-color: var(--dbx-editor-selection-background, rgb(148 163 184 / 38%));
   cursor: pointer;
+  text-decoration: underline;
 }
 
 :deep(.cm-db-execution-preview) {
@@ -3945,38 +4011,6 @@ defineExpose({
 </style>
 
 <style>
-[data-sql-structure-hover-content="true"] {
-  scrollbar-color: color-mix(in oklab, var(--foreground) 42%, transparent) color-mix(in oklab, var(--muted) 65%, transparent);
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar {
-  width: 8px;
-  height: 0;
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar:horizontal {
-  display: none;
-  height: 0;
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar-track {
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--muted) 65%, transparent);
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar-thumb {
-  min-width: 32px;
-  min-height: 32px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: color-mix(in oklab, var(--foreground) 42%, transparent);
-  background-clip: padding-box;
-}
-
-[data-sql-structure-hover-content="true"]::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
 [data-sql-structure-hover-scrollbar="true"] {
   position: relative;
   width: 100%;

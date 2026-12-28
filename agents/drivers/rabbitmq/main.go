@@ -31,6 +31,7 @@ var capabilities = []string{
 	"mq_connect", "mq_test_connection", "mq_topics",
 	"mq_messages", "mq_config", "mq_monitoring", "mq_exchanges",
 	"mq_client_connections", "mq_user_permissions", "mq_policies",
+	"mq_management_auth",
 }
 
 var allVhostsUnsupportedMethods = map[string]struct{}{
@@ -150,6 +151,9 @@ func (s *server) dispatch(method string, params jsonObject) (any, bool, error) {
 		return result, false, err
 	case "test_connection":
 		result, err := s.testConnection(params)
+		return result, false, err
+	case "mq_test_endpoints":
+		result, err := s.testEndpoints(params)
 		return result, false, err
 	case "disconnect":
 		s.closeClients()
@@ -297,6 +301,59 @@ func (s *server) testConnection(params jsonObject) (any, error) {
 		"clusterName":   serverString(connection.Properties, "cluster_name"),
 		"platform":      serverString(connection.Properties, "platform"),
 	}, nil
+}
+
+// Test the draft before connect: an AMQP rejection must not hide whether the
+// management account can read queues in the selected virtual host (or vice versa).
+func (s *server) testEndpoints(params jsonObject) (any, error) {
+	config := connectionObject(params)
+	timeout := durationMilliseconds(config, "connect_timeout_ms", defaultHandshakeTimeout)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	type probe struct {
+		management bool
+		info       any
+		err        error
+	}
+	// Both probes can finish even if the transient agent's deadline has passed.
+	results := make(chan probe, 2)
+	go func() {
+		info, err := s.testConnection(params)
+		results <- probe{info: info, err: err}
+	}()
+	go func() {
+		_, err := managementGetPage(config, managementListPath(nil, config, "queues"), managementPageRequest{Page: 1, PageSize: 1})
+		results <- probe{management: true, err: err}
+	}()
+
+	timedOut := fmt.Errorf("connection timed out after %s", timeout)
+	amqpProbe := probe{err: timedOut}
+	managementErr := timedOut
+wait:
+	for pending := 2; pending > 0; pending-- {
+		select {
+		case result := <-results:
+			if result.management {
+				managementErr = result.err
+			} else {
+				amqpProbe = result
+			}
+		case <-timer.C:
+			break wait
+		}
+	}
+	if amqpProbe.err != nil || managementErr != nil {
+		return nil, fmt.Errorf("AMQP: %s\nManagement API: %s", probeStatus(amqpProbe.err), probeStatus(managementErr))
+	}
+	return amqpProbe.info, nil
+}
+
+func probeStatus(err error) string {
+	if err == nil {
+		return "OK"
+	}
+	return normalizeErrorMessage(err)
 }
 
 func (s *server) closeClients() {

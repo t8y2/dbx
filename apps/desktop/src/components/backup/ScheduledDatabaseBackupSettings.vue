@@ -50,6 +50,7 @@ const {
   runs,
   activeScheduleIds,
   activeRunIds,
+  runStatus,
   cancellingRunIds,
   activeRuns,
   heartbeat,
@@ -67,6 +68,7 @@ const {
   cancelRun,
 } = useScheduledDatabaseBackups();
 const desktop = isTauriRuntime();
+const desktopBackupRunning = computed(() => desktop && activeRuns.value.some((run) => run.desktopFallback));
 const backgroundEnabled = ref(false);
 const backgroundBusy = ref(false);
 onMounted(async () => {
@@ -139,7 +141,7 @@ const historyConnectionId = ref("");
 const historyConnectionPickerOpen = ref(false);
 const historyConnectionSearch = ref("");
 const historyBackupMethod = ref<"all" | ReturnType<typeof runBackupMethod>>("all");
-const historyStatus = ref<"all" | DatabaseBackupRun["status"]>("all");
+const historyStatus = ref<"all" | "queued" | DatabaseBackupRun["status"]>("all");
 
 const sqlConnections = computed(() => connectionStore.connections.filter((connection) => supportsScheduledDatabaseBackup(connection.db_type)));
 const canCreateSchedule = computed(() => sqlConnections.value.length > 0);
@@ -161,7 +163,7 @@ const filteredRuns = computed(() =>
   sortedRuns.value.filter((run) => {
     if (historyConnectionId.value && run.connectionId !== historyConnectionId.value) return false;
     if (historyBackupMethod.value !== "all" && historyBackupMethod.value !== runBackupMethod(run)) return false;
-    return historyStatus.value === "all" || historyStatus.value === run.status;
+    return historyStatus.value === "all" || historyStatus.value === runStatus(run);
   }),
 );
 const selectableFilteredRuns = computed(() => filteredRuns.value.filter((run) => !activeRunIds.has(run.id)));
@@ -428,7 +430,9 @@ function runStatusLabel(status: DatabaseBackupRun["status"]): string {
 }
 
 function displayedRunStatusLabel(run: DatabaseBackupRun): string {
-  return cancellingRunIds.has(run.id) ? t("databaseBackup.cancelling") : runStatusLabel(run.status);
+  if (cancellingRunIds.has(run.id)) return t("databaseBackup.cancelling");
+  const status = runStatus(run);
+  return status === "queued" ? t("exportProgress.queued") : runStatusLabel(status);
 }
 
 function runStatusVariant(status: DatabaseBackupRun["status"]): "default" | "secondary" | "destructive" | "outline" {
@@ -936,7 +940,8 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
     <div class="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
       <div class="min-w-0 space-y-1">
         <Label>{{ t("databaseBackup.backgroundWorker") }}</Label>
-        <p class="text-xs text-muted-foreground">{{ heartbeat ? t("databaseBackup.workerLastSeen", { time: formatDate(heartbeat) }) : t("databaseBackup.workerStarting") }}</p>
+        <p v-if="desktopBackupRunning" class="text-xs font-medium">{{ t("databaseBackup.desktopFallback") }}</p>
+        <p v-else class="text-xs text-muted-foreground">{{ heartbeat ? t("databaseBackup.workerLastSeen", { time: formatDate(heartbeat) }) : t("databaseBackup.workerStarting") }}</p>
         <p v-if="destinationRoot" class="break-all text-xs text-muted-foreground">{{ t("databaseBackup.serverDestination", { path: destinationRoot }) }}</p>
       </div>
       <Switch v-if="desktop" :model-value="backgroundEnabled" :disabled="backgroundBusy" :aria-label="t('databaseBackup.backgroundWorker')" @update:model-value="changeBackground" />
@@ -959,7 +964,7 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             <span class="truncate text-sm font-medium">{{ schedule.name }}</span>
             <Badge variant="outline" class="font-normal">{{ connectionName(schedule.connectionId) }}</Badge>
-            <Badge v-if="activeScheduleIds.has(schedule.id)" variant="secondary" class="font-normal">{{ scheduleCancellationRequested(schedule.id) ? t("databaseBackup.cancelling") : t("databaseBackup.status.running") }}</Badge>
+            <Badge v-if="activeRunForSchedule(schedule.id)" variant="secondary" class="font-normal">{{ displayedRunStatusLabel(activeRunForSchedule(schedule.id)!) }}</Badge>
           </div>
           <div class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span>{{ frequencyLabel(schedule) }}</span>
@@ -1045,6 +1050,7 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
             <SelectTrigger class="w-32" :aria-label="t('databaseBackup.backupStatus')"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{{ t("databaseBackup.allStatuses") }}</SelectItem>
+              <SelectItem value="queued">{{ t("exportProgress.queued") }}</SelectItem>
               <SelectItem value="running">{{ t("databaseBackup.status.running") }}</SelectItem>
               <SelectItem value="success">{{ t("databaseBackup.status.success") }}</SelectItem>
               <SelectItem value="failed">{{ t("databaseBackup.status.failed") }}</SelectItem>
@@ -1093,7 +1099,7 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
                 <span>{{ t("databaseBackup.fileCount", { count: run.files.length }) }}</span>
                 <span v-if="run.error" class="break-all text-destructive">{{ translateBackendError(t, run.error) }}</span>
               </div>
-              <div v-if="activeRunIds.has(run.id)" class="mt-2 flex items-center gap-2">
+              <div v-if="runStatus(run) === 'running'" class="mt-2 flex items-center gap-2">
                 <div class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted" role="progressbar" :aria-label="t('databaseBackup.progress')" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="run.progressPercent ?? 0">
                   <div class="h-full rounded-full bg-primary transition-[width] duration-300" :style="{ width: `${run.progressPercent ?? 0}%` }" />
                 </div>

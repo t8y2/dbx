@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dbx_core::db::duckdb_worker_process::DuckDbWorkerClient;
 use dbx_core::db::duckdb_worker_protocol::{
-    DuckDbWorkerConnectParams, DuckDbWorkerExecuteParams, DuckDbWorkerMethod, DuckDbWorkerRequest, DuckDbWorkerResponse,
+    DuckDbWorkerConnectParams, DuckDbWorkerExecuteParams, DuckDbWorkerMethod, DuckDbWorkerPath, DuckDbWorkerRequest,
+    DuckDbWorkerResponse,
 };
 use dbx_core::query_cancel::{RunningQueries, RunningTaskMetadata};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
@@ -35,6 +36,46 @@ async fn worker_parquet_exports_preserve_rows_and_project_totals() {
 async fn worker_export_snapshots_preserve_values_and_cleanup() {
     let _guard = duckdb_worker_process_test_guard().await;
     export_regressions::run_snapshot_cleanup(PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_process_opens_primary_and_attached_files_read_only() {
+    use dbx_core::models::connection::AttachedDatabaseConfig;
+
+    let _guard = duckdb_worker_process_test_guard().await;
+    let paths = [temp_duckdb_path(), temp_duckdb_path(), temp_duckdb_path()];
+    for path in &paths {
+        let con = duckdb::Connection::open(path).unwrap();
+        con.execute_batch("CREATE TABLE orders AS SELECT 42 AS id").unwrap();
+    }
+    let params = DuckDbWorkerConnectParams {
+        path: DuckDbWorkerPath::ReadOnly(paths[0].to_string_lossy().into_owned()),
+        attached_databases: vec![AttachedDatabaseConfig {
+            name: "archive".into(),
+            path: paths[1].to_string_lossy().into_owned(),
+        }],
+        init_script: None,
+    };
+    let executable = PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver"));
+    let client = DuckDbWorkerClient::open_with_params(Some(executable), params, 4).await.unwrap();
+    client
+        .attach_database(AttachedDatabaseConfig { name: "other".into(), path: paths[2].to_string_lossy().into_owned() })
+        .await
+        .unwrap();
+
+    for table in ["orders", "archive.orders", "other.orders"] {
+        let result = client.execute(None, format!("SELECT id FROM {table}"), None, None, None).await.unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!(42)]]);
+        let error = client
+            .execute(None, format!("INSERT INTO {table} VALUES (99)"), None, None, None)
+            .await
+            .expect_err("file must be read-only");
+        assert!(error.to_lowercase().contains("read-only"), "{error}");
+    }
+    client.shutdown().await;
+    for path in paths {
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -363,7 +404,7 @@ async fn worker_process_exits_when_stdin_closes_during_active_query() {
             "connect",
             DuckDbWorkerMethod::Connect,
             DuckDbWorkerConnectParams {
-                path: db_path.to_string_lossy().to_string(),
+                path: DuckDbWorkerPath::ReadWrite(db_path.to_string_lossy().to_string()),
                 attached_databases: Vec::new(),
                 init_script: None,
             },
@@ -414,9 +455,11 @@ async fn worker_process_is_killed_after_connect_timeout() {
     let client = DuckDbWorkerClient::new_unconnected_with_timeouts(
         executable,
         Vec::new(),
-        db_path.to_string_lossy().to_string(),
-        Vec::new(),
-        None,
+        DuckDbWorkerConnectParams {
+            path: DuckDbWorkerPath::ReadWrite(db_path.to_string_lossy().to_string()),
+            attached_databases: Vec::new(),
+            init_script: None,
+        },
         4,
         Duration::from_secs(1),
         Duration::from_secs(5),
@@ -450,9 +493,11 @@ async fn worker_process_is_killed_after_connect_error() {
     let client = DuckDbWorkerClient::new_unconnected_with_timeouts(
         executable,
         Vec::new(),
-        db_path.to_string_lossy().to_string(),
-        Vec::new(),
-        None,
+        DuckDbWorkerConnectParams {
+            path: DuckDbWorkerPath::ReadWrite(db_path.to_string_lossy().to_string()),
+            attached_databases: Vec::new(),
+            init_script: None,
+        },
         4,
         Duration::from_secs(5),
         Duration::from_secs(5),
@@ -506,9 +551,11 @@ async fn worker_process_retries_connect_after_transient_file_lock() {
     let client = DuckDbWorkerClient::new_unconnected_with_timeouts(
         executable,
         Vec::new(),
-        db_path.to_string_lossy().to_string(),
-        Vec::new(),
-        None,
+        DuckDbWorkerConnectParams {
+            path: DuckDbWorkerPath::ReadWrite(db_path.to_string_lossy().to_string()),
+            attached_databases: Vec::new(),
+            init_script: None,
+        },
         4,
         Duration::from_secs(5),
         Duration::from_secs(5),

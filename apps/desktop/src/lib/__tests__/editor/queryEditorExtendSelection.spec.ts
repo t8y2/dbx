@@ -1,5 +1,6 @@
 import { selectParentSyntax } from "@codemirror/commands";
 import { sql } from "@codemirror/lang-sql";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import type { Command } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
@@ -317,6 +318,20 @@ describe("query editor extend selection", () => {
     expect(elapsed).toBeLessThan(1500);
   });
 
+  it("analyzes a long multi-statement SQL document without rescanning every token per statement", () => {
+    const statements = Array.from({ length: 4000 }, (_, index) => `select * from table_${index} where code = 'needle' and note = 'payload';`);
+    const doc = statements.join("\n");
+    const cursor = doc.indexOf("needle");
+
+    const startedAt = performance.now();
+    const ranges = sqlSemanticSelectionRanges({ doc, cursor, current: { from: cursor, to: cursor } }, { databaseType: "mysql" });
+    const elapsed = performance.now() - startedAt;
+
+    expect(doc.length).toBeGreaterThan(200_000);
+    expect(ranges.length).toBeGreaterThan(0);
+    expect(elapsed).toBeLessThan(1000);
+  });
+
   it("extends through function calls and nested subqueries", () => {
     const doc = "select coalesce((select max(score) from scores where user_id = u.id), 0) from users u";
     const sequence = selectionSequence(doc, doc.indexOf("score") + 2, "sql");
@@ -556,6 +571,9 @@ describe("query editor extend selection", () => {
       selection: EditorSelection.cursor(cursor),
     });
 
+    // Publish the completed parse before selecting a parent in this viewless state.
+    expect(ensureSyntaxTree(state, doc.length, 5_000)).not.toBeNull();
+    state = state.update({}).state;
     state = runCommand(selectParentSyntax, state);
     expect(selectedTexts(state)).toEqual(["customer_name"]);
     const wordRange = state.selection.main;

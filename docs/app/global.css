@@ -831,7 +831,7 @@ a {
 
 /* Install dropdown */
 
-.landing-install-control::after {
+.landing-install[data-open="true"] .landing-install-control::after {
   content: "";
   position: absolute;
   top: 100%;

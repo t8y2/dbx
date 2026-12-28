@@ -2280,6 +2280,9 @@ export default withEnglishFallback({
     mqttConnected: "Connesso",
     mqttDisconnected: "Disconnesso",
     mqttRefresh: "Aggiorna",
+    mqttMetricChart: "Grafico metriche",
+    mqttMetricHint: "Seleziona uno o più campi numerici dei messaggi ricevuti.",
+    mqttNoMetrics: "Nessun valore numerico di questo topic corrisponde ai filtri attuali.",
     mqttRefreshInterval: "Intervallo di aggiornamento",
     mqttMessageRetention: "Conservazione dei messaggi",
     mqttMessageRetentionMinutes: "Durata (minuti)",
@@ -2661,6 +2664,7 @@ export default withEnglishFallback({
       executeScriptFromHere: "Esegui script SQL da qui",
       compareWithClipboard: "Confronta con gli appunti",
       executeAllWithoutTimeout: "Esegui tutto (nessun limite di tempo lato client per questa esecuzione)",
+      createViewDraft: "Genera bozza vista",
     },
     bookmarks: {
       workspaceTitle: "Segnalibri",
@@ -2878,6 +2882,9 @@ export default withEnglishFallback({
     recentTableOpen: "Aperta",
     recentTableClosed: "Chiusa di recente",
     recentTabsTitle: "Schede recenti",
+    compareSelectedResults: "Confronta risultati selezionati",
+    compareResultsTitle: "Confronto set di risultati",
+    compareResultsLoadedOnly: "Mostra solo le righe caricate.",
   },
   executionSummary: {
     empty: "Nessun riepilogo",
@@ -4113,6 +4120,10 @@ export default withEnglishFallback({
     filterBuilderLikePattern: "Corrisponde al modello LIKE",
     filterBuilderNotLikePattern: "Non corrisponde al modello LIKE",
     appendNextPage: "Aggiungi pagina successiva",
+    postgresTablePrivileges: "Privilegi della tabella",
+    postgresTablePrivilegesChooseRole: "Seleziona ruolo",
+    postgresTablePrivilegesDirect: "Autorizzazioni dirette visibili",
+    postgresTablePrivilegesReview: "Conferma le modifiche ai privilegi da applicare alla tabella corrente.",
     copyExtractorMultiColumnFormat: "Formato multicolonna di copia intelligente",
   },
   exportProgress: {
@@ -4195,6 +4206,7 @@ export default withEnglishFallback({
     failureDetailCopyFailed: "Impossibile copiare i dettagli dell'errore: {message}",
     preparingSnapshot: "Generazione di uno snapshot di esportazione coerente in corso...",
     snapshotResources: "Con grandi volumi di dati potrebbe essere utilizzato spazio su disco temporaneo. Le altre query su questa connessione devono attendere il completamento della generazione dello snapshot.",
+    downloadResult: "Risultato del download",
   },
   welcome: {
     introEyebrow: "Spazio di lavoro del database",
@@ -7161,6 +7173,11 @@ export default withEnglishFallback({
     partitionConfiguredRange: "Partizione per intervallo",
     partitionRangeWriteHint:
       "Le regole di intervallo vengono salvate con la tabella. Quando si aggiungono nuove righe nella griglia dati, i valori di partizione vuoti vengono compilati. L'intervallo include il limite inferiore ed esclude quello superiore; i valori non corrispondenti vengono assegnati a OTHER.",
+    copyColumnsSelectAllNew: "Seleziona tutti i nuovi campi",
+    copyColumnsClearNewSelection: "Deseleziona i nuovi campi",
+    copyColumnsCurrentType: "Tipo corrente: {type}",
+    copyColumnsSyncType: "Sincronizza tipo",
+    copyColumnsApplyWithTypes: "Aggiungi {add} campi, sincronizza {sync} tipi",
   },
   diagram: {
     addTables: "Aggiungi tabelle",
@@ -10078,6 +10095,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "Usa il logo DBX nero nell'app.",
     iconThemeBlackDescriptionMac: "Usa il logo nero nell'app; il Dock usa una base nera e la barra menu segue il sistema.",
     showTrayIcon: "Mostra icona nella barra delle applicazioni/menu",
+    minimizeToTrayOnStart: "Avvia nell’area di notifica",
+    minimizeToTrayOnStartDescription: "Nasconde la finestra principale al prossimo avvio. Richiede l’icona nell’area di notifica.",
     showTrayIconDescription: "Se disattivato, non viene mostrata alcuna icona, ma la chiusura della finestra nasconderà comunque DBX in background.",
     quitOnClose: "Esci alla chiusura della finestra",
     quitOnCloseDescription: "Se attivato, il pulsante di chiusura termina completamente DBX invece di nasconderlo nella barra delle applicazioni.",
@@ -11869,6 +11888,7 @@ export default withEnglishFallback({
     mcpManualCommands: "Comando di installazione manuale (solo copia)",
     mcpCmdUnavailable: "CMD supporta solo Windows x64; è necessario prima ottenere un numero di versione stabile.",
     mcpVersionMismatch: "Impossibile verificare MCP {target}, rilevato {actual}. Aggiorna e riprova.",
+    shortcutOpenPluginCenter: "Apri il centro plugin",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

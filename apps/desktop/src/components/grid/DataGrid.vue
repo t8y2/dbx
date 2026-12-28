@@ -155,6 +155,7 @@ import {
 } from "@/lib/mongo/mongoDocumentValues";
 import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
+import { useDuplicateColumnNotice } from "./useDuplicateColumnNotice";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
 import { dataGridCellTextClass, dataGridTypeVisualClass } from "@/lib/dataGrid/dataGridCellTextVisual";
 import { DATA_GRID_TYPE_COLOR_KEYS, resolveActiveDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
@@ -3145,13 +3146,7 @@ const duplicateColumnMappings = computed(() => {
   });
   return mappings.join(" · ");
 });
-const duplicateWarningDismissed = ref(false);
-watch(
-  () => props.result,
-  () => {
-    duplicateWarningDismissed.value = false;
-  },
-);
+const { duplicateWarningDismissed, hideDuplicateWarningToday } = useDuplicateColumnNotice(() => props.result);
 const visibleColumnIndexIndicators = computed(() =>
   visibleColumns.value.map((column) => {
     if (!showIndexIndicatorsInHeader.value) return false;
@@ -17948,14 +17943,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </div>
         </div>
 
-        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex shrink-0 items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
-          <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
-          <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
-          <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
-          <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
-          <button type="button" class="ml-auto shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
-            <X class="size-3.5" />
-          </button>
+        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex flex-wrap shrink-0 items-center gap-x-2 gap-y-1 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
+          <div class="flex min-w-0 grow basis-64 items-center gap-2">
+            <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
+            <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
+            <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
+            <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
+          </div>
+          <div class="ml-auto flex shrink-0 items-center gap-1.5">
+            <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 dark:hover:text-amber-100" @click="hideDuplicateWarningToday">
+              {{ t("grid.duplicateColumnHideToday") }}
+            </button>
+            <button type="button" class="shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
+              <X class="size-3.5" />
+            </button>
+          </div>
         </div>
         <!-- Truncation warning banner -->
         <div v-if="showTruncationWarning" class="shrink-0 px-3 py-1 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">

@@ -163,6 +163,7 @@ async fn postgres_regular_tsvector_columns_round_trip_through_insert_export() {
     let copy_insert = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
         database_type: Some(DatabaseType::Postgres),
         identifier_quote: None,
+        compatibility_mode: None,
         table_meta: Some(table_meta),
         columns: result.columns.clone(),
         column_types: None,

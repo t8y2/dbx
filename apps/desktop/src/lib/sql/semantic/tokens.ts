@@ -1,3 +1,4 @@
+import { findBlockCommentEnd } from "@/lib/sql/statementDelimiter";
 import type { SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { hasExplicitBracedParameterSyntax, readSqlBracedParameterAt, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
 import { isFullwidthParenthesis, isSqlIdentifierPart, isSqlIdentifierStart } from "@/lib/sql/sqlIdentifierCharacters";
@@ -158,26 +159,10 @@ export function tokenizeSqlSemantic(
     }
 
     if (ch === "/" && next === "*") {
-      index += 2;
       // PostgreSQL and SQL Server allow block comments to nest; a plain scan
       // would stop at the inner `*/` and tokenize the rest as SQL.
-      if (dialectId === "postgres" || dialectId === "sqlserver") {
-        let commentDepth = 1;
-        while (index < input.length && commentDepth > 0) {
-          if (input[index] === "/" && input[index + 1] === "*") {
-            commentDepth += 1;
-            index += 2;
-          } else if (input[index] === "*" && input[index + 1] === "/") {
-            commentDepth -= 1;
-            index += 2;
-          } else {
-            index += 1;
-          }
-        }
-      } else {
-        while (index < input.length && !(input[index] === "*" && input[index + 1] === "/")) index += 1;
-        index = Math.min(input.length, index + (index < input.length ? 2 : 0));
-      }
+      const close = findBlockCommentEnd(input, start, dialectId === "postgres" || dialectId === "sqlserver");
+      index = close < 0 ? input.length : close + 2;
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
       continue;
     }

@@ -1412,8 +1412,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       `${connectionId}:completion-databases`,
       async () => {
         await ensureConnected(connectionId);
+        const revision = completionCacheRevision(connectionId);
         const config = getConfig(connectionId);
         const databases = await api.listDatabases(connectionId);
+        if (revision !== completionCacheRevision(connectionId)) return [];
         setDatabaseCompatibilityModesFromDatabases(connectionId, databases);
         completionDatabasesCache.value[connectionId] = filterDatabaseNamesForConnection(
           databases.map((database) => database.name),
@@ -1445,8 +1447,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     if (schemaListCache.value[cacheKey]) {
       return schemaListCache.value[cacheKey];
     }
+    const revision = completionCacheRevision(connectionId, database);
     return withCompletionInFlight(`${cacheKey}:schemas`, async () => {
       const schemas = await api.listSchemas(connectionId, database);
+      if (revision !== completionCacheRevision(connectionId, database)) return [];
       schemaListCache.value[cacheKey] = schemas;
       evictOldestCacheEntries(schemaListCache.value, COMPLETION_CACHE_MAX);
       return schemas;

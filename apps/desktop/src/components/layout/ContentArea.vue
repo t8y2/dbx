@@ -2750,6 +2750,7 @@ defineExpose({
                   :class="{ 'min-w-0': showPackageMembers }"
                   :auto-focus="sourceSectionActive && autoFocus !== false"
                   :model-value="activeTab.sql"
+                  :diff-baseline="activeTab.objectSource && !activeTab.objectSource.draft ? activeTab.originalSql : undefined"
                   :tab-id="activeTab.id"
                   :connection-id="activeTab.connectionId"
                   :prefetch-completion="activeTab.mode === 'query' && !activeTab.sourceView"

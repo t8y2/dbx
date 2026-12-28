@@ -121,6 +121,8 @@ import { buildEditableObjectSource } from "@/lib/table/objectSourceEditor";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementRequest";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
+import { captureObjectSourceSavePreview, shouldConfirmObjectSourceSave } from "@/lib/editor/objectSourceDiff";
+import ObjectSourceSaveConfirmDialog from "@/components/objects/ObjectSourceSaveConfirmDialog.vue";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildMysqlRoutineReplacementSql, buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
@@ -3349,8 +3351,69 @@ function openObjectSourceSaveToLibraryDialogForTab(tabId?: string) {
   openObjectSourceSaveToLibraryDialog(payload);
 }
 
+interface ObjectSourceSaveConfirmState {
+  open: boolean;
+  objectLabel: string;
+  objectType: string;
+  beforeText: string;
+  afterText: string;
+  resolve?: (confirmed: boolean) => void;
+}
+
+const objectSourceSaveConfirm = ref<ObjectSourceSaveConfirmState>({
+  open: false,
+  objectLabel: "",
+  objectType: "",
+  beforeText: "",
+  afterText: "",
+});
+
+function resolveObjectSourceSaveConfirm(confirmed: boolean) {
+  const resolver = objectSourceSaveConfirm.value.resolve;
+  objectSourceSaveConfirm.value = {
+    open: false,
+    objectLabel: "",
+    objectType: "",
+    beforeText: "",
+    afterText: "",
+  };
+  resolver?.(confirmed);
+}
+
+function requestObjectSourceSaveConfirm(tab: QueryTab): Promise<boolean> {
+  const source = tab.objectSource;
+  if (!source) return Promise.resolve(true);
+  const schema = source.schema || tab.schema || tab.database;
+  const objectLabel = schema ? `${schema}.${source.name}` : source.name;
+  return new Promise<boolean>((resolve) => {
+    if (objectSourceSaveConfirm.value.resolve) {
+      objectSourceSaveConfirm.value.resolve(false);
+    }
+    objectSourceSaveConfirm.value = {
+      open: true,
+      objectLabel,
+      objectType: source.objectType,
+      beforeText: tab.originalSql ?? "",
+      afterText: tab.sql,
+      resolve,
+    };
+  });
+}
+
 async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
-  return saveObjectSourceTab(tab, { connection: connectionStore.getConfig(tab.connectionId), queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId) });
+  const connection = connectionStore.getConfig(tab.connectionId);
+  const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
+  const skipConfirmForManagedType = !!tab.objectSource && isOracleFamilyTypeSource(databaseType, tab.objectSource.objectType);
+  if (!skipConfirmForManagedType && shouldConfirmObjectSourceSave(tab)) {
+    if (!connection) return false;
+    const previewIsCurrent = captureObjectSourceSavePreview(tab, connection);
+    if (!(await requestObjectSourceSaveConfirm(tab))) return false;
+    if (!queryStore.tabs.includes(tab) || !previewIsCurrent(connectionStore.getConfig(tab.connectionId))) {
+      toast(t("objects.sourceIdentityChanged"), 5000);
+      return false;
+    }
+  }
+  return saveObjectSourceTab(tab, { connection, queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId) });
 }
 
 function saveSqlFolderDisplayName(id: string) {
@@ -7027,6 +7090,15 @@ onUnmounted(() => {
         :format-dialect="queryEditorObjectSourceFormatDialect"
         @saved="onQueryEditorObjectSourceSaved"
         @open-object="onOpenDependencyObject"
+      />
+      <ObjectSourceSaveConfirmDialog
+        :open="objectSourceSaveConfirm.open"
+        :object-label="objectSourceSaveConfirm.objectLabel"
+        :object-type="objectSourceSaveConfirm.objectType"
+        :before-text="objectSourceSaveConfirm.beforeText"
+        :after-text="objectSourceSaveConfirm.afterText"
+        @confirm="resolveObjectSourceSaveConfirm(true)"
+        @cancel="resolveObjectSourceSaveConfirm(false)"
       />
     </TooltipProvider>
     <div id="dbx-query-editor-tooltip-root" class="fixed left-0 top-0 z-[70] h-0 w-0 overflow-visible" :style="editorFontFamilyStyle" />
